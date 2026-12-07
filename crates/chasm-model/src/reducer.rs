@@ -234,7 +234,7 @@ impl State {
         } = event
         {
             if run == ev.pos.run {
-                self.run_started(run, provider_session, &mut out);
+                self.run_started(ev, run, provider_session, &mut out);
             }
             return out;
         }
@@ -384,6 +384,13 @@ impl State {
                 window,
             } => self.context(model, tokens, window),
             CanonicalEvent::Commands { commands } => self.live.commands = commands,
+            CanonicalEvent::RulesAllowed { rules } => {
+                for rule in rules {
+                    if !self.live.allow_rules.contains(&rule) {
+                        self.live.allow_rules.push(rule);
+                    }
+                }
+            }
             CanonicalEvent::Models { models } => self.live.models = models,
             CanonicalEvent::ChoiceAnswered {} => self.live.choices_answered += 1,
             CanonicalEvent::AgentError { message } => {
@@ -447,6 +454,11 @@ impl State {
             }
             CanonicalEvent::RunEnded { outcome } => {
                 let cut_turn = self.current_turn();
+                let cut_tasks = self
+                    .live
+                    .tasks
+                    .iter()
+                    .any(|t| t.status == TaskStatus::Running);
                 self.close_run(Some(ev.at_ms), &mut out);
                 let notice = match &outcome {
                     // The conversation goes on in the next run as if it
@@ -475,6 +487,7 @@ impl State {
                     outcome,
                     at_ms: ev.at_ms,
                     cut_turn,
+                    cut_tasks,
                 };
             }
         }
@@ -538,10 +551,12 @@ impl State {
 
     fn run_started(
         &mut self,
+        ev: &Evidence,
         run: RunSeq,
         provider_session: Option<String>,
         out: &mut Vec<ItemChange>,
     ) {
+        let restarted = matches!(self.live.run, RunState::Ended { .. });
         match self.live.run {
             // The same run again, such as its init frame after chasmd recorded
             // the spawn: only fills in what it reports.
@@ -574,6 +589,12 @@ impl State {
         self.closed.clear();
         if provider_session.is_some() {
             self.live.provider_session = provider_session;
+        }
+        // A new process after an ended one: nothing the old one held
+        // carries over but the conversation and what chasm gives it again.
+        if restarted {
+            let rules = self.live.allow_rules.clone();
+            self.notice(ev, Notice::Restarted { rules }, None, out);
         }
     }
 

@@ -383,6 +383,9 @@ pub(crate) struct Launch<'a> {
     /// The session asks the user before the agent runs a tool, for a
     /// harness that can run tools without asking.
     pub ask_approvals: bool,
+    /// The rules the user allowed calls by in the session's earlier runs,
+    /// which the run starts with.
+    pub allow_rules: &'a [chasm_model::PermissionRule],
 }
 
 /// A run of a session, as the scheduler looks at it.

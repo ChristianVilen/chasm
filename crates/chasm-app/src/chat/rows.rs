@@ -2179,6 +2179,7 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
             style::faint(),
         ),
         Notice::RunEnded { outcome } => (run_ended(outcome), style::faint()),
+        Notice::Restarted { rules } => (restarted(rules), style::faint()),
         Notice::Error { message } => (format!("Error · {message}"), style::fail()),
         Notice::SignedOut {} => ("Signed out".to_owned(), style::fail()),
         Notice::Forked { title, .. } => (
@@ -2240,7 +2241,16 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
         .when(matches!(notice, Notice::Rewound { .. }), |d| {
             d.child(icon(Icon::Undo, style::icon::I12).text_color(style::faint()))
         })
-        .child(div().flex_none().max_w(relative(0.8)).child(text))
+        .child(
+            div()
+                .id("notice-text")
+                .flex_none()
+                .max_w(relative(0.8))
+                .child(text)
+                .when_some(kept_rules_tip(notice), |d, tip| {
+                    d.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                }),
+        )
         .children(action)
         .child(
             div()
@@ -2283,6 +2293,43 @@ fn run_ended(outcome: &RunOutcome) -> String {
             context,
             ..
         } => rewound(prompt, files, *context),
+    }
+}
+
+/// The name a kept rule goes by: what it allows of its tool, else the
+/// tool.
+fn rule_name(rule: &chasm_model::PermissionRule) -> &str {
+    rule.content.as_deref().unwrap_or(&rule.tool)
+}
+
+/// The notice of a new run after one ended: it names the one rule it kept,
+/// or counts several, which [`kept_rules_tip`] lists.
+fn restarted(rules: &[chasm_model::PermissionRule]) -> String {
+    match rules {
+        [] => "Started the agent again".to_owned(),
+        [rule] => format!(
+            "Started the agent again · kept your “always allow {}” rule",
+            rule_name(rule)
+        ),
+        rules => format!(
+            "Started the agent again · kept your {} always-allow rules",
+            rules.len()
+        ),
+    }
+}
+
+/// The rules a restart's notice counts, one per line, for its tooltip.
+fn kept_rules_tip(notice: &Notice) -> Option<SharedString> {
+    match notice {
+        Notice::Restarted { rules } if rules.len() > 1 => Some(
+            rules
+                .iter()
+                .map(|r| format!("Always allow {}", rule_name(r)))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into(),
+        ),
+        _ => None,
     }
 }
 

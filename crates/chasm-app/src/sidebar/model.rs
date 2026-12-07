@@ -27,9 +27,9 @@ pub struct SidebarModel {
     /// Terminals running a configured popup's command, which the sidebar
     /// doesn't list.
     pub command_popups: Vec<ShellRow>,
-    /// Ended sessions, oldest first: not grouped, as the cards keep only
-    /// some of them.
-    pub ended: Vec<AgentRow>,
+    /// Settled sessions, oldest first: not grouped, as the sidebar lists
+    /// none of them.
+    pub settled: Vec<AgentRow>,
     pub daemon: Option<DaemonPhase>,
     /// Whether chasmd can start each harness's agents.
     pub harnesses: Vec<HarnessRow>,
@@ -149,6 +149,8 @@ pub struct AgentRow {
     /// It holds an unsent draft.
     pub draft: bool,
     pub queued: u32,
+    /// What the background command keeping its idle process up runs.
+    pub background: Option<String>,
     /// Its project, if registered.
     pub project: Option<ProjectId>,
     /// The listed worktree its cwd is in, the innermost; `None` outside
@@ -158,10 +160,24 @@ pub struct AgentRow {
     pub last_activity_ms: i64,
 }
 
-/// Whether the session has an agent to show: every status but `Ended`.
-/// A failed run stays, so its failure is seen.
-pub fn is_live(status: &SessionStatus) -> bool {
-    !matches!(status, SessionStatus::Ended {})
+/// A session's status once its agent exited by itself, for tests.
+#[cfg(test)]
+pub fn ended_status() -> SessionStatus {
+    SessionStatus::Ended {
+        outcome: chasm_model::RunOutcome::Exited {
+            status: Some(0),
+            signal: None,
+        },
+        at_ms: 0,
+        stopped: false,
+        rebooted: false,
+    }
+}
+
+/// Whether the session has an agent to show: every one the user hasn't
+/// settled, with a process or not.
+pub fn is_live(s: &SessionSummary) -> bool {
+    !matches!(s.disposition, Some(Disposition::Settled { .. }))
 }
 
 impl AgentRow {
@@ -191,6 +207,7 @@ impl AgentRow {
                 .as_deref()
                 .is_some_and(|d| !d.trim().is_empty()),
             queued: s.queued,
+            background: s.background.clone(),
             project: None,
             worktree: None,
             created_ms: s.created_ms,
@@ -297,14 +314,14 @@ impl SidebarModel {
         }
         sessions.sort_by_key(|s| (s.created_ms, s.id));
         let mut other = Vec::new();
-        let mut ended = Vec::new();
+        let mut settled = Vec::new();
         for s in sessions {
             let mut row = AgentRow::new(s);
             let Some(project) = s.project.as_ref().and_then(|p| projects.get_mut(p)) else {
-                if is_live(&s.status) {
+                if is_live(s) {
                     other.push(row);
                 } else {
-                    ended.push(row);
+                    settled.push(row);
                 }
                 continue;
             };
@@ -321,7 +338,7 @@ impl SidebarModel {
                 path: w.path.clone(),
             });
             match worktree {
-                _ if !is_live(&s.status) => ended.push(row),
+                _ if !is_live(s) => settled.push(row),
                 Some(w) => w.agents.push(row),
                 None => project.loose.push(row),
             }
@@ -376,7 +393,7 @@ impl SidebarModel {
             other_shells,
             popups,
             command_popups,
-            ended,
+            settled,
             daemon,
             harnesses,
         }
@@ -390,9 +407,9 @@ impl SidebarModel {
             .chain(&self.other)
     }
 
-    /// A session's row, listed or ended.
+    /// A session's row, listed or settled.
     pub fn agent(&self, id: SessionId) -> Option<&AgentRow> {
-        self.agents().chain(&self.ended).find(|a| a.id == id)
+        self.agents().chain(&self.settled).find(|a| a.id == id)
     }
 
     /// Where an agent works, as its pane's header names it: its project's
@@ -610,6 +627,7 @@ pub(crate) mod tests {
             completed: false,
             draft_preview: None,
             queued: 0,
+            background: None,
             open_request: None,
             created_ms: i64::from(n),
             last_activity_ms: 0,
@@ -749,7 +767,12 @@ pub(crate) mod tests {
             session(1, "/a-wt/fix/src", Some("p1"), SessionStatus::Idle {}),
             session(2, "/elsewhere", None, SessionStatus::Idle {}),
             session(3, "/b/sub", Some("p2"), SessionStatus::Idle {}),
-            session(4, "/b/old", Some("p2"), SessionStatus::Ended {}),
+            session(
+                4,
+                "/b/old",
+                Some("p2"),
+                crate::sidebar::model::ended_status(),
+            ),
         ];
         let model = SidebarModel::build(rows.iter(), |c| PathBuf::from(c));
         let target = |s| model.new_agent_target(s).unwrap();
@@ -812,7 +835,14 @@ pub(crate) mod tests {
                 SessionStatus::New {},
             ),
             session(5, "/home/x", None, SessionStatus::Idle {}),
-            session(6, "/private/tmp/alpha", Some("p1"), SessionStatus::Ended {}),
+            session(6, "/private/tmp/alpha", Some("p1"), ended_status()),
+            match session(8, "/private/tmp/alpha", Some("p1"), ended_status()) {
+                Row::Session(s) => Row::Session(SessionSummary {
+                    disposition: Some(Disposition::Settled { since_ms: 1 }),
+                    ..s
+                }),
+                _ => unreachable!(),
+            },
             session(
                 7,
                 "/src/zeta",
@@ -834,7 +864,8 @@ pub(crate) mod tests {
         let alpha = &model.projects[0];
         let labels: Vec<_> = alpha.worktrees.iter().map(|w| w.label.as_str()).collect();
         assert_eq!(labels, ["main", "Auth", "fix", "nested"]);
-        assert_eq!(titles(&alpha.worktrees[0].agents), [id(2)]);
+        // Listed with a process or not.
+        assert_eq!(titles(&alpha.worktrees[0].agents), [id(2), id(6)]);
         assert_eq!(titles(&alpha.worktrees[1].agents), []);
         assert_eq!(titles(&alpha.worktrees[2].agents), [id(1)]);
         assert_eq!(titles(&alpha.worktrees[3].agents), [id(3)]);
@@ -842,10 +873,10 @@ pub(crate) mod tests {
         assert_eq!(titles(&model.projects[1].worktrees[0].agents), [id(7)]);
         assert_eq!(titles(&model.other), [id(5)]);
         assert_eq!(model.daemon, Some(DaemonPhase::Ready {}));
-        // Ended sessions aren't listed, but a pane may still show one.
-        assert_eq!(model.agents().count(), 6);
-        assert!(model.agents().all(|a| a.id != id(6)));
-        assert_eq!(model.agent(id(6)).unwrap().status, SessionStatus::Ended {});
+        // Settled sessions aren't listed, but a pane may still show one.
+        assert_eq!(model.agents().count(), 7);
+        assert!(model.agents().all(|a| a.id != id(8)));
+        assert!(model.agent(id(8)).unwrap().settled());
     }
 
     #[test]

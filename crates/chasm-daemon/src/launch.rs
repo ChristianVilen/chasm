@@ -438,10 +438,17 @@ pub(crate) fn launch_run(
     let shim = shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
     let mut env = agent_env(driver, Some(&run_token))?;
+    // A session not recorded yet has none.
+    let allow_rules = shared
+        .engine()
+        .live(session)
+        .map(|live| live.allow_rules)
+        .unwrap_or_default();
     let launch = crate::harness::Launch {
         resume,
         fork_at,
         ask_approvals,
+        allow_rules: &allow_rules,
     };
     let argv = driver.argv(&env, &shared.paths.data_dir, launch)?;
     // Building the arguments may have found chasm's plugin unwritable, or

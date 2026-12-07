@@ -549,8 +549,21 @@ mod tests {
         };
         assert!(said("1") > 0);
         assert_eq!(said("1"), said("2"));
-        // The repeated user message is the first run's, shown once.
-        assert!(items.len() < 2 * first);
+        // The repeated user message is the first run's, shown once; the
+        // second run adds a notice that it started.
+        let restarts = items
+            .values()
+            .filter(|i| {
+                matches!(
+                    i.body,
+                    ItemBody::Notice {
+                        notice: chasm_model::Notice::Restarted { .. }
+                    }
+                )
+            })
+            .count();
+        assert_eq!(restarts, 1);
+        assert!(items.len() - restarts < 2 * first);
     }
 
     /// A harness whose mapper reads chasmd's writes and the agent's lines as

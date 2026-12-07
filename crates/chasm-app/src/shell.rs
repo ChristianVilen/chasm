@@ -834,6 +834,7 @@ impl Shell {
         }
         let blink =
             chasm_terminal_view::CursorBlink(view.config.as_ref().is_some_and(|c| c.cursor_blink));
+        let idle_stop = sidebar::IdleStop(view.config.as_ref().and_then(|c| c.idle_stop_secs));
         let interaction = (view.config.as_ref())
             .map(|c| (*c.interaction).clone())
             .unwrap_or_default();
@@ -896,6 +897,7 @@ impl Shell {
         if cx.try_global::<chasm_terminal_view::CursorBlink>() != Some(&blink) {
             cx.set_global(blink);
         }
+        cx.set_global(idle_stop);
         chasm_ui::theme::set_terminal_font(terminal_font, cx);
         if let Some(interaction) = new_keys {
             self.keymap = Keymap::new(&interaction);

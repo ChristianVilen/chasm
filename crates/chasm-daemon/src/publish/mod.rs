@@ -40,7 +40,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_model::{
-    InstanceId, LiveState, PlanUsage, RunOutcome, RunState, SessionId, TurnOutcome, TurnState,
+    InstanceId, InterruptReason, LiveState, PlanUsage, RunOutcome, RunState, SessionId, TaskKind,
+    TaskStatus, TurnOutcome, TurnState,
 };
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
@@ -88,6 +89,9 @@ pub struct SessionFacts {
     pub completed: bool,
     pub draft_preview: Option<String>,
     pub queued: u32,
+    /// What its first background command still running runs, while its
+    /// run is up and no turn runs.
+    pub background: Option<String>,
     /// The session's name as its agent keeps it ([`LiveState::title`]).
     pub title: Option<String>,
     /// Its first prompt, shortened ([`LiveState::first_prompt`]).
@@ -127,13 +131,17 @@ impl SessionFacts {
             } => SessionStatus::Failed {
                 message: message.clone(),
             },
-            // Stopped for idling: it reads as the idle agent it was, which
-            // the next prompt resumes.
-            RunState::Ended {
-                outcome: RunOutcome::IdleStopped {},
-                ..
-            } => SessionStatus::Idle {},
-            RunState::Ended { .. } => SessionStatus::Ended {},
+            RunState::Ended { outcome, at_ms, .. } => SessionStatus::Ended {
+                outcome: outcome.clone(),
+                at_ms: *at_ms,
+                stopped: false,
+                rebooted: !matches!(
+                    outcome,
+                    RunOutcome::Interrupted {
+                        reason: InterruptReason::HostRestart
+                    }
+                ) && booted_ms().is_some_and(|booted| *at_ms < booted),
+            },
         };
         let causes = causes(session, live);
         Self {
@@ -146,6 +154,7 @@ impl SessionFacts {
             completed: completed(live),
             draft_preview: None,
             queued: 0,
+            background: background(live),
             title: live.title.clone(),
             first_prompt: live.first_prompt.clone(),
             plan_usage: live.plan_usage.clone(),
@@ -162,6 +171,14 @@ impl SessionFacts {
             self.causes
                 .retain(|c| !matches!(c.attention.reason, AttentionReason::RunLost { .. }));
             self.attention = legacy_of(&self.causes);
+            // chasm's own idle stop goes the same way, but keeps its reason.
+            if let SessionStatus::Ended {
+                stopped, outcome, ..
+            } = &mut self.status
+                && !matches!(outcome, RunOutcome::IdleStopped {})
+            {
+                *stopped = true;
+            }
         }
         self.unseen = live
             .last_turn
@@ -219,6 +236,7 @@ impl SessionFacts {
             && self.completed == other.completed
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
+            && self.background == other.background
             && self.title == other.title
             && self.first_prompt == other.first_prompt
             && self.plan_usage == other.plan_usage
@@ -229,6 +247,24 @@ impl SessionFacts {
     pub fn display_title(&self) -> Option<String> {
         self.title.clone().or_else(|| self.first_prompt.clone())
     }
+}
+
+/// What the first background command of `live`'s running run that is
+/// still running runs, while no turn runs: what keeps its process up.
+fn background(live: &LiveState) -> Option<String> {
+    if !matches!(live.run, RunState::Running { .. }) || !matches!(live.turn, TurnState::Idle {}) {
+        return None;
+    }
+    live.tasks
+        .iter()
+        .find(|t| t.kind == TaskKind::Bash && t.status == TaskStatus::Running)
+        .map(|t| t.description.clone())
+}
+
+/// When the machine last booted, in Unix milliseconds.
+fn booted_ms() -> Option<i64> {
+    static BOOTED: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+    *BOOTED.get_or_init(|| chasm_run::procs::boot_time_us().map(|us| (us / 1000) as i64))
 }
 
 /// What in `live` could draw attention, most pressing first: open
@@ -272,8 +308,14 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
         outcome,
         at_ms,
         cut_turn,
+        cut_tasks,
     } = &live.run
     {
+        // An end lost something only if it cut a turn or a background
+        // task short; any other leaves an idle agent the next prompt
+        // starts again, whatever ended it. A prompt is queued only behind
+        // a running turn, and goes out in the next run.
+        let lost = cut_turn.is_some() || *cut_tasks;
         let failed = match outcome {
             RunOutcome::SpawnFailed { message } => Some((
                 AttentionReason::SpawnFailed {
@@ -281,20 +323,17 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
                 },
                 "failed",
             )),
-            RunOutcome::Interrupted { reason } => Some((
+            RunOutcome::Interrupted { reason } if lost => Some((
                 AttentionReason::RunLost {
                     interrupt: Some(*reason),
                 },
                 "lost",
             )),
-            // Claude exits 0 once its input closes; anything else, or an
-            // exit during a turn, lost the run.
-            RunOutcome::Exited { status, signal }
-                if cut_turn.is_some() || signal.is_some() || status.is_some_and(|s| s != 0) =>
-            {
+            RunOutcome::Exited { .. } if lost => {
                 Some((AttentionReason::RunLost { interrupt: None }, "lost"))
             }
-            RunOutcome::Exited { .. }
+            RunOutcome::Interrupted { .. }
+            | RunOutcome::Exited { .. }
             | RunOutcome::Restarted {}
             | RunOutcome::IdleStopped {}
             | RunOutcome::Rewound { .. } => None,
@@ -1083,6 +1122,7 @@ mod tests {
                 outcome,
                 at_ms: 500,
                 cut_turn,
+                cut_tasks: false,
             },
             ..LiveState::default()
         };
@@ -1106,7 +1146,7 @@ mod tests {
                     RunOutcome::Interrupted {
                         reason: InterruptReason::ShimCrash,
                     },
-                    None,
+                    Some(turn(3)),
                 ),
                 Some((
                     AttentionReason::RunLost {
@@ -1136,6 +1176,43 @@ mod tests {
                     },
                     None,
                 ),
+                None,
+            ),
+            // Killed or lost while idle, it lost nothing.
+            (
+                run_ended(
+                    RunOutcome::Interrupted {
+                        reason: InterruptReason::HostRestart,
+                    },
+                    None,
+                ),
+                None,
+            ),
+            (
+                run_ended(
+                    RunOutcome::Exited {
+                        status: Some(1),
+                        signal: None,
+                    },
+                    None,
+                ),
+                None,
+            ),
+            // A background task died with it.
+            (
+                LiveState {
+                    run: RunState::Ended {
+                        run: RunSeq(2),
+                        outcome: RunOutcome::Exited {
+                            status: None,
+                            signal: Some(9),
+                        },
+                        at_ms: 500,
+                        cut_turn: None,
+                        cut_tasks: true,
+                    },
+                    ..LiveState::default()
+                },
                 Some((
                     AttentionReason::RunLost { interrupt: None },
                     format!("run:{s}:2:lost"),
@@ -1172,6 +1249,7 @@ mod tests {
                 },
                 at_ms: 500,
                 cut_turn: Some(turn(3)),
+                cut_tasks: false,
             },
             last_turn_end: Some(TurnEnd {
                 turn: turn(2),
@@ -1203,6 +1281,26 @@ mod tests {
         let shown = own.effective_at(0).unwrap();
         assert!(matches!(shown.reason, AttentionReason::TurnFailed { .. }));
         assert_eq!(own.attention.as_ref().unwrap().cause_id, shown.cause_id);
+        assert!(matches!(
+            own.status,
+            SessionStatus::Ended { stopped: true, .. }
+        ));
+        // chasm's idle stop isn't the user's.
+        let mut live = live;
+        if let RunState::Ended { outcome, .. } = &mut live.run {
+            *outcome = RunOutcome::IdleStopped {};
+        }
+        let idle = SessionFacts::from_live(&session(), &live, 0).with_control(
+            &live,
+            &Control {
+                stopped: vec![RunSeq(2)],
+                ..Control::default()
+            },
+        );
+        assert!(matches!(
+            idle.status,
+            SessionStatus::Ended { stopped: false, .. }
+        ));
     }
 
     #[test]

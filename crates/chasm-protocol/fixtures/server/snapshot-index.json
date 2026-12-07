@@ -116,8 +116,16 @@
               "harness": "Claude",
               "cwd": "/tmp/x",
               "status": {
-                "Ended": {}
+                "Ended": {
+                  "outcome": {
+                    "IdleStopped": {}
+                  },
+                  "at_ms": 2,
+                  "stopped": true,
+                  "rebooted": true
+                }
               },
+              "background": "pnpm dev",
               "unseen": false,
               "completed": false,
               "queued": 0,

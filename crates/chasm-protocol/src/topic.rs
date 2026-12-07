@@ -104,6 +104,10 @@ pub struct AppConfig {
     pub terminal_font: chasm_config::TerminalFont,
     /// `keys`, `popups` and `popup_sizes`.
     pub interaction: Box<Interaction>,
+    /// `agents.idle_stop` in seconds: how long an agent waits for a prompt
+    /// before chasm stops its process; `None` when it never does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_stop_secs: Option<u64>,
     /// The file's problems as of its last reading, for the app to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<chasm_config::Diagnostic>,

@@ -469,6 +469,7 @@ impl Render for SidebarView {
             hooks,
             on_event: on_event.clone(),
             now_ms: sidebar::now_ms(),
+            idle_stop: cx.try_global().copied().unwrap_or_default(),
             inputs: inputs.clone(),
         };
         let list = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
@@ -502,6 +503,7 @@ struct Rows {
     hooks: peek::Hooks,
     on_event: sidebar::OnEvent,
     now_ms: i64,
+    idle_stop: sidebar::IdleStop,
     inputs: SidebarInputs,
 }
 
@@ -527,6 +529,7 @@ impl Rows {
             menu_ctx: &menu_ctx,
             peek: &self.hooks,
             width: inputs.width,
+            idle_stop: self.idle_stop,
         };
         let focus = self.listing.borrow_dependent();
         sidebar::item(
@@ -693,6 +696,7 @@ pub(super) mod tests {
                     cursor_blink: false,
                     terminal_font: Default::default(),
                     interaction: Default::default(),
+                    idle_stop_secs: None,
                     diagnostics: Vec::new(),
                 }),
                 rows: Vec::new(),
@@ -907,6 +911,7 @@ pub(super) mod tests {
                     completed: false,
                     draft_preview: None,
                     queued: 0,
+                    background: None,
                     open_request: None,
                     stop: None,
                     created_ms: i64::from(n),

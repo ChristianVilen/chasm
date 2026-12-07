@@ -534,6 +534,7 @@ impl Publisher {
             completed: false,
             draft_preview: None,
             queued: u32::from(n),
+            background: None,
             open_request: None,
             created_ms: 0,
             last_activity_ms: i64::from(n),

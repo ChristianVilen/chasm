@@ -726,6 +726,7 @@ mod tests {
                     resume: Some("x"),
                     fork_at: None,
                     ask_approvals,
+                    allow_rules: &[],
                 },
             )
             .unwrap()
@@ -755,6 +756,7 @@ mod tests {
                     resume: None,
                     fork_at: None,
                     ask_approvals: true,
+                    allow_rules: &[],
                 },
             )
             .unwrap();

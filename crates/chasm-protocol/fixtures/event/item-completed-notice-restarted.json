@@ -1,0 +1,26 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "notice:3:out:0",
+      "scope": {
+        "Main": {}
+      },
+      "status": "Complete",
+      "at_ms": 1764850060000,
+      "body": {
+        "Notice": {
+          "notice": {
+            "Restarted": {
+              "rules": [
+                {
+                  "tool": "Bash",
+                  "content": "cargo test"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

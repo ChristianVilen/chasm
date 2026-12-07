@@ -82,6 +82,10 @@ pub struct SessionSummary {
     pub draft_preview: Option<String>,
     #[serde(default)]
     pub queued: u32,
+    /// What the first background command its agent left running runs,
+    /// while its process is up and no turn runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
     /// One line describing the oldest open request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_request: Option<String>,
@@ -126,8 +130,18 @@ pub enum SessionStatus {
     Working {},
     /// Waiting on an open request.
     Blocked {},
-    /// No live run; sending resumes it.
-    Ended {},
+    /// No process: its latest run ended, as `outcome` says, at `at_ms`.
+    /// Sending starts a new one, which resumes the conversation.
+    Ended {
+        outcome: chasm_model::RunOutcome,
+        at_ms: i64,
+        /// The user stopped it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
+        /// The machine restarted since, which `outcome` may not say.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rebooted: bool,
+    },
     /// The last run failed to start or crashed.
     Failed {
         message: String,

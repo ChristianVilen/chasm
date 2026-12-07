@@ -862,7 +862,7 @@ fn the_index_follows_sessions_and_projects() {
     live.sent(&session_id, INIT);
     wait(&mut store, "the session to end", &|rows| {
         rows.values().any(
-            |r| matches!(r, Row::Session(s) if s.id == sid && s.status == SessionStatus::Ended {}),
+            |r| matches!(r, Row::Session(s) if s.id == sid && matches!(s.status, SessionStatus::Ended { .. })),
         )
     });
 

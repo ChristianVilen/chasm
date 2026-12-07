@@ -621,7 +621,12 @@ pub(crate) mod tests {
             linked,
             session(1, "/acme", Some("p"), SessionStatus::Working {}),
             session(2, "/acme-login", Some("p"), SessionStatus::Idle {}),
-            session(3, "/acme-login", Some("p"), SessionStatus::Ended {}),
+            session(
+                3,
+                "/acme-login",
+                Some("p"),
+                crate::sidebar::model::ended_status(),
+            ),
         ];
         let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
         let sync = SyncState::default();
@@ -642,8 +647,8 @@ pub(crate) mod tests {
         };
         let focused = state(Some("/acme-login"));
         assert_eq!(focused.pr.map(|p| p.number), Some(482));
-        // An ended agent isn't live.
-        assert_eq!(focused.live, Some(2));
+        // An agent without a process is live until settled.
+        assert_eq!(focused.live, Some(3));
         assert_eq!(state(Some("/acme")).pr, None);
         assert_eq!(state(None).pr, None);
     }

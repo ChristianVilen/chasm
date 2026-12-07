@@ -65,7 +65,7 @@ fn approvals(go: &str) -> String {
         + "\n"
 }
 
-/// Completes a turn, then dies once `go` exists.
+/// Starts a turn, then dies in it once `go` exists.
 fn dies(go: &str) -> String {
     [
         format!(">>> {INIT}"),
@@ -73,7 +73,6 @@ fn dies(go: &str) -> String {
         format!(">>> {USER}"),
         SYSTEM.to_owned(),
         ECHO.to_owned(),
-        SUCCESS.to_owned(),
         format!("### await {go}"),
         "### kill".to_owned(),
     ]
@@ -289,11 +288,11 @@ fn snoozes_hold_their_baseline_and_deadlines_across_a_restart() {
         },
     );
     assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
-    // D, snoozed until needed, loses its run while chasmd is down.
+    // D, snoozed until needed, loses its run mid-turn while chasmd is down.
     let d = start(&live);
-    until(&mut app, "d's completed turn", |app| {
+    until(&mut app, "d's turn under way", |app| {
         app.summary(handle, d)
-            .is_some_and(|s| s.effective_attention.is_some())
+            .is_some_and(|s| s.status == chasm_protocol::SessionStatus::Working {})
     });
     let (result, _) = act(
         &mut app,

@@ -280,6 +280,12 @@ pub enum Notice {
     RunEnded {
         outcome: crate::event::RunOutcome,
     },
+    /// A new run started after one ended, given the session's allow
+    /// `rules` again: what the earlier process held besides them is gone.
+    Restarted {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rules: Vec<crate::PermissionRule>,
+    },
     Error {
         message: String,
     },

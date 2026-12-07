@@ -1034,14 +1034,23 @@ impl Shell {
                 .h(style::space::S10)
                 .bg(style::edge())
         };
+        let tip = agent.and_then(|a| {
+            let idle_stop = cx.try_global().copied().unwrap_or_default();
+            sidebar::process_tip(a, sidebar::now_ms(), idle_stop)
+        });
         let status = div()
+            .id(SharedString::from(format!("header-status-{id}")))
             .flex_none()
             .flex()
             .items_center()
             .gap(style::space::S7)
             .text_color(label_color)
             .child(status_icon(glyph, style::icon::I14, glyph_color))
-            .child(SharedString::from(label));
+            .child(SharedString::from(label))
+            .when_some(tip, |d, tip| {
+                let tip = SharedString::from(tip);
+                d.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+            });
         // It opens the menu that hands the agent over to another harness.
         let harness = agent.map(|a| {
             let model = chat.and_then(|c| c.read(cx).model_name(cx));

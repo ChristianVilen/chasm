@@ -1511,6 +1511,7 @@ impl Actor {
             stop: entry.stop.clone(),
             draft_preview: entry.facts.draft_preview.clone(),
             queued: entry.facts.queued,
+            background: entry.facts.background.clone(),
             open_request: entry.facts.open_request.clone(),
             created_ms: entry.created_ms,
             last_activity_ms: entry.facts.last_activity_ms.max(entry.created_ms),

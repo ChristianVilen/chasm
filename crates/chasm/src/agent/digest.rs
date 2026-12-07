@@ -35,7 +35,7 @@ impl State {
             SessionStatus::Working {} => return Self::Working,
             SessionStatus::Blocked {} => return Self::NeedsYou,
             SessionStatus::Failed { .. } => return Self::Failed,
-            SessionStatus::New {} | SessionStatus::Idle {} | SessionStatus::Ended {} => {}
+            SessionStatus::New {} | SessionStatus::Idle {} | SessionStatus::Ended { .. } => {}
         }
         match &s.effective_attention {
             Some(cause) if cause.rank == AttentionRank::NeedsYou => match cause.reason {

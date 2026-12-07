@@ -904,6 +904,7 @@ mod tests {
                     resume,
                     fork_at,
                     ask_approvals,
+                    allow_rules: &[],
                 },
             )
         };

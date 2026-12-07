@@ -112,6 +112,7 @@ fn agent() -> Row {
         completed: false,
         draft_preview: None,
         queued: 0,
+        background: None,
         open_request: None,
         created_ms: 1,
         last_activity_ms: 2,

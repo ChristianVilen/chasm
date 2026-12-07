@@ -431,6 +431,7 @@ mod tests {
             },
             at_ms: i64::MAX,
             cut_turn: None,
+            cut_tasks: false,
         };
         assert!(step(&mut p, &l).is_empty());
 

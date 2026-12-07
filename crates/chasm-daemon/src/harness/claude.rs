@@ -66,6 +66,9 @@ impl HarnessDriver for Claude {
                 None => {}
             }
         }
+        if let Some(settings) = allow_settings(launch.allow_rules) {
+            argv.extend(["--settings".to_owned(), settings]);
+        }
         Ok(argv)
     }
 
@@ -525,6 +528,28 @@ fn session_rules(rules: &[chasm_model::PermissionRule]) -> Value {
     json!({"type": "addRules", "rules": rules, "behavior": "allow", "destination": "session"})
 }
 
+/// Settings allowing calls by `rules`, which Claude doesn't keep across
+/// runs: a session rule lives as long as its process. `None` for none.
+fn allow_settings(rules: &[chasm_model::PermissionRule]) -> Option<String> {
+    let allow: Vec<String> = rules.iter().map(rule_string).collect();
+    (!allow.is_empty()).then(|| json!({"permissions": {"allow": allow}}).to_string())
+}
+
+/// `rule` in Claude's settings syntax, `Tool` or `Tool(content)`, with the
+/// content's backslashes and parentheses escaped.
+fn rule_string(rule: &chasm_model::PermissionRule) -> String {
+    match &rule.content {
+        None => rule.tool.clone(),
+        Some(content) => {
+            let escaped = content
+                .replace('\\', "\\\\")
+                .replace('(', "\\(")
+                .replace(')', "\\)");
+            format!("{}({escaped})", rule.tool)
+        }
+    }
+}
+
 /// Where Claude keeps the transcript of `sid`, a provider session of
 /// `session`: found under the config directory of the session's latest
 /// run, or put back from the latest copy if it is gone.
@@ -710,6 +735,28 @@ mod tests {
         assert_ne!(
             a,
             control_request("interrupt:s:1:3", json!({"subtype": "interrupt"}))
+        );
+    }
+
+    #[test]
+    fn kept_rules_go_back_as_settings_in_claude_syntax() {
+        let rule = |tool: &str, content: Option<&str>| chasm_model::PermissionRule {
+            tool: tool.into(),
+            content: content.map(str::to_owned),
+        };
+        assert_eq!(allow_settings(&[]), None);
+        let settings = allow_settings(&[
+            rule("WebSearch", None),
+            rule("Bash", Some("python3 -c 'print(1)' \\ x")),
+        ])
+        .unwrap();
+        let v: Value = serde_json::from_str(&settings).unwrap();
+        assert_eq!(
+            v,
+            json!({"permissions": {"allow": [
+                "WebSearch",
+                "Bash(python3 -c 'print\\(1\\)' \\\\ x)",
+            ]}})
         );
     }
 

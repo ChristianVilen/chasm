@@ -107,6 +107,10 @@ pub struct LiveState {
     /// [`prompt_title`]: its title when the agent's store gives none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_prompt: Option<String>,
+    /// The rules the user allowed calls by in any run, in the order first
+    /// allowed: what a new run is started with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_rules: Vec<crate::PermissionRule>,
 }
 
 /// A model the agent listed as one a session can switch to.
@@ -326,6 +330,10 @@ pub enum RunState {
         /// finished.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_turn: Option<TurnId>,
+        /// A background task was still running when the run ended, and
+        /// ended with it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut_tasks: bool,
     },
 }
 

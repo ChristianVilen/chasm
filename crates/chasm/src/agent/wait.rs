@@ -323,6 +323,7 @@ mod tests {
                 stop: None,
                 draft_preview: None,
                 queued: 0,
+                background: None,
                 open_request: None,
                 created_ms: 0,
                 last_activity_ms: 0,

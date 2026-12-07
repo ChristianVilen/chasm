@@ -12,7 +12,7 @@ pub mod traversal;
 
 use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
-use chasm_model::{Harness, SessionId, TerminalId};
+use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId};
 use chasm_protocol::{
     AttentionRank, AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, Review,
     SessionStatus, SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
@@ -107,6 +107,7 @@ pub struct Props<'a> {
     pub peek: &'a peek::Hooks,
     /// The sidebar's [`width`].
     pub width: f32,
+    pub idle_stop: IdleStop,
 }
 
 /// The window's top left, which the sidebar's first row holds.
@@ -1701,10 +1702,153 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
     match row.status {
         SessionStatus::Working {} => (Icon::StatusRunning, style::run()),
         SessionStatus::Failed { .. } => (Icon::StatusFailed, style::fail()),
-        SessionStatus::Ended {} => (Icon::StatusStopped, style::faint()),
-        SessionStatus::New {} => (Icon::StatusIdle, style::faint()),
+        // A prompt sent to it starts its process again.
+        SessionStatus::Ended { .. } if row.queued > 0 => (Icon::StatusRunning, style::run()),
+        // A faint ring has no process; a muted one has.
+        SessionStatus::Ended { .. } | SessionStatus::New {} => (Icon::StatusIdle, style::faint()),
+        SessionStatus::Idle {} if row.background.is_some() => {
+            (Icon::StatusBackground, style::muted())
+        }
         SessionStatus::Idle {} | SessionStatus::Blocked {} => (Icon::StatusIdle, style::muted()),
     }
+}
+
+/// `agents.idle_stop` in seconds, as chasmd last published it: how long an
+/// agent waits for a prompt before Chasm stops its process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdleStop(pub Option<u64>);
+
+impl gpui::Global for IdleStop {}
+
+/// A period of `secs` in words, as in "after an hour idle".
+fn period(secs: u64) -> String {
+    let (n, unit) = match secs {
+        s if s % 86_400 == 0 => (s / 86_400, "day"),
+        s if s % 3_600 == 0 => (s / 3_600, "hour"),
+        s if s % 60 == 0 => (s / 60, "minute"),
+        s => (s, "second"),
+    };
+    match (n, unit) {
+        (1, "hour") => "an hour".to_owned(),
+        (1, unit) => format!("a {unit}"),
+        (n, unit) => format!("{n} {unit}s"),
+    }
+}
+
+/// Whether `row`'s agent has a process, or is about to.
+pub fn has_process(row: &AgentRow) -> bool {
+    match row.status {
+        SessionStatus::Ended { .. } => row.queued > 0,
+        SessionStatus::New {} | SessionStatus::Failed { .. } => false,
+        _ => true,
+    }
+}
+
+/// Whether `row`'s agent has a process, and why not if it hasn't, in a
+/// sentence or two: its glyph's tooltip and its peek's call-out. `None`
+/// before it ever ran and while it starts.
+pub fn process_tip(row: &AgentRow, now_ms: i64, idle_stop: IdleStop) -> Option<String> {
+    let at = |ms: i64| {
+        chrono::Local
+            .timestamp_millis_opt(ms)
+            .single()
+            .map_or_else(String::new, |t| t.format("%-H:%M").to_string())
+    };
+    let SessionStatus::Ended {
+        outcome,
+        at_ms,
+        stopped,
+        rebooted,
+    } = &row.status
+    else {
+        return match row.status {
+            SessionStatus::New {} | SessionStatus::Failed { .. } => None,
+            SessionStatus::Working {} | SessionStatus::Blocked {} => {
+                Some("The agent's process is running".to_owned())
+            }
+            _ => {
+                let keeps = match (&row.background, idle_stop.0) {
+                    (Some(cmd), _) => format!(" · Chasm keeps it running while {cmd} runs"),
+                    (None, Some(secs)) => {
+                        let idle = match ago(row.last_activity_ms, now_ms) {
+                            now if now == "now" || row.status != (SessionStatus::Idle {}) => {
+                                String::new()
+                            }
+                            ago => format!(" · idle for {ago}"),
+                        };
+                        format!("{idle} · Chasm stops it after {} idle", period(secs))
+                    }
+                    (None, None) => String::new(),
+                };
+                Some(format!("The agent's process is running{keeps}"))
+            }
+        };
+    };
+    if row.queued > 0 {
+        return None;
+    }
+    let lost = row
+        .effective
+        .as_ref()
+        .is_some_and(|c| matches!(c.reason, AttentionReason::RunLost { .. }));
+    let unexpectedly = |why: String| {
+        let calm = if lost {
+            ""
+        } else {
+            " It was idle, so nothing was lost."
+        };
+        format!(
+            "The agent's process exited unexpectedly at {} ({why}).{calm}",
+            at(*at_ms)
+        )
+    };
+    let why = match outcome {
+        _ if *stopped => format!("You stopped the agent's process at {}.", at(*at_ms)),
+        RunOutcome::IdleStopped {} => match idle_stop.0 {
+            Some(secs) => format!(
+                "Chasm stopped the agent after {} idle ({}) to free its memory.",
+                period(secs),
+                at(*at_ms)
+            ),
+            None => format!(
+                "Chasm stopped the agent while it was idle ({}) to free its memory.",
+                at(*at_ms)
+            ),
+        },
+        RunOutcome::Interrupted {
+            reason: InterruptReason::HostRestart,
+        } => "The machine restarted, so the agent's process ended.".to_owned(),
+        RunOutcome::Interrupted {
+            reason: InterruptReason::ShimCrash,
+        } => unexpectedly("its chasm-shim crashed".to_owned()),
+        RunOutcome::Exited {
+            signal: Some(signal),
+            ..
+        } => unexpectedly(format!("killed by signal {signal}")),
+        RunOutcome::Exited {
+            status: Some(status),
+            ..
+        } if *status != 0 => unexpectedly(format!("exit status {status}")),
+        RunOutcome::Exited { .. } => format!("The agent's process exited at {}.", at(*at_ms)),
+        RunOutcome::Restarted {} => format!(
+            "Chasm stopped the agent's process at {} to apply a new approvals mode.",
+            at(*at_ms)
+        ),
+        RunOutcome::Rewound { .. } => format!(
+            "Chasm stopped the agent's process at {} to rewind the conversation.",
+            at(*at_ms)
+        ),
+        RunOutcome::SpawnFailed { .. } => return None,
+    };
+    let since = if *rebooted {
+        " The machine has restarted since."
+    } else {
+        ""
+    };
+    Some(format!(
+        "{why}{since} Sending a message starts it again with the whole conversation and \
+         your permissions."
+    ))
 }
 
 /// What an agent's state says in its pane's header: its glyph and the
@@ -1733,23 +1877,33 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
             ),
         };
     }
-    let lifecycle = || match row.status {
-        SessionStatus::New {} => ("Idle", style::soft()),
-        SessionStatus::Idle {} => ("Idle", style::soft()),
-        SessionStatus::Working {} => ("Running", style::run()),
-        SessionStatus::Blocked {} => ("Waiting", style::soft()),
-        SessionStatus::Ended {} => ("Closed", style::soft()),
-        SessionStatus::Failed { .. } => ("Couldn't start the agent", style::fail()),
+    let lifecycle = || match &row.status {
+        SessionStatus::New {} => ("Idle".into(), style::soft()),
+        SessionStatus::Idle {} => match &row.background {
+            Some(cmd) => (format!("Idle · {cmd} running"), style::soft()),
+            None => ("Idle".into(), style::soft()),
+        },
+        SessionStatus::Working {} => ("Working".into(), style::run()),
+        SessionStatus::Blocked {} => ("Waiting".into(), style::soft()),
+        SessionStatus::Ended { .. } if row.queued > 0 => {
+            ("Starting the agent…".into(), style::run())
+        }
+        SessionStatus::Ended { .. } => ("Idle · process stopped".into(), style::soft()),
+        SessionStatus::Failed { .. } => ("Couldn't start the agent".into(), style::fail()),
     };
+    if row.settled() {
+        return (glyph, tone, "Settled".into(), style::faint());
+    }
     if row.snoozed() {
         return (glyph, tone, "Snoozed".into(), style::faint());
     }
+    let fixed = |label: &str, color| (label.to_owned(), color);
     let (label, color) = match row.effective.as_ref().filter(|_| row.needs_attention()) {
         None => lifecycle(),
         Some(cause) => match &cause.reason {
-            AttentionReason::Approval { .. } => ("Waiting for approval", style::wait()),
-            AttentionReason::Question {} => ("Waiting for your answer", style::ask()),
-            AttentionReason::UnsupportedRequest { .. } => ("Waiting for input", style::ask()),
+            AttentionReason::Approval { .. } => fixed("Waiting for approval", style::wait()),
+            AttentionReason::Question {} => fixed("Waiting for your answer", style::ask()),
+            AttentionReason::UnsupportedRequest { .. } => fixed("Waiting for input", style::ask()),
             AttentionReason::RateLimited { resets_at_ms } => {
                 let at =
                     resets_at_ms.and_then(|ms| chrono::Local.timestamp_millis_opt(ms).single());
@@ -1759,15 +1913,15 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
                 };
                 return (glyph, tone, label, style::wait());
             }
-            AttentionReason::TurnFailed { .. } => ("Last turn failed", style::fail()),
-            AttentionReason::SpawnFailed { .. } => ("Couldn't start the agent", style::fail()),
-            AttentionReason::RunLost { .. } => ("Stopped unexpectedly", style::fail()),
-            AttentionReason::SignedOut {} => ("agy is signed out", style::fail()),
+            AttentionReason::TurnFailed { .. } => fixed("Last turn failed", style::fail()),
+            AttentionReason::SpawnFailed { .. } => fixed("Couldn't start the agent", style::fail()),
+            AttentionReason::RunLost { .. } => fixed("Stopped unexpectedly", style::fail()),
+            AttentionReason::SignedOut {} => fixed("agy is signed out", style::fail()),
             // Finished: the glyph says so; the label says what it does now.
             AttentionReason::TurnCompleted {} => lifecycle(),
         },
     };
-    (glyph, tone, label.into(), color)
+    (glyph, tone, label, color)
 }
 
 /// What an agent that needs the user waits on, in one line.
@@ -1910,6 +2064,22 @@ fn line(line: &Line, cx: &Ctx) -> AnyElement {
     .into_any_element()
 }
 
+/// An agent line's glyph, saying on hover whether its process runs.
+fn glyph_tip(id: SessionId, glyph: Div, tip: Option<String>) -> AnyElement {
+    match tip {
+        Some(tip) => {
+            let tip = SharedString::from(tip);
+            div()
+                .id(SharedString::from(format!("glyph-{id}")))
+                .flex_none()
+                .child(glyph)
+                .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .into_any_element()
+        }
+        None => glyph.into_any_element(),
+    }
+}
+
 fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stateful<Div> {
     let row = a.row;
     let (glyph, color) = agent_glyph(row);
@@ -2019,11 +2189,15 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
         Some(_) => on_right_click(frame, a.id, cx),
         None => frame,
     };
-    peek::hook(frame, a, selected, cx.props.peek, self::detail, cx.now_ms)
+    peek::hook(frame, a, selected, cx.props, self::detail, cx.now_ms)
         .group(group_name.clone())
         .child(
             l1().child(shortcut(n, selected))
-                .child(tic(status_icon(glyph, style::icon::I14, color)))
+                .child(glyph_tip(
+                    a.id,
+                    tic(status_icon(glyph, style::icon::I14, color)),
+                    row.and_then(|r| process_tip(r, cx.now_ms, cx.props.idle_stop)),
+                ))
                 .child(harness_mark(
                     row.map_or(Harness::Claude, |r| r.harness),
                     selected,
@@ -2279,6 +2453,108 @@ pub fn tilde(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use chasm_model::{InterruptReason, RunOutcome};
+    use chasm_protocol::{AttentionRank, AttentionReason, EffectiveAttention, SessionStatus};
+
+    use super::menu::tests::row;
+    use super::{IdleStop, agent_glyph, process_tip, status_label};
+    use crate::icons::Icon;
+
+    fn ended(outcome: RunOutcome) -> SessionStatus {
+        SessionStatus::Ended {
+            outcome,
+            at_ms: 0,
+            stopped: false,
+            rebooted: false,
+        }
+    }
+
+    #[test]
+    fn a_faint_ring_has_no_process_and_says_why() {
+        let hour = IdleStop(Some(3600));
+        let label = |r: &super::AgentRow| status_label(Some(r), true).2;
+        let tip = |r: &super::AgentRow| process_tip(r, 0, hour).unwrap();
+
+        let off = row(ended(RunOutcome::IdleStopped {}));
+        assert_eq!(agent_glyph(Some(&off)).0, Icon::StatusIdle);
+        assert_eq!(label(&off), "Idle · process stopped");
+        assert!(tip(&off).starts_with("Chasm stopped the agent after an hour idle ("));
+        assert!(tip(&off).ends_with("with the whole conversation and your permissions."));
+
+        // The first reason stays across a reboot.
+        let rebooted = row(SessionStatus::Ended {
+            outcome: RunOutcome::IdleStopped {},
+            at_ms: 0,
+            stopped: false,
+            rebooted: true,
+        });
+        assert!(tip(&rebooted).contains("idle (") && tip(&rebooted).contains("restarted since"));
+
+        let killed = RunOutcome::Exited {
+            status: None,
+            signal: Some(15),
+        };
+        let quiet = row(ended(killed.clone()));
+        assert!(tip(&quiet).contains("killed by signal 15). It was idle, so nothing"));
+        let stopped = row(SessionStatus::Ended {
+            outcome: killed,
+            at_ms: 0,
+            stopped: true,
+            rebooted: false,
+        });
+        assert!(tip(&stopped).starts_with("You stopped the agent's process at "));
+
+        let reboot = row(ended(RunOutcome::Interrupted {
+            reason: InterruptReason::HostRestart,
+        }));
+        assert!(tip(&reboot).starts_with("The machine restarted, so"));
+
+        // A lost turn needs the user, and doesn't say nothing was lost.
+        let mut lost = row(ended(RunOutcome::Exited {
+            status: None,
+            signal: Some(9),
+        }));
+        lost.effective = Some(EffectiveAttention {
+            rank: AttentionRank::NeedsYou,
+            reason: AttentionReason::RunLost { interrupt: None },
+            cause_id: "run:x:1:lost".into(),
+            cause_ms: 0,
+        });
+        assert_eq!(agent_glyph(Some(&lost)).0, Icon::StatusFailed);
+        assert_eq!(label(&lost), "Stopped unexpectedly");
+        assert!(!tip(&lost).contains("nothing was lost"));
+
+        // A prompt sent to it starts it again.
+        let mut starting = row(ended(RunOutcome::IdleStopped {}));
+        starting.queued = 1;
+        assert_eq!(agent_glyph(Some(&starting)).0, Icon::StatusRunning);
+        assert_eq!(label(&starting), "Starting the agent…");
+        assert_eq!(process_tip(&starting, 0, hour), None);
+    }
+
+    #[test]
+    fn a_live_agent_says_what_keeps_its_process() {
+        let hour = IdleStop(Some(3600));
+        let working = row(SessionStatus::Working {});
+        assert_eq!(status_label(Some(&working), true).2, "Working");
+        let mut idle = row(SessionStatus::Idle {});
+        idle.last_activity_ms = 0;
+        assert_eq!(
+            process_tip(&idle, 3 * 60_000, hour).unwrap(),
+            "The agent's process is running · idle for 3m · Chasm stops it after an hour idle"
+        );
+        idle.background = Some("pnpm dev".into());
+        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusBackground);
+        assert_eq!(status_label(Some(&idle), true).2, "Idle · pnpm dev running");
+        assert_eq!(
+            process_tip(&idle, 0, hour).unwrap(),
+            "The agent's process is running · Chasm keeps it running while pnpm dev runs"
+        );
+        let mut settled = row(SessionStatus::Idle {});
+        settled.disposition = Some(chasm_protocol::Disposition::Settled { since_ms: 0 });
+        assert_eq!(status_label(Some(&settled), true).2, "Settled");
+    }
+
     #[test]
     fn the_sidebar_grows_with_the_text_within_its_share_of_the_window() {
         use super::{WIDTH, width};

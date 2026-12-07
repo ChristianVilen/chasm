@@ -1,0 +1,13 @@
+{
+  "RulesAllowed": {
+    "rules": [
+      {
+        "tool": "Bash",
+        "content": "cargo test"
+      },
+      {
+        "tool": "WebSearch"
+      }
+    ]
+  }
+}

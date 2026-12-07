@@ -406,10 +406,11 @@ pub fn hook(
     frame: Stateful<Div>,
     line: &AgentLine,
     selected: bool,
-    hooks: &Hooks,
+    props: &super::Props,
     detail: fn(&AgentRow) -> Option<String>,
     now_ms: i64,
 ) -> Stateful<Div> {
+    let hooks = props.peek;
     let Some(row) = line.row.filter(|r| eligible(Some(r), selected)) else {
         return frame;
     };
@@ -420,7 +421,7 @@ pub fn hook(
         .shown
         .as_ref()
         .filter(|s| s.session == session)
-        .map(|s| card(s, row, detail(row), now_ms));
+        .map(|s| card(s, row, detail(row), now_ms, props.idle_stop));
     frame
         // The rest starts with a move, not with the line sliding under a
         // still pointer as the list scrolls or changes.
@@ -465,7 +466,7 @@ fn label(text: &'static str) -> Div {
 }
 
 /// What holds `row` up, in its color: a command to approve in mono.
-fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
+fn call(row: &AgentRow, detail: Option<String>, off: Option<String>) -> Option<AnyElement> {
     let reason = row
         .effective
         .as_ref()
@@ -500,7 +501,8 @@ fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
                 style::fail(),
                 false,
             ),
-            _ => return None,
+            // Why its agent has no process.
+            _ => (off?, style::muted(), false),
         },
     };
     let tinted = color != style::muted();
@@ -535,7 +537,13 @@ fn excerpt(text: &str, truncated: bool) -> SharedString {
     })
 }
 
-fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> Div {
+fn card(
+    shown: &Shown,
+    row: &AgentRow,
+    detail: Option<String>,
+    now_ms: i64,
+    idle_stop: super::IdleStop,
+) -> Div {
     let loaded = match &shown.preview {
         Preview::Loaded(p) => Some(p),
         _ => None,
@@ -568,6 +576,15 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
         }),
     };
     let activity_shown = activity.is_some();
+    // Whether its agent has a process; nothing before it ever ran.
+    let running = match &row.status {
+        chasm_protocol::SessionStatus::New {} => None,
+        _ if super::has_process(row) => Some("running"),
+        _ => Some("not running"),
+    };
+    let off = (!super::has_process(row))
+        .then(|| super::process_tip(row, now_ms, idle_stop))
+        .flatten();
     let meta = div()
         .flex()
         .gap(style::r(12.))
@@ -582,7 +599,8 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
                 .ty(style::ty::CAPTION.mono())
                 .child(SharedString::from(b))
         }))
-        .children(activity.map(|a| div().flex_none().child(SharedString::from(a))));
+        .children(activity.map(|a| div().flex_none().child(SharedString::from(a))))
+        .children(running.map(|r| div().flex_none().child(r)));
     div()
         .w(style::r(WIDTH))
         .flex()
@@ -603,10 +621,11 @@ fn card(shown: &Shown, row: &AgentRow, detail: Option<String>, now_ms: i64) -> D
         .children(prompt)
         .children(reply)
         .children(loading)
-        .children(call(row, detail))
-        .when(shown.branch.is_some() || activity_shown, |card| {
-            card.child(meta)
-        })
+        .children(call(row, detail, off))
+        .when(
+            shown.branch.is_some() || activity_shown || running.is_some(),
+            |card| card.child(meta),
+        )
 }
 
 #[cfg(test)]

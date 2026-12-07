@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::*;
-use crate::event::{Request, RunOutcome, TurnCause};
+use crate::event::{PermissionRule, Request, RunOutcome, TurnCause};
 use crate::id::{RequestId, TaskId};
 use crate::item::ToolKind;
 use crate::live::{PlanSpan, PlanWindow, TaskKind, TaskState};
@@ -820,6 +820,7 @@ fn run_end_expires_requests_and_interrupts_what_is_open() {
             outcome: outcome.clone(),
             at_ms: f.at_ms_of_last(),
             cut_turn: Some(turn(1, 1)),
+            cut_tasks: true,
         }
     );
     assert!(live.open_requests.is_empty());
@@ -1525,4 +1526,29 @@ fn a_prompt_from_another_agent_is_titled_by_its_message_not_its_header() {
         crate::prompt_title(&crate::agent_message_header(sender)),
         None
     );
+}
+
+#[test]
+fn allowed_rules_outlive_their_run_and_its_restart_names_them() {
+    let rule = |content: &str| PermissionRule {
+        tool: "Bash".into(),
+        content: Some(content.into()),
+    };
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(CanonicalEvent::RulesAllowed {
+        rules: vec![rule("cargo test")],
+    });
+    f.ev(CanonicalEvent::RulesAllowed {
+        rules: vec![rule("cargo test"), rule("ls")],
+    });
+    f.ev(run_ended());
+    assert_eq!(notices(&f.view).len(), 1);
+    // The first run started nothing again; the second does.
+    f.ev(run_started(2));
+    // Its init frame again starts no other.
+    f.ev(run_started(2));
+    let rules = vec![rule("cargo test"), rule("ls")];
+    assert_eq!(f.live().allow_rules, rules);
+    assert_eq!(notices(&f.view)[1..], [Notice::Restarted { rules }]);
 }

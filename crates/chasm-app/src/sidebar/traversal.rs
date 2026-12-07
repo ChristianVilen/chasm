@@ -152,6 +152,7 @@ mod tests {
             stop: None,
             draft: false,
             queued: 0,
+            background: None,
             project: None,
             worktree: None,
             created_ms: 0,

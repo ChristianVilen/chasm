@@ -588,6 +588,7 @@ pub(in crate::publish) mod tests {
                 },
                 at_ms: 0,
                 cut_turn: None,
+                cut_tasks: false,
             },
             ..LiveState::default()
         };
@@ -619,6 +620,7 @@ pub(in crate::publish) mod tests {
                 },
                 at_ms: 0,
                 cut_turn: None,
+                cut_tasks: false,
             },
             ..LiveState::default()
         };

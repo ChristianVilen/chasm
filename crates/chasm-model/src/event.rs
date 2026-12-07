@@ -147,6 +147,11 @@ pub enum CanonicalEvent {
         turn: TurnId,
         outcome: TurnOutcome,
     },
+    /// chasm's answer to an approval allowed calls matching `rules` from
+    /// now on: rules the session keeps across runs.
+    RulesAllowed {
+        rules: Vec<PermissionRule>,
+    },
     /// Every request still open resolves to [`Resolution::Expired`].
     RunEnded {
         outcome: RunOutcome,

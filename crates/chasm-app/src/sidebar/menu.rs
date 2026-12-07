@@ -613,14 +613,14 @@ pub fn toast(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use chrono::{FixedOffset, TimeZone, Timelike};
     use chasm_model::RunSeq;
     use chasm_protocol::AttentionReason;
 
     use super::*;
 
-    fn row(status: SessionStatus) -> AgentRow {
+    pub(crate) fn row(status: SessionStatus) -> AgentRow {
         AgentRow {
             id: "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap(),
             harness: chasm_model::Harness::Claude,
@@ -639,6 +639,7 @@ mod tests {
             stop: None,
             draft: false,
             queued: 0,
+            background: None,
             project: None,
             worktree: None,
             created_ms: 0,
@@ -881,7 +882,7 @@ mod tests {
             "Settle (stops it, keeps it)"
         );
         assert_eq!(
-            settle(&row(SessionStatus::Ended {}), ctx()),
+            settle(&row(crate::sidebar::model::ended_status()), ctx()),
             "Settle (stops it, keeps it)"
         );
         assert_eq!(
@@ -899,6 +900,7 @@ mod tests {
         assert_eq!(settle(&asks, ctx()), "-Settle (waiting for you)");
         let queued = AgentRow {
             queued: 1,
+            background: None,
             ..row(SessionStatus::Idle {})
         };
         assert_eq!(settle(&queued, ctx()), "-Settle (prompt queued)");
@@ -1028,7 +1030,7 @@ mod tests {
             titled: true,
             disposition: Some(Disposition::Settled { since_ms: 0 }),
             stop,
-            ..row(SessionStatus::Ended {})
+            ..row(crate::sidebar::model::ended_status())
         };
         let stop = |state| {
             Some(RunStop {

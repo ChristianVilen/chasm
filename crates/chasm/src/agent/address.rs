@@ -398,6 +398,7 @@ mod tests {
             stop: None,
             draft_preview: None,
             queued: 0,
+            background: None,
             open_request: None,
             created_ms,
             last_activity_ms: created_ms,

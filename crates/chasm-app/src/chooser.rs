@@ -205,7 +205,7 @@ fn project_use(model: &SidebarModel, group: &sidebar::model::ProjectGroup) -> (O
         .chain(&group.loose)
         .chain(
             model
-                .ended
+                .settled
                 .iter()
                 .filter(|a| a.project.as_ref() == Some(id)),
         )
@@ -219,10 +219,7 @@ fn project_use(model: &SidebarModel, group: &sidebar::model::ProjectGroup) -> (O
         .map(|a| a.last_activity_ms.max(a.created_ms))
         .chain(shells.iter().map(|s| s.created_ms))
         .max();
-    let live = agents
-        .iter()
-        .filter(|a| sidebar::model::is_live(&a.status) && a.disposition.is_none())
-        .count()
+    let live = agents.iter().filter(|a| a.disposition.is_none()).count()
         + shells.iter().filter(|s| s.is_live()).count();
     (used, live)
 }
@@ -1285,6 +1282,7 @@ mod tests {
             completed: false,
             draft_preview: None,
             queued: 0,
+            background: None,
             open_request: None,
             created_ms: DAY,
             last_activity_ms: DAY,

@@ -556,10 +556,10 @@ fn scope_of(topic: &Topic) -> Option<&ScopeId> {
 
 /// How to take back one change of a `Delta` that failed later on.
 enum Undo {
-    Index(Key, Option<Row>),
+    Index(Key, Option<Box<Row>>),
     Live(Option<Box<LiveSnapshot>>),
     /// The item's row before; `None` if it wasn't shown.
-    Item(ItemId, Option<TimelineRow>),
+    Item(ItemId, Option<Box<TimelineRow>>),
     Append {
         id: ItemId,
         len: usize,
@@ -573,7 +573,7 @@ fn roll_back(view: &mut View, undo: Vec<Undo>) {
         match (&mut *view, undo) {
             (View::Index(rows), Undo::Index(key, old)) => {
                 match old {
-                    Some(row) => rows.insert(key, row),
+                    Some(row) => rows.insert(key, *row),
                     None => rows.remove(&key),
                 };
             }
@@ -582,7 +582,7 @@ fn roll_back(view: &mut View, undo: Vec<Undo>) {
                 view.remove(&id);
                 if let Some(row) = old {
                     view.by_id.insert(row.item.id.clone(), row.pos);
-                    view.rows.insert(row.pos, row);
+                    view.rows.insert(row.pos, *row);
                 }
             }
             (View::Timeline(view), Undo::Append { id, len, rev }) => {
@@ -615,7 +615,7 @@ fn apply_op(
     match (view, op) {
         (View::Index(rows), Op::Upsert(row)) => {
             let (key, old) = upsert_index(rows, *row)?;
-            record(Undo::Index(key, old));
+            record(Undo::Index(key, old.map(Box::new)));
         }
         (View::Index(rows), Op::Remove(key)) => {
             if !matches!(
@@ -630,7 +630,7 @@ fn apply_op(
                 return Err(DesyncKind::WrongShape);
             }
             let old = rows.remove(&key);
-            record(Undo::Index(key, old));
+            record(Undo::Index(key, old.map(Box::new)));
         }
         (View::Live(live), Op::Upsert(row)) => {
             let Row::Live(snapshot) = *row else {
@@ -658,12 +658,12 @@ fn apply_op(
             if row.pos >= view.low() || shown.is_some() {
                 let id = row.item.id.clone();
                 let old = view.insert(row)?;
-                record(Undo::Item(id, old));
+                record(Undo::Item(id, old.map(Box::new)));
             }
         }
         (View::Timeline(view), Op::Remove(Key::Item { id })) => {
             if let Some(old) = view.remove(&id) {
-                record(Undo::Item(id, Some(old)));
+                record(Undo::Item(id, Some(Box::new(old))));
             }
         }
         (

@@ -214,6 +214,7 @@ mod tests {
             completed: false,
             draft_preview: None,
             queued: 0,
+            background: None,
             open_request: None,
             created_ms: 1,
             last_activity_ms: 1,
@@ -319,7 +320,7 @@ mod tests {
             selection: None,
         };
         let p = ProjectId("p".into());
-        let agents: Vec<_> = (model.agents().chain(&model.ended))
+        let agents: Vec<_> = (model.agents().chain(&model.settled))
             .filter(|a| a.project.as_ref() == Some(&p))
             .collect();
         let closing = Closing::plan(&model, Some(&view), &p, &agents);

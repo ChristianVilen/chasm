@@ -376,7 +376,7 @@ impl Shell {
         // Showing it ends the cursor, as other navigation does; this one
         // is kept.
         let mut cursor = self.traversal.take();
-        let agents = self.model.agents().chain(&self.model.ended);
+        let agents = self.model.agents().chain(&self.model.settled);
         match traversal::step(&mut cursor, agents, shown) {
             Step::Empty => self.hint(super::commands::NOTHING_NEEDS_YOU, cx),
             Step::Stay => {}

@@ -813,7 +813,15 @@ impl Mapper {
                 _ => return,
             }
         };
+        // Rules the answer allows from now on, which the session keeps.
+        let rules = match &how {
+            Resolution::Approved { .. } => allow_rules(&answer["updatedPermissions"]),
+            _ => Vec::new(),
+        };
         self.resolve(id, how, out);
+        if !rules.is_empty() {
+            out.push(CanonicalEvent::RulesAllowed { rules });
+        }
     }
 
     fn resolve(&mut self, provider: &str, how: Resolution, out: &mut Vec<CanonicalEvent>) {

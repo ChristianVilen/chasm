@@ -30,7 +30,7 @@ use chasm_protocol::layout::{Binding, Window, WorktreeLayout};
 use chasm_protocol::{AttentionRank, Disposition, ProjectId, TerminalLifecycle, WorktreeRef};
 
 use super::folds::Folds;
-use super::model::{AgentRow, ProjectGroup, ShellRow, SidebarModel, WorktreeGroup, is_live};
+use super::model::{AgentRow, ProjectGroup, ShellRow, SidebarModel, WorktreeGroup};
 use super::traversal::Key;
 use crate::workspace::{self, Selection};
 
@@ -305,12 +305,6 @@ fn summary<'a>(agents: impl IntoIterator<Item = &'a AgentRow> + Clone) -> Summar
     s
 }
 
-/// Whether a session in no tab keeps a line: while it runs, and once it
-/// ended while it has attention, holds a draft or queued prompts.
-fn retained(a: &AgentRow) -> bool {
-    is_live(&a.status) || a.effective.is_some() || a.draft || a.queued > 0
-}
-
 /// Where a resource in no listed worktree goes.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Bucket {
@@ -399,7 +393,7 @@ impl<'a> FocusModel<'a> {
         let join = Join {
             agents: model
                 .agents()
-                .chain(&model.ended)
+                .chain(&model.settled)
                 .map(|a| (a.id, a))
                 .collect(),
             shells: model.shells().map(|s| (s.id, s)).collect(),
@@ -466,7 +460,7 @@ impl<'a> FocusModel<'a> {
             .agents
             .values()
             .copied()
-            .filter(|a| !bound_agents.contains_key(&a.id) && a.disposition.is_none() && retained(a))
+            .filter(|a| !bound_agents.contains_key(&a.id) && a.disposition.is_none())
             .collect();
         detached.sort_by_key(|a| (a.created_ms, a.id));
         for a in detached {
@@ -768,6 +762,7 @@ mod tests {
             completed: false,
             draft_preview: None,
             queued: 0,
+            background: None,
             open_request: None,
             stop: None,
             created_ms: 100 - i64::from(n),
@@ -977,10 +972,10 @@ mod tests {
     }
 
     #[test]
-    fn keeps_ended_sessions_shown_or_still_wanted() {
+    fn keeps_sessions_without_a_process_until_settled() {
         let mut rows = project();
         let ended = |n, f: &dyn Fn(&mut SessionSummary)| {
-            let mut s = summary(n, "/b", SessionStatus::Ended {});
+            let mut s = summary(n, "/b", crate::sidebar::model::ended_status());
             f(&mut s);
             Row::Session(s)
         };
@@ -1002,9 +997,13 @@ mod tests {
         let v = view(vec![("/a", vec![window(1, &[agent(1)])])]);
         let f = FocusModel::build(&m, Some(&v), Presentation::default());
         let cards = &f.projects[0].cards;
-        // Shown in a tab, it stays wherever its cwd is.
+        // Shown in a tab, it stays wherever its cwd is; in none, it is
+        // listed in its worktree, with a process or not, until set aside.
         assert_eq!(ls(&cards[0].lines), [L::A(1)]);
-        assert_eq!(ls(&cards[1].lines), [L::D(6), L::D(4), L::D(3)]);
+        assert_eq!(
+            ls(&cards[1].lines),
+            [L::D(6), L::D(5), L::D(4), L::D(3), L::D(2)]
+        );
         // A kept session opens in its own worktree.
         assert_eq!(
             m.selected_worktree(Some(Selection::Agent(sid(4)))),
@@ -1056,7 +1055,7 @@ mod tests {
             with(
                 7,
                 "/b",
-                SessionStatus::Ended {},
+                crate::sidebar::model::ended_status(),
                 cause(AttentionReason::RunLost { interrupt: None }, 70),
             ),
         ]);
@@ -1241,7 +1240,7 @@ mod tests {
         // A finished agent the user hasn't settled keeps it, even ended.
         let ended = Row::Session(SessionSummary {
             effective_attention: done(5),
-            ..summary(2, "/a", SessionStatus::Ended {})
+            ..summary(2, "/a", crate::sidebar::model::ended_status())
         });
         assert_eq!(build(&[ended], None), ["acme"]);
         // Settled and snoozed agents don't, even in a tab.
@@ -1252,8 +1251,14 @@ mod tests {
         ]);
         assert!(build(&set_aside, Some(&tabs)).is_empty());
         assert!(build(&set_aside, None).is_empty());
-        // An ended agent with nothing to keep it doesn't either.
-        assert!(build(&[session(5, "/a", SessionStatus::Ended {})], None).is_empty());
+        // An agent without a process does, as it isn't set aside.
+        assert_eq!(
+            build(
+                &[session(5, "/a", crate::sidebar::model::ended_status())],
+                None
+            ),
+            ["acme"]
+        );
     }
 
     #[test]
@@ -1303,7 +1308,7 @@ mod tests {
             snooze(3, "/a", 10),
             // In no tab, ended, and with nothing else to keep it.
             Row::Session(SessionSummary {
-                status: SessionStatus::Ended {},
+                status: crate::sidebar::model::ended_status(),
                 ..match snooze(4, "/b", 20) {
                     Row::Session(s) => s,
                     _ => unreachable!(),
@@ -1346,7 +1351,7 @@ mod tests {
             // stopping.
             settle(2, SessionStatus::Idle {}, 10),
             // Ended, with a draft that would otherwise keep a line.
-            settle(3, SessionStatus::Ended {}, 20),
+            settle(3, crate::sidebar::model::ended_status(), 20),
             terminal(1, "/a"),
         ]);
         let m = model(&rows);
@@ -1369,7 +1374,7 @@ mod tests {
         let mut rows = project();
         rows.push(Row::Session(SessionSummary {
             draft_preview: Some("kept".into()),
-            ..summary(3, "/a", SessionStatus::Ended {})
+            ..summary(3, "/a", crate::sidebar::model::ended_status())
         }));
         let m = model(&rows);
         let v = view(vec![]);

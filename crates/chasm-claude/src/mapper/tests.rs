@@ -210,6 +210,41 @@ fn approvals_carry_the_allow_rules_claude_offers() {
 }
 
 #[test]
+fn an_answer_that_allows_always_keeps_its_rules() {
+    let rule = json!([{"type": "addRules", "rules": [{"toolName": "Bash",
+        "ruleContent": "cargo test"}], "behavior": "allow", "destination": "session"}]);
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        json!({"type": "control_request", "request_id": "p1", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash",
+            "input": {"command": "cargo test"}}}),
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "p1", "response": {"behavior": "allow",
+            "updatedInput": {"command": "cargo test"}, "updatedPermissions": rule}}}),
+        // An answer to no open request keeps nothing.
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "p9", "response": {"behavior": "allow",
+            "updatedPermissions": rule}}}),
+    ]);
+    assert!(matches!(
+        &events[events.len() - 2],
+        CanonicalEvent::RequestResolved {
+            how: Resolution::Approved { .. },
+            ..
+        }
+    ));
+    assert_eq!(
+        events.last(),
+        Some(&CanonicalEvent::RulesAllowed {
+            rules: vec![PermissionRule {
+                tool: "Bash".into(),
+                content: Some("cargo test".into()),
+            }],
+        })
+    );
+}
+
+#[test]
 fn a_malformed_allow_rule_voids_the_offer() {
     let rules = |suggestions: Value| {
         let events = decode(&[

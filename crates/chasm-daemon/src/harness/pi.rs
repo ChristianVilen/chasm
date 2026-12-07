@@ -924,6 +924,7 @@ mod tests {
                     resume,
                     fork_at: None,
                     ask_approvals: false,
+                    allow_rules: &[],
                 },
             )
         };
@@ -973,6 +974,7 @@ mod tests {
                 resume: Some("abc"),
                 fork_at: Some(ForkAt::Reply("x")),
                 ask_approvals: false,
+                allow_rules: &[],
             },
         );
         assert!(fork.is_err());

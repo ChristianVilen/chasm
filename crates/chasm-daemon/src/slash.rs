@@ -301,6 +301,7 @@ fn list(
         resume: None,
         fork_at: None,
         ask_approvals: false,
+        allow_rules: &[],
     };
     let argv = match driver.argv(&env, &paths.data_dir, launch) {
         Ok(argv) => argv,

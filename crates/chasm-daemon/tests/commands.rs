@@ -4414,10 +4414,16 @@ fn an_idle_run_is_stopped_and_the_next_prompt_resumes_it() {
             }
         )
     });
-    app.wait("the row to show the session idle", |app| {
+    app.wait("the row to show the session stopped while idle", |app| {
         app.summary(index, session).is_some_and(|s| {
-            s.status == chasm_protocol::SessionStatus::Idle {}
-                && s.stop.is_none()
+            matches!(
+                s.status,
+                chasm_protocol::SessionStatus::Ended {
+                    outcome: chasm_model::RunOutcome::IdleStopped {},
+                    stopped: false,
+                    ..
+                }
+            ) && s.stop.is_none()
                 && s.effective_attention
                     .as_ref()
                     .is_none_or(|a| a.reason == chasm_protocol::AttentionReason::TurnCompleted {})
@@ -4633,7 +4639,8 @@ fn an_idle_stop_keeps_its_rows_time_across_a_restart_without_a_cache() {
         app.wait(what, |app| {
             app.summary(index, session).is_some_and(|s| {
                 got = s.last_activity_ms;
-                s.status == chasm_protocol::SessionStatus::Idle {} && want.is_none_or(|w| w == got)
+                matches!(s.status, chasm_protocol::SessionStatus::Ended { .. })
+                    && want.is_none_or(|w| w == got)
             })
         });
         got

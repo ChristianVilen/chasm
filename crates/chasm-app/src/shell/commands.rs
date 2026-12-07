@@ -71,7 +71,7 @@ impl Shell {
                     .then(|| "No project to create a worktree in.".into())
             }
             Cmd::NextAttention => {
-                let agents = self.model.agents().chain(&self.model.ended);
+                let agents = self.model.agents().chain(&self.model.settled);
                 let step = traversal::step(&mut None, agents, self.selected());
                 matches!(step, Step::Empty).then(|| NOTHING_NEEDS_YOU.into())
             }
