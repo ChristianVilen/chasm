@@ -314,6 +314,7 @@ impl Daemon {
                 Err(e) => eprintln!("chasmd: cannot adopt sessions and terminals into layouts: {e}"),
             }
         }
+        let steps = rewind::left(&self.shared);
         let mut st = self.shared.state();
         st.errors.extend(errors);
         st.recovered = true;
@@ -323,7 +324,7 @@ impl Daemon {
         self.shared.publish(GlobalMsg::Phase);
         // Once the runs are recovered: a rewind's step waits for its run
         // to have ended, and checks the other sessions there.
-        rewind::recover(&self.shared);
+        rewind::recover(&self.shared, steps);
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
         prune::spawn(Arc::downgrade(&self.shared));

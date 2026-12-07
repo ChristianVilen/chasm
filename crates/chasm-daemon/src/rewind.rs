@@ -1000,21 +1000,24 @@ fn ended(shared: &Shared, session: &str, run: RunSeq) -> Result<(), String> {
     }
 }
 
-/// Takes up the file steps a previous chasmd left: a rewind's is finished,
-/// as it was acknowledged; an undo's is rolled back, as it wasn't.
-pub(crate) fn recover(shared: &Arc<Shared>) {
+/// The file steps a previous chasmd left, read before this one admits
+/// actions, so none of its own is taken for one.
+pub(crate) fn left(shared: &Shared) -> Vec<Step> {
     let steps: rusqlite::Result<Vec<Step>> = shared.with_db(|db| {
         db.prepare(&format!("SELECT {STEP_COLUMNS} FROM rewind_files"))?
             .query_map([], step_row)?
             .collect()
     });
-    let steps = match steps {
-        Ok(steps) => steps,
-        Err(e) => {
-            eprintln!("chasmd: cannot read the rewinds under way: {e}");
-            return;
-        }
-    };
+    steps.unwrap_or_else(|e| {
+        eprintln!("chasmd: cannot read the rewinds under way: {e}");
+        Vec::new()
+    })
+}
+
+/// Takes up the file `steps` a previous chasmd left ([`left`]): a rewind's
+/// is finished, as it was acknowledged; an undo's is rolled back, as it
+/// wasn't.
+pub(crate) fn recover(shared: &Arc<Shared>, steps: Vec<Step>) {
     for step in steps {
         match step.undo {
             true => roll_back(shared, &step),
