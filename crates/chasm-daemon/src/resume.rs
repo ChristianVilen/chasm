@@ -220,7 +220,8 @@ fn resume_from(
         }
         None if rewound == Some(Continue::Afresh) => (
             Check::Match,
-            "the session was rewound to its first prompt; the new run opens a session".to_owned(),
+            "the session was rewound to where the agent starts afresh; the new run opens a session"
+                .to_owned(),
             None,
         ),
         Some(sid) if let Some(fork) = &fork => {
