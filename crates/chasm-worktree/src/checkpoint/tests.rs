@@ -236,3 +236,28 @@ fn restore_refuses_to_overwrite_a_file_ignored_since() {
     );
     assert_eq!(read(dir, "local.env").as_deref(), Some("private\n"));
 }
+
+/// A path whose file is as it was but is staged differently changes too:
+/// the restore puts the index back.
+#[test]
+fn preview_counts_a_path_only_staged_differently() {
+    let tmp = repo();
+    let dir = tmp.path();
+    let cp = capture(&tools(), dir, REF, 1_000).unwrap();
+    // Staged since, with the file itself back as it was.
+    write(dir, "a.txt", "a staged since\n");
+    git(dir, &["add", "a.txt"]);
+    write(dir, "a.txt", "a unstaged\n");
+    // Changed in both.
+    write(dir, "b.txt", "b2\n");
+    git(dir, &["add", "b.txt"]);
+
+    let preview = preview(&tools(), dir, &cp).unwrap();
+    assert_eq!(
+        preview.paths,
+        vec![('M', "a.txt".to_owned()), ('M', "b.txt".to_owned())]
+    );
+    restore(&tools(), dir, &cp, "refs/chasm/checkpoints/s/undo-1", 2_000).unwrap();
+    assert_eq!(git(dir, &["cat-file", "-p", ":a.txt"]), "a staged\n");
+    assert_eq!(read(dir, "a.txt").as_deref(), Some("a unstaged\n"));
+}

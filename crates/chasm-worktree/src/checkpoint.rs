@@ -299,8 +299,9 @@ pub fn load(tools: &Tools, dir: &Path, reference: &str) -> Result<Option<Checkpo
 /// What restoring a checkpoint would change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preview {
-    /// `(status, path)`: `M` rewritten, `D` deleted (made since), `A`
-    /// written back (deleted since), relative to the worktree's top.
+    /// `(status, path)`: `M` rewritten or only staged differently, `D`
+    /// deleted (made since), `A` written back (deleted since), relative to
+    /// the worktree's top, in path order.
     pub paths: Vec<(char, String)>,
     /// Commits HEAD has gained since the checkpoint; they stay.
     pub commits_since: u64,
@@ -317,28 +318,15 @@ pub fn preview(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<Pre
         return Err(Unavailable::Conflicted { paths });
     }
     let scratch = Scratch::new(tools, &top)?;
-    let (_, now) = scratch.trees(tools)?;
-    let out = git::run(
-        tools,
-        &top,
-        [
-            "diff-tree",
-            "-r",
-            "-z",
-            "--no-renames",
-            "--name-status",
-            &now,
-            &checkpoint.work_tree,
-        ],
-    )?;
-    let out = String::from_utf8_lossy(&out);
-    let mut fields = out.split('\0').filter(|f| !f.is_empty());
-    let mut changed = Vec::new();
-    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-        // Seen from now: a path the checkpoint lacks is deleted, one only
-        // it has is written back.
-        let status = status.chars().next().unwrap_or('M');
-        changed.push((status, path.to_owned()));
+    let (index_now, work_now) = scratch.trees(tools)?;
+    // A path only staged differently still changes: the index goes back
+    // too. The files' own change, if any, is the one shown.
+    let mut changed: std::collections::BTreeMap<String, char> =
+        (diff(tools, &top, &work_now, &checkpoint.work_tree)?.into_iter())
+            .map(|(status, path)| (path, status))
+            .collect();
+    for (_, path) in diff(tools, &top, &index_now, &checkpoint.index_tree)? {
+        changed.entry(path).or_insert('M');
     }
     let head = git::commit(tools, &top, "HEAD")?;
     let (commits_since, head_elsewhere) = match (&checkpoint.head, &head) {
@@ -364,10 +352,41 @@ pub fn preview(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<Pre
         _ => (0, false),
     };
     Ok(Preview {
-        paths: changed,
+        paths: changed
+            .into_iter()
+            .map(|(path, status)| (status, path))
+            .collect(),
         commits_since,
         head_elsewhere,
     })
+}
+
+/// The paths that differ from tree `from` to tree `to`, with how: `M`
+/// changed, `D` only in `from`, `A` only in `to`.
+fn diff(tools: &Tools, top: &Path, from: &str, to: &str) -> Result<Vec<(char, String)>, String> {
+    if from == to {
+        return Ok(Vec::new());
+    }
+    let out = git::run(
+        tools,
+        top,
+        [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--name-status",
+            from,
+            to,
+        ],
+    )?;
+    let out = String::from_utf8_lossy(&out);
+    let mut fields = out.split('\0').filter(|f| !f.is_empty());
+    let mut changed = Vec::new();
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        changed.push((status.chars().next().unwrap_or('M'), path.to_owned()));
+    }
+    Ok(changed)
 }
 
 /// Puts the files of the worktree `dir` is in back to `checkpoint`,
