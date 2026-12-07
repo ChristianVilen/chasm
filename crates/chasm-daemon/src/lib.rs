@@ -528,6 +528,11 @@ fn kill_point(name: &str) {
         eprintln!("chasmd: killed at {name}");
         // SAFETY: a signal to this process.
         unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+        // The signal may land after kill returns: nothing more of this
+        // thread runs meanwhile.
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
     }
 }
 
