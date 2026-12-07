@@ -798,7 +798,7 @@ pub fn fit_pips(required: &[bool], room: f32, marker: impl Fn(usize) -> f32) -> 
 /// or in `family`.
 /// `text`'s width at `size`, in pixels at the design's text size, as the
 /// sidebar's widths are written.
-fn text_width(
+pub(crate) fn text_width(
     window: &Window,
     text: &str,
     size: gpui::Rems,

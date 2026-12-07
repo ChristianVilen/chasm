@@ -10,6 +10,7 @@ use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*, px};
 
 use super::ChatView;
+use super::foot::{PillText, Squeeze, next_note};
 use crate::icons::{Icon, icon};
 use crate::style;
 
@@ -107,11 +108,10 @@ impl ChatView {
         SettingView::of(reported, self.facts.as_ref().and_then(|f| f.effort.clone()))
     }
 
-    /// The mode pill, for a harness with modes.
-    pub(super) fn mode_pill(&self, enabled: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    /// What the mode pill says, for a harness with modes.
+    pub(super) fn mode_text(&self, cx: &gpui::App) -> Option<PillText> {
         let facts = self.facts.as_ref()?;
-        let modes = facts.harness.modes();
-        if modes.is_empty() {
+        if facts.harness.modes().is_empty() {
             return None;
         }
         let view = self.mode_view(cx);
@@ -119,6 +119,26 @@ impl ChatView {
             .now
             .as_deref()
             .map_or_else(|| mode_label(AgentMode::Default).to_owned(), reported_label);
+        Some(PillText {
+            short: label.split(' ').next().unwrap_or_default().to_owned(),
+            label,
+            note: (view.next.as_deref()).map(|m| next_note(&reported_label(m).to_lowercase())),
+        })
+    }
+
+    /// The mode pill, for a harness with modes.
+    pub(super) fn mode_pill(
+        &self,
+        enabled: bool,
+        squeeze: Squeeze,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if squeeze >= Squeeze::NoMode {
+            return None;
+        }
+        let text = self.mode_text(cx)?;
+        let modes = self.facts.as_ref()?.harness.modes();
+        let view = self.mode_view(cx);
         let checked = view
             .next
             .as_deref()
@@ -137,16 +157,16 @@ impl ChatView {
             .collect();
         let pill = Pill {
             setting: Setting::Mode,
-            label,
-            next: view.next.map(|m| reported_label(&m).to_lowercase()),
+            label: text.shown(squeeze, Squeeze::Mode).to_owned(),
+            note: text.note(squeeze).map(str::to_owned),
             choices: items,
             choose: Self::set_agent_mode,
         };
         Some(self.setting_pill(pill, enabled, cx))
     }
 
-    /// The effort pill, for a harness with efforts.
-    pub(super) fn effort_pill(&self, enabled: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The efforts the next turn can take, if any.
+    fn efforts(&self, cx: &gpui::App) -> Option<Vec<String>> {
         let facts = self.facts.as_ref()?;
         let efforts: Vec<String> = if facts.harness.caps().reported_models {
             // The efforts of the model the next turn takes.
@@ -161,14 +181,38 @@ impl ChatView {
                 .map(|e| (*e).to_owned())
                 .collect()
         };
-        if efforts.is_empty() {
+        (!efforts.is_empty()).then_some(efforts)
+    }
+
+    /// What the effort pill says, for a harness with efforts.
+    pub(super) fn effort_text(&self, cx: &gpui::App) -> Option<PillText> {
+        self.efforts(cx)?;
+        let view = self.effort_view(cx);
+        let (label, short) = match &view.now {
+            Some(e) => (format!("{} effort", effort_label(e)), effort_label(e)),
+            None => ("Default effort".to_owned(), "Effort".to_owned()),
+        };
+        Some(PillText {
+            label,
+            short,
+            note: (view.next.as_deref())
+                .map(|e| next_note(&format!("{} effort", effort_label(e).to_lowercase()))),
+        })
+    }
+
+    /// The effort pill, for a harness with efforts.
+    pub(super) fn effort_pill(
+        &self,
+        enabled: bool,
+        squeeze: Squeeze,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if squeeze >= Squeeze::NoEffort {
             return None;
         }
+        let efforts = self.efforts(cx)?;
+        let text = self.effort_text(cx)?;
         let view = self.effort_view(cx);
-        let label = match &view.now {
-            Some(e) => format!("{} effort", effort_label(e)),
-            None => "Default effort".to_owned(),
-        };
         let checked = view.next.as_ref().or(view.now.as_ref());
         let items = efforts
             .into_iter()
@@ -180,10 +224,8 @@ impl ChatView {
             .collect();
         let pill = Pill {
             setting: Setting::Effort,
-            label,
-            next: view
-                .next
-                .map(|e| format!("{} effort", effort_label(&e).to_lowercase())),
+            label: text.shown(squeeze, Squeeze::Effort).to_owned(),
+            note: text.note(squeeze).map(str::to_owned),
             choices: items,
             choose: Self::set_effort,
         };
@@ -199,7 +241,7 @@ impl ChatView {
         let Pill {
             setting,
             label,
-            next,
+            note,
             choices,
             choose,
         } = pill;
@@ -280,12 +322,12 @@ impl ChatView {
             )
             .with_priority(1)
         });
-        let note = next.map(|next| {
+        let note = note.map(|note| {
             div()
                 .flex_none()
                 .text_size(style::size::S11_5)
                 .text_color(style::faint())
-                .child(format!("→ {next} from the next turn"))
+                .child(note)
         });
         div()
             .flex_none()
@@ -361,7 +403,8 @@ impl ChatView {
 struct Pill<A> {
     setting: Setting,
     label: String,
-    next: Option<String>,
+    /// What the next turn takes, as the note after the pill says it.
+    note: Option<String>,
     choices: Vec<MenuItem<A>>,
     choose: fn(&mut ChatView, A, &mut Context<ChatView>),
 }

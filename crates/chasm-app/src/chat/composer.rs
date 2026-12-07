@@ -30,6 +30,7 @@ use gpui::{
 };
 
 use super::completion::{self, Choice, Entry, Kind, Trigger};
+use super::foot::{self, PillText, Squeeze};
 use super::mentions;
 use super::recall;
 use super::ui::{Cap, kbd};
@@ -1127,6 +1128,7 @@ impl ChatView {
                     }
                 })
         });
+        let squeeze = self.foot_squeeze(self.run_alive(cx), window, cx);
         let editor_box = composer_box(
             div()
                 .flex()
@@ -1143,14 +1145,15 @@ impl ChatView {
                 self.live_ref(cx).map(|l| &l.state),
                 harness,
                 false,
-                self.model_pill(can_act, false, cx),
+                self.model_pill(can_act, false, squeeze, cx),
                 [
-                    self.mode_pill(can_act, cx),
-                    self.effort_pill(can_act, cx),
-                    self.approvals_pill(self.run_alive(cx), can_act, cx),
+                    self.mode_pill(can_act, squeeze, cx),
+                    self.effort_pill(can_act, squeeze, cx),
+                    self.approvals_pill(self.run_alive(cx), can_act, squeeze, cx),
                 ],
                 hint,
                 foot_action,
+                self.foot_room.track(cx.entity_id()),
             ),
         )
         .when(focused, |b| {
@@ -1241,7 +1244,8 @@ impl ChatView {
     /// A read-only chat's composer, dimmed and inert (`.apv-comp`): the
     /// draft or a placeholder, and what the session waits on. A click
     /// anywhere in the pane makes the chat the active one.
-    pub(super) fn composer_preview(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn composer_preview(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let squeeze = self.foot_squeeze(self.run_alive(cx), window, cx);
         let live = self.live_ref(cx);
         let running = Turn::of(live).running.is_some();
         let strip = live.and_then(|l| self.task_strip(&l.state, true, cx));
@@ -1302,14 +1306,15 @@ impl ChatView {
                     live.map(|l| &l.state),
                     self.harness(),
                     true,
-                    self.model_pill(false, true, cx),
+                    self.model_pill(false, true, squeeze, cx),
                     [
-                        self.mode_pill(false, cx),
-                        self.effort_pill(false, cx),
-                        self.approvals_pill(self.run_alive(cx), false, cx),
+                        self.mode_pill(false, squeeze, cx),
+                        self.effort_pill(false, squeeze, cx),
+                        self.approvals_pill(self.run_alive(cx), false, squeeze, cx),
                     ],
                     status,
                     action.into_any_element(),
+                    self.foot_room.track(cx.entity_id()),
                 ),
             ))
             .into_any_element()
@@ -1335,20 +1340,18 @@ impl ChatView {
         &self,
         running: bool,
         enabled: bool,
+        squeeze: Squeeze,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
-        let (now, next) = match facts.run_approvals {
-            Some(was) if running => (was, Some(facts.approvals)),
-            _ => (facts.approvals, None),
+        let (now, _) = approvals_now(facts, running);
+        let text = self.approvals_text(running, cx)?;
+        let in_turn = self.in_turn(cx);
+        let glyph = match now {
+            ApprovalMode::Ask => Icon::Shield,
+            ApprovalMode::Skip => Icon::ShieldOff,
         };
-        let in_turn = self
-            .live_ref(cx)
-            .is_some_and(|l| matches!(l.state.turn, chasm_model::TurnState::Running { .. }));
-        let (glyph, label) = match now {
-            ApprovalMode::Ask => (Icon::Shield, "Asks for approvals"),
-            ApprovalMode::Skip => (Icon::ShieldOff, "Skips approvals"),
-        };
+        let label = text.shown(squeeze, Squeeze::Approvals).to_owned();
         let name = facts.harness.as_str();
         let tip = SharedString::from(format!(
             "Whether {name} asks before running commands and edits"
@@ -1461,17 +1464,12 @@ impl ChatView {
             )
             .with_priority(1)
         });
-        let note = next.map(|next| {
+        let note = text.note(squeeze).map(|note| {
             div()
                 .flex_none()
                 .text_size(style::size::S11_5)
                 .text_color(style::faint())
-                .child(match (next, in_turn) {
-                    (ApprovalMode::Ask, true) => "→ asks after this turn",
-                    (ApprovalMode::Skip, true) => "→ skips after this turn",
-                    (ApprovalMode::Ask, false) => "→ restarting to ask",
-                    (ApprovalMode::Skip, false) => "→ restarting to skip",
-                })
+                .child(note.to_owned())
         });
         Some(
             div()
@@ -1490,26 +1488,65 @@ impl ChatView {
         )
     }
 
-    /// The session's model, with a menu to choose the one its next turns
-    /// use if `enabled` and the harness has a choice; the choice the agent
-    /// hasn't taken yet follows it. Nothing for a harness that reports no
-    /// model and has no choice.
-    fn model_pill(&self, enabled: bool, inert: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    /// Whether the agent is in a turn.
+    fn in_turn(&self, cx: &App) -> bool {
+        self.live_ref(cx)
+            .is_some_and(|l| matches!(l.state.turn, chasm_model::TurnState::Running { .. }))
+    }
+
+    /// What the approvals pill says, for a harness that can switch.
+    pub(super) fn approvals_text(&self, running: bool, cx: &App) -> Option<PillText> {
+        let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
+        let (now, next) = approvals_now(facts, running);
+        let (label, short) = match now {
+            ApprovalMode::Ask => ("Asks for approvals", "Asks"),
+            ApprovalMode::Skip => ("Skips approvals", "Skips"),
+        };
+        let note = next.map(|next| match (next, self.in_turn(cx)) {
+            (ApprovalMode::Ask, true) => "→ asks after this turn",
+            (ApprovalMode::Skip, true) => "→ skips after this turn",
+            (ApprovalMode::Ask, false) => "→ restarting to ask",
+            (ApprovalMode::Skip, false) => "→ restarting to skip",
+        });
+        Some(PillText {
+            label: label.to_owned(),
+            short: short.to_owned(),
+            note: note.map(str::to_owned),
+        })
+    }
+
+    /// What the model pill shows, and whether it opens a menu; nothing
+    /// for a harness that reports no model and has no choice.
+    pub(super) fn model_view(&self, cx: &App) -> Option<(meta::ModelView, bool)> {
         let harness = self.harness();
         let choosable = harness.caps().model_picker && self.facts.is_some();
         let state = self.live_ref(cx).map(|l| &l.state);
         let reported = state.and_then(|s| s.model.clone());
-        let ran = state
-            .and_then(|s| s.model_call.as_ref())
-            .and_then(|c| c.model.clone());
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
         let listed = state.map_or(&[][..], |s| &s.models[..]);
         let view = meta::ModelView::of(harness, listed, reported.as_deref(), chosen.as_deref());
         // An agent that lists its own models has no choice until it does.
         let choosable = choosable && (!harness.caps().reported_models || !listed.is_empty());
-        if view.now.is_none() && !choosable {
-            return None;
-        }
+        (view.now.is_some() || choosable).then_some((view, choosable))
+    }
+
+    /// The session's model, with a menu to choose the one its next turns
+    /// use if `enabled` and the harness has a choice; the choice the agent
+    /// hasn't taken yet follows it, unless `squeeze` drops notes.
+    fn model_pill(
+        &self,
+        enabled: bool,
+        inert: bool,
+        squeeze: Squeeze,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let harness = self.harness();
+        let (view, choosable) = self.model_view(cx)?;
+        let state = self.live_ref(cx).map(|l| &l.state);
+        let ran = state
+            .and_then(|s| s.model_call.as_ref())
+            .and_then(|c| c.model.clone());
+        let listed = state.map_or(&[][..], |s| &s.models[..]);
         let enabled = enabled && choosable;
         let pill = meta::model_pill(harness, view.now, ran.as_deref(), choosable, inert).when(
             enabled,
@@ -1594,16 +1631,18 @@ impl ChatView {
             )
             .with_priority(1)
         });
-        let next = view.next.map(|next| {
-            div()
-                .flex_none()
-                .text_size(style::size::S11_5)
-                .text_color(style::faint())
-                .child(format!("→ {next} from the next turn"))
-        });
+        let next = (view.next.as_deref())
+            .filter(|_| squeeze < Squeeze::Notes)
+            .map(|next| {
+                div()
+                    .flex_none()
+                    .text_size(style::size::S11_5)
+                    .text_color(style::faint())
+                    .child(foot::next_note(next))
+            });
         Some(
             div()
-                .min_w_0()
+                .min_w(style::r(foot::model_min(choosable)))
                 .flex()
                 .items_center()
                 .gap(style::space::S6)
@@ -1768,6 +1807,7 @@ fn foot(
     settings: [Option<AnyElement>; 3],
     hint: Option<AnyElement>,
     action: AnyElement,
+    room: impl IntoElement,
 ) -> Div {
     div()
         .h(style::height::H30)
@@ -1782,17 +1822,32 @@ fn foot(
         .whitespace_nowrap()
         .child(
             div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
                 .gap(style::space::S4)
+                .overflow_hidden()
                 .children(model)
-                .children(settings.into_iter().flatten()),
+                .children(settings.into_iter().flatten())
+                .child(room),
         )
         .children(state.and_then(|s| meta::context_ring(s, harness, inert)))
         .children(hint)
         .child(action)
+}
+
+/// The approvals mode in force, and the one to come while a running
+/// agent hasn't taken it.
+fn approvals_now(
+    facts: &super::facts::Facts,
+    running: bool,
+) -> (ApprovalMode, Option<ApprovalMode>) {
+    match facts.run_approvals {
+        Some(was) if running => (was, Some(facts.approvals)),
+        _ => (facts.approvals, None),
+    }
 }
 
 fn hint_text(text: impl Into<SharedString>, tone: gpui::Rgba) -> AnyElement {

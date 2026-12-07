@@ -109,12 +109,12 @@ pub(super) fn model_pill(
         .rounded(style::radius::R5)
         .text_size(style::size::S12)
         .text_color(style::muted())
-        .child(crate::harness::mark(
+        .child(div().flex_none().flex().child(crate::harness::mark(
             harness,
             style::icon::I14,
             style::muted(),
             1.,
-        ))
+        )))
         .child(
             div()
                 .min_w_0()
@@ -123,7 +123,11 @@ pub(super) fn model_pill(
                 .child(name.unwrap_or_else(|| "Model".to_owned())),
         )
         .when(menu, |pill| {
-            pill.child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
+            pill.child(
+                icon(Icon::ChevronDown, style::r(10.))
+                    .flex_none()
+                    .text_color(style::faint()),
+            )
         })
         .when(!inert, |pill| {
             pill.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))

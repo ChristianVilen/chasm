@@ -21,6 +21,7 @@ mod diff;
 mod dock;
 mod facts;
 pub mod find;
+mod foot;
 mod markdown;
 mod mentions;
 mod meta;
@@ -89,6 +90,8 @@ pub struct ChatView {
     approvals_menu: bool,
     /// The model menu is open.
     model_menu: bool,
+    /// The composer foot's room for its pills.
+    foot_room: foot::Room,
     /// The mode or effort menu that is open.
     setting_menu: Option<settings::Setting>,
     /// The composer's walk through earlier prompts.
@@ -292,6 +295,7 @@ impl ChatView {
             forms: HashMap::new(),
             approvals_menu: false,
             model_menu: false,
+            foot_room: foot::Room::default(),
             setting_menu: None,
             recall: recall::Recall::default(),
             completing: composer::Completing::default(),
@@ -887,7 +891,7 @@ impl Render for ChatView {
                         cx.emit(FocusRequested);
                     }
                 }))
-                .child(self.composer_preview(cx)),
+                .child(self.composer_preview(window, cx)),
         };
         // A cached chat keeps its ink while its host draws again without
         // it, and its own drawing leaves its host's ink alone.

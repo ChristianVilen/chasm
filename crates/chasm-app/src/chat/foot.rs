@@ -1,0 +1,229 @@
+//! How the composer's foot fits a narrow pane. Its pills give up text in
+//! a set order, each step with those before it, until the row holds
+//! them: first the notes on what the next turn takes, then the effort's,
+//! the mode's and the approvals' labels, each for a short one, then the
+//! effort pill and the mode pill (⇧⇥ still steps through the modes). Past
+//! the last step the model's name is cut short; its mark and chevron
+//! stay.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{App, Bounds, EntityId, FontWeight, IntoElement, Pixels, Window, canvas, prelude::*};
+
+use super::ChatView;
+use crate::style;
+
+/// What the foot's pills give up, in order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Squeeze {
+    /// Everything shows.
+    #[default]
+    None,
+    /// The "→ … from the next turn" notes go.
+    Notes,
+    /// The effort pill says "High", not "High effort".
+    Effort,
+    /// The mode pill says "Plan", not "Plan mode".
+    Mode,
+    /// The approvals pill says "Asks", not "Asks for approvals".
+    Approvals,
+    /// The effort pill goes.
+    NoEffort,
+    /// The mode pill goes.
+    NoMode,
+}
+
+const STEPS: [Squeeze; 6] = [
+    Squeeze::Notes,
+    Squeeze::Effort,
+    Squeeze::Mode,
+    Squeeze::Approvals,
+    Squeeze::NoEffort,
+    Squeeze::NoMode,
+];
+
+/// A pill's text: its label, the shorter one it gives way to, and the
+/// note on what the next turn takes, if any.
+pub(super) struct PillText {
+    pub label: String,
+    pub short: String,
+    pub note: Option<String>,
+}
+
+/// The pills' sides, chevron and gap, in design px; the approvals pill
+/// has its shield and a gap more.
+const SETTING_CHROME: f32 = 6. + 6. + 5. + 10.;
+const APPROVALS_CHROME: f32 = SETTING_CHROME + 12. + 5.;
+/// The model pill's sides, less its negative margin, mark and gap.
+const MODEL_CHROME: f32 = 6. + 6. - 6. + 14. + 5.;
+/// The model pill's chevron, and its gap, when it opens a menu.
+const MODEL_MENU: f32 = 5. + 10.;
+/// The narrowest the model pill gets, its name cut away: its mark and,
+/// with a menu, its chevron.
+pub(super) fn model_min(menu: bool) -> f32 {
+    MODEL_CHROME + if menu { MODEL_MENU } else { 0. }
+}
+
+/// Between a pill and its note, and between pills.
+const NOTE_GAP: f32 = 6.;
+const PILL_GAP: f32 = 4.;
+
+/// The least squeeze that fits pills `need` design px wide in `room`,
+/// `savings` being what each step gives back, in order. The last step
+/// when none fits: what is left, the model's name gives up.
+pub(super) fn squeeze(room: f32, need: f32, savings: [f32; 6]) -> Squeeze {
+    if need <= room {
+        return Squeeze::None;
+    }
+    let mut need = need;
+    for (step, saving) in STEPS.into_iter().zip(savings) {
+        need -= saving;
+        if need <= room {
+            return step;
+        }
+    }
+    Squeeze::NoMode
+}
+
+impl PillText {
+    /// Its label as `squeeze` leaves it, for the pill of `step`.
+    pub fn shown(&self, squeeze: Squeeze, step: Squeeze) -> &str {
+        if squeeze >= step {
+            &self.short
+        } else {
+            &self.label
+        }
+    }
+
+    /// Its note, unless `squeeze` drops notes.
+    pub fn note(&self, squeeze: Squeeze) -> Option<&str> {
+        self.note.as_deref().filter(|_| squeeze < Squeeze::Notes)
+    }
+}
+
+/// The note on what the next turn takes, `next`.
+pub(super) fn next_note(next: &str) -> String {
+    format!("→ {next} from the next turn")
+}
+
+/// The foot row's room for its pills, in design px, as last laid out.
+#[derive(Clone, Default)]
+pub(super) struct Room(Rc<Cell<Option<f32>>>);
+
+impl Room {
+    /// Records the row's room as it is laid out, drawing `view` again
+    /// when it changed.
+    pub fn track(&self, view: EntityId) -> impl IntoElement {
+        let room = self.0.clone();
+        canvas(
+            move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                let zoom = window.rem_size() / chasm_ui::tokens::REM;
+                let width = f32::from(bounds.size.width) / zoom;
+                if room.replace(Some(width)) != Some(width) {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+impl ChatView {
+    /// How much the foot's pills give up to fit the room they had last
+    /// frame; nothing before the foot is laid out.
+    pub(super) fn foot_squeeze(&self, running: bool, window: &Window, cx: &App) -> Squeeze {
+        let Some(room) = self.foot_room.0.get() else {
+            return Squeeze::None;
+        };
+        let width = |text: &str, size| {
+            crate::sidebar::text_width(window, text, size, FontWeight::NORMAL, None).ceil()
+        };
+        let mut need = 0.;
+        let mut pills: usize = 0;
+        let mut savings = [0.; 6];
+        let mut note = |note: Option<&str>, need: &mut f32| {
+            if let Some(note) = note {
+                let w = NOTE_GAP + width(note, style::size::S11_5);
+                *need += w;
+                savings[0] += w;
+            }
+        };
+        if let Some((view, menu)) = self.model_view(cx) {
+            pills += 1;
+            let name = view.now.as_deref().unwrap_or("Model");
+            need += MODEL_CHROME + width(name, style::size::S12);
+            if menu {
+                need += MODEL_MENU;
+            }
+            note(view.next.as_deref().map(next_note).as_deref(), &mut need);
+        }
+        // Each with the step that shortens it and the one that hides it.
+        let settings = [
+            (1, Some(4), self.effort_text(cx), SETTING_CHROME),
+            (2, Some(5), self.mode_text(cx), SETTING_CHROME),
+            (3, None, self.approvals_text(running, cx), APPROVALS_CHROME),
+        ];
+        let mut shorter = [0.; 6];
+        for (step, hide, text, chrome) in settings {
+            let Some(text) = text else { continue };
+            pills += 1;
+            let label = width(&text.label, style::size::S12);
+            let short = width(&text.short, style::size::S12);
+            need += chrome + label;
+            shorter[step] = label - short;
+            if let Some(hide) = hide {
+                shorter[hide] = PILL_GAP + chrome + short;
+            }
+            note(text.note.as_deref(), &mut need);
+        }
+        for (saving, more) in savings.iter_mut().zip(shorter) {
+            *saving += more;
+        }
+        need += PILL_GAP * pills.saturating_sub(1) as f32;
+        squeeze(room, need, savings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pills_give_up_text_in_order_until_they_fit() {
+        // Notes 40, effort 30, mode 20, approvals 10; hiding the effort
+        // pill 60 more, the mode pill 50.
+        let savings = [40., 30., 20., 10., 60., 50.];
+        let need = 300.;
+        assert_eq!(squeeze(300., need, savings), Squeeze::None);
+        assert_eq!(squeeze(299., need, savings), Squeeze::Notes);
+        assert_eq!(squeeze(260., need, savings), Squeeze::Notes);
+        assert_eq!(squeeze(259., need, savings), Squeeze::Effort);
+        assert_eq!(squeeze(230., need, savings), Squeeze::Effort);
+        assert_eq!(squeeze(210., need, savings), Squeeze::Mode);
+        assert_eq!(squeeze(200., need, savings), Squeeze::Approvals);
+        assert_eq!(squeeze(140., need, savings), Squeeze::NoEffort);
+        assert_eq!(squeeze(90., need, savings), Squeeze::NoMode);
+        // Short of room even then, the model's name gives up the rest.
+        assert_eq!(squeeze(20., need, savings), Squeeze::NoMode);
+        // A step that gives nothing back, as with no note, is passed over.
+        let savings = [0., 30., 20., 10., 60., 50.];
+        assert_eq!(squeeze(270., need, savings), Squeeze::Effort);
+    }
+
+    #[test]
+    fn a_squeezed_pill_shows_its_short_label_and_no_note() {
+        let text = PillText {
+            label: "Plan mode".into(),
+            short: "Plan".into(),
+            note: Some("→ default mode from the next turn".into()),
+        };
+        assert_eq!(text.shown(Squeeze::Notes, Squeeze::Mode), "Plan mode");
+        assert!(text.note(Squeeze::None).is_some());
+        assert!(text.note(Squeeze::Notes).is_none());
+        assert_eq!(text.shown(Squeeze::Mode, Squeeze::Mode), "Plan");
+        assert_eq!(text.shown(Squeeze::Approvals, Squeeze::Mode), "Plan");
+    }
+}
