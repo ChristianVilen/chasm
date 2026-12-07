@@ -9,11 +9,9 @@
 # target/fixtures' lock. The build matches cargo_bin's: the package alone,
 # so features unify as in that package.
 #
-# With CHASM_TEST_BIN_DIR set, the binary is taken from that directory
-# instead. `just check` sets it to its own test build's output, which holds
-# every default member's binaries, built in that run with the workspace's
-# unified features; tests of a package already run that package's binaries
-# from there.
+# scripts/nextest, which the gates and `just check-pkg` run, builds the
+# fixtures itself and sets their variables, so there this script does
+# nothing.
 set -euo pipefail
 
 package=$1 bin=$2 var=$3
@@ -21,16 +19,6 @@ package=$1 bin=$2 var=$3
 
 # A path the caller chose wins, as in cargo_bin.
 if [[ -n "${!var:-}" ]]; then
-  exit 0
-fi
-
-if [[ -n "${CHASM_TEST_BIN_DIR:-}" ]]; then
-  exe="$(cd "$CHASM_TEST_BIN_DIR" && pwd -P)/$bin"
-  if [[ ! -x "$exe" ]]; then
-    echo "error: $exe is missing; CHASM_TEST_BIN_DIR must hold this run's build" >&2
-    exit 1
-  fi
-  echo "$var=$exe" >>"$NEXTEST_ENV"
   exit 0
 fi
 

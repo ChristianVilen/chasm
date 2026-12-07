@@ -16,7 +16,7 @@ base=$(git merge-base HEAD "${1:-${CHASM_CHECK_BASE:-main}}")
 } | while IFS= read -r path; do
   case $path in
     Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/* | .config/* | \
-      vendor/* | scripts/build-test-fixture)
+      vendor/* | scripts/build-test-fixture | scripts/nextest | scripts/nextest.py)
       echo all
       ;;
     crates/*/*)

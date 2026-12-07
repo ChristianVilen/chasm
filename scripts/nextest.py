@@ -8,17 +8,30 @@ this process exits, however it exits. CHASM_TEST_SLOTS=0 runs without one.
 
 Tests of many runs at once flake on timing and run slower in total than the
 same runs queued, so parallel agents share the slots rather than the CPU.
+
+The build step also builds, into the same target directory, the workspace
+binaries that the selected packages' tests spawn from other packages: the
+fixtures of .config/nextest.toml's setup scripts. Each is copied to a path
+named by its content, which the run gets in the fixture's variable, so the
+tests never start a binary left over from an older build.
 """
 
 import fcntl
+import hashlib
+import json
 import os
+import re
+import shlex
 import signal
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 POLL_SECONDS = 0.5
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE_SCRIPT = "scripts/build-test-fixture"
 
 # The options of `nextest run` that choose what is built, which the build
 # step passes on; the second set takes a value. The build step only saves
@@ -54,11 +67,153 @@ def build_args(args: list[str]) -> list[str]:
     return kept
 
 
+def option_values(args: list[str], names: set[str]) -> list[str]:
+    """The values `args` gives the options `names` (`-p X`, `-pX`, `--package=X`)."""
+    values = []
+    it = iter(args)
+    for arg in it:
+        if arg == "--":
+            break
+        name, eq, value = arg.partition("=")
+        if arg in names:
+            values.append(next(it, ""))
+        elif eq and name in names:
+            values.append(value)
+        elif any(len(n) == 2 and arg.startswith(n) and len(arg) > 2 for n in names):
+            values.append(arg[2:])
+    return values
+
+
+def fixtures(args: list[str]) -> dict[str, tuple[str, str]]:
+    """The fixtures the selected packages' tests use, as variable: (package,
+    binary). Every fixture when no package is selected."""
+    config = tomllib.loads((ROOT / ".config/nextest.toml").read_text())
+    scripts = {}
+    for name, script in config.get("script", {}).items():
+        command = shlex.split(script.get("command", ""))
+        if command[:1] == [FIXTURE_SCRIPT] and len(command) == 4:
+            scripts[name] = command[1:]
+    packages = set(option_values(args, {"-p", "--package"}))
+    if not packages or "--workspace" in args or "--all" in args:
+        wanted = set(scripts)
+    else:
+        wanted = set()
+        rules = config.get("profile", {}).get("default", {}).get("scripts", [])
+        for rule in rules:
+            if packages & set(re.findall(r"package\(([^)]+)\)", rule.get("filter", ""))):
+                setup = rule.get("setup", [])
+                wanted.update([setup] if isinstance(setup, str) else setup)
+    return {
+        var: (package, binary)
+        for name, (package, binary, var) in scripts.items()
+        if name in wanted
+    }
+
+
+def build_fixtures(args: list[str]) -> int:
+    """Builds the fixtures `args` needs into its target directory and sets
+    their variables to content-named copies, unless the caller set them."""
+    wanted = {
+        var: fixture
+        for var, fixture in fixtures(args).items()
+        if not os.environ.get(var)
+    }
+    if not wanted:
+        return 0
+    if "--release" in args or "-r" in args:
+        # Tests then build with a release profile; the setup scripts build
+        # the fixtures in their own target directory.
+        return 0
+    default_target = os.environ.get("CARGO_TARGET_DIR") or ROOT / "target"
+    target_dir = Path((option_values(args, {"--target-dir"}) or [default_target])[-1])
+    # The profile the tests build with, so the fixtures share their build.
+    profile = (option_values(args, {"--cargo-profile"}) or ["test"])[-1]
+    cmd = ["cargo", "build", "--message-format=json-render-diagnostics"]
+    cmd += ["--profile", profile, "--target-dir", str(target_dir)]
+    for value in option_values(args, {"--build-jobs"})[-1:]:
+        cmd += ["-j", value]
+    for value in option_values(args, {"--config"}):
+        cmd += ["--config", value]
+    for flag in ("--locked", "--frozen", "--offline"):
+        if flag in args:
+            cmd.append(flag)
+    for package, binary in sorted(set(wanted.values())):
+        cmd += ["-p", package, "--bin", binary]
+    status, output = run(cmd, capture=True)
+    if status != 0:
+        return status
+    executables = {}
+    for line in output.splitlines():
+        message = json.loads(line)
+        if message.get("reason") == "compiler-artifact" and message.get("executable"):
+            executables[message["target"]["name"]] = Path(message["executable"])
+    for var, (_, binary) in wanted.items():
+        os.environ[var] = str(stable_copy(executables[binary], target_dir / "fixtures"))
+    return 0
+
+
+def stable_copy(exe: Path, dir: Path) -> Path:
+    """A copy of `exe` in `dir` named by its content, and prunes older copies.
+
+    A later build re-links `exe` while tests of this run may still be
+    starting it, so they run the copy. Hashing the copy names the bytes
+    copied even if `exe` is re-linked meanwhile. An existing copy is kept,
+    as macOS checks each new executable on its first run. The copy is an
+    APFS clone where it can be, so it takes no space while `exe` lives.
+    """
+    dir = dir.resolve()
+    dir.mkdir(parents=True, exist_ok=True)
+    tmp = dir / f".{exe.name}.{os.getpid()}"
+    try:
+        for _ in range(50):
+            # A concurrent build may have removed `exe` to re-link it.
+            if (
+                subprocess.run(["cp", "-c", exe, tmp], stderr=subprocess.DEVNULL).returncode == 0
+                or subprocess.run(["cp", exe, tmp], stderr=subprocess.DEVNULL).returncode == 0
+            ):
+                break
+            time.sleep(0.1)
+        else:
+            raise FileNotFoundError(f"cannot copy {exe}")
+        digest = hashlib.sha256(tmp.read_bytes()).hexdigest()[:16]
+        path = dir / f"{exe.name}-{digest}"
+        tmp.chmod(0o755)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            os.utime(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    prune(dir, exe.name)
+    return path
+
+
+def prune(dir: Path, name: str, keep: int = 3, min_age: float = 3600) -> None:
+    """Removes the copies of `name` in `dir` beyond the `keep` most recently
+    used, unless used within `min_age` seconds, when a run may still start
+    them."""
+    copies = []
+    for path in dir.glob(f"{name}-*"):
+        try:
+            copies.append((path.stat().st_mtime, path))
+        except FileNotFoundError:
+            pass
+    now = time.time()
+    for mtime, path in sorted(copies, reverse=True)[keep:]:
+        if now - mtime > min_age:
+            path.unlink(missing_ok=True)
+
+
 def main() -> int:
     args = sys.argv[1:]
     slots = int(os.environ.get("CHASM_TEST_SLOTS") or "3")
     before_dashdash = args[: args.index("--")] if "--" in args else args
-    if slots <= 0 or {"-h", "--help", "--no-run"} & set(before_dashdash):
+    if {"-h", "--help", "--no-run"} & set(before_dashdash):
+        os.execvp("cargo", ["cargo", "nextest", "run", *args])
+    status = build_fixtures(before_dashdash)
+    if status != 0:
+        return status
+    if slots <= 0:
         os.execvp("cargo", ["cargo", "nextest", "run", *args])
 
     status = run(["cargo", "nextest", "run", "--no-run", *build_args(args)])
@@ -112,8 +267,9 @@ def holder(path: Path) -> str:
     return f"{Path(cwd).name} ({pid})" if pid else "?"
 
 
-def run(cmd: list[str]) -> int:
-    """Runs `cmd` to its end; a signal's death as the shell reports it.
+def run(cmd: list[str], capture: bool = False):
+    """Runs `cmd` to its end; a signal's death as the shell reports it, and
+    with `capture`, the status and `cmd`'s standard output.
 
     Signals reach `cmd` through the process group, from a terminal or from
     checkle, so meanwhile this process only waits for it to end, and keeps
@@ -122,11 +278,12 @@ def run(cmd: list[str]) -> int:
     caught = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     previous = [signal.signal(signum, lambda *_: None) for signum in caught]
     try:
-        status = subprocess.run(cmd).returncode
+        done = subprocess.run(cmd, stdout=subprocess.PIPE if capture else None, text=True)
     finally:
         for signum, handler in zip(caught, previous):
             signal.signal(signum, handler)
-    return 128 - status if status < 0 else status
+    status = 128 - done.returncode if done.returncode < 0 else done.returncode
+    return (status, done.stdout) if capture else status
 
 
 if __name__ == "__main__":

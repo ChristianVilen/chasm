@@ -3,12 +3,21 @@ experimental = ["setup-scripts"]
 # Build the workspace binaries that tests spawn from other packages once per
 # run, instead of once per test process (see the script). Each rule names the
 # test binaries that use the fixture through `scenario::cargo_bin`; tests
-# outside them still work, building the binary themselves.
+# outside them still work, building the binary themselves. scripts/nextest
+# reads these scripts and rules to build the fixtures with the tests, in the
+# same target directory, and hands their paths to the run, so the scripts
+# only build under a bare `cargo nextest run`.
 [script.fake-claude]
 command = "scripts/build-test-fixture chasm-claude-rpc fake-claude CHASM_FAKE_CLAUDE"
 
 [script.fake-agy]
 command = "scripts/build-test-fixture chasm-agy fake-agy CHASM_FAKE_AGY"
+
+[script.fake-pi]
+command = "scripts/build-test-fixture chasm-pi fake-pi CHASM_FAKE_PI"
+
+[script.fake-codex]
+command = "scripts/build-test-fixture chasm-codex fake-codex CHASM_FAKE_CODEX"
 
 [script.chasm-shim]
 command = "scripts/build-test-fixture chasm-shim chasm-shim CHASM_TEST_SHIM_BIN"
@@ -18,7 +27,7 @@ command = "scripts/build-test-fixture chasm-daemon chasmd CHASM_TEST_CHASMD_BIN"
 
 [[profile.default.scripts]]
 filter = "package(chasm-daemon) & kind(test)"
-setup = ["fake-claude", "fake-agy", "chasm-shim"]
+setup = ["fake-claude", "fake-agy", "fake-pi", "fake-codex", "chasm-shim"]
 
 [[profile.default.scripts]]
 filter = "package(chasm-shim) & binary(agent)"
@@ -30,8 +39,12 @@ setup = "chasm-shim"
 
 [[profile.default.scripts]]
 filter = "package(chasm) & binary(ctl)"
-setup = "chasmd"
+setup = ["chasmd", "chasm-shim"]
 
 [[profile.default.scripts]]
 filter = "package(chasm) & binary(crashes)"
 setup = ["chasmd", "chasm-shim"]
+
+[[profile.default.scripts]]
+filter = "package(chasm) & binary(agent)"
+setup = ["chasmd", "chasm-shim", "fake-claude"]
