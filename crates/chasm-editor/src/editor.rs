@@ -517,9 +517,10 @@ impl Editor {
 
     /// Called by each paint of the focused editor: starts the caret
     /// blinking after a period without caret movement or edits.
+    /// It holds solid while motion is reduced.
     pub(crate) fn painted_focused(&mut self, cx: &mut Context<Self>) {
         self.painted_focused = true;
-        if self.blinking {
+        if self.blinking || cx.reduce_motion() {
             return;
         }
         self.blinking = true;
@@ -543,9 +544,12 @@ impl Editor {
         if epoch != self.blink_epoch {
             return false;
         }
-        if !self.painted_focused {
+        if !self.painted_focused || cx.reduce_motion() {
             self.blinking = false;
-            self.caret_on = true;
+            if !self.caret_on {
+                self.caret_on = true;
+                cx.notify();
+            }
             return false;
         }
         self.painted_focused = false;

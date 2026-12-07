@@ -379,7 +379,8 @@ fn work(shared: &Weak<Shared>, rx: &Receiver<Wake>) {
 /// Takes stop `row` one step and schedules the next.
 fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
     let (session, run) = (&row.key.0, &row.key.1);
-    let now = now_ms();
+    // The grace is a deadline, so a demo's held clock doesn't hold it.
+    let now = chasm_core::clock::system_ms();
     let ended = seal::ended(&shared.db(), session, run);
     let detail = match ended {
         Ok(Some(_)) => match leftovers(shared, session, run) {
@@ -396,7 +397,7 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
         Ok(None) => match row.term_ms {
             None => {
                 if live::signal(shared, &row.key, ShimKind::Agent, libc::SIGTERM) {
-                    record_term(shared, &row.key, now_ms());
+                    record_term(shared, &row.key, now);
                     schedule.at(&row.key, GRACE);
                 } else {
                     schedule.backoff(&row.key);

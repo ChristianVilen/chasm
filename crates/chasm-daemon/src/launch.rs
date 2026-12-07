@@ -62,7 +62,8 @@ pub const SESSION_ENV: &str = "CHASM_SESSION";
 pub const DEFAULT_PROFILE: &str = "default";
 
 /// Variables every child takes from chasmd's environment, besides `LC_*`:
-/// what a shell session, git, ssh and an agent's network settings need. A
+/// what a shell session, git, ssh and an agent's network settings need,
+/// and the demo's clock, which the shim stamps output with. A
 /// child also takes the variables its `provider` filter of [`child_env`]
 /// admits. Anything else chasmd has, such as the variables of the terminal
 /// or agent session it was started from, stays out.
@@ -83,6 +84,8 @@ const INHERITED: &[&str] = &[
     "no_proxy",
     "SSL_CERT_FILE",
     "NODE_EXTRA_CA_CERTS",
+    "TZ",
+    chasm_core::clock::ENV,
 ];
 
 /// The agent a run runs: `driver`'s, continuing its session `resume` if

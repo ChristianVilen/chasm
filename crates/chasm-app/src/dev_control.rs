@@ -3,9 +3,10 @@
 //! with the `dev-control` feature (`scripts/bench`). The app it controls
 //! stays off the user's screen: it has no Dock icon, never activates, and
 //! its window is never shown unless `front` asks. Input goes into the
-//! window through GPUI's own dispatch, and a hidden window, which no
-//! display link draws, draws each frame the requests wait for when they
-//! ask AppKit's way (`displayLayer:`). `capture` saves what it draws.
+//! window through GPUI's own dispatch. No display link ticks a hidden
+//! window, so dev control ticks it as one would, asking AppKit's way
+//! (`displayLayer:`): it draws what changed, whatever changed it, and the
+//! requests waiting on a frame get one. `capture` saves what it draws.
 //!
 //! A client connects to [`SOCKET`] in the channel's runtime directory,
 //! sends one line and reads one line back: `ok <fields>` or
@@ -84,6 +85,9 @@ pub const SOCKET: &str = "dev-control.sock";
 
 /// How long the requests wait for the window to show, resize and draw.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
+/// How often a hidden window is ticked, as a 60 Hz display would. A tick
+/// with nothing to draw draws nothing.
+const TICK: Duration = Duration::from_micros(16_667);
 /// How long a client may take to send its request or read the answer.
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -149,6 +153,19 @@ pub fn start(paths: &ChannelPaths, window: AnyWindowHandle, cx: &mut App) -> Res
             let _ = (&stream).write_all(format!("{answer}\n").as_bytes());
         }
     });
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(TICK).await;
+            match window.update(cx, |_, window, _| ordered_in(window)) {
+                Err(_) => break,
+                Ok(Ok(false)) => {
+                    let _ = request_frame(window, cx);
+                }
+                Ok(_) => {}
+            }
+        }
+    })
+    .detach();
     // One request at a time, in order.
     cx.spawn(async move |cx| {
         while let Ok((line, reply)) = incoming.recv().await {

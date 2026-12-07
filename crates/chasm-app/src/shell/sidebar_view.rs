@@ -476,7 +476,9 @@ impl Render for SidebarView {
         }));
         let top = sidebar::TopRow {
             fullscreen: inputs.fullscreen,
-            channel: cfg!(debug_assertions).then_some(shell.paths.channel.as_str()),
+            // A demo's (scripts/demo-app) stays out of its screenshots.
+            channel: (cfg!(debug_assertions) && !shell.paths.channel.as_str().starts_with("demo-"))
+                .then_some(shell.paths.channel.as_str()),
             drag: &shell.drag,
             can_act: inputs.can_act,
         };

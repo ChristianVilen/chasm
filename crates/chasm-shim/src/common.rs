@@ -468,6 +468,9 @@ pub(crate) fn refused(reason: Refusal, req_id: Option<u128>, detail: impl Into<S
 }
 
 pub(crate) fn now_us() -> u64 {
+    if chasm_core::clock::frozen() {
+        return chasm_core::clock::now_ms().max(0) as u64 * 1000;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as u64)

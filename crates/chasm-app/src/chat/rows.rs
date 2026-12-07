@@ -1226,9 +1226,7 @@ fn status_line(status: Status) -> AnyElement {
                         .repeat()
                         .with_max_fps(1.),
                     move |el, _| {
-                        let now = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map_or(0, |d| d.as_millis() as i64);
+                        let now = crate::sidebar::now_ms();
                         el.child(format!(
                             "Working for {}",
                             super::dock::duration((now - since_ms) / 1000)
@@ -2001,9 +1999,7 @@ impl SubagentStatus {
                     .repeat()
                     .with_max_fps(1.),
                 move |el, _| {
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_millis() as i64);
+                    let now = crate::sidebar::now_ms();
                     el.child(self.label(now))
                 },
             )

@@ -5,7 +5,13 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/demo-app [up] [--headless] [--state DIR] [--no-build] [--control]
+  scripts/demo-app [up] [--scenario lab|showcase] [--clock frozen|live]
+                   [--headless] [--state DIR] [--no-build] [--control]
+                   [--paused]
+  scripts/demo-app shoot [--size WxH] [--scale N] [--scenes S,...]
+                   [--no-build] OUTDIR
+  scripts/demo-app pause|play --state DIR
+  scripts/demo-app scan --state DIR [SHOTS_DIR]
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
   scripts/demo-app front --state DIR [--size WxH] [--visible]
   scripts/demo-app keys --state DIR KEY...
@@ -19,8 +25,32 @@ Usage:
   scripts/demo-app down --state DIR [--dry-run]
   scripts/demo-app reap [--dry-run]
 
-Starts chasmd on a demo channel with two fixture projects and fake claude
-agents, then runs chasm-app. Reaps leftover channels first (see reap).
+Starts chasmd on a demo channel with fixture projects and fake agents,
+then runs chasm-app. Reaps leftover channels first (see reap).
+
+Every demo runs isolated from the user: chasmd, the app, agents and
+terminals get only an environment of the fixture's own (HOME in DIR/home,
+USER demo, a git config, a shell with no history, system tools and the
+fixture's bin on PATH), and run copies of the binaries staged in
+DIR/bin. Its chasm data directory lives in that home, so nothing the
+user's harnesses, git or shell know can show in it.
+
+The lab scenario (the default) is the test bed described next. The
+showcase scenario is for screenshots and videos: three invented projects
+under ~/code (lumen, a web app; ferrite, a Rust CLI; handbook, a docs
+site) with git history, worktrees on branches with pull requests in
+every state, and sessions of Claude, Codex, Pi and agy in every
+attention state: streaming a reply, waiting for an approval and for an
+answer, done, failed and snoozed, with diffs, task lists, rewind
+checkpoints, usage meters, terminals running tests and a dev server, and
+History. Sessions whose turns are over are recorded runs; only those
+waiting or working keep a fake agent. The streaming reply moves only
+while playing (up plays it unless --paused; see pause and play). Its
+DIR must be outside the user's home.
+
+--clock frozen (the showcase's default) holds the demo's clock at a
+fixed day once set up, so relative times, spinners and carets hold
+still; live dates the sessions relative to now and lets time run.
 
   acme    main and four linked worktrees with scripted agents: idle after
           a long conversation, streaming a reply, waiting for an approval,
@@ -31,8 +61,7 @@ agents, then runs chasm-app. Reaps leftover channels first (see reap).
           (fix/sidebar), merged (chore/jobs), open and passing (fix/flaky),
           closed (quiet/docs) and a draft with no checks (quiet/deps).
           A new worktree's From PR tab lists four of them; picking one
-          opens its worktree. gh asked about another repository is the
-          real gh.
+          opens its worktree.
   beacon  one worktree per cause below, beacon-<cause>, each with an
           idle agent that answers prompts.
   atlas   Antigravity (agy) agents, played by fake claude: idle after a
@@ -42,12 +71,11 @@ agents, then runs chasm-app. Reaps leftover channels first (see reap).
           (atlas-auth). CHASM_DEMO_AGY (ready, missing or old; ready by
           default) says what chasmd finds of agy's install when it starts.
           Setting one up takes ready; missing and old apply when a set-up
-          DIR starts again. With real, chasmd runs the agy installed, and
-          atlas has no agents.
+          DIR starts again.
 
 History lists past sessions written into the fixture: Claude's, Pi's and
 Codex's, over six weeks in acme, beacon and a scratch directory outside
-them. It reads no store of the user's, except agy's with CHASM_DEMO_AGY=real.
+them. It reads no store of the user's.
 
 The beacon agents raise a cause whenever a prompt starts with its word,
 over and over, whichever agent gets it. Type the word in an agent's
@@ -70,6 +98,9 @@ it a little more. `subagent S` runs a subagent for S seconds (10 if not
 given), then completes.
 
 Options:
+  --scenario   lab (the default) or showcase, when setting DIR up.
+  --clock      frozen or live, for the showcase (frozen by default).
+  --paused     Start the showcase without playing its streaming reply.
   --headless   Don't build or run chasm-app. Without --state, waits until
                interrupted, then cleans up as the app run does.
   --state DIR  Keep the fixture, channel and agents in DIR (created if
@@ -86,6 +117,20 @@ Options:
                to use by hand.
 
 Commands:
+  shoot        Set the showcase up in a new temporary DIR with a frozen
+               clock, paused, then capture each scene (all by default:
+               overview approval diff-review focus-mode palette history)
+               offscreen to OUTDIR/<scene>.png at WxH points (1440x900 by
+               default) and N pixels per point (2), scan the fixture and
+               the shots (see scan), and take it all down. The same build
+               gives the same images.
+  pause, play  Stop or resume the showcase's streaming reply.
+  scan         Look for the user in fixture DIR's files and in the text
+               of SHOTS_DIR's PNGs (read with macOS's Vision): their home
+               path, account and full name, host name, and the first
+               prompts and titles of their own Claude, Codex and Pi
+               sessions. Prints counts, never the strings, and fails if
+               any is found.
   trigger      Send CAUSE as a prompt to SESSION, or to the agent in
                beacon-CAUSE, through `chasm ctl act send`. A busy agent
                queues it.
@@ -147,24 +192,30 @@ USAGE
 }
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# The binaries run from here, wherever Cargo is configured to build.
-export CARGO_TARGET_DIR="$root/target"
-bin="$CARGO_TARGET_DIR/debug"
+# The binaries run from here, wherever Cargo is configured to build; in
+# the isolated demo, from its fixture's copies.
+if [[ "${1:-}" != __inner ]]; then
+  export CARGO_TARGET_DIR="$root/target"
+  bin="$CARGO_TARGET_DIR/debug"
+fi
 causes=(approval question rate-limit fail 'done' interrupt long work)
-# Set by `setup` or `load`; an inherited one is never the demo's.
-unset CHASM_CHANNEL
+# Set by `setup` or `load`; an inherited one is never the demo's, but in
+# the isolated demo the one it was started for.
+[[ "${1:-}" == __inner ]] || unset CHASM_CHANNEL
 # Only --control lets the app be driven.
 unset CHASM_DEV_CONTROL
 
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | drag | paste | drop | shot | back)
+  trigger | down | reap | front | keys | move | click | drag | paste | drop | shot | back | \
+    shoot | scan | pause | play | __inner)
     command=$1
     shift
     ;;
 esac
 headless=false build=true control=false state="" size="" scale="" dry_run=false visible=false
+scenario=lab clock="" paused=false hold=false scenes=""
 args=()
 while (($#)); do
   case "$1" in
@@ -173,7 +224,9 @@ while (($#)); do
     --control) control=true ;;
     --dry-run) dry_run=true ;;
     --visible) visible=true ;;
-    --size | --scale)
+    --paused) paused=true ;;
+    --hold) hold=true ;;
+    --size | --scale | --scenario | --clock | --scenes)
       [[ $# -ge 2 ]] || {
         usage >&2
         exit 2
@@ -206,12 +259,13 @@ while (($#)); do
   esac
   shift
 done
-# --size for front and shot, --scale for shot, a positive number,
-# --visible for front.
-[[ (-z "$size" || "$command" == front || "$command" == shot) &&
+# --size for front, shot and shoot, --scale for shot and shoot, a
+# positive number, --visible for front.
+[[ (-z "$size" || "$command" =~ ^(front|shot|shoot)$) &&
   ($visible == false || "$command" == front) &&
   ($dry_run == false || "$command" == down || "$command" == reap) &&
-  (-z "$scale" || ("$command" == shot && "$scale" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$)) ]] || {
+  (-z "$scale" || ("$command" =~ ^(shot|shoot)$ && "$scale" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$)) &&
+  "$scenario" =~ ^(lab|showcase)$ && (-z "$clock" || "$clock" =~ ^(frozen|live)$) ]] || {
   usage >&2
   exit 2
 }
@@ -230,6 +284,8 @@ load() {
     for cause in "${causes[@]}"; do
       [[ "$key" == "session_${cause//-/_}" ]] && printf -v "$key" '%s' "$value"
     done
+    # The showcase's sessions and worktrees, which its scenes show.
+    [[ "$key" =~ ^(session|worktree|repo)_[a-z0-9_]+$ ]] && printf -v "$key" '%s' "$value"
   done <"$1/demo.env"
   [[ "$channel" == demo-* ]] || die "$1/demo.env names no demo channel"
   export CHASM_CHANNEL="$channel"
@@ -237,13 +293,18 @@ load() {
 
 # Channel directories, as chasm_core::channel lays them out.
 uid="$(id -u)"
-data_root="$HOME/Library/Application Support/chasm"
+# The real home's, also inside the isolated demo, whose HOME is the
+# fixture's.
+data_root="${DEMO_DATA_ROOT:-$HOME/Library/Application Support/chasm}"
+unset DEMO_DATA_ROOT
 runtime_root="/tmp/chasm-$uid"
 # Written into a demo channel's data directory: the worktree it was
 # started from and its fixture, for reap.
 owner_file=demo-owner
 chasm_bins=" chasm-app chasmd chasm-shim fake-claude fake-agy fake-pi fake-codex "
 max_signals=60
+# In a fixture's bin: the channel its staged binaries run on.
+stage_mark=.channel
 signals=0
 
 say() {
@@ -259,9 +320,21 @@ reapable() {
 # Whether executable $1 may be one of channel $2's processes: a chasm
 # binary built in a chasm worktree, or one under /tmp in a directory of the
 # channel's.
+# The fixture that demo channel $1's pointer names, if any.
+pointer_fixture() {
+  local fixture
+  [[ -f "$data_root/$1/$owner_file" ]] || return 1
+  fixture="$(sed -n 's/^fixture=//p' "$data_root/$1/$owner_file")"
+  [[ -n "$fixture" ]] && printf '%s' "$fixture"
+}
+
 chasm_exe() {
-  local exe=$1 channel=$2 dir
+  local exe=$1 channel=$2 dir fixture
   [[ "$chasm_bins" == *" ${exe##*/} "* ]] || return 1
+  # A demo's copies, in its fixture's bin, which names its channel, or
+  # which the channel's pointer names, if the fixture is gone.
+  [[ -f "${exe%/*}/$stage_mark" && "$(<"${exe%/*}/$stage_mark")" == "$channel" ]] && return 0
+  fixture="$(pointer_fixture "$channel")" && [[ "$exe" == "$fixture/bin/${exe##*/}" ]] && return 0
   [[ "$exe" == */chasm__worktrees/*/target/* ]] && return 0
   [[ "$exe" == /tmp/* || "$exe" == /private/tmp/* ]] || return 1
   [[ "$exe" == */"$channel"/* ]] && return 0
@@ -476,6 +549,7 @@ leftover() {
       esac
     done <"$data_root/$channel/$owner_file"
     [[ -n "$owner" && ! -d "$owner" ]] && echo "its worktree $owner is gone" && return
+    [[ -n "$fixture" && ! -d "$fixture" ]] && echo "its fixture $fixture is gone" && return
   elif [[ "$channel" == dev-* ]]; then
     name=${channel#dev-}
     [[ ! -d "$worktrees/$name" && ! -d "$checkouts/$name" ]] &&
@@ -526,7 +600,9 @@ test_owner() {
 
 # Prints the worktree or /tmp directory that executable $1 was put in.
 exe_home() {
-  if [[ "$1" =~ ^(.*/chasm__worktrees/[^/]+)/target/ ]]; then
+  if [[ -f "${1%/*}/$stage_mark" ]]; then
+    printf '%s' "${1%/bin/*}"
+  elif [[ "$1" =~ ^(.*/chasm__worktrees/[^/]+)/target/ ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
   elif [[ "$1" =~ ^(/private/tmp/[^/]+)/ || "$1" =~ ^(/tmp/[^/]+)/ ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
@@ -564,6 +640,28 @@ reap() {
     down_channel "$channel" "$fixture" || true
   done
   return 0
+}
+
+# Sets iso to the environment of fixture $1's demo, on channel
+# $CHASM_CHANNEL. Nothing of the user's environment reaches it: its own
+# home, user, git and shell configuration, and only system tools besides
+# its own on PATH.
+isolation() {
+  local var
+  iso=(
+    HOME="$1/home" USER=demo LOGNAME=demo SHELL=/bin/zsh TZ=UTC
+    LANG=en_US.UTF-8 TMPDIR="$1/tmp" XDG_CONFIG_HOME="$1/home/.config"
+    PATH="$1/bin:/usr/bin:/bin:/usr/sbin:/sbin" GIT_CONFIG_NOSYSTEM=1
+    CHASM_DEMO_CLOCK="$1/clock" CHASM_CHANNEL="$CHASM_CHANNEL" DEMO_DATA_ROOT="$data_root"
+  )
+  for var in CHASM_DEMO_AGY CHASM_DEMO_IDLE_SECS; do
+    [[ -z "${!var:-}" ]] || iso+=("$var=${!var}")
+  done
+}
+
+# Runs `chasm ctl $@` in the isolated demo of fixture $state.
+ictl() {
+  env -i "${iso[@]}" "$state/bin/chasm" ctl "$@"
 }
 
 # Sends request $1 to the app's control socket and prints the fields of
@@ -677,7 +775,10 @@ case "$command" in
       done
       [[ -n "$target" ]] || die "no agent for $cause; one of: ${causes[*]}"
     fi
-    exec "$bin/chasm" ctl act send "$target" "$cause"
+    state="$(cd "$state" && pwd -P)"
+    isolation "$state"
+    ictl act send "$target" "$cause"
+    exit
     ;;
   down)
     [[ -n "$state" && ${#args[@]} -eq 0 ]] || {
@@ -698,64 +799,421 @@ case "$command" in
     exit
     ;;
 esac
-[[ ${#args[@]} -eq 0 ]] || {
+[[ ${#args[@]} -eq 0 || "$command" == shoot || "$command" == scan ]] || {
   usage >&2
   exit 2
 }
 
-# Whatever demos of gone worktrees left behind.
-reap
+# The channel of fixture $1: named after its directory, with the path's
+# checksum telling apart fixtures with the same name.
+channel_of() {
+  local name sum
+  name="$(basename "$1" | tr '[:upper:]' '[:lower:]' | tr -dc 'a-z0-9')"
+  sum="$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+  printf 'demo-%s-%s' "${name:0:30}" "$sum"
+}
 
-if $build; then
-  # Two builds: one with chasm-app would unify the GPUI graph's dependency
-  # features into chasmd's.
-  cargo build -j 2 --manifest-path "$root/Cargo.toml" \
-    -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc
-  # Controlled, with offscreen shots (`shot`); otherwise as `just dev-app`
-  # builds it.
-  features=()
-  ! $control || features=(--features demo-capture)
-  $headless || cargo build -j 2 --manifest-path "$root/Cargo.toml" -p chasm-app "${features[@]}"
+# Copies the binaries into fixture $1's bin for channel $2, so nothing the
+# demo runs or records names this checkout's path (which holds the user's
+# home). A clone where the file system can; replaced by a rename, so a
+# running copy is left alone.
+stage() {
+  local dir="$1/bin" name
+  mkdir -p "$dir"
+  printf '%s\n' "$2" >"$dir/$stage_mark"
+  for name in $chasm_bins chasm; do
+    [[ -x "$bin/$name" ]] || continue
+    cp -c "$bin/$name" "$dir/.$name.new" 2>/dev/null || cp "$bin/$name" "$dir/.$name.new"
+    mv -f "$dir/.$name.new" "$dir/$name"
+  done
+}
+
+# The showcase's scenes, in the order shoot takes them.
+all_scenes="overview approval diff-review focus-mode palette history"
+
+# Sets up scene $1 in the app of fixture $state; undo_scene takes back
+# what it opened. The worktrees are load's, from demo.env.
+# shellcheck disable=SC2154
+scene() {
+  case "$1" in
+    overview) ictl layout select "$worktree_passkey" >/dev/null ;;
+    approval) ictl layout select "$worktree_invoice" >/dev/null ;;
+    diff-review)
+      ictl layout select "$worktree_utf8" >/dev/null
+      sleep 1
+      control "keys ctrl-f d" >/dev/null
+      ;;
+    focus-mode)
+      ictl layout select "$worktree_json" >/dev/null
+      sleep 1
+      control "keys ctrl-f shift-f" >/dev/null
+      ;;
+    palette)
+      ictl layout select "$worktree_passkey" >/dev/null
+      sleep 1
+      control "keys cmd-k" >/dev/null
+      control "keys p a s s k e y" >/dev/null
+      ;;
+    # The sidebar's History button, at its bottom.
+    history)
+      ictl layout select "$worktree_passkey" >/dev/null
+      control "click 140 $((${size#*x} - 49))" >/dev/null
+      # Off the button, whose tooltip would cover the list.
+      control "move 4 4" >/dev/null
+      ;;
+  esac
+}
+
+undo_scene() {
+  case "$1" in
+    diff-review) control "keys ctrl-f d" >/dev/null ;;
+    focus-mode) control "keys ctrl-f shift-f" >/dev/null ;;
+    palette | history) control "keys escape" >/dev/null ;;
+  esac
+}
+
+# Prints the strings that would give away the user: their home, account
+# and full name, the machine's name, and the titles and first prompts of
+# their real Claude, Codex and Pi sessions, one a line.
+needles() {
+  printf '%s\n' "$HOME" "$(id -un)" "$(id -F 2>/dev/null || true)" "$(hostname -s)" |
+    awk 'length($0) >= 4'
+  /usr/bin/python3 -I - "$HOME" <<'PY'
+import json, pathlib, sys
+home = pathlib.Path(sys.argv[1])
+seen = set()
+def take(text):
+    text = " ".join(str(text).split())
+    if len(text) >= 16 and not text.startswith(("<", "[", "{", "/")):
+        seen.add(text[:48])
+def first(path, pick):
+    try:
+        with open(path, errors="replace") as f:
+            for n, line in enumerate(f):
+                if n > 40:
+                    return
+                try:
+                    v = pick(json.loads(line))
+                except Exception:
+                    continue
+                if v:
+                    take(v)
+                    return
+    except OSError:
+        pass
+def claude(d):
+    if d.get("type") == "summary":
+        return d.get("summary")
+    m = d.get("message") or {}
+    if d.get("type") == "user" and isinstance(m.get("content"), str):
+        return m["content"]
+def codex(d):
+    p = d.get("payload") or {}
+    if p.get("type") == "message" and p.get("role") == "user":
+        return next((c.get("text") for c in p.get("content", []) if c.get("type") == "input_text"), None)
+def pi(d):
+    m = d.get("message") or {}
+    if m.get("role") == "user":
+        c = m.get("content")
+        return c if isinstance(c, str) else next((x.get("text") for x in c or [] if x.get("type") == "text"), None)
+for root, glob, pick in ((".claude/projects", "*/*.jsonl", claude), (".codex/sessions", "*/*/*/*.jsonl", codex),
+                         (".pi/agent/sessions", "*/*.jsonl", pi)):
+    files = sorted((home / root).glob(glob), key=lambda p: p.stat().st_mtime, reverse=True)[:300]
+    for f in files:
+        first(f, pick)
+print("\n".join(sorted(seen)))
+PY
+}
+
+# Recognizes the text in PNGs $@ with macOS's Vision, printing each
+# image's lines.
+ocr() {
+  local swift dir
+  swift="$(xcrun --find swift 2>/dev/null)" || return 1
+  dir="$(mktemp -d)"
+  cat >"$dir/ocr.swift" <<'SWIFT'
+import AppKit
+import Vision
+for path in CommandLine.arguments.dropFirst() {
+    guard let image = NSImage(contentsOfFile: path),
+          let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+    let request = VNRecognizeTextRequest()
+    request.recognitionLevel = .accurate
+    try? VNImageRequestHandler(cgImage: cg).perform([request])
+    for o in request.results ?? [] {
+        if let t = o.topCandidates(1).first { print(t.string) }
+    }
+}
+SWIFT
+  "$swift" "$dir/ocr.swift" "$@" 2>/dev/null
+  local status=$?
+  rm -rf "$dir"
+  return $status
+}
+
+# Fails if fixture $1's files, or the text of the PNGs in directory $2,
+# hold any of needles' strings. Names how many, never which.
+scan() {
+  local fixture=$1 shots=${2:-} list hits text="" count found=0
+  # The controls: the scan finds the showcase's own names. The staged
+  # binaries hold their build's paths; everything else is the demo's
+  # data: repositories, chasm's database and logs, the agents' stores and
+  # records.
+  grep -rlaqF lumen --exclude-dir=bin "$fixture" 2>/dev/null ||
+    die "scan: found no 'lumen' in $fixture; can't trust it"
+  if [[ -n "$shots" ]]; then
+    text="$(ocr "$shots"/*.png)" || die "scan: no OCR (needs Xcode's swift)"
+    grep -qiE 'lumen|ferrite|handbook' <<<"$text" ||
+      die "scan: OCR found none of the showcase's project names in the shots; can't trust it"
+  fi
+  list="$(mktemp -d)"
+  # A blank pattern would match every line.
+  needles | grep -v '^[[:space:]]*$' >"$list/needles" || true
+  count="$(wc -l <"$list/needles" | tr -d ' ')"
+  hits="$({ grep -rlaiF -f "$list/needles" --exclude-dir=bin "$fixture" 2>/dev/null || true; } |
+    wc -l | tr -d ' ')"
+  found=$hits
+  if [[ -n "$shots" ]]; then
+    hits="$hits, and $(grep -ciF -f "$list/needles" <<<"$text" || true)"
+    found=$((found + ${hits##* }))
+  fi
+  # It holds the user's own strings.
+  rm -rf "$list"
+  ((count > 0)) || die "scan: found nothing to look for"
+  echo "scan: $count strings from the real home"
+  if [[ -n "$shots" ]]; then
+    echo "scan: found in $hits (fixture files, and lines of text in the shots)"
+  else
+    echo "scan: found in $hits fixture files"
+  fi
+  ((found == 0)) || die "scan: the demo holds the user's data"
+  echo "scan: clean"
+}
+
+# shoot's exit: takes its demo down, once a setup still under way has
+# finished (it ignores ^C, as a background job).
+shoot_down() {
+  while kill -0 "$up" 2>/dev/null && [[ ! -f "$state/demo.env" ]]; do
+    sleep 0.5
+  done
+  if [[ -f "$state/demo.env" ]]; then
+    "$0" down --state "$state" >/dev/null 2>&1 || say "shoot: down --state $state failed"
+  fi
+  rm -rf "$logs"
+}
+
+case "$command" in
+  pause | play)
+    [[ -n "$state" ]] || {
+      usage >&2
+      exit 2
+    }
+    load "$state"
+    if [[ "$command" == play ]]; then
+      : >"$state/fake/claude/play"
+    else
+      rm -f "$state/fake/claude/play"
+    fi
+    exit
+    ;;
+  scan)
+    [[ -n "$state" && ${#args[@]} -le 1 ]] || {
+      usage >&2
+      exit 2
+    }
+    load "$state"
+    scan "$(cd "$state" && pwd -P)" "${args[0]:-}"
+    exit
+    ;;
+  shoot)
+    [[ ${#args[@]} -eq 1 && -z "$state" ]] || {
+      usage >&2
+      exit 2
+    }
+    size=${size:-1440x900}
+    scale=${scale:-2}
+    scenes=${scenes:-$all_scenes}
+    scenes=${scenes//,/ }
+    for s in $scenes; do
+      [[ " $all_scenes " == *" $s "* ]] || die "no scene $s; one of: $all_scenes"
+    done
+    mkdir -p "${args[0]}"
+    out="$(cd "${args[0]}" && pwd -P)"
+    if $build; then
+      cargo build -j 2 --manifest-path "$root/Cargo.toml" \
+        -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc -p chasm-codex -p chasm-pi
+      cargo build -j 2 --manifest-path "$root/Cargo.toml" -p chasm-app --features demo-capture
+    fi
+    state="$(mktemp -d /tmp/chasm-shoot.XXXXXX)"
+    state="$(cd "$state" && pwd -P)"
+    logs="$(mktemp -d)"
+    log="$logs/demo.log"
+    "$0" up --no-build --scenario showcase --clock frozen --control --paused --state "$state" \
+      >"$log" 2>&1 &
+    up=$!
+    trap shoot_down EXIT
+    # A failed setup tears itself down and exits.
+    until grep -q 'chasm-app: ready' "$log"; do
+      kill -0 "$up" 2>/dev/null || break
+      sleep 0.1
+    done
+    grep -q 'chasm-app: ready' "$log" || {
+      cat "$log" >&2
+      die "shoot: the demo didn't start; its log: $log"
+    }
+    load "$state"
+    isolation "$state"
+    control "size $size" >/dev/null
+    for s in $scenes; do
+      scene "$s"
+      # What the scene opened arrives over the next few frames.
+      sleep 2
+      control "capture $out/$s.png.tmp" >/dev/null
+      native="$(sips -g pixelWidth "$out/$s.png.tmp" | awk '/pixelWidth/ { print $2 }')"
+      want=$(awk -v w="${size%x*}" -v s="$scale" 'BEGIN { printf "%d", w * s + 0.5 }')
+      if [[ "$native" != "$want" ]]; then
+        sips --resampleWidth "$want" "$out/$s.png.tmp" >/dev/null || die "cannot scale $s"
+      fi
+      mv -f "$out/$s.png.tmp" "$out/$s.png"
+      echo "$out/$s.png"
+      undo_scene "$s"
+      sleep 0.5
+    done
+    scan "$state" "$out"
+    exit
+    ;;
+esac
+
+if [[ "$command" == run ]]; then
+  # Whatever demos of gone worktrees left behind.
+  reap
+
+  if $build; then
+    # Two builds: one with chasm-app would unify the GPUI graph's dependency
+    # features into chasmd's.
+    cargo build -j 2 --manifest-path "$root/Cargo.toml" \
+      -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc -p chasm-codex -p chasm-pi
+    # Controlled, with offscreen shots (`shot`); otherwise as `just dev-app`
+    # builds it.
+    features=()
+    ! $control || features=(--features demo-capture)
+    $headless || cargo build -j 2 --manifest-path "$root/Cargo.toml" -p chasm-app "${features[@]}"
+  fi
+
+  # Agents' records hold their environment.
+  umask 077
+  if [[ -n "$state" ]]; then
+    mkdir -p "$state"
+    fixture="$(cd "$state" && pwd -P)"
+  else
+    fixture="$(mktemp -d "${TMPDIR:-/tmp}/chasm-demo.XXXXXX")"
+    fixture="$(cd "$fixture" && pwd -P)"
+    trap 'teardown "$fixture"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+  fi
+  if [[ -f "$fixture/demo.env" ]]; then
+    load "$fixture"
+    scenario="$(sed -n 's/^scenario=//p' "$fixture/demo.env")"
+    scenario=${scenario:-lab}
+  elif [[ -z "$(ls -A "$fixture")" ]]; then
+    channel="$(channel_of "$fixture")"
+    # Checked before exporting it, so the cleanup leaves the other alone.
+    CHASM_CHANNEL=$channel "$bin/chasm" ctl status >/dev/null 2>&1 &&
+      die "channel $channel is in use"
+    export CHASM_CHANNEL=$channel
+    # Its paths show in the app; the home's would name the user.
+    [[ "$scenario" != showcase || "$fixture/" != "$HOME"/* ]] ||
+      die "--state $state: the showcase needs a directory outside $HOME, e.g. under /tmp"
+    # For reap, outside the fixture's own home.
+    mkdir -p "$data_root/$CHASM_CHANNEL"
+    printf 'root=%s\nfixture=%s\n' "$root" "$fixture" >"$data_root/$CHASM_CHANNEL/$owner_file"
+  else
+    die "$fixture is neither empty nor a finished demo fixture"
+  fi
+  stage "$fixture" "$CHASM_CHANNEL"
+  mkdir -p "$fixture/home" "$fixture/tmp"
+  isolation "$fixture"
+  inner=(--state "$fixture" --scenario "$scenario")
+  $headless && inner+=(--headless)
+  $control && inner+=(--control)
+  $paused && inner+=(--paused)
+  [[ -n "$state" ]] || inner+=(--hold)
+  [[ -z "$clock" ]] || inner+=(--clock "$clock")
+  status=0
+  env -i "${iso[@]}" /bin/bash "$root/scripts/demo-app" __inner "${inner[@]}" || status=$?
+  exit "$status"
 fi
 
-# Agents' records hold their environment, which may hold credentials.
-umask 077
-if [[ -n "$state" ]]; then
-  mkdir -p "$state"
-  fixture="$(cd "$state" && pwd -P)"
-else
-  fixture="$(mktemp -d)"
-  fixture="$(cd "$fixture" && pwd -P)"
-  trap 'teardown "$fixture"' EXIT
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-fi
+# From here on, the demo's isolated environment (`__inner`), with the
+# fixture in --state.
+fixture=$state
+bin="$fixture/bin"
 fake="$fixture/fake"
+[[ "$command" == __inner && "${CHASM_CHANNEL:-}" == demo-* && -n "$fixture" ]] ||
+  die "the isolated demo runs only as demo-app's own __inner, on a demo channel"
+
+# Runs the app, or with --headless and a temporary fixture waits until
+# interrupted.
+run_app() {
+  if ! $headless; then
+    if $control; then
+      CHASM_DEV_CONTROL=1 "$bin/chasm-app"
+    else
+      "$bin/chasm-app"
+    fi
+  elif $hold; then
+    echo "ready; Ctrl-C stops it"
+    # Its own output, so it holds no pipe of the caller's if left behind.
+    while :; do
+      sleep 3600 >/dev/null 2>&1 &
+      wait $!
+    done
+  fi
+}
+
+if [[ "$scenario" == showcase ]]; then
+  # The fake agents, and the harnesses' stores in the demo's home, which
+  # History reads.
+  export CHASM_CLAUDE_BIN="$fixture/agents/claude" CHASM_CODEX_BIN="$fixture/agents/codex"
+  export CHASM_PI_BIN="$fixture/agents/pi" CHASM_DEMO_AGY=ready
+  export CLAUDE_CONFIG_DIR="$HOME/.claude" CODEX_HOME="$HOME/.codex"
+  export PI_CODING_AGENT_DIR="$HOME/.pi/agent" CHASM_AGY_STORE="$HOME/.agy"
+  if [[ -f "$fixture/demo.env" ]]; then
+    "$bin/chasm" ctl start >/dev/null
+  else
+    trap 'teardown "$fixture"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    /usr/bin/python3 -I "$root/scripts/demo_showcase.py" "$fixture" "$root" "${clock:-frozen}"
+    trap - EXIT INT TERM
+  fi
+  load "$fixture"
+  # Agents that stream do so until paused.
+  $paused || : >"$fake/claude/play"
+  echo "demo channel $CHASM_CHANNEL, fixture in $fixture"
+  run_app
+  exit
+fi
+
 export CHASM_CLAUDE_BIN="$fixture/claude"
-# chasmd runs agy's agents with Claude's driver and fake claude, unless
-# real.
+# chasmd runs agy's agents with Claude's driver and fake claude.
 export CHASM_DEMO_AGY="${CHASM_DEMO_AGY:-ready}"
 # Where fake-claude would keep transcripts, away from the real ones.
 export CLAUDE_CONFIG_DIR="$fake"
-# History reads the other harnesses' stores from the fixture too, not the
-# user's, unless agy is the real one.
+# History reads the other harnesses' stores from the fixture too.
 export PI_CODING_AGENT_DIR="$fixture/history/pi"
 export CODEX_HOME="$fixture/history/codex"
-[[ $CHASM_DEMO_AGY == real ]] || export CHASM_AGY_STORE="$fixture/history/agy"
-# chasmd finds the fake gh first.
-export PATH="$fixture/bin:$PATH"
+export CHASM_AGY_STORE="$fixture/history/agy"
 unset CHASM_GH_BIN
 
 # Writes the fake gh, which answers chasmd's pull request query with the
 # pull requests of the acme branches the usage lists, and acme's open pull
-# requests for a new worktree's From PR tab. Questions about another
-# repository go to the real gh, if there is one.
+# requests for a new worktree's From PR tab. It knows no other repository.
 write_fake_gh() {
-  local real
-  real="$(PATH="${PATH#"$fixture/bin:"}" command -v gh || true)"
   mkdir -p "$fixture/bin"
   {
-    printf '#!/usr/bin/env bash\nreal_gh=%q\n' "$real"
+    printf '#!/usr/bin/env bash\n'
     cat <<'GH'
 # The From PR tab's questions name their repository as o= and n=.
 owner='' name='' query=''
@@ -769,8 +1227,8 @@ done
 repo="$owner/$name"
 [[ $repo == / ]] && repo=''
 if [[ -n $repo && $repo != acme/acme ]]; then
-  [[ -n $real_gh ]] || { echo "fake gh: no real gh for $repo" >&2; exit 1; }
-  exec "$real_gh" "$@"
+  echo "fake gh: no repository $repo" >&2
+  exit 1
 fi
 if [[ -n $repo ]]; then
   node() {
@@ -913,18 +1371,9 @@ HISTORY
 }
 
 setup() {
-  local name sum channel
-  name="$(basename "$fixture" | tr '[:upper:]' '[:lower:]' | tr -dc 'a-z0-9')"
-  # The path's checksum tells apart fixtures with the same name.
-  sum="$(printf '%s' "$fixture" | cksum | cut -d' ' -f1)"
-  channel="demo-${name:0:30}-$sum"
   # Its agy agents can start only while agy is ready.
-  [[ $CHASM_DEMO_AGY == ready || $CHASM_DEMO_AGY == real ]] ||
+  [[ $CHASM_DEMO_AGY == ready ]] ||
     die "CHASM_DEMO_AGY=$CHASM_DEMO_AGY: set up with ready, then start DIR again"
-  # Checked before exporting it, so the cleanup leaves the other alone.
-  CHASM_CHANNEL=$channel "$bin/chasm" ctl status >/dev/null 2>&1 &&
-    die "channel $channel is in use"
-  export CHASM_CHANNEL=$channel
   mkdir -p "$fake"
 
   # The fixture repositories, with initial commits.
@@ -1190,8 +1639,6 @@ setup() {
   chmod +x "$CHASM_CLAUDE_BIN"
 
   "$bin/chasm" ctl start
-  printf 'root=%s\nfixture=%s\n' "$root" "$fixture" \
-    >"$("$bin/chasm" ctl channel | sed -n 's/^data_dir=//p')/$owner_file"
   "$bin/chasm" ctl project add "$repo" >/dev/null
   "$bin/chasm" ctl project add "$beacon" >/dev/null
   "$bin/chasm" ctl project add "$atlas" >/dev/null
@@ -1215,11 +1662,6 @@ setup() {
     env+=$'\n'"session_${cause//-/_}=$session"
     n=$((n + 1))
   done
-  if [[ $CHASM_DEMO_AGY == real ]]; then
-    printf '%s\n' "$env" >"$fixture/demo.env.tmp"
-    mv "$fixture/demo.env.tmp" "$fixture/demo.env"
-    return
-  fi
   local atlas_main forms ask auth
   atlas_main="$(start_agent "$atlas" "$n" agy)"
   "$bin/chasm" ctl send-raw "$atlas_main" "$(user "$atlas_prompt")" >/dev/null
@@ -1254,35 +1696,16 @@ start_agent() {
 if [[ -f "$fixture/demo.env" ]]; then
   load "$fixture"
   "$bin/chasm" ctl start
-elif [[ -z "$(ls -A "$fixture")" ]]; then
-  if [[ -n "$state" ]]; then
-    # Undone if it fails: a partial fixture can't be reattached.
-    trap 'teardown "$fixture"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    setup
-    trap - EXIT INT TERM
-  else
-    setup
-  fi
-  load "$fixture"
 else
-  die "$fixture is neither empty nor a finished demo fixture"
+  # Undone if it fails: a partial fixture can't be reattached.
+  trap 'teardown "$fixture"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  setup
+  trap - EXIT INT TERM
+  load "$fixture"
 fi
 
 echo "demo channel $CHASM_CHANNEL, fixture in $fixture"
 printf 'trigger a cause: scripts/demo-app trigger --state %q approval\n' "$fixture"
-if ! $headless; then
-  if $control; then
-    CHASM_DEV_CONTROL=1 "$bin/chasm-app"
-  else
-    "$bin/chasm-app"
-  fi
-elif [[ -z "$state" ]]; then
-  echo "ready; Ctrl-C stops it"
-  # Its own output, so it holds no pipe of the caller's if left behind.
-  while :; do
-    sleep 3600 >/dev/null 2>&1 &
-    wait $!
-  done
-fi
+run_app

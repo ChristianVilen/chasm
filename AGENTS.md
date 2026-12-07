@@ -89,6 +89,13 @@ explicitly asked:
   or keys to a demo: everything goes through these commands. Links, Open
   In and Reveal in Finder still open the user's own apps, so don't click
   them in a demo.
+- `scripts/demo-app up --scenario showcase --state DIR` (DIR outside
+  `$HOME`, e.g. under /tmp) starts a realistic, seeded demo isolated from
+  the real home, with a frozen clock; `scripts/demo-app shoot
+  [--scenes a,b] OUTDIR` takes its named scenes to PNGs at a fixed size
+  and scale and fails if any of the user's own strings shows up in the
+  fixture or the shots (`scan`). `pause` and `play` hold and resume its
+  live agents.
 - `scripts/proto-shot [--size WxH] [--scale N] [--js CODE] PATH` renders the
   HTML prototype in headless Chrome to a PNG of the same size, for
   side-by-side comparison with `scripts/demo-app shot`. `--js` runs once the

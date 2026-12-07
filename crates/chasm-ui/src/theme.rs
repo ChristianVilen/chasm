@@ -41,11 +41,17 @@ pub fn palette(cx: &App) -> &Palette {
     &get(cx).palette
 }
 
+/// Whether motion is reduced: as the system asks, or while a demo holds
+/// the clock still, so its screenshots come out the same.
+fn reduce_motion() -> bool {
+    chasm_core::clock::frozen() || system::reduce_motion()
+}
+
 /// Reads the system appearance and accessibility settings and picks the
 /// mono font before opening windows, and starts following accessibility
 /// display option changes.
 pub fn init(cx: &mut App) {
-    cx.set_reduce_motion(system::reduce_motion());
+    cx.set_reduce_motion(reduce_motion());
     crate::tokens::font::init(cx);
     crate::tokens::font::set_code_mono(None);
     let observer = system::observe_appearance(cx);
@@ -70,7 +76,7 @@ pub fn sync_window(window: &gpui::Window, cx: &mut App) {
 }
 
 fn update(dark: bool, cx: &mut App) {
-    cx.set_reduce_motion(system::reduce_motion());
+    cx.set_reduce_motion(reduce_motion());
     if get(cx).dark == dark {
         return;
     }

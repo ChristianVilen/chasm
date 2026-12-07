@@ -9,6 +9,7 @@ license.workspace = true
 async-channel = "2.5.0"
 editor = { package = "chasm-editor", path = "../chasm-editor" }
 chasm-config = { path = "../chasm-config" }
+chasm-core = { path = "../chasm-core" }
 gpui.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -41,7 +42,6 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 raw-window-handle = "0.6"
 
 [dev-dependencies]
-chasm-core = { path = "../chasm-core" }
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

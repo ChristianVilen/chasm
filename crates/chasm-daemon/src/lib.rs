@@ -72,7 +72,6 @@ use std::fs;
 use std::io;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use chasm_core::channel::ChannelPaths;
 use chasm_protocol::DaemonPhase;
@@ -543,7 +542,5 @@ fn kill_point(name: &str) {
 }
 
 fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    chasm_core::clock::now_ms()
 }

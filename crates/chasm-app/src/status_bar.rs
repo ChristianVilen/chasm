@@ -20,7 +20,8 @@ use crate::sync::state::SyncState;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BarState {
     pub conn: Conn,
-    /// The channel, unless it is `stable`.
+    /// The channel, unless it is `stable` or a demo's (`scripts/demo-app`),
+    /// which stays out of its screenshots.
     pub channel: Option<String>,
     /// Agents the sidebar lists as live; unknown until the index is.
     pub live: Option<usize>,
@@ -150,7 +151,8 @@ pub fn derive(i: &Inputs) -> BarState {
     let pr = (i.model.zip(i.worktree)).and_then(|(model, w)| model.worktree_pr(w).cloned());
     BarState {
         conn: Conn::of(i.sync),
-        channel: (i.channel != "stable").then(|| i.channel.to_owned()),
+        channel: (i.channel != "stable" && !i.channel.starts_with("demo-"))
+            .then(|| i.channel.to_owned()),
         live: i.model.map(|m| m.agents().count()),
         pr,
         meters: meters(i.usage, i.now_ms),
@@ -317,7 +319,7 @@ fn meter_view(m: &Meter) -> impl IntoElement {
             let tip = UsageTip {
                 name,
                 windows: windows.clone(),
-                now: chrono::Local::now(),
+                now: crate::sidebar::local_now(),
             };
             cx.new(|_| tip).into()
         })
@@ -580,7 +582,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_channel_shows_unless_it_is_stable() {
+    fn the_channel_shows_unless_it_is_stable_or_a_demo() {
         let sync = SyncState::default();
         let state = |channel| {
             derive(&Inputs {
@@ -594,6 +596,7 @@ pub(crate) mod tests {
             })
         };
         assert_eq!(state("stable").channel, None);
+        assert_eq!(state("demo-x-1").channel, None);
         assert_eq!(state("dev-x").channel.as_deref(), Some("dev-x"));
         // Nothing of the index is known before it loads.
         assert_eq!(state("stable").live, None);

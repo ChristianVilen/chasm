@@ -21,6 +21,10 @@
 //! - `### kill`: die of SIGKILL, as a crash would.
 //! - `### args <arg>...`: require these arguments, in a row, on the command
 //!   line.
+//! - `### prompt <uuid>`: read one stdin line, whatever prompt it holds,
+//!   and require a user message; its `uuid` replaces `<uuid>` from then
+//!   on, as `>>>` maps them, so a script can play a turn for a prompt sent
+//!   through chasm.
 //! - `### sleep <ms>`, `### stderr <text>`, `### exit <code>`.
 //! - `### await <path>`: wait until the file exists, so a test decides
 //!   when the script goes on.
@@ -140,6 +144,28 @@ fn main() {
                     }
                 }
                 "stderr" => eprintln!("{arg}"),
+                "prompt" => {
+                    if arg.is_empty() {
+                        fail("### prompt needs the uuid it stands for");
+                    }
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if stdin.read_line(&mut line).unwrap() == 0 {
+                            fail("stdin closed, expected a prompt");
+                        }
+                        if !is_probe(&line) {
+                            break;
+                        }
+                    }
+                    let received: Value = serde_json::from_str(&line).unwrap();
+                    if received["type"] != "user" {
+                        fail(&format!("expected a prompt, received {line}"));
+                    }
+                    if let Some(to) = received["uuid"].as_str() {
+                        uuids.push((arg.to_owned(), to.to_owned()));
+                    }
+                }
                 "exit" => std::process::exit(arg.parse().unwrap()),
                 "eof" => {
                     std::fs::write(dir.join(format!("eof-{n}")), "").unwrap();

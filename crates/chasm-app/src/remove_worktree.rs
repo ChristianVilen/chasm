@@ -997,7 +997,7 @@ impl RecentlyRemoved {
 
 impl Render for RecentlyRemoved {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = chrono::Local::now().timestamp_millis();
+        let now = crate::sidebar::now_ms();
         let body = match &self.list {
             List::Loading(_) => checking("Loading…"),
             List::Failed(e) => note(e, style::fail()).into_any_element(),

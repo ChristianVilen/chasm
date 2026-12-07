@@ -2,10 +2,10 @@
 //! a demo nobody stopped ends itself, and its shims with it.
 //!
 //! chasmd is idle while no app holds the channel's UI lock and no agent runs
-//! other than chasm's own fake ones (`fake-claude`, `fake-agy`), so a real
-//! agent's work is never cut short. Once idle for the whole timeout, chasmd
-//! stops taking work, hangs up its terminals and ends its agents through
-//! their shims, which then exit, and shuts down.
+//! other than chasm's own fake ones ([`FAKE_AGENTS`]), so a real agent's
+//! work is never cut short. Once idle for the whole timeout, chasmd stops
+//! taking work, hangs up its terminals and ends its agents through their
+//! shims, which then exit, and shuts down.
 
 use std::fs::OpenOptions;
 use std::path::Path;
@@ -25,7 +25,7 @@ const POLL: Duration = Duration::from_secs(15);
 /// How long the runs get to end before chasmd exits.
 const GRACE: Duration = Duration::from_secs(5);
 /// Agents of chasm's own that never count as running.
-const FAKE_AGENTS: [&str; 2] = ["fake-claude", "fake-agy"];
+const FAKE_AGENTS: [&str; 4] = ["fake-claude", "fake-agy", "fake-codex", "fake-pi"];
 
 /// Watches in the background and, once chasmd has been idle for `after`,
 /// ends its runs and sends on `shutdown`.

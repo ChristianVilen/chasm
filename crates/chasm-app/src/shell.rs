@@ -1208,7 +1208,7 @@ impl Shell {
                 self.menu = Some(OpenMenu {
                     target,
                     at,
-                    opened: chrono::Local::now(),
+                    opened: sidebar::local_now(),
                     key: self.menus_opened,
                     picks: None,
                 });
@@ -1392,7 +1392,7 @@ impl Shell {
                     .iter()
                     .find(|p| p.group.id == *project && p.folded)?;
                 let waiting = project.waiting();
-                let now = chrono::Local::now().timestamp_millis();
+                let now = sidebar::now_ms();
                 (!waiting.is_empty()).then(|| menu::needs_menu(&project.group.name, &waiting, now))
             }
             MenuTarget::Project(id) => {
@@ -1421,12 +1421,12 @@ impl Shell {
                 if !focus.focused || shown != Some(project) || focus.waiting_elsewhere.is_empty() {
                     return None;
                 }
-                let now = chrono::Local::now().timestamp_millis();
+                let now = sidebar::now_ms();
                 Some(menu::elsewhere_menu(&focus.waiting_elsewhere, now))
             }
             MenuTarget::Settled => {
                 let focus = focus();
-                let now = chrono::Local::now().timestamp_millis();
+                let now = sidebar::now_ms();
                 (!focus.settled.is_empty()).then(|| menu::settled_menu(&focus.settled, ctx, now))
             }
             MenuTarget::Harness(id) => {

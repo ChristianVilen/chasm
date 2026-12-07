@@ -294,6 +294,10 @@ impl Shell {
     /// The chats on screen: in the selected tab's visible leaves, or shown
     /// by itself.
     pub(super) fn visible_chats(&self) -> Vec<EntityId> {
+        // History takes the whole pane.
+        if self.history.is_some() {
+            return Vec::new();
+        }
         match (&self.loose, &self.tab) {
             (Some(_), _) => self.loose_chat.iter().map(Entity::entity_id).collect(),
             (None, Some(tab)) => (tab.visible().into_iter())

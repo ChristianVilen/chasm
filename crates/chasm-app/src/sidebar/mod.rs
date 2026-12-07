@@ -676,10 +676,15 @@ fn on_right_click(row: Stateful<Div>, id: SessionId, cx: &Ctx) -> Stateful<Div> 
     )
 }
 
+/// Now, by Chasm's clock, which a demo can hold still.
 pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+    chasm_core::clock::now_ms()
+}
+
+/// [`now_ms`] in the local time zone.
+pub fn local_now() -> chrono::DateTime<chrono::Local> {
+    chrono::DateTime::from_timestamp_millis(now_ms())
+        .map_or_else(chrono::Local::now, |t| t.with_timezone(&chrono::Local))
 }
 
 /// How long ago `ms` was, briefly: now, 5m, 3h, 2d.
@@ -1249,7 +1254,7 @@ fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
     // The clock the short wake times read, so the two agree.
     let now = chrono::TimeZone::timestamp_millis_opt(&chrono::Local, cx.now_ms)
         .single()
-        .unwrap_or_else(chrono::Local::now);
+        .unwrap_or_else(local_now);
     let selected = cx.props.selected == Some(Selection::Agent(row.id));
     let id = row.id;
     let on_select = cx.on_event.clone();

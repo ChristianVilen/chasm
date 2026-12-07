@@ -16,7 +16,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use chrono::Local;
 use chasm_editor::{Editor, EditorEvent};
 use chasm_markup_view::SelectBody;
 use chasm_protocol::{
@@ -332,7 +331,7 @@ impl HistoryBrowser {
         if Rc::ptr_eq(&model, &self.model) {
             return;
         }
-        let now = Local::now();
+        let now = crate::sidebar::local_now();
         let rescoped =
             self.filters.request(&self.model, now).scope != self.filters.request(&model, now).scope;
         self.model = model;
@@ -351,7 +350,8 @@ impl HistoryBrowser {
         self.more = None;
         let asked = (
             self.query.read(cx).text().to_owned(),
-            self.filters.request(&self.model, Local::now()),
+            self.filters
+                .request(&self.model, crate::sidebar::local_now()),
         );
         self.asked = Some(asked.clone());
         let req = FetchReq::BrowseHistory {
@@ -510,16 +510,21 @@ impl HistoryBrowser {
     /// loaded, `+` while later pages may add to it.
     fn lines(&self) -> Vec<Line> {
         let more = if self.next.is_some() { "+" } else { "" };
-        filter::arrange(&self.hits, self.group, &self.model, Local::now())
-            .into_iter()
-            .flat_map(|(label, rows)| {
-                let label = match self.group {
-                    Group::Project => format!("{label} · {}{more}", rows.len()),
-                    Group::Day => label,
-                };
-                std::iter::once(Line::Heading(label.into())).chain(rows.into_iter().map(Line::Hit))
-            })
-            .collect()
+        filter::arrange(
+            &self.hits,
+            self.group,
+            &self.model,
+            crate::sidebar::local_now(),
+        )
+        .into_iter()
+        .flat_map(|(label, rows)| {
+            let label = match self.group {
+                Group::Project => format!("{label} · {}{more}", rows.len()),
+                Group::Day => label,
+            };
+            std::iter::once(Line::Heading(label.into())).chain(rows.into_iter().map(Line::Hit))
+        })
+        .collect()
     }
 
     /// Lays the rows out in their groups again, keeping the lines that
