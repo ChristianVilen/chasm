@@ -9,7 +9,10 @@ use chasm_claude_rpc::scenario;
 
 /// A chasmd on a channel of its own, with a registered project whose
 /// agents answer prompts by their first word (`done`, `approval`, …).
+/// Dropping it ends chasmd and every shim and agent it started.
 struct Chasm {
+    /// First, to drop before the home its runs' records are in.
+    _end: chasm_run::procs::ChannelGuard,
     channel: String,
     home: tempfile::TempDir,
     fake: tempfile::TempDir,
@@ -70,8 +73,16 @@ impl Chasm {
                     .success()
             );
         }
+        let channel = format!("test-agent-{name}-{}", std::process::id());
+        let uid = std::os::unix::fs::MetadataExt::uid(&home.path().metadata().unwrap());
+        let paths = chasm_core::channel::ChannelPaths::new(
+            chasm_core::channel::Channel::parse(&channel).unwrap(),
+            home.path(),
+            uid,
+        );
         Self {
-            channel: format!("test-agent-{name}-{}", std::process::id()),
+            _end: chasm_run::procs::ChannelGuard(paths),
+            channel,
             home,
             fake,
             vars: vec![
@@ -121,16 +132,6 @@ impl Chasm {
 
     fn sessions(&self) -> String {
         std::fs::read_to_string(self.fake.path().join("sessions")).unwrap_or_default()
-    }
-}
-
-impl Drop for Chasm {
-    fn drop(&mut self) {
-        let _ = self.run(&["ctl", "stop"]);
-        let uid = String::from_utf8(Command::new("id").arg("-u").output().unwrap().stdout).unwrap();
-        let _ = std::fs::remove_dir_all(
-            Path::new(&format!("/tmp/chasm-{}", uid.trim())).join(&self.channel),
-        );
     }
 }
 

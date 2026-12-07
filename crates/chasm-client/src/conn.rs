@@ -278,6 +278,14 @@ fn wait_child(mut child: Child, started: &Mutex<Started>) {
 
 impl Connector for ChannelConnector {
     fn connect(&mut self) -> io::Result<UnixStream> {
+        // Without the runtime directory no chasmd listens, and one that
+        // won't start chasmd has no reason to make it.
+        if !self.spawn && !self.paths.runtime_dir.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no runtime directory {}", self.paths.runtime_dir.display()),
+            ));
+        }
         self.paths.ensure_runtime_dir()?;
         let path = self
             .paths

@@ -48,6 +48,14 @@ fn rejects_invalid_channel() {
     assert!(stderr.contains("invalid channel"), "{stderr}");
 }
 
+/// Ends what runs on test channel `channel` of data home `home` and
+/// removes its runtime directory when dropped, even if the test fails.
+fn ended(channel: &str, home: &std::path::Path) -> chasm_run::procs::ChannelGuard {
+    let uid = current_uid().parse().unwrap();
+    let channel = chasm_core::channel::Channel::parse(channel).unwrap();
+    chasm_run::procs::ChannelGuard(chasm_core::channel::ChannelPaths::new(channel, home, uid))
+}
+
 fn current_uid() -> String {
     let out = Command::new("id").arg("-u").output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
@@ -80,6 +88,7 @@ fn start_status_and_stop_a_live_chasmd() {
     let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let channel = format!("test-ctl-live-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
+    let _end = ended(&channel, home.path());
     // chasmd by way of a script that records the environment it got.
     let env_dump = home.path().join("chasmd.env");
     let wrapper = home.path().join("chasmd");
@@ -126,8 +135,6 @@ fn start_status_and_stop_a_live_chasmd() {
     assert!(restarted.contains("epoch=2\nphase=ready\n"), "{restarted}");
     assert_eq!(run("stop"), "stopped\n");
     assert_eq!(run("stop"), "not running\n");
-    let uid = current_uid();
-    let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
 }
 
 #[test]
@@ -135,6 +142,7 @@ fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
     let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let channel = format!("test-ctl-held-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
+    let _end = ended(&channel, home.path());
     let data_dir = home
         .path()
         .join("Library/Application Support/chasm")
@@ -169,8 +177,6 @@ fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
     assert!(stdout.contains("phase=ready\n"), "{stdout}");
     let stop = ctl("stop").wait_with_output().unwrap();
     assert_eq!(String::from_utf8_lossy(&stop.stdout), "stopped\n");
-    let uid = current_uid();
-    let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
 }
 
 /// A chasmd of protocol 1, as builds before terminals were: it refuses this
@@ -219,6 +225,7 @@ fn old_chasmd(
 fn stop_replaces_a_chasmd_of_an_older_protocol() {
     let channel = format!("test-ctl-old-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
+    let _end = ended(&channel, home.path());
     let data_dir = home
         .path()
         .join("Library/Application Support/chasm")
@@ -279,7 +286,6 @@ fn stop_replaces_a_chasmd_of_an_older_protocol() {
     assert!(old.join().unwrap(), "no ShutdownForUpgrade");
     let (ok, stdout, stderr) = ctl(&["stop"]);
     assert!(ok && stdout == "stopped\n", "{stdout}{stderr}");
-    let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
 }
 
 /// Kills the recorded agent and stops the channel's chasmd when dropped,
@@ -308,6 +314,7 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     let shim = chasm_claude_rpc::scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN");
     let channel = format!("test-ctl-restart-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
+    let _end = ended(&channel, home.path());
     // An agent that never answers, so its run stays as it started.
     let claude = home.path().join("claude");
     std::fs::write(&claude, "#!/bin/sh\nexec sleep 600\n").unwrap();
@@ -368,8 +375,6 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     // With nothing running, restart starts one.
     assert!(run(&["restart"]).contains("epoch=3\n"));
     drop(guard);
-    let uid = current_uid();
-    let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{uid}/{channel}"));
 }
 
 #[test]
@@ -377,6 +382,7 @@ fn act_open_project_registers_the_repository_once() {
     let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let channel = format!("test-ctl-open-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
+    let _end = ended(&channel, home.path());
     let repo = home.path().join("repo");
     std::fs::create_dir_all(repo.join("sub")).unwrap();
     let git = |args: &[&str]| {
@@ -408,7 +414,6 @@ fn act_open_project_registers_the_repository_once() {
     };
     let stop = || {
         ctl(&["stop"]);
-        let _ = std::fs::remove_dir_all(format!("/tmp/chasm-{}/{channel}", current_uid()));
     };
     let _stopped = Stopped {
         stop: &stop,

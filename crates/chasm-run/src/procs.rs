@@ -17,6 +17,10 @@
 use std::ffi::CStr;
 use std::io;
 use std::mem::{MaybeUninit, size_of};
+use std::os::unix::ffi::OsStrExt;
+use std::time::{Duration, Instant};
+
+use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
 
 /// A process as the kernel describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,24 +235,27 @@ fn procargs(pid: i32, buf: &mut [u8]) -> Option<&[u8]> {
 /// `argc` NUL-terminated arguments, then NUL-terminated environment entries
 /// up to an empty one or the end of the buffer.
 fn environ_contains(buf: &[u8], entry: &[u8]) -> bool {
-    let Some((argc, rest)) = buf.split_first_chunk::<4>() else {
-        return false;
-    };
-    let Ok(argc) = usize::try_from(i32::from_ne_bytes(*argc)) else {
-        return false;
-    };
+    split_procargs(buf).is_some_and(|(_, env)| env.contains(&entry))
+}
+
+/// A process's arguments and environment entries.
+type ArgsEnv<'a> = (Vec<&'a [u8]>, Vec<&'a [u8]>);
+
+/// The arguments and environment entries of a `KERN_PROCARGS2` buffer laid
+/// out as [`environ_contains`] describes, or `None` if it is cut short
+/// before the last argument.
+fn split_procargs(buf: &[u8]) -> Option<ArgsEnv<'_>> {
+    let (argc, rest) = buf.split_first_chunk::<4>()?;
+    let argc = usize::try_from(i32::from_ne_bytes(*argc)).ok()?;
     let mut strings = rest.split(|&b| b == 0);
     // The executable path, then its padding as empty strings.
-    if strings.next().is_none() {
-        return false;
-    }
+    strings.next()?;
     let mut strings = strings.skip_while(|s| s.is_empty());
+    let mut args = Vec::with_capacity(argc.min(64));
     for _ in 0..argc {
-        if strings.next().is_none() {
-            return false;
-        }
+        args.push(strings.next()?);
     }
-    strings.take_while(|s| !s.is_empty()).any(|s| s == entry)
+    Some((args, strings.take_while(|s| !s.is_empty()).collect()))
 }
 
 /// SIGTERMs every process of this user on this boot that started no earlier
@@ -366,6 +373,206 @@ pub fn signal_group_with(child: &crate::session_dir::ChildInfo, sig: i32) -> boo
         && unsafe { libc::kill(-child.pgid, sig) } == 0
 }
 
+/// This user's live processes of the channel of `paths`, other than this
+/// process and its ancestors: those with `CHASM_CHANNEL=<channel>` in their
+/// environment or an argument inside the channel's data or runtime
+/// directory (a shim names its run directory), the members of the runs its
+/// `child.json` records name as [`run_members`] finds them, and the
+/// descendants and, for session leaders, sessions' members of all those.
+/// The latter cover the shims' children and what they started, whose
+/// environment macOS may withhold.
+pub fn channel_processes(paths: &ChannelPaths) -> io::Result<Vec<ProcInfo>> {
+    // SAFETY: no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let procs: Vec<ProcInfo> = all_pids()?
+        .into_iter()
+        .filter(|&pid| pid > 1)
+        .filter_map(proc_info)
+        .filter(|p| p.uid == uid)
+        .collect();
+    let mut spared = vec![std::process::id() as i32];
+    while let Some(parent) = procs
+        .iter()
+        .find(|p| p.pid == *spared.last().unwrap())
+        .map(|p| p.ppid)
+        .filter(|&ppid| ppid > 1 && !spared.contains(&ppid))
+    {
+        spared.push(parent);
+    }
+    let entry = format!("{CHANNEL_ENV}={}", paths.channel);
+    // `/tmp` and `/var` are `/private/tmp` and `/private/var`.
+    let unprivate =
+        |path: &[u8]| -> Vec<u8> { path.strip_prefix(b"/private").unwrap_or(path).to_vec() };
+    let dirs = [
+        unprivate(paths.data_dir.as_os_str().as_bytes()),
+        unprivate(paths.runtime_dir.as_os_str().as_bytes()),
+    ];
+    let inside = |arg: &[u8]| {
+        let arg = unprivate(arg);
+        dirs.iter().any(|dir| {
+            arg.strip_prefix(dir.as_slice())
+                .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+        })
+    };
+    let mut buf = vec![0; argmax()?];
+    let mut found: Vec<i32> = Vec::new();
+    for p in procs
+        .iter()
+        .filter(|p| !p.zombie && !spared.contains(&p.pid))
+    {
+        let Some((args, env)) = procargs(p.pid, &mut buf).and_then(split_procargs) else {
+            continue;
+        };
+        if env.contains(&entry.as_bytes()) || args.iter().any(|a| inside(a)) {
+            found.push(p.pid);
+        }
+    }
+    let runs = std::fs::read_dir(paths.data_dir.join(crate::SESSIONS_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|session| std::fs::read_dir(session.path().join(crate::RUNS_DIR)))
+        .flatten()
+        .flatten();
+    for run in runs {
+        if let Ok(Some(child)) = crate::session_dir::read_json::<crate::session_dir::ChildInfo>(
+            &run.path(),
+            crate::session_dir::CHILD,
+        ) {
+            found.extend(run_members(&child)?);
+        }
+    }
+    // SAFETY: no preconditions.
+    let sid = |pid: i32| unsafe { libc::getsid(pid) };
+    let sids: Vec<(i32, i32)> = procs.iter().map(|p| (p.pid, sid(p.pid))).collect();
+    // Zombies stay in the walk: a live process may hang below one its
+    // parent hasn't reaped.
+    loop {
+        let before = found.len();
+        let sessions: Vec<i32> = sids
+            .iter()
+            .filter(|(pid, sid)| pid == sid && found.contains(pid))
+            .map(|&(pid, _)| pid)
+            .collect();
+        for (p, &(_, sid)) in procs.iter().zip(&sids) {
+            if !found.contains(&p.pid) && (found.contains(&p.ppid) || sessions.contains(&sid)) {
+                found.push(p.pid);
+            }
+        }
+        if found.len() == before {
+            break;
+        }
+    }
+    Ok(procs
+        .into_iter()
+        .filter(|p| !p.zombie && found.contains(&p.pid) && !spared.contains(&p.pid))
+        .collect())
+}
+
+/// Ends every process of the channel of `paths`, as [`channel_processes`]
+/// finds them, then removes its runtime directory: what a test that ran
+/// chasmd or shims on a channel of its own does when it ends, passed or
+/// not. They are all stopped first, so none starts another before the
+/// rest are found, then killed, and looked for again until none are left.
+/// Fails, keeping the directory, if that takes longer than `timeout`.
+pub fn end_channel(paths: &ChannelPaths, timeout: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let mut stopped: Vec<ProcInfo> = Vec::new();
+        let mut failed = None;
+        loop {
+            let found = match channel_processes(paths) {
+                Ok(found) => found,
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            };
+            let new: Vec<ProcInfo> = found
+                .into_iter()
+                .filter(|p| {
+                    !stopped
+                        .iter()
+                        .any(|s| s.pid == p.pid && s.start_us == p.start_us)
+                })
+                .collect();
+            if new.is_empty() {
+                break;
+            }
+            for p in &new {
+                signal_same(p, libc::SIGSTOP);
+            }
+            stopped.extend(new);
+            if Instant::now() > deadline {
+                break;
+            }
+        }
+        // Whatever happened, nothing stays stopped.
+        for p in &stopped {
+            signal_same(p, libc::SIGKILL);
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        if stopped.is_empty() {
+            break;
+        }
+        loop {
+            let left: Vec<i32> = stopped
+                .iter()
+                .filter(|p| signal_same(p, 0))
+                .map(|p| p.pid)
+                .collect();
+            if left.is_empty() {
+                break;
+            }
+            if Instant::now() > deadline {
+                return Err(io::Error::other(format!(
+                    "processes of channel {} outlived SIGKILL: {left:?}",
+                    paths.channel
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if Instant::now() > deadline {
+            return Err(io::Error::other(format!(
+                "processes of channel {} kept starting for {timeout:?}",
+                paths.channel
+            )));
+        }
+    }
+    match std::fs::remove_dir_all(&paths.runtime_dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Ends its channel with [`end_channel`] when dropped, as a test that runs
+/// chasmd or shims on a channel of its own does whether it passes or
+/// panics. Processes outliving that fail a test that hasn't already.
+pub struct ChannelGuard(pub ChannelPaths);
+
+impl Drop for ChannelGuard {
+    fn drop(&mut self) {
+        if let Err(e) = end_channel(&self.0, Duration::from_secs(30)) {
+            if std::thread::panicking() {
+                eprintln!("ending channel {}: {e}", self.0.channel);
+            } else {
+                panic!("ending channel {}: {e}", self.0.channel);
+            }
+        }
+    }
+}
+
+/// Signals `p` with `sig` if it is still the same live process. Signal 0
+/// signals nothing. Whether it was still there.
+fn signal_same(p: &ProcInfo, sig: i32) -> bool {
+    p.pid > 1
+        && proc_info(p.pid).is_some_and(|now| now.start_us == p.start_us && !now.zombie)
+        // SAFETY: no preconditions.
+        && unsafe { libc::kill(p.pid, sig) } == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -441,5 +648,82 @@ mod tests {
         let args = procargs(std::process::id() as i32, &mut buf).unwrap();
         assert!(environ_contains(args, format!("PATH={path}").as_bytes()));
         assert!(!environ_contains(args, b"PATH=/nowhere"));
+    }
+
+    #[test]
+    fn a_guard_ends_its_channel_when_a_test_panics() {
+        use chasm_core::channel::Channel;
+        use std::process::Command;
+
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let channel = Channel::parse(&format!("test-{}-guard", std::process::id())).unwrap();
+        let paths = ChannelPaths::new(channel, home.path(), uid);
+        // Ends what the test leaves if it fails before its own guard does.
+        let _cleanup = ChannelGuard(paths.clone());
+        paths.ensure_shim_socket_dir().unwrap();
+        // As a shim names its run directory: a process of the channel,
+        // with a child of its own that names nothing.
+        let run = paths.data_dir.join("sessions/s/runs/1");
+        std::fs::create_dir_all(&run).unwrap();
+        let mut shim = Command::new("/bin/sh")
+            .args(["-c", "sleep 600 & echo $! > \"$0.child\"; wait"])
+            .arg(&run)
+            .spawn()
+            .unwrap();
+        let mut other = Command::new("sleep").arg("600").spawn().unwrap();
+        let other_pid = other.id();
+        let _other = Killed(&mut other);
+        let child_file = run.with_extension("child");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let child: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&child_file)
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+            {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "no child");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let found: Vec<i32> = channel_processes(&paths)
+            .unwrap()
+            .iter()
+            .map(|p| p.pid)
+            .collect();
+        assert!(found.contains(&(shim.id() as i32)), "{found:?}");
+        assert!(found.contains(&child), "{found:?}");
+        assert!(!found.contains(&(other_pid as i32)), "{found:?}");
+
+        let guarded = paths.clone();
+        let unwound = std::panic::catch_unwind(move || {
+            let _end = ChannelGuard(guarded);
+            panic!("a failing test");
+        });
+        assert!(unwound.is_err());
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(shim.wait().unwrap().signal(), Some(libc::SIGKILL));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while proc_info(child).is_some_and(|p| !p.zombie) {
+            assert!(Instant::now() < deadline, "the child outlived the guard");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!paths.runtime_dir.exists());
+        assert!(channel_processes(&paths).unwrap().is_empty());
+        assert!(
+            signal_same(&proc_info(other_pid as i32).unwrap(), 0),
+            "another process was ended"
+        );
+    }
+
+    /// Kills and reaps its child when dropped.
+    struct Killed<'a>(&'a mut std::process::Child);
+
+    impl Drop for Killed<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 }

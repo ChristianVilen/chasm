@@ -89,7 +89,10 @@ Commands:
                delete the channel's directories and DIR.
   reap         Do what down does for every channel other than stable and
                dev-chasm whose worktree (or soak directory) is gone, or one
-               of whose processes runs a deleted executable.
+               of whose processes runs a deleted executable. A test's
+               channel (test-*, naming its process's pid as its first
+               number) is reaped once that process is gone, and only its
+               runtime directory is removed.
   --dry-run    With down or reap, print the signals and removals instead.
 
 down and reap signal only processes of chasm's binaries built in a chasm
@@ -229,7 +232,7 @@ runtime_root="/tmp/chasm-$uid"
 # Written into a demo channel's data directory: the worktree it was
 # started from and its fixture, for reap.
 owner_file=demo-owner
-chasm_bins=" chasm-app chasmd chasm-shim fake-claude fake-agy "
+chasm_bins=" chasm-app chasmd chasm-shim fake-claude fake-agy fake-pi fake-codex "
 max_signals=60
 signals=0
 
@@ -288,13 +291,39 @@ owned_pid() {
     names_channel "$ppid" "$channel"
 }
 
+# Sets procs to every process as "PID PPID EXE" lines, and envs to the
+# arguments and environment of chasm's processes and shims' children as
+# "PID COMMAND" lines: all of them that can be a channel's.
+look() {
+  local pids
+  procs="$(ps -axo pid=,ppid=,comm=)"
+  pids="$(awk -v bins="$chasm_bins" '
+    { exe = $0; sub(/^ *[0-9]+ +[0-9]+ +/, "", exe); n = split(exe, p, "/"); exe = p[n] }
+    index(bins, " " exe " ") { print $1; if (exe == "chasm-shim") shim[$1] = 1; next }
+    { pid[NR] = $1; ppid[NR] = $2 }
+    END { for (i in pid) if (ppid[i] in shim) print pid[i] }' <<<"$procs" | paste -sd, -)"
+  envs=""
+  # Any process's environment may hold bytes that aren't text in the
+  # locale, which grep, sed and tr refuse: only printable ASCII is kept.
+  [[ -z "$pids" ]] || envs="$(ps -ww -E -o pid=,command= -p "$pids" 2>/dev/null |
+    LC_ALL=C tr -c '\n -~' '?' || true)"
+}
+
 # Prints channel $1's live processes as "ROLE PID", ROLE one of app,
-# chasmd, agent (a shim's child or a fake agent) and shim.
+# chasmd, agent (a shim's child or a fake agent) and shim. Takes reap's
+# look at the processes if it set one in reap_procs and reap_envs.
 channel_pids() {
-  local channel=$1 snapshot pid ppid exe shims=" "
-  snapshot="$(ps -axo pid=,ppid=,comm=)"
+  local channel=$1 procs envs named pid ppid exe shims=" "
+  if [[ -n "${reap_procs:-}" ]]; then
+    procs=$reap_procs envs=$reap_envs
+  else
+    look
+  fi
+  # Only those whose environment or arguments hold the channel's name can
+  # be its, as owned_pid checks.
+  named=" $(grep -F -- "$channel" <<<"$envs" | awk '{ printf "%s ", $1 }' || true)"
   while read -r pid ppid exe; do
-    [[ "$chasm_bins" == *" ${exe##*/} "* ]] || continue
+    [[ "$chasm_bins" == *" ${exe##*/} "* && "$named" == *" $pid "* ]] || continue
     owned_pid "$pid" "$channel" || continue
     case "${exe##*/}" in
       chasm-app) echo "app $pid" ;;
@@ -305,11 +334,11 @@ channel_pids() {
         ;;
       *) echo "agent $pid" ;;
     esac
-  done <<<"$snapshot"
+  done <<<"$procs"
   while read -r pid ppid exe; do
-    [[ "$shims" == *" $ppid "* && "$chasm_bins" != *" ${exe##*/} "* ]] &&
-      owned_pid "$pid" "$channel" && echo "agent $pid"
-  done <<<"$snapshot"
+    [[ "$shims" == *" $ppid "* && "$chasm_bins" != *" ${exe##*/} "* &&
+      "$named" == *" $pid "* ]] && owned_pid "$pid" "$channel" && echo "agent $pid"
+  done <<<"$procs"
 }
 
 # Sends signal $1 to pid $2 if it is still channel $3's, or says it would.
@@ -317,11 +346,11 @@ signal_pid() {
   local sig=$1 pid=$2 channel=$3 exe
   owned_pid "$pid" "$channel" || return 0
   exe="$(exe_of "$pid")"
-  ((signals < max_signals)) || die "stopping: $max_signals signals sent this run"
-  signals=$((signals + 1))
   if $dry_run; then
     echo "would send SIG$sig to $pid $exe"
   else
+    ((signals < max_signals)) || die "stopping: $max_signals signals sent this run"
+    signals=$((signals + 1))
     echo "SIG$sig $pid $exe"
     kill -s "$sig" "$pid" 2>/dev/null
   fi
@@ -347,20 +376,25 @@ wait_gone() {
 # the shims that ran them. SIGKILL for those outlasting SIGTERM. Fails if
 # any are left.
 stop_channel() {
-  local channel=$1 role pid pids
+  local channel=$1 role r pid pids listed
+  # During reap, a channel no chasm process named has none to stop.
+  [[ -z "${named_channels:-}" || "$named_channels" == *" $channel "* ]] || return 0
+  # Looked at again only once some were signaled.
+  listed="$(channel_pids "$channel")"
   for role in app chasmd agent shim; do
     pids=()
     while read -r r pid; do
       [[ "$r" == "$role" ]] && pids+=("$pid")
-    done < <(channel_pids "$channel")
+    done <<<"$listed"
     ((${#pids[@]})) || continue
     for pid in "${pids[@]}"; do signal_pid TERM "$pid" "$channel"; done
     $dry_run && continue
-    wait_gone "$channel" "${pids[@]}" && continue
-    for pid in "${pids[@]}"; do signal_pid KILL "$pid" "$channel"; done
+    wait_gone "$channel" "${pids[@]}" ||
+      for pid in "${pids[@]}"; do signal_pid KILL "$pid" "$channel"; done
     wait_gone "$channel" "${pids[@]}"
+    listed="$(reap_procs="" channel_pids "$channel")"
   done
-  $dry_run || [[ -z "$(channel_pids "$channel")" ]]
+  $dry_run || [[ -z "$listed" ]]
 }
 
 # Removes path $1, or says it would.
@@ -382,7 +416,14 @@ down_channel() {
     say "processes of $channel are left; keeping its directories"
     return 1
   fi
-  remove "$data_root/$channel"
+  if [[ "$channel" == test-* ]]; then
+    # Its data directory is in the test's own temporary home. Asked again
+    # just before: a live test's directory is never removed.
+    local owner
+    owner="$(test_owner "$channel")" && gone "$owner" || return 1
+  else
+    remove "$data_root/$channel"
+  fi
   remove "$runtime_root/$channel"
   [[ -z "$fixture" ]] || remove "$fixture"
 }
@@ -409,6 +450,14 @@ checkouts="$(dirname "${worktrees%__worktrees}")"
 # a deleted executable.
 leftover() {
   local channel=$1 owner="" fixture="" key value name dir found role pid exe
+  # A test's channel names its process's pid first among its numbers
+  # (test-gd-<pid>-<n>): it is left over once that process is gone, and
+  # never otherwise.
+  if [[ "$channel" == test-* ]]; then
+    pid="$(test_owner "$channel")" && gone "$pid" || return 1
+    echo "its test process $pid is gone"
+    return
+  fi
   if [[ -f "$data_root/$channel/$owner_file" ]]; then
     while IFS='=' read -r key value; do
       case "$key" in
@@ -431,7 +480,8 @@ leftover() {
   fi
   found=false
   # Not the executable itself: a build replaces it.
-  while read -r role pid; do
+  [[ -z "${named_channels:-}" || "$named_channels" == *" $channel "* ]] &&
+    while read -r role pid; do
     found=true
     exe="$(exe_of "$pid")" || continue
     dir="$(exe_home "$exe")" || continue
@@ -440,6 +490,27 @@ leftover() {
   # A demo's runtime directory, with no data directory and nothing running.
   [[ "$channel" == demo-* && $found == false && ! -e "$data_root/$channel" ]] &&
     echo "only its runtime directory is left" && return
+  return 1
+}
+
+# Whether no process has pid $1: kill says so, and not that it may not
+# signal it or fails otherwise.
+gone() {
+  local out
+  out="$(LC_ALL=C kill -0 "$1" 2>&1)" && return 1
+  [[ "$out" == *"No such process"* ]]
+}
+
+# Prints the pid test channel $1 names: the first of its dash-separated
+# fields that is a number, if more than 1.
+test_owner() {
+  local field parts
+  IFS=- read -ra parts <<<"${1#test-}"
+  for field in "${parts[@]}"; do
+    [[ "$field" =~ ^[0-9]+$ ]] || continue
+    ((10#$field > 1)) && printf '%s' "$((10#$field))" && return
+    return 1
+  done
   return 1
 }
 
@@ -456,22 +527,28 @@ exe_home() {
 
 # Tears down every channel left over by a gone worktree.
 reap() {
-  local channels=" " channel dir pid exe value reason fixture
+  local channels=" " channel dir reason fixture procs envs named_channels reap_procs reap_envs
   for dir in "$data_root"/* "$runtime_root"/*; do
     [[ -d "$dir" && "$channels" != *" ${dir##*/} "* ]] && channels+="${dir##*/} "
   done
-  # Channels whose directories are gone but whose processes run.
-  while read -r pid exe; do
-    [[ "$chasm_bins" == *" ${exe##*/} "* ]] || continue
-    value="$(ps -ww -E -o command= -p "$pid" 2>/dev/null | tr ' ' '\n' |
-      sed -n 's/^CHASM_CHANNEL=//p' | head -1)"
-    [[ -n "$value" && "$channels" != *" $value "* ]] && channels+="$value "
-  done < <(ps -axo pid=,comm=)
+  # One look at the processes for every channel, until one is signaled.
+  # The channels chasm processes name: those whose directories are gone but
+  # whose processes run are reaped too, and the others have no processes.
+  look
+  reap_procs=$procs reap_envs=$envs
+  named_channels=" $(grep -oE "(CHASM_CHANNEL=|/chasm/|/chasm-$uid/)[a-z0-9][a-z0-9_-]*" <<<"$envs" |
+    sed -E 's@^(CHASM_CHANNEL=|/chasm/|/chasm-[0-9]+/)@@' | sort -u | tr '\n' ' ' || true)"
+  for channel in $(grep -oE "CHASM_CHANNEL=[a-z0-9][a-z0-9_-]*" <<<"$envs" |
+    sed 's/^CHASM_CHANNEL=//' | sort -u || true); do
+    [[ "$channels" != *" $channel "* ]] && channels+="$channel "
+  done
   for channel in $channels; do
     reapable "$channel" || continue
     reason="$(leftover "$channel")" || continue
     echo "reaping $channel: $reason"
-    fixture="$(sed -n 's/^fixture=//p' "$data_root/$channel/$owner_file" 2>/dev/null || true)"
+    fixture=""
+    [[ "$channel" == test-* ]] ||
+      fixture="$(sed -n 's/^fixture=//p' "$data_root/$channel/$owner_file" 2>/dev/null || true)"
     # Only a fixture that is this channel's.
     grep -qx "channel=$channel" "$fixture/demo.env" 2>/dev/null || fixture=""
     down_channel "$channel" "$fixture" || true

@@ -21,8 +21,9 @@ use chasm_daemon::Daemon;
 use chasm_daemon::ctl::{self, Phase, RunStatus, Status};
 use chasm_daemon::db;
 use chasm_daemon::outbox::{self, IntentId};
+use chasm_run::procs::{self, ChannelGuard};
+use chasm_run::run_dir;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent};
-use chasm_run::{procs, run_dir};
 use chasm_shim_protocol::{Event, Features, PROTOCOL, Request, Role, ShimKind, read_msg, write_msg};
 use rusqlite::Connection;
 
@@ -86,8 +87,11 @@ pub fn user_line(text: &str) -> String {
     ) + "\n"
 }
 
-/// A data home and channel of its own, removed with the test.
+/// A data home and channel of its own, removed with the test along with
+/// every process on the channel.
 pub struct Env {
+    /// First, to drop before the home its runs' records are in.
+    _end: ChannelGuard,
     pub home: tempfile::TempDir,
     pub paths: ChannelPaths,
 }
@@ -102,7 +106,11 @@ impl Env {
         );
         let home = tempfile::tempdir().unwrap();
         let paths = ChannelPaths::new(Channel::parse(&channel).unwrap(), home.path(), uid());
-        Self { home, paths }
+        Self {
+            _end: ChannelGuard(paths.clone()),
+            home,
+            paths,
+        }
     }
 
     /// A run ID unique to this test, as real run IDs are: recovery finds a
@@ -198,6 +206,17 @@ impl Env {
 
     /// Starts a real PTY shim running `argv` on an 80x24 terminal.
     pub fn pty(&self, session: &str, run: &str, argv: &[&str]) -> Shim {
+        let (dir, cwd) = self.pty_intent(session, run, argv);
+        self.launch("--pty", dir, cwd, session, run, None)
+    }
+
+    /// Writes `intent.json` for a PTY run of `argv` on an 80x24 terminal.
+    pub fn pty_intent(
+        &self,
+        session: &str,
+        run: &str,
+        argv: &[&str],
+    ) -> (PathBuf, tempfile::TempDir) {
         let cwd = tempfile::tempdir().unwrap();
         let dir = self.run_dir(session, run);
         let intent = Intent {
@@ -214,7 +233,7 @@ impl Env {
             scrollback: None,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
-        self.launch("--pty", dir, cwd, session, run, None)
+        (dir, cwd)
     }
 
     fn launch(
@@ -344,12 +363,6 @@ impl Env {
             ready.is_some()
         });
         ready.unwrap()
-    }
-}
-
-impl Drop for Env {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.paths.runtime_dir);
     }
 }
 

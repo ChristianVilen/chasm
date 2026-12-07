@@ -1738,8 +1738,10 @@ fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
 /// "first", "second" and "third" sent and their turns ended. `scripts`
 /// gets the file the turns write.
 struct Rewinding {
-    live: Live,
+    /// Before `live`: a client still connecting once the channel has
+    /// ended would make its runtime directory again.
     app: App,
+    live: Live,
     session: SessionId,
     id: String,
     cwd: PathBuf,

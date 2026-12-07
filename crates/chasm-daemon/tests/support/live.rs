@@ -12,7 +12,6 @@ use chasm_claude_rpc::scenario;
 use chasm_daemon::ctl::{self, Request as Ctl, Response, RunState, TailSnapshot};
 use chasm_model::{Item, LiveState};
 use chasm_run::run_dir;
-use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT};
 
 use super::{Env, TIMEOUT, shim_bin};
 
@@ -436,23 +435,6 @@ impl Drop for Live {
         if let Some(mut chasmd) = self.chasmd.take() {
             let _ = chasmd.kill();
             let _ = chasmd.wait();
-        }
-        // End the agents of runs that haven't exited.
-        let sessions = self.env.paths.data_dir.join("sessions");
-        for session in fs::read_dir(&sessions).into_iter().flatten().flatten() {
-            for run in fs::read_dir(session.path().join("runs"))
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let dir = run.path();
-                if let Ok(Some(child)) = session_dir::read_json::<ChildInfo>(&dir, CHILD)
-                    && !dir.join(EXIT).exists()
-                {
-                    // SAFETY: no preconditions.
-                    unsafe { libc::kill(-child.pgid, libc::SIGKILL) };
-                }
-            }
         }
         let _ = &self.fake;
     }

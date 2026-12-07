@@ -956,3 +956,54 @@ fn write_refused_by_a_broken_spool_is_unsent() {
     assert!(status.scheduler_enabled, "{:?}", status.blockers);
     assert!(shim.in_log().is_empty());
 }
+
+/// A test that ends while a shim it started is still starting leaves
+/// neither the shim, nor its child, nor the channel's runtime directory,
+/// which a shim binding its socket late would make again.
+#[test]
+fn a_dropped_env_ends_a_shim_still_starting() {
+    let env = Env::new();
+    let paths = env.paths.clone();
+    let run = env.run("starting");
+    let (dir, _cwd) = env.pty_intent("s", &run, &["/bin/sh", "-c", "sleep 600"]);
+    let mut shim = Command::new(shim_bin())
+        .arg("--pty")
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    drop(env);
+    assert_eq!(shim.wait().unwrap().signal(), Some(libc::SIGKILL));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!paths.runtime_dir.exists());
+    assert_eq!(procs::channel_processes(&paths).unwrap(), vec![]);
+}
+
+/// A run's child that outlives its shim, as a PTY's shell that ignores the
+/// hangup does, is ended with the test by way of the run's `child.json`:
+/// it names neither the channel nor its run in what macOS shows of it.
+#[test]
+fn a_dropped_env_ends_a_child_its_shim_left() {
+    let env = Env::new();
+    let run = env.run("orphan");
+    let mut shim = env.pty("s", &run, &["/bin/sh", "-c", "trap '' HUP; sleep 600"]);
+    let child = shim.child();
+    let recorded = procs::proc_info(child.pid).expect("the child runs");
+    assert_eq!(recorded.start_us, child.start_us);
+    // The trap is set once the shell runs `sleep`.
+    wait_until("the shell to start sleep", || {
+        !procs::descendants(child.pid).unwrap().is_empty()
+    });
+    shim.process.kill().unwrap();
+    shim.process.wait().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(alive(child.pid), "the child outlives its shim");
+    // Before the shim's handle, which would end the child itself.
+    drop(env);
+    assert!(
+        procs::proc_info(child.pid).is_none_or(|p| p.zombie || p.start_us != child.start_us),
+        "the child outlived the test"
+    );
+}

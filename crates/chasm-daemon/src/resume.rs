@@ -378,7 +378,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let channel = Channel::parse(&format!("test-resume-{}", std::process::id())).unwrap();
         let uid = unsafe { libc::getuid() };
-        let daemon = Daemon::start(ChannelPaths::new(channel, home.path(), uid)).unwrap();
+        let paths = ChannelPaths::new(channel, home.path(), uid);
+        let _end = chasm_run::procs::ChannelGuard(paths.clone());
+        let daemon = Daemon::start(paths).unwrap();
         let shared = daemon.shared();
         let a = Permit::try_begin(shared, "a").expect("a is free");
         assert!(Permit::try_begin(shared, "a").is_none(), "a is held");
