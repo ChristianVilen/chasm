@@ -13,6 +13,10 @@
 //! - `items_fts`, `sessions_fts`: external-content FTS5 tables over
 //!   `items.text`, and over `sessions.title` and the last two components
 //!   of its directory.
+//! - `sessions_text`: a contentless FTS5 table with one document per
+//!   session, its title, place and messages, which a browse matches: a
+//!   word in most messages matches each session once rather than once per
+//!   message.
 //!
 //! [`Index::sync`] brings it up to date with the harnesses' files, newest
 //! first; a file is committed with its items and cursor together, so a
@@ -36,7 +40,7 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.
@@ -103,6 +107,10 @@ CREATE TRIGGER sessions_ad AFTER DELETE ON sessions BEGIN
   INSERT INTO sessions_fts (sessions_fts, rowid, title, place)
     VALUES ('delete', old.id, old.title, old.place);
 END;
+CREATE VIRTUAL TABLE sessions_text USING fts5(
+  text, content = '', contentless_delete = 1,
+  tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
+);
 CREATE TRIGGER sessions_au AFTER UPDATE OF title, place ON sessions BEGIN
   INSERT INTO sessions_fts (sessions_fts, rowid, title, place)
     VALUES ('delete', old.id, old.title, old.place);
@@ -438,19 +446,28 @@ impl Index {
             },
         ) in all
         {
+            let mut changed = 0;
             if let Some(title) = title {
-                tx.execute(
+                changed += tx.execute(
                     "UPDATE sessions SET title = ?3, named = 1 \
                      WHERE harness = ?1 AND native_id = ?2 AND title IS NOT ?3",
                     params![h.as_str(), id, title],
                 )?;
             }
             if let Some(cwd) = cwd.as_deref().map(crate::canonical_dir) {
-                tx.execute(
+                changed += tx.execute(
                     "UPDATE sessions SET cwd = ?3, place = ?4 \
                      WHERE harness = ?1 AND native_id = ?2 AND cwd = ''",
                     params![h.as_str(), id, cwd, place(&cwd)],
                 )?;
+            }
+            if changed > 0 {
+                let session = tx.query_row(
+                    "SELECT id FROM sessions WHERE harness = ?1 AND native_id = ?2",
+                    params![h.as_str(), id],
+                    |r| r.get(0),
+                )?;
+                refresh_text(&tx, session)?;
             }
         }
         tx.commit()
@@ -498,7 +515,22 @@ fn remove_file(tx: &Transaction, file_id: i64, session_id: i64) -> Result<()> {
             [session_id],
         )?;
     }
-    Ok(())
+    refresh_text(tx, session_id)
+}
+
+/// Writes session `session_id`'s document in `sessions_text` again from
+/// its title, place and messages, or drops it with the session.
+fn refresh_text(tx: &Transaction, session_id: i64) -> Result<()> {
+    tx.execute("DELETE FROM sessions_text WHERE rowid = ?1", [session_id])?;
+    tx.execute(
+        "INSERT INTO sessions_text (rowid, text) \
+         SELECT id, title || char(10) || place || char(10) || coalesce( \
+           (SELECT group_concat(text, char(10)) FROM items \
+            WHERE session_id = ?1 AND role IN (?2, ?3)), '') \
+         FROM sessions WHERE id = ?1",
+        params![session_id, Role::User.as_i64(), Role::Assistant.as_i64()],
+    )
+    .map(drop)
 }
 
 fn apply(
@@ -565,6 +597,7 @@ fn apply(
                 )?;
                 if !left {
                     tx.execute("DELETE FROM sessions WHERE id = ?1", [old_session])?;
+                    refresh_text(tx, old_session)?;
                 }
             }
             f
@@ -636,7 +669,7 @@ fn apply(
         (None, None) if plan == Plan::Replace => retitle(tx, session_id)?,
         (None, None) => {}
     }
-    Ok(())
+    refresh_text(tx, session_id)
 }
 
 /// Titles a session the harness didn't name by its earliest prompt still

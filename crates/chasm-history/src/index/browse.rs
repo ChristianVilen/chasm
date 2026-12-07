@@ -95,14 +95,17 @@ pub struct Messages {
     pub earlier: bool,
 }
 
+/// Messages of a session read at most for its snippet, newest first.
+const SNIPPET_SCAN: i64 = 400;
+
 const COLUMNS: &str = "s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, s.id";
 
 impl Searcher {
     /// Up to `limit` sessions after `after` that match `query` and
     /// `filter`, most recently active first. A session matches when its
-    /// title or directory, or any of its messages, contains every word of
-    /// the query, the last as a prefix while it is being typed; an empty
-    /// query matches every session.
+    /// title, directory and messages together contain every word of the
+    /// query, the last as a prefix while it is being typed; an empty query
+    /// matches every session.
     pub fn browse(
         &self,
         query: &str,
@@ -160,22 +163,17 @@ impl Searcher {
                 "SELECT {COLUMNS}, NULL FROM sessions s WHERE {conds} \
                  ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit"
             ),
-            // Sessions with a matching message, with their newest one,
-            // and those whose title or directory matches.
+            // One document per session, so a word in most messages
+            // matches each session once.
             Some(_) => format!(
-                "WITH m (sid, item) AS ( \
-                   SELECT i.session_id, f.rowid FROM items_fts f JOIN items i ON i.id = f.rowid \
-                   WHERE items_fts MATCH :expr \
-                   UNION ALL \
-                   SELECT rowid, NULL FROM sessions_fts WHERE sessions_fts MATCH :expr) \
-                 SELECT {COLUMNS}, MAX(m.item) FROM m JOIN sessions s ON s.id = m.sid \
-                 WHERE {conds} GROUP BY s.id \
+                "SELECT {COLUMNS}, NULL FROM sessions_text t JOIN sessions s ON s.id = t.rowid \
+                 WHERE sessions_text MATCH :expr AND {conds} \
                  ORDER BY s.last_ms DESC, s.id DESC LIMIT :limit"
             ),
         };
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let params = params.as_slice();
-        let mut rows: Vec<(Hit, i64, Option<i64>)> = stmt
+        let mut rows: Vec<(Hit, i64)> = stmt
             .query_map(params, |r| {
                 let harness: String = r.get(0)?;
                 let hit = Hit {
@@ -190,46 +188,77 @@ impl Searcher {
                     last_ms: r.get(5)?,
                     snippet: None,
                 };
-                Ok((hit, r.get(6)?, r.get(7)?))
+                Ok((hit, r.get(6)?))
             })?
             .collect::<Result<_>>()?;
         drop(stmt);
         let next = match rows.len() > limit {
             true => {
                 rows.truncate(limit);
-                rows.last().map(|(hit, id, _)| Position {
+                rows.last().map(|(hit, id)| Position {
                     last_ms: hit.last_ms,
                     id: *id,
                 })
             }
             false => None,
         };
-        let mut text = self
-            .conn
-            .prepare_cached("SELECT role, text FROM items WHERE id = ?1")?;
         let mut hits = Vec::with_capacity(rows.len());
-        for (mut hit, _, item) in rows {
+        for (mut hit, id) in rows {
             if !terms.is_empty() {
                 hit.title_matches = snippet::matches(&hit.title, &terms);
-            }
-            if let Some(item) = item
-                && let Some((role, body)) = text
-                    .query_row([item], |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-                    })
-                    .optional()?
-            {
-                let (text, matches) = snippet::snippet(&body, &terms);
-                hit.snippet = Some(Snippet {
-                    role: Role::from_i64(role),
-                    text,
-                    matches,
-                    at_ms: item >> TIME_SHIFT,
-                });
+                hit.snippet = self.newest_match(id, &terms)?;
             }
             hits.push(hit);
         }
         Ok(Page { hits, next })
+    }
+
+    /// The newest of the session's messages that holds every term, else
+    /// the newest that holds any, among the last [`SNIPPET_SCAN`] holding
+    /// the longest; none when only its title or directory does.
+    fn newest_match(&self, session: i64, terms: &[Term]) -> Result<Option<Snippet>> {
+        // SQLite skips the messages without the longest term anywhere in
+        // them, ignoring ASCII case; the words are checked below.
+        let needle = terms
+            .iter()
+            .filter(|t| t.text.is_ascii())
+            .max_by_key(|t| t.text.len())
+            .map_or_else(|| "%".to_owned(), |t| format!("%{}%", t.text));
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, role, text FROM items INDEXED BY items_timeline \
+             WHERE session_id = ?1 AND role IN (?2, ?3) AND text LIKE ?5 \
+             ORDER BY id DESC LIMIT ?4",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![
+            session,
+            Role::User.as_i64(),
+            Role::Assistant.as_i64(),
+            SNIPPET_SCAN,
+            needle
+        ])?;
+        let mut any: Option<(i64, i64, String)> = None;
+        while let Some(r) = rows.next()? {
+            let text: String = r.get(2)?;
+            let found = terms.iter().filter(|t| snippet::holds(&text, t)).count();
+            if found == 0 {
+                continue;
+            }
+            let row = (r.get(0)?, r.get(1)?, text);
+            if found == terms.len() {
+                any = Some(row);
+                break;
+            }
+            any.get_or_insert(row);
+        }
+        Ok(any.map(|(id, role, body)| {
+            let (text, matches) = snippet::snippet(&body, terms);
+            Snippet {
+                role: Role::from_i64(role),
+                text,
+                matches,
+                at_ms: id >> TIME_SHIFT,
+            }
+        }))
     }
 
     /// The directories sessions ran in that `scope` admits, as a JSON

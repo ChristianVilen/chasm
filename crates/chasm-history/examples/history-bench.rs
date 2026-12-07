@@ -102,6 +102,15 @@ fn main() {
             .hits
             .len()
     });
+    // Each letter, as the first key typed into History, five times over.
+    let letters: Vec<String> = (0..5).flat_map(|_| ('a'..='z').map(String::from)).collect();
+    latency("browse, one letter, first page of 50", &letters, |q| {
+        searcher
+            .browse(q, &filter, None, 50)
+            .expect("browse")
+            .hits
+            .len()
+    });
     // Every page of the unfiltered list.
     let t = Instant::now();
     let (mut pages, mut after) = (0, None);

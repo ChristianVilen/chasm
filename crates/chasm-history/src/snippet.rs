@@ -65,6 +65,11 @@ pub fn matches(text: &str, terms: &[Term]) -> Vec<(usize, usize)> {
     out
 }
 
+/// Whether a word of `text` matches `term`.
+pub fn holds(text: &str, term: &Term) -> bool {
+    first_match(text, std::slice::from_ref(term)).is_some()
+}
+
 /// The first word of `text` a term matches.
 fn first_match(text: &str, terms: &[Term]) -> Option<(usize, usize)> {
     let mut first = None;

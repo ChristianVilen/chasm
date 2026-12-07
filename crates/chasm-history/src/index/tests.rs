@@ -572,3 +572,89 @@ fn a_sessions_messages_page_back_from_the_newest() {
         None
     );
 }
+
+/// A browse's first page for each letter, as the first key typed into
+/// History, over an index the size of a heavy user's: 6400 sessions of
+/// 12 messages each.
+#[test]
+fn a_one_letter_browse_answers_within_50_ms_over_thousands_of_sessions() {
+    const COMMON: &[&str] = &[
+        "the", "fix", "test", "error", "run", "build", "file", "add", "change", "check", "branch",
+        "commit", "review", "index", "query", "session", "worktree", "agent", "window", "render",
+        "panel", "sidebar", "history", "search", "page", "list", "row", "jump", "quick", "zoom",
+        "yank", "vault", "xterm", "keep", "open", "close",
+    ];
+    let f = Fixture::new();
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let syllables = [
+        "ka", "re", "sto", "mi", "lu", "an", "ver", "po", "di", "gem", "ul", "tra", "be", "so",
+        "nix", "ja", "qu", "wo", "ze", "fy", "hal", "co", "ri", "ex",
+    ];
+    let vocab: Vec<String> = (0..3000)
+        .map(|i| match i % 3 {
+            0 => COMMON[i / 3 % COMMON.len()].to_owned(),
+            _ => (0..2 + i % 3)
+                .map(|j| syllables[(i * 7 + j * 13) % syllables.len()])
+                .collect(),
+        })
+        .collect();
+    let tx = f.index.conn.unchecked_transaction().unwrap();
+    let mut session = tx
+        .prepare(
+            "INSERT INTO sessions (id, harness, native_id, title, cwd, place, path, last_ms) \
+             VALUES (?1, 'claude', ?2, ?3, '/code/p', 'code/p', '/t', ?4)",
+        )
+        .unwrap();
+    let mut item = tx
+        .prepare(
+            "INSERT INTO items (id, session_id, file_id, role, text) VALUES (?1, ?2, 0, ?3, ?4)",
+        )
+        .unwrap();
+    for s in 0..6400_i64 {
+        let start = 1_700_000_000_000 + s * 600_000;
+        let title = &vocab[next(vocab.len())];
+        session
+            .execute(params![s + 1, format!("s{s}"), title, start + 11_000])
+            .unwrap();
+        for m in 0..12_i64 {
+            let words = 20 + next(120);
+            let text: Vec<&str> = (0..words)
+                .map(|_| vocab[next(vocab.len())].as_str())
+                .collect();
+            let id = (start + m * 1000) << TIME_SHIFT;
+            item.execute(params![id, s + 1, m % 2, text.join(" ")])
+                .unwrap();
+        }
+        refresh_text(&tx, s + 1).unwrap();
+    }
+    drop((session, item));
+    tx.commit().unwrap();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let letters: Vec<String> = ('a'..='z').map(String::from).collect();
+    // Warm the page cache, as a running chasmd has it.
+    for q in &letters {
+        searcher.browse(q, &Filter::default(), None, 50).unwrap();
+    }
+    let mut times: Vec<Duration> = Vec::new();
+    for _ in 0..3 {
+        for q in &letters {
+            let t = Instant::now();
+            let page = searcher.browse(q, &Filter::default(), None, 50).unwrap();
+            times.push(t.elapsed());
+            assert!(page.hits.len() <= 50);
+        }
+    }
+    times.sort();
+    let p95 = times[times.len() * 95 / 100];
+    assert!(
+        p95 < Duration::from_millis(50),
+        "p95 {p95:?}, slowest {:?}",
+        times.last()
+    );
+}
