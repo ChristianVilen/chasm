@@ -114,7 +114,10 @@ Every Chasm binary writes a panic's message and backtrace to stderr and to
 `<data>/crashes/<time>-<binary>-<pid>.txt`, whatever `RUST_BACKTRACE`
 says; the channel keeps the newest 50. Release builds have line tables,
 and the bundle ships each binary's `.dSYM` next to it in
-`Contents/MacOS`, so frames name `file:line`. The app shows a banner at
+`Contents/MacOS`, so frames name `file:line`. `just install-lean`
+(`--no-symbols`) leaves them out, for a bundle about 270 MB smaller
+whose frames name only functions; the panic's own `file:line` is still
+recorded. The app shows a banner at
 its next launch for reports it hasn't shown, and `chasm ctl crashes` lists
 them, followed by macOS's reports of Chasm crashes that aren't panics
 (abort, SIGSEGV) from `~/Library/Logs/DiagnosticReports`.

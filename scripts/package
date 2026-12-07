@@ -5,6 +5,7 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage: scripts/package [--channel CHANNEL] [--out DIR] [--no-build]
+                       [--no-symbols]
 
 Builds chasm-app, chasmd, chasm-shim and the chasm CLI in release mode and puts
 them, with their debug symbols (BINARY.dSYM, for file:line in panic
@@ -22,6 +23,9 @@ it runs on that channel unless CHASM_CHANNEL overrides it.
                      scripts/dev-bundle names a channel's bundle.
   --out DIR          default target/package
   --no-build         use the binaries already in target/release
+  --no-symbols       leave the debug symbols out: a much smaller bundle
+                     whose panic backtraces name functions but not
+                     file:line
 
 CHASM_BUILD_SEQ orders builds, so that a newer chasm replaces an older chasmd
 and never the reverse; it defaults to the commit time of HEAD. CHASM_BUILD_ID
@@ -39,6 +43,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 channel=stable
 out="$root/target/package"
 build=true
+symbols=true
 while (($#)); do
   case "$1" in
     --channel | --out)
@@ -47,6 +52,7 @@ while (($#)); do
       shift
       ;;
     --no-build) build=false ;;
+    --no-symbols) symbols=false ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -70,9 +76,14 @@ if $build; then
   cargo_build -p chasm-app
 fi
 
-for bin in chasm-app chasmd chasm-shim chasm; do
-  [[ -d "$release/$bin.dSYM" ]] || die "no debug symbols: $release/$bin.dSYM"
-done
+assemble=()
+if $symbols; then
+  for bin in chasm-app chasmd chasm-shim chasm; do
+    [[ -d "$release/$bin.dSYM" ]] || die "no debug symbols: $release/$bin.dSYM"
+  done
+else
+  assemble+=(--no-symbols)
+fi
 
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/crates/chasm-app/Cargo.toml" | head -1)"
 if [[ "$channel" == stable ]]; then
@@ -84,5 +95,5 @@ else
 fi
 
 "$root/scripts/assemble-bundle" --out "$out/$name.app" --id "$id" --name "$name" \
-  --channel "$channel" --version "$version" --build "$CHASM_BUILD_SEQ" \
+  --channel "$channel" --version "$version" --build "$CHASM_BUILD_SEQ" ${assemble[@]+"${assemble[@]}"} \
   "$release/chasm-app" "$release/chasmd" "$release/chasm-shim" "$release/chasm"

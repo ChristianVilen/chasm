@@ -66,6 +66,12 @@ package *args:
 install *args:
     scripts/install "$@"
 
+# `just install` without the debug symbols: a bundle about 270 MB smaller
+# whose panic reports name functions but not file:line. Switching between
+# the two reuses the same release build
+install-lean *args:
+    scripts/install --no-symbols "$@"
+
 # Unload the LaunchAgent, remove the `chasm` link and the bundle that
 # `just install` put in place; the channel's data stays
 uninstall *args:

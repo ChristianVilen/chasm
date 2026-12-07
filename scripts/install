@@ -6,7 +6,7 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage: scripts/install [--channel CHANNEL] [--dest DIR] [--bin-dir DIR]
-                       [--no-build]
+                       [--no-build] [--no-symbols]
        scripts/install --uninstall [--channel CHANNEL] [--dest DIR]
                        [--bin-dir DIR]
 
@@ -33,6 +33,10 @@ channel's data (`chasm ctl channel` prints where) stays.
   --dest DIR         default ~/Applications
   --bin-dir DIR      default ~/.local/bin
   --no-build         use the binaries already in target/release
+  --no-symbols       leave the debug symbols out of the bundle: about
+                     270 MB smaller, but panic backtraces name only
+                     functions, not file:line (the panic's own location
+                     is still recorded)
 USAGE
 }
 
@@ -46,6 +50,7 @@ channel=stable
 dest="$HOME/Applications"
 bin_dir="$HOME/.local/bin"
 build=true
+symbols=true
 uninstall=false
 while (($#)); do
   case "$1" in
@@ -59,6 +64,7 @@ while (($#)); do
       shift
       ;;
     --no-build) build=false ;;
+    --no-symbols) symbols=false ;;
     --uninstall) uninstall=true ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
@@ -141,6 +147,7 @@ fi
 
 package=(--channel "$channel" --out "$dest")
 $build || package+=(--no-build)
+$symbols || package+=(--no-symbols)
 "$root/scripts/package" "${package[@]}" >/dev/null
 # LaunchServices caches a bundle's Info.plist, including its icon; a bundle
 # swapped in at the same path keeps the old entry until it is registered.
