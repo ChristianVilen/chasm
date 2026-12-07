@@ -78,7 +78,6 @@ icons! {
     Restore => "restore.svg",
     Search => "search.svg",
     Shield => "shield.svg",
-    ShieldOff => "shield-off.svg",
     ShieldX => "shield-x.svg",
     SideBySide => "side-by-side.svg",
     Spark => "spark.svg",

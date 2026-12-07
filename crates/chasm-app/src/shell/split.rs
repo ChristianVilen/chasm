@@ -1078,19 +1078,7 @@ impl Shell {
                 (false, true) => "Bypass permissions from the next turn",
                 (false, false) => return None,
             };
-            Some(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S4)
-                    .text_color(style::warn())
-                    .child(
-                        crate::icons::icon(crate::icons::Icon::ShieldOff, style::icon::I12)
-                            .text_color(style::warn()),
-                    )
-                    .child(label),
-            )
+            Some(div().flex_none().child(label))
         });
         // The place gives way first in a narrow pane. In a worktree, it
         // opens the worktree's menu.

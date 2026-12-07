@@ -3,8 +3,7 @@
 //! back on the choice, with a menu to choose what its next turns use. A
 //! choice the agent hasn't taken yet follows the pill. ⇧⇥ steps through
 //! the modes, as it does in Claude Code, short of bypassing permissions,
-//! which only its menu item chooses. A mode that bypasses them is drawn
-//! in the warning colour, so it is never on unnoticed.
+//! which only its menu item chooses.
 //!
 //! For a harness that takes the approvals mode at launch (agy, Codex),
 //! bypassing permissions is skipping approvals, and any other mode asks
@@ -319,7 +318,6 @@ impl ChatView {
         let text = self.mode_text(cx)?;
         let modes = self.facts.as_ref()?.harness.modes();
         let view = self.mode_view(cx);
-        let bypass = self.bypasses_now(cx);
         if squeeze >= Squeeze::NoMode && !self.bypasses(cx) {
             return None;
         }
@@ -331,26 +329,18 @@ impl ChatView {
         let items = modes
             .iter()
             .map(|m| {
-                let mut item = item(
+                item(
                     mode_label(*m).into(),
                     Some(mode_subtitle(*m)),
                     Some(*m) == checked,
                     Some(*m),
-                );
-                if *m == AgentMode::Bypass {
-                    item.icon = Some((Icon::ShieldOff.path().into(), 12.));
-                    item.icon_color = Some(style::warn().into());
-                }
-                item
+                )
             })
             .chain(self.restart_notice(cx))
             .collect();
         let pill = Pill {
             setting: Setting::Mode,
-            glyph: bypass.then(|| {
-                div().child(icon(Icon::ShieldOff, style::icon::I12).text_color(style::warn()))
-            }),
-            tone: bypass.then(style::warn),
+            glyph: None,
             described: None,
             label: text.shown(squeeze, Squeeze::Mode).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
@@ -439,7 +429,6 @@ impl ChatView {
         let pill = Pill {
             setting: Setting::Effort,
             glyph: (count > 0).then(|| effort_bars(count, level)),
-            tone: None,
             described: Some(76.),
             label: text.shown(squeeze, Squeeze::Effort).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
@@ -458,7 +447,6 @@ impl ChatView {
         let Pill {
             setting,
             glyph,
-            tone,
             described,
             label,
             note,
@@ -495,7 +483,7 @@ impl ChatView {
             .px(style::space::S6)
             .rounded(style::radius::R5)
             .ty(style::ty::LABEL)
-            .text_color(tone.unwrap_or(style::muted()))
+            .text_color(style::muted())
             .children(glyph)
             .child(label)
             .when(!choices.is_empty(), |p| {
@@ -668,8 +656,6 @@ struct Pill<A> {
     setting: Setting,
     /// Drawn before the label.
     glyph: Option<gpui::Div>,
-    /// The label's colour, where it isn't the pills' own.
-    tone: Option<gpui::Rgba>,
     /// Draws the menu's items on one line each, their names this wide.
     described: Option<f32>,
     label: String,

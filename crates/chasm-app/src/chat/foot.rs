@@ -48,10 +48,8 @@ pub(super) struct PillText {
     pub note: Option<String>,
 }
 
-/// The pills' sides, chevron and gap, in design px; a mode pill that
-/// bypasses permissions has its shield and a gap more.
+/// The pills' sides, chevron and gap, in design px.
 const SETTING_CHROME: f32 = 6. + 6. + 5. + 10.;
-const BYPASS_CHROME: f32 = SETTING_CHROME + 12. + 5.;
 /// The model pill's sides, less its negative margin, mark and gap.
 const MODEL_CHROME: f32 = 6. + 6. - 6. + 14. + 5.;
 /// The model pill's chevron, and its gap, when it opens a menu.
@@ -164,17 +162,13 @@ impl ChatView {
             None => SETTING_CHROME - MODEL_MENU,
         };
         // Each with the step that shortens it and the one that hides it.
-        let mode_chrome = match self.bypasses_now(cx) {
-            true => BYPASS_CHROME,
-            false => SETTING_CHROME,
-        };
         let settings = [
             (1, Some(3), self.effort_text(cx), effort_chrome),
             (
                 2,
                 (!self.bypasses(cx)).then_some(4),
                 self.mode_text(cx),
-                mode_chrome,
+                SETTING_CHROME,
             ),
         ];
         let mut shorter = [0.; 5];
