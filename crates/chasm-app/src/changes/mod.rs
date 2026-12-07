@@ -4,10 +4,13 @@
 //!
 //! It shows one of three scopes ([`ChangeScope`]): the branch's changes
 //! since its base, the uncommitted ones, or one turn of the agent it
-//! sends to, stepped through with ‹ and ›. chasmd lists the files and,
-//! for the selected one, reads its patch; the panel draws it as the chat
-//! draws an edit ([`crate::chat::diff`]), in a list that lays out only
-//! the rows in view.
+//! sends to, stepped through with ‹ and ›. chasmd lists the files; the
+//! diff shows one of them, or all of them in one scroll under their
+//! headers, the one at the top held above the rows. Rows are drawn as the
+//! chat draws an edit ([`crate::chat::diff`]), in a list that lays out
+//! and styles only the rows in view. A file's patch is read when its rows
+//! first come into view, a few files at a time, and read again when they
+//! show after the files changed.
 //!
 //! A click on a line opens a comment on it under the diff; Enter adds it,
 //! Esc drops it. Comments are kept per worktree until sent: "Send N
@@ -17,7 +20,7 @@
 pub mod comments;
 pub mod tree;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use chasm_editor::{Editor, EditorStyle};
@@ -28,12 +31,14 @@ use chasm_protocol::{
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
-    SharedString, UniformListScrollHandle, Window, actions, div, prelude::*, px, relative,
-    uniform_list,
+    ListAlignment, ListOffset, ListState, Pixels, ScrollEvent, SharedString, StyledText, Window,
+    actions, div, list, prelude::*, px, relative, uniform_list,
 };
 
 use self::comments::Comment;
 use self::tree::TreeRow;
+use chasm_ui::inline_text::InlineText;
+
 use crate::actions::Actions;
 use crate::chat::diff::{self, Prepared, Row};
 use crate::remove_worktree::{Look, button, fetch_error};
@@ -44,6 +49,10 @@ use crate::sync::{Acked, Fetched, SyncHub};
 /// The key context of the panel, and of its comment's editor.
 pub const KEY_CONTEXT: &str = "Changes";
 const COMMENT_CONTEXT: &str = "ChangesComment";
+
+/// Patches the panel asks for at once; chasmd reads a few for every
+/// client together.
+const FETCHES: usize = 3;
 
 /// How long the panel waits to ask again for the files to change after
 /// asking failed.
@@ -81,26 +90,56 @@ enum Listing {
     Failed(String),
 }
 
-/// The selected file's diff.
-enum Shown {
-    None,
-    Loading,
-    /// The rows of the file at `path`, ready to draw.
-    Diff {
-        path: String,
+/// A file's patch, as far as the panel has it.
+enum Patch {
+    Ready {
         prepared: Box<Prepared>,
+        /// Its longest line, in characters.
+        widest: usize,
+        /// The files changed since it was read: it is read again when it
+        /// next shows, and shown as it was meanwhile.
+        stale: bool,
     },
     /// Why there is no diff to show.
     Note(String),
 }
 
-/// A comment being written, on a row of the shown diff.
+/// A patch asked for and not answered yet.
+struct Asked {
+    id: FetchId,
+    what: FetchReq,
+    /// [`ChangesView::generation`] when asked.
+    generation: u64,
+}
+
+/// One item of the diff's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    /// The file at this index of the listing: its header.
+    Header(usize),
+    /// Its patch is being read, or why it can't be shown.
+    Note(usize),
+    /// A row of its patch.
+    Row(usize, usize),
+    /// Its lines past what is shown.
+    More(usize),
+}
+
+impl Item {
+    fn file(self) -> usize {
+        match self {
+            Item::Header(f) | Item::Note(f) | Item::Row(f, _) | Item::More(f) => f,
+        }
+    }
+}
+
+/// A comment being written, on a row of a file's diff.
 struct Drafting {
     path: String,
     line: Option<u32>,
     removed: bool,
     excerpt: String,
-    /// Its row in the diff, if the diff shown still has it.
+    /// Its row in the file's diff, if the diff read last still has it.
     row: Option<usize>,
 }
 
@@ -128,11 +167,30 @@ pub struct ChangesView {
     rows: Vec<TreeRow>,
     /// The selected file, by its index in the listing.
     selected: Option<usize>,
-    shown: Shown,
-    /// The patch asked for and not answered yet: one at a time.
-    shown_req: Option<(FetchId, FetchReq)>,
-    /// The patch changed after `shown_req` was asked: asks again.
-    shown_dirty: bool,
+    /// Every file in one scroll, rather than the selected one.
+    all_files: bool,
+    /// Files folded to their header in the one scroll, by path.
+    folded: HashSet<String>,
+    /// The file a click in the tree went to, marked in the tree until the
+    /// diff scrolls: a short file at the end can't reach the top.
+    went_to: Option<usize>,
+    /// The listing's files' patches read, by path.
+    patches: HashMap<String, Patch>,
+    /// Patches asked for, at most [`FETCHES`].
+    asked: Vec<Asked>,
+    /// Files whose rows showed without their patch while [`FETCHES`]
+    /// were out, by index, the first drawn first.
+    wanted: Vec<usize>,
+    /// Counts the listings read, so a patch asked before the last one is
+    /// read again.
+    generation: u64,
+    /// The file tree shows.
+    tree_open: bool,
+    /// The diff's items, as `list` has them.
+    items: Vec<Item>,
+    list: ListState,
+    /// How far long lines are scrolled to the left.
+    scroll_x: Pixels,
     /// The panel shows, so it reads the changes again as the files change.
     watching: bool,
     /// chasmd's count of the worktree's changes as last answered.
@@ -152,7 +210,6 @@ pub struct ChangesView {
     /// The panel takes the keys back at the next render, the comment's
     /// editor having gone.
     refocus: bool,
-    diff_scroll: UniformListScrollHandle,
     focus: FocusHandle,
 }
 
@@ -175,6 +232,17 @@ impl ChangesView {
             this.acked(acked, cx)
         })
         .detach();
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        let view = cx.entity().downgrade();
+        // The reader scrolled: the file a tree click went to is no
+        // longer held marked.
+        list.set_scroll_handler(move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if this.went_to.take().is_some() {
+                    cx.notify();
+                }
+            });
+        });
         let editor = cx.new(|cx| {
             let mut editor = Editor::new("", cx);
             editor.set_markdown(false, cx);
@@ -193,9 +261,17 @@ impl ChangesView {
             turns: Vec::new(),
             rows: Vec::new(),
             selected: None,
-            shown: Shown::None,
-            shown_req: None,
-            shown_dirty: false,
+            all_files: false,
+            folded: HashSet::new(),
+            went_to: None,
+            patches: HashMap::new(),
+            asked: Vec::new(),
+            wanted: Vec::new(),
+            generation: 0,
+            tree_open: true,
+            items: Vec::new(),
+            list,
+            scroll_x: px(0.),
             watching: false,
             moved: None,
             watch_req: None,
@@ -206,7 +282,6 @@ impl ChangesView {
             sending: None,
             outcome: None,
             refocus: false,
-            diff_scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
         }
     }
@@ -349,8 +424,12 @@ impl ChangesView {
         self.listing = Listing::Loading;
         self.rows.clear();
         self.selected = None;
-        self.shown = Shown::None;
+        self.patches.clear();
+        self.wanted.clear();
+        self.went_to = None;
+        self.scroll_x = px(0.);
         self.drop_draft();
+        self.relist();
     }
 
     fn drop_draft(&mut self) {
@@ -385,7 +464,8 @@ impl ChangesView {
             self.turns.clear();
             self.rows.clear();
             self.selected = None;
-            self.shown = Shown::None;
+            self.patches.clear();
+            self.relist();
             return cx.notify();
         };
         if self.listing_req.is_some() {
@@ -450,25 +530,10 @@ impl ChangesView {
                 self.refresh(cx);
             }
             cx.notify();
-        } else if self
-            .shown_req
-            .as_ref()
-            .is_some_and(|(id, _)| *id == fetched.req)
-        {
-            let (_, asked) = self.shown_req.take().expect("checked");
-            let dirty = std::mem::take(&mut self.shown_dirty);
-            if Some(&asked) != self.patch_want().as_ref() {
-                return self.fetch_patch(cx);
-            }
-            self.shown = match &fetched.body {
-                Ok(FetchBody::ChangedFile { patch }) => self.prepare(patch),
-                Ok(other) => Shown::Note(format!("chasmd answered {other:?}")),
-                Err(e) => Shown::Note(format!("It can't be shown: {}", fetch_error(e))),
-            };
-            self.place_draft();
-            if dirty {
-                self.fetch_patch(cx);
-            }
+        } else if let Some(at) = self.asked.iter().position(|a| a.id == fetched.req) {
+            let asked = self.asked.remove(at);
+            self.patched(asked, &fetched.body);
+            self.pump(cx);
             cx.notify();
         } else if self
             .watch_req
@@ -501,10 +566,23 @@ impl ChangesView {
             TreeRow::File { index, .. } => Some(*index),
             TreeRow::Dir { .. } => None,
         });
+        // The files may have changed since their patches were read: they
+        // show as read until read again.
+        self.generation += 1;
+        let listed: HashSet<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
+        self.patches.retain(|path, patch| {
+            if let Patch::Ready { stale, .. } = patch {
+                *stale = true;
+            }
+            matches!(patch, Patch::Ready { .. }) && listed.contains(path.as_str())
+        });
+        self.wanted.clear();
+        self.went_to = None;
         self.listing = Listing::Ready(changes);
-        // `select` reads the file by index: point it at the new list.
-        self.selected = again;
-        self.select(again.or(first), cx);
+        self.selected = again.or(first);
+        self.place_draft();
+        self.relist();
+        cx.notify();
     }
 
     fn files(&self) -> &[ChangedFile] {
@@ -514,39 +592,131 @@ impl ChangesView {
         }
     }
 
+    /// The file the tree marks: in the one scroll, the one a click went
+    /// to until the diff scrolls, else the one at the top.
+    fn current(&self) -> Option<usize> {
+        if !self.all_files {
+            return self.selected;
+        }
+        (self.went_to)
+            .or_else(|| (self.items.get(self.list.logical_scroll_top().item_ix)).map(|i| i.file()))
+    }
+
     fn selected_file(&self) -> Option<&ChangedFile> {
         self.files().get(self.selected?)
     }
 
-    /// Shows the file at `index` of the list, reading its patch again. A
-    /// comment being written stays if the file does.
-    fn select(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
-        let same = index.is_some() && index == self.selected;
-        self.selected = index;
-        if !same {
+    /// Shows the file at `index` of the list: alone, from its top, or in
+    /// the one scroll, unfolded at the top. A comment being written stays
+    /// if the file does.
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.all_files && self.selected != Some(index) {
             self.drop_draft();
-            self.shown = Shown::None;
-            self.diff_scroll
-                .scroll_to_item(0, gpui::ScrollStrategy::Top);
+            self.scroll_x = px(0.);
         }
-        match self.selected_file() {
-            None => self.shown = Shown::None,
-            Some(file) if file.lines.is_none() => {
-                self.shown = Shown::Note("A binary file: its changes aren't shown.".into());
+        self.selected = Some(index);
+        if let Some(path) = self.files().get(index).map(|f| f.path.clone()) {
+            self.folded.remove(&path);
+        }
+        self.relist();
+        if self.all_files {
+            self.went_to = Some(index);
+            if let Some(at) = self.items.iter().position(|i| *i == Item::Header(index)) {
+                self.list.scroll_to(ListOffset {
+                    item_ix: at,
+                    offset_in_item: px(0.),
+                });
             }
-            Some(_) => {
-                if !matches!(self.shown, Shown::Diff { .. }) {
-                    self.shown = Shown::Loading;
-                }
-                self.fetch_patch(cx);
-            }
+        } else {
+            self.list.scroll_to(ListOffset::default());
         }
         cx.notify();
     }
 
-    /// The patch the panel shows.
-    fn patch_want(&self) -> Option<FetchReq> {
-        let file = self.selected_file().filter(|f| f.lines.is_some())?;
+    /// Shows every file in one scroll, or the selected one alone.
+    fn set_all_files(&mut self, all: bool, cx: &mut Context<Self>) {
+        if all == self.all_files {
+            return;
+        }
+        self.all_files = all;
+        self.relist();
+        match self.selected {
+            Some(index) if all => self.select(index, cx),
+            _ => self.list.scroll_to(ListOffset::default()),
+        }
+        cx.notify();
+    }
+
+    /// Folds or unfolds the file at `index` in the one scroll.
+    fn fold(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.files().get(index).map(|f| f.path.clone()) else {
+            return;
+        };
+        if !self.folded.remove(&path) {
+            self.folded.insert(path);
+        }
+        self.relist();
+        cx.notify();
+    }
+
+    /// The files the diff shows, in the tree's order.
+    fn shown_files(&self) -> Vec<usize> {
+        if !self.all_files {
+            return self.selected.into_iter().collect();
+        }
+        (self.rows.iter())
+            .filter_map(|row| match row {
+                TreeRow::File { index, .. } => Some(*index),
+                TreeRow::Dir { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Brings the list's items up to date with the files shown and their
+    /// patches, keeping the row at the top where it is.
+    fn relist(&mut self) {
+        let mut items = Vec::new();
+        for index in self.shown_files() {
+            items.push(Item::Header(index));
+            let path = &self.files()[index].path;
+            if self.all_files && self.folded.contains(path) {
+                continue;
+            }
+            match self.patches.get(path) {
+                Some(Patch::Ready { prepared, .. }) => {
+                    items.extend((0..prepared.rows.len()).map(|row| Item::Row(index, row)));
+                    if prepared.hidden > 0 {
+                        items.push(Item::More(index));
+                    }
+                }
+                _ => items.push(Item::Note(index)),
+            }
+        }
+        let old = &self.items;
+        let head = old.iter().zip(&items).take_while(|(a, b)| a == b).count();
+        let tail = (old[head..].iter().rev())
+            .zip(items[head..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let top = self.list.logical_scroll_top();
+        let kept = (old.get(top.item_ix))
+            .filter(|_| top.item_ix >= head)
+            .and_then(|item| items.iter().position(|i| i == item));
+        self.list
+            .splice(head..old.len() - tail, items.len() - head - tail);
+        if let Some(item_ix) = kept {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: top.offset_in_item,
+            });
+        }
+        self.items = items;
+    }
+
+    /// The patch of the file at `index` of the listing as the panel asks
+    /// for it.
+    fn patch_want(&self, index: usize) -> Option<FetchReq> {
+        let file = self.files().get(index)?;
         Some(FetchReq::ChangedFile {
             worktree: self.worktree.clone()?,
             scope: self.scope.clone(),
@@ -556,76 +726,124 @@ impl ChangesView {
         })
     }
 
-    /// Asks for the selected file's patch, once the one asked for before
-    /// is answered.
-    fn fetch_patch(&mut self, cx: &mut Context<Self>) {
-        let Some(what) = self.patch_want() else {
+    /// The file at `index` showed: asks for its patch unless it has one
+    /// read since the files last changed, or it is asked for already.
+    /// Past [`FETCHES`], it waits its turn.
+    fn want(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(file) = self.files().get(index) else {
             return;
         };
-        if self.shown_req.is_some() {
-            // Its answer, if no longer wanted or older than a change,
-            // asks again.
-            self.shown_dirty = true;
+        if file.lines.is_none() {
+            let note = Patch::Note("A binary file: its changes aren't shown.".into());
+            self.patches.insert(file.path.clone(), note);
             return;
         }
+        if matches!(
+            self.patches.get(&file.path),
+            Some(Patch::Note(_) | Patch::Ready { stale: false, .. })
+        ) || (self.asked.iter()).any(|a| Some(&a.what) == self.patch_want(index).as_ref())
+        {
+            return;
+        }
+        if self.asked.len() >= FETCHES {
+            if !self.wanted.contains(&index) {
+                self.wanted.push(index);
+            }
+            return;
+        }
+        let Some(what) = self.patch_want(index) else {
+            return;
+        };
         let id = self.hub.update(cx, |hub, _| hub.fetch(what.clone()));
-        self.shown_req = Some((id, what));
+        self.asked.push(Asked {
+            id,
+            what,
+            generation: self.generation,
+        });
     }
 
-    fn prepare(&self, patch: &FilePatch) -> Shown {
-        let path = self.selected_file().map_or("", |f| f.path.as_str());
-        match patch {
-            FilePatch::Hunks { hunks, truncated } => {
-                let mut prepared = Prepared::capped(path, &diff::patch_hunks(hunks), usize::MAX);
-                if *truncated {
-                    // The cut-off lines aren't counted, only said to be.
-                    prepared.hidden = prepared.hidden.max(1);
-                }
-                Shown::Diff {
-                    path: path.to_owned(),
-                    prepared: Box::new(prepared),
-                }
-            }
-            FilePatch::Binary {} => Shown::Note("A binary file: its changes aren't shown.".into()),
-            FilePatch::TooLarge {} => Shown::Note("Its changes are too large to show.".into()),
-            FilePatch::Unchanged {} => {
-                Shown::Note("Its content is the same; only its mode or path changed.".into())
-            }
+    /// Asks for the patches waiting their turn, as fetches come back.
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        while self.asked.len() < FETCHES && !self.wanted.is_empty() {
+            let index = self.wanted.remove(0);
+            self.want(index, cx);
         }
     }
 
-    /// Finds the comment being written's line in the diff shown again.
-    fn place_draft(&mut self) {
-        let (Some(drafting), Shown::Diff { path, prepared }) = (&mut self.drafting, &self.shown)
-        else {
+    /// A patch came back: kept if it is still the one the panel would ask
+    /// for, as read before a change if the files changed since it was asked.
+    fn patched(&mut self, asked: Asked, body: &Result<FetchBody, chasm_protocol::FetchError>) {
+        let FetchReq::ChangedFile { path, .. } = &asked.what else {
             return;
         };
-        drafting.row = (*path == drafting.path)
-            .then(|| {
-                prepared.rows.iter().enumerate().position(|(i, row)| {
-                    matches!(row, Row::Line { sign, number, .. }
-                        if *number == drafting.line
-                            && (*sign == diff::Sign::Removed) == drafting.removed
-                            && prepared.line(i).as_ref() == Some(&drafting.excerpt))
-                })
-            })
-            .flatten();
+        let Some(index) = self.files().iter().position(|f| f.path == *path) else {
+            return;
+        };
+        if self.patch_want(index).as_ref() != Some(&asked.what) {
+            return;
+        }
+        let patch = match body {
+            Ok(FetchBody::ChangedFile { patch }) => prepare(path, patch),
+            Ok(other) => Patch::Note(format!("chasmd answered {other:?}")),
+            Err(e) => Patch::Note(format!("It can't be shown: {}", fetch_error(e))),
+        };
+        let patch = match patch {
+            Patch::Ready {
+                prepared, widest, ..
+            } => Patch::Ready {
+                prepared,
+                widest,
+                stale: asked.generation != self.generation,
+            },
+            note => note,
+        };
+        self.patches.insert(path.clone(), patch);
+        self.place_draft();
+        let first = self.items.iter().position(|i| i.file() == index);
+        self.relist();
+        // Its rows may have changed in place.
+        if let Some(first) = first {
+            let end = (self.items[first..].iter())
+                .position(|i| i.file() != index)
+                .map_or(self.items.len(), |n| first + n);
+            self.list.remeasure_items(first..end);
+        }
     }
 
-    /// Starts a comment on row `row` of the shown diff.
-    fn draft(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Shown::Diff { path, prepared } = &self.shown else {
+    /// Finds the comment being written's line in its file's diff again.
+    fn place_draft(&mut self) {
+        let Some(drafting) = &mut self.drafting else {
+            return;
+        };
+        let Some(Patch::Ready { prepared, .. }) = self.patches.get(&drafting.path) else {
+            drafting.row = None;
+            return;
+        };
+        drafting.row = prepared.rows.iter().enumerate().position(|(i, row)| {
+            matches!(row, Row::Line { sign, number, .. }
+                if *number == drafting.line
+                    && (*sign == diff::Sign::Removed) == drafting.removed
+                    && prepared.line(i).as_ref() == Some(&drafting.excerpt))
+        });
+    }
+
+    /// Starts a comment on row `row` of the diff of the file at `file`.
+    fn draft(&mut self, file: usize, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.files().get(file).map(|f| f.path.clone()) else {
+            return;
+        };
+        let Some(Patch::Ready { prepared, .. }) = self.patches.get(&path) else {
             return;
         };
         let Some(Row::Line { sign, number, .. }) = prepared.rows.get(row) else {
             return;
         };
         self.drafting = Some(Drafting {
-            path: path.clone(),
             line: *number,
             removed: *sign == diff::Sign::Removed,
             excerpt: prepared.line(row).unwrap_or_default(),
             row: Some(row),
+            path,
         });
         self.refocus = false;
         self.editor.update(cx, |e, cx| e.set_text("", cx));
@@ -760,6 +978,34 @@ impl ChangesView {
     fn comments_on<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Comment> + 'a {
         let scope = self.scope_label();
         (self.pending().iter()).filter(move |c| c.path == path && c.scope == scope)
+    }
+}
+
+/// `patch` of the file at `path`, ready to draw.
+fn prepare(path: &str, patch: &FilePatch) -> Patch {
+    match patch {
+        FilePatch::Hunks { hunks, truncated } => {
+            let mut prepared = Prepared::capped(path, &diff::patch_hunks(hunks), usize::MAX);
+            if *truncated {
+                // The cut-off lines aren't counted, only said to be.
+                prepared.hidden = prepared.hidden.max(1);
+            }
+            let widest = (0..prepared.rows.len())
+                .filter_map(|row| prepared.text(row))
+                .map(|text| text.chars().count())
+                .max()
+                .unwrap_or(0);
+            Patch::Ready {
+                prepared: Box::new(prepared),
+                widest,
+                stale: false,
+            }
+        }
+        FilePatch::Binary {} => Patch::Note("A binary file: its changes aren't shown.".into()),
+        FilePatch::TooLarge {} => Patch::Note("Its changes are too large to show.".into()),
+        FilePatch::Unchanged {} => {
+            Patch::Note("Its content is the same; only its mode or path changed.".into())
+        }
     }
 }
 
@@ -924,6 +1170,136 @@ impl ChangesView {
         )
     }
 
+    /// What the diff shows, then how: the files and their counts, which
+    /// fold the tree, then one file or all of them.
+    fn controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Listing::Ready(changes) = &self.listing else {
+            return None;
+        };
+        if changes.files.is_empty() || changes.unavailable.is_some() {
+            return None;
+        }
+        let (added, deleted) = (changes.files.iter())
+            .filter_map(|f| f.lines)
+            .fold((0, 0), |(a, d), (x, y)| (a + x, d + y));
+        let mut summary = plural(changes.files.len(), "file");
+        if changes.omitted > 0 {
+            summary.push_str(&format!(", {} more", changes.omitted));
+        }
+        if changes.live {
+            summary.push_str(" · up to now");
+        }
+        let open = self.tree_open;
+        let sum = div()
+            .id("changes-summary")
+            .flex_1()
+            .min_w_0()
+            .h(style::height::H26)
+            .ml(-style::space::S6)
+            .px(style::space::S6)
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .rounded(style::radius::R6)
+            .ty(style::ty::LABEL)
+            .text_color(style::muted())
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .cursor_pointer()
+            .hover(|d| d.bg(style::hover()).text_color(style::text()))
+            .tooltip(move |_, cx| {
+                crate::tabs::tip(
+                    if open {
+                        "Hide the file list"
+                    } else {
+                        "Show the file list"
+                    },
+                    cx,
+                )
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tree_open = !this.tree_open;
+                cx.notify();
+            }))
+            .child(
+                crate::icons::icon(
+                    if open {
+                        crate::icons::Icon::ChevronDown
+                    } else {
+                        crate::icons::Icon::ChevronRight
+                    },
+                    style::icon::I11,
+                )
+                .text_color(style::faint()),
+            )
+            .child(summary)
+            .child(counts((added, deleted)));
+        let all = self.all_files;
+        let seg = |id: &'static str, glyph, on: bool, tip: &'static str| {
+            div()
+                .id(id)
+                .w(style::r(24.))
+                .h(style::height::H20)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(style::radius::R5)
+                .when(on, |d| d.bg(style::sel()))
+                .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(style::hover())))
+                .tooltip(move |_, cx| crate::tabs::tip(tip, cx))
+                .child(
+                    crate::icons::icon(glyph, style::icon::I13).text_color(if on {
+                        style::text()
+                    } else {
+                        style::muted()
+                    }),
+                )
+        };
+        let segmented = div()
+            .flex()
+            .flex_none()
+            .p(style::space::S2)
+            .gap(style::space::S2)
+            .mr(style::space::S4)
+            .rounded(style::radius::R7)
+            .bg(style::bg())
+            .border_1()
+            .border_color(style::border())
+            .child(
+                seg(
+                    "changes-one",
+                    crate::icons::Icon::File,
+                    !all,
+                    "One file at a time",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.set_all_files(false, cx))),
+            )
+            .child(
+                seg(
+                    "changes-all",
+                    crate::icons::Icon::FilesAll,
+                    all,
+                    "All files in one scroll",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.set_all_files(true, cx))),
+            );
+        Some(
+            div()
+                .flex_none()
+                .h(style::r(34.))
+                .flex()
+                .items_center()
+                .gap(style::space::S2)
+                .pl(style::space::S14)
+                .pr(style::space::S8)
+                .border_b_1()
+                .border_color(style::border())
+                .child(sum)
+                .child(segmented)
+                .into_any_element(),
+        )
+    }
+
     fn file_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let changes = match &self.listing {
             Listing::Loading => return message("Reading the changes…"),
@@ -936,29 +1312,17 @@ impl ChangesView {
         if changes.files.is_empty() {
             return message("No changes.");
         }
+        if !self.tree_open {
+            return div().into_any_element();
+        }
         let count = self.rows.len();
-        let mut summary = plural(changes.files.len(), "file");
-        if changes.omitted > 0 {
-            summary.push_str(&format!(", {} more not listed", changes.omitted));
-        }
-        if changes.live {
-            summary.push_str(" · up to now");
-        }
         div()
             .flex()
             .flex_col()
-            .max_h(relative(0.35))
+            .max_h(relative(0.32))
+            .py(style::space::S4)
             .border_b_1()
             .border_color(style::border())
-            .child(
-                div()
-                    .px(style::space::S12)
-                    .pt(style::space::S6)
-                    .pb(style::space::S4)
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(summary),
-            )
             .child(
                 uniform_list(
                     "changes-files",
@@ -967,8 +1331,7 @@ impl ChangesView {
                         range.map(|i| this.tree_row(i, cx)).collect::<Vec<_>>()
                     }),
                 )
-                .h(style::r(22. * count.min(12) as f32 + 4.))
-                .pb(style::space::S4),
+                .h(style::r(22. * count.min(12) as f32)),
             )
             .into_any_element()
     }
@@ -994,14 +1357,9 @@ impl ChangesView {
             TreeRow::File { index, depth } => {
                 let index = *index;
                 let file = &self.files()[index];
-                let on = self.selected == Some(index);
+                let on = self.current() == Some(index);
                 let commented = self.comments_on(&file.path).count();
-                let color = match file.status {
-                    'A' => style::diff_added(),
-                    'D' => style::diff_removed(),
-                    'R' | 'C' => style::accent(),
-                    _ => style::wait(),
-                };
+                let color = status_color(file.status);
                 let letter = file.status.to_string();
                 let name = match &file.old_path {
                     Some(old) => format!("{} ← {}", tree::name(&file.path), old),
@@ -1035,139 +1393,265 @@ impl ChangesView {
                                 .child(format!("● {commented}")),
                         )
                     })
-                    .children(file.lines.map(|(added, deleted)| {
-                        div()
-                            .flex()
-                            .gap(style::space::S4)
-                            .ty(style::ty::CAPTION.mono())
-                            .child(
-                                div()
-                                    .text_color(style::diff_added())
-                                    .child(format!("+{added}")),
-                            )
-                            .child(
-                                div()
-                                    .text_color(style::diff_removed())
-                                    .child(format!("−{deleted}")),
-                            )
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(Some(index), cx)))
+                    .children(file.lines.map(counts))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
                     .into_any_element()
             }
         }
     }
 
-    fn diff_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (path, prepared) = match &self.shown {
-            Shown::None => return div().flex_1().into_any_element(),
-            Shown::Loading => return message("Reading the file's changes…"),
-            Shown::Note(note) => return message(note),
-            Shown::Diff { path, prepared } => (path.clone(), prepared),
-        };
-        let count = prepared.rows.len() + usize::from(prepared.hidden > 0);
+    /// The diff: one list of every file shown, the file whose rows are at
+    /// the top held above them in the one scroll. Long lines scroll
+    /// sideways under a wheel moving more across than down.
+    fn diff_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.items.is_empty() {
+            return div().flex_1().into_any_element();
+        }
+        let ch = ch_width(window);
+        let widest = (self.items.iter())
+            .filter_map(|item| match item {
+                Item::Header(f) => match self.patches.get(&self.files()[*f].path) {
+                    Some(Patch::Ready { widest, .. }) => Some(*widest),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let max_x = (ch * widest as f32 - px(120.)).max(px(0.));
+        self.scroll_x = self.scroll_x.min(max_x);
+        let sticky = (self.all_files)
+            .then(|| self.items.get(self.list.logical_scroll_top().item_ix))
+            .flatten()
+            .map(|item| self.file_header(item.file(), cx));
         div()
+            .id("changes-diff")
+            .relative()
             .flex_1()
             .min_h_0()
-            .flex()
-            .flex_col()
+            .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                if delta.x.abs() > delta.y.abs() {
+                    this.scroll_x = (this.scroll_x - delta.x).clamp(px(0.), max_x);
+                    cx.notify();
+                }
+            }))
             .child(
-                div()
-                    .px(style::space::S12)
-                    .py(style::space::S6)
-                    .ty(style::ty::CODE)
-                    .text_color(style::text2())
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(path),
-            )
-            .child(
-                uniform_list(
-                    "changes-diff",
-                    count,
-                    cx.processor(|this, range: Range<usize>, _, cx| this.diff_rows(range, cx)),
+                list(
+                    self.list.clone(),
+                    cx.processor(|this, ix: usize, window, cx| this.item(ix, window, cx)),
                 )
-                .track_scroll(&self.diff_scroll)
-                .flex_1()
+                .size_full()
                 .pb(style::space::S8),
+            )
+            .children(
+                sticky.map(|header| div().absolute().top_0().left_0().right_0().child(header)),
             )
             .into_any_element()
     }
 
-    fn diff_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(&item) = self.items.get(ix) else {
+            return div().into_any_element();
+        };
+        let file = item.file();
+        let Some(path) = self.files().get(file).map(|f| f.path.clone()) else {
+            return div().into_any_element();
+        };
+        match item {
+            Item::Header(_) => self.file_header(file, cx),
+            Item::Note(_) => {
+                self.want(file, cx);
+                let note = match self.patches.get(&path) {
+                    Some(Patch::Note(note)) => note.as_str(),
+                    _ => "Reading the file's changes…",
+                };
+                div()
+                    .px(style::space::S14)
+                    .py(style::space::S10)
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .child(SharedString::from(note.to_owned()))
+                    .into_any_element()
+            }
+            Item::More(_) => {
+                let hidden = match self.patches.get(&path) {
+                    Some(Patch::Ready { prepared, .. }) => prepared.hidden,
+                    _ => 0,
+                };
+                div()
+                    .pl(style::space::S12)
+                    .py(style::space::S4)
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(match hidden {
+                        1 => "Later lines not shown".to_owned(),
+                        n => format!("{n} more lines not shown"),
+                    })
+                    .into_any_element()
+            }
+            Item::Row(_, row) => {
+                if matches!(
+                    self.patches.get(&path),
+                    Some(Patch::Ready { stale: true, .. })
+                ) {
+                    self.want(file, cx);
+                }
+                self.code_row(file, &path, row, window, cx)
+            }
+        }
+    }
+
+    /// A file's header: its status, its path clipped from the left, and its
+    /// counts; in the one scroll, a click folds it.
+    fn file_header(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let file = &self.files()[index];
+        let folded = self.folded.contains(&file.path);
+        let dir = file.path.len() - tree::name(&file.path).len();
+        let path = StyledText::new(SharedString::from(file.path.clone()))
+            .with_highlights([(0..dir, style::faint().into())]);
+        let commented = self.comments_on(&file.path).count();
+        div()
+            .id(("changes-file", index))
+            .w_full()
+            .h(style::height::H30)
+            .flex()
+            .items_center()
+            .gap(style::space::S7)
+            .pl(style::space::S8)
+            .pr(style::space::S12)
+            .bg(style::panel2())
+            .border_b_1()
+            .border_color(style::border())
+            .ty(style::ty::CAPTION.code())
+            .whitespace_nowrap()
+            .when(self.all_files, |d| {
+                d.cursor_pointer()
+                    .hover(|d| d.bg(style::mix(style::panel2(), 0.7, style::hover())))
+                    .on_click(cx.listener(move |this, _, _, cx| this.fold(index, cx)))
+                    .child(
+                        crate::icons::icon(
+                            if folded {
+                                crate::icons::Icon::ChevronRight
+                            } else {
+                                crate::icons::Icon::ChevronDown
+                            },
+                            style::icon::I11,
+                        )
+                        .text_color(style::faint()),
+                    )
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(status_color(file.status))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(file.status.to_string()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis_start()
+                    .text_color(style::text())
+                    .child(path),
+            )
+            .when(commented > 0, |d| {
+                d.child(
+                    div()
+                        .text_color(style::accent())
+                        .child(format!("● {commented}")),
+                )
+            })
+            .children(file.lines.map(counts))
+            .into_any_element()
+    }
+
+    /// Row `row` of the patch of the file at `file`: its number and sign
+    /// held at the left, its code scrolled sideways with the others.
+    fn code_row(
+        &mut self,
+        file: usize,
+        path: &str,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let view = cx.entity_id();
         let syntax = style::chat_markup(true, chasm_ui::theme::zoom(cx)).syntax;
-        let Shown::Diff { path, .. } = &self.shown else {
-            return Vec::new();
-        };
         let commented: Vec<(Option<u32>, bool, String)> = (self.comments_on(path))
             .map(|c| (c.line, c.removed, c.excerpt.clone()))
             .collect();
-        let drafting = self.drafting.as_ref().and_then(|d| d.row);
-        let Shown::Diff { prepared, .. } = &mut self.shown else {
-            return Vec::new();
+        let drafting = (self.drafting.as_ref())
+            .filter(|d| d.path == path)
+            .and_then(|d| d.row);
+        let scroll_x = self.scroll_x;
+        let Some(Patch::Ready { prepared, .. }) = self.patches.get_mut(path) else {
+            return div().into_any_element();
         };
-        let segments = prepared.segments(range.clone(), syntax.as_ref(), view, cx);
-        let rows = prepared.rows.len();
-        let hidden = prepared.hidden;
-        let first = range.start;
-        range
-            .map(|i| {
-                if i >= rows {
-                    return div()
-                        .pl(style::space::S12)
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child(match hidden {
-                            1 => "Later lines not shown".to_owned(),
-                            n => format!("{n} more lines not shown"),
-                        })
-                        .into_any_element();
-                }
-                let row = &prepared.rows[i];
-                let marked = match row {
-                    Row::Line { sign, number, .. } => {
-                        let excerpt = prepared.line(i).unwrap_or_default();
-                        let removed = *sign == diff::Sign::Removed;
-                        (commented.iter())
-                            .any(|(n, r, e)| *n == *number && *r == removed && *e == excerpt)
-                    }
-                    Row::Gap => false,
-                };
-                let line = matches!(row, Row::Line { .. });
-                div()
-                    .id(("changes-line", i))
-                    .w_full()
-                    .flex()
-                    .when(drafting == Some(i), |d| {
-                        d.bg(style::alpha(style::accent(), 0.12))
-                    })
-                    .child(
-                        div()
-                            .w(px(14.))
-                            .flex_none()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::accent())
-                            .when(marked, |d| d.child("●")),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(diff::draw_row(row, &segments[i - first])),
-                    )
-                    .when(line, |d| {
-                        d.cursor_pointer()
-                            .hover(|d| d.bg(style::hover()))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.draft(i, window, cx)
-                            }))
-                    })
-                    .into_any_element()
+        let code = prepared
+            .segments(row..row + 1, syntax.as_ref(), view, cx)
+            .pop()
+            .map(|code| code.to_vec())
+            .unwrap_or_default();
+        let marked = match &prepared.rows[row] {
+            Row::Line { sign, number, .. } => {
+                let excerpt = prepared.line(row).unwrap_or_default();
+                let removed = *sign == diff::Sign::Removed;
+                (commented.iter()).any(|(n, r, e)| *n == *number && *r == removed && *e == excerpt)
+            }
+            Row::Gap => false,
+        };
+        let (sign, number) = match &prepared.rows[row] {
+            Row::Line { sign, number, .. } => (*sign, *number),
+            Row::Gap => (diff::Sign::Same, None),
+        };
+        let gap = matches!(prepared.rows[row], Row::Gap);
+        let (bg, bar, tint) = diff::tint(sign);
+        let gutter = match (gap, number) {
+            (true, _) => format!("{:>4}  ", "⋯"),
+            (false, Some(n)) => format!("{n:>4} {}", sign_glyph(sign)),
+            (false, None) => format!("     {}", sign_glyph(sign)),
+        };
+        let _ = window;
+        div()
+            .id(("changes-line", row))
+            .w_full()
+            .flex()
+            .pl(style::space::S8)
+            .border_l_2()
+            .border_color(if marked { style::accent() } else { bar })
+            .bg(bg)
+            .ty(style::ty::CAPTION.code())
+            .text_color(style::text2())
+            .whitespace_nowrap()
+            .when(drafting == Some(row), |d| {
+                d.bg(style::alpha(style::accent(), 0.12))
             })
-            .collect()
+            .child(
+                div()
+                    .flex_none()
+                    .pr(style::space::S8)
+                    .text_color(tint)
+                    .child(gutter),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .pr(style::space::S12)
+                    .child(div().ml(-scroll_x).child(InlineText::new(code))),
+            )
+            .when(!gap, |d| {
+                d.cursor_pointer()
+                    .hover(|d| d.bg(style::hover()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.draft(file, row, window, cx)
+                    }))
+            })
+            .into_any_element()
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1318,6 +1802,56 @@ fn comment_style() -> EditorStyle {
     }
 }
 
+/// The gutter's sign for a line.
+fn sign_glyph(sign: diff::Sign) -> &'static str {
+    match sign {
+        diff::Sign::Added => "+",
+        diff::Sign::Removed => "−",
+        diff::Sign::Same => " ",
+    }
+}
+
+/// A status letter's colour.
+fn status_color(status: char) -> gpui::Rgba {
+    match status {
+        'A' => style::diff_added(),
+        'D' => style::diff_removed(),
+        'R' | 'C' => style::accent(),
+        _ => style::wait(),
+    }
+}
+
+/// `+added −deleted`.
+fn counts((added, deleted): (u64, u64)) -> gpui::Div {
+    div()
+        .flex()
+        .gap(style::space::S4)
+        .ty(style::ty::CAPTION.mono())
+        .child(
+            div()
+                .text_color(style::diff_added())
+                .child(format!("+{added}")),
+        )
+        .child(
+            div()
+                .text_color(style::diff_removed())
+                .child(format!("−{deleted}")),
+        )
+}
+
+/// The width of a character of the diff's code.
+fn ch_width(window: &mut Window) -> Pixels {
+    let ty = style::ty::CAPTION.code();
+    let font = gpui::Font {
+        family: ty.family(),
+        features: ty.features(),
+        ..gpui::font(ty.family())
+    };
+    let size = ty.size.to_pixels(window.rem_size());
+    let id = window.text_system().resolve_font(&font);
+    (window.text_system().ch_width(id, size)).unwrap_or(size * 0.6)
+}
+
 fn message(text: &str) -> AnyElement {
     div()
         .px(style::space::S12)
@@ -1346,8 +1880,9 @@ impl Render for ChangesView {
             .flex_col()
             .bg(style::bg())
             .child(self.header(cx))
+            .children(self.controls(cx))
             .child(self.file_tree(cx))
-            .child(self.diff_view(cx))
+            .child(self.diff_view(window, cx))
             .child(self.footer(cx))
     }
 }
@@ -1407,7 +1942,8 @@ mod tests {
     }
 
     fn patched(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
-        let req = view.read_with(cx, |view, _| view.shown_req.as_ref().map(|(id, _)| *id));
+        cx.run_until_parked();
+        let req = view.read_with(cx, |view, _| view.asked.first().map(|a| a.id));
         let hunk = chasm_model::Hunk {
             old_start: 1,
             new_start: 1,
@@ -1477,7 +2013,7 @@ mod tests {
         });
 
         // While a comment is written, a change waits for it.
-        view.update_in(cx, |view, window, cx| view.draft(1, window, cx));
+        view.update_in(cx, |view, window, cx| view.draft(0, 1, window, cx));
         moved(&view, 13, cx);
         assert_eq!(listing(&view, cx), None);
         view.read_with(cx, |view, _| {
@@ -1527,6 +2063,65 @@ mod tests {
         listed(&view, cx);
         answer(&view, req, Ok(FetchBody::FilesMoved { moved: 14 }), cx);
         assert_eq!((listing(&view, cx), watched(&view, cx)), (None, None));
+    }
+
+    /// The paths of the patches asked for and not answered.
+    fn asked_paths(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |view, _| {
+            (view.asked.iter())
+                .filter_map(|a| match &a.what {
+                    FetchReq::ChangedFile { path, .. } => Some(path.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    /// In the one scroll, a file's patch is read once its rows come into
+    /// view, a few at a time; a folded file's or one far below isn't.
+    #[gpui::test]
+    fn the_one_scroll_reads_only_the_patches_in_view(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        });
+        let files = (0..60)
+            .map(|i| ChangedFile {
+                path: format!("f{i:02}.txt"),
+                old_path: None,
+                status: 'M',
+                lines: Some((1, 1)),
+                whitespace_only: false,
+            })
+            .collect();
+        let changes = Changes {
+            files,
+            ..Changes::default()
+        };
+        let req = listing(&view, cx).unwrap();
+        answer(&view, req, Ok(FetchBody::Changes { changes }), cx);
+        // One file alone: only it.
+        assert_eq!(asked_paths(&view, cx), ["f00.txt"]);
+        patched(&view, cx);
+
+        view.update(cx, |view, cx| {
+            view.folded.insert("f01.txt".into());
+            view.set_all_files(true, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(asked_paths(&view, cx), ["f02.txt", "f03.txt", "f04.txt"]);
+        let waiting = view.read_with(cx, |view, _| view.wanted.clone());
+        assert!(!waiting.is_empty() && !waiting.contains(&59) && !waiting.contains(&1));
+        // An answer lets the next one in view be asked.
+        patched(&view, cx);
+        assert_eq!(asked_paths(&view, cx).len(), FETCHES);
+        assert_eq!(asked_paths(&view, cx)[..2], ["f03.txt", "f04.txt"]);
+        assert!(!asked_paths(&view, cx).contains(&"f59.txt".to_owned()));
     }
 
     /// Every fetch the panel asked, in order.

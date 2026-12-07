@@ -170,6 +170,12 @@ pub(crate) enum Row {
         /// removed line the old file's.
         new: bool,
         range: Range<usize>,
+        /// Its line in the old file and in the new, where it is in them and
+        /// the hunk says where that is: a removed line has no new one, an
+        /// added line no old one.
+        at: (Option<u32>, Option<u32>),
+        /// The hunk it is in, by its order in the edit.
+        hunk: usize,
     },
 }
 
@@ -250,11 +256,22 @@ impl Prepared {
                         text_side.push('\n');
                     }
                 }
+                let (was, is) = (
+                    old - u32::from(*sign != Sign::Added),
+                    new - u32::from(*sign != Sign::Removed),
+                );
                 rows.push(Row::Line {
                     sign: *sign,
                     number: known.then_some(number),
                     new: *sign != Sign::Removed,
                     range,
+                    at: match (known, sign) {
+                        (false, _) => (None, None),
+                        (true, Sign::Added) => (None, Some(is)),
+                        (true, Sign::Removed) => (Some(was), None),
+                        (true, Sign::Same) => (Some(was), Some(is)),
+                    },
+                    hunk: i,
                 });
             }
         }
@@ -271,6 +288,14 @@ impl Prepared {
             ready: 0,
             settled: false,
         }
+    }
+
+    /// Row `row`'s text, without its sign.
+    pub(crate) fn text(&self, row: usize) -> Option<&str> {
+        let Some(Row::Line { new, range, .. }) = self.rows.get(row) else {
+            return None;
+        };
+        self.sides[usize::from(*new)].get(range.clone())
     }
 
     /// Row `row`'s line as a diff prints it: its sign, `+`, `-` or a
@@ -497,19 +522,7 @@ pub(crate) fn draw_row(row: &Row, code: &[Segment]) -> AnyElement {
         Row::Gap => (Sign::Same, None),
         Row::Line { sign, number, .. } => (*sign, *number),
     };
-    let (bg, bar, gutter) = match sign {
-        Sign::Added => (
-            style::alpha(style::run(), 0.13),
-            style::alpha(style::run(), 0.6),
-            style::diff_added(),
-        ),
-        Sign::Removed => (
-            style::alpha(style::fail(), 0.12),
-            style::alpha(style::fail(), 0.6),
-            style::diff_removed(),
-        ),
-        Sign::Same => (transparent(), transparent(), style::faint()),
-    };
+    let (bg, bar, gutter) = tint(sign);
     let number = match (row, number) {
         (Row::Gap, _) => format!("{:>4} ", "⋯"),
         (_, Some(n)) => format!("{n:>4} "),
@@ -538,6 +551,24 @@ pub(crate) fn draw_row(row: &Row, code: &[Segment]) -> AnyElement {
         .whitespace_nowrap()
         .child(InlineText::new(segments))
         .into_any_element()
+}
+
+/// A row's background, the bar at its left edge, and its gutter's text
+/// colour, by its sign.
+pub(crate) fn tint(sign: Sign) -> (Rgba, Rgba, Rgba) {
+    match sign {
+        Sign::Added => (
+            style::alpha(style::run(), 0.13),
+            style::alpha(style::run(), 0.6),
+            style::diff_added(),
+        ),
+        Sign::Removed => (
+            style::alpha(style::fail(), 0.12),
+            style::alpha(style::fail(), 0.6),
+            style::diff_removed(),
+        ),
+        Sign::Same => (transparent(), transparent(), style::faint()),
+    }
 }
 
 /// An `@@` header for a hunk at `old` and `new` of `olds` and `news`
@@ -870,6 +901,7 @@ mod tests {
                     number,
                     new,
                     range,
+                    ..
                 } => {
                     let sign = match sign {
                         Sign::Added => '+',
