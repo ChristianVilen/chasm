@@ -83,8 +83,9 @@ explicitly asked:
   `chasm-app: welcomed by chasmd on channel <channel>` and then
   `chasm-app: ready on channel <channel>`. Stop a `--state` demo with
   `scripts/demo-app down --state DIR` when done, even with the app open;
-  `scripts/demo-app reap [--dry-run]` (also run by each start) removes
-  what demos of removed worktrees left behind.
+  `scripts/demo-app reap [--dry-run]` (also run by each start, and by
+  workmux before it removes a worktree) removes what demos of removed
+  worktrees left behind.
 - To look at the demo window or type into it, start it with
   `scripts/demo-app --control --state DIR` (debug builds only). The app
   then stays off the user's screen: its window is never shown, it has no

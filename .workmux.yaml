@@ -1,3 +1,7 @@
 files:
   symlink:
     - history
+# Stop the demos and dev apps this worktree started before it goes. A
+# failing hook would block the removal, so it never fails.
+pre_remove:
+  - scripts/demo-app reap --leaving "$WM_WORKTREE_PATH" || true

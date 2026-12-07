@@ -23,7 +23,7 @@ Usage:
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
   scripts/demo-app back --state DIR
   scripts/demo-app down --state DIR [--dry-run]
-  scripts/demo-app reap [--dry-run]
+  scripts/demo-app reap [--dry-run] [--leaving DIR]
 
 Starts chasmd on a demo channel with fixture projects and fake agents,
 then runs chasm-app. Reaps leftover channels first (see reap).
@@ -142,6 +142,8 @@ Commands:
                channel (test-*, naming its process's pid as its first
                number) is reaped once that process is gone, and only its
                runtime directory is removed.
+  --leaving    With reap, treat the checkout DIR as gone already, for a
+               worktree about to be removed.
   --dry-run    With down or reap, print the signals and removals instead.
 
 down and reap signal only processes of chasm's binaries built in a chasm
@@ -215,7 +217,7 @@ case "${1:-}" in
     ;;
 esac
 headless=false build=true control=false state="" size="" scale="" dry_run=false visible=false
-scenario=lab clock="" paused=false hold=false scenes=""
+scenario=lab clock="" paused=false hold=false scenes="" leaving=""
 args=()
 while (($#)); do
   case "$1" in
@@ -226,7 +228,7 @@ while (($#)); do
     --visible) visible=true ;;
     --paused) paused=true ;;
     --hold) hold=true ;;
-    --size | --scale | --scenario | --clock | --scenes)
+    --size | --scale | --scenario | --clock | --scenes | --leaving)
       [[ $# -ge 2 ]] || {
         usage >&2
         exit 2
@@ -260,9 +262,9 @@ while (($#)); do
   shift
 done
 # --size for front, shot and shoot, --scale for shot and shoot, a
-# positive number, --visible for front.
+# positive number, --visible for front, --leaving for reap.
 [[ (-z "$size" || "$command" =~ ^(front|shot|shoot)$) &&
-  ($visible == false || "$command" == front) &&
+  ($visible == false || "$command" == front) && (-z "$leaving" || "$command" == reap) &&
   ($dry_run == false || "$command" == down || "$command" == reap) &&
   (-z "$scale" || ("$command" =~ ^(shot|shoot)$ && "$scale" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$)) &&
   "$scenario" =~ ^(lab|showcase)$ && (-z "$clock" || "$clock" =~ ^(frozen|live)$) ]] || {
@@ -572,11 +574,11 @@ leftover() {
         fixture) fixture=$value ;;
       esac
     done <"$data_root/$channel/$owner_file"
-    [[ -n "$owner" && ! -d "$owner" ]] && echo "its worktree $owner is gone" && return
+    [[ -n "$owner" ]] && departed "$owner" && echo "its worktree $owner is gone" && return
     [[ -n "$fixture" && ! -d "$fixture" ]] && echo "its fixture $fixture is gone" && return
   elif [[ "$channel" == dev-* ]]; then
     name=${channel#dev-}
-    [[ ! -d "$worktrees/$name" && ! -d "$checkouts/$name" ]] &&
+    departed "$worktrees/$name" && departed "$checkouts/$name" &&
       echo "no checkout $name in $worktrees or $checkouts" && return
   elif [[ "$channel" == soak-* ]]; then
     found=false
@@ -593,7 +595,7 @@ leftover() {
     found=true
     exe="$(exe_of "$pid")" || continue
     dir="$(exe_home "$exe")" &&
-      [[ ! -d "$dir" ]] && echo "$role $pid runs from $dir, which is gone" && return
+      departed "$dir" && echo "$role $pid runs from $dir, which is gone" && return
     [[ "$chasm_bins" != *" ${exe##*/} "* ]] || mbx_gone "$exe" || stranded=false
   done < <(channel_pids "$channel")
   # A demo without its data directory, which a live demo always has: its
@@ -626,6 +628,11 @@ test_owner() {
     return 1
   done
   return 1
+}
+
+# Whether checkout or directory $1 is gone, or is the one --leaving names.
+departed() {
+  [[ ! -d "$1" || (-n "$leaving" && ("$1" == "$leaving" || "$1" == "$leaving"/*)) ]]
 }
 
 # Prints the worktree or /tmp directory that executable $1 was put in.
@@ -828,6 +835,10 @@ case "$command" in
       usage >&2
       exit 2
     }
+    if [[ -n "$leaving" ]]; then
+      [[ -d "$leaving" ]] || die "no checkout $leaving"
+      leaving="$(cd "$leaving" && pwd)"
+    fi
     reap
     exit
     ;;
