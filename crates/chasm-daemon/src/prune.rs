@@ -346,11 +346,12 @@ fn transcript_copies(shared: &Shared) -> io::Result<(u64, u64)> {
     Ok((n, bytes))
 }
 
-/// The attachment files every draft and prompt names, or `None` if one of
+/// The attachment files every draft, stashed draft and prompt names, or `None` if one of
 /// their lists doesn't decode: then nothing is known to be unused.
 fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>>> {
     let mut stmt = db.prepare(
         "SELECT attachments FROM drafts WHERE attachments <> '[]' \
+         UNION ALL SELECT attachments FROM draft_stash WHERE attachments <> '[]' \
          UNION ALL SELECT attachments FROM prompts WHERE attachments <> '[]'",
     )?;
     let mut named = HashSet::new();
@@ -365,11 +366,12 @@ fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>
     Ok(Some(named))
 }
 
-/// Whether a draft or prompt names attachment file `id`. A list that
+/// Whether a draft, stashed draft or prompt names attachment file `id`. A list that
 /// doesn't decode may name it.
 fn named(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS (SELECT 1 FROM drafts WHERE instr(attachments, ?1) > 0) \
+         OR EXISTS (SELECT 1 FROM draft_stash WHERE instr(attachments, ?1) > 0) \
          OR EXISTS (SELECT 1 FROM prompts WHERE instr(attachments, ?1) > 0)",
         [id],
         |r| r.get(0),

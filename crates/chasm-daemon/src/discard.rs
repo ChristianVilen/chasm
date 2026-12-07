@@ -48,6 +48,7 @@ pub(crate) fn untouched(tx: &Connection, session: &str) -> rusqlite::Result<bool
             "SELECT s.discardable = 1 AND s.current_run IS NULL AND s.resume_from IS NULL \
              AND NOT EXISTS (SELECT 1 FROM runs WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1) \
+             AND NOT EXISTS (SELECT 1 FROM draft_stash WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM provider_sessions WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM session_forks WHERE session_id = ?1) \
@@ -68,6 +69,7 @@ pub(crate) fn untouched(tx: &Connection, session: &str) -> rusqlite::Result<bool
 /// The tables holding rows of an untouched session, beside `sessions`.
 const ROWS: &[&str] = &[
     "drafts",
+    "draft_stash",
     "dispositions",
     "seen_marks",
     "stop_intents",

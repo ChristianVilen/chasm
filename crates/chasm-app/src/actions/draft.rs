@@ -10,6 +10,9 @@
 //! conflict: both texts are kept, and saving and sending stop until the
 //! user picks one. A rejected send puts its text back in the composer.
 //!
+//! Stashing the draft (`StashDraft`) takes it out of the composer as a send
+//! does, into the session's stash instead of the agent.
+//!
 //! A draft's attachments go with its text: saved, compared, sent and put
 //! back together.
 
@@ -87,13 +90,22 @@ impl Body {
     }
 }
 
-/// A prompt as it was when the user sent it.
+/// A draft as it was when the user sent or stashed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Captured {
     pub id: ActionId,
     pub text: String,
     pub attachments: Vec<Attachment>,
-    pub mode: SendMode,
+    pub goes: Goes,
+}
+
+/// Where the composer's draft goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    /// To the agent, as a prompt.
+    Prompt(SendMode),
+    /// Onto the session's stash.
+    Stash,
 }
 
 /// Whether chasmd has the composer's text: see [`DraftMachine::readiness`].
@@ -111,8 +123,12 @@ pub enum Readiness {
 pub enum Effect {
     /// Submit this action under this ID.
     Act(ActionId, Action),
-    /// A send was rejected; its text is back in the composer.
-    SendRejected { id: ActionId, reason: Rejection },
+    /// A send or stash was rejected; its text is back in the composer.
+    SendRejected {
+        id: ActionId,
+        reason: Rejection,
+        goes: Goes,
+    },
 }
 
 impl DraftMachine {
@@ -397,13 +413,13 @@ impl DraftMachine {
         ))
     }
 
-    /// Sends the composer's text and clears the composer. Nothing happens
-    /// if it is blank, a send is already on its way, or a conflict waits
-    /// for the user. The send waits for a save in flight, so it clears the
-    /// revision that save makes.
+    /// Sends the composer's text and clears the composer, or with
+    /// [`Goes::Stash`] stashes it. Nothing happens if it is blank, a send is
+    /// already on its way, or a conflict waits for the user. The send waits
+    /// for a save in flight, so it clears the revision that save makes.
     pub fn send(
         &mut self,
-        mode: SendMode,
+        goes: Goes,
         new_id: &mut dyn FnMut() -> ActionId,
     ) -> Option<(Captured, Option<Effect>)> {
         if self.is_blank() || self.sending() || self.conflict.is_some() {
@@ -414,7 +430,7 @@ impl DraftMachine {
             id: new_id(),
             text: body.text,
             attachments: body.attachments,
-            mode,
+            goes,
         };
         self.error = None;
         self.dirty = false;
@@ -429,13 +445,27 @@ impl DraftMachine {
 
     /// `consume`: clear chasmd's draft, which is the one the user saw.
     fn start_send(&mut self, captured: Captured, consume: bool) -> Effect {
-        let action = Action::Send {
-            session: self.session,
-            text: captured.text.clone(),
-            attachments: captured.attachments.clone(),
-            mode: captured.mode,
-            consumes_draft_rev: self.server.as_ref().filter(|_| consume).map(|d| d.rev),
-            from: None,
+        let (session, text, attachments) = (
+            self.session,
+            captured.text.clone(),
+            captured.attachments.clone(),
+        );
+        let consumes_draft_rev = self.server.as_ref().filter(|_| consume).map(|d| d.rev);
+        let action = match captured.goes {
+            Goes::Prompt(mode) => Action::Send {
+                session,
+                text,
+                attachments,
+                mode,
+                consumes_draft_rev,
+                from: None,
+            },
+            Goes::Stash => Action::StashDraft {
+                session,
+                text,
+                attachments,
+                consumes_draft_rev,
+            },
         };
         let id = captured.id;
         self.flight = Some(Flight {
@@ -501,6 +531,7 @@ impl DraftMachine {
                 self.settle(&Body::default(), &Body::default(), now);
             }
             (FlightKind::Send(captured), ActResult::Rejected { reason }) => {
+                let goes = captured.goes;
                 if let Rejection::DraftConflict { current } = reason {
                     self.adopt(current.clone());
                 }
@@ -531,6 +562,7 @@ impl DraftMachine {
                 effects.push(Effect::SendRejected {
                     id,
                     reason: reason.clone(),
+                    goes,
                 });
             }
         }
@@ -849,7 +881,9 @@ mod tests {
         let t0 = Instant::now();
         m.live(&draft(4, ""));
         m.edited("do it", t0);
-        let (captured, effect) = m.send(SendMode::Queue, &mut || ids.next()).unwrap();
+        let (captured, effect) = m
+            .send(Goes::Prompt(SendMode::Queue), &mut || ids.next())
+            .unwrap();
         assert_eq!(captured.text, "do it");
         assert_eq!(m.text(), "");
         assert_eq!(
@@ -869,7 +903,10 @@ mod tests {
         // No save of the cleared composer, and one send at a time.
         assert_eq!(poll(&mut m, &mut ids, t0 + SAVE_DELAY), None);
         m.edited("next", t0);
-        assert!(m.send(SendMode::Queue, &mut || ids.next()).is_none());
+        assert!(
+            m.send(Goes::Prompt(SendMode::Queue), &mut || ids.next())
+                .is_none()
+        );
         assert!(m.acked(captured.id, &done(5), t0).is_empty());
         let (_, action) = poll(&mut m, &mut ids, t0 + SAVE_DELAY).unwrap();
         assert_eq!(action, set_draft("next", 5));
@@ -883,7 +920,9 @@ mod tests {
         m.edited("draft", t0);
         let (save, _) = poll(&mut m, &mut ids, t0 + SAVE_DELAY).unwrap();
         m.edited("draft more", t0 + SAVE_DELAY);
-        let (captured, effect) = m.send(SendMode::Steer, &mut || ids.next()).unwrap();
+        let (captured, effect) = m
+            .send(Goes::Prompt(SendMode::Steer), &mut || ids.next())
+            .unwrap();
         assert_eq!(effect, None);
         assert!(m.sending());
         let effects = m.acked(save, &done(2), t0);
@@ -904,13 +943,66 @@ mod tests {
     }
 
     #[test]
+    fn a_stash_takes_unsaved_edits_and_waits_for_the_save_in_flight() {
+        let (mut m, mut ids) = machine();
+        let t0 = Instant::now();
+        m.live(&draft(1, ""));
+        // Typed, not saved yet: the stash takes it at once.
+        m.edited("long prompt", t0);
+        let (captured, effect) = m.send(Goes::Stash, &mut || ids.next()).unwrap();
+        assert_eq!(m.text(), "");
+        assert_eq!(
+            effect,
+            Some(Effect::Act(
+                captured.id,
+                Action::StashDraft {
+                    attachments: Vec::new(),
+                    session: SESSION.parse().unwrap(),
+                    text: "long prompt".into(),
+                    consumes_draft_rev: Some(DraftRev(1)),
+                }
+            ))
+        );
+        assert!(m.acked(captured.id, &done(2), t0).is_empty());
+        assert!(!m.unsaved());
+
+        // Behind a save in flight, it clears the revision that save makes.
+        m.edited("more", t0);
+        let (save, _) = poll(&mut m, &mut ids, t0 + SAVE_DELAY).unwrap();
+        m.edited("more text", t0);
+        let (captured, effect) = m.send(Goes::Stash, &mut || ids.next()).unwrap();
+        assert_eq!(effect, None);
+        assert!(matches!(
+            &m.acked(save, &done(3), t0)[..],
+            [Effect::Act(id, Action::StashDraft { text, consumes_draft_rev: Some(DraftRev(3)), .. })]
+                if *id == captured.id && text == "more text"
+        ));
+
+        // Rejected, it comes back to the composer.
+        let rejected = ActResult::Rejected {
+            reason: Rejection::NotFound {},
+        };
+        assert_eq!(
+            m.acked(captured.id, &rejected, t0),
+            [Effect::SendRejected {
+                id: captured.id,
+                reason: Rejection::NotFound {},
+                goes: Goes::Stash,
+            }]
+        );
+        assert_eq!(m.text(), "more text");
+    }
+
+    #[test]
     fn a_send_behind_a_conflicting_save_leaves_the_other_draft() {
         let (mut m, mut ids) = machine();
         let t0 = Instant::now();
         m.live(&draft(1, ""));
         m.edited("mine", t0);
         let (save, _) = poll(&mut m, &mut ids, t0 + SAVE_DELAY).unwrap();
-        let (captured, _) = m.send(SendMode::Queue, &mut || ids.next()).unwrap();
+        let (captured, _) = m
+            .send(Goes::Prompt(SendMode::Queue), &mut || ids.next())
+            .unwrap();
         let reason = Rejection::DraftConflict {
             current: draft(3, "theirs"),
         };
@@ -929,7 +1021,9 @@ mod tests {
         let t0 = Instant::now();
         m.live(&draft(1, ""));
         m.edited("prompt", t0);
-        let (captured, _) = m.send(SendMode::Queue, &mut || ids.next()).unwrap();
+        let (captured, _) = m
+            .send(Goes::Prompt(SendMode::Queue), &mut || ids.next())
+            .unwrap();
         let rejected = ActResult::Rejected {
             reason: Rejection::Expired {},
         };
@@ -937,7 +1031,8 @@ mod tests {
             m.acked(captured.id, &rejected, t0),
             [Effect::SendRejected {
                 id: captured.id,
-                reason: Rejection::Expired {}
+                reason: Rejection::Expired {},
+                goes: Goes::Prompt(SendMode::Queue),
             }]
         );
         assert_eq!(m.text(), "prompt");
@@ -949,7 +1044,9 @@ mod tests {
         let (mut m, mut ids) = machine();
         m.live(&draft(1, ""));
         m.edited("prompt", t0);
-        let (captured, _) = m.send(SendMode::Queue, &mut || ids.next()).unwrap();
+        let (captured, _) = m
+            .send(Goes::Prompt(SendMode::Queue), &mut || ids.next())
+            .unwrap();
         m.edited("next", t0);
         m.acked(captured.id, &rejected, t0);
         assert_eq!(m.text(), "prompt\n\nnext");
@@ -981,7 +1078,9 @@ mod tests {
         let t0 = Instant::now();
         m.live(&draft(1, ""));
         m.edited("mine", t0);
-        let (sent, _) = m.send(SendMode::Queue, &mut || ids.next()).unwrap();
+        let (sent, _) = m
+            .send(Goes::Prompt(SendMode::Queue), &mut || ids.next())
+            .unwrap();
         let theirs = draft(2, "theirs");
         m.acked(
             sent.id,
@@ -996,7 +1095,10 @@ mod tests {
         assert_eq!(m.conflict(), Some(&theirs));
         assert_eq!(poll(&mut m, &mut ids, t0 + SAVE_DELAY), None);
         // Nor is it sent over theirs until the user picks.
-        assert!(m.send(SendMode::Queue, &mut || ids.next()).is_none());
+        assert!(
+            m.send(Goes::Prompt(SendMode::Queue), &mut || ids.next())
+                .is_none()
+        );
         assert!(m.unsaved() && m.settled());
     }
 
@@ -1063,7 +1165,10 @@ mod tests {
         let (mut m, mut ids) = machine();
         m.live(&draft(1, ""));
         m.edited("  \n", Instant::now());
-        assert!(m.send(SendMode::Queue, &mut || ids.next()).is_none());
+        assert!(
+            m.send(Goes::Prompt(SendMode::Queue), &mut || ids.next())
+                .is_none()
+        );
         assert_eq!(m.text(), "  \n");
     }
 
@@ -1090,7 +1195,9 @@ mod tests {
         m.acked(id, &done(2), t0);
 
         // An attachment alone sends.
-        let (captured, effect) = m.send(SendMode::Queue, &mut || ids.next()).unwrap();
+        let (captured, effect) = m
+            .send(Goes::Prompt(SendMode::Queue), &mut || ids.next())
+            .unwrap();
         assert_eq!(captured.attachments, std::slice::from_ref(&pasted));
         assert!(m.attachments().is_empty());
         assert!(matches!(

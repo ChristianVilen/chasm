@@ -144,6 +144,25 @@ enum Command {
         #[arg(long)]
         base_rev: u64,
     },
+    /// Set text aside as the session's newest stashed draft, clearing the
+    /// draft if its revision is still `--consumes-rev`
+    StashDraft {
+        session: SessionId,
+        text: String,
+        #[arg(long)]
+        consumes_rev: Option<u64>,
+    },
+    /// Take a stashed draft, named by the action that stashed it, back into
+    /// the draft if its revision is still `--base-rev`, stashing the draft
+    /// in its place
+    RestoreStashed {
+        session: SessionId,
+        stash: ActionId,
+        #[arg(long)]
+        base_rev: u64,
+    },
+    /// Delete a stashed draft
+    DropStashed { session: SessionId, stash: ActionId },
     /// Mark the session seen up to turn `n` of `run`
     MarkSeen {
         session: SessionId,
@@ -481,6 +500,26 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             text,
             base_rev: DraftRev(base_rev),
         },
+        Command::StashDraft {
+            session,
+            text,
+            consumes_rev,
+        } => Action::StashDraft {
+            session,
+            text,
+            attachments: Vec::new(),
+            consumes_draft_rev: consumes_rev.map(DraftRev),
+        },
+        Command::RestoreStashed {
+            session,
+            stash,
+            base_rev,
+        } => Action::RestoreStashed {
+            session,
+            stash,
+            base_rev: DraftRev(base_rev),
+        },
+        Command::DropStashed { session, stash } => Action::DropStashed { session, stash },
         Command::MarkSeen { session, run, n } => Action::MarkSeen {
             session,
             turn: Some(TurnId {

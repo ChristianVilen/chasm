@@ -99,6 +99,7 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
     let store = |bytes: &[u8]| chasm_core::attachments::store(paths, bytes).unwrap();
     let (named, unnamed, again) = (store(b"named"), store(b"unnamed"), store(b"again"));
     let aside = store(b"aside");
+    let stashed = store(b"stashed");
     let dir = chasm_core::attachments::dir(paths);
     let tmp = dir.join(".tmp-1-0");
     fs::write(&tmp, b"torn").unwrap();
@@ -110,7 +111,7 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
             .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
             .unwrap();
     };
-    for id in [&named, &unnamed, &again, &aside] {
+    for id in [&named, &unnamed, &again, &aside, &stashed] {
         age(&dir.join(id));
     }
     // Moved aside by a pass that didn't finish, while a draft names it.
@@ -125,6 +126,12 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
     db.execute(
         "INSERT INTO drafts (session_id, rev, text, attachments) VALUES ('s', 1, '', ?1)",
         [serde_json::to_string(&[text(&named), text(&aside)]).unwrap()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO draft_stash (stash_id, session_id, text, attachments, stashed_at) \
+         VALUES ('x', 's', '', ?1, 0)",
+        [serde_json::to_string(&[text(&stashed)]).unwrap()],
     )
     .unwrap();
     // Run 1's copy of provider session p is superseded by run 2's; q's and
@@ -157,7 +164,7 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     left.sort();
-    let mut want = vec![named, again, aside];
+    let mut want = vec![named, again, aside, stashed];
     want.sort();
     assert_eq!(left, want);
     let mut copies_left: Vec<String> = fs::read_dir(copies.path())

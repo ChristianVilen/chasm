@@ -2747,6 +2747,18 @@ fn an_untouched_blank_tab_leaves_no_trace() {
     assert!(matches!(saved, ActResult::Done { .. }), "{saved:?}");
     close(&mut app, window);
     assert!(app.summary(ix, spaces).is_none());
+    // So does a stashed draft, with the composer empty.
+    let (window, _, stashed) = blank_tab(&mut app);
+    let saved = app.act(Action::StashDraft {
+        attachments: Vec::new(),
+        session: stashed,
+        text: "for later".into(),
+        consumes_draft_rev: None,
+    });
+    assert!(matches!(saved, ActResult::Done { .. }), "{saved:?}");
+    close(&mut app, window);
+    assert!(app.summary(ix, stashed).is_some());
+    assert!(stored(&fx, stashed));
 
     // A session `chasm agent new` makes (`NewSession`) is kept, though its
     // tab closes before it was sent anything.

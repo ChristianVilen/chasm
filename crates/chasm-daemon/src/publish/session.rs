@@ -317,6 +317,7 @@ impl SessionPub {
             state: live.clone(),
             draft: control.draft(),
             queued: control.queued,
+            stash: control.stash,
             outbox: self.outbox.clone().expect("read"),
             resume_blocked: control.resume_blocked,
             catalog: self.catalog.clone(),
@@ -698,10 +699,9 @@ impl SessionPub {
             l.state == *live
                 && l.catalog == self.catalog
                 && self.outbox.as_ref() == Some(&l.outbox)
-                && self
-                    .control
-                    .as_ref()
-                    .is_some_and(|c| c.draft() == l.draft && c.queued == l.queued)
+                && self.control.as_ref().is_some_and(|c| {
+                    c.draft() == l.draft && c.queued == l.queued && c.stash == l.stash
+                })
         }) {
             return;
         }
@@ -1098,6 +1098,7 @@ mod tests {
                 text: String::new(),
             },
             queued: Vec::new(),
+            stash: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
             catalog: None,

@@ -330,6 +330,7 @@ impl Engine {
                         text: String::new(),
                     },
                     queued: Vec::new(),
+                    stash: Vec::new(),
                     outbox: Vec::new(),
                     resume_blocked: None,
                     catalog: None,

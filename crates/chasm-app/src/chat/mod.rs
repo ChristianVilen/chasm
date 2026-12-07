@@ -35,6 +35,7 @@ mod recall;
 mod rows;
 mod settings;
 mod setup;
+mod stash;
 mod tasks;
 pub mod ui;
 
@@ -103,6 +104,10 @@ pub struct ChatView {
     recall: recall::Recall,
     /// The composer's menu of commands or files.
     completing: composer::Completing,
+    /// The drawer of stashed drafts is open.
+    stash_open: bool,
+    /// The pointer is over the Stash tab, which toggles the drawer.
+    stash_tab_hovered: bool,
     /// Answers a question once its key-picked option has shown.
     pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
@@ -323,6 +328,8 @@ impl ChatView {
             setting_menu: None,
             recall: recall::Recall::default(),
             completing: composer::Completing::default(),
+            stash_open: false,
+            stash_tab_hovered: false,
             pick_timer: None,
             tasks: tasks::TaskDock::default(),
             live,
@@ -458,6 +465,10 @@ impl ChatView {
             };
             *live
         });
+        // Emptied, by this client or another, the drawer is shut for good.
+        if live.as_ref().is_none_or(|l| l.stash.is_empty()) {
+            self.stash_open = false;
+        }
         // The dock and composer follow the rest of `Live`.
         if self.live_shown != live {
             fn commands(l: &LiveSnapshot) -> (&[chasm_model::AgentCommand], bool) {
@@ -1387,6 +1398,7 @@ pub(crate) mod tests {
                 text: text.into(),
             },
             queued: Vec::new(),
+            stash: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
             catalog: None,
@@ -1990,6 +2002,85 @@ pub(crate) mod tests {
         assert_eq!(sent(cx), 0, "choosing sent the prompt");
         cx.simulate_keystrokes("enter");
         assert_eq!(sent(cx), 1, "enter didn't send once the menu closed");
+    }
+
+    #[gpui::test]
+    fn cmd_s_stashes_the_draft_and_the_stash_tab_restores_it(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let notice = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                Actions::global(cx)
+                    .read(cx)
+                    .notice(session(1))
+                    .map(str::to_owned)
+            })
+        };
+        cx.simulate_keystrokes("cmd-s");
+        assert!(notice(cx).is_some_and(|n| n.starts_with("Nothing to stash")));
+
+        // Typed and not saved yet, it goes at once, and not to the agent.
+        cx.simulate_input("long prompt");
+        cx.simulate_keystrokes("cmd-s");
+        assert_eq!(text(&chat, cx), "");
+        assert_eq!(sent(cx), 0);
+        assert!(cx.update(|_, cx| {
+            Actions::global(cx)
+                .read(cx)
+                .draft(session(1))
+                .is_some_and(|d| d.sending())
+        }));
+        assert!(cx.debug_bounds("stash-tab").is_none());
+
+        // chasmd's stash shows as a tab, which opens its drawer; Escape
+        // closes it.
+        let id = chasm_client::new_action_id();
+        let stashed = chasm_protocol::LiveSnapshot {
+            stash: vec![chasm_protocol::StashedDraft {
+                id,
+                text: "long prompt".into(),
+                attachments: Vec::new(),
+                stashed_ms: 0,
+            }],
+            ..live(2, "")
+        };
+        serve_live(cx, vec![(1, stashed)], 1);
+        let tab = cx.debug_bounds("stash-tab").expect("the stash tab");
+        assert!(cx.debug_bounds("stash-drawer").is_none());
+        cx.simulate_click(tab.center(), gpui::Modifiers::none());
+        assert!(cx.debug_bounds("stash-drawer").is_some());
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("stash-drawer").is_none());
+    }
+
+    #[gpui::test]
+    fn a_stashed_row_restores_though_a_frame_comes_between_press_and_release(
+        cx: &mut TestAppContext,
+    ) {
+        let id = chasm_client::new_action_id();
+        let stashed = chasm_protocol::LiveSnapshot {
+            stash: vec![chasm_protocol::StashedDraft {
+                id,
+                text: "long prompt".into(),
+                attachments: Vec::new(),
+                stashed_ms: 0,
+            }],
+            ..live(1, "")
+        };
+        let (_chat, cx) = asked(cx, stashed);
+        let tab = cx.debug_bounds("stash-tab").expect("the stash tab");
+        cx.simulate_click(tab.center(), gpui::Modifiers::none());
+        let drawer = cx.debug_bounds("stash-drawer").expect("the drawer");
+        let row = gpui::point(drawer.center().x, drawer.bottom() - gpui::px(16.));
+        cx.simulate_mouse_down(row, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(row, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| {
+            Actions::global(cx)
+                .read(cx)
+                .is_busy(&crate::actions::Busy::Stashed(session(1), id))
+        }));
+        assert!(cx.debug_bounds("stash-drawer").is_none());
     }
 
     /// `session(1)`'s `Live` with chasmd's list of commands, `commands`

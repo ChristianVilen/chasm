@@ -56,7 +56,8 @@ actions!(
         MenuChoose,
         MenuOpen,
         MenuClose,
-        DeleteMention
+        DeleteMention,
+        StashDraft
     ]
 );
 
@@ -82,6 +83,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", Send, ctx),
         KeyBinding::new("cmd-enter", Steer, ctx),
+        KeyBinding::new("cmd-s", StashDraft, ctx),
         KeyBinding::new("escape", Stop, ctx),
         // Over the editor's outdent, for a harness that has a choice.
         KeyBinding::new("shift-tab", CycleAgent, ctx),
@@ -1216,6 +1218,7 @@ impl ChatView {
             }))
             .on_action(cx.listener(|this, _: &Send, _, cx| this.send(SendMode::Queue, cx)))
             .on_action(cx.listener(|this, _: &Steer, _, cx| this.send(SendMode::Steer, cx)))
+            .on_action(cx.listener(|this, _: &StashDraft, _, cx| this.stash(cx)))
             .on_action(cx.listener(|this, _: &CycleAgent, _, cx| {
                 if !this.cycle_harness(cx) && !this.cycle_mode(cx) {
                     cx.propagate();
@@ -1232,6 +1235,9 @@ impl ChatView {
                 }
             }))
             .on_action(cx.listener(|this, _: &Stop, _, cx| {
+                if this.close_stash(cx) {
+                    return;
+                }
                 let running = Turn::of(this.live_ref(cx)).running.is_some();
                 let blank =
                     (this.actions.read(cx).draft(this.session)).is_none_or(|d| d.is_blank());
@@ -1251,7 +1257,15 @@ impl ChatView {
             .px(style::column::GUTTER)
             .pb(style::space::S16)
             .children(self.draft_bar(cx))
-            .child(editor_box)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(style::column::MAX_WIDTH)
+                    .flex()
+                    .flex_col()
+                    .children(self.stash_tab(cx))
+                    .child(editor_box),
+            )
             .into_any_element()
     }
 

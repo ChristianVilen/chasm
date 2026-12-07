@@ -146,6 +146,7 @@ impl Publisher {
                     text: String::new(),
                 },
                 queued: vec![],
+                stash: Vec::new(),
                 outbox: vec![],
                 resume_blocked: None,
                 catalog: None,

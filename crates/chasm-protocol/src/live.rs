@@ -11,9 +11,12 @@ use crate::action::{DraftRev, SendMode};
 pub struct LiveSnapshot {
     pub state: LiveState,
     pub draft: Draft,
-    /// Prompts waiting for the turn to end, oldest first.
+    /// Prompts waiting for the turn to end, in the order they go out.
     #[serde(default)]
     pub queued: Vec<QueuedPrompt>,
+    /// Drafts set aside with `StashDraft`, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stash: Vec<StashedDraft>,
     /// Writes to the agent not yet written, and those whose delivery
     /// failed or is uncertain. Written ones are left out.
     #[serde(default)]
@@ -71,6 +74,17 @@ impl Draft {
     pub fn is_blank(&self) -> bool {
         self.text.trim().is_empty() && self.attachments.is_empty()
     }
+}
+
+/// A draft set aside from the composer, to restore later.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StashedDraft {
+    /// The action that stashed it.
+    pub id: ActionId,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+    pub stashed_ms: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

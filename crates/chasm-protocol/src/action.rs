@@ -120,6 +120,31 @@ pub enum Action {
         attachments: Vec<Attachment>,
         base_rev: DraftRev,
     },
+    /// Sets `text` and `attachments`, the composer's draft, aside as the
+    /// newest of the session's stashed drafts, and clears the draft at
+    /// `consumes_draft_rev`, if given, rejected as `DraftConflict` unless
+    /// that is still current. Rejected as `NotFound` for a blank draft.
+    /// The stashed draft is named by this action's ID.
+    StashDraft {
+        session: SessionId,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        consumes_draft_rev: Option<DraftRev>,
+    },
+    /// Takes the stashed draft `stash` back into the session's draft, if
+    /// the draft's revision is still `base_rev`; a draft that isn't blank
+    /// goes onto the stash in its place, named by this action's ID.
+    /// Rejected as `NotFound` once `stash` is gone.
+    RestoreStashed {
+        session: SessionId,
+        stash: ActionId,
+        base_rev: DraftRev,
+    },
+    /// Deletes the stashed draft `stash`. Rejected as `NotFound` once it is
+    /// gone.
+    DropStashed { session: SessionId, stash: ActionId },
     /// Marks the session seen up to `turn`, or if `None` its latest turn
     /// to have ended, never one still running; marks only move forward,
     /// except by `MarkUnread`.

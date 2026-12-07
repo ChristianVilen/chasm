@@ -60,7 +60,7 @@ use chasm_model::{
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
     ActResult, Action, AttentionRank, BusyReason, Created, Draft, DraftRev, ProjectId, QueuePlace,
-    QueuedPrompt, Rejection, SendMode, ServerMsg, SnoozeUntil, WorktreeRef,
+    QueuedPrompt, Rejection, SendMode, ServerMsg, SnoozeUntil, StashedDraft, WorktreeRef,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -80,8 +80,10 @@ use crate::{Shared, State, disposition, now_ms, seal, stop, terminal};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Control {
     pub draft: Option<Draft>,
-    /// Prompts not yet written, oldest first.
+    /// Prompts not yet written, in the order they go out.
     pub queued: Vec<QueuedPrompt>,
+    /// Drafts set aside, newest first.
+    pub stash: Vec<StashedDraft>,
     /// The latest turn the user has seen.
     pub seen: Option<TurnId>,
     /// The runs the user asked to stop ([`crate::stop`]).
@@ -139,6 +141,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
     Ok(Control {
         draft,
         queued,
+        stash: stash(db, session)?,
         seen,
         stopped: crate::stop::stopped_runs(db, session)?,
         resume_blocked: resume_blocked(db, session)?,
@@ -213,6 +216,9 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::Interrupt { session, .. }
         | Action::StopTask { session, .. }
         | Action::SetDraft { session, .. }
+        | Action::StashDraft { session, .. }
+        | Action::RestoreStashed { session, .. }
+        | Action::DropStashed { session, .. }
         | Action::MarkSeen { session, .. }
         | Action::MarkUnread { session }
         | Action::Resend { session, .. }
@@ -261,6 +267,9 @@ fn needs_live(action: &Action) -> bool {
     !matches!(
         action,
         Action::SetDraft { .. }
+            | Action::StashDraft { .. }
+            | Action::RestoreStashed { .. }
+            | Action::DropStashed { .. }
             | Action::Resend { .. }
             | Action::Discard { .. }
             | Action::EditQueued { .. }
@@ -1287,6 +1296,75 @@ fn decide(
                 draft_rev: Some(rev),
             }
         }
+        Action::StashDraft {
+            session,
+            text,
+            attachments,
+            consumes_draft_rev,
+        } => {
+            if text.trim().is_empty() && attachments.is_empty() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            if let Err(reason) = attach::check_refs(attachments) {
+                return Ok(rejected(Rejection::BadAttachment { reason }));
+            }
+            let session = session.to_string();
+            let mut draft_rev = None;
+            if let Some(rev) = consumes_draft_rev {
+                let current = draft(tx, &session)?.unwrap_or(empty_draft());
+                if current.rev != *rev {
+                    return Ok(rejected(Rejection::DraftConflict { current }));
+                }
+                let next = DraftRev(rev.0 + 1);
+                set_draft(tx, &session, next, "", &[])?;
+                draft_rev = Some(next);
+            }
+            push_stash(tx, &session, action_id, text, attachments, now)?;
+            ActResult::Done {
+                created: None,
+                draft_rev,
+            }
+        }
+        Action::RestoreStashed {
+            session,
+            stash,
+            base_rev,
+        } => {
+            let session = session.to_string();
+            let Some((text, attachments)) = stashed(tx, &session, *stash)? else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            let current = draft(tx, &session)?.unwrap_or(empty_draft());
+            if current.rev != *base_rev {
+                return Ok(rejected(Rejection::DraftConflict { current }));
+            }
+            if let Err(reason) = attach::check_refs(&attachments) {
+                return Ok(rejected(Rejection::BadAttachment { reason }));
+            }
+            drop_stash(tx, &session, *stash)?;
+            if !current.is_blank() {
+                push_stash(
+                    tx,
+                    &session,
+                    action_id,
+                    &current.text,
+                    &current.attachments,
+                    now,
+                )?;
+            }
+            let rev = DraftRev(current.rev.0 + 1);
+            set_draft(tx, &session, rev, &text, &attachments)?;
+            ActResult::Done {
+                created: None,
+                draft_rev: Some(rev),
+            }
+        }
+        Action::DropStashed { session, stash } => {
+            if !drop_stash(tx, &session.to_string(), *stash)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            done()
+        }
         Action::Send {
             session,
             text,
@@ -2285,6 +2363,80 @@ fn set_draft(
         params![session, rev.0 as i64, text, attach::to_json(attachments)],
     )
     .map(drop)
+}
+
+/// The session's stashed drafts, newest first.
+fn stash(db: &Connection, session: &str) -> rusqlite::Result<Vec<StashedDraft>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT stash_id, text, attachments, stashed_at FROM draft_stash \
+         WHERE session_id = ?1 ORDER BY seq DESC",
+    )?;
+    stmt.query_map([session], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get(1)?,
+            r.get::<_, String>(2)?,
+            r.get(3)?,
+        ))
+    })?
+    .filter_map(|row| match row {
+        Ok((id, text, attachments, stashed_ms)) => Some(Ok(StashedDraft {
+            id: id.parse().ok()?,
+            text,
+            attachments: attach::from_json(&attachments),
+            stashed_ms,
+        })),
+        Err(e) => Some(Err(e)),
+    })
+    .collect()
+}
+
+/// Sets `text` and `attachments` aside as the session's newest stashed
+/// draft, named `id`.
+fn push_stash(
+    tx: &Connection,
+    session: &str,
+    id: ActionId,
+    text: &str,
+    attachments: &[Attachment],
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO draft_stash (stash_id, session_id, text, attachments, stashed_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            id.to_string(),
+            session,
+            text,
+            attach::to_json(attachments),
+            now
+        ],
+    )
+    .map(drop)
+}
+
+/// The text and attachments of the session's stashed draft `id`, if it is
+/// there.
+fn stashed(
+    tx: &Connection,
+    session: &str,
+    id: ActionId,
+) -> rusqlite::Result<Option<(String, Vec<Attachment>)>> {
+    tx.query_row(
+        "SELECT text, attachments FROM draft_stash WHERE session_id = ?1 AND stash_id = ?2",
+        [session, &id.to_string()],
+        |r| Ok((r.get(0)?, attach::from_json(&r.get::<_, String>(1)?))),
+    )
+    .optional()
+}
+
+/// Deletes the session's stashed draft `id`; whether it was there.
+fn drop_stash(tx: &Connection, session: &str, id: ActionId) -> rusqlite::Result<bool> {
+    tx.execute(
+        "DELETE FROM draft_stash WHERE session_id = ?1 AND stash_id = ?2",
+        [session, &id.to_string()],
+    )
+    .map(|n| n > 0)
 }
 
 /// Puts `text` and `attachments` into the session's draft, above what it

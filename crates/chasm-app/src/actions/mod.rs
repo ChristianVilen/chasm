@@ -22,7 +22,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Task, Window};
 
 use crate::chat::attachments;
 use crate::sync::{Acked, SyncHub};
-use draft::{DraftMachine, Effect, Readiness, describe};
+use draft::{DraftMachine, Effect, Goes, Readiness, describe};
 use focus::{FocusActions, FocusOp, Undo};
 use prompts::Prompts;
 
@@ -46,6 +46,9 @@ pub enum Busy {
     Rewind(SessionId),
     /// Review comments sent as a prompt ([`Actions::send_text`]).
     Comments(SessionId),
+    /// A Restore or Delete of a stashed draft, by the action that stashed
+    /// it.
+    Stashed(SessionId, ActionId),
 }
 
 impl Busy {
@@ -59,7 +62,8 @@ impl Busy {
             | Self::Seen(s)
             | Self::Queued(s, _)
             | Self::Rewind(s)
-            | Self::Comments(s) => *s,
+            | Self::Comments(s)
+            | Self::Stashed(s, _) => *s,
         }
     }
 }
@@ -392,6 +396,66 @@ impl Actions {
 
     /// Sends the session's composer text. Returns whether it went.
     pub fn send(&mut self, session: SessionId, mode: SendMode, cx: &mut Context<Self>) -> bool {
+        self.give_up_draft(session, Goes::Prompt(mode), cx)
+    }
+
+    /// Stashes the session's composer text and clears the composer.
+    /// Returns whether it went.
+    pub fn stash(&mut self, session: SessionId, cx: &mut Context<Self>) -> bool {
+        if self.draft(session).is_none_or(DraftMachine::is_blank) {
+            self.notices.insert(
+                session,
+                "Nothing to stash: ⌘S sets aside what you are typing.".into(),
+            );
+            cx.notify();
+            return false;
+        }
+        self.give_up_draft(session, Goes::Stash, cx)
+    }
+
+    /// Takes the stashed draft `stash` back into the composer, stashing
+    /// what it holds in its place. Waits for the composer's edits to be
+    /// saved, as the swap names the draft's revision; whether it can go
+    /// now.
+    pub fn restore_stashed(
+        &mut self,
+        session: SessionId,
+        stash: ActionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let base_rev = match self.readiness(session) {
+            Readiness::Ready => self.draft(session).and_then(DraftMachine::base),
+            Readiness::Waiting => {
+                self.machine(session).flush(Instant::now());
+                self.poll(cx);
+                None
+            }
+            Readiness::Blocked(why) => {
+                self.notices
+                    .insert(session, format!("Can't restore a stashed draft: {why}."));
+                cx.notify();
+                return false;
+            }
+        };
+        let Some(base_rev) = base_rev else {
+            self.notices.insert(
+                session,
+                "The draft is still being saved; restore again in a moment.".into(),
+            );
+            cx.notify();
+            return false;
+        };
+        let action = Action::RestoreStashed {
+            session,
+            stash,
+            base_rev,
+        };
+        self.act(Busy::Stashed(session, stash), action, cx)
+            .is_some()
+    }
+
+    /// Hands the session's composer text to `goes`, clearing the composer.
+    fn give_up_draft(&mut self, session: SessionId, goes: Goes, cx: &mut Context<Self>) -> bool {
         if !self.can_act(cx) {
             return false;
         }
@@ -401,18 +465,20 @@ impl Actions {
         }
         let Some((captured, effect)) = self
             .machine(session)
-            .send(mode, &mut chasm_client::new_action_id)
+            .send(goes, &mut chasm_client::new_action_id)
         else {
             return false;
         };
         self.notices.remove(&session);
-        self.prompts.add(
-            session,
-            captured.id,
-            captured.text,
-            captured.attachments,
-            captured.mode,
-        );
+        if let Goes::Prompt(mode) = captured.goes {
+            self.prompts.add(
+                session,
+                captured.id,
+                captured.text,
+                captured.attachments,
+                mode,
+            );
+        }
         if let Some(effect) = effect {
             self.apply(session, effect, cx);
         }
@@ -611,12 +677,16 @@ impl Actions {
     fn apply(&mut self, session: SessionId, effect: Effect, cx: &mut Context<Self>) {
         match effect {
             Effect::Act(id, action) => self.hub.update(cx, |hub, _| hub.act_with_id(id, action)),
-            Effect::SendRejected { id, reason } => {
+            Effect::SendRejected { id, reason, goes } => {
                 self.prompts.remove(session, id);
+                let not = match goes {
+                    Goes::Prompt(_) => "Not sent",
+                    Goes::Stash => "Not stashed",
+                };
                 self.notices.insert(
                     session,
                     format!(
-                        "Not sent: {}. The text is back in the composer.",
+                        "{not}: {}. The text is back in the composer.",
                         describe(&reason)
                     ),
                 );

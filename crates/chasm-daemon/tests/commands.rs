@@ -116,6 +116,129 @@ fn user_texts(items: &[(u64, Item)]) -> Vec<String> {
         .collect()
 }
 
+/// A draft is stashed, swapped with the composer's on restore, deleted,
+/// and kept across a restart of chasmd.
+#[test]
+fn drafts_are_stashed_restored_and_dropped() {
+    let mut live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let handle = app.subscribe(Topic::Live { session });
+    app.wait("the snapshot", |app| app.live(handle).is_some());
+    let stash = |app: &App| -> Vec<String> {
+        app.live(handle)
+            .unwrap()
+            .stash
+            .into_iter()
+            .map(|d| d.text)
+            .collect()
+    };
+    let draft = |app: &App| app.live(handle).unwrap().draft;
+    let stash_draft = |text: &str, consumes: Option<u64>| Action::StashDraft {
+        session,
+        text: text.into(),
+        attachments: Vec::new(),
+        consumes_draft_rev: consumes.map(DraftRev),
+    };
+    let set = |text: &str, base: u64| Action::SetDraft {
+        attachments: Vec::new(),
+        session,
+        text: text.into(),
+        base_rev: DraftRev(base),
+    };
+
+    // Stashing what the composer holds clears the draft it was typed over.
+    assert_eq!(app.act(set("long prompt", 0)), done(Some(1)));
+    let first = chasm_client::new_action_id();
+    assert_eq!(
+        app.act_as(first, stash_draft("long prompt, edited", Some(1))),
+        done(Some(2))
+    );
+    assert_eq!(stash(&app), ["long prompt, edited"]);
+    assert_eq!(draft(&app).text, "");
+    // A stale revision keeps the draft and stashes nothing; a blank draft
+    // has nothing to stash.
+    assert!(matches!(
+        app.act(stash_draft("other", Some(1))),
+        ActResult::Rejected {
+            reason: Rejection::DraftConflict { .. }
+        }
+    ));
+    assert_eq!(
+        app.act(stash_draft(" \n", None)),
+        rejected(Rejection::NotFound {})
+    );
+    assert_eq!(stash(&app), ["long prompt, edited"]);
+
+    // Restoring swaps it with the draft, which goes onto the stash under
+    // the restore's ID.
+    assert_eq!(app.act(set("quick one", 2)), done(Some(3)));
+    let restore = chasm_client::new_action_id();
+    let action = Action::RestoreStashed {
+        session,
+        stash: first,
+        base_rev: DraftRev(3),
+    };
+    assert_eq!(app.act_as(restore, action.clone()), done(Some(4)));
+    assert_eq!(draft(&app).text, "long prompt, edited");
+    assert_eq!(stash(&app), ["quick one"]);
+    assert_eq!(app.live(handle).unwrap().stash[0].id, restore);
+    // A retry gets its receipt; the entry is gone for another.
+    assert_eq!(app.act_as(restore, action.clone()), done(Some(4)));
+    assert_eq!(
+        app.act(Action::RestoreStashed {
+            session,
+            stash: first,
+            base_rev: DraftRev(4),
+        }),
+        rejected(Rejection::NotFound {})
+    );
+    // A stale revision leaves both the stash and the draft.
+    assert!(matches!(
+        app.act(Action::RestoreStashed {
+            session,
+            stash: restore,
+            base_rev: DraftRev(3),
+        }),
+        ActResult::Rejected {
+            reason: Rejection::DraftConflict { .. }
+        }
+    ));
+    assert_eq!(stash(&app), ["quick one"]);
+
+    // Stashed drafts stay through a restart, newest first.
+    assert_eq!(app.act(stash_draft("another", None)), done(None));
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Live { session });
+    app.wait("the snapshot", |app| app.live(handle).is_some());
+    let texts: Vec<String> = app
+        .live(handle)
+        .unwrap()
+        .stash
+        .into_iter()
+        .map(|d| d.text)
+        .collect();
+    assert_eq!(texts, ["another", "quick one"]);
+
+    let drop_stashed = Action::DropStashed {
+        session,
+        stash: restore,
+    };
+    assert_eq!(app.act(drop_stashed.clone()), done(None));
+    assert_eq!(app.act(drop_stashed), rejected(Rejection::NotFound {}));
+    let texts: Vec<String> = app
+        .live(handle)
+        .unwrap()
+        .stash
+        .into_iter()
+        .map(|d| d.text)
+        .collect();
+    assert_eq!(texts, ["another"]);
+}
+
 #[test]
 fn receipts_drafts_and_marks() {
     let live = Live::new(&[]);
