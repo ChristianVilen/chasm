@@ -103,8 +103,9 @@ explicitly asked:
   prototype has a new value; use its spacing and heights where a surface
   follows the prototype's steps.
 - Style text by role with `.ty(style::ty::ROLE)` (`ROLE.mono()` for mono),
-  never `.text_size`: it sets the size, a whole-pixel line height and the
-  role's figures or ligatures. Pick the role by what the text is (`CAPTION`
+  never `.text_size`, `.font_family` or `.font_features`: it sets the size, a
+  whole-pixel line height, the family and the role's figures or ligatures
+  (`scripts/check-text-roles` enforces this). Pick the role by what the text is (`CAPTION`
   annotates, `LABEL` controls, `UI` lists, `BODY` prose, `TITLE` titles),
   not by the prototype's pixel size. Editors take `design_size()` and
   `design_line()`.

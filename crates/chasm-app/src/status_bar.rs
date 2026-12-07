@@ -330,7 +330,8 @@ fn meter_view(m: &Meter) -> impl IntoElement {
                 .child(m.used_pct.to_string())
                 .child(
                     div()
-                        .text_size(style::r(11. * 0.82))
+                        // A unit, smaller than its figure.
+                        .text_size(style::ty::CAPTION.size * 0.82) // text-role: ok
                         .opacity(0.7)
                         .child("%"),
                 ),

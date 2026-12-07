@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Fails if GPUI code sets a text size, family or OpenType features by hand
+# instead of through a text role (`.ty(style::ty::ROLE)`; see AGENTS.md).
+# The token module that defines the roles, the markdown view (styled by
+# MarkupStyle) and the inline text component (styled by its caller) are
+# exempt. A line that must set one by hand says why and carries
+# `text-role: ok`.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+hits="$(grep -rnE '\.(text_size|font_family|font_features)\(' \
+  crates/chasm-app/src crates/chasm-ui/src crates/chasm-terminal-view/src crates/chasm-editor/src \
+  | grep -vE '^crates/chasm-ui/src/(tokens|inline_text)\.rs:' \
+  | grep -v 'text-role: ok' || true)"
+if [[ -n "$hits" ]]; then
+  echo 'error: style text with .ty(style::ty::ROLE), not by hand:' >&2
+  while IFS= read -r hit; do echo "  $hit" >&2; done <<<"$hits"
+  exit 1
+fi
