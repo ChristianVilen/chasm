@@ -20,6 +20,7 @@
 //! into the [`sink::RunSink`] and stops the runs the user asked to
 //! ([`stop`]).
 
+pub(crate) mod aside;
 pub mod attach;
 pub mod auto_continue;
 pub mod cache;

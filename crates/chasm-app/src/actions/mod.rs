@@ -49,6 +49,8 @@ pub enum Busy {
     /// A Restore or Delete of a stashed draft, by the action that stashed
     /// it.
     Stashed(SessionId, ActionId),
+    /// A side question asked, closed or brought back.
+    Aside(SessionId),
 }
 
 impl Busy {
@@ -63,7 +65,8 @@ impl Busy {
             | Self::Queued(s, _)
             | Self::Rewind(s)
             | Self::Comments(s)
-            | Self::Stashed(s, _) => *s,
+            | Self::Stashed(s, _)
+            | Self::Aside(s) => *s,
         }
     }
 }
@@ -204,6 +207,12 @@ impl Actions {
 
     pub fn notice(&self, session: SessionId) -> Option<&str> {
         self.notices.get(&session).map(String::as_str)
+    }
+
+    /// Shows `text` as the session's notice, in place of any other.
+    pub fn set_notice(&mut self, session: SessionId, text: String, cx: &mut Context<Self>) {
+        self.notices.insert(session, text);
+        cx.notify();
     }
 
     /// Dismisses the session's notice, or retries its failed draft save.

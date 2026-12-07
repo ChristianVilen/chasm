@@ -150,6 +150,7 @@ impl Publisher {
                 outbox: vec![],
                 resume_blocked: None,
                 catalog: None,
+                aside: None,
             },
             timeline: BTreeMap::new(),
             workspace: WorkspaceView::default(),

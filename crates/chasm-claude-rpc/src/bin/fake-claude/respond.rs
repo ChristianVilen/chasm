@@ -129,7 +129,10 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
                     .join(format!("{id}.jsonl"))
             })
     };
-    let transcript = file_of(&sid);
+    // As claude does, a process started with `--no-session-persistence`
+    // writes no transcript.
+    let transcript =
+        file_of(&sid).filter(|_| !args.iter().any(|a| a == "--no-session-persistence"));
     // The entries the session continues from: its own, or for a fork the
     // resumed session's through the entry named. A fork of a transcript
     // it can't read, or at an entry the transcript lacks, fails as

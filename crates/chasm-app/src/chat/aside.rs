@@ -1,0 +1,659 @@
+//! Side questions: `/btw <question>` in the composer is answered in a
+//! panel above it (`.btw`), outside the transcript and the agent's
+//! context.
+//!
+//! chasmd runs each answer in a read-only fork of the session and publishes
+//! the exchanges in the session's `Live` topic ([`AsideView`]); the panel
+//! only draws them. Follow-ups go in the panel's own field: ↵ asks, esc
+//! closes. Closing discards the side question, with an undo offered for a
+//! few seconds, which chasmd keeps it for. Each answer can be quoted into
+//! the composer or copied.
+
+use std::time::Duration;
+
+use chasm_editor::{Editor, EditorStyle};
+use chasm_model::{AgentCommand, CommandKind, Harness};
+use chasm_protocol::{Action, AsideStatus, AsideView};
+use gpui::{
+    AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, Entity, Focusable, KeyBinding,
+    ScrollHandle, Task, Window, actions, div, prelude::*, px,
+};
+
+use super::ChatView;
+use super::ui::{Cap, kbd};
+use crate::actions::Busy;
+use crate::icons::{Icon, icon};
+use crate::style;
+use crate::style::Typed as _;
+
+actions!(
+    chat,
+    [
+        /// Asks the panel's follow-up.
+        AsideAsk,
+        /// Closes the panel, discarding the side question.
+        AsideClose,
+    ]
+);
+
+/// The panel's key context.
+const CONTEXT: &str = "ChatAside";
+/// The command's name, and the token that makes a draft a side question.
+const TOKEN: &str = "/btw";
+/// How long an undo is offered after closing: less than chasmd keeps the
+/// side question for.
+const UNDO_WINDOW: Duration = Duration::from_secs(8);
+
+/// Binds the panel's keys, over the editor's own: call after
+/// [`chasm_editor::init`].
+pub fn init(cx: &mut App) {
+    let field = format!("{CONTEXT} > Editor");
+    for ctx in [Some(CONTEXT), Some(field.as_str())] {
+        cx.bind_keys([
+            KeyBinding::new("enter", AsideAsk, ctx),
+            KeyBinding::new("escape", AsideClose, ctx),
+        ]);
+    }
+}
+
+/// What the chat keeps of its side question besides what chasmd publishes.
+pub(super) struct AsideUi {
+    /// The follow-up field.
+    input: Entity<Editor>,
+    list: ScrollHandle,
+    /// Whether the panel was shown as of the last frame, and how many
+    /// exchanges and answers it held, to move focus and scroll as it
+    /// changes.
+    shown: Option<(usize, usize)>,
+    /// What closing discarded, while an undo is offered.
+    undo: Option<Undo>,
+}
+
+struct Undo {
+    _expires: Task<()>,
+}
+
+impl AsideUi {
+    pub(super) fn new(cx: &mut Context<ChatView>) -> Self {
+        let input = cx.new(|cx| {
+            let mut editor = Editor::new("", cx);
+            editor.set_markdown(false, cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| field_style(), cx);
+            editor
+        });
+        Self {
+            input,
+            list: ScrollHandle::new(),
+            shown: None,
+            undo: None,
+        }
+    }
+}
+
+/// The question in `draft`, if it is a side question: `/btw` and a word.
+pub(super) fn question(draft: &str) -> Option<&str> {
+    let rest = draft.trim_start().strip_prefix(TOKEN)?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let question = rest.trim();
+    (!question.is_empty()).then_some(question)
+}
+
+/// The command the completion menu lists besides the agent's, while
+/// `draft` is a lone `/word`, for a harness that answers side questions.
+pub(super) fn command(harness: Harness, draft: &str) -> Option<AgentCommand> {
+    let lone = draft.starts_with('/') && !draft.contains(char::is_whitespace);
+    (lone && harness.caps().asides).then(|| AgentCommand {
+        kind: CommandKind::Command,
+        name: TOKEN.trim_start_matches('/').to_owned(),
+        description: Some("Ask a side question; the answer stays out of this chat".into()),
+        argument_hint: Some("<question>".into()),
+        source: None,
+    })
+}
+
+fn field_style() -> EditorStyle {
+    EditorStyle {
+        font_size: style::ty::LABEL.design_size(),
+        line_height: style::ty::LABEL.design_line(),
+        ..super::find::query_style()
+    }
+}
+
+impl ChatView {
+    /// Asks the draft as a side question if it is one, clearing the draft.
+    /// A harness that can't answer one keeps the draft and says so.
+    /// Whether the draft was one.
+    pub(super) fn ask_aside(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.draft_text(cx);
+        let Some(question) = question(&text) else {
+            return false;
+        };
+        let session = self.session;
+        let unsupported = (!self.harness().caps().asides).then(|| {
+            format!(
+                "{} can't answer side questions yet",
+                crate::harness::short_name(self.harness())
+            )
+        });
+        let attached = (!self.draft_attachments(cx).is_empty())
+            .then(|| "A side question can't take attachments".to_owned());
+        if let Some(message) = unsupported.or(attached) {
+            self.actions
+                .update(cx, |a, cx| a.set_notice(session, message, cx));
+            return true;
+        }
+        let question = question.to_owned();
+        let sent = self.actions.update(cx, |a, cx| {
+            a.act(
+                Busy::Aside(session),
+                Action::AskAside { session, question },
+                cx,
+            )
+        });
+        if sent.is_some() {
+            // The draft first, or the editor would be set back to it.
+            self.actions.update(cx, |a, cx| a.edited(session, "", cx));
+            self.editor.update(cx, |e, cx| e.set_text("", cx));
+        }
+        true
+    }
+
+    fn ask_follow_up(&mut self, _: &AsideAsk, _: &mut Window, cx: &mut Context<Self>) {
+        let text = self.aside.input.read(cx).text().trim().to_owned();
+        let waiting = self
+            .live_ref(cx)
+            .and_then(|l| l.aside.as_ref())
+            .is_none_or(AsideView::busy);
+        if text.is_empty() || waiting {
+            return;
+        }
+        let session = self.session;
+        let sent = self.actions.update(cx, |a, cx| {
+            a.act(
+                Busy::Aside(session),
+                Action::AskAside {
+                    session,
+                    question: text,
+                },
+                cx,
+            )
+        });
+        if sent.is_some() {
+            self.aside.input.update(cx, |e, cx| e.set_text("", cx));
+        }
+    }
+
+    fn close_aside(&mut self, _: &AsideClose, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session;
+        let answered = self
+            .live_ref(cx)
+            .and_then(|l| l.aside.as_ref())
+            // chasmd discards one that is answering at once.
+            .is_some_and(|a| {
+                !a.busy()
+                    && a.exchanges
+                        .iter()
+                        .any(|x| matches!(x.status, AsideStatus::Answered {}))
+            });
+        let sent = self.actions.update(cx, |a, cx| {
+            a.act(Busy::Aside(session), Action::CloseAside { session }, cx)
+        });
+        if sent.is_none() {
+            return;
+        }
+        self.aside.input.update(cx, |e, cx| e.set_text("", cx));
+        if answered {
+            // chasmd discards one with nothing answered at once.
+            let expires = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(UNDO_WINDOW).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.aside.undo = None;
+                    cx.notify();
+                });
+            });
+            self.aside.undo = Some(Undo { _expires: expires });
+        }
+        if let Some(handle) = self.composer_focus(cx) {
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    fn undo_aside(&mut self, cx: &mut Context<Self>) {
+        let session = self.session;
+        self.aside.undo = None;
+        self.actions.update(cx, |a, cx| {
+            a.act(Busy::Aside(session), Action::UndoAside { session }, cx)
+        });
+        // Its field takes focus as it shows again.
+        self.aside.shown = None;
+        cx.notify();
+    }
+
+    /// Moves focus into the panel as it opens, and scrolls it to the
+    /// newest exchange as one comes or is answered.
+    pub(super) fn sync_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.live_ref(cx).and_then(|l| l.aside.as_ref()).map(|a| {
+            let answered = (a.exchanges.iter())
+                .filter(|x| !matches!(x.status, AsideStatus::Thinking {}))
+                .count();
+            (a.exchanges.len(), answered)
+        });
+        if now == self.aside.shown {
+            return;
+        }
+        if self.aside.shown.is_none() && now.is_some() {
+            if self.mode == super::Mode::Active {
+                let focus = self.aside.input.focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+            self.aside.undo = None;
+        }
+        if now.is_some() {
+            self.aside.list.scroll_to_bottom();
+        }
+        self.aside.shown = now;
+    }
+
+    /// Adds `answer` to the draft as a blockquote, and focuses the
+    /// composer.
+    fn quote_answer(&mut self, answer: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let quote = markup::quote::blockquote(answer.trim());
+        self.append_quote(&quote, window, cx);
+    }
+
+    /// The panel above the composer, or the offer to bring a closed one
+    /// back (`.btw`).
+    pub(super) fn aside_panel(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let view = self.live_ref(cx).and_then(|l| l.aside.clone());
+        let Some(view) = view else {
+            return self.aside_undo(cx);
+        };
+        let busy = view.busy();
+        let focused = self
+            .aside
+            .input
+            .focus_handle(cx)
+            .contains_focused(window, cx);
+        let exchanges = view.exchanges.iter().enumerate().map(|(i, x)| {
+            let (answer, failed) = match &x.status {
+                AsideStatus::Thinking {} => (None, None),
+                AsideStatus::Answered {} => (Some(x.answer.clone()), None),
+                AsideStatus::Failed { message } => (None, Some(message.clone())),
+            };
+            let body = match (&answer, &failed) {
+                (Some(text), _) => {
+                    let doc = markup::github::parse(text);
+                    div().child(chasm_markup_view::render(
+                        &doc,
+                        &self.markup,
+                        ElementId::Name(format!("aside-md-{i}").into()),
+                        None,
+                    ))
+                }
+                (None, Some(message)) => div()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::fail())
+                    .child(message.clone()),
+                (None, None) => div()
+                    .ty(style::ty::LABEL)
+                    .text_color(style::faint())
+                    .child(super::ui::shimmer("Thinking…")),
+            };
+            let actions = answer.clone().map(|text| {
+                let quoted = text.clone();
+                div()
+                    .flex()
+                    .gap(style::space::S2)
+                    .mt(style::space::S4)
+                    .child(
+                        action_button(
+                            format!("aside-quote-{i}"),
+                            Some(Icon::Quote),
+                            "Quote into chat",
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.quote_answer(&quoted, window, cx)
+                            },
+                        )),
+                    )
+                    .child(
+                        action_button(format!("aside-copy-{i}"), None, "Copy").on_click(
+                            move |_: &ClickEvent, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                            },
+                        ),
+                    )
+            });
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .mt(style::space::S8)
+                        .mb(style::space::S4)
+                        .ty(style::ty::LABEL)
+                        .text_color(style::strong())
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .child(
+                            div()
+                                .flex()
+                                .gap(style::space::S6)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .ty(style::ty::MICRO.mono())
+                                        .text_color(style::accent())
+                                        .child("btw"),
+                                )
+                                .child(div().min_w_0().child(x.question.clone())),
+                        ),
+                )
+                .child(body)
+                .children(actions)
+        });
+        let note = |text: &'static str| {
+            div()
+                .mx(style::space::S10)
+                .mb(style::space::S4)
+                .flex_none()
+                .ty(style::ty::CAPTION)
+                .text_color(style::wait())
+                .child(text)
+        };
+        let placeholder = self.aside.input.read(cx).text().is_empty().then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .ty(style::ty::LABEL)
+                .text_color(style::faint())
+                .child(if busy {
+                    "Ask a follow-up after this answer"
+                } else {
+                    "Ask a follow-up"
+                })
+        });
+        let panel = div()
+            .id("aside")
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::ask_follow_up))
+            .on_action(cx.listener(Self::close_aside))
+            .flex_none()
+            .w_full()
+            .max_w(style::column::MAX_WIDTH)
+            .flex()
+            .flex_col()
+            .bg(style::panel())
+            .relative()
+            .border_1()
+            .border_color(style::edge())
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(2.))
+                    .rounded_l(style::radius::R8)
+                    .bg(style::accent()),
+            )
+            .rounded(style::radius::R8)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex_none()
+                    .h(style::height::H30)
+                    .pl(style::space::S10)
+                    .pr(style::space::S4)
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .child(icon(Icon::Info, style::icon::I13).text_color(style::accent()))
+                    .child(
+                        div()
+                            .text_color(style::text())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Side question"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("aside-close")
+                            .flex_none()
+                            .size(style::height::H24)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(style::radius::R5)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(style::hover()))
+                            .tooltip(|_, cx| crate::tabs::tip("Close and discard (esc)", cx))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_aside(&AsideClose, window, cx)
+                            }))
+                            .child(icon(Icon::X, style::icon::I11).text_color(style::muted())),
+                    ),
+            )
+            .children(view.mid_turn.then(|| {
+                note("The agent was working when you asked. Its running turn isn't included.")
+            }))
+            .children(view.no_context.then(|| {
+                note("Nothing has been answered in this chat yet, so there is no conversation to draw on.")
+            }))
+            .child(
+                div()
+                    .id("aside-list")
+                    .max_h(style::r(300.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.aside.list)
+                    .px(style::space::S12)
+                    .pb(style::space::S8)
+                    .flex()
+                    .flex_col()
+                    .children(exchanges),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .h(style::r(32.))
+                    .px(style::space::S10)
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .border_t_1()
+                    .border_color(style::edge())
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(self.aside.input.clone())
+                            .children(placeholder),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(style::space::S4)
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(kbd("↵", Cap::Outline))
+                            .child("ask ·")
+                            .child(kbd("esc", Cap::Outline))
+                            .child("close"),
+                    ),
+            )
+            .when(focused, |p| p.border_color(style::accent()));
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .justify_center()
+                .px(style::column::GUTTER)
+                .pb(style::space::S6)
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    /// The toast that brings back the side question just closed.
+    fn aside_undo(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.aside.undo.as_ref()?;
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .justify_center()
+                .px(style::column::GUTTER)
+                .pb(style::space::S6)
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(style::column::MAX_WIDTH)
+                        .h(style::height::H30)
+                        .px(style::space::S10)
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S8)
+                        .bg(style::panel2())
+                        .border_1()
+                        .border_color(style::edge())
+                        .rounded(style::radius::R8)
+                        .ty(style::ty::LABEL)
+                        .text_color(style::muted())
+                        .child("Side question closed")
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .id("aside-undo")
+                                .px(style::space::S7)
+                                .py(px(3.))
+                                .rounded(style::radius::R5)
+                                .cursor_pointer()
+                                .text_color(style::accent())
+                                .hover(|s| s.bg(style::hover()))
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| this.undo_aside(cx)),
+                                )
+                                .child("Undo"),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+/// A quiet button under an answer (`.bwx button`).
+fn action_button(
+    id: String,
+    glyph: Option<Icon>,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(ElementId::Name(id.into()))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S4)
+        .px(style::space::S6)
+        .py(px(2.))
+        .rounded(style::radius::R5)
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .children(glyph.map(|g| icon(g, style::icon::I11).text_color(style::faint())))
+        .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::AsideExchange;
+    use gpui::TestAppContext;
+
+    use super::super::tests::{live, mount_split, serve_live};
+    use super::*;
+
+    fn exchange(question: &str, status: AsideStatus) -> AsideExchange {
+        AsideExchange {
+            question: question.into(),
+            answer: match status {
+                AsideStatus::Answered {} => format!("About {question}.\n\n- one\n- two"),
+                _ => String::new(),
+            },
+            status,
+        }
+    }
+
+    #[gpui::test]
+    fn the_panel_takes_focus_as_it_opens_and_shows_each_exchange(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, vec![(1, live(1, ""))], 0);
+        let chat = &chats[0];
+        let shown = |cx: &mut gpui::VisualTestContext| chat.read_with(cx, |c, _| c.aside.shown);
+        assert_eq!(shown(cx), None);
+
+        let mut with = live(2, "");
+        with.aside = Some(AsideView {
+            mid_turn: true,
+            no_context: false,
+            exchanges: vec![
+                exchange("a", AsideStatus::Answered {}),
+                exchange("b", AsideStatus::Thinking {}),
+            ],
+        });
+        serve_live(cx, vec![(1, with.clone())], 1);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), Some((2, 1)));
+        let focused = chat.update_in(cx, |c, window, cx| {
+            c.aside.input.focus_handle(cx).is_focused(window)
+        });
+        assert!(focused, "the follow-up field has focus");
+
+        with.aside.as_mut().unwrap().exchanges[1] = exchange(
+            "b",
+            AsideStatus::Failed {
+                message: "no".into(),
+            },
+        );
+        serve_live(cx, vec![(1, with)], 2);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), Some((2, 2)));
+
+        serve_live(cx, vec![(1, live(4, ""))], 3);
+        cx.run_until_parked();
+        assert_eq!(shown(cx), None);
+    }
+
+    #[test]
+    fn a_side_question_is_btw_and_a_word() {
+        assert_eq!(question("/btw why?"), Some("why?"));
+        assert_eq!(question("  /btw   why\nmore  "), Some("why\nmore"));
+        assert_eq!(question("/btw"), None);
+        assert_eq!(question("/btw   "), None);
+        assert_eq!(question("/btwx why"), None);
+        assert_eq!(question("why /btw x"), None);
+    }
+
+    #[test]
+    fn the_command_is_offered_only_where_asides_are_answered() {
+        assert!(command(Harness::Claude, "/b").is_some());
+        assert!(command(Harness::Claude, "/btw why").is_none());
+        assert!(command(Harness::Claude, "text").is_none());
+        assert!(command(Harness::Codex, "/b").is_none());
+    }
+}

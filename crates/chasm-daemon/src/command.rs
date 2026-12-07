@@ -239,7 +239,10 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::SetMode { session, .. }
         | Action::SetEffort { session, .. }
         | Action::Rewind { session, .. }
-        | Action::UndoRewind { session, .. } => Some(*session),
+        | Action::UndoRewind { session, .. }
+        | Action::AskAside { session, .. }
+        | Action::CloseAside { session }
+        | Action::UndoAside { session } => Some(*session),
         Action::NewSession { .. }
         | Action::ForkSession { .. }
         | Action::HandOver { .. }
@@ -1100,6 +1103,10 @@ fn decide(
     let live = live.unwrap_or(&default_live);
     let now = now_ms();
     Ok(match action {
+        // Decided by `crate::aside`, which has no transaction.
+        Action::AskAside { .. } | Action::CloseAside { .. } | Action::UndoAside { .. } => {
+            rejected(Rejection::Unsupported {})
+        }
         Action::NewSession {
             harness,
             resume,
@@ -2561,6 +2568,9 @@ impl Worker {
 fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
     if crate::worktree::handles(action) {
         return crate::worktree::act(shared, conn, action_id, action);
+    }
+    if crate::aside::handles(action) {
+        return crate::aside::act(shared, conn, action_id, action);
     }
     if let Action::OpenProject { path } = action {
         return open_project(shared, conn, action_id, path);

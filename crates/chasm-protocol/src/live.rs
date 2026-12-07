@@ -33,6 +33,52 @@ pub struct LiveSnapshot {
     /// for a harness chasmd can't list commands of that way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog: Option<CommandCatalog>,
+    /// The side question open on the session, if any. It is chasmd's
+    /// alone: nothing of it is in the timeline, the agent's context or
+    /// the session's index row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<AsideView>,
+}
+
+/// A side question and what it was answered ([`Action::AskAside`](crate::Action::AskAside)).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsideView {
+    /// The session's turn was running when it was opened: that turn isn't
+    /// in what the fork saw.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mid_turn: bool,
+    /// The session had no finished reply: the fork saw nothing of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_context: bool,
+    /// Oldest first; only the last can be unanswered.
+    pub exchanges: Vec<AsideExchange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsideExchange {
+    pub question: String,
+    /// The answer so far.
+    pub answer: String,
+    pub status: AsideStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AsideStatus {
+    Thinking {},
+    Answered {},
+    /// The fork ended or failed without an answer.
+    Failed {
+        message: String,
+    },
+}
+
+impl AsideView {
+    /// Whether the last question waits for its answer.
+    pub fn busy(&self) -> bool {
+        self.exchanges
+            .last()
+            .is_some_and(|x| matches!(x.status, AsideStatus::Thinking {}))
+    }
 }
 
 impl LiveSnapshot {

@@ -193,7 +193,12 @@ impl ChatView {
 
     /// Adds `quote` to the end of the draft as one edit, and gives the
     /// composer focus with the caret after it.
-    fn append_quote(&mut self, quote: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn append_quote(
+        &mut self,
+        quote: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let editor = self.editor.clone();
         editor.update(cx, |editor, cx| {
             let (range, text) = markup::quote::append(editor.text(), quote);

@@ -29,6 +29,7 @@ use gpui::{
     anchored, deferred, div, font, prelude::*, px,
 };
 
+use super::aside;
 use super::completion::{self, Choice, Entry, Kind, Trigger};
 use super::foot::{self, Squeeze};
 use super::mentions;
@@ -354,9 +355,14 @@ impl ChatView {
         menu.trigger = Some(found);
         match kind {
             Kind::Command => {
+                let own = aside::command(self.harness(), self.editor.read(cx).text());
                 let choices = self
                     .live_ref(cx)
-                    .map(|l| completion::commands(l.commands(), &query))
+                    .map(|l| {
+                        let mut list = l.commands().to_vec();
+                        list.extend(own);
+                        completion::commands(&list, &query)
+                    })
                     .unwrap_or_default();
                 self.show_choices((kind, query), choices, cx);
             }
@@ -836,7 +842,7 @@ impl ChatView {
         }
     }
 
-    fn draft_attachments(&self, cx: &App) -> Vec<Attachment> {
+    pub(super) fn draft_attachments(&self, cx: &App) -> Vec<Attachment> {
         self.actions
             .read(cx)
             .draft(self.session)
@@ -884,7 +890,7 @@ impl ChatView {
         )
     }
 
-    fn draft_text(&self, cx: &App) -> String {
+    pub(super) fn draft_text(&self, cx: &App) -> String {
         self.actions
             .read(cx)
             .draft(self.session)
@@ -996,6 +1002,11 @@ impl ChatView {
         }
         let turn = Turn::of(self.live_snapshot(cx).as_deref());
         if turn.unsupported {
+            return;
+        }
+        // A side question is neither queued nor steered, and answers no
+        // form.
+        if self.ask_aside(cx) {
             return;
         }
         // An open form takes the text as an answer.

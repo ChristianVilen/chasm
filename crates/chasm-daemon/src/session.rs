@@ -203,6 +203,8 @@ pub struct Engine {
     scheduler: OnceLock<Sender<Poke>>,
     /// The commands listed for sessions whose agents haven't reported them.
     slash: Arc<crate::slash::Slash>,
+    /// The side questions asked of sessions.
+    asides: Arc<crate::aside::Asides>,
 }
 
 /// The session and run a key names, if it is a chasm session's run.
@@ -220,6 +222,7 @@ impl Engine {
     /// Opens the cache, dropping it if it was written by another projection
     /// version, and starts its writer.
     pub fn start(paths: ChannelPaths, source: Arc<dyn RunSource>) -> Result<Arc<Self>, String> {
+        crate::aside::sweep(&paths.data_dir);
         let cache_path = paths.data_dir.join(cache::CACHE_FILE);
         let version = cache::version(paths.channel.as_str());
         let conn = cache::open(&cache_path, &version)
@@ -241,6 +244,7 @@ impl Engine {
             global: OnceLock::new(),
             scheduler: OnceLock::new(),
             slash: Arc::default(),
+            asides: Arc::default(),
         }))
     }
 
@@ -303,6 +307,7 @@ impl Engine {
             eprintln!("chasmd: cannot remove {}: {e}", dir.display());
         }
         self.actors.lock().unwrap().remove(session);
+        self.asides.forget(session);
     }
 
     /// Sends `msg` to the session's actor if one is running.
@@ -334,6 +339,7 @@ impl Engine {
                     outbox: Vec::new(),
                     resume_blocked: None,
                     catalog: None,
+                    aside: None,
                 }),
             },
             _ => TopicSnapshot::Timeline {
@@ -389,6 +395,20 @@ impl Engine {
     fn catalog(&self, session: &str, harness: Harness, cwd: &Path) -> Option<CommandCatalog> {
         self.slash
             .get(&self.this, &self.paths, session, harness, cwd)
+    }
+
+    /// The side questions of the channel's sessions.
+    pub(crate) fn asides(&self) -> &Arc<crate::aside::Asides> {
+        &self.asides
+    }
+
+    pub(crate) fn paths(&self) -> &ChannelPaths {
+        &self.paths
+    }
+
+    /// `session`'s side question changed: its actor publishes it.
+    pub(crate) fn aside_changed(&self, session: &str) {
+        self.tell(session, Msg::CatalogChanged);
     }
 
     /// A list of commands `session` got as pending is in.
@@ -1002,6 +1022,8 @@ impl Actor {
     /// ([`crate::slash`]) while `watched`, the app's `Live` subscription
     /// shows them, and the agent hasn't reported its own.
     fn refresh_catalog(&mut self, watched: bool) {
+        self.publish
+            .set_aside(self.engine.asides().view(&self.session));
         let reported = self
             .projector
             .as_ref()

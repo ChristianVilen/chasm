@@ -15,6 +15,7 @@
 mod activation;
 #[cfg(test)]
 mod anchoring;
+pub mod aside;
 pub mod attachments;
 mod blank;
 pub(crate) mod completion;
@@ -162,6 +163,8 @@ pub struct ChatView {
     shown: Rc<Shown>,
     /// The button and menu that quote the selection into the draft.
     quote: quote::QuoteUi,
+    /// The side question's field and undo offer.
+    aside: aside::AsideUi,
 }
 
 /// A read-only chat was clicked: its host may make it the active one.
@@ -358,6 +361,7 @@ impl ChatView {
             reveal: Rc::default(),
             shown: Rc::default(),
             quote: quote::QuoteUi::default(),
+            aside: aside::AsideUi::new(cx),
         };
         // A topic another view holds or that lingers already has its view.
         view.live_changed(cx);
@@ -937,6 +941,7 @@ impl Render for ChatView {
             self.dirty = true;
         }
         self.reconcile(window, cx);
+        self.sync_aside(window, cx);
         if self.dirty {
             self.dirty = false;
             self.sync(window, cx);
@@ -1015,6 +1020,7 @@ impl Render for ChatView {
                 .capture_key_down(cx.listener(Self::pick_key))
                 .capture_key_down(cx.listener(Self::quote_key))
                 .children(self.dock(cx))
+                .children(self.aside_panel(window, cx))
                 .child(self.composer(window, cx)),
             // Shown as it was, but nothing under the overlay takes a click.
             Mode::Suspended => pane.child(
@@ -1024,6 +1030,7 @@ impl Render for ChatView {
                     .flex_col()
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .children(self.dock(cx))
+                    .children(self.aside_panel(window, cx))
                     .child(self.composer(window, cx)),
             ),
             // A click anywhere asks for focus and goes on to what it hit.
@@ -1089,6 +1096,7 @@ pub(crate) mod tests {
             chasm_editor::init(cx);
             composer::init(cx);
             find::init(cx);
+            aside::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);
@@ -1294,6 +1302,7 @@ pub(crate) mod tests {
             chasm_editor::init(cx);
             composer::init(cx);
             find::init(cx);
+            aside::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);
@@ -1402,6 +1411,7 @@ pub(crate) mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             catalog: None,
+            aside: None,
         }
     }
 
@@ -1988,7 +1998,11 @@ pub(crate) mod tests {
     fn a_slash_lists_commands_and_enter_chooses_then_sends(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());
         cx.simulate_input("/");
-        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit", "Explore"]);
+        // Chasm's own `/btw` is listed with the agent's.
+        assert_eq!(
+            menu(&chat, cx),
+            ["[/compact]", "/commit", "/btw", "Explore"]
+        );
         cx.simulate_input("co");
         assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
         cx.simulate_keystrokes("down");

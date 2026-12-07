@@ -77,6 +77,20 @@ pub(crate) trait HarnessDriver: Sync {
         Next::Ready
     }
 
+    /// The command of a side question's fork, which speaks the harness's
+    /// protocol as a run does. The fork continues the conversation as
+    /// `launch` says in a session of its own that the agent keeps nowhere
+    /// but in `launch.dir`, so the session it forks and the harness's
+    /// session directories stay as they are. Its tools are read-only
+    /// ones; nothing it does waits for the user.
+    fn aside_argv(
+        &self,
+        _env: &BTreeMap<String, String>,
+        _launch: AsideLaunch<'_>,
+    ) -> Result<Vec<String>, String> {
+        Err("this agent can't answer side questions".to_owned())
+    }
+
     /// Whether a run opens the agent's session itself, so a session whose
     /// agent never named one can go on in a run that opens a new one.
     fn opens_sessions(&self) -> bool {
@@ -322,6 +336,24 @@ impl<'a> ForkAt<'a> {
             Self::Whole => "",
         }
     }
+}
+
+/// How a side question's fork starts ([`HarnessDriver::aside_argv`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AsideLaunch<'a> {
+    /// The agent session it forks, if the session has one.
+    pub provider: Option<&'a str>,
+    /// Where in it, for a harness that forks at a reply: a reply's
+    /// [`resume_at`](chasm_model::ItemBody::AssistantText).
+    pub at: Option<&'a str>,
+    /// The session's turn was running: a harness that can only fork all
+    /// of a session leaves that turn out itself.
+    pub mid_turn: bool,
+    /// The model of the session, as its harness names it.
+    pub model: Option<&'a str>,
+    /// A directory of the fork's own, which holds what its agent writes
+    /// and is removed with it.
+    pub dir: &'a Path,
 }
 
 /// A prompt chasm sent, as a rewind goes back to it.

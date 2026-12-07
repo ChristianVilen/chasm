@@ -63,6 +63,7 @@ impl Harness {
                 model_picker: true,
                 reported_models: false,
                 approvals_mode: false,
+                asides: true,
             },
             Self::Agy => HarnessCaps {
                 deny_message: false,
@@ -80,6 +81,7 @@ impl Harness {
                 model_picker: false,
                 reported_models: false,
                 approvals_mode: true,
+                asides: false,
             },
             Self::Pi => HarnessCaps {
                 deny_message: false,
@@ -97,6 +99,7 @@ impl Harness {
                 model_picker: true,
                 reported_models: true,
                 approvals_mode: false,
+                asides: true,
             },
             Self::Codex => HarnessCaps {
                 deny_message: false,
@@ -114,6 +117,7 @@ impl Harness {
                 model_picker: true,
                 reported_models: true,
                 approvals_mode: true,
+                asides: false,
             },
         }
     }
@@ -157,6 +161,9 @@ pub struct HarnessCaps {
     /// The session can switch between asking for approvals and skipping
     /// them ([`ApprovalMode`]).
     pub approvals_mode: bool,
+    /// A question can be asked aside from the session: in a fork of it
+    /// that only reads ([`Action::AskAside`] in chasm-protocol).
+    pub asides: bool,
 }
 
 /// Whether a session's agent asks before running commands and edits.

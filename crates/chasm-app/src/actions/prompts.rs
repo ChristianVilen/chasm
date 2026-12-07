@@ -299,6 +299,7 @@ mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             catalog: None,
+            aside: None,
         }
     }
 

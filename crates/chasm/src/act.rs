@@ -171,6 +171,16 @@ enum Command {
     },
     /// Mark the session's latest, completed turn unseen again
     MarkUnread { session: SessionId },
+    /// Ask a side question: answered in a read-only fork of the session,
+    /// outside its transcript and context, and shown in its live state
+    AskAside {
+        session: SessionId,
+        question: String,
+    },
+    /// Close the session's side question, keeping it briefly for an undo
+    CloseAside { session: SessionId },
+    /// Bring back the side question just closed
+    UndoAside { session: SessionId },
     /// Send an uncertain or failed prompt again
     Resend { session: SessionId, intent: String },
     /// Drop an uncertain or failed prompt
@@ -528,6 +538,9 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             }),
         },
         Command::MarkUnread { session } => Action::MarkUnread { session },
+        Command::AskAside { session, question } => Action::AskAside { session, question },
+        Command::CloseAside { session } => Action::CloseAside { session },
+        Command::UndoAside { session } => Action::UndoAside { session },
         Command::Resend { session, intent } => Action::Resend {
             session,
             intent_id: intent,

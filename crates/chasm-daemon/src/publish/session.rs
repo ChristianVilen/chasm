@@ -26,9 +26,9 @@ use std::sync::Arc;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile};
 use chasm_protocol::{
-    CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op, OutboxRow,
-    OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos, TimelineRow, Topic,
-    TopicSnapshot,
+    AsideView, CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op,
+    OutboxRow, OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos,
+    TimelineRow, Topic, TopicSnapshot,
 };
 use rusqlite::Connection;
 
@@ -180,6 +180,8 @@ pub struct SessionPub {
     facts: Option<SessionFacts>,
     /// What the live snapshot carries as its `catalog`.
     catalog: Option<CommandCatalog>,
+    /// What it carries as its `aside`.
+    aside: Option<AsideView>,
 }
 
 impl SessionPub {
@@ -201,6 +203,7 @@ impl SessionPub {
             control: None,
             facts: None,
             catalog: None,
+            aside: None,
         }
     }
 
@@ -321,6 +324,7 @@ impl SessionPub {
             outbox: self.outbox.clone().expect("read"),
             resume_blocked: control.resume_blocked,
             catalog: self.catalog.clone(),
+            aside: self.aside.clone(),
         }
     }
 
@@ -677,6 +681,10 @@ impl SessionPub {
 
     /// Sets the commands chasmd lists for the session, published by the
     /// next [`Self::live_changed`].
+    pub fn set_aside(&mut self, aside: Option<AsideView>) {
+        self.aside = aside;
+    }
+
     pub fn set_catalog(&mut self, catalog: Option<CommandCatalog>) {
         self.catalog = catalog;
     }
@@ -698,6 +706,7 @@ impl SessionPub {
         if self.live.as_ref().is_some_and(|l| {
             l.state == *live
                 && l.catalog == self.catalog
+                && l.aside == self.aside
                 && self.outbox.as_ref() == Some(&l.outbox)
                 && self.control.as_ref().is_some_and(|c| {
                     c.draft() == l.draft && c.queued == l.queued && c.stash == l.stash
@@ -1102,6 +1111,7 @@ mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             catalog: None,
+            aside: None,
         }));
         conn.push_ops(SubId(0), vec![Op::Upsert(Box::new(row))], || unreachable!());
         let action_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();

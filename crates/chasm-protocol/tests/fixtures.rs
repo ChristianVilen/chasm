@@ -15,9 +15,10 @@ use chasm_protocol::layout::{
 };
 use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
-    ActResult, Action, AttentionLevel, AttentionRank, AttentionReason, BusyReason, Checks,
-    ClientKind, ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError, FetchReq,
-    Harness, HistoryResume, Key, Op, OutboxStatus, PrState, QueuePlace, Refusal, Rejection,
+    ActResult, Action, AsideStatus, AttentionLevel, AttentionRank, AttentionReason, BusyReason,
+    Checks, ClientKind, ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError,
+    FetchReq, Harness, HistoryResume, Key, Op, OutboxStatus, PrState, QueuePlace, Refusal,
+    Rejection,
     RemovedBranch, ResetReason, Review, Row, SendMode, ServerMsg, SessionStatus, SnoozeUntil,
     StopState, TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeAgentState,
     WorktreeOpKind, WorktreeOpState, WorktreeStage, WorktreeUpstream, model,
@@ -358,6 +359,7 @@ fn fixtures_cover_every_variant() {
         ("WorktreeOpKind", variants::<WorktreeOpKind>()),
         ("WorktreeOpState", variants::<WorktreeOpState>()),
         ("OutboxStatus", variants::<OutboxStatus>()),
+        ("AsideStatus", variants::<AsideStatus>()),
         ("AttentionLevel", variants::<AttentionLevel>()),
         ("AttentionRank", variants::<AttentionRank>()),
         ("AttentionReason", variants::<AttentionReason>()),
