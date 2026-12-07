@@ -2677,12 +2677,23 @@ impl Shell {
             };
             return area.child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(placeholder(text)),
+                    .child(placeholder(text))
+                    // With no tab strip, the top row is the title bar.
+                    .child(
+                        self.drag
+                            .area("empty-title-space")
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(titlebar::ROW_HEIGHT)),
+                    ),
             );
         };
         match &self.tab {
