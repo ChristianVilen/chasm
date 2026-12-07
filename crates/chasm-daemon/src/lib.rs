@@ -39,6 +39,7 @@ pub(crate) mod handover;
 mod harness;
 mod history;
 mod idle;
+pub mod idle_stop;
 pub mod launch;
 pub mod layout;
 mod live;
@@ -143,6 +144,8 @@ pub struct Shared {
     history: history::History,
     /// The config file's settings in force.
     pub(crate) settings: config::Settings,
+    /// When the idle sweep first saw runs waiting.
+    pub(crate) idle_seen: idle_stop::Seen,
     /// Where changes fetches run, a few at a time.
     pub(crate) changes: Arc<changes::Pool>,
     /// The worktrees clients wait on for their files to change.
@@ -271,6 +274,7 @@ impl Daemon {
             stops: OnceLock::new(),
             history,
             settings,
+            idle_seen: idle_stop::Seen::default(),
             changes: Arc::default(),
             watches: Arc::default(),
         });
@@ -334,6 +338,7 @@ impl Daemon {
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
         prune::spawn(Arc::downgrade(&self.shared));
+        idle_stop::spawn(Arc::downgrade(&self.shared));
         // Last: indexing reads gigabytes, behind everything recovery woke.
         self.shared.history.index();
         blockers

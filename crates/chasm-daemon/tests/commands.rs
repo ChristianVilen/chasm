@@ -4193,3 +4193,95 @@ fn a_configured_default_mode_starts_claude_bypassing_permissions() {
     let bypass = at(&["set_permission_mode", r#""mode":"bypassPermissions""#]);
     assert!(bypass.is_some_and(|i| i < prompt), "{writes:?}");
 }
+
+/// A run idle for `agents.idle_stop` is stopped without settling its
+/// session, which still shows as idle with nothing in its timeline to
+/// mark the stop; the next prompt resumes its provider session in a new
+/// run. A run that hasn't idled that long, or whose turn runs, is left.
+#[test]
+fn an_idle_run_is_stopped_and_the_next_prompt_resumes_it() {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let transcript = format!("$FAKE_CLAUDE_DIR/projects/-tmp-project/{SID}.jsonl");
+    let first = format!(
+        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n### append {transcript} {}\n{}\n{}\n### hang\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
+        user_line(&u(1), "remember 7"),
+        system_init().replace(r#""cwd":"/tmp""#, r#""cwd":"/tmp/project""#),
+        replay(&u(1), "remember 7"),
+        format_args!(r#"{{"type":"user","sessionId":"{SID}","uuid":"{}"}}"#, u(1)),
+        assistant("msg_1", "noted"),
+        result(),
+    );
+    let second = format!(
+        "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n### hang\n",
+        user_line(&u(2), "what was it"),
+        replay(&u(2), "what was it"),
+        assistant("msg_2", "7"),
+        result()
+    );
+    let live = Live::new(&[&first, &second]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let idle_stop = |now_ms| match live.ctl(chasm_daemon::ctl::Request::IdleStop {
+        now_ms: Some(now_ms),
+    }) {
+        chasm_daemon::ctl::Response::IdleStopped(stopped) => stopped,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        app.act(send(session, "remember 7", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the first turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some()
+    });
+    let ended = live.live_state(&session_id).last_turn_end.unwrap().at_ms;
+    let hour = 3_600_000;
+    assert!(idle_stop(ended + hour - 1).is_empty());
+    assert_eq!(idle_stop(ended + hour), [session_id.as_str()]);
+    wait_until("the run to end", || {
+        matches!(
+            live.live_state(&session_id).run,
+            chasm_model::RunState::Ended {
+                outcome: chasm_model::RunOutcome::IdleStopped {},
+                ..
+            }
+        )
+    });
+    app.wait("the row to show the session idle", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.status == chasm_protocol::SessionStatus::Idle {}
+                && s.stop.is_none()
+                && s.effective_attention
+                    .as_ref()
+                    .is_none_or(|a| a.reason == chasm_protocol::AttentionReason::TurnCompleted {})
+                && s.disposition.is_none()
+        })
+    });
+    assert!(
+        !live
+            .timeline(&session_id)
+            .iter()
+            .any(|(_, i)| matches!(i.body, ItemBody::Notice { .. })),
+        "the stop shows nowhere in the timeline"
+    );
+    // An ended run isn't stopped again.
+    assert!(idle_stop(ended + 2 * hour).is_empty());
+
+    assert_eq!(
+        app.act(send(session, "what was it", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the resumed turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.run == RunSeq(2))
+    });
+    assert_eq!(
+        user_texts(&live.timeline(&session_id)),
+        ["remember 7", "what was it"]
+    );
+}

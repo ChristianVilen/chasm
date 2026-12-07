@@ -76,6 +76,7 @@ pub struct Config {
     pub worktree: Worktree,
     pub ui: Ui,
     pub agents: Agents,
+    pub power: Power,
     /// `keys`: key bindings over the built-in ones.
     pub keys: Keys,
     /// `popups`: named commands a key can run over the window.
@@ -191,8 +192,9 @@ pub struct Ui {
     pub text_size: u8,
 }
 
-/// `agents`: how new sessions' agents start.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// `agents`: how new sessions' agents start, and what chasmd does with
+/// them unasked.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agents {
     /// `agents.default_mode.<harness>`: the mode a new session of
     /// `claude`, `agy` or `codex` starts in, one of its harness's modes by
@@ -201,6 +203,56 @@ pub struct Agents {
     /// (`permissions.defaultMode` of its settings), and for agy and Codex
     /// `bypassPermissions`.
     pub default_mode: BTreeMap<Harness, AgentMode>,
+    /// `agents.idle_stop`: how long an agent waits for a prompt before
+    /// chasmd stops its process to free its memory, or `off`. The session
+    /// stays open, and its next prompt resumes the agent's conversation in
+    /// a new process. An agent with background tasks, an open request or
+    /// a prompt on its way is left running. Default `1h`.
+    pub idle_stop: Option<Duration>,
+    /// `agents.auto_continue`: once a rate limit whose reset time the
+    /// agent gave ends the session's latest turn, chasmd sends it a short
+    /// prompt to continue once the limit resets, unless the user sent it
+    /// anything since or settled or snoozed it. Default `true`.
+    pub auto_continue: bool,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        Self {
+            default_mode: BTreeMap::new(),
+            idle_stop: Some(Duration::from_secs(3600)),
+            auto_continue: true,
+        }
+    }
+}
+
+/// `power`: what chasmd asks of the machine's power management.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Power {
+    /// `power.keep_awake`: when chasmd keeps the machine from sleeping
+    /// while it is idle. Default `while_working`.
+    pub keep_awake: KeepAwake,
+}
+
+/// The values of `power.keep_awake`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeepAwake {
+    /// `while_working`: while any agent's turn runs and waits on no
+    /// request. The display may still sleep, and closing the lid still
+    /// sleeps the machine.
+    #[default]
+    WhileWorking,
+    /// `off`: never.
+    Off,
+}
+
+impl KeepAwake {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WhileWorking => "while_working",
+            Self::Off => "off",
+        }
+    }
 }
 
 impl Ui {
@@ -232,6 +284,7 @@ impl Default for Config {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
             },
             agents: Agents::default(),
+            power: Power::default(),
             keys: Keys::default(),
             popups: BTreeMap::new(),
             popup_sizes: BTreeMap::new(),
@@ -593,6 +646,47 @@ const KEYS: &[Key] = &[
         set: |c, n, _| set_mode(c, Harness::Codex, n),
         get: |c| get_mode(c, Harness::Codex),
         default: "bypassPermissions",
+    },
+    Key {
+        path: "agents.idle_stop",
+        set: |c, n, _| {
+            c.agents.idle_stop = match scalar(n, "a duration like 1h or 30m, or off")?.trim() {
+                "off" => None,
+                _ => Some(duration(n)?),
+            };
+            Ok(())
+        },
+        get: |c| {
+            Some(
+                c.agents
+                    .idle_stop
+                    .map_or_else(|| "off".to_owned(), format_duration),
+            )
+        },
+        default: "",
+    },
+    Key {
+        path: "agents.auto_continue",
+        set: |c, n, _| {
+            c.agents.auto_continue = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.agents.auto_continue.to_string()),
+        default: "",
+    },
+    Key {
+        path: "power.keep_awake",
+        set: |c, n, _| {
+            let text = scalar(n, "while_working or off")?;
+            c.power.keep_awake = match text.trim() {
+                "while_working" => KeepAwake::WhileWorking,
+                "off" => KeepAwake::Off,
+                _ => return Err(format!("expected while_working or off, not {text:?}")),
+            };
+            Ok(())
+        },
+        get: |c| Some(c.power.keep_awake.as_str().to_owned()),
+        default: "",
     },
 ];
 

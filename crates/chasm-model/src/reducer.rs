@@ -449,22 +449,27 @@ impl State {
                 let cut_turn = self.current_turn();
                 self.close_run(Some(ev.at_ms), &mut out);
                 let notice = match &outcome {
+                    // The conversation goes on in the next run as if it
+                    // hadn't ended: nothing in it marks the stop.
+                    RunOutcome::IdleStopped {} => None,
                     RunOutcome::Rewound {
                         rewind,
                         prompt,
                         files,
                         context,
-                    } => Notice::Rewound {
+                    } => Some(Notice::Rewound {
                         rewind: *rewind,
                         prompt: prompt.clone(),
                         files: files.clone(),
                         context: *context,
-                    },
-                    _ => Notice::RunEnded {
+                    }),
+                    _ => Some(Notice::RunEnded {
                         outcome: outcome.clone(),
-                    },
+                    }),
                 };
-                self.notice(ev, notice, None, &mut out);
+                if let Some(notice) = notice {
+                    self.notice(ev, notice, None, &mut out);
+                }
                 self.live.run = RunState::Ended {
                     run,
                     outcome,

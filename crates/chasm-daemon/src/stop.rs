@@ -64,10 +64,43 @@ pub enum Requested {
 
 /// Records a stop of run `run` of agent session `session` in `tx`. Only
 /// the session's current run can be stopped; asking again for a stop
-/// already recorded changes nothing but that it no longer restarts the
-/// run. Call [`requested`] once `tx` commits.
+/// already recorded changes nothing but that it is no longer a restart or
+/// an idle stop. Call [`requested`] once `tx` commits.
 pub fn request(tx: &Connection, session: &str, run: &str, now: i64) -> Result<Requested, String> {
-    request_as(tx, session, run, false, now)
+    request_as(tx, session, run, Why::User, now)
+}
+
+/// Why a stop is made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Why {
+    User,
+    Restart,
+    Idle,
+}
+
+/// [`request`] for a stop chasm makes of a run that waited too long for a
+/// prompt ([`crate::idle`]). Like a restart's, it shows in no Index row
+/// and fences no prompt: one sent meanwhile asks to resume from the run
+/// ([`crate::command::queue`]). A stop already recorded stays as it is.
+pub fn request_idle(
+    tx: &Connection,
+    session: &str,
+    run: &str,
+    now: i64,
+) -> Result<Requested, String> {
+    request_as(tx, session, run, Why::Idle, now)
+}
+
+/// Whether run `run` of `session` is being stopped, or was stopped, for
+/// waiting too long for a prompt.
+pub fn is_idle_stop(db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT idle FROM stop_intents WHERE session_id = ?1 AND run_id = ?2",
+        [session, run],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(|r| r.unwrap_or(false))
 }
 
 /// [`request`] for a stop chasm makes to resume the session in a new run
@@ -79,14 +112,14 @@ pub fn request_restart(
     run: &str,
     now: i64,
 ) -> Result<Requested, String> {
-    request_as(tx, session, run, true, now)
+    request_as(tx, session, run, Why::Restart, now)
 }
 
 fn request_as(
     tx: &Connection,
     session: &str,
     run: &str,
-    restart: bool,
+    why: Why,
     now: i64,
 ) -> Result<Requested, String> {
     let sql = |e: rusqlite::Error| e.to_string();
@@ -99,9 +132,10 @@ fn request_as(
         .optional()
         .map_err(sql)?;
     if let Some(completed) = completed {
-        if !restart {
+        if why == Why::User {
             tx.execute(
-                "UPDATE stop_intents SET restart = 0 WHERE session_id = ?1 AND run_id = ?2",
+                "UPDATE stop_intents SET restart = 0, idle = 0 \
+                 WHERE session_id = ?1 AND run_id = ?2",
                 [session, run],
             )
             .map_err(sql)?;
@@ -132,9 +166,9 @@ fn request_as(
         return Ok(Requested::Ended);
     }
     tx.execute(
-        "INSERT INTO stop_intents (session_id, run_id, requested_ms, restart) \
-         VALUES (?1, ?2, ?3, ?4)",
-        params![session, run, now, restart],
+        "INSERT INTO stop_intents (session_id, run_id, requested_ms, restart, idle) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![session, run, now, why == Why::Restart, why == Why::Idle],
     )
     .map_err(sql)?;
     Ok(Requested::Accepted)
@@ -208,13 +242,14 @@ pub fn stopped_runs(db: &Connection, session: &str) -> rusqlite::Result<Vec<RunS
 }
 
 /// The latest stop of a run of `session` that hasn't completed, as the
-/// Index shows it. A restart shows only once it has failed: until then
-/// the session goes on, taking prompts for the run it restarts in.
+/// Index shows it. A restart or an idle stop shows only once it has
+/// failed: until then the session goes on, taking prompts for the run it
+/// resumes in.
 pub fn pending(db: &Connection, session: &str) -> rusqlite::Result<Option<RunStop>> {
     db.query_row(
         "SELECT run_id, requested_ms, failed FROM stop_intents \
          WHERE session_id = ?1 AND completed_ms IS NULL \
-         AND (restart = 0 OR failed IS NOT NULL) \
+         AND ((restart = 0 AND idle = 0) OR failed IS NOT NULL) \
          ORDER BY requested_ms DESC, CAST(run_id AS INTEGER) DESC LIMIT 1",
         [session],
         |r| {
@@ -494,7 +529,8 @@ fn complete(shared: &Shared, schedule: &mut Schedule, row: &Pending) {
         Ok(_) => {
             schedule.due.remove(key);
             publish(shared, &key.0);
-            // A restart resumes now.
+            // A restart, or a prompt sent while the run was being
+            // stopped, resumes now.
             shared.poke(&key.0);
         }
         Err(e) => {
@@ -577,6 +613,60 @@ mod tests {
         );
         // Still exempt once complete.
         assert_eq!(stopped_runs(&db, "s").unwrap(), vec![RunSeq(2)]);
+    }
+
+    /// An idle stop shows in no row and fences no prompt: one sent while
+    /// it goes asks to resume from the run, and its end reads as an idle
+    /// stop. A stop the user asks for meanwhile makes it theirs.
+    #[test]
+    fn an_idle_stop_marks_prompts_sent_meanwhile_to_resume() {
+        let (_dir, db) = db();
+        assert_eq!(
+            request_idle(&db, "s", "2", 10).unwrap(),
+            Requested::Accepted
+        );
+        assert!(is_idle_stop(&db, "s", "2").unwrap());
+        assert_eq!(pending(&db, "s").unwrap(), None);
+        let action = chasm_model::ActionId(ulid::Ulid(1));
+        crate::command::queue(
+            &db,
+            action,
+            "s",
+            "hi",
+            &[],
+            chasm_protocol::SendMode::Queue,
+            None,
+            20,
+        )
+        .unwrap();
+        let mark: Option<String> = db
+            .query_row("SELECT resume_from FROM prompts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mark.as_deref(), Some("2"));
+        seal::record_end(
+            &db,
+            "s",
+            "2",
+            seal::End::Exited {
+                status: None,
+                signal: Some(libc::SIGTERM),
+            },
+            None,
+            30,
+        )
+        .unwrap();
+        assert_eq!(
+            seal::stopped_by_chasm(&db, "s", "2").unwrap(),
+            Some(seal::ChasmStop::Idle)
+        );
+
+        db.execute("DELETE FROM runs", []).unwrap();
+        assert_eq!(
+            request(&db, "s", "2", 40).unwrap(),
+            Requested::Again { completed: false }
+        );
+        assert!(!is_idle_stop(&db, "s", "2").unwrap());
+        assert!(pending(&db, "s").unwrap().is_some());
     }
 
     #[test]

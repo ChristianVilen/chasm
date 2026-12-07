@@ -1405,11 +1405,15 @@ impl Actor {
         let ended_ms = seal::ended_ms(self.db()?, &session, &run.to_string())
             .map_err(|e| e.to_string())?
             .unwrap_or(0);
-        let restarted =
-            seal::restarted(self.db()?, &session, &run.to_string()).map_err(|e| e.to_string())?;
+        let by_chasm = seal::stopped_by_chasm(self.db()?, &session, &run.to_string())
+            .map_err(|e| e.to_string())?;
         let (outcome, at_ms) = match cut {
             Some(cut) => (cut.outcome, cut.at_ms.max(last_ms)),
-            None => (outcome(end, restarted), last_ms.max(ended_ms)),
+            None => match outcome(end, by_chasm) {
+                // Stopping an agent that was doing nothing isn't activity.
+                o @ RunOutcome::IdleStopped {} => (o, last_ms),
+                o => (o, last_ms.max(ended_ms)),
+            },
         };
         self.waiting = false;
         let changes = self.projector.as_mut().expect("loaded").end(outcome, at_ms);
@@ -1763,15 +1767,19 @@ impl Actor {
     }
 }
 
-/// How a run ended, from its recorded end and whether chasm stopped it to
-/// restart it ([`seal::restarted`]). A run killed by a signal the stop
+/// How a run ended, from its recorded end and why chasm stopped it, if it
+/// did ([`seal::stopped_by_chasm`]). A run killed by a signal the stop
 /// doesn't send died of something else on the way.
-pub(crate) fn outcome(end: End, restarted: bool) -> RunOutcome {
+pub(crate) fn outcome(end: End, by_chasm: Option<seal::ChasmStop>) -> RunOutcome {
     match end {
         End::Exited { signal, .. }
-            if restarted && signal.is_none_or(|s| s == libc::SIGTERM || s == libc::SIGKILL) =>
+            if signal.is_none_or(|s| s == libc::SIGTERM || s == libc::SIGKILL)
+                && let Some(why) = by_chasm =>
         {
-            RunOutcome::Restarted {}
+            match why {
+                seal::ChasmStop::Restart => RunOutcome::Restarted {},
+                seal::ChasmStop::Idle => RunOutcome::IdleStopped {},
+            }
         }
         End::Exited { status, signal } => RunOutcome::Exited { status, signal },
         End::Interrupted(reason) => RunOutcome::Interrupted {
@@ -1982,17 +1990,29 @@ mod tests {
             exited(None, Some(libc::SIGKILL)),
             exited(Some(0), None),
         ] {
-            assert_eq!(outcome(end, true), RunOutcome::Restarted {}, "{end:?}");
+            assert_eq!(
+                outcome(end, Some(seal::ChasmStop::Restart)),
+                RunOutcome::Restarted {},
+                "{end:?}"
+            );
+            assert_eq!(
+                outcome(end, Some(seal::ChasmStop::Idle)),
+                RunOutcome::IdleStopped {},
+                "{end:?}"
+            );
         }
         assert_eq!(
-            outcome(exited(None, Some(libc::SIGSEGV)), true),
+            outcome(
+                exited(None, Some(libc::SIGSEGV)),
+                Some(seal::ChasmStop::Idle)
+            ),
             RunOutcome::Exited {
                 status: None,
                 signal: Some(libc::SIGSEGV)
             }
         );
         assert_eq!(
-            outcome(exited(None, Some(libc::SIGTERM)), false),
+            outcome(exited(None, Some(libc::SIGTERM)), None),
             RunOutcome::Exited {
                 status: None,
                 signal: Some(libc::SIGTERM)

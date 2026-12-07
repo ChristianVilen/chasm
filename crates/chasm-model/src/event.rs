@@ -386,6 +386,10 @@ pub enum RunOutcome {
     /// The agent process exited because chasm stopped it to start it again
     /// in a new run, to apply a change of the session's approvals mode.
     Restarted {},
+    /// The agent process exited because chasm stopped it after it waited
+    /// too long for a prompt, to free its memory. The session goes on: the
+    /// next prompt resumes the conversation in a new run.
+    IdleStopped {},
     /// chasm lost the run without seeing it exit.
     Interrupted {
         reason: InterruptReason,

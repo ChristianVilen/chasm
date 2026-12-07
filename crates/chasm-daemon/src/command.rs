@@ -1638,11 +1638,7 @@ fn decide(
             }
             // Sent while the current run has ended, it resumes the session
             // as a new prompt would.
-            let current = session_row(tx, &session)?.and_then(|(_, run)| run);
-            let resume_from = match current {
-                Some(run) if seal::ended(tx, &session, &run)?.is_some() => Some(run),
-                _ => None,
-            };
+            let resume_from = resume_mark(tx, &session)?;
             // First in the queue, below every prompt's `seq`, and a steer.
             tx.execute(
                 "UPDATE prompts SET mode = 'steer', resume_from = coalesce(?3, resume_from), \
@@ -2484,11 +2480,11 @@ pub(crate) fn draft_unprepend(
     set_draft(tx, session, DraftRev(current.rev.0 + 1), rest, left)
 }
 
-/// Queues a prompt. Sent while the session's current run has ended, it
-/// marks that run to be resumed from, durably with the prompt.
 /// Queues a prompt to `session`; `from` is the session whose agent sent
 /// it, if another agent did. Only the user's own prompts are kept for the
-/// composer to recall.
+/// composer to recall. Sent while the session's current run has ended, or
+/// is being stopped for idling, it marks that run to be resumed from,
+/// durably with the prompt.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn queue(
     tx: &Connection,
@@ -2500,11 +2496,7 @@ pub(crate) fn queue(
     from: Option<SessionId>,
     now: i64,
 ) -> rusqlite::Result<()> {
-    let current = session_row(tx, session)?.and_then(|(_, run)| run);
-    let resume_from = match current {
-        Some(run) if seal::ended(tx, session, &run)?.is_some() => Some(run),
-        _ => None,
-    };
+    let resume_from = resume_mark(tx, session)?;
     tx.execute(
         "INSERT INTO prompts \
          (action_id, session_id, text, attachments, mode, status, queued_at, resume_from, \
@@ -2525,6 +2517,21 @@ pub(crate) fn queue(
         Some(_) => Ok(()),
         None => crate::prompts::remember(tx, session, text),
     }
+}
+
+/// The run a prompt sent to `session` now asks to be resumed from: its
+/// current run, if it has ended or is being stopped for idling.
+fn resume_mark(tx: &Connection, session: &str) -> rusqlite::Result<Option<String>> {
+    let current = session_row(tx, session)?.and_then(|(_, run)| run);
+    Ok(match current {
+        Some(run)
+            if seal::ended(tx, session, &run)?.is_some()
+                || stop::is_idle_stop(tx, session, &run)? =>
+        {
+            Some(run)
+        }
+        _ => None,
+    })
 }
 
 /// Runs a connection's actions in order, each to its `Ack`.

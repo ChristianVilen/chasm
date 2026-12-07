@@ -1764,8 +1764,8 @@ fn cold_live(
     if cursor.run < Some(seq) {
         projector.begin_run(seq);
     }
-    let restarted = seal::restarted(db, session, run).unwrap_or(false);
-    projector.end(crate::session::outcome(end, restarted), ended_ms);
+    let by_chasm = seal::stopped_by_chasm(db, session, run).ok().flatten();
+    projector.end(crate::session::outcome(end, by_chasm), ended_ms);
     let mut live = projector.live().clone();
     if let chasm_model::RunState::Ended { cut_turn, .. } = &mut live.run {
         *cut_turn = None;

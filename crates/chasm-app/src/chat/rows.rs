@@ -2122,6 +2122,7 @@ fn run_ended(outcome: &RunOutcome) -> String {
         RunOutcome::Restarted {} => {
             "Agent stopped to restart with the new approvals mode".to_owned()
         }
+        RunOutcome::IdleStopped {} => "Agent stopped while idle".to_owned(),
         RunOutcome::Interrupted {
             reason: InterruptReason::HostRestart,
         } => "Run lost when the machine restarted".to_owned(),

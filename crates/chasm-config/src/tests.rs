@@ -819,3 +819,30 @@ fn show_lists_the_terminal_font() {
         "(the first installed of Berkeley Mono, JetBrains Mono, SF Mono and Menlo)"
     );
 }
+
+#[test]
+fn idle_stop_auto_continue_and_keep_awake_are_on_by_default() {
+    let c = Config::default();
+    assert_eq!(c.agents.idle_stop, Some(Duration::from_secs(3600)));
+    assert!(c.agents.auto_continue);
+    assert_eq!(c.power.keep_awake, KeepAwake::WhileWorking);
+
+    let c =
+        config("agents: { idle_stop: off, auto_continue: false }\npower: { keep_awake: off }\n");
+    assert_eq!(c.agents.idle_stop, None);
+    assert!(!c.agents.auto_continue);
+    assert_eq!(c.power.keep_awake, KeepAwake::Off);
+    assert_eq!(
+        config("agents: { idle_stop: 20m }\n").agents.idle_stop,
+        Some(Duration::from_secs(1200))
+    );
+
+    let parsed = parse("agents: { idle_stop: soon }\npower: { keep_awake: always }\n");
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:1: agents.idle_stop: expected a duration like 7d, 10m or 30s, not \"soon\"",
+            "config.yaml:2: power.keep_awake: expected while_working or off, not \"always\"",
+        ]
+    );
+}

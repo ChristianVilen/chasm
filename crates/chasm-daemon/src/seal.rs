@@ -35,8 +35,8 @@ impl End {
 }
 
 /// Records that a run ended, and the `out.bin` offset after which its
-/// stdout was dropped if its spool broke, and whether chasm was stopping it
-/// to restart it (see [`restarted`]). A run's first record stands;
+/// stdout was dropped if its spool broke, and why chasm was stopping it, if
+/// it was, to restart it or for idling (see [`stopped_by_chasm`]). A run's first record stands;
 /// recording it again changes nothing.
 pub fn record_end(
     conn: &Connection,
@@ -52,8 +52,10 @@ pub fn record_end(
     };
     conn.execute(
         "INSERT OR IGNORE INTO runs (session_id, run_id, end_reason, exit_status, exit_signal, \
-         spool_broken_at, ended_at, restarted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
-         COALESCE((SELECT restart FROM stop_intents WHERE session_id = ?1 AND run_id = ?2), 0))",
+         spool_broken_at, ended_at, restarted, idle_stopped) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
+         COALESCE((SELECT restart FROM stop_intents WHERE session_id = ?1 AND run_id = ?2), 0), \
+         COALESCE((SELECT idle FROM stop_intents WHERE session_id = ?1 AND run_id = ?2), 0))",
         params![
             session_id,
             run_id,
@@ -67,17 +69,35 @@ pub fn record_end(
     Ok(())
 }
 
-/// Whether an ended run ended in a stop chasm made to restart it in a new
-/// run, as its stop intent said when its end was recorded: the intent's
-/// own flag is cleared once the restart is taken.
-pub fn restarted(conn: &Connection, session_id: &str, run_id: &str) -> rusqlite::Result<bool> {
+/// Why chasm stopped a run of its own accord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChasmStop {
+    /// To restart it in a new run.
+    Restart,
+    /// It waited too long for a prompt.
+    Idle,
+}
+
+/// Whether an ended run ended in a stop chasm made of its own accord, and
+/// why, as its stop intent said when its end was recorded: the intent's
+/// own flags are cleared once a restart is taken or the user asks for the
+/// stop too.
+pub fn stopped_by_chasm(
+    conn: &Connection,
+    session_id: &str,
+    run_id: &str,
+) -> rusqlite::Result<Option<ChasmStop>> {
     conn.query_row(
-        "SELECT restarted FROM runs WHERE session_id = ?1 AND run_id = ?2",
+        "SELECT restarted, idle_stopped FROM runs WHERE session_id = ?1 AND run_id = ?2",
         [session_id, run_id],
-        |r| r.get::<_, bool>(0),
+        |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
     )
     .optional()
-    .map(|r| r.unwrap_or(false))
+    .map(|r| match r {
+        Some((true, _)) => Some(ChasmStop::Restart),
+        Some((false, true)) => Some(ChasmStop::Idle),
+        _ => None,
+    })
 }
 
 /// The recorded `spool_broken_at` of an ended run.

@@ -790,3 +790,42 @@ fn bypassing_permissions_is_codex_skipping_approvals() {
         }
     );
 }
+
+/// A Codex idle for `agents.idle_stop` is stopped, and the next prompt
+/// resumes its thread in a new run, as one that exited would.
+#[test]
+fn an_idle_codex_is_stopped_and_resumed_by_the_next_prompt() {
+    let live = Live::codex(&scripts("resume"));
+    let file = rollout(&live);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{}\n").unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    match live.ctl(Ctl::IdleStop {
+        now_ms: Some(i64::MAX / 2),
+    }) {
+        Response::IdleStopped(stopped) => assert_eq!(stopped, [session_id.as_str()]),
+        other => panic!("{other:?}"),
+    }
+    wait_until("the run to end", || {
+        matches!(
+            live.live_state(&session_id).run,
+            RunState::Ended {
+                outcome: chasm_model::RunOutcome::IdleStopped {},
+                ..
+            }
+        )
+    });
+    send(
+        &mut app,
+        session,
+        "What one word did you reply in your last turn?",
+    );
+    wait_turn(&live, &session_id, RunSeq(2), 1);
+    let writes = written(&live, &session_id, "2");
+    let resume = writes.iter().find(|w| w["method"] == "thread/resume");
+    assert_eq!(resume.unwrap()["params"]["threadId"], THREAD);
+}

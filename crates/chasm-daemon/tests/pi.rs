@@ -806,3 +806,33 @@ fn a_claude_session_handed_over_to_pi_carries_its_conversation() {
     // The source is as it was.
     assert_eq!(live.timeline(&source_id), before);
 }
+
+/// A Pi idle for `agents.idle_stop` is stopped, and the next prompt
+/// continues its session in a new run, as one that exited would.
+#[test]
+fn an_idle_pi_is_stopped_and_resumed_by_the_next_prompt() {
+    let live = Live::pi(&scripts("resume"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    send(&mut app, session, "Remember the word teal.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    match live.ctl(Ctl::IdleStop {
+        now_ms: Some(i64::MAX / 2),
+    }) {
+        Response::IdleStopped(stopped) => assert_eq!(stopped, [session_id.as_str()]),
+        other => panic!("{other:?}"),
+    }
+    wait_until("the run to end", || {
+        matches!(
+            live.live_state(&session_id).run,
+            RunState::Ended {
+                outcome: chasm_model::RunOutcome::IdleStopped {},
+                ..
+            }
+        )
+    });
+    send(&mut app, session, "What was the word?");
+    wait_turn(&live, &session_id, RunSeq(2), 1);
+    assert!(args(&live, 1).contains(&PI_SESSION.to_owned()));
+}

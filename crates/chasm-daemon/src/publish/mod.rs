@@ -126,6 +126,12 @@ impl SessionFacts {
             } => SessionStatus::Failed {
                 message: message.clone(),
             },
+            // Stopped for idling: it reads as the idle agent it was, which
+            // the next prompt resumes.
+            RunState::Ended {
+                outcome: RunOutcome::IdleStopped {},
+                ..
+            } => SessionStatus::Idle {},
             RunState::Ended { .. } => SessionStatus::Ended {},
         };
         let causes = causes(session, live);
@@ -287,9 +293,10 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             {
                 Some((AttentionReason::RunLost { interrupt: None }, "lost"))
             }
-            RunOutcome::Exited { .. } | RunOutcome::Restarted {} | RunOutcome::Rewound { .. } => {
-                None
-            }
+            RunOutcome::Exited { .. }
+            | RunOutcome::Restarted {}
+            | RunOutcome::IdleStopped {}
+            | RunOutcome::Rewound { .. } => None,
         };
         if let Some((reason, what)) = failed {
             causes.push(cause(reason, format!("run:{session}:{run}:{what}"), *at_ms));

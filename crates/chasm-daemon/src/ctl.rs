@@ -39,6 +39,11 @@ pub enum Request {
     },
     /// Run a retention pass now ([`crate::prune`]).
     Prune,
+    /// Stop the agents idle for `agents.idle_stop` as of `now_ms`, or of
+    /// now ([`crate::idle_stop`]).
+    IdleStop {
+        now_ms: Option<i64>,
+    },
     /// Start a session of `harness` with one agent run in `cwd`, an
     /// absolute path.
     SessionNew {
@@ -121,6 +126,8 @@ pub enum Response {
     ShuttingDown,
     /// What the retention pass deleted.
     Pruned(crate::prune::Pruned),
+    /// The sessions whose idle runs are being stopped.
+    IdleStopped(Vec<String>),
     /// The session's run was started; `state` is where it got to in the
     /// time chasmd waited for it.
     SessionStarted {
