@@ -20,7 +20,9 @@
                 "ctrl-f": { "Popup": { "name": "files", "args": "--zoxide" } },
                 "x": "None"
               },
-              "direct": { "cmd-shift-e": { "Command": "toggle-changes" } }
+              "direct": { "cmd-shift-e": { "Command": "toggle-changes" } },
+              "prefix_lines": { "ctrl-f": 12, "x": 13 },
+              "direct_lines": { "cmd-shift-e": 16 }
             },
             "popups": {
               "files": {
