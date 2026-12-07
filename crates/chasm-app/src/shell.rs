@@ -13,6 +13,7 @@ mod config_banner;
 mod crash_banner;
 mod keys;
 mod marks;
+mod replay;
 mod sidebar_view;
 mod split;
 
@@ -342,6 +343,9 @@ pub struct Shell {
     peekable: Peekable,
     /// What the pane was last rendered for.
     pane_drawn: Option<PaneStamp>,
+    /// Whether the chats and terminals in the pane, which is cached in
+    /// some frames only, may replay their caches.
+    pane_replay: replay::ReplayGuard,
     /// Whether the window was fullscreen when last drawn.
     fullscreen: bool,
     /// The sidebar's width as last drawn, in design px.
@@ -520,6 +524,7 @@ impl Shell {
             sidebar: None,
             peekable: Peekable::default(),
             pane_drawn: None,
+            pane_replay: replay::ReplayGuard::default(),
             fullscreen: false,
             sidebar_width: sidebar::WIDTH,
             sidebar_rev: 0,
@@ -3160,7 +3165,9 @@ impl Shell {
         // terminal, would draw the others again. They keep their own
         // caches. A pane not yet rendered has no cache to replay.
         let leaves = self.visible_terminals().len() + chats.len();
-        let pane = if leaves < 2 && self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp) {
+        let cached = leaves < 2 && self.pane_drawn.as_ref().is_none_or(|drawn| *drawn == stamp);
+        self.pane_replay.frame(cached);
+        let pane = if cached {
             let mut style = div().flex_1().min_w_0().h_full();
             cx.entity().cached(style.style().clone()).into_any_element()
         } else {
@@ -3301,6 +3308,7 @@ impl Render for Shell {
         #[cfg(test)]
         tests::PANES.with(|n| n.set(n.get() + 1));
         self.pane_drawn = Some(self.pane_stamp(window, cx));
+        self.pane_replay.rendered();
         // The splits drawn now lay their dividers out again.
         self.dividers.forget_laid_out();
         // Fills the frame [`Root`] gives it, which isn't a flex row:

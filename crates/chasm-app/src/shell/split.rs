@@ -20,8 +20,8 @@ use chasm_protocol::{Action, Rejection, TerminalLifecycle, WorktreeRef};
 use gpui::{
     AnimationExt, AnyElement, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent,
     EmptyView, Entity, EntityId, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, SpringAnimation, Stateful, StyleRefinement,
-    Window, div, prelude::*, px, relative,
+    MouseDownEvent, Pixels, Point, SharedString, SpringAnimation, Stateful, Window, div,
+    prelude::*, px, relative,
 };
 
 use super::{PendingSheet, Shell, placeholder, read_only};
@@ -817,7 +817,7 @@ impl Shell {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(chat.cached(StyleRefinement::default().size_full()))
+                .child(self.pane_replay.child(chat))
                 .into_any_element(),
             None => div().flex_1().into_any_element(),
         };
@@ -931,12 +931,7 @@ impl Shell {
                         .pt(style::r(8.))
                         .pb(style::r(10.))
                         // A cached view: output in another pane doesn't repaint this one.
-                        .child(
-                            mounted
-                                .pane
-                                .clone()
-                                .cached(StyleRefinement::default().size_full()),
-                        )
+                        .child(self.pane_replay.child(mounted.pane.clone()))
                         // Other panes' screens recede while there are some.
                         .with_spring(
                             SharedString::from(format!("screen-{id}")),
