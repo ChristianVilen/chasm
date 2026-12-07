@@ -9,7 +9,9 @@ selection of more than MAX_SELECTION processes is refused.
 """
 
 import argparse
+import contextlib
 import ctypes
+import hashlib
 import json
 import os
 import random
@@ -24,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,7 +34,7 @@ WORK_RE = re.compile(r"^/private/tmp/chasm-soak\.[A-Za-z0-9]{6}$")
 # The most processes one selection may signal.
 MAX_SELECTION = 50
 # Binaries staged into the work directory, by the role they play.
-ROLES = ("chasmd", "chasm-shim", "fake-claude", "chasm-app", "soak-flood")
+ROLES = ("chasmd", "chasm-shim", "fake-claude", "fake-codex", "chasm-app", "soak-flood")
 # Rejections chasmd doesn't store as the receipt, so the same action may be
 # sent again.
 RETRYABLE = {"NotReady", "StopPending", "Internal"}
@@ -71,11 +74,20 @@ workers and chaos: a worktree created with a post_create hook, removed
 with local changes and restored from its snapshot; `chasm agent send
 --wait` between two agents of its own; a project opened, given a shell
 and an agent, then closed (its agent settled, its shell closed) and
-opened again; and config.yaml edits, a broken one among them, that a
-live Workspace subscription must see. Its chaos also uses `chasm ctl
-restart`, and some of its kills land on purpose while a hook runs or a
-send waits. With --retain, checkpoints also check that pruning runs and
-refuses pruned action IDs as Expired.
+opened again; config.yaml edits, a broken one among them, that a live
+Workspace subscription must see; and a worktree where a session's
+changes are fetched while its turn runs, a fork is made, and rewinds
+with and without files are undone and made again, before the session
+is handed over to Codex (fake-codex) and the worktree removed. Every
+file the rewinds touch is checked against a manifest, and checkpoints
+check that each prompt reached its agent once, that the handoff carrier
+went with the first prompt alone, and that no checkpoint ref outlives
+its row. Codex, Pi and Antigravity get empty homes of their own. Its
+chaos also uses `chasm ctl restart`, and some of its kills land on
+purpose while a hook runs, a send waits, a turn is held, files are
+being rewound or a handed over prompt goes out. With --retain,
+checkpoints also check that pruning runs and refuses pruned action IDs
+as Expired.
 
 report: prints the summary of a run kept with --keep or still running.
 dry-run-cleanup: prints what cleanup would signal for work directory DIR.
@@ -376,11 +388,16 @@ class Soak:
             time.sleep(0.5)
         return None
 
+    @contextlib.contextmanager
     def db(self):
+        """A read-only connection to chasmd's database, closed after."""
         con = sqlite3.connect(f"file:{self.data_dir}/chasm.sqlite?mode=ro", uri=True,
                               timeout=30)
-        con.execute("PRAGMA busy_timeout = 30000")
-        return con
+        try:
+            con.execute("PRAGMA busy_timeout = 30000")
+            yield con
+        finally:
+            con.close()
 
     # -- process ownership
 
@@ -420,7 +437,7 @@ class Soak:
         opts = self.opts
         self.bin.mkdir()
         target = ROOT / "target" / "debug"
-        names = ["chasm", "chasmd", "chasm-shim", "fake-claude"]
+        names = ["chasm", "chasmd", "chasm-shim", "fake-claude", "fake-codex"]
         if opts.app:
             names.append("chasm-app")
         for name in names:
@@ -448,7 +465,21 @@ class Soak:
         (xdg / "workmux").mkdir(parents=True)
         (xdg / "workmux" / "config.yaml").write_text("post_create: []\npre_remove: []\n")
         self.env["XDG_CONFIG_HOME"] = str(xdg)
+        # The history index reads every harness's sessions: give each an
+        # empty home of the soak's, so it never reads the user's.
+        for var, name in (("CODEX_HOME", "codex-home"), ("PI_CODING_AGENT_DIR", "pi-home"),
+                          ("CHASM_AGY_STORE", "agy-home")):
+            (self.work / name).mkdir()
+            self.env[var] = str(self.work / name)
         if not self.real:
+            fake_codex = self.work / "fake-codex"
+            fake_codex.mkdir()
+            codex_scripts(fake_codex, 200)
+            codex = self.bin / "codex"
+            codex.write_text(
+                f"#!/bin/sh\nFAKE_CODEX_DIR='{fake_codex}' exec '{self.bin}/fake-codex' \"$@\"\n")
+            codex.chmod(0o755)
+            self.env["CHASM_CODEX_BIN"] = str(codex)
             claude = self.bin / "claude"
             claude.write_text(
                 f"#!/bin/sh\nFAKE_CLAUDE_DIR='{fake}' exec '{self.bin}/fake-claude' \"$@\"\n")
@@ -1094,7 +1125,7 @@ class Soak:
     def sample(self):
         t = round(now(), 1)
         rows = []
-        for role in ("chasmd", "chasm-shim", "fake-claude", "chasm-app", "soak-flood"):
+        for role in ROLES:
             try:
                 pids = self.ours(role)
             except RuntimeError as e:
@@ -1140,10 +1171,13 @@ class Soak:
     # -- checkpoints
 
     def pause(self):
+        """Stops the drivers; whether they all finished their steps."""
         with self.busy_cv:
             self.drive.clear()
             if not self.busy_cv.wait_for(lambda: self.busy == 0, timeout=300):
                 self.anomaly("pause_timeout", busy=self.busy)
+                return False
+            return True
 
     def quiesce(self, timeout=240):
         """Answers requests, interrupts working turns, resumes ended runs
@@ -1189,7 +1223,7 @@ class Soak:
 
     def checkpoint(self, label):
         self.log(f"checkpoint {label}")
-        self.pause()
+        idle = self.pause()
         settled = self.quiesce()
         t0 = now()
         problems = 0
@@ -1204,7 +1238,7 @@ class Soak:
         problems += self.check_app_logs()
         problems += self.check_pruning()
         if self.lane:
-            problems += self.lane_check()
+            problems += self.lane_check(idle)
         self.journal("checkpoint", label=label, problems=problems, settled=settled,
                      secs=round(now() - t0, 1))
         self.log(f"checkpoint {label}: {problems} problems ({now() - t0:.0f}s)")
@@ -1677,6 +1711,29 @@ class Soak:
         subprocess.run(["git", "-C", str(proj), *git_id, "commit", "-q", "-m", "init"],
                        check=True)
         lane["repo_proj"] = proj
+        # The rewind cycle's worktrees: one per cycle, removed at its end.
+        rw = self.work / "repo-rw"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(rw)], check=True)
+        (rw / "README.md").write_text("# repo-rw\n")
+        (rw / "tracked.txt").write_text("tracked 0\n")
+        (rw / "staged.txt").write_text("staged 0\n")
+        subprocess.run(["git", "-C", str(rw), *git_id, "add", "."], check=True)
+        subprocess.run(["git", "-C", str(rw), *git_id, "commit", "-q", "-m", "init"],
+                       check=True)
+        (rw / ".git" / "info" / "exclude").write_text(".soak-*\n")
+        # Files of the main checkout, which no rewind of a linked worktree
+        # may touch: one untracked, one ignored.
+        (rw / "main-untracked.txt").write_text(f"main {secrets.token_hex(8)}\n")
+        (rw / ".soak-main-ignored").write_text(f"ignored {secrets.token_hex(8)}\n")
+        added = self.fields(self.ctl("project", "add", str(rw)))
+        if "project" not in added:
+            die("cannot add project repo-rw")
+        lane["repo_rw"] = rw
+        lane["repo_rw_id"] = added["project"]
+        lane["rw_main"] = manifest(rw)
+        lane["rewinds"] = 0
+        # Handed over sessions, for the carrier check: (session, nonce).
+        lane["handovers"] = []
         pair = []
         for _ in range(2):
             aid, res = self.act("new-session", "--cwd", self.worktrees[0])
@@ -1689,7 +1746,8 @@ class Soak:
         self.log(f"integration lane: repo-wt, repo-proj, agents {pair[0][-6:]} {pair[1][-6:]}")
 
     def lane_loop(self):
-        steps = [self.lane_worktree, self.lane_message, self.lane_project, self.lane_config]
+        steps = [self.lane_worktree, self.lane_message, self.lane_rewind, self.lane_project,
+                 self.lane_config]
         rng = random.Random(f"{self.opts.seed}-lane")
         n = 0
         while not self.stop.is_set():
@@ -1891,9 +1949,12 @@ class Soak:
             self.count("wt_round_trip")
         self.wt_remove(str(rp), delete_branch=True)
 
-    def wt_remove(self, path, delete_branch):
-        """Inspects and removes a worktree (its canonical path); the
-        snapshot ref, or None (reported)."""
+    def wt_remove(self, path, delete_branch, project_id=None, repo=None):
+        """Inspects and removes a worktree (its canonical path) of repo-wt,
+        or of `repo` with `project_id`; the snapshot ref, or None
+        (reported)."""
+        project_id = project_id or self.lane["repo_wt_id"]
+        repo = repo or self.lane["repo_wt"]
         res = None
         for attempt in range(3):
             out, err = self.chasm("ctl", "worktree", "inspect", path, timeout=90)
@@ -1910,7 +1971,7 @@ class Soak:
                 continue
             # With the project named, the same action can be sent again
             # once the directory is gone.
-            args = ["remove-worktree", path, "--project-id", self.lane["repo_wt_id"],
+            args = ["remove-worktree", path, "--project-id", project_id,
                     "--token", token, "--allow-processes"]
             if delete_branch:
                 args.append("--delete-branch")
@@ -1929,7 +1990,7 @@ class Soak:
             if stage == "Interrupted" and not Path(path).exists():
                 # Gone before chasmd died: its snapshot is the newest.
                 self.count("wt_remove_interrupted_after")
-                return self.newest_snapshot(path)
+                return self.newest_snapshot(path, repo)
             if reason == "WorktreeChanged" or stage == "Interrupted":
                 self.count(f"wt_remove_again:{stage or reason}")
                 continue
@@ -1937,9 +1998,9 @@ class Soak:
         self.anomaly("wt_remove_failed", path=path, result=res)
         return None
 
-    def newest_snapshot(self, path):
-        """The newest snapshot of the worktree at `path`."""
-        text = self.ctl("worktree", "removed", str(self.lane["repo_wt"])) or ""
+    def newest_snapshot(self, path, repo):
+        """The newest snapshot of the worktree at `path` of `repo`."""
+        text = self.ctl("worktree", "removed", str(repo)) or ""
         for line in text.splitlines():
             try:
                 snap = json.loads(line)
@@ -2241,7 +2302,785 @@ class Soak:
                 proc.kill()
             proc.wait()
 
-    def lane_check(self):
+    # -- rewind, changes, fork and handoff
+
+    def lane_rewind(self, rng):
+        """One worktree's life with a session that rewinds: a turn, local
+        edits, a held turn whose changes are fetched while it runs (and
+        chasmd or the app restarts under it), another turn and edits; a
+        fork at the first reply; a rewind without files and its undo, a
+        rewind with files (sometimes undone and made again) while another
+        session sends there; a turn that makes the rewind permanent and a
+        retention pass that must take its refs; a handoff to Codex whose
+        carrier goes out once; then the sessions settled and the worktree
+        removed with every checkpoint ref of it. Each file change is
+        checked against a manifest the lane took."""
+        lane = self.lane
+        lane["rewinds"] += 1
+        cycle = lane["rewinds"]
+        nonce = secrets.token_hex(4)
+        branch = f"rw-{cycle}"
+        self.log(f"lane: rewind cycle {branch}")
+        aid, res = self.worktree_op("new-worktree", "--project", str(lane["repo_rw"]), branch,
+                                    op="create")
+        if not is_done(res):
+            self.anomaly("rw_create_failed", branch=branch, result=res)
+            return
+        try:
+            path = res["Done"]["created"]["Worktree"]["path"]
+        except (KeyError, TypeError):
+            path = self.git_wt_path(lane["repo_rw"], branch)
+        if not path:
+            self.anomaly("rw_create_no_path", branch=branch, result=res)
+            return
+        p = Path(path).resolve()
+        cyc = {"path": str(p), "sessions": [], "nonce": nonce}
+        lane["rw_cycle"] = cyc
+        completed = False
+        try:
+            completed = self.rewind_cycle(rng, p, cyc)
+        finally:
+            if self.rewind_teardown(p, cyc) and completed:
+                self.count("rw_cycles")
+
+    def git_wt_path(self, repo, branch):
+        text = self.git("-C", str(repo), "worktree", "list", "--porcelain") or ""
+        path = None
+        for line in text.splitlines():
+            if line.startswith("worktree "):
+                path = line[len("worktree "):]
+            elif line == f"branch refs/heads/{branch}":
+                return path
+        return None
+
+    def lane_session(self, cwd, cyc, harness=None):
+        args = ["new-session", "--cwd", str(cwd)] + (["--harness", harness] if harness else [])
+        aid, res = self.act(*args)
+        sid = created_session(res)
+        if not sid:
+            self.anomaly("rw_session_failed", result=res)
+            return None
+        cyc["sessions"].append(sid)
+        return sid
+
+    def lane_turn(self, sid, text, timeout=120):
+        """Sends `text` and waits for its turn to end; the send's action ID,
+        or None (reported)."""
+        live = self.live_retry(sid)
+        if live is None:
+            self.anomaly("rw_live_unavailable", session=sid)
+            return None
+        before = live.get("last_turn")
+        aid, res = self.act("send", sid, text)
+        if not is_done(res):
+            self.anomaly("rw_send_failed", session=sid, text=text, result=res)
+            return None
+        if not self.wait_turn_done(sid, before, timeout):
+            return None
+        return aid
+
+    def wait_turn_done(self, sid, before, timeout=120, report=True):
+        end = now() + timeout
+        live = None
+        while now() < end:
+            live = self.live(sid) or {}
+            if "Running" in live.get("run", {}) and "Running" not in live.get("turn", {}) \
+                    and not live.get("open_requests") and live.get("last_turn") \
+                    and live.get("last_turn") != before:
+                return True
+            time.sleep(0.5)
+        if report:
+            self.anomaly("rw_turn_not_done", session=sid, live=live)
+        return False
+
+    def wait_running(self, sid, timeout=60):
+        """The running turn of `sid` once it runs: {"run", "n"}, or None."""
+        end = now() + timeout
+        while now() < end:
+            turn = (self.live(sid) or {}).get("turn", {})
+            if "Running" in turn:
+                return turn["Running"]["turn"]
+            time.sleep(0.3)
+        return None
+
+    def checkpoint_row(self, sid, aid, timeout=30):
+        """The status of the checkpoint before prompt `aid`, once recorded."""
+        end = now() + timeout
+        while now() < end:
+            with self.db() as con:
+                row = con.execute("SELECT status FROM turn_checkpoints WHERE session_id = ? "
+                                  "AND action_id = ?", (sid, aid)).fetchone()
+            if row:
+                return row[0]
+            time.sleep(0.3)
+        return None
+
+    def items(self, sid):
+        """[(item id, prompt action id or None)] of the timeline."""
+        text = self.timeline(sid) or ""
+        out = []
+        for m in re.finditer(r"^#\d+ \S+ (\S+)\n(?:  (?:user|from \S+) \(([0-9A-Z]{26})\))?",
+                             text, re.M):
+            out.append((m.group(1), m.group(2)))
+        return out
+
+    def expect_files(self, what, p, want, cyc):
+        """Checks worktree `p` and the main checkout against manifests."""
+        got = manifest(p)
+        diff = manifest_diff(want, got)
+        main = manifest_diff(self.lane["rw_main"], manifest(self.lane["repo_rw"]))
+        if diff or main:
+            self.anomaly("rw_files_differ", at=what, path=str(p), diff=diff, main=main)
+            return False
+        self.count(f"rw_files_ok:{what}")
+        return True
+
+    def wait_files_done(self, sid, timeout=120):
+        """Waits until no rewind or undo of `sid` is changing files."""
+        end = now() + timeout
+        while now() < end:
+            with self.db() as con:
+                n = con.execute("SELECT count(*) FROM rewind_files WHERE session_id = ?",
+                                (sid,)).fetchone()[0]
+            if n == 0:
+                return True
+            time.sleep(0.3)
+        self.anomaly("rw_files_step_left", session=sid)
+        return False
+
+    def fetch(self, req, tries=3):
+        """`chasm ctl fetch`, trying again while chasmd restarts: the body,
+        or {"error": …}."""
+        last = None
+        for i in range(tries):
+            # The CLI waits up to a minute for chasmd's welcome, then for
+            # the answer.
+            out, err = self.chasm("ctl", "fetch", json.dumps(req), timeout=150)
+            line = (out.stdout.strip().splitlines() or [""])[-1] if out else ""
+            try:
+                last = json.loads(line)
+            except ValueError:
+                last = {"error": {"cli": (err or "")[-300:]}}
+            else:
+                # The client answers its fetches so when chasmd goes away.
+                internal = (last.get("error") or {}).get("Internal") or {}
+                if internal.get("message") != "disconnected":
+                    return last
+                self.count("fetch_disconnected")
+            if i + 1 < tries:
+                self.wait_ready(60)
+        return last
+
+    def changes(self, p, scope, turns_of=None):
+        req = {"worktree": {"project": self.lane["repo_rw_id"], "path": str(p)},
+               "scope": scope}
+        if turns_of:
+            req["turns_of"] = turns_of
+        body = self.fetch({"Changes": req})
+        self.count("rw_changes_fetch")
+        return (body or {}).get("Changes", {}).get("changes"), body
+
+    def rewind_cycle(self, rng, p, cyc):
+        lane = self.lane
+        nonce = cyc["nonce"]
+        (p / ".soak-ignored").write_text(f"ignored {nonce}\n")
+        sid = self.lane_session(p, cyc)
+        bystander = self.lane_session(p, cyc)
+        if not sid or not bystander:
+            return
+        a_aid = self.lane_turn(sid, f"done a-{nonce}")
+        if not a_aid:
+            return
+        # Before B: a tracked edit, a staged one and an untracked file.
+        (p / "tracked.txt").write_text(f"tracked b0 {nonce}\n")
+        (p / "staged.txt").write_text(f"staged b0 {nonce}\n")
+        self.git("-C", str(p), "add", "staged.txt")
+        (p / "untracked-a.txt").write_text(f"untracked a {nonce}\n")
+        b0 = manifest(p)
+        b_before = (self.live_retry(sid) or {}).get("last_turn")
+        b_aid, res = self.act("send", sid, "work")
+        if not is_done(res):
+            self.anomaly("rw_send_failed", session=sid, text="work", result=res)
+            return
+        turn = self.wait_running(sid)
+        status = self.checkpoint_row(sid, b_aid)
+        if not turn or status is None:
+            self.anomaly("rw_turn_not_running", session=sid, turn=turn, checkpoint=status)
+            return
+        if status != "ready":
+            # Under load a checkpoint may be given up; nothing to restore.
+            self.count(f"rw_checkpoint:{status}")
+        # The agent's work while the turn runs.
+        (p / "tracked.txt").write_text(f"tracked b1 {nonce}\n")
+        os.remove(p / "untracked-a.txt")
+        (p / "new-b.txt").write_text(f"new b {nonce}\n")
+        self.changes_during_turn(rng, p, sid, b_aid, status)
+        for _ in range(3):
+            turn = self.wait_running(sid, timeout=10)
+            if not turn:
+                break
+            self.act("interrupt", sid, str(turn["run"]), str(turn["n"]))
+            if self.wait_turn_done(sid, b_before, timeout=30, report=False):
+                break
+        if not self.wait_turn_done(sid, b_before):
+            return
+        c_aid = self.lane_turn(sid, f"done c-{nonce}")
+        if not c_aid:
+            return
+        # After C the index changes too, and the work tree differs from it.
+        (p / "tracked.txt").write_text(f"tracked c1 {nonce}\n")
+        (p / "new-c.txt").write_text(f"new c {nonce}\n")
+        (p / "staged.txt").write_text(f"staged c1 {nonce}\n")
+        if self.git("-C", str(p), "add", "staged.txt") is None:
+            self.anomaly("rw_git_failed", at="add staged.txt")
+            return
+        (p / "staged.txt").write_text(f"staged c2 {nonce}\n")
+        c1 = manifest(p)
+        c_status = self.checkpoint_row(sid, c_aid)
+        if status == "ready" and c_status == "ready":
+            got, body = self.changes(p, {"Turn": {"session": sid, "prompt": b_aid}})
+            paths = {f["path"] for f in (got or {}).get("files", [])}
+            if got is None or got.get("live") or "new-b.txt" not in paths \
+                    or "new-c.txt" in paths:
+                self.anomaly("rw_turn_changes", at="after next turn", body=body)
+        items = self.items(sid)
+        b_item = next((i for i, a in items if a == b_aid), None)
+        a_at = next((k for k, (i, a) in enumerate(items) if a == a_aid), None)
+        reply = next((i for i, a in items[a_at + 1:] if i.startswith("msg:")), None) \
+            if a_at is not None else None
+        if not b_item or not reply:
+            self.anomaly("rw_items_missing", items=items[:20], b=b_aid)
+            return
+
+        # A fork at A's reply, while B and C are still in the conversation.
+        self.lane_fork(sid, reply, nonce, cyc)
+        self.expect_files("fork", p, c1, cyc)
+
+        body = self.fetch({"RewindPreview": {"session": sid, "to": b_item}})
+        preview = (body or {}).get("RewindPreview", {}).get("preview")
+        if not preview and not self.retained(b_aid):
+            # Retention took B's prompt row: there is nothing to rewind to.
+            self.count("rw_skipped_expired")
+            return
+        if not preview or preview.get("prompts") != 2 or preview.get("refused") or \
+                (status == "ready" and "Available" not in (preview.get("files") or {})):
+            self.anomaly("rw_preview", body=body, checkpoint=status)
+
+        # Without files: the conversation goes back, the files stay.
+        r1, res = self.act("rewind", sid, b_item)
+        if not is_done(res):
+            if not self.retained(b_aid):
+                self.count("rw_skipped_expired")
+            else:
+                self.anomaly("rw_rewind_failed", files=False, result=res)
+            return
+        self.expect_files("rewind_no_files", p, c1, cyc)
+        self.expect_prompts(sid, [a_aid], [b_aid, c_aid], "rewound")
+        r, res = self.act("undo-rewind", sid, r1)
+        if not is_done(res):
+            self.anomaly("rw_undo_failed", files=False, result=res)
+            return
+        self.expect_files("undo_no_files", p, c1, cyc)
+        self.expect_prompts(sid, [a_aid, b_aid, c_aid], [], "undone")
+        self.count("rw_rewind_undo")
+
+        if status != "ready":
+            final = None
+        else:
+            final = self.rewind_files(rng, sid, bystander, b_item, p, b0, c1, cyc)
+            if final is None:
+                return
+            if rng.random() < 0.5:
+                r, res = self.act("undo-rewind", sid, final)
+                if not is_done(res) or not self.wait_files_done(sid):
+                    self.anomaly("rw_undo_failed", files=True, result=res)
+                    return
+                self.expect_files("undo_files", p, c1, cyc)
+                self.expect_prompts(sid, [a_aid, b_aid, c_aid], [], "undone")
+                self.count("rw_undo_files")
+                final = self.rewind_files(rng, sid, bystander, b_item, p, b0, c1, cyc)
+                if final is None:
+                    return
+        if final is None:
+            final, res = self.act("rewind", sid, b_item)
+            if not is_done(res):
+                self.anomaly("rw_rewind_failed", files=False, result=res)
+                return
+        here = manifest(p)
+
+        # A turn after the rewind makes it permanent; retention then takes
+        # the checkpoints of the prompts it discarded and its undo ref.
+        with self.db() as con:
+            kept = [a for (a,) in con.execute(
+                "SELECT action_id FROM turn_checkpoints WHERE session_id = ? AND "
+                "status = 'ready' AND action_id = ?", (sid, a_aid))]
+        d_aid = self.lane_turn(sid, f"done d-{nonce}")
+        if not d_aid:
+            return
+        self.expect_files("after_rewind", p, here, cyc)
+        if self.checkpoint_row(sid, d_aid) == "ready":
+            kept.append(d_aid)
+        if status == "ready":
+            kept.append(b_aid)
+        self.prune_after_rewind(sid, final, [c_aid], kept)
+
+        if not self.lane_handoff(rng, sid, nonce, cyc):
+            return
+        self.expect_files("handoff", p, here, cyc)
+        return True
+
+    def expect_prompts(self, sid, shown, hidden, what):
+        """The timeline shows prompts `shown` and none of `hidden`, once the
+        projection caught up."""
+        end = now() + 15
+        while True:
+            seen = {a for _, a in self.items(sid) if a}
+            ok = all(a in seen for a in shown) and not any(a in seen for a in hidden)
+            if ok or now() > end:
+                break
+            time.sleep(0.5)
+        if not ok:
+            self.anomaly("rw_timeline", at=what, session=sid, shown=shown, hidden=hidden,
+                         seen=sorted(seen))
+
+    def changes_during_turn(self, rng, p, sid, b_aid, status):
+        """Fetches the worktree's changes while turn B runs; in a chaos
+        window, also across a chasmd kill or an app restart."""
+        def check(label):
+            got, body = self.changes(p, {"Uncommitted": {}}, turns_of=sid)
+            paths = {f["path"]: f["status"] for f in (got or {}).get("files", [])}
+            turns = [t["prompt"] for t in (got or {}).get("turns", [])]
+            if got is None or "new-b.txt" not in paths or "tracked.txt" not in paths \
+                    or "untracked-a.txt" in paths or (status == "ready" and b_aid not in turns):
+                self.anomaly("rw_changes", at=label, scope="Uncommitted", body=body)
+            got, body = self.changes(p, {"Branch": {}})
+            if got is None:
+                self.anomaly("rw_changes", at=label, scope="Branch", body=body)
+            if status == "ready":
+                got, body = self.changes(p, {"Turn": {"session": sid, "prompt": b_aid}})
+                paths = {f["path"]: f["status"] for f in (got or {}).get("files", [])}
+                if got is None or not got.get("live") or paths.get("new-b.txt") != "A" \
+                        or paths.get("untracked-a.txt") != "D" or "tracked.txt" not in paths:
+                    self.anomaly("rw_changes", at=label, scope="Turn", body=body)
+                body = self.fetch({"ChangedFile": {
+                    "worktree": {"project": self.lane["repo_rw_id"], "path": str(p)},
+                    "scope": {"Turn": {"session": sid, "prompt": b_aid}},
+                    "path": "tracked.txt"}})
+                hunks = (((body or {}).get("ChangedFile") or {}).get("patch") or {}) \
+                    .get("Hunks", {}).get("hunks", [])
+                lines = [l for h in hunks for l in h.get("lines", [])]
+                if f"-tracked b0 {self.lane['rw_cycle']['nonce']}" not in lines or \
+                        f"+tracked b1 {self.lane['rw_cycle']['nonce']}" not in lines:
+                    self.anomaly("rw_changed_file", at=label, body=body)
+            self.count("rw_changes_during_turn")
+
+        check("running")
+        if self.targeted(rng):
+            if self.opts.app and rng.random() < 0.5:
+                self.restart_app()
+                self.count("rw_app_restart_in_turn")
+            else:
+                self.targeted_kill("held turn", lambda: True)
+                self.wait_ready(120)
+            if not self.wait_running(sid, timeout=30):
+                self.anomaly("rw_turn_lost", session=sid)
+                return
+            check("after restart")
+
+    def files_step(self, sid):
+        """Whether a rewind or undo of `sid` is changing files."""
+        with self.db() as con:
+            return con.execute("SELECT count(*) FROM rewind_files WHERE session_id = ?",
+                               (sid,)).fetchone()[0] > 0
+
+    def rewind_files(self, rng, sid, bystander, b_item, p, b0, c1, cyc):
+        """Rewinds to B with its files: they must be B0's once the step is
+        done, and a send from the bystander meanwhile either waits out the
+        fence or is refused. In a chaos window chasmd is killed while the
+        files go back. The rewind's action ID, or None (reported)."""
+        killer, done = None, threading.Event()
+        if self.targeted(rng):
+            def go():
+                end = now() + 30
+                while now() < end and not done.is_set():
+                    if self.files_step(sid):
+                        self.targeted_kill("rewind files", lambda: self.files_step(sid))
+                        return
+                    time.sleep(0.01)
+            killer = threading.Thread(target=go, daemon=True)
+            killer.start()
+        before = (self.live_retry(bystander) or {}).get("last_turn")
+        r, res = self.act("rewind", sid, b_item, "--files")
+        # The fence: a send there now, while the files may still be going
+        # back, must not start a turn before they are.
+        f_aid, fres = self.act("send", bystander, f"done fence-{cyc['nonce']}")
+        self.count(f"rw_fence_send:{rejection(fres) or 'Done'}")
+        self.wait_files_done(sid)
+        done.set()
+        if killer:
+            killer.join()
+        if is_done(fres):
+            # Nothing else may run in the worktree while the next step
+            # changes its files.
+            self.wait_turn_done(bystander, before)
+        if not is_done(res):
+            self.anomaly("rw_rewind_failed", files=True, result=res)
+            return None
+        with self.db() as con:
+            row = con.execute("SELECT files FROM session_rewinds WHERE action_id = ?",
+                              (r,)).fetchone()
+        outcome = json.loads(row[0]) if row else None
+        if not outcome or "Restored" not in outcome:
+            self.anomaly("rw_files_not_restored", rewind=r, outcome=outcome)
+            self.expect_files("rewind_files_failed", p, c1, cyc)
+            return None
+        self.expect_files("rewind_files", p, b0, cyc)
+        if is_done(fres):
+            # Its turn started after the files went back: the checkpoint
+            # taken before it holds B0's files.
+            status = self.checkpoint_row(bystander, f_aid)
+            ref = f"refs/chasm/checkpoints/{bystander}/{f_aid}"
+            seen = self.git("-C", str(p), "show", f"{ref}:tracked.txt")
+            want = f"tracked b0 {cyc['nonce']}"
+            self.journal("rw_fence_send", action=f_aid, checkpoint=status, tracked=seen)
+            if status == "ready" and seen != want:
+                self.anomaly("rw_fence_crossed", action=f_aid, tracked=seen, want=want)
+            elif status == "ready":
+                self.count("rw_fence_held")
+        elif rejection(fres) != "WorktreeBusy":
+            self.anomaly("rw_fence_send", action=f_aid, result=fres)
+        self.count("rw_rewind_files")
+        return r
+
+    def lane_fork(self, sid, reply, nonce, cyc):
+        """Forks at A's reply while B and C follow it: the child shows A and
+        none of what came after, and its agent forks the source's session
+        at that reply (the fake refuses a reply it doesn't have)."""
+        aid, res = self.act("fork-session", sid, reply)
+        child = created_session(res)
+        if not child:
+            self.anomaly("rw_fork_failed", at=reply, result=res)
+            return
+        cyc["sessions"].append(child)
+        f_aid = self.lane_turn(child, f"done fork-{nonce}")
+        if not f_aid:
+            return
+        text = self.timeline(child) or ""
+        # A's prompt and its own, nothing of B's or C's.
+        users = re.findall(r"^  user(?: \([0-9A-Z]+\))?: (.*)$", text, re.M)
+        if len(users) != 2 or f"done a-{nonce}" not in users[0] or \
+                f"done fork-{nonce}" not in users[1]:
+            self.anomaly("rw_fork_timeline", child=child, timeline=text[-1500:])
+        launches = [r for r in self.fake_records("claude") if r[1] == child]
+        args = launches[0][2] if launches else []
+        if "--fork-session" not in args or "--resume-session-at" not in args:
+            self.anomaly("rw_fork_launch", child=child, args=args[-6:])
+        self.count("rw_fork")
+
+    def timeline(self, sid, tries=3):
+        """`chasm ctl timeline`, trying again while chasmd restarts."""
+        for i in range(tries):
+            text = self.ctl("timeline", sid, timeout=120)
+            if text is not None:
+                return text
+            if i + 1 < tries:
+                self.wait_ready(60)
+        return None
+
+    def prune_cutoff_now(self):
+        with self.db() as con:
+            return con.execute("SELECT receipts_pruned_before FROM daemon WHERE id = 1") \
+                .fetchone()[0]
+
+    def retention_pass(self):
+        """Waits for one of chasmd's own retention passes to start after now
+        and finish, as the receipt cutoff it advances shows; without
+        --retain, which leaves the passes unchecked, runs one with `ctl
+        prune`. Whether one ran."""
+        if self.opts.retain is None:
+            for _ in range(3):
+                if self.ctl("prune", timeout=120) is not None:
+                    return True
+                self.wait_ready(60)
+            return False
+        # The first advance may end a pass that began before now.
+        seen = [self.prune_cutoff_now()]
+        end = now() + 4 * (self.opts.prune_every or 600) + 60
+        while now() < end:
+            time.sleep(1)
+            try:
+                cutoff = self.prune_cutoff_now()
+            except sqlite3.Error:
+                continue
+            if cutoff > seen[-1]:
+                seen.append(cutoff)
+                if len(seen) == 3:
+                    return True
+        return False
+
+    def prune_after_rewind(self, sid, rewind, discarded, kept):
+        """After a retention pass, the checkpoints of the prompts the
+        rewind discarded but the first, and its undo ref, are gone with
+        their rows; the first's stays, as the end of the turn before the
+        cut, and so do the `kept` prompts' ready checkpoints."""
+        if not self.retention_pass():
+            self.anomaly("rw_no_retention_pass", session=sid)
+            return
+        refs = self.checkpoint_refs(self.lane["repo_rw"])
+        if refs is None:
+            self.anomaly("rw_git_failed", at="for-each-ref")
+            return
+        mine = {r for s, r in refs if s == sid}
+        with self.db() as con:
+            rows = {a for (a,) in con.execute(
+                "SELECT action_id FROM turn_checkpoints WHERE session_id = ?", (sid,))}
+        left = [a for a in discarded + [f"undo-{rewind}"] if a in mine or a in rows]
+        gone = [a for a in kept if a not in mine or a not in rows]
+        if left or gone:
+            self.anomaly("rw_prune_refs", session=sid, left=left, gone=gone, refs=sorted(mine))
+        else:
+            self.count("rw_prune_ok")
+
+    def lane_handoff(self, rng, sid, nonce, cyc):
+        """Hands the session over to Codex and sends two prompts: the
+        first must carry the conversation and the second not, each reaching
+        the agent once (checked with every other delivery); in a chaos
+        window chasmd is killed while the first is on its way or its turn
+        runs. Whether both turns ended."""
+        aid, res = self.act("hand-over", sid, "codex")
+        to = created_session(res)
+        if not to:
+            self.anomaly("rw_handoff_failed", session=sid, result=res)
+            return False
+        cyc["sessions"].append(to)
+        handover = {"session": to, "nonce": nonce, "prompts": []}
+        self.lane["handovers"].append(handover)
+        before = (self.live_retry(to) or {}).get("last_turn")
+        p1, res = self.act("send", to, f"first-{nonce}")
+        if not is_done(res):
+            self.anomaly("rw_send_failed", session=to, result=res)
+            return False
+        handover["prompts"].append(p1)
+        if self.targeted(rng):
+            at = "handoff prompt"
+            if rng.random() < 0.5:
+                # Its turn is held open a moment once the agent has it.
+                at = "handoff turn"
+                end = now() + 20
+                while now() < end and not self.codex_starts().get(to):
+                    time.sleep(0.05)
+            self.targeted_kill(at, lambda: at == "handoff prompt" or
+                               "Running" in (self.live(to) or {}).get("turn", {}))
+        if not self.wait_turn_done(to, before):
+            return False
+        p2 = self.lane_turn(to, f"second-{nonce}")
+        if not p2:
+            return False
+        handover["prompts"].append(p2)
+        self.count("rw_handoff")
+        return True
+
+    def codex_starts(self):
+        """{session: [turn/start messages its fake Codex agents read, in
+        order]}."""
+        starts = {}
+        for n, session, _ in self.fake_records("codex"):
+            path = self.work / "fake-codex" / f"received-{n}"
+            for line in (path.read_text().splitlines() if path.exists() else []):
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if msg.get("method") == "turn/start":
+                    starts.setdefault(session, []).append(msg)
+        return starts
+
+    def fake_records(self, kind):
+        """[(n, session, args)] of every fake agent process started."""
+        d = self.work / ("fake" if kind == "claude" else "fake-codex")
+        out = []
+        for path in sorted(d.glob("record-*"), key=lambda x: int(x.name.split("-")[1])):
+            try:
+                r = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            out.append((int(path.name.split("-")[1]), r["env"].get("CHASM_SESSION"), r["args"]))
+        return out
+
+    def checkpoint_refs(self, repo):
+        """[(session, name under it)] of the checkpoint refs in `repo`, or
+        None if git failed."""
+        text = self.git("-C", str(repo), "for-each-ref", "--format=%(refname)",
+                        "refs/chasm/checkpoints/")
+        if text is None:
+            return None
+        out = []
+        for ref in text.splitlines():
+            parts = ref[len("refs/chasm/checkpoints/"):].split("/", 1)
+            if len(parts) == 2:
+                out.append(tuple(parts))
+        return out
+
+    def rewind_teardown(self, p, cyc):
+        """Stops what the cycle's sessions still run, settles them and
+        removes the worktree with its branch: no checkpoint ref of theirs
+        may be left in the repository. Whether it all went."""
+        lane = self.lane
+        ok = True
+        try:
+            for sid in cyc["sessions"]:
+                turn = (self.live_retry(sid) or {}).get("turn", {})
+                if "Running" in turn:
+                    t = turn["Running"]["turn"]
+                    self.act("interrupt", sid, str(t["run"]), str(t["n"]))
+                    self.wait_turn_done(sid, None, timeout=30, report=False)
+                for _ in range(10):
+                    aid, res = self.act("settle", sid)
+                    if rejection(res) not in ("RunUnavailable", "Busy"):
+                        break
+                    time.sleep(2)
+                if not is_done(res):
+                    self.anomaly("rw_settle_failed", session=sid, result=res)
+                    ok = False
+            end = now() + 30
+            while now() < end:
+                st = self.status()
+                if st and not [k for k, v in st["runs"].items()
+                               if k[0] in cyc["sessions"] and v.get("state") == "attached"]:
+                    break
+                time.sleep(1)
+            if p.exists():
+                snap = self.wt_remove(str(p), delete_branch=True, project_id=lane["repo_rw_id"],
+                                      repo=lane["repo_rw"])
+                if snap is None:
+                    return False
+            if self.git("-C", str(lane["repo_rw"]), "rev-parse", "--verify", "-q",
+                        f"refs/heads/{Path(cyc['path']).name}") is not None:
+                self.anomaly("rw_branch_left", branch=Path(cyc["path"]).name)
+                ok = False
+            refs = self.checkpoint_refs(lane["repo_rw"])
+            left = [r for r in refs or [] if r[0] in cyc["sessions"]]
+            if refs is None or left:
+                self.anomaly("rw_refs_after_removal", refs=left, git_failed=refs is None)
+                ok = False
+            main = manifest_diff(lane["rw_main"], manifest(lane["repo_rw"]))
+            if main:
+                self.anomaly("rw_main_changed", diff=main)
+                ok = False
+            return ok
+        finally:
+            lane["rw_cycle"] = None
+
+    def check_delivery(self):
+        """Every prompt reached its agent at most once: a fake-claude
+        prompt by its uuid, a fake-codex turn by the action it names; and
+        each handed over session's carrier went out once, with its first
+        prompt."""
+        problems = 0
+        seen = {}
+        for n, sid, _ in self.fake_records("claude"):
+            path = self.work / "fake" / f"received-{n}"
+            for line in (path.read_text().splitlines() if path.exists() else []):
+                try:
+                    uuid_ = json.loads(line).get("uuid")
+                except ValueError:
+                    continue
+                if uuid_:
+                    seen.setdefault((sid, uuid_), []).append(n)
+        starts = self.codex_starts()
+        unnamed = 0
+        for sid, msgs in starts.items():
+            for msg in msgs:
+                key = msg.get("params", {}).get("clientUserMessageId")
+                if key:
+                    seen.setdefault((sid, key), []).append(sid)
+                else:
+                    unnamed += 1
+        if unnamed:
+            self.anomaly("codex_turn_without_message_id", n=unnamed)
+            problems += 1
+        twice = {f"{k[0]}/{k[1]}": v for k, v in seen.items() if len(v) > 1}
+        if twice:
+            self.anomaly("prompt_delivered_twice", prompts=dict(list(twice.items())[:10]),
+                         n=len(twice))
+            problems += 1
+        self.count("delivery_checked", len(seen))
+        for h in self.lane["handovers"]:
+            msgs = starts.get(h["session"], [])
+            ids = [m.get("params", {}).get("clientUserMessageId") for m in msgs]
+            texts = [json.dumps(m.get("params", {}).get("input")) for m in msgs]
+            carriers = [t.count("<earlier-conversation>") for t in texts]
+            nonce = h["nonce"]
+            # The carrier holds what the session kept, not what its rewind
+            # discarded.
+            bad = ids != h["prompts"][:len(ids)] or len(ids) < len(h["prompts"]) or \
+                carriers != [1] + [0] * (len(texts) - 1) or \
+                f"first-{nonce}" not in texts[0] or f"done a-{nonce}" not in texts[0] or \
+                f"done d-{nonce}" not in texts[0] or f"done c-{nonce}" in texts[0]
+            if bad:
+                self.anomaly("handoff_carrier", session=h["session"], prompts=h["prompts"],
+                             ids=ids, carriers=carriers, starts=[t[:300] for t in texts])
+                problems += 1
+        return problems
+
+    def check_checkpoint_refs(self):
+        """With the lane idle: every checkpoint ref is a prompt's ready
+        checkpoint, taken in a worktree of the same repository, or an
+        undo ref a rewind names; an undo keeps the files it replaced in
+        one only when they changed after the rewind, and says so."""
+        problems = 0
+        with self.db() as con:
+            ready = {(s, a): top for s, a, top in con.execute(
+                "SELECT session_id, action_id, top FROM turn_checkpoints "
+                "WHERE status = 'ready'")}
+            undo = {r for (r,) in con.execute("SELECT undo_ref FROM session_rewinds "
+                                              "WHERE undo_ref IS NOT NULL")}
+        lane = self.lane
+        repos = [Path(w) for w in self.worktrees if not (Path(w) / ".git").is_file()]
+        repos += [lane["repo_wt"], lane["repo_proj"], lane["repo_rw"]]
+        common = {}
+
+        def common_dir(path):
+            if path not in common:
+                out = self.git("-C", path, "rev-parse", "--path-format=absolute",
+                               "--git-common-dir")
+                common[path] = str(Path(out).resolve()) if out else None
+            return common[path]
+        orphans, elsewhere, kept = [], [], []
+        total = 0
+        log = Path(self.data_dir) / "chasmd.log"
+        log_text = log.read_text(errors="replace") if log.exists() else ""
+        for repo in repos:
+            refs = self.checkpoint_refs(repo)
+            if refs is None:
+                self.anomaly("git_failed", at="for-each-ref", repo=str(repo))
+                problems += 1
+                continue
+            here = common_dir(str(repo))
+            for sid, name in refs:
+                total += 1
+                full = f"refs/chasm/checkpoints/{sid}/{name}"
+                if (sid, name) in ready:
+                    top = ready[(sid, name)]
+                    if top and Path(top).exists() and common_dir(top) != here:
+                        elsewhere.append(f"{repo.name}:{sid}/{name}")
+                    continue
+                if full in undo:
+                    continue
+                if name.startswith("undo-") and full in log_text:
+                    kept.append(f"{repo.name}:{sid}/{name}")
+                    continue
+                orphans.append(f"{repo.name}:{sid}/{name}")
+        self.count("checkpoint_refs_checked", total)
+        if kept:
+            self.journal("undo_kept_refs", refs=kept)
+        if orphans or elsewhere:
+            self.anomaly("orphaned_checkpoint_refs", refs=orphans[:20], n=len(orphans),
+                         elsewhere=elsewhere[:20])
+            problems += 1
+        return problems
+
+    def lane_check(self, idle=True):
         """At a checkpoint, with the lane idle: no worktree operation is
         left over, git and the Index agree on repo-wt's worktrees, every
         message is in its receiver's transcript once, and a fresh
@@ -2289,6 +3128,10 @@ class Soak:
                     self.anomaly("agent_message_sender_shown", to=to, nonce=m["nonce"],
                                  shown=got[0], sender=m["from"])
                     problems += 1
+        problems += self.check_delivery()
+        if idle:
+            # A step still running could be between a ref and its row.
+            problems += self.check_checkpoint_refs()
         if self.lane["editor"]:
             body = self.watch_snapshot("workspace")
             cfg = ((body or {}).get("Workspace") or {}).get("config") or {}
@@ -2429,6 +3272,96 @@ def pid_alive(pid):
     except PermissionError:
         return True
     return True
+
+
+CODEX_FIXTURE = ROOT / "crates" / "chasm-codex" / "fixtures" / "session.ndjson"
+# The recorded thread, and the IDs of turns and items, renamed per script.
+CODEX_THREAD = "01a24df0-4e49-7532-a01e-c4730af5d480"
+CODEX_IDS = re.compile(r"01a24df0-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+                       r"|(?:msg|rs)_[0-9a-f]{20,}|exec-[0-9a-f-]{36}")
+# Turns each fake-codex process plays; a lane handoff sends this many.
+CODEX_TURNS = 2
+
+
+def codex_scripts(dir, n):
+    """`script-0` … `script-<n-1>` and `script-default` for fake-codex:
+    the recorded handshake and thread start, then CODEX_TURNS turns that
+    each reply without a tool, every thread, turn and item ID new."""
+    lines = CODEX_FIXTURE.read_text().splitlines()
+    msgs = [json.loads(l) for l in lines]
+    starts = [i for i, m in enumerate(msgs)
+              if m["dir"] == "in" and m["msg"].get("method") == "turn/start"]
+    # The recording's second turn replies with one word and no tool.
+    first = starts[1]
+    end = next(i for i in range(first, len(msgs))
+               if msgs[i]["msg"].get("method") == "turn/completed")
+    head = "\n".join(lines[:starts[0]]) + "\n"
+    turn = "\n".join(lines[first:end + 1]) + "\n"
+    # The first turn stays open a while, for chasmd to die during it.
+    held = "\n".join(lines[first:end] + [json.dumps({"do": "sleep", "ms": 1500}),
+                                         lines[end]]) + "\n"
+
+    def fresh(text):
+        names = {}
+
+        def rename(m):
+            old = m.group(0)
+            if old not in names:
+                if old.startswith("exec-"):
+                    names[old] = f"exec-{uuid.uuid4()}"
+                elif "_" in old:
+                    kind, rest = old.split("_", 1)
+                    names[old] = f"{kind}_{secrets.token_hex(len(rest) // 2)}"
+                else:
+                    names[old] = str(uuid.uuid4())
+            return names[old]
+        return CODEX_IDS.sub(rename, text)
+
+    for name in [f"script-{k}" for k in range(n)] + ["script-default"]:
+        thread = str(uuid.uuid4())
+        text = head.replace(CODEX_THREAD, thread)
+        for k in range(CODEX_TURNS):
+            text += fresh((held if k == 0 else turn).replace(CODEX_THREAD, thread))
+        (dir / name).write_text(text)
+
+
+def manifest(root):
+    """A worktree's files, as {relative path: (sha256, executable)}, every
+    one but `.git`, ignored ones included; with its index and HEAD."""
+    root = Path(root)
+    files = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        if dirpath == str(root):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            filenames = [f for f in filenames if f != ".git"]
+        for name in filenames:
+            path = Path(dirpath) / name
+            rel = str(path.relative_to(root))
+            if path.is_symlink():
+                files[rel] = ("link:" + os.readlink(path), False)
+                continue
+            files[rel] = (hashlib.sha256(path.read_bytes()).hexdigest(),
+                          os.access(path, os.X_OK))
+    git = ["git", "-C", str(root)]
+    index = subprocess.run(git + ["ls-files", "--stage"], capture_output=True,
+                           text=True, check=True).stdout
+    head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    return {"files": files, "index": index, "head": head}
+
+
+def manifest_diff(want, got):
+    """What differs between two manifests, briefly."""
+    out = {}
+    for path in sorted(set(want["files"]) | set(got["files"])):
+        if want["files"].get(path) != got["files"].get(path):
+            out[path] = ("missing" if path not in got["files"] else
+                         "extra" if path not in want["files"] else "changed")
+    if want["index"] != got["index"]:
+        out[":index"] = "changed"
+    if want["head"] != got["head"]:
+        out[":HEAD"] = "changed"
+    return out
 
 
 def tail(path, n=20):
@@ -2637,11 +3570,12 @@ def main():
         die("--sessions and --worktrees must be positive, --terminals and --real not negative")
     # One shim per session and terminal; a role's selection must stay
     # under the limit with room for resumed runs' brief overlap.
-    # The integration lane adds three agents and a shell.
-    if opts.sessions + opts.terminals + (4 if opts.integration else 0) > MAX_SELECTION - 5:
+    # The integration lane adds seven agents and a shell.
+    if opts.sessions + opts.terminals + (8 if opts.integration else 0) > MAX_SELECTION - 5:
         die(f"--sessions plus --terminals must be at most {MAX_SELECTION - 5}")
     if opts.build:
-        pkgs = ["-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc"]
+        pkgs = ["-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc",
+                "-p", "chasm-codex"]
         subprocess.run(["cargo", "build", "-j", "2", "--manifest-path",
                         str(ROOT / "Cargo.toml"), *pkgs], check=True)
         if opts.app:
