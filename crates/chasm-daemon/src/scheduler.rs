@@ -289,6 +289,8 @@ struct Turn {
     wait_turn: Option<String>,
     /// The provider session of the run's finished handshake.
     ready: Option<String>,
+    /// The agent's own ID of the running turn, once it named it.
+    native: Option<String>,
 }
 
 /// How the next prompt goes into `run`, or `None` while none can.
@@ -334,6 +336,7 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
         steer_only,
         wait_turn,
         ready: live.ready_session(current).map(str::to_owned),
+        native: live.native_turn.clone(),
     }))
 }
 
@@ -1152,7 +1155,17 @@ fn prepare(
         content.insert(0, Content::Text(crate::rewind::catch_up(&items, budget)));
     }
     let ready = turn.ready.as_deref();
-    let Some(payload) = driver.prompt(&intent, prompt.action, &content, ready) else {
+    let payload = match turn.steer_only {
+        true => driver.steer(
+            &intent,
+            prompt.action,
+            &content,
+            ready,
+            turn.native.as_deref(),
+        ),
+        false => driver.prompt(&intent, prompt.action, &content, ready),
+    };
+    let Some(payload) = payload else {
         return Ok(None);
     };
     Ok(Some(Prepared {

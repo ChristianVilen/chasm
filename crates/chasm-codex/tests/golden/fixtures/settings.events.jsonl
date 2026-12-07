@@ -11,6 +11,7 @@
 {"at":"out:7322","event":{"ChoiceAnswered":{}}}
 {"at":"in:8","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-305"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:8","event":{"ItemCompleted":{"item":{"at_ms":7322,"body":{"UserMessage":{"text":"Reply with one word: pong."}},"id":"user:1-chasm-turn-305","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:8035","event":{"TurnNamed":{"native":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","turn":{"n":1,"run":1}}}}
 {"at":"out:10119","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:10119","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0"}}}
 {"at":"out:11251","event":{"ItemCompleted":{"item":{"at_ms":10119,"body":{"AssistantText":{"text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
@@ -19,6 +20,7 @@
 {"at":"out:12655","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"in:9","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-3407"}},"turn":{"n":2,"run":1}}}}
 {"at":"in:9","event":{"ItemCompleted":{"item":{"at_ms":12655,"body":{"UserMessage":{"text":"Write a 600-word essay about rivers. Do not use any tools."}},"id":"user:1-chasm-turn-3407","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:13263","event":{"TurnNamed":{"native":"01a24df5-bc9c-7040-9dc3-75f654bf9182","turn":{"n":2,"run":1}}}}
 {"at":"out:16160","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:16160","event":{"ItemDelta":{"delta":{"Text":{"text":"A"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}
 {"at":"out:16412","event":{"ItemDelta":{"delta":{"Text":{"text":" river"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}

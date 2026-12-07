@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use chasm_model::{
     AlwaysOffer, CanonicalEvent, Delta, Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus,
-    ModelOption, RawJson, Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome,
-    RunSeq, ScopeId, SpoolFile, SpoolPos, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome,
-    UsageSnapshot,
+    ModelOption, Question, QuestionOption, RawJson, Request, RequestId, Resolution, RunEvidence,
+    RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, ToolOutcome, ToolResult,
+    TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -44,6 +44,9 @@ pub struct CodexMapper {
     models: Option<Vec<ModelOption>>,
     turns: u32,
     turn: Option<TurnId>,
+    /// The turns Codex's running turn is to chasm: its prompt's, then one
+    /// per prompt steering it.
+    chain: Vec<TurnId>,
     /// Codex's ID of the turn running, once it names it.
     native_turn: Option<String>,
     /// chasm's requests awaiting Codex's response, by their JSON IDs.
@@ -74,6 +77,7 @@ enum Call {
     Models,
     Open,
     Turn { turn: TurnId },
+    Steer { turn: TurnId },
     SetModel { model: String },
     SetEffort { effort: String },
     Other,
@@ -161,6 +165,7 @@ impl CodexMapper {
             models: None,
             turns: 0,
             turn: None,
+            chain: Vec::new(),
             native_turn: None,
             calls: HashMap::new(),
             totals: Totals::default(),
@@ -220,7 +225,8 @@ impl CodexMapper {
             "skills/extraRoots/set" => Call::Skills,
             "model/list" => Call::Models,
             "thread/start" | "thread/resume" => Call::Open,
-            "turn/start" => self.prompt(msg, at_ms, out),
+            "turn/start" => self.prompt(msg, false, at_ms, out),
+            "turn/steer" => self.prompt(msg, true, at_ms, out),
             "thread/settings/update" => {
                 let params = &msg["params"];
                 match (params["model"].as_str(), params["effort"].as_str()) {
@@ -238,17 +244,26 @@ impl CodexMapper {
         self.calls.insert(id, call);
     }
 
-    /// A turn chasm started: the prompt's turn.
-    fn prompt(&mut self, msg: &Value, at_ms: i64, out: &mut Vec<CanonicalEvent>) -> Call {
+    /// A turn chasm started: the prompt's turn. Or a prompt joining the
+    /// running turn (`steer`), which continues as the prompt's.
+    fn prompt(
+        &mut self,
+        msg: &Value,
+        steer: bool,
+        at_ms: i64,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> Call {
         let action = wire::turn_action(msg);
         let id = msg["id"].as_str().unwrap_or_default();
-        let turn = self.start_turn(
-            TurnCause::Prompt {
+        let steer = steer && self.turn.is_some();
+        let cause = match steer {
+            true => TurnCause::Steer { action },
+            false => TurnCause::Prompt {
                 action,
                 message: Some(id.to_owned()),
             },
-            out,
-        );
+        };
+        let turn = self.start_turn(cause, out);
         let text = msg["params"]["input"]
             .as_array()
             .into_iter()
@@ -277,7 +292,10 @@ impl CodexMapper {
                 },
             },
         });
-        Call::Turn { turn }
+        match steer {
+            true => Call::Steer { turn },
+            false => Call::Turn { turn },
+        }
     }
 
     /// chasm's answer to Codex's request `id`.
@@ -322,8 +340,19 @@ impl CodexMapper {
             }
             (Call::Open, None) => self.thread(result, out),
             (Call::Turn { turn }, None) => {
-                if self.turn == Some(turn) && self.native_turn.is_none() {
-                    self.native_turn = result["turn"]["id"].as_str().map(str::to_owned);
+                if self.turn == Some(turn) {
+                    self.name_turn(result["turn"]["id"].as_str(), out);
+                }
+            }
+            (Call::Steer { .. }, None) => {}
+            (Call::Steer { turn }, Some(e)) => {
+                let message = format!("Codex didn't take the prompt: {e}");
+                // A prompt that was to steer a turn which had ended has
+                // no turn of Codex's.
+                if self.turn == Some(turn) && self.chain.len() == 1 {
+                    self.end_turn(TurnOutcome::Error { message }, out);
+                } else {
+                    self.notice(message, out);
                 }
             }
             (Call::Turn { turn }, Some(e)) => {
@@ -399,9 +428,7 @@ impl CodexMapper {
         match msg["method"].as_str().unwrap_or_default() {
             "turn/started" => {
                 self.ensure_turn(out);
-                if self.native_turn.is_none() {
-                    self.native_turn = params["turn"]["id"].as_str().map(str::to_owned);
-                }
+                self.name_turn(params["turn"]["id"].as_str(), out);
             }
             "turn/completed" => self.turn_completed(&params["turn"], out),
             "item/started" => self.item_started(&params["item"], at, out),
@@ -859,6 +886,13 @@ impl CodexMapper {
                     options: None,
                 }
             }
+            "item/tool/requestUserInput" => match questions(&params["questions"]) {
+                Some(questions) => Request::Question { questions },
+                None => Request::Unsupported {
+                    subtype: method.to_owned(),
+                    raw: raw_json(at.bytes),
+                },
+            },
             _ => Request::Unsupported {
                 subtype: method.to_owned(),
                 raw: raw_json(at.bytes),
@@ -1014,7 +1048,8 @@ impl CodexMapper {
     }
 
     fn start_turn(&mut self, cause: TurnCause, out: &mut Vec<CanonicalEvent>) -> TurnId {
-        if self.turn.is_some() {
+        let steer = matches!(cause, TurnCause::Steer { .. });
+        if self.turn.is_some() && !steer {
             // Codex queues a turn started while one runs; the one running
             // gives way to it in chasm's view.
             self.end_turn(TurnOutcome::Completed {}, out);
@@ -1025,11 +1060,33 @@ impl CodexMapper {
             n: self.turns,
         };
         self.turn = Some(turn);
-        self.native_turn = None;
-        self.turn_base = self.totals;
-        self.failure = None;
+        self.chain.push(turn);
         out.push(CanonicalEvent::TurnStarted { turn, cause });
+        if steer {
+            // Codex's turn goes on as this one.
+            if let Some(native) = self.native_turn.clone() {
+                out.push(CanonicalEvent::TurnNamed { turn, native });
+            }
+        } else {
+            self.native_turn = None;
+            self.turn_base = self.totals;
+            self.failure = None;
+        }
         turn
+    }
+
+    /// Codex named its running turn `native`.
+    fn name_turn(&mut self, native: Option<&str>, out: &mut Vec<CanonicalEvent>) {
+        let (Some(turn), Some(native)) = (self.turn, native.filter(|n| !n.is_empty())) else {
+            return;
+        };
+        if self.native_turn.is_none() {
+            self.native_turn = Some(native.to_owned());
+            out.push(CanonicalEvent::TurnNamed {
+                turn,
+                native: native.to_owned(),
+            });
+        }
     }
 
     /// Ends the running turn as `outcome`. A tool still running won't
@@ -1057,8 +1114,12 @@ impl CodexMapper {
         }
         // A turn's tools end with it.
         self.tools.clear();
-        if let Some(turn) = self.turn.take() {
-            out.push(CanonicalEvent::TurnEnded { turn, outcome });
+        self.turn = None;
+        for turn in std::mem::take(&mut self.chain) {
+            out.push(CanonicalEvent::TurnEnded {
+                turn,
+                outcome: outcome.clone(),
+            });
         }
         self.native_turn = None;
         self.failure = None;
@@ -1119,6 +1180,45 @@ fn raw_json(line: &[u8]) -> RawJson {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
     let text = String::from_utf8(line.to_vec()).expect("serde_json parsed it, so it is UTF-8");
     RawJson(RawValue::from_string(text).expect("serde_json parsed it"))
+}
+
+/// Codex's questions for the user as chasm's, each with Codex's ID, its
+/// options picked one at a time. `None` for a secret one, whose answer
+/// would stay in the transcript, or one without an ID.
+fn questions(asked: &Value) -> Option<Vec<Question>> {
+    let asked = asked.as_array().filter(|a| !a.is_empty())?;
+    asked
+        .iter()
+        .map(|q| {
+            if q["isSecret"] == true {
+                return None;
+            }
+            let options = q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|o| {
+                    Some(QuestionOption {
+                        label: o["label"].as_str()?.to_owned(),
+                        description: o["description"]
+                            .as_str()
+                            .filter(|d| !d.is_empty())
+                            .map(str::to_owned),
+                    })
+                })
+                .collect();
+            Some(Question {
+                id: Some(q["id"].as_str().filter(|id| !id.is_empty())?.to_owned()),
+                question: q["question"].as_str()?.to_owned(),
+                header: q["header"]
+                    .as_str()
+                    .filter(|h| !h.is_empty())
+                    .map(str::to_owned),
+                options,
+                multi_select: false,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

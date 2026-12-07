@@ -702,7 +702,13 @@ mod tests {
             ) -> Option<Vec<u8>> {
                 unimplemented!()
             }
-            fn interrupt(&self, _: &str, _: &TurnCause, _: Option<&str>) -> Option<Vec<u8>> {
+            fn interrupt(
+                &self,
+                _: &str,
+                _: &TurnCause,
+                _: Option<&str>,
+                _: Option<&str>,
+            ) -> Option<Vec<u8>> {
                 unimplemented!()
             }
             fn stop_task(&self, _: &str, _: &TaskId) -> Option<Vec<u8>> {

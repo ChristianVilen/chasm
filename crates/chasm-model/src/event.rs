@@ -27,6 +27,12 @@ pub enum CanonicalEvent {
         turn: TurnId,
         cause: TurnCause,
     },
+    /// The agent's own ID of running turn `turn`, for an agent whose
+    /// interrupts and steers name the turn they are for.
+    TurnNamed {
+        turn: TurnId,
+        native: String,
+    },
     ItemStarted {
         id: ItemId,
         kind: ItemKind,
@@ -310,6 +316,10 @@ pub struct PermissionRule {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Question {
+    /// The agent's ID of the question, for an agent that takes answers by
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,

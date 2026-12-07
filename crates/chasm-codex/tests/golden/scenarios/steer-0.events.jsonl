@@ -1,0 +1,19 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
+{"at":"out:279","event":{"Models":{"models":[{"efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol"},{"efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra"},{"efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra"}]}}}
+{"at":"out:4055","event":{"RunStarted":{"provider_session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","run":1}}}
+{"at":"out:4055","event":{"Handshake":{"stage":{"Ready":{"session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}}}
+{"at":"out:4055","event":{"Context":{"model":"gpt-6-astra"}}}
+{"at":"out:4055","event":{"Effort":{"effort":"xhigh"}}}
+{"at":"in:6","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:6","event":{"ItemCompleted":{"item":{"at_ms":5405,"body":{"UserMessage":{"text":"Pick a colour."}},"id":"user:1-chasm-turn","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6401","event":{"TurnNamed":{"native":"01a24e00-0000-7000-8000-000000000001","turn":{"n":1,"run":1}}}}
+{"at":"in:7","event":{"TurnStarted":{"cause":{"Steer":{}},"turn":{"n":2,"run":1}}}}
+{"at":"in:7","event":{"TurnNamed":{"native":"01a24e00-0000-7000-8000-000000000001","turn":{"n":2,"run":1}}}}
+{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":6530,"body":{"UserMessage":{"text":"Make it teal."}},"id":"user:1-chasm-steer","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:7008","event":{"ItemStarted":{"id":"msg:1:msg_s1:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:7008","event":{"ItemDelta":{"delta":{"Text":{"text":"Teal it is."}},"id":"msg:1:msg_s1:0"}}}
+{"at":"out:7194","event":{"ItemCompleted":{"item":{"at_ms":7008,"body":{"AssistantText":{"text":"Teal it is."}},"id":"msg:1:msg_s1:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:7420","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:7420","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

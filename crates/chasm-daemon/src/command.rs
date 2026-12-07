@@ -1218,7 +1218,8 @@ fn decide(
             };
             let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
             let ready = live.ready_session(turn.run);
-            let Some(stop) = driver.interrupt(&intent, cause, ready) else {
+            let native = live.native_turn.as_deref();
+            let Some(stop) = driver.interrupt(&intent, cause, ready, native) else {
                 return Ok(rejected(Rejection::RunUnavailable {}));
             };
             // An agent that would keep waiting on its requests is told no

@@ -17,7 +17,7 @@ use chasm_codex::scenario::{self, SCENARIOS, Step};
 use chasm_model::reducer::{Evidence, ItemChange, State};
 use chasm_model::{
     CanonicalEvent, Item, ItemBody, LiveState, Notice, Request, Resolution, RunEvidence, RunMapper,
-    RunOutcome, RunSeq, SpoolFile, SpoolPos, ToolKind, ToolOutcome, TurnOutcome,
+    RunOutcome, RunSeq, SpoolFile, SpoolPos, ToolKind, ToolOutcome, TurnCause, TurnOutcome,
 };
 use serde_json::{Value, json};
 
@@ -539,7 +539,7 @@ fn each_scenario_shows_what_it_is_for() {
     let [Request::Unsupported { subtype, .. }] = &p.requests()[..] else {
         panic!("{:?}", p.requests());
     };
-    assert_eq!(subtype, "item/tool/requestUserInput");
+    assert_eq!(subtype, "mcpServer/elicitation/request");
     assert_eq!(p.resolutions(), [&Resolution::Refused {}]);
     let raws = p
         .events
@@ -549,4 +549,43 @@ fn each_scenario_shows_what_it_is_for() {
     assert_eq!(raws, 1);
     assert_eq!(p.texts(), ["Teal."]);
     assert_eq!(p.turn_ends(), [completed()]);
+
+    // Codex's question for the user is a question card, answered by its
+    // ID.
+    let p = play("question");
+    let [Request::Question { questions }] = &p.requests()[..] else {
+        panic!("{:?}", p.requests());
+    };
+    assert_eq!(questions[0].id.as_deref(), Some("colour"));
+    assert_eq!(questions[0].options[0].label, "Teal");
+    assert_eq!(p.resolutions(), [&Resolution::Answered { action: None }]);
+    assert_eq!(p.texts(), ["Teal."]);
+
+    // A prompt steering the running turn continues it as its own turn
+    // of chasm's, under Codex's same turn; both end with it.
+    let p = play("steer");
+    let named: Vec<_> = p
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::TurnNamed { turn, native } => Some((turn.n, native.as_str())),
+            _ => None,
+        })
+        .collect();
+    let codex_turn = "01a24e00-0000-7000-8000-000000000001";
+    assert_eq!(named, [(1, codex_turn), (2, codex_turn)]);
+    let causes: Vec<_> = p
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::TurnStarted { cause, .. } => Some(cause.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(
+        causes[..],
+        [TurnCause::Prompt { .. }, TurnCause::Steer { .. }]
+    ));
+    assert_eq!(p.turn_ends(), [completed(), completed()]);
+    assert_eq!(p.texts(), ["Teal it is."]);
 }

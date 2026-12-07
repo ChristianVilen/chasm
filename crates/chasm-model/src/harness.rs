@@ -97,10 +97,10 @@ impl Harness {
             },
             Self::Codex => HarnessCaps {
                 deny_message: false,
-                question_free_text: false,
+                question_free_text: true,
                 question_multi_select: false,
-                interrupt_turn_scoped: false,
-                steer: false,
+                interrupt_turn_scoped: true,
+                steer: true,
                 stop_task: false,
                 subagent_items: false,
                 context_split: false,

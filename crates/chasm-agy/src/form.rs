@@ -51,6 +51,7 @@ pub fn questions(params: &Value) -> Option<Vec<Question>> {
             return None;
         }
         questions.push(Question {
+            id: None,
             question: field["title"].as_str()?.to_owned(),
             header: None,
             options,

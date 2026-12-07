@@ -7,6 +7,7 @@
 {"at":"out:4055","event":{"Effort":{"effort":"xhigh"}}}
 {"at":"in:6","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-333"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:6","event":{"ItemCompleted":{"item":{"at_ms":5405,"body":{"UserMessage":{"text":"Run the shell command `touch b.txt` in the current directory, then reply with one word: done."}},"id":"user:1-chasm-turn-333","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6627","event":{"TurnNamed":{"native":"01a24def-bd68-7f82-aff2-697e51e869af","turn":{"n":1,"run":1}}}}
 {"at":"out:8843","event":{"ItemStarted":{"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:8843","event":{"ItemDelta":{"delta":{"Text":{"text":"I"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
 {"at":"out:9095","event":{"ItemDelta":{"delta":{"Text":{"text":"’ll"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}

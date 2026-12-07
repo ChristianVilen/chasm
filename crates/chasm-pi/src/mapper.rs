@@ -752,6 +752,7 @@ impl PiMapper {
         let text = |key: &str| msg[key].as_str().unwrap_or_default().to_owned();
         let question = |options: Vec<QuestionOption>, question: String| Request::Question {
             questions: vec![Question {
+                id: None,
                 question,
                 header: None,
                 options,

@@ -86,15 +86,9 @@ pub fn open(
     out
 }
 
-/// A turn of `texts` and `images` (`(media type, base64 data)`) in
-/// thread `thread`, for chasm action `action`.
-pub fn turn(
-    id: &str,
-    thread: &str,
-    action: ActionId,
-    texts: &[&str],
-    images: &[(&str, &str)],
-) -> Value {
+/// A prompt's input: `texts`, then `images` (`(media type, base64
+/// data)`).
+pub fn input(texts: &[&str], images: &[(&str, &str)]) -> Vec<Value> {
     let mut input: Vec<Value> = texts
         .iter()
         .map(|text| json!({"type": "text", "text": text}))
@@ -104,6 +98,11 @@ pub fn turn(
             |(mime, data)| json!({"type": "image", "url": format!("data:{mime};base64,{data}")}),
         ),
     );
+    input
+}
+
+/// A turn of `input` in thread `thread`, for chasm action `action`.
+pub fn turn(id: &str, thread: &str, action: ActionId, input: Vec<Value>) -> Value {
     json!({
         "id": id,
         "method": "turn/start",
@@ -115,15 +114,30 @@ pub fn turn(
     })
 }
 
+/// `input` joining turn `turn` of `thread`, for chasm action `action`.
+/// Codex refuses it once `turn` isn't the one running.
+pub fn steer(id: &str, thread: &str, turn: &str, action: ActionId, input: Vec<Value>) -> Value {
+    json!({
+        "id": id,
+        "method": "turn/steer",
+        "params": {
+            "threadId": thread,
+            "expectedTurnId": turn,
+            "input": input,
+            "clientUserMessageId": action.to_string(),
+        },
+    })
+}
+
 /// The chasm action a turn chasm wrote carries.
 pub fn turn_action(msg: &Value) -> Option<ActionId> {
     msg["params"]["clientUserMessageId"].as_str()?.parse().ok()
 }
 
-/// Stops whatever turn of `thread` runs when Codex reads it: an empty
-/// turn ID names none in particular.
-pub fn interrupt(id: &str, thread: &str) -> Value {
-    json!({"id": id, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": ""}})
+/// Stops turn `turn` of `thread`. An empty `turn` stops the one starting,
+/// which Codex hasn't named yet.
+pub fn interrupt(id: &str, thread: &str, turn: &str) -> Value {
+    json!({"id": id, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}})
 }
 
 /// Switches `thread`'s model for its next turns.
@@ -168,7 +182,7 @@ mod tests {
     #[test]
     fn a_turn_names_its_action_and_inlines_images() {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-        let msg = turn("t", "T", action, &["hi"], &[("image/png", "AAAA")]);
+        let msg = turn("t", "T", action, input(&["hi"], &[("image/png", "AAAA")]));
         assert_eq!(turn_action(&msg), Some(action));
         assert_eq!(
             msg["params"]["input"],

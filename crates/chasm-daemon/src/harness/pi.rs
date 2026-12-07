@@ -193,6 +193,7 @@ impl HarnessDriver for Pi {
         intent: &str,
         _cause: &TurnCause,
         session: Option<&str>,
+        _turn: Option<&str>,
     ) -> Option<Vec<u8>> {
         session?;
         Some(wire::interrupt(&rpc_id(intent)))
@@ -633,6 +634,7 @@ mod tests {
 
     fn question(options: &[&str]) -> (Request, Vec<Question>) {
         let questions = vec![Question {
+            id: None,
             question: "Q".into(),
             header: None,
             options: options

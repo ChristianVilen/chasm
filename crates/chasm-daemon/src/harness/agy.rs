@@ -178,6 +178,7 @@ impl HarnessDriver for Agy {
         _intent: &str,
         _cause: &TurnCause,
         session: Option<&str>,
+        _turn: Option<&str>,
     ) -> Option<Vec<u8>> {
         Some(wire::cancel(session?).to_line())
     }
@@ -558,9 +559,9 @@ mod tests {
                 {"type": "text", "text": "hi"},
             ])
         );
-        assert_eq!(Agy.interrupt("i", &TurnCause::Resume {}, None), None);
+        assert_eq!(Agy.interrupt("i", &TurnCause::Resume {}, None, None), None);
         let cancel = parse(
-            &Agy.interrupt("i", &TurnCause::Resume {}, Some("S"))
+            &Agy.interrupt("i", &TurnCause::Resume {}, Some("S"), None)
                 .unwrap(),
         );
         assert_eq!(
@@ -644,12 +645,14 @@ mod tests {
         };
         let questions = vec![
             Question {
+                id: None,
                 question: "Red or blue?".into(),
                 header: None,
                 options: vec![option("Red"), option("Blue")],
                 multi_select: false,
             },
             Question {
+                id: None,
                 question: "Pets?".into(),
                 header: None,
                 options: vec![option("Cats"), option("Dogs")],

@@ -25,7 +25,7 @@ use chasm_model::{
     TurnCause,
 };
 use rusqlite::{Connection, OptionalExtension};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Choice, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id};
 use crate::Shared;
@@ -167,30 +167,46 @@ impl HarnessDriver for Codex {
         session: Option<&str>,
     ) -> Option<Vec<u8>> {
         let thread = session?;
-        let mut texts = Vec::new();
-        let mut images = Vec::new();
-        for part in content {
-            match part {
-                Content::Text(t) => texts.push(t.as_str()),
-                Content::Image { media_type, data } => {
-                    images.push((media_type.as_str(), data.as_str()));
-                }
-            }
-        }
-        let msg = wire::turn(&rpc_id(intent), thread, action, &texts, &images);
+        let input = wire::input(&texts(content), &images(content));
+        Some(wire::line(&wire::turn(
+            &rpc_id(intent),
+            thread,
+            action,
+            input,
+        )))
+    }
+
+    /// Codex takes a prompt into the turn it names, which it must have
+    /// named first.
+    fn steer(
+        &self,
+        intent: &str,
+        action: ActionId,
+        content: &[Content],
+        session: Option<&str>,
+        turn: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        let (thread, turn) = (session?, turn?);
+        let input = wire::input(&texts(content), &images(content));
+        let msg = wire::steer(&rpc_id(intent), thread, turn, action, input);
         Some(wire::line(&msg))
     }
 
-    /// Codex's `turn/interrupt` without a turn ID stops whatever turn of
-    /// the thread runs when Codex reads it.
+    /// Codex stops the turn named, and answers once it has; before Codex
+    /// names it, an interrupt stops the turn starting.
     fn interrupt(
         &self,
         intent: &str,
         _cause: &TurnCause,
         session: Option<&str>,
+        turn: Option<&str>,
     ) -> Option<Vec<u8>> {
         let thread = session?;
-        Some(wire::line(&wire::interrupt(&rpc_id(intent), thread)))
+        Some(wire::line(&wire::interrupt(
+            &rpc_id(intent),
+            thread,
+            turn.unwrap_or_default(),
+        )))
     }
 
     fn stop_task(&self, _intent: &str, _task: &TaskId) -> Option<Vec<u8>> {
@@ -228,8 +244,10 @@ impl HarnessDriver for Codex {
 
     /// An approval takes Codex's decision: `accept`, `acceptForSession`
     /// when the card offered it, `decline`, which lets the turn go on
-    /// without the call, or `cancel`, which ends the turn. Codex's other
-    /// requests are refused as methods chasm doesn't serve.
+    /// without the call, or `cancel`, which ends the turn. A question's
+    /// answers go by Codex's question IDs, the labels picked then any
+    /// text. Codex's other requests are refused as methods chasm doesn't
+    /// serve.
     fn reply(&self, provider: &str, req: &Request, reply: Reply<'_>) -> Option<Vec<u8>> {
         let id = wire::request_id(provider)?;
         let msg = match (req, reply) {
@@ -245,6 +263,22 @@ impl HarnessDriver for Codex {
             }
             (Request::Approval { .. }, Reply::Deny { .. }) => wire::decide(&id, "decline"),
             (Request::Approval { .. }, Reply::Refuse) => wire::decide(&id, "cancel"),
+            (Request::Question { questions }, Reply::Answer { answers, .. }) => {
+                let mut by_id = serde_json::Map::new();
+                for question in questions {
+                    let id = question.id.clone()?;
+                    let picked = answers
+                        .iter()
+                        .find(|a| a.question == question.question)
+                        .map(|a| {
+                            let text = a.text.iter().filter(|t| !t.trim().is_empty());
+                            a.labels.iter().chain(text).cloned().collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    by_id.insert(id, json!({"answers": picked}));
+                }
+                json!({"id": id, "result": {"answers": by_id}})
+            }
             (_, Reply::Refuse) => {
                 let method = match req {
                     Request::Unsupported { subtype, .. } => subtype.as_str(),
@@ -348,6 +382,28 @@ impl HarnessDriver for Codex {
     fn observer(&self) -> Option<Box<dyn Observer>> {
         Some(Box::new(Names::default()))
     }
+}
+
+/// A prompt's texts, in order.
+fn texts(content: &[Content]) -> Vec<&str> {
+    content
+        .iter()
+        .filter_map(|part| match part {
+            Content::Text(t) => Some(t.as_str()),
+            Content::Image { .. } => None,
+        })
+        .collect()
+}
+
+/// A prompt's images, as `(media type, base64 data)`.
+fn images(content: &[Content]) -> Vec<(&str, &str)> {
+    content
+        .iter()
+        .filter_map(|part| match part {
+            Content::Image { media_type, data } => Some((media_type.as_str(), data.as_str())),
+            Content::Text(_) => None,
+        })
+        .collect()
 }
 
 /// Codex's home: `CODEX_HOME`, else `~/.codex`.
@@ -499,8 +555,6 @@ fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
     use crate::harness::ForkAt;
 
@@ -646,7 +700,7 @@ mod tests {
             "cancel"
         );
         let unsupported = Request::Unsupported {
-            subtype: "item/tool/requestUserInput".into(),
+            subtype: "mcpServer/elicitation/request".into(),
             raw: chasm_model::RawJson(serde_json::value::to_raw_value(&json!({})).unwrap()),
         };
         let refused = reply("\"q\"", &unsupported, Reply::Refuse).unwrap();
@@ -680,12 +734,80 @@ mod tests {
                 .choose("i", Choice::Mode(chasm_model::AgentMode::Plan), Some(THREAD))
                 .is_none()
         );
-        let interrupt = parse(
-            &Codex
-                .interrupt("i", &TurnCause::Resume {}, Some(THREAD))
-                .unwrap(),
+        let interrupt = |turn| {
+            parse(
+                &Codex
+                    .interrupt("i", &TurnCause::Resume {}, Some(THREAD), turn)
+                    .unwrap(),
+            )
+            .remove(0)
+        };
+        assert_eq!(interrupt(Some("t1"))["params"]["turnId"], "t1");
+        assert_eq!(interrupt(None)["params"]["turnId"], "");
+    }
+
+    #[test]
+    fn a_steer_joins_the_turn_codex_named() {
+        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let content = [Content::Text("also".into())];
+        assert!(
+            Codex
+                .steer("i", action, &content, Some(THREAD), None)
+                .is_none()
         );
-        assert_eq!(interrupt[0]["method"], "turn/interrupt");
+        let msg = parse(
+            &Codex
+                .steer("i", action, &content, Some(THREAD), Some("t1"))
+                .unwrap(),
+        )
+        .remove(0);
+        assert_eq!(msg["method"], "turn/steer");
+        assert_eq!(msg["params"]["expectedTurnId"], "t1");
+        assert_eq!(msg["params"]["clientUserMessageId"], action.to_string());
+        assert_eq!(msg["params"]["input"][0]["text"], "also");
+    }
+
+    #[test]
+    fn answers_go_by_codex_s_question_ids() {
+        let question = |id: &str, q: &str| chasm_model::Question {
+            id: Some(id.into()),
+            question: q.into(),
+            header: None,
+            options: vec![],
+            multi_select: false,
+        };
+        let questions = vec![question("colour", "Which colour?"), question("why", "Why?")];
+        let req = Request::Question {
+            questions: questions.clone(),
+        };
+        let answers = vec![
+            chasm_protocol::QuestionAnswer {
+                question: "Which colour?".into(),
+                labels: vec!["Teal".into()],
+                text: None,
+            },
+            chasm_protocol::QuestionAnswer {
+                question: "Why?".into(),
+                labels: vec![],
+                text: Some("calm".into()),
+            },
+        ];
+        let line = Codex
+            .reply(
+                "7",
+                &req,
+                Reply::Answer {
+                    questions: &questions,
+                    answers: &answers,
+                },
+            )
+            .unwrap();
+        let msg = parse(&line).remove(0);
+        assert_eq!(msg["id"], 7);
+        assert_eq!(
+            msg["result"]["answers"],
+            json!({"colour": {"answers": ["Teal"]}, "why": {"answers": ["calm"]}})
+        );
     }
 
     #[test]

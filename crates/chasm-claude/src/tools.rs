@@ -214,6 +214,7 @@ pub fn questions(input: &Value) -> Option<Vec<Question>> {
         .iter()
         .map(|question| {
             Some(Question {
+                id: None,
                 question: question["question"].as_str()?.to_owned(),
                 header: question["header"].as_str().map(str::to_owned),
                 options: question["options"]

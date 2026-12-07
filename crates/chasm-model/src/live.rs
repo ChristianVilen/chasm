@@ -36,6 +36,10 @@ pub struct LiveState {
     /// The provider session the latest run reported; a resume continues it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_session: Option<String>,
+    /// The agent's own ID of the running turn, once it named it
+    /// ([`CanonicalEvent::TurnNamed`](crate::CanonicalEvent::TurnNamed)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_turn: Option<String>,
     /// The handshake of the run that reported it last, for a harness with
     /// one: a run whose number it doesn't carry hasn't got past sending it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -93,6 +93,7 @@ impl HarnessDriver for Claude {
         intent: &str,
         cause: &TurnCause,
         _session: Option<&str>,
+        _turn: Option<&str>,
     ) -> Option<Vec<u8>> {
         Some(control_request(intent, interrupt_request(cause)))
     }
@@ -526,6 +527,7 @@ mod tests {
             description: description.map(Into::into),
         };
         let questions = [chasm_model::Question {
+            id: None,
             question: "Which color do you prefer?".into(),
             header: Some("Color".into()),
             options: vec![option("Red", Some("warm")), option("Blue", None)],

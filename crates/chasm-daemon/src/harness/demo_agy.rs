@@ -187,8 +187,14 @@ impl HarnessDriver for DemoAgy {
         Claude.prompt(intent, action, content, session)
     }
 
-    fn interrupt(&self, intent: &str, cause: &TurnCause, session: Option<&str>) -> Option<Vec<u8>> {
-        Claude.interrupt(intent, cause, session)
+    fn interrupt(
+        &self,
+        intent: &str,
+        cause: &TurnCause,
+        session: Option<&str>,
+        turn: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        Claude.interrupt(intent, cause, session, turn)
     }
 
     fn stop_task(&self, _: &str, _: &TaskId) -> Option<Vec<u8>> {

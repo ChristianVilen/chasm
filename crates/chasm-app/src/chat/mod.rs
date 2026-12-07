@@ -1638,6 +1638,7 @@ pub(crate) mod tests {
             .iter()
             .enumerate()
             .map(|(qi, &(n, multi_select))| chasm_model::Question {
+                id: None,
                 question: format!("q{qi}"),
                 header: None,
                 options: (0..n)

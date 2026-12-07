@@ -100,11 +100,32 @@ pub(crate) trait HarnessDriver: Sync {
         session: Option<&str>,
     ) -> Option<Vec<u8>>;
 
+    /// The write of a prompt joining the running turn, which the agent
+    /// named `turn` if it did; as [`HarnessDriver::prompt`] otherwise.
+    /// `None` while it can't go yet.
+    fn steer(
+        &self,
+        intent: &str,
+        action: ActionId,
+        content: &[Content],
+        session: Option<&str>,
+        _turn: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        self.prompt(intent, action, content, session)
+    }
+
     /// The write interrupting the running turn, started by `cause`, in the
-    /// agent's session `session` as for [`HarnessDriver::prompt`]. `intent`
-    /// is the outbox intent that carries it, so writing it again is the
-    /// same request. `None` if the run can't take one.
-    fn interrupt(&self, intent: &str, cause: &TurnCause, session: Option<&str>) -> Option<Vec<u8>>;
+    /// agent's session `session` as for [`HarnessDriver::prompt`]; `turn`
+    /// is the agent's own ID of it, once it named it. `intent` is the
+    /// outbox intent that carries it, so writing it again is the same
+    /// request. `None` if the run can't take one.
+    fn interrupt(
+        &self,
+        intent: &str,
+        cause: &TurnCause,
+        session: Option<&str>,
+        turn: Option<&str>,
+    ) -> Option<Vec<u8>>;
 
     /// Whether an interrupt leaves the agent waiting on the requests it
     /// has open, so chasm refuses them in the same write: an agent waiting

@@ -293,7 +293,7 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
         &mut app,
         session,
         "Write a 600-word essay about rivers. Do not use any tools.",
-        SendMode::Steer,
+        SendMode::Queue,
     );
     wait_until("the second turn to stream", || {
         let state = live.live_state(&session_id);
@@ -325,6 +325,11 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
     );
     assert_eq!(writes[6]["params"]["model"], "gpt-6.2-sol");
     assert_eq!(writes[7]["params"]["effort"], "low");
+    // The interrupt names the turn Codex started for the essay.
+    assert_eq!(
+        writes[9]["params"]["turnId"],
+        "01a24df5-bc9c-7040-9dc3-75f654bf9182"
+    );
     // Nothing went into the first turn.
     let first_ended = out_end(&live, &session_id, "1", |m| m["method"] == "turn/completed");
     assert!(at[6] >= first_ended);
@@ -354,6 +359,78 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
 
 /// A request chasm doesn't serve, a question Codex asks of the user, is
 /// refused, and the turn goes on without it.
+/// A prompt sent as a steer while Codex's turn runs joins that turn,
+/// once Codex has named it.
+#[test]
+fn a_steer_joins_the_turn_codex_runs() {
+    let live = Live::codex(&scripts("steer"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Pick a colour.");
+    wait_until("Codex to name its turn", || {
+        live.live_state(&session_id).native_turn.is_some()
+    });
+    send_as(&mut app, session, "Make it teal.", SendMode::Steer);
+    wait_turn(&live, &session_id, RunSeq(1), 2);
+    let writes = written(&live, &session_id, "1");
+    let steer = writes
+        .iter()
+        .find(|w| w["method"] == "turn/steer")
+        .expect("a steer");
+    assert_eq!(
+        steer["params"]["expectedTurnId"],
+        "01a24e00-0000-7000-8000-000000000001"
+    );
+    assert_eq!(steer["params"]["input"][0]["text"], "Make it teal.");
+    assert_eq!(
+        writes
+            .iter()
+            .filter(|w| w["method"] == "turn/start")
+            .count(),
+        1
+    );
+    let said = texts(&live.timeline(&session_id));
+    assert!(
+        said.contains(&("user".to_owned(), "Make it teal.".to_owned())),
+        "{said:?}"
+    );
+    assert_eq!(said.last().unwrap().1, "Teal it is.");
+}
+
+/// Codex's question for the user opens a question card, and the answer
+/// goes back by the question's ID.
+#[test]
+fn a_question_codex_asks_is_answered() {
+    let live = Live::codex(&scripts("question"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Ask me which colour.");
+    let open = wait_request(&live, &session_id);
+    let Request::Question { questions } = &open.req else {
+        panic!("{open:?}");
+    };
+    assert_eq!(questions[0].question, "Which colour?");
+    done(app.act(Action::Answer {
+        session,
+        request: open.id.clone(),
+        answers: vec![chasm_protocol::QuestionAnswer {
+            question: questions[0].question.clone(),
+            labels: vec!["Teal".into()],
+            text: None,
+        }],
+    }));
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let writes = written(&live, &session_id, "1");
+    let answer = writes.iter().find(|w| w["id"] == 7).expect("an answer");
+    assert_eq!(answer["result"]["answers"]["colour"]["answers"][0], "Teal");
+    assert_eq!(
+        texts(&live.timeline(&session_id)).last().unwrap().1,
+        "Teal."
+    );
+}
+
 #[test]
 fn a_request_chasm_does_not_serve_is_refused() {
     let live = Live::codex(&scripts("unsupported"));

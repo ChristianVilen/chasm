@@ -251,6 +251,12 @@ impl State {
                     self.live.last_turn = Some(turn);
                     self.live.last_turn_error = None;
                     self.live.last_turn_end = None;
+                    self.live.native_turn = None;
+                }
+            }
+            CanonicalEvent::TurnNamed { turn, native } => {
+                if matches!(self.live.turn, TurnState::Running { turn: t, .. } if t == turn) {
+                    self.live.native_turn = Some(native);
                 }
             }
             CanonicalEvent::TurnEnded { turn, outcome } => {
@@ -550,6 +556,7 @@ impl State {
         }
         self.live.run = RunState::Running { run };
         self.live.turn = TurnState::Idle {};
+        self.live.native_turn = None;
         self.live.tasks.clear();
         // A new process starts in the agent's own mode and effort.
         self.live.mode = None;
@@ -599,6 +606,7 @@ impl State {
         }
         if turn == current {
             self.live.turn = TurnState::Idle {};
+            self.live.native_turn = None;
             if let TurnOutcome::Error { message } = &outcome {
                 self.live.last_turn_error = Some(message.clone());
             }
@@ -885,6 +893,7 @@ impl State {
             }
         }
         self.live.turn = TurnState::Idle {};
+        self.live.native_turn = None;
     }
 
     fn interrupt_streaming(

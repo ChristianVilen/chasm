@@ -7,6 +7,7 @@
 {"at":"out:4027","event":{"Effort":{"effort":"xhigh"}}}
 {"at":"in:6","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-153"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:6","event":{"ItemCompleted":{"item":{"at_ms":6373,"body":{"UserMessage":{"text":"Use your apply_patch tool to create c.txt containing the line hi. Then reply: ok."}},"id":"user:1-chasm-turn-153","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6599","event":{"TurnNamed":{"native":"01a24df0-4e8c-7521-a3a5-be5669df6636","turn":{"n":1,"run":1}}}}
 {"at":"out:8791","event":{"ItemStarted":{"id":"msg:1:msg_069a2b65a3b7757e016b160018e8a087d2a1a3cde59563a18d:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:8791","event":{"ItemDelta":{"delta":{"Text":{"text":"I"}},"id":"msg:1:msg_069a2b65a3b7757e016b160018e8a087d2a1a3cde59563a18d:0"}}}
 {"at":"out:9043","event":{"ItemDelta":{"delta":{"Text":{"text":"’ll"}},"id":"msg:1:msg_069a2b65a3b7757e016b160018e8a087d2a1a3cde59563a18d:0"}}}
@@ -39,6 +40,7 @@
 {"at":"in:8","event":{"ItemCompleted":{"item":{"at_ms":20092,"body":{"UserMessage":{"text":"Reply with one word: pong."}},"id":"user:1-chasm-turn-10172","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:20699","event":{"Context":{"model":"gpt-6.2-sol"}}}
 {"at":"out:20699","event":{"Effort":{"effort":"low"}}}
+{"at":"out:21397","event":{"TurnNamed":{"native":"01a24df0-75af-79f2-9dac-73839d6d4b54","turn":{"n":2,"run":1}}}}
 {"at":"out:23483","event":{"ItemStarted":{"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:23483","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0"}}}
 {"at":"out:24615","event":{"ItemCompleted":{"item":{"at_ms":23483,"body":{"AssistantText":{"text":"pong"}},"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
@@ -47,6 +49,7 @@
 {"at":"out:26018","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
 {"at":"in:9","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-11262"}},"turn":{"n":3,"run":1}}}}
 {"at":"in:9","event":{"ItemCompleted":{"item":{"at_ms":26018,"body":{"UserMessage":{"text":"Write a 600-word essay about rivers. Do not use any tools."}},"id":"user:1-chasm-turn-11262","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:26626","event":{"TurnNamed":{"native":"01a24df0-79f1-7212-ab3a-b8a848d14f1a","turn":{"n":3,"run":1}}}}
 {"at":"out:28776","event":{"ItemStarted":{"id":"msg:1:msg_069a2b65a3b7757e016b160020350887d2806ddebb800ba3d2:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:28776","event":{"ItemDelta":{"delta":{"Text":{"text":"A"}},"id":"msg:1:msg_069a2b65a3b7757e016b160020350887d2806ddebb800ba3d2:0"}}}
 {"at":"out:29028","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":475000,"input_tokens":0,"output_tokens":0}}}}
