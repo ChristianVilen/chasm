@@ -832,8 +832,8 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
             (RewoundFiles::Failed { message }, None)
         }
         Err(Unrestored::Unfinished(message)) => {
-            // The step stays, and its fence: the files are half put back,
-            // and the next start tries again from the copy kept.
+            // The step stays, and its fence: the files may be changed, and
+            // the next start tries again from the copy kept.
             eprintln!(
                 "chasmd: session {}: rewind {action}: {message}; it is tried again when chasmd \
                  starts again",
@@ -894,20 +894,40 @@ fn undo_ref(session: &str, action: ActionId) -> String {
 /// works there now; returns how many paths changed: those from the files
 /// it found first to the checkpoint.
 fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unrestored> {
-    let as_were = |e: String| Unrestored::AsWere(format!("{e}; the files are as they were"));
+    let unfinished = |e: String| {
+        Unrestored::Unfinished(format!(
+            "{e}; the files the rewind found are kept in {}",
+            step.keep
+        ))
+    };
+    // A copy kept by an attempt cut short holds the only files found
+    // first, which may be changed already: a failure keeps it, and the
+    // step. A worktree gone has nothing to put back.
+    let (tools, found) = match crate::worktree::tools() {
+        Ok(tools) if step.top.exists() => {
+            let found = checkpoint::load(&tools, &step.top, &step.keep).map_err(unfinished)?;
+            (Ok(tools), found)
+        }
+        other => (other, None),
+    };
+    let had_copy = found.is_some();
+    let as_were = |e: String| match had_copy {
+        true => unfinished(e),
+        false => Unrestored::AsWere(format!("{e}; the files are as they were")),
+    };
     ended(shared, &step.session, run).map_err(as_were)?;
     if let Some(busy) = busy_there(shared, &step.session, &step.top).map_err(as_were)? {
         return Err(as_were(busy));
     }
     crate::kill_point("rewind-files");
-    let tools = crate::worktree::tools().map_err(as_were)?;
+    let tools = tools.map_err(as_were)?;
     let target = checkpoint::load(&tools, &step.top, &step.target)
         .map_err(as_were)?
         .ok_or_else(|| as_were("the checkpoint before that prompt was deleted".into()))?;
-    // Counted before anything changes: from the copy a cut-short restore
-    // kept, which holds the files found first, or else from the files.
-    let paths = match checkpoint::load(&tools, &step.top, &step.keep).map_err(as_were)? {
-        Some(found) => checkpoint::changes(&tools, &step.top, &found, &target).map_err(as_were)?,
+    // Counted before anything changes: from the copy, which holds the
+    // files found first, or else from the files.
+    let paths = match &found {
+        Some(found) => checkpoint::changes(&tools, &step.top, found, &target).map_err(as_were)?,
         None => {
             checkpoint::preview(&tools, &step.top, &target)
                 .map_err(|e| as_were(e.to_string()))?
@@ -920,6 +940,7 @@ fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unres
             return Err(Unrestored::Unfinished(e.to_string()));
         }
         // The restore says the files are as they were if it changed them.
+        Err(e) if had_copy => return Err(unfinished(e.to_string())),
         Err(e) => return Err(Unrestored::AsWere(e.to_string())),
     }
     crate::kill_point("rewind-restored");
@@ -930,7 +951,7 @@ fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unres
 enum Unrestored {
     /// They are as they were.
     AsWere(String),
-    /// They are half put back; the copy kept holds them as they were.
+    /// They may be changed; the copy kept holds them as they were.
     Unfinished(String),
 }
 

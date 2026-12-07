@@ -1880,7 +1880,13 @@ impl Rewinding {
     /// chasmd ended at a kill point: starts it again, without it, with a
     /// new client, the old one dropped with whatever it would resend.
     fn restart(&mut self) {
+        self.restart_with(|_| {});
+    }
+
+    /// [`Self::restart`], doing `meanwhile` while chasmd is down.
+    fn restart_with(&mut self, meanwhile: impl FnOnce(&Self)) {
         self.live.wait_exit();
+        meanwhile(self);
         self.live.vars.retain(|(k, _)| *k != "CHASM_TEST_KILL_AT");
         drop(std::mem::replace(&mut self.app, App::new(&self.live)));
         self.live.start();
@@ -1952,6 +1958,80 @@ fn a_rewind_cut_short_after_its_files_went_back_is_recorded_on_restart() {
     };
     r.app.client.act_with_id(rewind, action);
     r.restart();
+    wait_until("the rewind to finish", || r.steps() == 0);
+    assert_eq!(
+        r.rewound(),
+        [(
+            "second".to_owned(),
+            chasm_model::RewoundFiles::Restored { paths: 1 }
+        )]
+    );
+    assert_eq!(r.notes(), "first");
+    let undo = r.app.act(Action::UndoRewind {
+        session: r.session,
+        rewind,
+    });
+    assert_eq!(undo, done(None));
+    assert_eq!(r.notes(), "third");
+}
+
+/// Marks `path` in `dir`'s index as in conflict, as a merge leaves it.
+fn conflict(dir: &Path, path: &str) {
+    use std::io::Write;
+    fs::write(dir.join(path), "ours").unwrap();
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["hash-object", "-w", path])
+        .output()
+        .unwrap();
+    let blob = String::from_utf8(out.stdout).unwrap();
+    let blob = blob.trim();
+    let mut child = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["update-index", "--index-info"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let info: String = (1..=3)
+        .map(|stage| format!("100644 {blob} {stage}\t{path}\n"))
+        .collect();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(info.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+/// A rewind cut short once its files were back, whose files can't be put
+/// back when chasmd starts again, keeps the copy of the files it found
+/// first, and its step, until they can.
+#[test]
+fn a_rewind_cut_short_keeps_the_files_it_found_while_it_cannot_finish() {
+    let mut r = Rewinding::new(three_turns, &[("CHASM_TEST_KILL_AT", "rewind-restored")]);
+    let rewind = chasm_client::new_action_id();
+    let action = Action::Rewind {
+        session: r.session,
+        to: r.prompt("second"),
+        files: true,
+    };
+    r.app.client.act_with_id(rewind, action);
+    // A merge started while chasmd was down.
+    r.restart_with(|r| {
+        assert_eq!(r.notes(), "first");
+        conflict(&r.cwd, "merging.txt");
+    });
+    wait_until("the rewind to be tried", || {
+        r.live.log().contains("tried again when chasmd starts again")
+    });
+    assert_eq!(r.steps(), 1);
+    let kept = format!("refs/chasm/checkpoints/{}/undo-{rewind}", r.id);
+    git(&r.cwd, &["rev-parse", "--verify", "-q", &kept]);
+    // The merge is over: the next start finishes the rewind.
+    git(&r.cwd, &["rm", "-q", "--cached", "merging.txt"]);
+    r.live.kill9();
+    r.live.start();
     wait_until("the rewind to finish", || r.steps() == 0);
     assert_eq!(
         r.rewound(),
