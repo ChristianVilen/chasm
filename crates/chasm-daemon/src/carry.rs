@@ -203,7 +203,7 @@ fn subject(input: &serde_json::Value) -> String {
     .find_map(|k| input.get(k).and_then(serde_json::Value::as_str));
     match field {
         Some(text) => one_line(text, 200),
-        None if input.is_null() => String::new(),
+        None if input.is_null() || input.as_object().is_some_and(|o| o.is_empty()) => String::new(),
         None => one_line(&input.to_string(), 200),
     }
 }

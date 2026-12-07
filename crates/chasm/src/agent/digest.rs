@@ -352,7 +352,7 @@ fn input_summary(input: &Value) -> String {
     .find_map(|k| input.get(k).and_then(Value::as_str));
     match field {
         Some(text) => one_line(text, 120),
-        None if input.is_null() => String::new(),
+        None if input.is_null() || input.as_object().is_some_and(|o| o.is_empty()) => String::new(),
         None => one_line(&input.to_string(), 120),
     }
 }

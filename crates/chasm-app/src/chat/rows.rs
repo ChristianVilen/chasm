@@ -1409,6 +1409,8 @@ fn tool_arg(tool: ToolKind, input: &serde_json::Value) -> String {
         }
     };
     let arg = arg.unwrap_or_else(|| match input {
+        // A call whose input hasn't streamed in yet is null or `{}`.
+        serde_json::Value::Null => String::new(),
         serde_json::Value::Object(map) if map.is_empty() => String::new(),
         _ => {
             let json = input.to_string();
@@ -2271,6 +2273,23 @@ mod tests {
         assert_eq!(tool_arg(ToolKind::Other, &other), other.to_string());
         let more = serde_json::json!({"questions": [{"question": "Ship?"}], "publish": true});
         assert_eq!(tool_arg(ToolKind::Other, &more), more.to_string());
+    }
+
+    /// A call whose input hasn't streamed in (null, `{}`, or missing its
+    /// field) never prints "null" in its header.
+    #[test]
+    fn a_call_without_its_input_has_a_blank_summary() {
+        for tool in [
+            ToolKind::Bash,
+            ToolKind::Read,
+            ToolKind::Grep,
+            ToolKind::Other,
+        ] {
+            assert_eq!(tool_arg(tool, &serde_json::Value::Null), "");
+            assert_eq!(tool_arg(tool, &serde_json::json!({})), "");
+        }
+        let command = serde_json::json!({"command": "ls"});
+        assert_eq!(tool_arg(ToolKind::Bash, &command), "ls");
     }
 
     fn call(tool: ToolKind, name: &str, arg: &str) -> TimelineRow {
