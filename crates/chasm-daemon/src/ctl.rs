@@ -342,6 +342,10 @@ pub struct Status {
     /// chasmd has accepted `Shutdown` and is about to exit.
     #[serde(default)]
     pub stopping: bool,
+    /// chasmd keeps the machine from sleeping while it is idle, as an agent
+    /// works ([`crate::power`]).
+    #[serde(default)]
+    pub keeping_awake: bool,
     pub runs: Vec<RunStatus>,
     pub outbox: Vec<OutboxEntry>,
 }
@@ -432,6 +436,9 @@ impl Status {
         }
         if self.stopping {
             let _ = writeln!(out, "stopping=true");
+        }
+        if self.keeping_awake {
+            let _ = writeln!(out, "keeping_awake=true");
         }
         for blocker in &self.blockers {
             let _ = writeln!(out, "blocker={blocker:?}");
@@ -690,6 +697,7 @@ mod tests {
             blockers: Vec::new(),
             blocked_sessions: Vec::new(),
             stopping: false,
+            keeping_awake: false,
             runs: vec![run(Some(ShimKind::Agent)), run(Some(ShimKind::Pty))],
             outbox: Vec::new(),
         };

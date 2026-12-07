@@ -553,10 +553,22 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         actor.flush_terminals();
         actor.lapse_attention();
         actor.update_phase();
+        actor.keep_awake();
     }
 }
 
 impl Actor {
+    /// Holds the machine awake while a session works, as `power.keep_awake`
+    /// says ([`crate::power`]).
+    fn keep_awake(&self) {
+        let Some(shared) = self.setup.shared.upgrade() else {
+            return;
+        };
+        let setting = shared.settings.config().power.keep_awake;
+        let statuses = self.sessions.values().map(|e| &e.facts.status);
+        shared.awake.set(crate::power::wanted(setting, statuses));
+    }
+
     /// Reads the `Workspace` topic again and publishes what changed. A
     /// failed read publishes nothing: the next one catches up.
     fn reload_workspace(&mut self) {

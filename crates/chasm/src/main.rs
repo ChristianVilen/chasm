@@ -872,6 +872,7 @@ mod tests {
             blockers: vec!["recovering".into()],
             blocked_sessions: Vec::new(),
             stopping: false,
+            keeping_awake: false,
             runs: Vec::new(),
             outbox: Vec::new(),
         };

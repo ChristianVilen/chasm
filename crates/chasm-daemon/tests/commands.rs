@@ -4285,3 +4285,36 @@ fn an_idle_run_is_stopped_and_the_next_prompt_resumes_it() {
         ["remember 7", "what was it"]
     );
 }
+
+/// chasmd keeps the machine awake while a turn runs, and not once it ends
+/// or `power.keep_awake` is off.
+#[test]
+fn the_machine_is_kept_awake_while_a_turn_runs() {
+    let live = Live::new(&[&steer_script(true)]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let awake = || match live.ctl(chasm_daemon::ctl::Request::Status) {
+        chasm_daemon::ctl::Response::Status(status) => status.keeping_awake,
+        other => panic!("{other:?}"),
+    };
+    assert!(!awake());
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the turn to keep it awake", awake);
+    live.env.write_config("power: { keep_awake: off }\n");
+    wait_until("the setting to let it sleep", || !awake());
+    live.env
+        .write_config("power: { keep_awake: while_working }\n");
+    wait_until("the setting to keep it awake again", awake);
+
+    for text in ["queued one", "queued two"] {
+        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+    }
+    assert_eq!(app.act(send(session, "steer", SendMode::Steer)), done(None));
+    wait_until("every turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 3)
+    });
+    wait_until("the end to let it sleep", || !awake());
+}

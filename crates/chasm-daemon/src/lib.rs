@@ -46,6 +46,7 @@ mod live;
 pub(crate) mod merge;
 pub mod outbox;
 pub mod plugin;
+pub mod power;
 pub mod projector;
 pub mod prompts;
 pub mod prune;
@@ -144,6 +145,8 @@ pub struct Shared {
     history: history::History,
     /// The config file's settings in force.
     pub(crate) settings: config::Settings,
+    /// The machine kept awake while agents work.
+    pub(crate) awake: power::Assertion,
     /// When the idle sweep first saw runs waiting.
     pub(crate) idle_seen: idle_stop::Seen,
     /// Where changes fetches run, a few at a time.
@@ -274,6 +277,7 @@ impl Daemon {
             stops: OnceLock::new(),
             history,
             settings,
+            awake: power::Assertion::default(),
             idle_seen: idle_stop::Seen::default(),
             changes: Arc::default(),
             watches: Arc::default(),
@@ -514,6 +518,7 @@ impl Shared {
             blockers,
             blocked_sessions,
             stopping: st.stopping,
+            keeping_awake: self.awake.held(),
             runs: st.runs.values().cloned().collect(),
             outbox: rows
                 .unwrap_or_default()
