@@ -104,7 +104,7 @@ pub fn open(
     cwd: &str,
     open: Open<'_>,
     ask_approvals: bool,
-    developer_instructions: &str,
+    developer_instructions: Option<&str>,
 ) -> Vec<u8> {
     let (policy, sandbox) = crate::launch::modes(ask_approvals);
     let mut out = Vec::new();
@@ -283,12 +283,15 @@ mod tests {
 
     #[test]
     fn the_handshake_starts_or_resumes_the_thread() {
-        let start = lines(open("o", "/w", Open::Start, true, "hint"));
+        let start = lines(open("o", "/w", Open::Start, true, Some("hint")));
         assert_eq!(start.len(), 1);
         assert_eq!(start[0]["method"], "thread/start");
         assert_eq!(start[0]["id"], "o");
         assert_eq!(start[0]["params"]["developerInstructions"], "hint");
-        let resume = lines(open("o", "/w", Open::Resume("T"), false, "hint"));
+        // Without instructions of chasm's, the thread keeps the user's.
+        let bare = lines(open("o", "/w", Open::Start, true, None));
+        assert!(bare[0]["params"]["developerInstructions"].is_null());
+        let resume = lines(open("o", "/w", Open::Resume("T"), false, Some("hint")));
         assert_eq!(
             resume[0]["params"],
             json!({
@@ -306,7 +309,7 @@ mod tests {
                 "/w",
                 Open::Fork { thread: "T", at },
                 false,
-                "hint",
+                Some("hint"),
             ))
         };
         let whole = fork(ForkAt::Whole);

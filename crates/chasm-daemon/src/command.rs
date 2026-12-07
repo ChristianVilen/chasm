@@ -2773,6 +2773,12 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         if let Some(session) = &session {
             shared.engine().control_changed(session);
         }
+        if let Action::HandOver {
+            session: source, ..
+        } = &action
+        {
+            shared.engine().control_changed(&source.to_string());
+        }
         if let ActResult::Done {
             created: Some(Created::Session { session }),
             ..

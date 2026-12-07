@@ -284,10 +284,14 @@ pub enum Handshake {
     Initialized {},
     /// The agent told its configuration, of which chasm needs the
     /// instructions the user gave it, to add its own to: the session can
-    /// be opened.
+    /// be opened. When the configuration couldn't be read, `unread` is
+    /// set: a thread opened with instructions of chasm's own would replace
+    /// the user's, so it is opened without.
     Configured {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         developer_instructions: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unread: bool,
     },
     /// The agent's session `session` is open in this run.
     Ready { session: String },

@@ -3,7 +3,7 @@
 //! a prompt a heartbeat sent reads.
 
 use chrono::{Local, TimeZone};
-use chasm_model::{ItemBody, LiveState, ToolKind, TurnState};
+use chasm_model::{ItemBody, LiveState, ToolKind, ToolOutcome, TurnState};
 use chasm_protocol::{Action, Heartbeat, HeartbeatCadence, HeartbeatEnd};
 use gpui::{
     AnyElement, App, Context, Div, ElementId, SharedString, WeakEntity, anchored, deferred, div,
@@ -32,6 +32,11 @@ pub(crate) fn wake_up_set(body: &ItemBody) -> Option<&str> {
     };
     let command = input.get("command").and_then(|c| c.as_str())?;
     if !(command.contains("heartbeat add") || command.contains("heartbeat create")) {
+        return None;
+    }
+    // A command that failed, or that printed more than the one line an add
+    // does, has more to show than the wake-up it set.
+    if result.outcome != ToolOutcome::Success || result.preview.trim().lines().count() > 2 {
         return None;
     }
     result.preview.lines().find_map(|line| {
@@ -163,10 +168,10 @@ impl ChatView {
     pub(crate) fn heartbeat_marks(&self, me: WeakEntity<Self>, cx: &App) -> Vec<AnyElement> {
         let now = crate::sidebar::now_ms();
         let (wakes, repeats) = live(self.heartbeats(cx));
-        let mark = |id: &'static str, glyph: Icon, label: String, tip: String| {
+        let mark = |id: String, glyph: Icon, label: String, tip: String| {
             let me = me.clone();
             div()
-                .id(id)
+                .id(SharedString::from(id))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -179,6 +184,13 @@ impl ChatView {
                 .text_color(style::accent())
                 .cursor_pointer()
                 .hover(|s| s.bg(style::hover()))
+                .on_hover({
+                    let me = me.clone();
+                    move |hovered, _, cx| {
+                        me.update(cx, |this, _| this.heartbeat_mark_hovered = *hovered)
+                            .ok();
+                    }
+                })
                 .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| {
@@ -199,7 +211,7 @@ impl ChatView {
             };
             marks.push(
                 mark(
-                    "header-wake-up",
+                    format!("header-wake-up-{}", self.session),
                     Icon::Clock,
                     at.clone(),
                     format!("The agent asked to be woken at {at}{more}"),
@@ -210,7 +222,7 @@ impl ChatView {
         if !repeats.is_empty() {
             marks.push(
                 mark(
-                    "header-heartbeats",
+                    format!("header-heartbeats-{}", self.session),
                     Icon::Loop,
                     repeats.len().to_string(),
                     "Heartbeats wake this agent on a schedule".into(),
@@ -396,13 +408,19 @@ impl ChatView {
         }
         let dismiss = me.clone();
         let panel = chasm_ui::menu::panel(&chasm_ui::theme::Palette::dark())
-            .id("heartbeat-popover")
+            .id(SharedString::from(format!(
+                "heartbeat-popover-{}",
+                self.session
+            )))
             .w(style::r(352.))
+            // A press on a mark toggles the popover instead.
             .on_mouse_down_out(move |_, _, cx| {
                 dismiss
                     .update(cx, |this, cx| {
-                        this.heartbeat_menu = false;
-                        cx.notify();
+                        if !this.heartbeat_mark_hovered {
+                            this.heartbeat_menu = false;
+                            cx.notify();
+                        }
                     })
                     .ok();
             })

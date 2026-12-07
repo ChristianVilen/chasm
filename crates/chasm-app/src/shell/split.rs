@@ -1097,12 +1097,10 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(style::space::S10)
-                    .children(marks.into_iter().enumerate().flat_map(|(n, mark)| {
-                        // A separator between the marks, and before the first.
-                        [(n == 0).then(|| sep().into_any_element()), Some(mark)]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
+                    .children(marks.into_iter().flat_map(|mark| {
+                        // A separator before each mark.
+
+                        vec![sep().into_any_element(), mark]
                     }))
                     .children(
                         popover.map(|p| div().absolute().top(style::height::H18).left_0().child(p)),

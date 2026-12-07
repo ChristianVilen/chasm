@@ -140,6 +140,7 @@ impl HarnessDriver for Codex {
             }
             Some(Handshake::Configured {
                 developer_instructions,
+                unread,
             }) => {
                 let intent = format!("open:{}:{}", run.session, run.run);
                 let open = match (run.resume, run.fork_at) {
@@ -158,7 +159,16 @@ impl HarnessDriver for Codex {
                     run.cwd,
                     open,
                     run.ask_approvals,
-                    &wire::instructions(developer_instructions.as_deref(), crate::skill::HINT),
+                    // A configuration that couldn't be read leaves the user's
+                    // instructions as they are.
+                    (!unread)
+                        .then(|| {
+                            wire::instructions(
+                                developer_instructions.as_deref(),
+                                crate::skill::HINT,
+                            )
+                        })
+                        .as_deref(),
                 );
                 Next::Write { intent, payload }
             }
@@ -841,6 +851,7 @@ mod tests {
         ] {
             live.handshake = stage(Handshake::Configured {
                 developer_instructions: user.map(str::to_owned),
+                unread: false,
             });
             let Next::Write { intent, payload } = Codex.handshake(&ctx, &live) else {
                 panic!("then open");
@@ -913,6 +924,7 @@ mod tests {
                 run: RunSeq(1),
                 stage: Handshake::Configured {
                     developer_instructions: None,
+                    unread: false,
                 },
             }),
             ..LiveState::default()

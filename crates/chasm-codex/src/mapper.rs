@@ -355,6 +355,7 @@ impl CodexMapper {
                         .as_str()
                         .filter(|_| error.is_none())
                         .map(str::to_owned),
+                    unread: error.is_some() || !result["config"].is_object(),
                 },
             }),
             (Call::Skills, Some(e)) => {

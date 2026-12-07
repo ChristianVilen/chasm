@@ -586,10 +586,10 @@ pub(crate) fn add(
         ));
     }
     if let HeartbeatCadence::Every { every_ms } = cadence
-        && expires_in_ms.is_some_and(|ms| ms < every_ms)
+        && expires_in_ms.is_some_and(|ms| ms <= every_ms)
     {
         return Ok(Err(
-            "the expiry is shorter than the interval, so it would never wake".into(),
+            "the expiry is no longer than the interval, so it would never wake".into(),
         ));
     }
     let expires = match expires_in_ms {

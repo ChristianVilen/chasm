@@ -102,6 +102,8 @@ pub struct ChatView {
     model_menu: bool,
     /// The popover of the header's heartbeat marks is open.
     heartbeat_menu: bool,
+    /// Whether the pointer is on a header mark, which toggles the popover.
+    heartbeat_mark_hovered: bool,
     /// The composer foot's room for its pills.
     foot_room: foot::Room,
     /// The mode or effort menu that is open.
@@ -336,6 +338,7 @@ impl ChatView {
             forms: HashMap::new(),
             model_menu: false,
             heartbeat_menu: false,
+            heartbeat_mark_hovered: false,
             foot_room: foot::Room::default(),
             setting_menu: None,
             recall: recall::Recall::default(),
