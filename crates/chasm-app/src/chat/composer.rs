@@ -354,7 +354,7 @@ impl ChatView {
             Kind::Command => {
                 let choices = self
                     .live_ref(cx)
-                    .map(|l| completion::commands(&l.state.commands, &query))
+                    .map(|l| completion::commands(l.commands(), &query))
                     .unwrap_or_default();
                 self.show_choices((kind, query), choices, cx);
             }
@@ -461,13 +461,11 @@ impl ChatView {
         } else {
             None
         };
-        let commands = self
-            .live_ref(cx)
-            .map(|l| &l.state.commands[..])
-            .unwrap_or(&[]);
+        let harness = self.harness();
+        let commands = self.live_ref(cx).map_or(&[][..], |l| l.commands());
         let mut pills = Vec::new();
         for token in mentions::tokens(&text) {
-            if known_mention(&token.kind, commands, listing.as_ref()) {
+            if known_mention(&token.kind, harness, commands, listing.as_ref()) {
                 let color = match token.kind {
                     mentions::Token::Command(_) => style::ask(),
                     _ => style::accent(),
@@ -582,8 +580,10 @@ impl ChatView {
             return;
         }
         let inside = self.files_root().map(|(_, d)| d).unwrap_or_default();
+        let harness = self.harness();
         self.editor.update(cx, |editor, cx| {
-            let (range, insert, caret) = choice.accept(editor.text(), &trigger, &inside, open);
+            let (range, insert, caret) =
+                choice.accept(editor.text(), &trigger, &inside, open, harness);
             editor.replace_range(range, &insert, cx);
             editor.select_range(caret..caret, cx);
             editor.focus_handle(cx).focus(window, cx);
@@ -638,7 +638,7 @@ impl ChatView {
         let rows = menu.entries.iter().enumerate().map(|(ix, entry)| {
             let lit = ix == menu.selected;
             let row = match &entry.choice {
-                Choice::Command(command) => command_row(command, &entry.hits, lit),
+                Choice::Command(command) => command_row(command, self.harness(), &entry.hits, lit),
                 Choice::File(path) => {
                     let change = menu.listing.as_ref().and_then(|l| l.change(path));
                     file_row(path, &entry.hits, change, lit)
@@ -687,16 +687,17 @@ impl ChatView {
         let list = if menu.entries.is_empty() {
             let query = menu.trigger.as_ref().map_or("", |t| t.query.as_str());
             let (title, hint) = match kind {
-                Kind::Command
-                    if self
-                        .live_ref(cx)
-                        .is_some_and(|l| !l.state.commands.is_empty()) =>
-                {
-                    (
-                        empty_title("No command matches ", &format!("/{query}"), ""),
-                        format!("↵ sends it to {harness} as typed"),
-                    )
-                }
+                // A list on its way can't rule out what was typed.
+                Kind::Command if self.live_ref(cx).is_some_and(|l| l.commands_pending()) => (
+                    div()
+                        .debug_selector(|| "commands-loading".to_owned())
+                        .child(format!("Loading {harness} commands…")),
+                    format!("↵ sends /{query} to {harness} as typed"),
+                ),
+                Kind::Command if self.live_ref(cx).is_some_and(|l| !l.commands().is_empty()) => (
+                    empty_title("No command matches ", &format!("/{query}"), ""),
+                    format!("↵ sends it to {harness} as typed"),
+                ),
                 Kind::Command => (
                     empty_title(&format!("{harness} has no commands Chasm can list"), "", ""),
                     "Type one in full; ↵ sends it as typed".to_owned(),
@@ -735,10 +736,18 @@ impl ChatView {
         } else {
             list
         };
+        let pending = kind == Kind::Command
+            && !menu.entries.is_empty()
+            && self.live_ref(cx).is_some_and(|l| l.commands_pending());
         let source = menu
             .entries
             .get(menu.selected)
             .map(|entry| match &entry.choice {
+                // The list shown is the last one read; a fresh one is on
+                // its way.
+                Choice::Command(_) if pending => div()
+                    .debug_selector(|| "commands-refreshing".to_owned())
+                    .child(format!("Updating {harness} commands…")),
                 Choice::Command(command) => {
                     div().child(SharedString::from(command_source(command, harness)))
                 }
@@ -1947,11 +1956,13 @@ fn send_button(
 
 /// A command's row (`.acr`): its name, the query's letters in it marked,
 /// with what its arguments are, its description, and where it is from.
-fn command_row(command: &chasm_model::AgentCommand, hits: &[usize], lit: bool) -> Div {
-    let prefix = match command.kind {
-        chasm_model::CommandKind::Command => "/",
-        chasm_model::CommandKind::Agent => "@agent-",
-    };
+fn command_row(
+    command: &chasm_model::AgentCommand,
+    harness: Harness,
+    hits: &[usize],
+    lit: bool,
+) -> Div {
+    let prefix = command.kind.prefix(harness);
     let offset = prefix.chars().count();
     let shown: Vec<usize> = hits.iter().map(|h| h + offset).collect();
     let name = format!("{prefix}{}", command.name);
@@ -2181,13 +2192,19 @@ fn command_tag(command: &chasm_model::AgentCommand) -> (Option<String>, Option<g
     if command.kind == CommandKind::Agent {
         return (Some("agent".into()), Some(style::wait()));
     }
-    match &command.source {
+    let skill = command.kind == CommandKind::Skill;
+    let (tag, color) = match &command.source {
         Some(CommandSource::Project) => (Some("project".into()), Some(style::accent())),
         Some(CommandSource::User) => (Some("user".into()), Some(style::merged())),
         Some(CommandSource::Plugin { name }) => (Some(name.clone()), Some(style::run())),
         Some(CommandSource::Synced) => (Some("claude.ai".into()), None),
         Some(CommandSource::BuiltIn) => (Some("built-in".into()), None),
         None => (None, None),
+    };
+    match tag {
+        Some(tag) if skill => (Some(format!("{tag} skill")), color),
+        None if skill => (Some("skill".into()), color),
+        tag => (tag, color),
     }
 }
 
@@ -2196,6 +2213,16 @@ fn command_source(command: &chasm_model::AgentCommand, harness: &str) -> String 
     use chasm_model::{CommandKind, CommandSource};
     if command.kind == CommandKind::Agent {
         return format!("A subagent {harness} can hand work to");
+    }
+    if command.kind == CommandKind::Skill {
+        return match &command.source {
+            Some(CommandSource::Project) => "A skill of this project".into(),
+            Some(CommandSource::User) => "A skill of your own configuration".into(),
+            Some(CommandSource::Plugin { name }) => format!("A skill of the {name} plugin"),
+            Some(CommandSource::Synced) => "A skill synced from claude.ai".into(),
+            Some(CommandSource::BuiltIn) => format!("A skill built into {harness}"),
+            None => format!("A skill of {harness}"),
+        };
     }
     match &command.source {
         Some(CommandSource::Project) => "Defined in this project".into(),
@@ -2223,11 +2250,12 @@ fn since(at: std::time::SystemTime) -> String {
 /// and the session's directory in it.
 pub(super) fn known_mention(
     token: &mentions::Token,
+    harness: Harness,
     commands: &[chasm_model::AgentCommand],
     listing: Option<&(crate::files::Paths, String)>,
 ) -> bool {
     match token {
-        mentions::Token::Command(name) => mentions::has_command(commands, name),
+        mentions::Token::Command(typed) => mentions::has_command(commands, typed, harness),
         mentions::Token::Agent(name) => mentions::has_agent(commands, name),
         mentions::Token::Path(path) => {
             listing.is_some_and(|(l, inside)| l.contains(&completion::mentioned(path, inside)))

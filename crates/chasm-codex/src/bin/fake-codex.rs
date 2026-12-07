@@ -7,6 +7,12 @@
 //! `record-<n>` first, and each line read is appended to `received-<n>`,
 //! so a test can count what reached the agent. A step the client doesn't match prints to stderr and
 //! exits 99.
+//!
+//! A process started with `CHASM_COMMAND_PROBE` set, as chasmd starts one
+//! only to list commands, takes no script number: it writes its record to
+//! `probe-record-<k>` for the k-th probe and answers `skills/list` with two
+//! skills of the directory asked about, any other request with an empty
+//! result, until stdin closes.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -19,7 +25,10 @@ use serde_json::{Value, json};
 
 fn main() {
     let dir = PathBuf::from(std::env::var_os("FAKE_CODEX_DIR").expect("FAKE_CODEX_DIR is set"));
-    let n = claim(&dir);
+    if std::env::var_os("CHASM_COMMAND_PROBE").is_some() {
+        probe(&dir);
+    }
+    let n = claim(&dir, "claimed");
     let record = json!({
         "pid": std::process::id(),
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
@@ -128,14 +137,49 @@ impl<R: BufRead> Logged<R> {
     }
 }
 
+/// Answers as a process started only to list commands does.
+fn probe(dir: &Path) -> ! {
+    let k = claim(dir, "probe-claimed");
+    let record = json!({
+        "args": std::env::args().skip(1).collect::<Vec<_>>(),
+        "cwd": std::env::current_dir().unwrap(),
+        "env": std::env::vars().collect::<HashMap<_, _>>(),
+    });
+    std::fs::write(dir.join(format!("probe-record-{k}")), record.to_string()).unwrap();
+    let mut stdout = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
+        let Some(id) = request.get("id").cloned() else {
+            continue;
+        };
+        let result = match request["method"].as_str() {
+            Some("skills/list") => {
+                let cwd = request["params"]["cwds"][0].clone();
+                json!({"data": [{"cwd": cwd, "errors": [], "skills": [
+                    {"name": "lint", "description": "Lint the project",
+                     "scope": "repo", "enabled": true},
+                    {"name": "notes", "description": "Keep notes", "scope": "user",
+                     "enabled": true},
+                    {"name": "off", "description": "Turned off", "scope": "user",
+                     "enabled": false},
+                ]}]})
+            }
+            _ => json!({}),
+        };
+        writeln!(stdout, "{}", json!({"id": id, "result": result})).unwrap();
+        stdout.flush().unwrap();
+    }
+    std::process::exit(0)
+}
+
 /// The lowest process number not yet taken in `dir`.
-fn claim(dir: &Path) -> usize {
+fn claim(dir: &Path, prefix: &str) -> usize {
     (0..)
         .find(|n| {
             match OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(dir.join(format!("claimed-{n}")))
+                .open(dir.join(format!("{prefix}-{n}")))
             {
                 Ok(_) => true,
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,

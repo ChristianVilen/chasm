@@ -5,11 +5,11 @@
 
 use std::ops::Range;
 
-use chasm_model::{AgentCommand, CommandKind};
+use chasm_model::{AgentCommand, CommandKind, Harness};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Token {
-    /// `/name`, the prompt's first word.
+    /// `/name` or `$name`, the prompt's first word, as typed.
     Command(String),
     /// `@agent-name`.
     Agent(String),
@@ -43,13 +43,13 @@ pub fn tokens(text: &str) -> Vec<Found> {
         }
         at_word = false;
         let rest = &text[i..];
-        if i == 0 && c == '/' {
+        if i == 0 && (c == '/' || c == '$') {
             let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
             let name = &rest[1..end];
             if !name.is_empty() && !name.contains('/') {
                 out.push(Found {
                     range: 0..end,
-                    kind: Token::Command(name.to_owned()),
+                    kind: Token::Command(rest[..end].to_owned()),
                 });
             }
             continue;
@@ -106,11 +106,12 @@ pub fn needs_quotes(path: &str) -> bool {
             .is_some_and(|name| !name.contains(['/', '.']))
 }
 
-/// Whether the agent has command `name`.
-pub fn has_command(commands: &[AgentCommand], name: &str) -> bool {
+/// Whether `typed` names one of the agent's commands or skills as
+/// `harness` takes it.
+pub fn has_command(commands: &[AgentCommand], typed: &str, harness: Harness) -> bool {
     commands
         .iter()
-        .any(|c| c.kind == CommandKind::Command && c.name == name)
+        .any(|c| c.kind != CommandKind::Agent && c.invocation(harness) == typed)
 }
 
 /// Whether the agent has subagent `name`.
@@ -136,7 +137,7 @@ mod tests {
         assert_eq!(
             found("/review @src/main.rs, and @agent-Explore"),
             [
-                ("/review", Token::Command("review".into())),
+                ("/review", Token::Command("/review".into())),
                 ("@src/main.rs", Token::Path("src/main.rs".into())),
                 ("@agent-Explore", Token::Agent("Explore".into())),
             ]

@@ -13,6 +13,7 @@
 pub mod launch;
 mod mapper;
 pub mod scenario;
+pub mod skills;
 pub mod tools;
 pub mod wire;
 

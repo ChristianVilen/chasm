@@ -805,7 +805,10 @@ fn hello(shared: &Arc<Shared>, conn: &Arc<Conn>, reader: &mut BufReader<UnixStre
     }
     let ui_lock = match client {
         ClientKind::App => match ui_lock(shared) {
-            Some(lock) => Some(lock),
+            Some(lock) => {
+                conn.set_app();
+                Some(lock)
+            }
             None => {
                 conn.push_global(ServerMsg::Refused {
                     reason: Refusal::UiLocked {},

@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use chasm_model::{Hunk, Todo, TodoOp, TodoStatus};
+use chasm_model::{AgentCommand, CommandKind, CommandSource, Hunk, Todo, TodoOp, TodoStatus};
 
 use super::*;
 
@@ -389,6 +389,117 @@ fn an_initialize_answer_lists_commands_and_agents() {
                 command(CommandKind::Agent, "Explore", "Search agent", None),
             ]
         }]
+    );
+}
+
+/// The `Commands` events of `events`, as `(kind, name, description)`.
+fn command_lists(events: &[CanonicalEvent]) -> Vec<Vec<(CommandKind, String, Option<String>)>> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::Commands { commands } => Some(
+                commands
+                    .iter()
+                    .map(|c| (c.kind, c.name.clone(), c.description.clone()))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn stream_frames_list_the_commands_in_force_and_mark_skills() {
+    let described = json!({"type": "control_response", "response": {"subtype": "success",
+    "request_id": "chasm-00ab", "response": {
+        "commands": [
+            {"name": "compact", "description": "Summarize", "builtin": true},
+            {"name": "review", "description": "Review a diff (user)"},
+            {"name": "gone", "description": "Removed later (project)"},
+            {"name": "mail", "description": "Draft a reply (claude.ai sync)"},
+        ],
+        "agents": [{"name": "Explore", "description": "Search agent"}],
+    }}});
+    let listed = |names: Value, skills: Value| {
+        json!({"type": "system", "subtype": "init", "session_id": SESSION,
+            "model": "claude-opus-5-5", "slash_commands": names, "skills": skills})
+    };
+    let k = |kind, name: &str, description: Option<&str>| {
+        (kind, name.to_owned(), description.map(str::to_owned))
+    };
+    use CommandKind::{Agent, Command, Skill};
+    let events = decode(&[
+        listed(json!(["compact", "review", "gone"]), json!([])),
+        described.clone(),
+        // The same list on the next turn reports nothing new.
+        listed(json!(["compact", "review", "gone"]), json!([])),
+        // `gone` was unloaded, `review` is a skill, a claude.ai skill is
+        // named as the stream names them, a new one has no description.
+        listed(
+            json!(["compact", "review", "anthropic-skills:mail", "fresh"]),
+            json!(["review", "anthropic-skills:mail", "fresh"]),
+        ),
+        json!({"type": "system", "subtype": "commands_changed",
+            "slash_commands": ["compact", "review"], "skills": ["review"]}),
+    ]);
+    let explore = k(Agent, "Explore", Some("Search agent"));
+    assert_eq!(
+        command_lists(&events),
+        [
+            // Named before they are described.
+            vec![
+                k(Command, "compact", None),
+                k(Command, "review", None),
+                k(Command, "gone", None),
+            ],
+            vec![
+                k(Command, "compact", Some("Summarize")),
+                k(Command, "review", Some("Review a diff")),
+                k(Command, "gone", Some("Removed later")),
+                explore.clone(),
+            ],
+            vec![
+                k(Command, "compact", Some("Summarize")),
+                k(Skill, "review", Some("Review a diff")),
+                k(Skill, "mail", Some("Draft a reply")),
+                k(Skill, "fresh", None),
+                explore.clone(),
+            ],
+            vec![
+                k(Command, "compact", Some("Summarize")),
+                k(Skill, "review", Some("Review a diff")),
+                explore,
+            ],
+        ]
+    );
+}
+
+#[test]
+fn a_described_commands_changed_keeps_kinds_and_agents() {
+    let events = decode(&[
+        json!({"type": "system", "subtype": "init", "session_id": SESSION,
+            "slash_commands": ["compact", "review"], "skills": ["review"]}),
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "chasm-00ab", "response": {"commands": [], "agents": [
+                {"name": "Explore", "description": "Search agent"}]}}}),
+        json!({"type": "system", "subtype": "commands_changed", "commands": [
+            {"name": "compact", "description": "Summarize", "builtin": true},
+            {"name": "review", "description": "Review (user)"},
+            {"name": "added", "description": "New (project)"},
+        ]}),
+    ]);
+    let last = command_lists(&events).pop().unwrap();
+    use CommandKind::{Agent, Command, Skill};
+    let k =
+        |kind, name: &str, description: &str| (kind, name.to_owned(), Some(description.to_owned()));
+    assert_eq!(
+        last,
+        [
+            k(Command, "compact", "Summarize"),
+            k(Skill, "review", "Review"),
+            k(Skill, "added", "New"),
+            k(Agent, "Explore", "Search agent"),
+        ]
     );
 }
 

@@ -163,6 +163,81 @@ impl HarnessDriver for Codex {
         }
     }
 
+    fn lists_commands(&self) -> bool {
+        true
+    }
+
+    /// Codex's app server, initialized and asked `skills/list` for the
+    /// skills it loads in `cwd`, chasm's among them, then left to exit on
+    /// the end of its input; no thread is opened. Its custom prompts come
+    /// from its home, as its terminal UI reads them.
+    fn command_probe(
+        &self,
+        env: &BTreeMap<String, String>,
+        data_dir: &Path,
+        cwd: &Path,
+    ) -> Option<crate::slash::Probe> {
+        use crate::slash::{Probe, Read, disk};
+        const INIT: &str = "chasm-commands-init";
+        const ROOTS: &str = "chasm-commands-roots";
+        const LIST: &str = "chasm-commands";
+        let home = disk::codex_home(env);
+        let prompts = {
+            let home = home.clone();
+            move || disk::codex_prompts(&home)
+        };
+        let cwd = cwd.to_str()?.to_owned();
+        let skills =
+            crate::plugin::arg(&crate::plugin::CODEX, data_dir).map(|dir| format!("{dir}/skills"));
+        let listed = prompts.clone();
+        Some(Probe {
+            args: Vec::new(),
+            input: wire::initialize(INIT),
+            read: Box::new(move |msg| {
+                let failed = |what: &str| Read::Failed(format!("{what} answered {}", msg["error"]));
+                let list = || wire::line(&chasm_codex::skills::list(LIST, &cwd));
+                match msg["id"].as_str() {
+                    Some(INIT) if msg.get("error").is_some() => failed("initialize"),
+                    // chasm's skills, then the list once Codex has them.
+                    Some(INIT) => {
+                        let mut out = wire::line(&json!({"method": "initialized"}));
+                        match &skills {
+                            Some(root) => out.extend(wire::line(&json!({
+                                "id": ROOTS,
+                                "method": "skills/extraRoots/set",
+                                "params": {"extraRoots": [root]},
+                            }))),
+                            None => out.extend(list()),
+                        }
+                        Read::Write(out)
+                    }
+                    Some(ROOTS) => Read::Write(list()),
+                    Some(LIST) if msg.get("error").is_some() => failed("skills/list"),
+                    Some(LIST) => {
+                        let mut commands = chasm_codex::skills::parse(&msg["result"], &cwd);
+                        commands.extend(listed());
+                        Read::Done(commands)
+                    }
+                    _ => Read::More,
+                }
+            }),
+            fallback: Box::new(prompts),
+        })
+    }
+
+    fn command_sources(&self, env: &BTreeMap<String, String>, cwd: &Path) -> Vec<PathBuf> {
+        let home = crate::slash::disk::codex_home(env);
+        let user = PathBuf::from(env.get("HOME").map_or("/", String::as_str));
+        vec![
+            home.join("prompts"),
+            home.join("skills"),
+            home.join("config.toml"),
+            cwd.join(".codex/skills"),
+            cwd.join(".agents/skills"),
+            user.join(".agents/skills"),
+        ]
+    }
+
     fn opens_sessions(&self) -> bool {
         true
     }
@@ -179,7 +254,9 @@ impl HarnessDriver for Codex {
         session: Option<&str>,
     ) -> Option<Vec<u8>> {
         let thread = session?;
-        let input = wire::input(&texts(content), &images(content));
+        let texts = texts(content);
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let input = wire::input(&texts, &images(content));
         Some(wire::line(&wire::turn(
             &rpc_id(intent),
             thread,
@@ -199,7 +276,9 @@ impl HarnessDriver for Codex {
         turn: Option<&str>,
     ) -> Option<Vec<u8>> {
         let (thread, turn) = (session?, turn?);
-        let input = wire::input(&texts(content), &images(content));
+        let texts = texts(content);
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let input = wire::input(&texts, &images(content));
         let msg = wire::steer(&rpc_id(intent), thread, turn, action, input);
         Some(wire::line(&msg))
     }
@@ -509,12 +588,27 @@ fn turn_of(
 }
 
 /// A prompt's texts, in order.
-fn texts(content: &[Content]) -> Vec<&str> {
-    content
+fn texts(content: &[Content]) -> Vec<String> {
+    let texts: Vec<&str> = content
         .iter()
         .filter_map(|part| match part {
             Content::Text(t) => Some(t.as_str()),
             Content::Image { .. } => None,
+        })
+        .collect();
+    let last = texts.len().saturating_sub(1);
+    texts
+        .iter()
+        .enumerate()
+        .map(|(ix, text)| {
+            // Codex's app server takes a custom prompt's name as text; its
+            // terminal UI expands it. The prompt's own text comes after
+            // its attachments.
+            let expanded = (ix == last && text.starts_with("/prompts:"))
+                .then(codex_home)
+                .flatten()
+                .and_then(|home| crate::slash::disk::expand_codex_prompt(&home, text));
+            expanded.unwrap_or_else(|| (*text).to_owned())
         })
         .collect()
 }

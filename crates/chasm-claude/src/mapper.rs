@@ -4,11 +4,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
-    AgentCommand, AlwaysOffer, CanonicalEvent, CommandKind, CommandSource, Delta, Item, ItemBody,
-    ItemId, ItemKind, ItemStatus, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson,
-    Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile,
-    SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
-    UsageSnapshot,
+    AlwaysOffer, CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus,
+    PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request, RequestId, Resolution,
+    RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, TaskId, TaskKind,
+    TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -92,6 +91,8 @@ pub struct Mapper {
     measured: Option<String>,
     /// Each model's context window, as results report them.
     windows: HashMap<String, u64>,
+    /// The commands, skills and agents a prompt can name.
+    commands: crate::commands::Catalog,
 }
 
 #[derive(Debug, Default)]
@@ -200,6 +201,7 @@ impl Mapper {
             todo_calls: HashMap::new(),
             measured: None,
             windows: HashMap::new(),
+            commands: Default::default(),
         }
     }
 
@@ -318,9 +320,16 @@ impl Mapper {
     }
 
     fn system(&mut self, frame: &Value, subtype: &str, out: &mut Vec<CanonicalEvent>) -> bool {
+        if matches!(subtype, "init" | "commands_changed")
+            && let Some(commands) = self.commands.frame(frame)
+        {
+            out.push(CanonicalEvent::Commands { commands });
+        }
         match subtype {
+            // Commands loaded or unloaded mid-run, such as a plugin's.
+            "commands_changed" => {}
             // Sent again at the start of every turn, with the model and
-            // permission mode in use.
+            // permission mode in use, and the commands in force.
             "init" => {
                 if let Some(model) = frame["model"].as_str() {
                     self.set_model(model, out);
@@ -773,8 +782,10 @@ impl Mapper {
                     self.set_mode(mode, out);
                 } else if let Some(split) = context_split(answer) {
                     out.push(split);
-                } else if let Some(commands) = commands(answer) {
-                    out.push(CanonicalEvent::Commands { commands });
+                } else if let Some(commands) = crate::initialize_commands(answer) {
+                    if let Some(commands) = self.commands.described(commands) {
+                        out.push(CanonicalEvent::Commands { commands });
+                    }
                 } else if let Some(model) = answer["model"].as_str().filter(|m| !m.is_empty()) {
                     out.push(CanonicalEvent::ModelSwitched {
                         model: model.to_owned(),
@@ -1261,84 +1272,6 @@ fn plan_windows(info: &Value) -> Vec<PlanWindow> {
         .and_then(|(_, span)| window(*span, info))
         .into_iter()
         .collect()
-}
-
-/// The commands, skills and agents an `initialize` answer lists; `None`
-/// for an answer that lists neither.
-fn commands(answer: &Value) -> Option<Vec<AgentCommand>> {
-    if !answer["commands"].is_array() && !answer["agents"].is_array() {
-        return None;
-    }
-    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-    let list = |key: &str, kind: CommandKind| {
-        answer[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(move |c| {
-                let name = text(&c["name"])?;
-                let (description, source) = match kind {
-                    CommandKind::Command => provenance(
-                        &name,
-                        text(&c["description"]),
-                        c["builtin"].as_bool() == Some(true),
-                    ),
-                    CommandKind::Agent => (text(&c["description"]), None),
-                };
-                Some(AgentCommand {
-                    kind,
-                    name,
-                    description,
-                    argument_hint: text(&c["argumentHint"]),
-                    source,
-                })
-            })
-    };
-    Some(
-        list("commands", CommandKind::Command)
-            .chain(list("agents", CommandKind::Agent))
-            .collect(),
-    )
-}
-
-/// Where command `name` is defined, from how Claude marks it, and its
-/// description without the mark: built-ins say so, the user's, the
-/// project's and those synced from claude.ai end in `(user)`, `(project)`
-/// or `(claude.ai sync)`, and a plugin's are named `plugin:name` and start
-/// with `(plugin)`.
-fn provenance(
-    name: &str,
-    description: Option<String>,
-    builtin: bool,
-) -> (Option<String>, Option<CommandSource>) {
-    if builtin {
-        return (description, Some(CommandSource::BuiltIn));
-    }
-    let Some(text) = description else {
-        return (None, None);
-    };
-    let tidy = |s: &str| Some(s.trim().to_owned()).filter(|s| !s.is_empty());
-    for (mark, source) in [
-        ("(user)", CommandSource::User),
-        ("(project)", CommandSource::Project),
-        ("(claude.ai sync)", CommandSource::Synced),
-    ] {
-        // The mark follows the description, or is all of it.
-        if let Some(rest) = text.strip_suffix(mark)
-            && (rest.is_empty() || rest.ends_with(' '))
-        {
-            return (tidy(rest), Some(source));
-        }
-    }
-    if let Some((plugin, _)) = name.split_once(':')
-        && let Some(rest) = text.strip_prefix(&format!("({plugin})"))
-    {
-        let source = CommandSource::Plugin {
-            name: plugin.to_owned(),
-        };
-        return (tidy(rest), Some(source));
-    }
-    (Some(text), None)
 }
 
 #[cfg(test)]

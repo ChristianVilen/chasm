@@ -1068,19 +1068,26 @@ pub fn efforts(model: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The commands a prompt can name, as `get_commands` lists them: an
-/// extension's command, a prompt template or a skill, each typed as
-/// `/name`.
+/// The commands a prompt can name, as `get_commands` lists them.
 fn commands(list: &Value, out: &mut Vec<CanonicalEvent>) {
-    let Some(list) = list.as_array() else {
-        return;
-    };
+    if let Some(commands) = command_list(list) {
+        out.push(CanonicalEvent::Commands { commands });
+    }
+}
+
+/// The commands in `get_commands`' list: an extension's command, a prompt
+/// template or a skill, each typed as `/name`. `None` for no list.
+pub fn command_list(list: &Value) -> Option<Vec<AgentCommand>> {
+    let list = list.as_array()?;
     let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let commands = list
         .iter()
         .filter_map(|c| {
             Some(AgentCommand {
-                kind: CommandKind::Command,
+                kind: match c["source"].as_str() {
+                    Some("skill") => CommandKind::Skill,
+                    _ => CommandKind::Command,
+                },
                 name: text(&c["name"])?,
                 description: text(&c["description"]),
                 argument_hint: None,
@@ -1092,7 +1099,7 @@ fn commands(list: &Value, out: &mut Vec<CanonicalEvent>) {
             })
         })
         .collect();
-    out.push(CanonicalEvent::Commands { commands });
+    Some(commands)
 }
 
 /// The text blocks of a tool result's `content`, joined.

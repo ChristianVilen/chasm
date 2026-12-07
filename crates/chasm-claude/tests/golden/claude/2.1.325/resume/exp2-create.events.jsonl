@@ -1,4 +1,5 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"0cce5883-5211-457c-8845-d9b192dfa640","run":1}}}
+{"at":"out:0","event":{"Commands":{"commands":[]}}}
 {"at":"out:0","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:0","event":{"Mode":{"mode":"bypassPermissions"}}}
 {"at":"out:1890","event":{"TurnStarted":{"cause":{"Prompt":{"message":"1da163a9-8db4-4053-aafc-de0d96cfb99d"}},"turn":{"n":1,"run":1}}}}

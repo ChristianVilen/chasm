@@ -33,6 +33,7 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
+use chasm_core::channel::ChannelPaths;
 use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::WorktreeRef;
 use chasm_run::run_dir;
@@ -173,6 +174,25 @@ pub fn child_env(
     Ok(env)
 }
 
+/// The environment `driver`'s agent starts with, before [`managed_env`]:
+/// chasmd's [`child_env`] with the run's token, if it is for a run, and the
+/// variables the harness sets ([`HarnessDriver::env`]).
+pub(crate) fn agent_env(
+    driver: &dyn HarnessDriver,
+    run_token: Option<&str>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut env = child_env(DEFAULT_PROFILE, run_token, std::env::vars_os(), |key| {
+        driver.inherits(key)
+    })?;
+    env.extend(
+        driver
+            .env()
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+    );
+    Ok(env)
+}
+
 /// Adds to `env`, a [`child_env`] of a run chasmd starts, what lets a `chasm`
 /// run inside it reach this chasmd: its channel as
 /// [`CHANNEL_ENV`](chasm_core::channel::CHANNEL_ENV), the directory of the
@@ -180,13 +200,13 @@ pub fn child_env(
 /// session's directory, as [`WORKTREE_ENV`]. Without a matching `chasm`,
 /// `PATH` stays as it is.
 pub(crate) fn managed_env(
-    shared: &Shared,
+    paths: &ChannelPaths,
     env: &mut BTreeMap<String, String>,
     worktree: Option<&str>,
 ) {
     env.insert(
         chasm_core::channel::CHANNEL_ENV.to_owned(),
-        shared.paths.channel.to_string(),
+        paths.channel.to_string(),
     );
     if let Some(worktree) = worktree {
         env.insert(WORKTREE_ENV.to_owned(), worktree.to_owned());
@@ -412,18 +432,7 @@ pub(crate) fn launch_run(
     gate()?;
     let shim = shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
-    let mut env = child_env(
-        DEFAULT_PROFILE,
-        Some(&run_token),
-        std::env::vars_os(),
-        |key| driver.inherits(key),
-    )?;
-    env.extend(
-        driver
-            .env()
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
-    );
+    let mut env = agent_env(driver, Some(&run_token))?;
     let launch = crate::harness::Launch {
         resume,
         fork_at,
@@ -434,7 +443,7 @@ pub(crate) fn launch_run(
     // writable again.
     shared.publish(crate::publish::global::GlobalMsg::Daemon);
     // A session in no registered worktree runs without one.
-    managed_env(shared, &mut env, owner.map(|w| w.path.as_str()));
+    managed_env(&shared.paths, &mut env, owner.map(|w| w.path.as_str()));
     env.insert(SESSION_ENV.to_owned(), session.to_owned());
     let run = run.to_string();
 

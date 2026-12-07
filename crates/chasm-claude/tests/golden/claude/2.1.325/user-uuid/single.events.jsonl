@@ -1,5 +1,6 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"7e6f8cba-bf57-40ca-980a-a25c7cedcf52","run":1}}}
 {"at":"out:198","event":{"TurnStarted":{"cause":{"Prompt":{"message":"8c858aea-239f-4705-bc54-077837f66082"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:397","event":{"Commands":{"commands":[]}}}
 {"at":"out:397","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:397","event":{"Mode":{"mode":"default"}}}
 {"at":"out:2109","event":{"ItemCompleted":{"item":{"at_ms":2109,"body":{"UserMessage":{"text":"say hi"}},"id":"user:8c858aea-239f-4705-bc54-077837f66082","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

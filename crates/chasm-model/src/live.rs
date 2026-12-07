@@ -134,7 +134,7 @@ impl LiveState {
 }
 
 /// Something a prompt can name for the agent to run: a slash command or
-/// skill, typed as `/name`, or a subagent.
+/// skill, or a subagent, typed as [`AgentCommand::invocation`] says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentCommand {
     pub kind: CommandKind,
@@ -164,12 +164,34 @@ pub enum CommandSource {
     BuiltIn,
 }
 
+impl AgentCommand {
+    /// How a prompt names it for `harness`: `/name` for a command, and
+    /// for a skill but on Codex, which takes `$name`; `@agent-name` for a
+    /// subagent.
+    pub fn invocation(&self, harness: crate::Harness) -> String {
+        format!("{}{}", self.kind.prefix(harness), self.name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CommandKind {
-    /// A slash command or skill.
+    /// A slash command, or a skill the agent doesn't tell apart from one.
     Command,
+    /// A skill, as the agent marks it.
+    Skill,
     /// A subagent the agent can delegate to.
     Agent,
+}
+
+impl CommandKind {
+    /// What a prompt puts before the name of one of `harness`'s.
+    pub fn prefix(self, harness: crate::Harness) -> &'static str {
+        match (self, harness) {
+            (Self::Skill, crate::Harness::Codex) => "$",
+            (Self::Command | Self::Skill, _) => "/",
+            (Self::Agent, _) => "@agent-",
+        }
+    }
 }
 
 /// The longest title [`prompt_title`] makes, in characters before its

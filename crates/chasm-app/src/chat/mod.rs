@@ -454,8 +454,11 @@ impl ChatView {
         });
         // The dock and composer follow the rest of `Live`.
         if self.live_shown != live {
-            let new_commands = self.live_shown.as_ref().map(|l| &l.state.commands)
-                != live.as_ref().map(|l| &l.state.commands);
+            fn commands(l: &LiveSnapshot) -> (&[chasm_model::AgentCommand], bool) {
+                (l.commands(), l.commands_pending())
+            }
+            let new_commands =
+                self.live_shown.as_ref().map(commands) != live.as_ref().map(commands);
             // A turn's end lists the files it edited, and the transcript
             // ends in the prompts on their way and what the turn does.
             let tail = |l: &LiveSnapshot| {
@@ -1380,6 +1383,7 @@ pub(crate) mod tests {
             queued: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
+            catalog: None,
         }
     }
 
@@ -1980,6 +1984,46 @@ pub(crate) mod tests {
         assert_eq!(sent(cx), 0, "choosing sent the prompt");
         cx.simulate_keystrokes("enter");
         assert_eq!(sent(cx), 1, "enter didn't send once the menu closed");
+    }
+
+    /// `session(1)`'s `Live` with chasmd's list of commands, `commands`
+    /// of `commanding`, and `pending` if a fresh one is on its way.
+    fn cataloged(pending: bool, commands: bool) -> chasm_protocol::LiveSnapshot {
+        let commands = if commands {
+            commanding().state.commands
+        } else {
+            Vec::new()
+        };
+        chasm_protocol::LiveSnapshot {
+            catalog: Some(chasm_protocol::CommandCatalog { commands, pending }),
+            ..live(1, "")
+        }
+    }
+
+    #[gpui::test]
+    fn the_menu_says_it_is_loading_until_the_list_is_in(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, cataloged(true, false));
+        let shows = |selector: &'static str, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.debug_bounds(selector).is_some()
+        };
+        cx.simulate_input("/zz");
+        assert!(shows("commands-loading", cx));
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+
+        // Once read, the list rules out what was typed, and offers the rest.
+        serve_live(cx, vec![(1, cataloged(false, true))], 1);
+        assert!(!shows("commands-loading", cx));
+        assert_eq!(menu(&chat, cx), Vec::<String>::new());
+        cx.simulate_keystrokes("backspace backspace");
+        cx.simulate_input("co");
+        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        assert!(!shows("commands-refreshing", cx));
+
+        // A list read before shows while a fresh one is on its way.
+        serve_live(cx, vec![(1, cataloged(true, true))], 2);
+        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        assert!(shows("commands-refreshing", cx));
     }
 
     #[gpui::test]

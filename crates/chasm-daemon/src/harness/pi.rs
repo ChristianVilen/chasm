@@ -125,6 +125,47 @@ impl HarnessDriver for Pi {
         inherits(key)
     }
 
+    fn lists_commands(&self) -> bool {
+        true
+    }
+
+    /// Pi in RPC mode with no session kept, asked `get_commands`; it
+    /// exits once its input ends.
+    fn command_probe(
+        &self,
+        _env: &BTreeMap<String, String>,
+        _data_dir: &Path,
+        _cwd: &Path,
+    ) -> Option<crate::slash::Probe> {
+        use crate::slash::{Probe, Read};
+        const ID: &str = "chasm-commands";
+        Some(Probe {
+            args: vec!["--no-session".to_owned()],
+            input: wire::line(&serde_json::json!({"id": ID, "type": "get_commands"})),
+            read: Box::new(|msg| {
+                if msg["type"] != "response" || msg["id"] != ID {
+                    return Read::More;
+                }
+                match chasm_pi::command_list(&msg["data"]["commands"]) {
+                    Some(commands) if msg["success"] == true => Read::Done(commands),
+                    _ => Read::Failed(format!("get_commands answered {msg}")),
+                }
+            }),
+            fallback: Box::new(Vec::new),
+        })
+    }
+
+    fn command_sources(&self, env: &BTreeMap<String, String>, cwd: &Path) -> Vec<PathBuf> {
+        let agent = PathBuf::from(env.get("HOME").map_or("/", String::as_str)).join(".pi/agent");
+        vec![
+            agent.join("settings.json"),
+            agent.join("skills"),
+            agent.join("prompts"),
+            agent.join("extensions"),
+            cwd.join(".pi"),
+        ]
+    }
+
     fn sync_markers(&self) -> Vec<String> {
         SYNC_MARKERS.iter().map(|m| (*m).to_owned()).collect()
     }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use chasm_claude_rpc::protocol::{Content, user_message};
 use chasm_model::AlwaysOffer;
-use chasm_model::{ActionId, Request, RunMapper, RunSeq, TaskId, TurnCause};
+use chasm_model::{ActionId, CommandKind, Request, RunMapper, RunSeq, TaskId, TurnCause};
 use chasm_protocol::QuestionAnswer;
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -116,6 +116,68 @@ impl HarnessDriver for Claude {
     /// takes one at any point of a run.
     fn list_commands(&self, intent: &str) -> Option<Vec<u8>> {
         Some(control_request(intent, json!({"subtype": "initialize"})))
+    }
+
+    fn lists_commands(&self) -> bool {
+        true
+    }
+
+    /// Claude started with no session kept and no hooks or MCP servers,
+    /// asked only `initialize`, which lists the commands, skills and
+    /// agents without a turn; it exits once its input ends. Without an
+    /// answer, the commands and skills of its directories.
+    fn command_probe(
+        &self,
+        env: &BTreeMap<String, String>,
+        _data_dir: &Path,
+        cwd: &Path,
+    ) -> Option<crate::slash::Probe> {
+        use crate::slash::{Probe, Read};
+        const ID: &str = "chasm-commands";
+        let (cwd, config) = (cwd.to_owned(), crate::slash::disk::claude_config(env));
+        let skill_dirs = [cwd.join(".claude/skills"), config.join("skills")];
+        Some(Probe {
+            args: [
+                "--no-session-persistence",
+                "--strict-mcp-config",
+                "--settings",
+                r#"{"disableAllHooks":true}"#,
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            input: line(json!({
+                "type": "control_request",
+                "request_id": ID,
+                "request": {"subtype": "initialize"},
+            })),
+            read: Box::new(move |frame| {
+                let response = &frame["response"];
+                if frame["type"] != "control_response" || response["request_id"] != ID {
+                    return Read::More;
+                }
+                match chasm_claude::initialize_commands(&response["response"]) {
+                    Some(mut commands) if !commands.is_empty() => {
+                        // `initialize` doesn't tell a skill from a command;
+                        // the skill directories do.
+                        let skills = crate::slash::disk::claude_skills(&skill_dirs);
+                        for command in &mut commands {
+                            if command.kind == CommandKind::Command
+                                && skills.contains(&command.name)
+                            {
+                                command.kind = CommandKind::Skill;
+                            }
+                        }
+                        Read::Done(commands)
+                    }
+                    _ => Read::Failed(format!("initialize answered {response}")),
+                }
+            }),
+            fallback: Box::new(move || crate::slash::disk::claude(&cwd, &config)),
+        })
+    }
+
+    fn command_sources(&self, env: &BTreeMap<String, String>, cwd: &Path) -> Vec<PathBuf> {
+        crate::slash::disk::claude_sources(cwd, &crate::slash::disk::claude_config(env))
     }
 
     /// Claude answers a model with the model the alias resolved to, which

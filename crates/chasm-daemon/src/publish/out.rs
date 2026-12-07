@@ -9,7 +9,7 @@
 
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,8 @@ pub struct Conn {
     state: Mutex<OutState>,
     wake: Condvar,
     stream: UnixStream,
+    /// Whether the app is at the other end, not a `Ctl` client.
+    app: AtomicBool,
 }
 
 struct OutState {
@@ -55,7 +57,18 @@ impl Conn {
             }),
             wake: Condvar::new(),
             stream,
+            app: AtomicBool::new(false),
         }
+    }
+
+    /// Marks the connection the app's.
+    pub fn set_app(&self) {
+        self.app.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the app is at the other end.
+    pub fn is_app(&self) -> bool {
+        self.app.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> MutexGuard<'_, OutState> {

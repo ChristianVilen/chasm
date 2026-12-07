@@ -1,0 +1,659 @@
+//! The commands a prompt can name, listed before a session's agent reports
+//! them: for a session whose agent hasn't started, or whose harness only
+//! lists them when asked outside a run.
+//!
+//! chasmd starts the harness's agent in the session's directory with the
+//! environment and arguments a run of it gets, asks only for its commands
+//! ([`HarnessDriver::command_probe`]), and ends it: no turn, no transcript,
+//! no session or run of chasm's. A probe that fails, or answers nothing in
+//! [`TIMEOUT`], lists what the agent's files define instead.
+//!
+//! Lists are kept per harness and directory for [`TTL`], and read again
+//! sooner when a file they come from changes
+//! ([`HarnessDriver::command_sources`]). A session asking while one is read
+//! gets the list it had, marked pending, and its actor is told once the new
+//! one is in. At most [`WORKERS`] probes run at once.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::io::{BufRead, BufReader, Read as _, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_core::channel::ChannelPaths;
+use chasm_model::{AgentCommand, Harness};
+use chasm_protocol::CommandCatalog;
+use serde_json::Value;
+
+use crate::harness::HarnessDriver;
+use crate::session::Engine;
+
+pub(crate) mod disk;
+
+/// How long a list holds.
+pub(crate) const TTL: Duration = Duration::from_secs(5 * 60);
+/// How long a list read off files after a failed probe holds.
+const RETRY: Duration = Duration::from_secs(30);
+/// How often a list's sources are looked at for a change.
+const RECHECK: Duration = Duration::from_secs(2);
+/// How long a probe has to answer.
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a probe that answered has to exit before it is killed.
+const GRACE: Duration = Duration::from_secs(2);
+/// Probes run at once.
+const WORKERS: usize = 2;
+/// The most of a probe's stderr kept, to say why it failed.
+const STDERR_KEPT: usize = 2048;
+/// Set to `1` in a probe's environment: the agent was started only to
+/// list its commands.
+pub const PROBE_ENV: &str = "CHASM_COMMAND_PROBE";
+
+/// How a harness lists its commands outside a run.
+pub(crate) struct Probe {
+    /// Arguments after a run's own.
+    pub args: Vec<String>,
+    /// Written to the agent once it starts.
+    pub input: Vec<u8>,
+    /// Reads each JSON line the agent prints.
+    pub read: Box<dyn FnMut(&Value) -> Read + Send>,
+    /// What the agent's files define, for when it can't be asked.
+    pub fallback: Box<dyn FnOnce() -> Vec<AgentCommand> + Send>,
+}
+
+/// What a probe makes of a line.
+pub(crate) enum Read {
+    /// Nothing yet.
+    More,
+    /// Write this to the agent.
+    Write(Vec<u8>),
+    Done(Vec<AgentCommand>),
+    Failed(String),
+}
+
+type Key = (Harness, PathBuf);
+
+#[derive(Default)]
+struct Entry {
+    commands: Vec<AgentCommand>,
+    /// Until when the list holds; `None` before one is read.
+    fresh_until: Option<Instant>,
+    /// The sources' [`stamp`] when the list was read.
+    stamp: Option<u64>,
+    checked: Option<Instant>,
+    probing: bool,
+    /// Sessions that asked for the list since it was last read, to tell
+    /// once the next one is in.
+    sessions: HashSet<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Slash {
+    entries: Mutex<HashMap<Key, Entry>>,
+    jobs: Mutex<Option<Sender<Job>>>,
+}
+
+struct Job {
+    key: Key,
+    paths: ChannelPaths,
+    engine: Weak<Engine>,
+}
+
+impl Slash {
+    /// The commands `harness` lists in `cwd` for `session`, as last read,
+    /// reading them again if they are stale; `None` for a harness chasmd
+    /// can't list commands of without a run. `session`'s actor is told
+    /// ([`Engine::catalog_changed`]) once a list read after this is in.
+    pub(crate) fn get(
+        self: &Arc<Self>,
+        engine: &Weak<Engine>,
+        paths: &ChannelPaths,
+        session: &str,
+        harness: Harness,
+        cwd: &Path,
+    ) -> Option<CommandCatalog> {
+        let driver = crate::harness::driver(harness).ok()?;
+        if !driver.lists_commands() {
+            return None;
+        }
+        let key = (harness, cwd.to_owned());
+        let now = Instant::now();
+        let due = {
+            let mut entries = self.entries.lock().unwrap();
+            let entry = entries.entry(key.clone()).or_default();
+            entry.sessions.insert(session.to_owned());
+            let fresh = entry.fresh_until.is_some_and(|until| now < until);
+            let due = fresh && !entry.probing && entry.checked.is_none_or(|at| now - at >= RECHECK);
+            if due {
+                entry.checked = Some(now);
+            }
+            due
+        };
+        // Off the lock: it reads the disk.
+        let stamped = match due {
+            true => Some(stamp(
+                &driver.command_sources(&crate::launch::agent_env(driver, None).ok()?, cwd),
+            )),
+            false => None,
+        };
+        let (catalog, submit) = {
+            let mut entries = self.entries.lock().unwrap();
+            let entry = entries.entry(key.clone()).or_default();
+            let stale = entry.fresh_until.is_none_or(|until| now >= until)
+                || stamped.is_some_and(|s| entry.stamp != Some(s));
+            let submit = stale && !entry.probing;
+            entry.probing |= submit;
+            let catalog = CommandCatalog {
+                commands: entry.commands.clone(),
+                pending: entry.probing,
+            };
+            (catalog, submit)
+        };
+        let job = Job {
+            key: key.clone(),
+            paths: paths.clone(),
+            engine: engine.clone(),
+        };
+        if submit && !self.submit(job) {
+            if let Some(entry) = self.entries.lock().unwrap().get_mut(&key) {
+                entry.probing = false;
+            }
+            return Some(CommandCatalog {
+                pending: false,
+                ..catalog
+            });
+        }
+        Some(catalog)
+    }
+
+    /// Queues `job` for a worker, starting them first; `false` if none
+    /// runs.
+    fn submit(self: &Arc<Self>, job: Job) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
+        let tx = jobs.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            let rx = Arc::new(Mutex::new(rx));
+            for n in 0..WORKERS {
+                let (rx, slash) = (rx.clone(), Arc::downgrade(self));
+                let spawned = thread::Builder::new()
+                    .name(format!("slash-{n}"))
+                    .spawn(move || {
+                        loop {
+                            let job = rx.lock().unwrap().recv();
+                            let (Ok(job), Some(slash)) = (job, slash.upgrade()) else {
+                                return;
+                            };
+                            let key = job.key.clone();
+                            let work = std::panic::AssertUnwindSafe(|| slash.work(job));
+                            if std::panic::catch_unwind(work).is_err() {
+                                slash.failed(&key);
+                            }
+                        }
+                    });
+                if let Err(e) = spawned {
+                    eprintln!("chasmd: cannot start a command lister: {e}");
+                }
+            }
+            tx
+        });
+        if tx.send(job).is_ok() {
+            return true;
+        }
+        // No worker runs: nothing will read it, or a later one.
+        *jobs = None;
+        false
+    }
+
+    /// Reads the list of `job`'s key and tells the sessions that asked for
+    /// it.
+    fn work(&self, job: Job) {
+        let (harness, cwd) = &job.key;
+        let listed = crate::harness::driver(*harness)
+            .map_err(|e| e.to_string())
+            .and_then(|driver| {
+                let env = crate::launch::agent_env(driver, None)?;
+                let stamp = stamp(&driver.command_sources(&env, cwd));
+                Ok((list(driver, &job.paths, env, cwd), stamp))
+            });
+        let ((mut commands, ttl), stamp) = match listed {
+            Ok(listed) => listed,
+            Err(e) => {
+                eprintln!(
+                    "chasmd: cannot list {harness} commands in {}: {e}",
+                    cwd.display()
+                );
+                ((Vec::new(), RETRY), 0)
+            }
+        };
+        bound(&mut commands);
+        let sessions = {
+            let mut entries = self.entries.lock().unwrap();
+            let entry = entries.entry(job.key.clone()).or_default();
+            let now = Instant::now();
+            entry.commands = commands;
+            entry.fresh_until = Some(now + ttl);
+            entry.stamp = Some(stamp);
+            entry.checked = Some(now);
+            entry.probing = false;
+            std::mem::take(&mut entry.sessions)
+        };
+        if let Some(engine) = job.engine.upgrade() {
+            for session in sessions {
+                engine.catalog_changed(&session);
+            }
+        }
+    }
+
+    /// A worker gave up on `key`'s list: it is asked for again after
+    /// [`RETRY`].
+    fn failed(&self, key: &Key) {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(entry) = entries.get_mut(key) {
+            entry.probing = false;
+            entry.fresh_until = Some(Instant::now() + RETRY);
+        }
+    }
+}
+
+/// The most commands a list keeps.
+const MAX_COMMANDS: usize = 1000;
+/// The longest description a listed command keeps, in bytes.
+const MAX_DESCRIPTION: usize = 1024;
+
+/// Cuts `commands` to [`MAX_COMMANDS`] and their descriptions to
+/// [`MAX_DESCRIPTION`], so a list always fits a message to the app.
+fn bound(commands: &mut Vec<AgentCommand>) {
+    commands.truncate(MAX_COMMANDS);
+    for command in commands {
+        for text in [&mut command.description, &mut command.argument_hint]
+            .into_iter()
+            .flatten()
+        {
+            if text.len() > MAX_DESCRIPTION {
+                let mut end = MAX_DESCRIPTION;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                text.push('…');
+            }
+        }
+    }
+}
+
+/// `driver`'s commands in `cwd` and how long they hold: as its agent lists
+/// them, or as its files define them if it can't.
+fn list(
+    driver: &dyn HarnessDriver,
+    paths: &ChannelPaths,
+    mut env: BTreeMap<String, String>,
+    cwd: &Path,
+) -> (Vec<AgentCommand>, Duration) {
+    let Some(probe) = driver.command_probe(&env, &paths.data_dir, cwd) else {
+        return (Vec::new(), RETRY);
+    };
+    let launch = crate::harness::Launch {
+        resume: None,
+        fork_at: None,
+        ask_approvals: false,
+    };
+    let argv = match driver.argv(&env, &paths.data_dir, launch) {
+        Ok(argv) => argv,
+        Err(e) => {
+            eprintln!("chasmd: cannot list commands in {}: {e}", cwd.display());
+            return ((probe.fallback)(), RETRY);
+        }
+    };
+    crate::launch::managed_env(paths, &mut env, None);
+    env.insert(PROBE_ENV.to_owned(), "1".to_owned());
+    let Probe {
+        args,
+        input,
+        read,
+        fallback,
+    } = probe;
+    let mut argv = argv;
+    argv.extend(args);
+    match run(&argv, &env, cwd, &input, read, TIMEOUT) {
+        Ok(commands) => (commands, TTL),
+        Err(e) => {
+            eprintln!(
+                "chasmd: {} listed no commands in {}: {e}",
+                argv[0],
+                cwd.display()
+            );
+            (fallback(), RETRY)
+        }
+    }
+}
+
+/// The longest line read of a probe's output.
+const MAX_LINE: u64 = 8 << 20;
+
+/// Runs `argv` in `cwd` with only `env`, writes `input` to it and gives
+/// each JSON line it prints to `read` until `read` is done or `timeout`
+/// passes. An agent that answered is then left [`GRACE`] to exit on the
+/// end of its input; its process group is killed in any case.
+pub(crate) fn run(
+    argv: &[String],
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    input: &[u8],
+    mut read: Box<dyn FnMut(&Value) -> Read + Send>,
+    timeout: Duration,
+) -> Result<Vec<AgentCommand>, String> {
+    let (program, args) = argv.split_first().ok_or("no command")?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env_clear()
+        .envs(env)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    // SAFETY: sigemptyset and sigprocmask are async-signal-safe. chasmd
+    // blocks its stop signals for its signal thread; the agent gets none
+    // blocked.
+    unsafe {
+        command.pre_exec(|| {
+            let mut none = std::mem::zeroed::<libc::sigset_t>();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot start {program}: {e}"))?;
+    let pid = child.id() as libc::pid_t;
+    let mut stdin = child.stdin.take();
+    let stdout = child.stdout.take().expect("piped");
+    let mut stderr = child.stderr.take().expect("piped");
+    // Bounded, so an agent printing faster than it is read waits.
+    let (lines_tx, lines) = mpsc::sync_channel(16);
+    let reader = thread::Builder::new().spawn(move || {
+        let mut stdout = BufReader::new(stdout);
+        loop {
+            let mut line = Vec::new();
+            let line = match (&mut stdout).take(MAX_LINE).read_until(b'\n', &mut line) {
+                Ok(0) => return,
+                Ok(_) if !line.ends_with(b"\n") && line.len() as u64 == MAX_LINE => {
+                    Err(format!("a line is longer than {MAX_LINE} bytes"))
+                }
+                Ok(_) => Ok(line),
+                Err(e) => Err(format!("cannot read its output: {e}")),
+            };
+            let end = line.is_err();
+            if lines_tx.send(line).is_err() || end {
+                return;
+            }
+        }
+    });
+    let (said_tx, said) = mpsc::channel();
+    let tail = thread::Builder::new().spawn(move || {
+        let mut kept = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = stderr.read(&mut buf) {
+            kept.extend_from_slice(&buf[..n]);
+            if kept.len() > STDERR_KEPT {
+                kept.drain(..kept.len() - STDERR_KEPT);
+            }
+        }
+        let _ = said_tx.send(String::from_utf8_lossy(&kept).trim().to_owned());
+    });
+    // A write that fails ends the writing.
+    let write = |stdin: &mut Option<std::process::ChildStdin>, bytes: &[u8]| {
+        if let Some(pipe) = stdin
+            && pipe.write_all(bytes).and_then(|()| pipe.flush()).is_err()
+        {
+            *stdin = None;
+        }
+    };
+    let result = match (reader, tail) {
+        (Ok(_), Ok(_)) => {
+            write(&mut stdin, input);
+            let deadline = Instant::now() + timeout;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let timed_out = Err(format!("no answer in {}s", timeout.as_secs()));
+                if left.is_zero() {
+                    break timed_out;
+                }
+                match lines.recv_timeout(left) {
+                    Ok(Ok(line)) => {
+                        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
+                            continue;
+                        };
+                        match read(&value) {
+                            Read::More => {}
+                            Read::Write(bytes) => write(&mut stdin, &bytes),
+                            Read::Done(commands) => break Ok(commands),
+                            Read::Failed(e) => break Err(e),
+                        }
+                    }
+                    Ok(Err(e)) => break Err(e),
+                    Err(RecvTimeoutError::Timeout) => break timed_out,
+                    Err(RecvTimeoutError::Disconnected) => {
+                        break Err("it exited without answering".into());
+                    }
+                }
+            }
+        }
+        (Err(e), _) | (_, Err(e)) => Err(format!("cannot read it: {e}")),
+    };
+    drop(stdin);
+    drop(lines);
+    let grace = Instant::now()
+        + if result.is_ok() {
+            GRACE
+        } else {
+            Duration::ZERO
+        };
+    while !exited(pid) && Instant::now() < grace {
+        thread::sleep(Duration::from_millis(20));
+    }
+    // SAFETY: the group is the agent's own, led by the child, which isn't
+    // reaped yet, so its ID is no one else's.
+    unsafe { libc::killpg(pid, libc::SIGKILL) };
+    let status = child.wait().ok();
+    // A process that left the group may hold stderr open.
+    let said = said
+        .recv_timeout(Duration::from_millis(200))
+        .unwrap_or_default();
+    result.map_err(|e| {
+        let mut e = e;
+        if let Some(status) = status.filter(|s| !s.success() && s.code().is_some()) {
+            e = format!("{e} ({status})");
+        }
+        if !said.is_empty() {
+            e = format!("{e}: {said}");
+        }
+        e
+    })
+}
+
+/// Whether child `pid` has exited, leaving it to be reaped.
+fn exited(pid: libc::pid_t) -> bool {
+    // SAFETY: waitid writes only `info`; WNOWAIT leaves the child to wait.
+    unsafe {
+        let mut info = std::mem::zeroed::<libc::siginfo_t>();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) == 0 && info.si_pid() == pid
+    }
+}
+
+/// The deepest a source directory is looked into for [`stamp`].
+const STAMP_DEPTH: usize = 4;
+/// The most entries [`stamp`] looks at.
+const STAMP_ENTRIES: usize = 4000;
+
+/// A hash of what `paths` are now: whether each is there, its size and
+/// when it last changed, and the same of what a directory holds, a few
+/// levels down.
+fn stamp(paths: &[PathBuf]) -> u64 {
+    fn add(path: &Path, depth: usize, budget: &mut usize, hash: &mut DefaultHasher) {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        path.hash(hash);
+        let Ok(meta) = std::fs::metadata(path) else {
+            0u8.hash(hash);
+            return;
+        };
+        (meta.len(), meta.modified().ok()).hash(hash);
+        if meta.is_dir() && depth < STAMP_DEPTH {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            let mut inside: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+            inside.sort();
+            for path in inside {
+                add(&path, depth + 1, budget, hash);
+            }
+        }
+    }
+    let mut hash = DefaultHasher::new();
+    let mut budget = STAMP_ENTRIES;
+    for path in paths {
+        add(path, 0, &mut budget, &mut hash);
+    }
+    hash.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str) -> Vec<String> {
+        vec!["/bin/sh".into(), "-c".into(), script.into()]
+    }
+
+    fn command(name: &str) -> AgentCommand {
+        AgentCommand {
+            kind: chasm_model::CommandKind::Command,
+            name: name.into(),
+            description: None,
+            argument_hint: None,
+            source: None,
+        }
+    }
+
+    /// Answers `"done"` lines with their `name`, and asks for one more
+    /// line on `"more"`.
+    fn reader() -> Box<dyn FnMut(&Value) -> Read + Send> {
+        Box::new(|v: &Value| match v["kind"].as_str() {
+            Some("done") => Read::Done(vec![command(v["name"].as_str().unwrap())]),
+            Some("more") => Read::Write(b"next\n".to_vec()),
+            Some("fail") => Read::Failed("it said no".into()),
+            _ => Read::More,
+        })
+    }
+
+    fn run_sh(script: &str, timeout: Duration) -> Result<Vec<AgentCommand>, String> {
+        let env = BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+        run(
+            &sh(script),
+            &env,
+            Path::new("/"),
+            b"go\n",
+            reader(),
+            timeout,
+        )
+    }
+
+    #[test]
+    fn a_probe_reads_lines_answers_them_and_takes_the_list() {
+        let script = r#"read a; echo 'not json'; echo '{"kind":"other"}';
+            echo '{"kind":"more"}'; read b; [ "$a $b" = "go next" ] || exit 3;
+            echo '{"kind":"done","name":"ok"}'; cat >/dev/null"#;
+        assert_eq!(run_sh(script, TIMEOUT), Ok(vec![command("ok")]));
+    }
+
+    #[test]
+    fn a_probe_that_exits_or_fails_says_why() {
+        let exited = run_sh("echo oops >&2; exit 4", TIMEOUT).unwrap_err();
+        assert!(exited.contains("exited without answering"), "{exited}");
+        assert!(exited.contains("oops"), "{exited}");
+        let failed = run_sh(r#"echo '{"kind":"fail"}'"#, TIMEOUT).unwrap_err();
+        assert!(failed.starts_with("it said no"), "{failed}");
+    }
+
+    #[test]
+    fn a_probe_that_hangs_is_killed_with_its_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child");
+        let script = format!(
+            "sleep 30 & echo $! > {}; trap '' TERM; sleep 30",
+            pid_file.display()
+        );
+        let started = Instant::now();
+        let e = run_sh(&script, Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("no answer"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(gone(&pid_file), "the probe's own child outlived it");
+    }
+
+    /// Waits up to five seconds for `pid`, named in `file`, to be gone.
+    fn gone(file: &Path) -> bool {
+        let pid: libc::pid_t = std::fs::read_to_string(file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 only checks the process exists.
+        let alive = || unsafe { libc::kill(pid, 0) } == 0;
+        let by = Instant::now() + Duration::from_secs(5);
+        while alive() && Instant::now() < by {
+            thread::sleep(Duration::from_millis(20));
+        }
+        !alive()
+    }
+
+    #[test]
+    fn a_probe_that_answered_and_exited_leaves_no_child_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child");
+        // The child keeps stdout and stderr open after its parent exits.
+        let script = format!(
+            r#"sleep 30 & echo $! > {}; echo '{{"kind":"done","name":"ok"}}'"#,
+            pid_file.display()
+        );
+        let started = Instant::now();
+        assert_eq!(run_sh(&script, TIMEOUT), Ok(vec![command("ok")]));
+        assert!(started.elapsed() < GRACE + Duration::from_secs(2));
+        assert!(gone(&pid_file), "the probe's own child outlived it");
+    }
+
+    #[test]
+    fn a_stamp_changes_with_what_its_sources_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = [
+            dir.path().join("commands"),
+            dir.path().join("settings.json"),
+        ];
+        let before = stamp(&sources);
+        assert_eq!(before, stamp(&sources));
+        std::fs::write(&sources[1], "{}").unwrap();
+        let written = stamp(&sources);
+        assert_ne!(before, written);
+        std::fs::create_dir(&sources[0]).unwrap();
+        let made = stamp(&sources);
+        assert_ne!(written, made);
+        // A file a few levels down, written again, is a change too.
+        let skill = sources[0].join("a/SKILL.md");
+        std::fs::create_dir(skill.parent().unwrap()).unwrap();
+        std::fs::write(&skill, "one").unwrap();
+        let one = stamp(&sources);
+        assert_ne!(made, one);
+        std::fs::write(&skill, "three").unwrap();
+        assert_ne!(one, stamp(&sources));
+    }
+}

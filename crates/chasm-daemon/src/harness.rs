@@ -16,7 +16,7 @@ pub(crate) mod pi;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chasm_claude_rpc::protocol::Content;
 use chasm_model::{
@@ -147,6 +147,30 @@ pub(crate) trait HarnessDriver: Sync {
     /// when asked; `None` otherwise.
     fn list_commands(&self, _intent: &str) -> Option<Vec<u8>> {
         None
+    }
+
+    /// Whether [`Self::command_probe`] lists commands.
+    fn lists_commands(&self) -> bool {
+        false
+    }
+
+    /// How chasmd lists the commands a prompt can name in `cwd` without a
+    /// run of a session, by starting the agent only to ask it; `env` is
+    /// the agent's as a run gets it. `None` if the harness can't be asked
+    /// so.
+    fn command_probe(
+        &self,
+        _env: &BTreeMap<String, String>,
+        _data_dir: &Path,
+        _cwd: &Path,
+    ) -> Option<crate::slash::Probe> {
+        None
+    }
+
+    /// The files and directories whose change can change what
+    /// [`HarnessDriver::command_probe`] lists in `cwd`.
+    fn command_sources(&self, _env: &BTreeMap<String, String>, _cwd: &Path) -> Vec<PathBuf> {
+        Vec::new()
     }
 
     /// Whether the agent answers each [`choose`](Self::choose) write, and

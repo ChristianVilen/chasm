@@ -741,10 +741,8 @@ impl ChatView {
             let index = crate::files::FileIndex::global(cx);
             Some((index.update(cx, |i, cx| i.paths(&root, cx))?, inside))
         });
-        let commands = self
-            .live_ref(cx)
-            .map(|l| &l.state.commands[..])
-            .unwrap_or(&[]);
+        let harness = self.harness();
+        let commands = self.live_ref(cx).map_or(&[][..], |l| l.commands());
         let plain = |s: &str| Segment {
             text: SharedString::from(s.to_owned()),
             ..Segment::default()
@@ -753,16 +751,23 @@ impl ChatView {
         let mut at = 0;
         for token in found {
             let segment = match &token.kind {
-                Token::Command(name) if mentions::has_command(commands, name) => Segment {
-                    text: SharedString::from(text[token.range.clone()].to_owned()),
-                    family: Some(style::mono()),
-                    features: Some(chasm_ui::tokens::font::code()),
-                    scale: Some(style::ty::UI.mono().size.0 / style::ty::BODY.size.0),
-                    color: Some(style::ask().into()),
-                    ..Segment::default()
-                },
+                Token::Command(typed) if mentions::has_command(commands, typed, harness) => {
+                    Segment {
+                        text: SharedString::from(text[token.range.clone()].to_owned()),
+                        family: Some(style::mono()),
+                        features: Some(chasm_ui::tokens::font::code()),
+                        scale: Some(style::ty::UI.mono().size.0 / style::ty::BODY.size.0),
+                        color: Some(style::ask().into()),
+                        ..Segment::default()
+                    }
+                }
                 Token::Path(path)
-                    if super::composer::known_mention(&token.kind, commands, listing.as_ref()) =>
+                    if super::composer::known_mention(
+                        &token.kind,
+                        harness,
+                        commands,
+                        listing.as_ref(),
+                    ) =>
                 {
                     mention_chip(path, self.zoom)
                 }

@@ -51,6 +51,13 @@
 //!
 //! A mismatch prints to stderr and exits 99. The pid, arguments, cwd and
 //! environment are written to `record-<n>` first.
+//!
+//! A process started with `CHASM_COMMAND_PROBE` set, as chasmd starts one
+//! only to list commands, takes no script number: it writes its record to
+//! `probe-record-<k>` for the k-th probe, follows `probe-script` if there is
+//! one (lines `sleep <ms>`, `await <path>`, `exit <code>` or `hang`), then
+//! answers an `initialize` with a few commands, skills and agents and exits
+//! once stdin closes.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -72,7 +79,10 @@ fn is_probe(line: &str) -> bool {
 
 fn main() {
     let dir = PathBuf::from(std::env::var_os("FAKE_CLAUDE_DIR").unwrap());
-    let n = claim(&dir);
+    if std::env::var_os("CHASM_COMMAND_PROBE").is_some() {
+        probe(&dir);
+    }
+    let n = claim(&dir, "claimed");
     let record = json!({
         "pid": std::process::id(),
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
@@ -315,14 +325,57 @@ fn resolve(dir: &Path, path: &str) -> PathBuf {
     }
 }
 
-/// The lowest process number not yet taken in `dir`.
-fn claim(dir: &Path) -> usize {
+/// Answers as a process started only to list commands does.
+fn probe(dir: &Path) -> ! {
+    let k = claim(dir, "probe-claimed");
+    let record = json!({
+        "args": std::env::args().skip(1).collect::<Vec<_>>(),
+        "cwd": std::env::current_dir().unwrap(),
+        "env": std::env::vars().collect::<HashMap<_, _>>(),
+    });
+    std::fs::write(dir.join(format!("probe-record-{k}")), record.to_string()).unwrap();
+    let script = std::fs::read_to_string(dir.join("probe-script")).unwrap_or_default();
+    for step in script.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (word, arg) = step.split_once(' ').unwrap_or((step, ""));
+        match word {
+            "sleep" => std::thread::sleep(Duration::from_millis(arg.parse().unwrap())),
+            "await" => {
+                let path = resolve(dir, arg);
+                while !path.exists() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            "exit" => std::process::exit(arg.parse().unwrap()),
+            "hang" => loop {
+                std::thread::sleep(Duration::from_secs(60));
+            },
+            _ => fail(&format!("unknown probe step {step:?}")),
+        }
+    }
+    let mut stdout = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
+        if request["request"]["subtype"] == "initialize" {
+            let answer = json!({"type": "control_response", "response": {
+                "subtype": "success",
+                "request_id": request["request_id"],
+                "response": respond::commands(),
+            }});
+            writeln!(stdout, "{answer}").unwrap();
+            stdout.flush().unwrap();
+        }
+    }
+    std::process::exit(0)
+}
+
+/// The lowest number not yet taken in `dir` under `prefix`.
+fn claim(dir: &Path, prefix: &str) -> usize {
     (0..)
         .find(|n| {
             match OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(dir.join(format!("claimed-{n}")))
+                .open(dir.join(format!("{prefix}-{n}")))
             {
                 Ok(_) => true,
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,

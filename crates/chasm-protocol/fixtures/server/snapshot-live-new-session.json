@@ -20,7 +20,18 @@
             "text": ""
           },
           "queued": [],
-          "outbox": []
+          "outbox": [],
+          "catalog": {
+            "commands": [
+              {
+                "kind": "Skill",
+                "name": "lint",
+                "description": "Lint the project",
+                "source": "Project"
+              }
+            ],
+            "pending": true
+          }
         }
       }
     }

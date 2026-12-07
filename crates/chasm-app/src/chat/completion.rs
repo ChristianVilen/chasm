@@ -8,7 +8,7 @@
 
 use std::ops::Range;
 
-use chasm_model::{AgentCommand, CommandKind, CommandSource};
+use chasm_model::{AgentCommand, CommandKind, CommandSource, Harness};
 
 use crate::files::Listing;
 
@@ -106,16 +106,13 @@ pub enum Choice {
 }
 
 impl Choice {
-    /// What it puts in the prompt: `/name` for a command or skill,
-    /// `@agent-name` for an agent, and `@path` for a file, relative to
-    /// `cwd_in_root` (the session's directory relative to the worktree),
-    /// quoted if it would read as something else.
-    pub fn insert(&self, cwd_in_root: &str) -> String {
+    /// What it puts in the prompt: a command, skill or agent as
+    /// `harness` names it ([`AgentCommand::invocation`]), and `@path` for a
+    /// file, relative to `cwd_in_root` (the session's directory relative
+    /// to the worktree), quoted if it would read as something else.
+    pub fn insert(&self, cwd_in_root: &str, harness: Harness) -> String {
         match self {
-            Choice::Command(c) => match c.kind {
-                CommandKind::Command => format!("/{}", c.name),
-                CommandKind::Agent => format!("@agent-{}", c.name),
-            },
+            Choice::Command(c) => c.invocation(harness),
             Choice::File(path) => {
                 let path = relative(path, cwd_in_root);
                 if super::mentions::needs_quotes(&path) {
@@ -143,8 +140,9 @@ impl Choice {
         trigger: &Trigger,
         cwd_in_root: &str,
         open: bool,
+        harness: Harness,
     ) -> (Range<usize>, String, usize) {
-        let mut insert = self.insert(cwd_in_root);
+        let mut insert = self.insert(cwd_in_root, harness);
         if open && self.is_dir() {
             // Inside a quoted directory's closing quote.
             let caret = trigger.range.start + insert.trim_end_matches('"').len();
@@ -615,7 +613,8 @@ mod tests {
         let t = at("read @srx next", 8).unwrap();
         assert_eq!((t.range.clone(), t.query.as_str()), (5..9, "sr"));
         let choice = Choice::File("src/main.rs".into());
-        let (range, insert, caret) = choice.accept("read @srx next", &t, "", false);
+        let (range, insert, caret) =
+            choice.accept("read @srx next", &t, "", false, Harness::Claude);
         assert_eq!((range, insert.as_str()), (5..9, "@src/main.rs"));
         // The space after it is kept, and the caret goes past it.
         assert_eq!(caret, 5 + "@src/main.rs".len() + 1);
@@ -641,37 +640,51 @@ mod tests {
             })
         };
         assert_eq!(
-            command(CommandKind::Command, "compact").insert(""),
+            command(CommandKind::Command, "compact").insert("", Harness::Claude),
             "/compact"
         );
         assert_eq!(
-            command(CommandKind::Agent, "Explore").insert(""),
+            command(CommandKind::Agent, "Explore").insert("", Harness::Claude),
             "@agent-Explore"
         );
+        // Codex names a skill with `$`; Claude and Pi with `/`.
+        let skill = command(CommandKind::Skill, "lint");
+        assert_eq!(skill.insert("", Harness::Codex), "$lint");
+        assert_eq!(skill.insert("", Harness::Claude), "/lint");
+        assert_eq!(
+            command(CommandKind::Command, "prompts:review").insert("", Harness::Codex),
+            "/prompts:review"
+        );
         let file = |p: &str| Choice::File(p.into());
-        assert_eq!(file("docs/a b.md").insert(""), "@\"docs/a b.md\"");
-        assert_eq!(file("src/").insert(""), "@src/");
+        assert_eq!(
+            file("docs/a b.md").insert("", Harness::Claude),
+            "@\"docs/a b.md\""
+        );
+        assert_eq!(file("src/").insert("", Harness::Claude), "@src/");
         // From a session in a subdirectory of the worktree.
         assert_eq!(
-            file("crates/app/src/x.rs").insert("crates/app"),
+            file("crates/app/src/x.rs").insert("crates/app", Harness::Claude),
             "@src/x.rs"
         );
-        assert_eq!(file("README.md").insert("crates/app"), "@../../README.md");
         assert_eq!(
-            file("crates/core/y.rs").insert("crates/app/"),
+            file("README.md").insert("crates/app", Harness::Claude),
+            "@../../README.md"
+        );
+        assert_eq!(
+            file("crates/core/y.rs").insert("crates/app/", Harness::Claude),
             "@../core/y.rs"
         );
 
         let t = at("see @sr", 7).unwrap();
-        let (range, insert, caret) = file("src/").accept("see @sr", &t, "", true);
+        let (range, insert, caret) = file("src/").accept("see @sr", &t, "", true, Harness::Claude);
         assert_eq!((range, insert.as_str(), caret), (4..7, "@src/", 9));
         // Mentioned rather than opened, a directory is done.
-        let (_, insert, caret) = file("src/").accept("see @sr", &t, "", false);
+        let (_, insert, caret) = file("src/").accept("see @sr", &t, "", false, Harness::Claude);
         assert_eq!((insert.as_str(), caret), ("@src/ ", 10));
 
         let t = at("/co", 3).unwrap();
         let (range, insert, caret) =
-            command(CommandKind::Command, "compact").accept("/co", &t, "", true);
+            command(CommandKind::Command, "compact").accept("/co", &t, "", true, Harness::Claude);
         assert_eq!((range, insert.as_str(), caret), (0..3, "/compact ", 9));
     }
 
@@ -684,7 +697,8 @@ mod tests {
             (t.kind, t.range.clone(), t.query.as_str()),
             (Kind::File, 4..18, "docs/a")
         );
-        let (range, insert, _) = Choice::File("docs/a c.md".into()).accept(text, &t, "", false);
+        let (range, insert, _) =
+            Choice::File("docs/a c.md".into()).accept(text, &t, "", false, Harness::Claude);
         assert_eq!((range, insert.as_str()), (4..18, "@\"docs/a c.md\""));
         // Still open, its word runs to the next space.
         assert_eq!(
@@ -702,11 +716,14 @@ mod tests {
         let file = |p: &str| Choice::File(p.into());
         // A quoted directory leaves the caret inside its quotes.
         let t = at("@my", 3).unwrap();
-        let (_, insert, caret) = file("my docs/").accept("@my", &t, "", true);
+        let (_, insert, caret) = file("my docs/").accept("@my", &t, "", true, Harness::Claude);
         assert_eq!((insert.as_str(), caret), ("@\"my docs/\"", 10));
         assert_eq!(at(&insert, caret).map(|t| t.query), Some("my docs/".into()));
         // The session's own directory.
-        assert_eq!(file("crates/app/").insert("crates/app"), "@./");
+        assert_eq!(
+            file("crates/app/").insert("crates/app", Harness::Claude),
+            "@./"
+        );
         // What it inserts finds what the directory holds.
         assert_eq!(resolve("../core/", "crates/app"), "crates/core/");
         assert_eq!(resolve("./", "crates/app"), "crates/app/");
@@ -728,7 +745,8 @@ mod tests {
     fn choosing_steps_over_a_wide_space() {
         let text = "/co\u{3000}args";
         let t = at(text, 3).unwrap();
-        let (_, insert, caret) = Choice::File("a".into()).accept(text, &t, "", false);
+        let (_, insert, caret) =
+            Choice::File("a".into()).accept(text, &t, "", false, Harness::Claude);
         assert_eq!(insert, "@a");
         assert!(text.replacen("/co", &insert, 1).is_char_boundary(caret));
         assert_eq!(caret, 2 + '\u{3000}'.len_utf8());

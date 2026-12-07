@@ -748,7 +748,7 @@ fn list_reply(items: u64) -> String {
 /// An `initialize` answer, in claude's shape, cut to its commands and
 /// agents: built-ins say so, the user's and the project's end in `(user)`
 /// or `(project)`, and a plugin's are named and marked with it.
-fn commands() -> Value {
+pub(super) fn commands() -> Value {
     let command = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint});
     let builtin = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint, "builtin": true});
     json!({

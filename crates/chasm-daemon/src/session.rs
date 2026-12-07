@@ -56,7 +56,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -67,10 +67,12 @@ use chasm_claude::LineSplitter;
 use chasm_core::channel::ChannelPaths;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
-    ActionId, Attachment, CanonicalEvent, InterruptReason, Item, ItemBody, ItemStatus, LiveState,
-    Resolution, RunEvidence, RunOutcome, RunSeq, RunState, SessionId, TurnId, TurnState,
+    ActionId, Attachment, CanonicalEvent, Harness, InterruptReason, Item, ItemBody, ItemStatus,
+    LiveState, Resolution, RunEvidence, RunOutcome, RunSeq, RunState, SessionId, TurnId, TurnState,
 };
-use chasm_protocol::{FetchId, FetchReq, LiveSnapshot, PageCursor, SubId, Topic, TopicSnapshot};
+use chasm_protocol::{
+    CommandCatalog, FetchId, FetchReq, LiveSnapshot, PageCursor, SubId, Topic, TopicSnapshot,
+};
 use chasm_run::session_dir::InRecord;
 use chasm_shim_protocol::ShimKind;
 use rusqlite::{Connection, OptionalExtension};
@@ -152,6 +154,8 @@ enum Msg {
         what: FetchReq,
     },
     ControlChanged,
+    /// The commands listed for the session may have changed.
+    CatalogChanged,
     /// The session's rewinds changed: project it again.
     Rewound,
     /// An action changed the session: publish, then queue its `Ack`.
@@ -197,6 +201,8 @@ pub struct Engine {
     /// Where actors report their sessions' facts.
     global: OnceLock<Sender<GlobalMsg>>,
     scheduler: OnceLock<Sender<Poke>>,
+    /// The commands listed for sessions whose agents haven't reported them.
+    slash: Arc<crate::slash::Slash>,
 }
 
 /// The session and run a key names, if it is a chasm session's run.
@@ -234,6 +240,7 @@ impl Engine {
             projection_epoch,
             global: OnceLock::new(),
             scheduler: OnceLock::new(),
+            slash: Arc::default(),
         }))
     }
 
@@ -325,6 +332,7 @@ impl Engine {
                     queued: Vec::new(),
                     outbox: Vec::new(),
                     resume_blocked: None,
+                    catalog: None,
                 }),
             },
             _ => TopicSnapshot::Timeline {
@@ -373,6 +381,18 @@ impl Engine {
         if self.exists(session) {
             self.send(session, Msg::ControlChanged);
         }
+    }
+
+    /// The commands `harness` lists in `cwd` for `session`, as
+    /// [`crate::slash::Slash::get`] gives them.
+    fn catalog(&self, session: &str, harness: Harness, cwd: &Path) -> Option<CommandCatalog> {
+        self.slash
+            .get(&self.this, &self.paths, session, harness, cwd)
+    }
+
+    /// A list of commands `session` got as pending is in.
+    pub(crate) fn catalog_changed(&self, session: &str) {
+        self.tell(session, Msg::CatalogChanged);
     }
 
     /// The session's rewinds changed. An actor not running projects it
@@ -820,6 +840,10 @@ impl Actor {
         }
         let live = Self::overlaid(self.projector.as_ref().unwrap(), &self.observer);
         let live = &*live;
+        if !live.commands.is_empty() {
+            // The agent's own list stands for chasmd's.
+            self.publish.set_catalog(None);
+        }
         let db = self.db.as_ref().unwrap();
         self.publish.live_changed(live, db);
         let sched = (
@@ -898,6 +922,9 @@ impl Actor {
                     return;
                 }
                 self.observe();
+                if matches!(topic, Topic::Live { .. }) {
+                    self.refresh_catalog(conn.is_app() || self.publish.app_watches_live());
+                }
                 let live = self.live().into_owned();
                 let db = self.db.take().expect("opened");
                 let (publish, items) = self.split();
@@ -938,6 +965,10 @@ impl Actor {
                     eprintln!("chasmd: session {}: {e}", self.session);
                 }
             }
+            Msg::CatalogChanged => {
+                self.refresh_catalog(self.publish.app_watches_live());
+                self.publish_state();
+            }
             Msg::ControlChanged => {
                 self.publish.control_changed();
                 // Loaded, so its facts are published.
@@ -950,6 +981,9 @@ impl Actor {
                     eprintln!("chasmd: session {}: {e}", self.session);
                 }
                 self.publish.control_changed();
+                // The session's harness may have changed, or its list of
+                // commands gone stale.
+                self.refresh_catalog(self.publish.app_watches_live());
                 self.publish_state();
                 // Behind the facts just sent.
                 if let Some(global) = self.engine.global.get() {
@@ -961,6 +995,32 @@ impl Actor {
 
     fn projector(&self) -> &Projector {
         self.projector.as_ref().expect("loaded")
+    }
+
+    /// Gives the publisher the commands chasmd lists for the session
+    /// ([`crate::slash`]) while `watched`, the app's `Live` subscription
+    /// shows them, and the agent hasn't reported its own.
+    fn refresh_catalog(&mut self, watched: bool) {
+        let reported = self
+            .projector
+            .as_ref()
+            .is_none_or(|p| !p.live().commands.is_empty());
+        if !watched || reported {
+            self.publish.set_catalog(None);
+            return;
+        }
+        let session = self.session.clone();
+        let row = self.db().ok().and_then(|db| {
+            db.query_row(
+                "SELECT harness, cwd FROM sessions WHERE session_id = ?1",
+                [&session],
+                |r| Ok((crate::harness::column(r, 0)?, r.get::<_, String>(1)?)),
+            )
+            .ok()
+        });
+        let catalog =
+            row.and_then(|(harness, cwd)| self.engine.catalog(&session, harness, Path::new(&cwd)));
+        self.publish.set_catalog(catalog);
     }
 
     /// The live state with what the observer read of the agent's files.

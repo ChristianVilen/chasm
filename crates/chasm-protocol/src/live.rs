@@ -1,6 +1,6 @@
 //! The `Live` topic: a session's state beside its transcript.
 
-use chasm_model::{ActionId, Attachment, LiveState};
+use chasm_model::{ActionId, AgentCommand, Attachment, LiveState};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{DraftRev, SendMode};
@@ -24,6 +24,38 @@ pub struct LiveSnapshot {
     /// sending one now does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_blocked: Option<String>,
+    /// What chasmd lists a prompt can name, for a session whose agent hasn't
+    /// reported its commands (`state.commands` is empty): read off a run
+    /// of the agent started only to list them, or off its files. `None`
+    /// for a harness chasmd can't list commands of that way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<CommandCatalog>,
+}
+
+impl LiveSnapshot {
+    /// What a prompt can name: what the agent reported, else the catalog.
+    pub fn commands(&self) -> &[AgentCommand] {
+        match &self.catalog {
+            Some(catalog) if self.state.commands.is_empty() => &catalog.commands,
+            _ => &self.state.commands,
+        }
+    }
+
+    /// Whether chasmd is still listing the commands, so the list may grow.
+    pub fn commands_pending(&self) -> bool {
+        self.state.commands.is_empty() && self.catalog.as_ref().is_some_and(|c| c.pending)
+    }
+}
+
+/// The commands chasmd listed for a session's harness in its directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandCatalog {
+    /// The latest list; empty before the first is read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<AgentCommand>,
+    /// A new list is being read, which replaces this one once read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

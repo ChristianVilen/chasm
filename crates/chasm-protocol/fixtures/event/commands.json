@@ -19,6 +19,12 @@
         "source": "User"
       },
       {
+        "kind": "Skill",
+        "name": "lint",
+        "description": "Lint the project",
+        "source": "Project"
+      },
+      {
         "kind": "Command",
         "name": "lint:fix",
         "source": {

@@ -60,6 +60,7 @@ pub mod session;
 pub mod singleton;
 pub mod sink;
 pub mod skill;
+pub(crate) mod slash;
 pub mod source;
 pub mod spool;
 pub mod stop;

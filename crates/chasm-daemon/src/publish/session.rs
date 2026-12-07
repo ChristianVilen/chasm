@@ -26,8 +26,9 @@ use std::sync::Arc;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile};
 use chasm_protocol::{
-    FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op, OutboxRow, OutboxStatus,
-    PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos, TimelineRow, Topic, TopicSnapshot,
+    CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op, OutboxRow,
+    OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos, TimelineRow, Topic,
+    TopicSnapshot,
 };
 use rusqlite::Connection;
 
@@ -177,6 +178,8 @@ pub struct SessionPub {
     outbox: Option<Vec<OutboxRow>>,
     control: Option<Control>,
     facts: Option<SessionFacts>,
+    /// What the live snapshot carries as its `catalog`.
+    catalog: Option<CommandCatalog>,
 }
 
 impl SessionPub {
@@ -197,6 +200,7 @@ impl SessionPub {
             outbox: None,
             control: None,
             facts: None,
+            catalog: None,
         }
     }
 
@@ -315,6 +319,7 @@ impl SessionPub {
             queued: control.queued,
             outbox: self.outbox.clone().expect("read"),
             resume_blocked: control.resume_blocked,
+            catalog: self.catalog.clone(),
         }
     }
 
@@ -663,6 +668,18 @@ impl SessionPub {
         }
     }
 
+    /// Whether the app has a `Live` subscription open, which shows the
+    /// commands a prompt can name.
+    pub fn app_watches_live(&self) -> bool {
+        (self.subs.iter()).any(|s| matches!(s.kind, SubKind::Live) && s.conn.is_app())
+    }
+
+    /// Sets the commands chasmd lists for the session, published by the
+    /// next [`Self::live_changed`].
+    pub fn set_catalog(&mut self, catalog: Option<CommandCatalog>) {
+        self.catalog = catalog;
+    }
+
     /// The outbox or the durable state changed: re-read them on next
     /// [`Self::live_changed`].
     pub fn control_changed(&mut self) {
@@ -679,6 +696,7 @@ impl SessionPub {
         }
         if self.live.as_ref().is_some_and(|l| {
             l.state == *live
+                && l.catalog == self.catalog
                 && self.outbox.as_ref() == Some(&l.outbox)
                 && self
                     .control
@@ -1082,6 +1100,7 @@ mod tests {
             queued: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
+            catalog: None,
         }));
         conn.push_ops(SubId(0), vec![Op::Upsert(Box::new(row))], || unreachable!());
         let action_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
