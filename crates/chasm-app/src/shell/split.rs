@@ -259,6 +259,7 @@ impl Shell {
                         Some(command) => PlaceResource::Command {
                             command: command.clone(),
                             cwd: Some(open.cwd.clone()),
+                            remain_on_exit: false,
                         },
                         None => PlaceResource::Shell {
                             cwd: Some(open.cwd.clone()),

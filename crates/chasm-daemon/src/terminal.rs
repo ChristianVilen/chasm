@@ -40,8 +40,17 @@
 //! close it for good ([`mark_closed`]) and hang up its current run through
 //! chasmd's controller connection, killing it if it is still running after
 //! [`CLOSE_GRACE`]. A run not attached yet is hung up once it is
-//! ([`attached`]). `CloseTerminal` also removes the terminal's pane; a
-//! shell that exits by itself keeps it.
+//! ([`attached`]). `CloseTerminal` also removes the terminal's pane.
+//!
+//! A run that exits by itself closes its terminal the same way, and
+//! removes its pane, and its tab with its last pane, as closing the pane
+//! would, as chasmd records the exit ([`record_end`]): as it happens, or
+//! on its next start. The terminal stays, showing how its run
+//! ended, if that run failed as it started ([`closes_on`]), was lost or
+//! never started, if the terminal was made to remain
+//! ([`PlaceResource::Command`](chasm_protocol::layout::PlaceResource)'s
+//! `remain_on_exit`) or if the config's `terminal.remain_on_exit` says
+//! so. A command popup's terminal stays until its result is read.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -55,7 +64,7 @@ use chasm_protocol::{ActResult, Action, Created, Rejection, TerminalCommand, Wor
 use chasm_run::run_dir;
 use chasm_run::session_dir::{self, EXIT, ExitInfo, INTENT, Intent};
 use chasm_shim_protocol::ShimKind;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::command::rejected;
 use crate::ctl::{RunState, RunStatus};
@@ -74,6 +83,8 @@ pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
 
 /// The `kind` of a terminal that runs one command for a popup.
 const COMMAND_POPUP: &str = "command-popup";
+/// How long a run lasts at least, unless it failed as it started.
+pub const QUICK_EXIT: Duration = Duration::from_secs(1);
 
 /// What a terminal's run runs.
 pub(crate) enum Program {
@@ -412,6 +423,86 @@ pub(crate) fn mark_closed(
         }
     }
     Ok(true)
+}
+
+/// Keeps `terminal`'s pane once its run exits by itself, showing how it
+/// ended.
+pub(crate) fn remain_on_exit(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE terminals SET remain_on_exit = 1 WHERE terminal_id = ?1",
+        [terminal.to_string()],
+    )
+    .map(drop)
+}
+
+/// Whether a run that ended as `end`, the shim's record `exit` of its exit
+/// saying how, ended by itself as expected, so its terminal closes. A run
+/// that was lost, or never started, didn't. One that exited within
+/// [`QUICK_EXIT`] with nobody having typed into it failed as it started if
+/// it is an `interactive` shell, which runs until the user ends it, or if
+/// it exited with a failure.
+fn closes_on(end: seal::End, interactive: bool, exit: Option<&ExitInfo>) -> bool {
+    let seal::End::Exited { status, signal } = end else {
+        return false;
+    };
+    let quick = exit.is_some_and(|e| {
+        !e.typed
+            && e.ran_ms
+                .is_some_and(|ms| u128::from(ms) < QUICK_EXIT.as_millis())
+    });
+    let failed = status != Some(0) || signal.is_some();
+    !(quick && (interactive || failed))
+}
+
+/// Records that run `run` of `session` ended as `end`, as
+/// [`seal::record_end`] does. If it is a terminal's current run, the same
+/// transaction closes the terminal and removes its pane, as closing the
+/// pane would, when the run ended by itself (see [`closes_on`], with the
+/// shim's record `exit`) and nothing keeps it; what that changed is
+/// published before the run's state can be, so the terminal goes without
+/// showing the end.
+pub(crate) fn record_end(
+    shared: &Shared,
+    session: &str,
+    run: &str,
+    end: seal::End,
+    spool_broken_at: Option<u64>,
+    exit: Option<&ExitInfo>,
+) -> rusqlite::Result<()> {
+    let remain = shared.settings.config().terminal.remain_on_exit;
+    let closed = {
+        let mut db = shared.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        seal::record_end(&tx, session, run, end, spool_broken_at, now_ms())?;
+        let row: Option<(bool, bool, bool)> = tx
+            .query_row(
+                "SELECT t.one_shot, t.remain_on_exit, r.command IS NULL FROM terminals t \
+                 LEFT JOIN terminal_runs r \
+                 ON r.terminal_id = t.terminal_id AND r.run_id = t.current_run \
+                 WHERE t.terminal_id = ?1 AND t.current_run = ?2 AND t.closed_at IS NULL",
+                [session, run],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let closed = match row {
+            Some((false, false, interactive)) if !remain && closes_on(end, interactive, exit) => {
+                let id = parse_terminal(session)?;
+                // With its end recorded, closing it leaves no run to end.
+                mark_closed(&tx, id, now_ms(), &mut Vec::new())?;
+                Some((id, crate::layout::unbind(&tx, id)?))
+            }
+            _ => None,
+        };
+        tx.commit()?;
+        closed
+    };
+    if let Some((id, unbound)) = closed {
+        if unbound {
+            shared.publish(GlobalMsg::Workspace);
+        }
+        shared.publish(GlobalMsg::Terminal(id));
+    }
+    Ok(())
 }
 
 /// A new terminal of `kind` in `worktree` of `project`, with run 1
@@ -927,6 +1018,47 @@ pub(crate) fn is_terminal(db: &Connection, id: &str) -> rusqlite::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_closes_unless_it_failed_as_it_started() {
+        let exited = |status| seal::End::Exited {
+            status: Some(status),
+            signal: None,
+        };
+        let ran = |ms, typed| ExitInfo {
+            status: None,
+            signal: None,
+            final_offset: 0,
+            spool_broken_at: None,
+            ran_ms: Some(ms),
+            typed,
+        };
+        let short = u64::try_from(QUICK_EXIT.as_millis()).unwrap() / 2;
+        let (quick, typed, long) = (ran(short, false), ran(short, true), ran(short * 4, false));
+        // A shell the user ends, however it ends.
+        assert!(closes_on(exited(0), true, Some(&long)));
+        assert!(closes_on(exited(1), true, Some(&long)));
+        // At once too, if they typed into it.
+        assert!(closes_on(exited(0), true, Some(&typed)));
+        // A shell that ends at once by itself failed, even with status 0.
+        assert!(!closes_on(exited(0), true, Some(&quick)));
+        // A command that is done at once is done; one that fails at once
+        // failed.
+        assert!(closes_on(exited(0), false, Some(&quick)));
+        assert!(!closes_on(exited(2), false, Some(&quick)));
+        let killed = seal::End::Exited {
+            status: None,
+            signal: Some(libc::SIGKILL),
+        };
+        assert!(!closes_on(killed, false, Some(&quick)));
+        assert!(closes_on(killed, false, Some(&long)));
+        // Without the shim's word on how long it ran, it ran long enough.
+        assert!(closes_on(exited(0), true, None));
+        // A run lost or never started didn't end by itself.
+        assert!(!closes_on(seal::End::SpawnFailed, true, Some(&long)));
+        let lost = seal::End::Interrupted(crate::recovery::InterruptReason::ShimCrash);
+        assert!(!closes_on(lost, true, Some(&long)));
+    }
 
     #[test]
     fn no_run_starts_through_a_link_into_a_worktree_being_removed() {

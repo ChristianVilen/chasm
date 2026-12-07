@@ -49,8 +49,9 @@ struct Target {
 enum Command {
     /// Run a command in a terminal of its own, in a new tab at the end of
     /// the worktree's tabs, without selecting it, and print its IDs. It
-    /// keeps running after the agent, the app and chasmd stop, and its tab
-    /// stays with its exit status once it ends.
+    /// keeps running after the agent, the app and chasmd stop. Its tab
+    /// closes once it ends, unless it fails as it starts or
+    /// `--remain-on-exit` keeps it showing its exit status.
     Create {
         /// The command, run as one `-c` argument to the user's shell
         #[arg(long)]
@@ -64,6 +65,9 @@ enum Command {
         /// current directory if it is in the worktree, else its root
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Keep the tab once the command ends, showing its exit status
+        #[arg(long)]
+        remain_on_exit: bool,
         /// Print the IDs as one JSON object
         #[arg(long)]
         json: bool,
@@ -91,8 +95,9 @@ pub fn run(paths: &ChannelPaths, terminal: Terminal) -> Result<bool> {
             name,
             target,
             cwd,
+            remain_on_exit,
             json,
-        } => create(paths, command, name, target, cwd, json),
+        } => create(paths, command, name, target, cwd, remain_on_exit, json),
         Command::List { target, all, json } => list(paths, target, all, json),
         Command::Close { terminal } => {
             let id = chasm_client::new_action_id();
@@ -162,10 +167,11 @@ fn create(
     name: Option<String>,
     target: Target,
     cwd: Option<PathBuf>,
+    remain_on_exit: bool,
     json: bool,
 ) -> Result<bool> {
     let resolved = resolve(paths, target, cwd)?;
-    let placed = match place(paths, &resolved, &command, name.as_deref())? {
+    let placed = match place(paths, &resolved, &command, name.as_deref(), remain_on_exit)? {
         Ok(placed) => placed,
         Err(reason) => {
             eprintln!("chasm: cannot create the terminal: {}", reason_text(&reason));
@@ -205,13 +211,14 @@ pub struct PlacedTerminal {
 }
 
 /// Runs `command` in a terminal of its own, in a new tab at the end of the
-/// target worktree's tabs, without selecting it; chasmd's rejection if it
-/// refused.
+/// target worktree's tabs, without selecting it, its tab remaining once it
+/// ends if `remain_on_exit`; chasmd's rejection if it refused.
 pub fn place(
     paths: &ChannelPaths,
     resolved: &Resolved,
     command: &str,
     name: Option<&str>,
+    remain_on_exit: bool,
 ) -> Result<std::result::Result<PlacedTerminal, Rejection>> {
     let mut base_rev = resolved.layout_rev;
     let mut retries = CONFLICT_RETRIES;
@@ -225,6 +232,7 @@ pub fn place(
             resource: PlaceResource::Command {
                 command: command.to_owned(),
                 cwd: resolved.cwd.clone(),
+                remain_on_exit,
             },
             at: Placement::NewTab {
                 name: name.map(str::to_owned),

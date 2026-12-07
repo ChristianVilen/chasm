@@ -403,6 +403,8 @@ fn dead_run_rows_are_settled_from_in_log() {
         signal: None,
         final_offset: 0,
         spool_broken_at: None,
+        ran_ms: None,
+        typed: false,
     };
     session_dir::write_json_atomic(&dir, EXIT, &exit).unwrap();
     let row = |p: &str| env.enqueue("s1", &env.run("r1"), p, &user_line(p));
@@ -818,6 +820,8 @@ fn delayed_shim_keeps_its_session_closed_until_attached() {
         signal: Some(libc::SIGKILL),
         final_offset: 0,
         spool_broken_at: None,
+        ran_ms: None,
+        typed: false,
     };
     session_dir::write_json_atomic(&dir, EXIT, &exit).unwrap();
     drop((conn, reader, listener));
@@ -905,6 +909,8 @@ fn broken_spool_is_recorded_with_the_run() {
         signal: None,
         final_offset: 10,
         spool_broken_at: Some(10),
+        ran_ms: None,
+        typed: false,
     };
     session_dir::write_json_atomic(&dir, EXIT, &exit).unwrap();
     let dir = fabricated(&env, &crashed, child(&crashed));

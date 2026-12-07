@@ -639,12 +639,29 @@ fn follow(
                 let recorded = (|| {
                     let exit: Option<ExitInfo> = session_dir::read_json(dir, EXIT)
                         .map_err(|e| format!("cannot read {EXIT}: {e}"))?;
-                    let spool_broken_at = match exit.and_then(|e| e.spool_broken_at) {
+                    let spool_broken_at = match exit.as_ref().and_then(|e| e.spool_broken_at) {
                         Some(offset) => Some(offset),
                         None => read_spool_broken(dir)?,
                     };
-                    seal::record_end(&shared.db(), session, run, end, spool_broken_at, now_ms())
-                        .map_err(|e| format!("cannot record the end of run {run}: {e}"))
+                    match kind {
+                        ShimKind::Pty => crate::terminal::record_end(
+                            shared,
+                            session,
+                            run,
+                            end,
+                            spool_broken_at,
+                            exit.as_ref(),
+                        ),
+                        _ => seal::record_end(
+                            &shared.db(),
+                            session,
+                            run,
+                            end,
+                            spool_broken_at,
+                            now_ms(),
+                        ),
+                    }
+                    .map_err(|e| format!("cannot record the end of run {run}: {e}"))
                 })();
                 // Recovery of the ended run, once the shim lets go of its
                 // lock, records it again and tells the sink; until then
@@ -784,7 +801,7 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
                 }
             }
         };
-        let spool_broken_at = match exit.and_then(|e| e.spool_broken_at) {
+        let spool_broken_at = match exit.as_ref().and_then(|e| e.spool_broken_at) {
             Some(offset) => Some(offset),
             None => read_spool_broken(dir)?,
         };
@@ -794,10 +811,19 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
         };
         reconcile_dead(shared, session, run, &state, liveness)?;
         if ended.is_none() {
-            let db = shared.db();
             match end {
-                End::SpawnFailed => seal::record_failed(&db, session, run, NEVER_STARTED, now_ms()),
-                _ => seal::record_end(&db, session, run, end, spool_broken_at, now_ms()),
+                End::SpawnFailed => {
+                    seal::record_failed(&shared.db(), session, run, NEVER_STARTED, now_ms())
+                }
+                // Closes a terminal whose shell exited while chasmd was down.
+                _ => crate::terminal::record_end(
+                    shared,
+                    session,
+                    run,
+                    end,
+                    spool_broken_at,
+                    exit.as_ref(),
+                ),
             }
             .map_err(|e| format!("cannot record the run's end: {e}"))?;
         }

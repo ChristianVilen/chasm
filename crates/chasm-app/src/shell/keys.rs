@@ -667,7 +667,11 @@ impl Shell {
                 self.layout(
                     LayoutAction::Place {
                         target: workspace::target(&worktree),
-                        resource: PlaceResource::Command { command, cwd },
+                        resource: PlaceResource::Command {
+                            command,
+                            cwd,
+                            remain_on_exit: false,
+                        },
                         at: Placement::NewTab {
                             name: Some(search::harness_name(hit.harness).to_lowercase()),
                             activate: true,

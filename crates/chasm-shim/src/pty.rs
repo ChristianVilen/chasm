@@ -138,6 +138,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let clone = |fd: &OwnedFd| fd.try_clone().map(File::from).map_err(|e| e.to_string());
     let (reader, writer) = (clone(&master)?, clone(&master)?);
     let (mut child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone(), slave)?;
+    let spawned = Instant::now();
     let child_pid = info.pid;
 
     let core = Core::with_history(cols, rows, history);
@@ -178,6 +179,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     });
 
     wait_exited(child_pid).map_err(|e| format!("cannot wait for the child: {e}"))?;
+    let ran = spawned.elapsed();
     shim.state().child_exited = true;
     shim.writes.close();
     // The unreaped child keeps its session ID from being reused.
@@ -185,7 +187,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let status = child
         .wait()
         .map_err(|e| format!("cannot reap the child: {e}"))?;
-    shim.finish(status, read_done)?;
+    shim.finish(status, ran, read_done)?;
     drop(startup.socket);
     drop(startup.lock);
     Ok(())
@@ -1161,17 +1163,28 @@ impl Shim {
 
     /// After the child is reaped: lets the reader finish the output, writes
     /// `exit.json` and lets clients see the last frame and `Exited`.
-    fn finish(&self, status: ExitStatus, read_done: mpsc::Receiver<()>) -> Result<(), String> {
+    fn finish(
+        &self,
+        status: ExitStatus,
+        ran: Duration,
+        read_done: mpsc::Receiver<()>,
+    ) -> Result<(), String> {
         if read_done.recv_timeout(DRAIN_GRACE).is_err() {
             log!("the PTY is still open after the child exited; closing it");
             self.stop_reading.store(true, Ordering::Relaxed);
             let _ = read_done.recv();
         }
+        let (final_offset, typed) = {
+            let st = self.state();
+            (st.out_end, st.last_input.is_some())
+        };
         let exit = ExitInfo {
             status: status.code(),
             signal: status.signal(),
-            final_offset: self.state().out_end,
+            final_offset,
             spool_broken_at: None,
+            ran_ms: Some(u64::try_from(ran.as_millis()).unwrap_or(u64::MAX)),
+            typed,
         };
         session_dir::write_json_atomic(&self.dir, EXIT, &exit)
             .map_err(|e| format!("cannot write {EXIT}: {e}"))?;

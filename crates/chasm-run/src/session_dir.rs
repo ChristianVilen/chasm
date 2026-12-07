@@ -129,6 +129,13 @@ pub struct ExitInfo {
     /// spooled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spool_broken_at: Option<u64>,
+    /// How long the child ran, in milliseconds, from its spawn to its exit
+    /// on the shim's monotonic clock; `None` from a shim that doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_ms: Option<u64>,
+    /// Whether a viewer typed into the child before it exited.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
 }
 
 /// The agent spool stopped taking the child's stdout: `out.bin` ends at
@@ -535,6 +542,8 @@ mod tests {
             signal: None,
             final_offset: 9,
             spool_broken_at: None,
+            ran_ms: Some(5),
+            typed: true,
         };
         assert_eq!(read_json::<ExitInfo>(tmp.path(), EXIT).unwrap(), None);
         write_json_atomic(tmp.path(), EXIT, &info).unwrap();

@@ -131,6 +131,9 @@ chasm terminal create --name 'Dev server' --command 'npm run dev -- --port 3000'
   focus. The command starts in the current directory if it is in that
   worktree, else at its root; `--cwd DIR` picks a directory inside it, and
   `--worktree PATH` another registered worktree.
+- The tab closes when the command ends. Add `--remain-on-exit` to keep it,
+  showing the exit status, e.g. for a check the user should see the result
+  of.
 - `--json` prints one object:
   `{"terminal":"…","run":1,"window":"…","pane":"…","worktree":{"path":"…",…},…}`.
   Keep `terminal`, the ID that `close` takes.
@@ -146,9 +149,11 @@ chasm terminal list          # ID, state, worktree, name: command
 chasm terminal list --json   # one object per line; the ID is `id`
 ```
 
-`--all` lists every worktree's terminals. A state other than `starting` or
-`running` (`exited N`, `killed by signal N`, `failed: …`) means the command
-has ended; its pane stays, showing that.
+`--all` lists every worktree's terminals. A command that ended leaves the
+list, and its tab closes. One that is still listed with a state other than
+`starting` or `running` (`exited N`, `killed by signal N`, `failed: …`)
+ended too: it failed as it started, was lost, or was created with
+`--remain-on-exit`; its pane stays, showing that.
 
 ### Close
 
@@ -162,5 +167,5 @@ close terminals you started, or ones the user asks you to.
 ### Never rerun
 
 Chasm never reruns a command on its own: not when it exits, not after Chasm
-or the machine restarts. If one exited and is still needed, close the old
-tab and create a new one.
+or the machine restarts. If one ended and is still needed, create a new one,
+after closing the old tab if it stayed.

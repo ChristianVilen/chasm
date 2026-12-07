@@ -110,6 +110,11 @@ pub struct Terminal {
     /// shells and editors do through DECSCUSR. Default false.
     pub cursor_blink: bool,
     pub font: TerminalFont,
+    /// `terminal.remain_on_exit`: a terminal whose process exits by itself
+    /// keeps its pane, showing how it ended, with ↵ to open a new shell
+    /// there. Default `false`: its pane closes, and its tab with its last
+    /// pane.
+    pub remain_on_exit: bool,
 }
 
 /// The font terminals are drawn in, which open terminals take up at once.
@@ -204,6 +209,7 @@ impl Default for Config {
                 scrollback: None,
                 cursor_blink: false,
                 font: TerminalFont::default(),
+                remain_on_exit: false,
             },
             worktree: Worktree {
                 hook_timeout: Duration::from_secs(10 * 60),
@@ -522,6 +528,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.terminal.font.line_height.to_string()),
+        default: "",
+    },
+    Key {
+        path: "terminal.remain_on_exit",
+        set: |c, n, _| {
+            c.terminal.remain_on_exit = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.terminal.remain_on_exit.to_string()),
         default: "",
     },
     Key {

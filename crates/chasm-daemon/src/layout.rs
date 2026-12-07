@@ -36,7 +36,9 @@
 //! Closing a pane or tab closes the terminals it showed, in the same
 //! transaction, and leaves their runs to end once it commits; a session it
 //! showed keeps running, with its draft, in no pane. `CloseTerminal`
-//! removes the terminal's pane ([`unbind`]); a shell that exits keeps it.
+//! removes the terminal's pane ([`unbind`]), as does a terminal closing
+//! because its run exited by itself
+//! ([`record_end`](crate::terminal::record_end)).
 //!
 //! Every write keeps the whole `Workspace` snapshot, layouts, selection and
 //! stored UI state, inside [`BUDGET`], so it always fits in one frame.
@@ -445,9 +447,10 @@ pub(crate) enum Fresh {
     /// canonical working directory, the harness it runs and whether its
     /// agent asks before it runs a tool.
     Agent(SessionId, String, Harness, bool),
-    /// A terminal, with the directory it starts in and the command it
-    /// runs in place of an interactive shell, if it has one.
-    Terminal(String, Option<TerminalCommand>),
+    /// A terminal, with the directory it starts in, the command it runs
+    /// in place of an interactive shell, if it has one, and whether its
+    /// pane remains once that exits.
+    Terminal(String, Option<TerminalCommand>, bool),
 }
 
 impl Fresh {
@@ -481,14 +484,18 @@ pub(crate) fn prepare(
     else {
         return Ok(None);
     };
-    let (cwd, agent, command) = match resource {
+    let (cwd, agent, command, remain) = match resource {
         PlaceResource::Agent {
             cwd,
             harness,
             ask_approvals,
-        } => (cwd, Some((*harness, *ask_approvals)), None),
-        PlaceResource::Shell { cwd } => (cwd, None, None),
-        PlaceResource::Command { command, cwd } => (cwd, None, Some(command)),
+        } => (cwd, Some((*harness, *ask_approvals)), None, false),
+        PlaceResource::Shell { cwd } => (cwd, None, None, false),
+        PlaceResource::Command {
+            command,
+            cwd,
+            remain_on_exit,
+        } => (cwd, None, Some(command), *remain_on_exit),
         PlaceResource::Existing { .. } => return Ok(None),
     };
     let Some(Target::Worktree(root)) = resolved else {
@@ -539,7 +546,7 @@ pub(crate) fn prepare(
         crate::command::allocate(shared, &dir)
             .map(|(session, cwd)| Fresh::Agent(session, cwd, harness, ask))
     } else {
-        Ok(Fresh::Terminal(dir, command))
+        Ok(Fresh::Terminal(dir, command, remain))
     }))
 }
 
@@ -760,7 +767,7 @@ fn create(
                 crate::command::insert_session(tx, session, &cwd, harness, ask_approvals, now)?;
                 (Binding::Agent { session }, Placed::Agent { session })
             }
-            Ok(Fresh::Terminal(cwd, command)) => {
+            Ok(Fresh::Terminal(cwd, command, remain)) => {
                 let (terminal, run, effect) = terminal::create(
                     tx,
                     &worktree.project.0,
@@ -770,6 +777,9 @@ fn create(
                     command.as_ref(),
                     now,
                 )?;
+                if remain {
+                    terminal::remain_on_exit(tx, terminal)?;
+                }
                 effects.push(effect);
                 (
                     Binding::Terminal { terminal },
@@ -862,11 +872,12 @@ pub(crate) fn shows(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<b
     pane_of(tx, terminal).map(|p| p.is_some())
 }
 
-/// Removes the pane showing `terminal`, if one does.
-pub(crate) fn unbind(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<()> {
+/// Removes the pane showing `terminal`, if one does; returns whether one
+/// did.
+pub(crate) fn unbind(tx: &Connection, terminal: TerminalId) -> rusqlite::Result<bool> {
     match pane_of(tx, terminal)? {
-        Some((layout, window, pane)) => remove_pane(tx, &layout, window, pane),
-        None => Ok(()),
+        Some((layout, window, pane)) => remove_pane(tx, &layout, window, pane).map(|()| true),
+        None => Ok(false),
     }
 }
 
@@ -1660,7 +1671,7 @@ mod tests {
             Binding::Terminal { terminal: t2 },
             split,
         ));
-        unbind(&conn, t2).unwrap();
+        assert!(unbind(&conn, t2).unwrap());
         let layout = stored(&conn, &worktree("/w")).unwrap().layout.unwrap();
         assert_eq!(layout.rev, LayoutRev(3));
         assert_eq!(
@@ -1668,8 +1679,8 @@ mod tests {
             chasm_protocol::layout::Node::leaf(p, Binding::Terminal { terminal: t1 })
         );
         // Unshown: nothing changes.
-        unbind(&conn, t2).unwrap();
-        unbind(&conn, t1).unwrap();
+        assert!(!unbind(&conn, t2).unwrap());
+        assert!(unbind(&conn, t1).unwrap());
         assert!(layouts(&conn).unwrap().is_empty());
         assert_eq!(stored(&conn, &worktree("/w")).unwrap().rev, 4);
     }

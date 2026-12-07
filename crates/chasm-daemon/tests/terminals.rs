@@ -11,11 +11,12 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_client::{Event as ClientEvent, TopicHandle, View as TopicView};
 use chasm_daemon::ctl::{Request as Ctl, Response, RunState, RunStatus};
-use chasm_daemon::terminal::{ReopenCwd, reopen_cwd};
+use chasm_daemon::terminal::{QUICK_EXIT, ReopenCwd, reopen_cwd};
 use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::{
     ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, Key, Op, ProjectId, Rejection,
@@ -44,7 +45,20 @@ impl Fixture {
         Self::with_shell(Path::new("/bin/sh"))
     }
 
+    /// One whose terminals keep their panes once their shells exit, as
+    /// `terminal.remain_on_exit` says.
+    fn remaining() -> Self {
+        Self::with_config(&format!(
+            "{}  remain_on_exit: true\n",
+            shell_config(Path::new("/bin/sh"))
+        ))
+    }
+
     fn with_shell(shell: &Path) -> Self {
+        Self::with_config(&shell_config(shell))
+    }
+
+    fn with_config(config: &str) -> Self {
         let repo = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(repo.path()).unwrap().join("repo");
         fs::create_dir(&root).unwrap();
@@ -75,7 +89,7 @@ impl Fixture {
                 worktree.to_str().unwrap(),
             ],
         );
-        let live = Live::with_config(&[], &[], &shell_config(shell));
+        let live = Live::with_config(&[], &[], config);
         let project = match live.ctl(Ctl::ProjectAdd { path: root }) {
             Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
             other => panic!("{other:?}"),
@@ -411,7 +425,8 @@ fn act_and_hang_up(fx: &Fixture, action_id: ActionId, action: Action) {
 
 #[test]
 fn replays_and_popup_races_converge() {
-    let mut fx = Fixture::new();
+    // Its exited popup remains, so the next is its next run.
+    let mut fx = Fixture::remaining();
     let popup = Action::EnsurePopup {
         worktree: fx.worktree_ref(),
     };
@@ -512,6 +527,8 @@ fn a_popup_follows_an_unheard_exit_and_replaces_a_blocked_one() {
         signal: None,
         final_offset: 0,
         spool_broken_at: None,
+        ran_ms: None,
+        typed: false,
     };
     session_dir::write_json_atomic(&dir("1"), EXIT, &exit).unwrap();
     assert_eq!(terminal(&app.act(popup.clone())), first);
@@ -746,7 +763,7 @@ fn matches_fresh(fx: &Fixture, app: &mut App, handle: TopicHandle) {
 
 #[test]
 fn the_index_follows_a_shell_across_restarts() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::remaining();
     let mut app = fx.app();
     let handle = app.subscribe(Topic::Index {});
     app.wait("the Index snapshot", |app| index(app, handle).is_some());
@@ -968,7 +985,7 @@ fn osc7(dir: &Path) -> String {
 
 #[test]
 fn a_reported_directory_outlives_its_shell_and_chasmd() {
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::remaining();
     let writes = count_cwd_writes(&fx);
     let mut app = fx.app();
     let handle = app.subscribe(Topic::Index {});
@@ -1049,7 +1066,7 @@ fn a_reported_directory_outlives_its_shell_and_chasmd() {
 
 #[test]
 fn a_new_run_reports_its_own_directory() {
-    let fx = Fixture::new();
+    let fx = Fixture::remaining();
     let mut app = fx.app();
     let handle = app.subscribe(Topic::Index {});
     app.wait("the Index snapshot", |app| index(app, handle).is_some());
@@ -1504,18 +1521,13 @@ fn panes_create_and_close_their_resources() {
     wait_until("the closed pane's shell to end", || !alive(pid3));
     assert!(alive(pid1));
 
-    // A shell that exits keeps its pane; closing the terminal removes it.
+    // A shell that exits by itself closes, and its pane goes.
+    outlast_start();
     viewer.type_line("exit");
-    wait_row(&mut app, ix, t4, "the shell to exit", |t| {
-        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    app.wait("the exited shell and its pane to go", |app| {
+        layout(app).is_some_and(|l| l.rev == LayoutRev(6)) && terminal_row(app, ix, t4).is_none()
     });
-    assert_eq!(layout(&app).unwrap().rev, LayoutRev(5));
-    assert!(layout(&app).unwrap().windows[0].root.binding(p4).is_some());
-    app.act(Action::CloseTerminal { terminal: t4 });
-    assert!(terminal_row(&app, ix, t4).is_none());
-    let l = layout(&app).unwrap();
-    assert_eq!(l.rev, LayoutRev(6));
-    assert!(l.windows[0].root.binding(p4).is_none());
+    assert!(layout(&app).unwrap().windows[0].root.binding(p4).is_none());
 
     // After a restart, the lost action still names its pane and session.
     fx.live.kill9();
@@ -1696,7 +1708,7 @@ fn an_ended_pane_reopens_a_shell_where_it_was() {
     use chasm_protocol::layout::{
         Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placement,
     };
-    let mut fx = Fixture::new();
+    let mut fx = Fixture::remaining();
     let (mut app, ws) = subscribe_workspace(&fx);
     let ix = app.subscribe(Topic::Index {});
     let owner = fx.worktree_ref();
@@ -2049,6 +2061,7 @@ fn a_command_terminal_runs_once_and_keeps_its_pane() {
         resource: PlaceResource::Command {
             command: command.into(),
             cwd: Some(sub.to_str().unwrap().into()),
+            remain_on_exit: true,
         },
         at: Placement::NewTab {
             name: Some("job".into()),
@@ -2092,8 +2105,8 @@ fn a_command_terminal_runs_once_and_keeps_its_pane() {
     let intent: Intent = serde_json::from_slice(&fs::read(dir.join(INTENT)).unwrap()).unwrap();
     assert_eq!(intent.argv, ["/bin/sh", "-c", command]);
 
-    // Its tab went to the end, named, without being selected, and keeps
-    // its pane once the command is over.
+    // Its tab went to the end, named, without being selected, and, made
+    // to remain, keeps its pane once the command is over.
     let l = layout(&app);
     assert_eq!(l.active, Some(shell.0));
     assert_eq!(
@@ -2150,6 +2163,7 @@ fn a_command_terminal_runs_once_and_keeps_its_pane() {
         resource: PlaceResource::Command {
             command: "echo started; sleep 60 | cat; echo not reached".into(),
             cwd: None,
+            remain_on_exit: true,
         },
         at: Placement::NewTab {
             name: None,
@@ -2301,4 +2315,322 @@ fn a_command_popup_takes_only_chasm_env() {
         },
     );
     assert!(matches!(result, ActResult::Rejected { .. }), "{result:?}");
+}
+
+/// Waits until a run that starts now has lasted longer than a failed start.
+fn outlast_start() {
+    thread::sleep(QUICK_EXIT + Duration::from_millis(100));
+}
+
+/// A shell that exits by itself closes, and its pane goes as closing the
+/// pane would: the tab's other pane is selected, and with its last pane
+/// the tab goes and another is active.
+#[test]
+fn a_shell_that_exits_closes_its_pane_and_then_its_tab() {
+    use chasm_protocol::layout::{
+        Axis, LayoutAction as L, LayoutTarget, PlaceResource, Placement, Side,
+    };
+    let fx = Fixture::new();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    let owner = fx.worktree_ref();
+    let layout = |app: &App| workspace(app, ws).unwrap().layouts[&owner].clone();
+    let rev = |app: &App| {
+        workspace(app, ws)
+            .unwrap()
+            .layouts
+            .get(&owner)
+            .map(|l| l.rev)
+    };
+    let place = |app: &mut App, at| {
+        let (window, pane, resource) = placed(layout_action(
+            app,
+            L::Place {
+                target: LayoutTarget {
+                    worktree: owner.clone(),
+                    base_rev: rev(app),
+                },
+                resource: PlaceResource::Shell { cwd: None },
+                at,
+            },
+        ));
+        (window, pane, placed_terminal(&resource))
+    };
+    let tab = || Placement::NewTab {
+        name: None,
+        activate: true,
+    };
+    let (first, _, _) = place(&mut app, tab());
+    let (second, left, t_left) = place(&mut app, tab());
+    let (_, right, t_right) = place(
+        &mut app,
+        Placement::Split {
+            window: second,
+            pane: left,
+            axis: Axis::LeftRight,
+            side: Side::After,
+        },
+    );
+    fx.child_pid(t_left, "1");
+    fx.child_pid(t_right, "1");
+    let mut left_viewer = fx.viewer(t_left, "1");
+    let mut right_viewer = fx.viewer(t_right, "1");
+    let before = layout(&app);
+    assert_eq!(before.active, Some(second));
+    assert_eq!(before.window(second).unwrap().selected, right);
+    outlast_start();
+
+    // The selected pane's shell exits: as ⌘W would leave it.
+    let mut expected = before.clone();
+    expected.close_pane(second, right).unwrap();
+    right_viewer.type_line("exit");
+    app.wait("the exited shell and its pane to go", |app| {
+        layout(app).rev > before.rev && terminal_row(app, ix, t_right).is_none()
+    });
+    let after = layout(&app);
+    assert_eq!(
+        (&after.windows, after.active),
+        (&expected.windows, expected.active)
+    );
+    assert_eq!(after.window(second).unwrap().selected, left);
+    assert!(terminal_row(&app, ix, t_left).is_some());
+
+    // The tab's last pane's shell exits: the tab goes too.
+    let mut expected = after.clone();
+    expected.close_pane(second, left).unwrap();
+    left_viewer.type_line("exit 3");
+    app.wait("the exited shell and its tab to go", |app| {
+        layout(app).rev > after.rev && terminal_row(app, ix, t_left).is_none()
+    });
+    let last = layout(&app);
+    assert_eq!(
+        (&last.windows, last.active),
+        (&expected.windows, expected.active)
+    );
+    assert!(last.window(second).is_none());
+    assert_eq!(last.active, Some(first));
+    let closed: i64 = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM terminals WHERE closed_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(closed, 2);
+}
+
+/// A popup shell that exits closes, even at once when the user ends it;
+/// the popup opened next is a new one.
+#[test]
+fn an_exited_popup_closes() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    let ix = app.subscribe(Topic::Index {});
+    let popup = Action::EnsurePopup {
+        worktree: fx.worktree_ref(),
+    };
+    let first = terminal(&app.act(popup.clone()));
+    fx.child_pid(first, "1");
+    let mut viewer = fx.viewer(first, "1");
+    viewer.type_line("exit");
+    app.wait("the exited popup to leave the Index", |app| {
+        index(app, ix).is_some() && terminal_row(app, ix, first).is_none()
+    });
+    let next = terminal(&app.act(popup));
+    assert_ne!(next, first);
+    fx.child_pid(next, "1");
+}
+
+/// A shell that exits as it starts failed to start, and keeps its pane to
+/// say so, as one that couldn't start at all does.
+#[test]
+fn a_shell_that_exits_as_it_starts_keeps_its_pane() {
+    use chasm_protocol::layout::{
+        Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placement,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("shell");
+    fs::write(&shell, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut fx = Fixture::with_shell(&shell);
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    let owner = fx.worktree_ref();
+    let (window, pane, resource) = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: LayoutTarget {
+                worktree: owner.clone(),
+                base_rev: None,
+            },
+            resource: PlaceResource::Shell { cwd: None },
+            at: Placement::NewTab {
+                name: None,
+                activate: true,
+            },
+        },
+    ));
+    let terminal = placed_terminal(&resource);
+    let row = wait_row(&mut app, ix, terminal, "the shell's exit", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    assert_eq!(
+        row.lifecycle,
+        TerminalLifecycle::Exited {
+            status: Some(0),
+            signal: None
+        }
+    );
+    let l = workspace(&app, ws).unwrap().layouts[&owner].clone();
+    assert_eq!(
+        l.window(window).unwrap().root.binding(pane),
+        Some(&Binding::Terminal { terminal })
+    );
+
+    // Not even a restart closes it.
+    fx.live.kill9();
+    fx.live.start();
+    let mut app = fx.app();
+    let ix = app.subscribe(Topic::Index {});
+    let row = wait_row(&mut app, ix, terminal, "the row after a restart", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    assert_eq!(row.run, RunSeq(1));
+}
+
+/// A command's terminal closes once the command ends, unless it fails as
+/// it starts or was made to remain.
+#[test]
+fn a_command_closes_unless_it_fails_as_it_starts_or_remains() {
+    use chasm_protocol::layout::{LayoutAction as L, LayoutTarget, PlaceResource, Placement};
+    let fx = Fixture::new();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    let owner = fx.worktree_ref();
+    let rev = |app: &App| {
+        workspace(app, ws)
+            .unwrap()
+            .layouts
+            .get(&owner)
+            .map(|l| l.rev)
+    };
+    let run = |app: &mut App, command: &str, remain_on_exit: bool| {
+        let (window, _, resource) = placed(layout_action(
+            app,
+            L::Place {
+                target: LayoutTarget {
+                    worktree: owner.clone(),
+                    base_rev: rev(app),
+                },
+                resource: PlaceResource::Command {
+                    command: command.into(),
+                    cwd: None,
+                    remain_on_exit,
+                },
+                at: Placement::NewTab {
+                    name: None,
+                    activate: false,
+                },
+            },
+        ));
+        (window, placed_terminal(&resource))
+    };
+    let tab = |app: &App, window| {
+        workspace(app, ws)
+            .unwrap()
+            .layouts
+            .get(&owner)
+            .is_some_and(|l| l.window(window).is_some())
+    };
+
+    // Done at once, and well: it closes, with its tab.
+    let (done_tab, done) = run(&mut app, "true", false);
+    app.wait("the finished command's tab to go", |app| {
+        !tab(app, done_tab) && terminal_row(app, ix, done).is_none()
+    });
+
+    // Failed at once: it stays, showing why.
+    let (failed_tab, failed) = run(&mut app, "exit 3", false);
+    let row = wait_row(&mut app, ix, failed, "the failed command", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    assert_eq!(
+        row.lifecycle,
+        TerminalLifecycle::Exited {
+            status: Some(3),
+            signal: None
+        }
+    );
+    assert!(tab(&app, failed_tab));
+
+    // Failed after it ran a while: it closes.
+    let (late_tab, late) = run(
+        &mut app,
+        &format!("sleep {}; exit 3", QUICK_EXIT.as_secs() + 1),
+        false,
+    );
+    app.wait("the late failure's tab to go", |app| {
+        !tab(app, late_tab) && terminal_row(app, ix, late).is_none()
+    });
+
+    // Made to remain: it stays once done.
+    let (kept_tab, kept) = run(&mut app, "true", true);
+    wait_row(&mut app, ix, kept, "the kept command's exit", |t| {
+        matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
+    });
+    assert!(tab(&app, kept_tab));
+}
+
+/// A shell that exits while chasmd is down is closed when chasmd starts,
+/// never shown as exited.
+#[test]
+fn a_shell_that_exits_while_chasmd_is_down_is_closed_on_start() {
+    use chasm_protocol::layout::{LayoutAction as L, LayoutTarget, PlaceResource, Placement};
+    let mut fx = Fixture::new();
+    let (mut app, _) = subscribe_workspace(&fx);
+    let owner = fx.worktree_ref();
+    let (window, _, resource) = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: LayoutTarget {
+                worktree: owner.clone(),
+                base_rev: None,
+            },
+            resource: PlaceResource::Shell { cwd: None },
+            at: Placement::NewTab {
+                name: None,
+                activate: true,
+            },
+        },
+    ));
+    let terminal = placed_terminal(&resource);
+    fx.child_pid(terminal, "1");
+    let mut viewer = fx.viewer(terminal, "1");
+    outlast_start();
+    fx.live.kill9();
+    viewer.type_line("exit");
+    let dir = chasm_run::run_dir(&fx.live.env.paths, &terminal.to_string(), "1");
+    wait_until("the shim to record the exit", || {
+        session_dir::read_json::<ExitInfo>(&dir, EXIT)
+            .ok()
+            .flatten()
+            .is_some()
+    });
+    drop(viewer);
+
+    fx.live.start();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    app.wait("the exited shell's tab to go", |app| {
+        workspace(app, ws)
+            .unwrap()
+            .layouts
+            .get(&owner)
+            .is_none_or(|l| l.window(window).is_none())
+    });
+    app.wait("the Index snapshot", |app| index(app, ix).is_some());
+    assert!(terminal_row(&app, ix, terminal).is_none());
 }

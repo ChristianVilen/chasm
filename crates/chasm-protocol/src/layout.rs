@@ -1032,11 +1032,14 @@ pub enum PlaceResource {
         cwd: Option<String>,
     },
     /// A new terminal running `command`, one `-c` argument to the user's
-    /// shell. It never runs again by itself.
+    /// shell. It never runs again by itself. When it exits its pane
+    /// closes, unless `remain_on_exit` keeps it to show how it ended.
     Command {
         command: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remain_on_exit: bool,
     },
     /// An open session or shell of the target worktree that no pane shows
     /// yet. A popup shell stays outside the layout.

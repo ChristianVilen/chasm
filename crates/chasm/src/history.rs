@@ -468,7 +468,7 @@ pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()
             )?;
             let command = chasm_history::shell_command(&argv);
             let name = format!("{} session", harness.display_name());
-            match crate::terminal::place(ctx.paths, &resolved, &command, Some(&name))? {
+            match crate::terminal::place(ctx.paths, &resolved, &command, Some(&name), false)? {
                 Ok(placed) => println!(
                     "resumed in terminal {} (tab {name:?} of {})",
                     placed.terminal, resolved.worktree.path

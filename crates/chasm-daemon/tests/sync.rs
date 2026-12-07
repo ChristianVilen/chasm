@@ -689,6 +689,7 @@ fn skew_ui_lock_and_actions() {
         resource: chasm_protocol::layout::PlaceResource::Command {
             command: "true".into(),
             cwd: None,
+            remain_on_exit: false,
         },
         at: chasm_protocol::layout::Placement::NewTab {
             name: None,
