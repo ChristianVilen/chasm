@@ -26,6 +26,7 @@ mod facts;
 mod file_links;
 pub mod find;
 mod foot;
+mod heartbeats;
 mod latch;
 mod markdown;
 mod mentions;
@@ -70,7 +71,8 @@ use model::{ChatModel, Row, RowKey, Tail, diff};
 
 pub use activation::Mode;
 pub(crate) use rows::{
-    calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble, tool_name, tool_summary,
+    Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble, tool_name,
+    tool_summary,
 };
 
 /// Items of a scope subscribed at first; older ones load as the list
@@ -98,6 +100,8 @@ pub struct ChatView {
     forms: HashMap<RequestId, dock::Form>,
     /// The model menu is open.
     model_menu: bool,
+    /// The popover of the header's heartbeat marks is open.
+    heartbeat_menu: bool,
     /// The composer foot's room for its pills.
     foot_room: foot::Room,
     /// The mode or effort menu that is open.
@@ -331,6 +335,7 @@ impl ChatView {
             picks: HashMap::new(),
             forms: HashMap::new(),
             model_menu: false,
+            heartbeat_menu: false,
             foot_room: foot::Room::default(),
             setting_menu: None,
             recall: recall::Recall::default(),
@@ -477,6 +482,14 @@ impl ChatView {
         // Emptied, by this client or another, the drawer is shut for good.
         if live.as_ref().is_none_or(|l| l.stash.is_empty()) {
             self.stash_open = false;
+        }
+        // With no heartbeat left the popover has nothing to show, and
+        // mustn't open by itself on the next one.
+        if live
+            .as_ref()
+            .is_none_or(|l| l.heartbeats.iter().all(|b| b.ended.is_some()))
+        {
+            self.heartbeat_menu = false;
         }
         // The dock and composer follow the rest of `Live`.
         if self.live_shown != live {
@@ -1415,6 +1428,7 @@ pub(crate) mod tests {
             stash: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
+            heartbeats: Vec::new(),
             catalog: None,
             aside: None,
         }

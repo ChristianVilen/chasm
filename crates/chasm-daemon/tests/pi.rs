@@ -219,7 +219,14 @@ fn a_send_runs_a_turn_with_chasms_skill() {
     let guide = live.env.paths.data_dir.join(chasm_daemon::plugin::PI.dir);
     assert_eq!(
         args(&live, 0),
-        ["--mode", "rpc", "--skill", guide.to_str().unwrap()]
+        [
+            "--mode",
+            "rpc",
+            "--skill",
+            guide.to_str().unwrap(),
+            "--append-system-prompt",
+            chasm_daemon::skill::HINT
+        ]
     );
     let skill = fs::read_to_string(guide.join("skills/chasm/SKILL.md")).unwrap();
     assert_eq!(skill, chasm_daemon::skill::SKILL_MD);
@@ -468,7 +475,9 @@ fn a_send_after_pi_exits_resumes_its_session() {
                 "--session-id",
                 PI_SESSION,
                 "--skill",
-                guide.to_str().unwrap()
+                guide.to_str().unwrap(),
+                "--append-system-prompt",
+                chasm_daemon::skill::HINT
             ],
             "{name}"
         );

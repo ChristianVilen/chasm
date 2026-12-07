@@ -38,7 +38,8 @@ use gpui::{
 use markup::Document;
 
 use crate::chat::{
-    calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble, tool_name, tool_summary,
+    Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble, tool_name,
+    tool_summary,
 };
 use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint, query_style};
 use crate::harness;
@@ -1701,7 +1702,7 @@ impl HistoryBrowser {
                 .items_end()
                 .gap(style::r(4.))
                 .child(
-                    prompt_bubble(false)
+                    prompt_bubble(Bubble::User)
                         .text_color(style::text())
                         .whitespace_normal()
                         .child(text),

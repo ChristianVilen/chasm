@@ -64,3 +64,14 @@ pub struct Heartbeat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<(HeartbeatEnd, i64)>,
 }
+
+/// An interval as `10m`, `2h`, `1d` or `90s`.
+pub fn every_text(every_ms: u64) -> String {
+    let secs = every_ms / 1000;
+    match secs {
+        s if s % 86_400 == 0 => format!("{}d", s / 86_400),
+        s if s % 3600 == 0 => format!("{}h", s / 3600),
+        s if s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
+}

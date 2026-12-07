@@ -27,6 +27,10 @@ pub struct LiveSnapshot {
     /// sending one now does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_blocked: Option<String>,
+    /// The session's heartbeats: the live ones by next slot, then the
+    /// latest ended ones, so a wake-up the agent set shows how it ended.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heartbeats: Vec<crate::Heartbeat>,
     /// What chasmd lists a prompt can name, for a session whose agent hasn't
     /// reported its commands (`state.commands` is empty): read off a run
     /// of the agent started only to list them, or off its files. `None`

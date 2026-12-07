@@ -57,21 +57,14 @@ pub enum ForkAt<'a> {
     Before(&'a str),
 }
 
+pub const CONFIG: &str = "-config";
+
 /// What follows Codex's answer to [`initialize`]: the acknowledgement,
 /// chasm's skills (`skills`, a directory of skill directories), the
-/// models a thread can switch to, then the thread, opened in `cwd` as
-/// `open` says under the approvals mode the run launched with
-/// (`ask_approvals`), which a resumed or forked thread would otherwise
-/// take from its rollout. The thread's answer readies the run. Several
-/// lines, the requests' IDs `id` and `id` with a suffix.
-pub fn open(
-    id: &str,
-    skills: Option<&str>,
-    cwd: &str,
-    open: Open<'_>,
-    ask_approvals: bool,
-) -> Vec<u8> {
-    let (policy, sandbox) = crate::launch::modes(ask_approvals);
+/// models a thread can switch to, and the configuration as seen from
+/// `cwd`, whose instructions chasm adds to. Several lines, the requests'
+/// IDs `id` with a suffix.
+pub fn configure(id: &str, skills: Option<&str>, cwd: &str) -> Vec<u8> {
     let mut out = line(&json!({"method": "initialized"}));
     if let Some(root) = skills {
         out.extend(line(&json!({
@@ -85,7 +78,42 @@ pub fn open(
         "method": "model/list",
         "params": {},
     })));
-    let mut params = json!({"cwd": cwd, "approvalPolicy": policy, "sandbox": sandbox});
+    out.extend(line(&json!({
+        "id": format!("{id}{CONFIG}"),
+        "method": "config/read",
+        "params": {"cwd": cwd},
+    })));
+    out
+}
+
+/// The instructions a thread opens with: the user's own, which a thread's
+/// replace rather than join, then chasm's.
+pub fn instructions(user: Option<&str>, hint: &str) -> String {
+    match user.map(str::trim).filter(|u| !u.is_empty()) {
+        Some(user) => format!("{user}\n\n{hint}"),
+        None => hint.to_owned(),
+    }
+}
+
+/// The request that opens the thread in `cwd` as `open` says under the
+/// approvals mode the run launched with (`ask_approvals`), which a resumed
+/// or forked thread would otherwise take from its rollout, with
+/// `developer_instructions`. The thread's answer readies the run.
+pub fn open(
+    id: &str,
+    cwd: &str,
+    open: Open<'_>,
+    ask_approvals: bool,
+    developer_instructions: &str,
+) -> Vec<u8> {
+    let (policy, sandbox) = crate::launch::modes(ask_approvals);
+    let mut out = Vec::new();
+    let mut params = json!({
+        "cwd": cwd,
+        "approvalPolicy": policy,
+        "sandbox": sandbox,
+        "developerInstructions": developer_instructions,
+    });
     let method = match open {
         Open::Start => "thread/start",
         Open::Resume(thread) | Open::Fork { thread, .. } => {
@@ -227,49 +255,78 @@ mod tests {
         assert_eq!(request_id("nope"), None);
     }
 
+    fn lines(bytes: Vec<u8>) -> Vec<Value> {
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.ends_with('\n'));
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
     #[test]
-    fn the_handshake_starts_or_resumes_the_thread() {
-        let lines = |bytes: Vec<u8>| -> Vec<Value> {
-            let text = String::from_utf8(bytes).unwrap();
-            assert!(text.ends_with('\n'));
-            text.lines()
-                .map(|l| serde_json::from_str(l).unwrap())
-                .collect()
-        };
-        let start = lines(open("o", Some("/d/skills"), "/w", Open::Start, true));
-        let methods: Vec<_> = start.iter().map(|m| m["method"].clone()).collect();
+    fn the_handshake_gives_codex_chasm_s_skills_and_reads_its_configuration() {
+        let configure = lines(configure("o", Some("/d/skills"), "/w"));
+        let methods: Vec<_> = configure.iter().map(|m| m["method"].clone()).collect();
         assert_eq!(
             methods,
             [
                 "initialized",
                 "skills/extraRoots/set",
                 "model/list",
-                "thread/start"
+                "config/read"
             ]
         );
-        assert_eq!(start[1]["params"]["extraRoots"], json!(["/d/skills"]));
-        assert_eq!(start[3]["id"], "o");
-        let resume = lines(open("o", None, "/w", Open::Resume("T"), false));
-        assert_eq!(resume.len(), 3);
+        assert_eq!(configure[1]["params"]["extraRoots"], json!(["/d/skills"]));
+        assert_eq!(configure[3]["params"], json!({"cwd": "/w"}));
+        assert_eq!(lines(super::configure("o", None, "/w")).len(), 3);
+    }
+
+    #[test]
+    fn the_handshake_starts_or_resumes_the_thread() {
+        let start = lines(open("o", "/w", Open::Start, true, "hint"));
+        assert_eq!(start.len(), 1);
+        assert_eq!(start[0]["method"], "thread/start");
+        assert_eq!(start[0]["id"], "o");
+        assert_eq!(start[0]["params"]["developerInstructions"], "hint");
+        let resume = lines(open("o", "/w", Open::Resume("T"), false, "hint"));
         assert_eq!(
-            resume[2]["params"],
+            resume[0]["params"],
             json!({
                 "threadId": "T",
                 "cwd": "/w",
                 "excludeTurns": true,
                 "approvalPolicy": "never",
                 "sandbox": "danger-full-access",
+                "developerInstructions": "hint",
             })
         );
-        let fork = |at| lines(open("o", None, "/w", Open::Fork { thread: "T", at }, false));
+        let fork = |at| {
+            lines(open(
+                "o",
+                "/w",
+                Open::Fork { thread: "T", at },
+                false,
+                "hint",
+            ))
+        };
         let whole = fork(ForkAt::Whole);
-        assert_eq!(whole[2]["method"], "thread/fork");
-        assert_eq!(whole[2]["params"], resume[2]["params"]);
+        assert_eq!(whole[0]["method"], "thread/fork");
+        assert_eq!(whole[0]["params"], resume[0]["params"]);
         let through = fork(ForkAt::Through("U"));
-        assert_eq!(through[2]["params"]["lastTurnId"], "U");
-        assert!(through[2]["params"].get("beforeTurnId").is_none());
+        assert_eq!(through[0]["params"]["lastTurnId"], "U");
+        assert!(through[0]["params"].get("beforeTurnId").is_none());
         let before = fork(ForkAt::Before("U"));
-        assert_eq!(before[2]["params"]["beforeTurnId"], "U");
-        assert!(before[2]["params"].get("lastTurnId").is_none());
+        assert_eq!(before[0]["params"]["beforeTurnId"], "U");
+        assert!(before[0]["params"].get("lastTurnId").is_none());
+    }
+
+    #[test]
+    fn a_thread_s_instructions_replace_the_user_s_so_they_carry_them() {
+        assert_eq!(instructions(None, "hint"), "hint");
+        assert_eq!(instructions(Some("  "), "hint"), "hint");
+        assert_eq!(
+            instructions(Some("Be brief.\n"), "hint"),
+            "Be brief.\n\nhint"
+        );
     }
 }

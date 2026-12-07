@@ -146,7 +146,10 @@ pub(crate) fn spawn(shared: Weak<Shared>) -> Sender<()> {
 /// until the next look.
 pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Duration, String> {
     let sql = |e: rusqlite::Error| e.to_string();
-    fall_due(&mut shared.db(), now).map_err(sql)?;
+    let touched = fall_due(&mut shared.db(), now).map_err(sql)?;
+    for session in &touched {
+        shared.engine().control_changed(session);
+    }
     // A session deleted outright (discarded, its history deleted) takes its
     // heartbeats with it.
     shared
@@ -201,27 +204,43 @@ fn parse_cadence(text: &str) -> rusqlite::Result<HeartbeatCadence> {
 }
 
 /// Ends the heartbeats that expired, and makes pending wakes of the slots
-/// that fell due, as of `now`.
-fn fall_due(db: &mut Connection, now: i64) -> rusqlite::Result<()> {
+/// that fell due, as of `now`: the sessions whose heartbeats changed.
+fn fall_due(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut touched: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT session_id FROM schedules WHERE kind = 'heartbeat' \
+             AND ended IS NULL AND expires_ms IS NOT NULL AND expires_ms <= ?1",
+        )?;
+        stmt.query_map([now], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
     tx.execute(
         "UPDATE schedules SET ended = 'expired', ended_ms = ?1, pending_ms = NULL, \
          next_ms = NULL WHERE kind = 'heartbeat' AND ended IS NULL \
          AND expires_ms IS NOT NULL AND expires_ms <= ?1",
         [now],
     )?;
-    let due: Vec<(String, String, i64, i64, Option<i64>)> = {
+    let due: Vec<(String, String, i64, i64, Option<i64>, String)> = {
         let mut stmt = tx.prepare(
-            "SELECT id, cadence, anchor_ms, next_ms, pending_ms FROM schedules \
+            "SELECT id, cadence, anchor_ms, next_ms, pending_ms, session_id FROM schedules \
              WHERE kind = 'heartbeat' AND ended IS NULL AND next_ms IS NOT NULL \
              AND next_ms <= ?1",
         )?;
         stmt.query_map([now], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })?
         .collect::<rusqlite::Result<_>>()?
     };
-    for (id, cadence, anchor, slot, pending) in due {
+    for (id, cadence, anchor, slot, pending, session) in due {
+        touched.push(session);
         let next = match parse_cadence(&cadence)? {
             HeartbeatCadence::Every { every_ms } => Some(next_slot(anchor, every_ms, now)),
             HeartbeatCadence::At { .. } => None,
@@ -237,7 +256,10 @@ fn fall_due(db: &mut Connection, now: i64) -> rusqlite::Result<()> {
             params![id, next, pending, coalesced],
         )?;
     }
-    tx.commit()
+    tx.commit()?;
+    touched.sort();
+    touched.dedup();
+    Ok(touched)
 }
 
 /// Whether the session can take a wake now, as far as its own state says.
@@ -328,6 +350,7 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         if beat.expires_ms.is_some_and(|at| at <= now) {
             end(&tx, id, HeartbeatEnd::Expired {}, now).map_err(sql)?;
             tx.commit().map_err(sql)?;
+            shared.engine().control_changed(session);
             return Ok(false);
         }
         if crate::idle_stop::writes_mark(&tx, session).map_err(sql)? != mark
@@ -375,6 +398,7 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         tx.commit().map_err(sql)?;
     }
     eprintln!("chasmd: session {session}: woken by heartbeat {id}");
+    shared.engine().control_changed(session);
     shared.poke(session);
     Ok(true)
 }
@@ -481,6 +505,18 @@ pub(crate) fn list(db: &Connection, session: &str) -> rusqlite::Result<Vec<Heart
     stmt.query_map([session], from_row)?.collect()
 }
 
+/// The most ended heartbeats a live snapshot carries.
+const RECENT_ENDED: usize = 100;
+
+/// What a live snapshot shows of `session`'s heartbeats: the live ones, and
+/// the latest [`RECENT_ENDED`] that ended.
+pub(crate) fn recent(db: &Connection, session: &str) -> rusqlite::Result<Vec<Heartbeat>> {
+    let mut beats = list(db, session)?;
+    let live = beats.iter().take_while(|b| b.ended.is_none()).count();
+    beats.truncate(live + RECENT_ENDED);
+    Ok(beats)
+}
+
 /// Adds a heartbeat to `session` in `tx`: its ID, or why it can't be.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn add(
@@ -543,6 +579,18 @@ pub(crate) fn add(
     };
     if max_runs == Some(0) || expires_in_ms == Some(0) {
         return Ok(Err("a limit is at least 1".into()));
+    }
+    if cadence.once() && (expires_in_ms.is_some() || max_runs.is_some()) {
+        return Ok(Err(
+            "a wake-up fires once: it takes no expiry or run limit".into()
+        ));
+    }
+    if let HeartbeatCadence::Every { every_ms } = cadence
+        && expires_in_ms.is_some_and(|ms| ms < every_ms)
+    {
+        return Ok(Err(
+            "the expiry is shorter than the interval, so it would never wake".into(),
+        ));
     }
     let expires = match expires_in_ms {
         Some(ms) => match i64::try_from(ms).ok().and_then(|ms| now.checked_add(ms)) {
@@ -612,17 +660,6 @@ fn local(ms: i64, now: i64) -> String {
     }
 }
 
-/// An interval as `10m`, `2h`, `1d` or `90s`.
-pub fn every_text(every_ms: u64) -> String {
-    let secs = every_ms / 1000;
-    match secs {
-        s if s % 86_400 == 0 => format!("{}d", s / 86_400),
-        s if s % 3600 == 0 => format!("{}h", s / 3600),
-        s if s % 60 == 0 => format!("{}m", s / 60),
-        s => format!("{s}s"),
-    }
-}
-
 /// The prompt a wake sends: `run` is this wake's number.
 fn wake_text(beat: &Heartbeat, run: u32, now: i64) -> String {
     let HeartbeatCadence::Every { every_ms } = beat.cadence else {
@@ -636,7 +673,7 @@ fn wake_text(beat: &Heartbeat, run: u32, now: i64) -> String {
         Some(max) => format!("run {run} of at most {max}"),
         None => format!("run {run}"),
     }];
-    facts.push(format!("every {}", every_text(every_ms)));
+    facts.push(format!("every {}", chasm_protocol::every_text(every_ms)));
     if let Some(at) = beat.expires_ms {
         facts.push(format!("until {}", local(at, now)));
     }
@@ -691,10 +728,10 @@ mod tests {
 
     #[test]
     fn intervals_read_back_as_they_were_typed() {
-        assert_eq!(every_text(600_000), "10m");
-        assert_eq!(every_text(7_200_000), "2h");
-        assert_eq!(every_text(86_400_000), "1d");
-        assert_eq!(every_text(90_000), "90s");
+        assert_eq!(chasm_protocol::every_text(600_000), "10m");
+        assert_eq!(chasm_protocol::every_text(7_200_000), "2h");
+        assert_eq!(chasm_protocol::every_text(86_400_000), "1d");
+        assert_eq!(chasm_protocol::every_text(90_000), "90s");
     }
 
     fn beat(cadence: HeartbeatCadence) -> Heartbeat {

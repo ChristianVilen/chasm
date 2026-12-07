@@ -4874,6 +4874,46 @@ fn removing_or_settling_cancels_a_pending_wake() {
             }
         ));
     }
+    // A wake-up fires once, so it takes no limits; an expiry shorter than
+    // the interval would end the heartbeat before its first wake.
+    let limited = |cadence, expires_in_ms, max_runs| {
+        let mut action = heartbeat(session, cadence);
+        if let Action::AddHeartbeat {
+            expires_in_ms: e,
+            max_runs: m,
+            ..
+        } = &mut action
+        {
+            (*e, *m) = (expires_in_ms, max_runs);
+        }
+        action
+    };
+    let once = HeartbeatCadence::At {
+        at_ms: now + 3_600_000,
+    };
+    for bad in [
+        limited(once, Some(60_000), None),
+        limited(once, None, Some(2)),
+        limited(
+            HeartbeatCadence::Every { every_ms: every },
+            Some(every - 1),
+            None,
+        ),
+    ] {
+        assert!(matches!(
+            app.act(bad),
+            ActResult::Rejected {
+                reason: Rejection::BadHeartbeat { .. }
+            }
+        ));
+    }
+    // No session, no list.
+    assert!(matches!(
+        app.fetch(FetchReq::Heartbeats {
+            session: SessionId("01JF0000000000000000000000".parse().unwrap())
+        }),
+        Err(chasm_protocol::FetchError::NotFound {})
+    ));
     let beat = heartbeats(&mut app, session).remove(0);
     let first = beat.next_ms.unwrap();
     assert!((first - now - every as i64).abs() < 60_000);

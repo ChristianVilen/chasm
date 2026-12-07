@@ -323,6 +323,7 @@ impl SessionPub {
             stash: control.stash,
             outbox: self.outbox.clone().expect("read"),
             resume_blocked: control.resume_blocked,
+            heartbeats: control.heartbeats,
             catalog: self.catalog.clone(),
             aside: self.aside.clone(),
         }
@@ -1112,6 +1113,7 @@ mod tests {
             stash: Vec::new(),
             outbox: Vec::new(),
             resume_blocked: None,
+            heartbeats: Vec::new(),
             catalog: None,
             aside: None,
         }));

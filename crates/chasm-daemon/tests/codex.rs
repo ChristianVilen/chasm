@@ -211,6 +211,7 @@ fn a_command_codex_asks_to_run_is_approved() {
             "initialized",
             "skills/extraRoots/set",
             "model/list",
+            "config/read",
             "thread/start",
             "turn/start",
             "reply"
@@ -227,9 +228,9 @@ fn a_command_codex_asks_to_run_is_approved() {
         serde_json::json!([skills.to_str().unwrap()])
     );
     assert!(skills.join("chasm/SKILL.md").is_file());
-    assert_eq!(writes[5]["params"]["clientUserMessageId"], sent.to_string());
+    assert_eq!(writes[6]["params"]["clientUserMessageId"], sent.to_string());
     assert_eq!(
-        writes[6],
+        writes[7],
         serde_json::json!({"id": 0, "result": {"decision": "accept"}})
     );
     let state = live.live_state(&session_id);
@@ -314,7 +315,7 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
     let (at, writes): (Vec<u64>, Vec<Value>) =
         accepted(&live, &session_id, "1").into_iter().unzip();
     assert_eq!(
-        methods(&writes)[5..],
+        methods(&writes)[6..],
         [
             "turn/start",
             "thread/settings/update",
@@ -323,18 +324,18 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
             "turn/interrupt"
         ]
     );
-    assert_eq!(writes[6]["params"]["model"], "gpt-6.2-sol");
-    assert_eq!(writes[7]["params"]["effort"], "low");
+    assert_eq!(writes[7]["params"]["model"], "gpt-6.2-sol");
+    assert_eq!(writes[8]["params"]["effort"], "low");
     // The interrupt names the turn Codex started for the essay.
     assert_eq!(
-        writes[9]["params"]["turnId"],
+        writes[10]["params"]["turnId"],
         "01a24df5-bc9c-7040-9dc3-75f654bf9182"
     );
     // Nothing went into the first turn.
     let first_ended = out_end(&live, &session_id, "1", |m| m["method"] == "turn/completed");
-    assert!(at[6] >= first_ended);
+    assert!(at[7] >= first_ended);
     // Each choice and the prompt wait for the answer to the one before.
-    for ix in [6, 7] {
+    for ix in [7, 8] {
         let id = writes[ix]["id"].clone();
         let answered = out_end(&live, &session_id, "1", |m| {
             m["id"] == id && m.get("method").is_none()
@@ -514,13 +515,14 @@ fn a_send_after_codex_exits_resumes_its_thread() {
             "initialized",
             "skills/extraRoots/set",
             "model/list",
+            "config/read",
             "thread/resume",
             "turn/start"
         ]
     );
-    assert_eq!(writes[4]["params"]["threadId"], THREAD);
-    assert_eq!(writes[4]["params"]["excludeTurns"], true);
     assert_eq!(writes[5]["params"]["threadId"], THREAD);
+    assert_eq!(writes[5]["params"]["excludeTurns"], true);
+    assert_eq!(writes[6]["params"]["threadId"], THREAD);
     let said = texts(&live.timeline(&session_id));
     assert_eq!(said.iter().filter(|(who, _)| who == "agent").count(), 2);
 }
@@ -579,10 +581,10 @@ fn a_fork_from_a_reply_forks_codex_s_thread_through_its_turn() {
     );
     wait_turn(&live, &fork_id, RunSeq(1), 1);
     let writes = written(&live, &fork_id, "1");
-    assert_eq!(methods(&writes)[4], "thread/fork");
-    assert_eq!(writes[4]["params"]["threadId"], THREAD);
-    assert_eq!(writes[4]["params"]["lastTurnId"], TURN);
-    assert_eq!(writes[5]["params"]["threadId"], CHILD);
+    assert_eq!(methods(&writes)[5], "thread/fork");
+    assert_eq!(writes[5]["params"]["threadId"], THREAD);
+    assert_eq!(writes[5]["params"]["lastTurnId"], TURN);
+    assert_eq!(writes[6]["params"]["threadId"], CHILD);
     assert_eq!(
         live.live_state(&fork_id).provider_session.as_deref(),
         Some(CHILD)
@@ -646,11 +648,11 @@ fn a_rewind_forks_codex_s_thread_before_the_prompt_s_turn() {
     assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
     wait_turn(&live, &id, RunSeq(2), 1);
     let writes = written(&live, &id, "2");
-    assert_eq!(methods(&writes)[4], "thread/fork");
-    assert_eq!(writes[4]["params"]["threadId"], THREAD);
-    assert_eq!(writes[4]["params"]["beforeTurnId"], TURN);
-    assert!(writes[4]["params"].get("lastTurnId").is_none());
-    assert_eq!(writes[5]["params"]["threadId"], CHILD);
+    assert_eq!(methods(&writes)[5], "thread/fork");
+    assert_eq!(writes[5]["params"]["threadId"], THREAD);
+    assert_eq!(writes[5]["params"]["beforeTurnId"], TURN);
+    assert!(writes[5]["params"].get("lastTurnId").is_none());
+    assert_eq!(writes[6]["params"]["threadId"], CHILD);
     // Only the prompt sent since shows.
     let users: Vec<String> = texts(&live.timeline(&id))
         .into_iter()
@@ -678,7 +680,7 @@ fn a_thread_codex_never_kept_starts_afresh() {
     send(&mut app, session, "Reply with one word: pong.");
     wait_turn(&live, &session_id, RunSeq(2), 1);
     assert_eq!(
-        methods(&written(&live, &session_id, "2"))[4],
+        methods(&written(&live, &session_id, "2"))[5],
         "thread/start"
     );
 }

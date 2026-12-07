@@ -151,6 +151,12 @@ fn session_new_send_raw_streams_to_the_sink_and_records_the_exit() {
         "{args:?}"
     );
     assert!(plugin.join("skills/chasm/SKILL.md").is_file());
+    // The system prompt tells it where it runs.
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--append-system-prompt", chasm_daemon::skill::HINT]),
+        "{args:?}"
+    );
     assert_eq!(args, intent.argv[1..]);
     assert_eq!(
         Path::new(record["cwd"].as_str().unwrap()),

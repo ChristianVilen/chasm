@@ -282,6 +282,13 @@ pub struct ApprovalOptions {
 pub enum Handshake {
     /// The agent accepted the client: the session can be opened.
     Initialized {},
+    /// The agent told its configuration, of which chasm needs the
+    /// instructions the user gave it, to add its own to: the session can
+    /// be opened.
+    Configured {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        developer_instructions: Option<String>,
+    },
     /// The agent's session `session` is open in this run.
     Ready { session: String },
     /// The handshake failed; the run can take no prompt.

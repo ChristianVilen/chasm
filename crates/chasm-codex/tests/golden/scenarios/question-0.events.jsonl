@@ -1,18 +1,19 @@
 {"at":"in:1","event":{"RunStarted":{"run":1}}}
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
 {"at":"out:279","event":{"Models":{"models":[{"efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol"},{"efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra"},{"efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra"}]}}}
-{"at":"out:4055","event":{"RunStarted":{"provider_session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","run":1}}}
-{"at":"out:4055","event":{"Handshake":{"stage":{"Ready":{"session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}}}
-{"at":"out:4055","event":{"Context":{"model":"gpt-6-astra"}}}
-{"at":"out:4055","event":{"Effort":{"effort":"xhigh"}}}
-{"at":"in:6","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn"}},"turn":{"n":1,"run":1}}}}
-{"at":"in:6","event":{"ItemCompleted":{"item":{"at_ms":5405,"body":{"UserMessage":{"text":"Ask me which colour."}},"id":"user:1-chasm-turn","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:6401","event":{"TurnNamed":{"native":"01a24e00-0000-7000-8000-000000000001","turn":{"n":1,"run":1}}}}
-{"at":"out:6716","event":{"RequestOpened":{"id":{"provider":"7","run":1},"req":{"Question":{"questions":[{"header":"Colour","id":"colour","multi_select":false,"options":[{"description":"A blue-green","label":"Teal"}],"question":"Which colour?"}]}}}}}
-{"at":"in:7","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"7","run":1}}}}
-{"at":"out:7186","event":{"Raw":{"at":{"file":"Out","len":105,"offset":7186,"run":1},"json":{"method":"thread/someFutureThing/changed","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}}}
-{"at":"out:7504","event":{"ItemStarted":{"id":"msg:1:msg_u1:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:7504","event":{"ItemDelta":{"delta":{"Text":{"text":"Teal."}},"id":"msg:1:msg_u1:0"}}}
-{"at":"out:7904","event":{"ItemCompleted":{"item":{"at_ms":7504,"body":{"AssistantText":{"resume_at":"01a24e00-0000-7000-8000-000000000001","text":"Teal."}},"id":"msg:1:msg_u1:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:7904","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:4055","event":{"Handshake":{"stage":{"Configured":{}}}}}
+{"at":"out:4154","event":{"RunStarted":{"provider_session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","run":1}}}
+{"at":"out:4154","event":{"Handshake":{"stage":{"Ready":{"session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}}}
+{"at":"out:4154","event":{"Context":{"model":"gpt-6-astra"}}}
+{"at":"out:4154","event":{"Effort":{"effort":"xhigh"}}}
+{"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5504,"body":{"UserMessage":{"text":"Ask me which colour."}},"id":"user:1-chasm-turn","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6500","event":{"TurnNamed":{"native":"01a24e00-0000-7000-8000-000000000001","turn":{"n":1,"run":1}}}}
+{"at":"out:6815","event":{"RequestOpened":{"id":{"provider":"7","run":1},"req":{"Question":{"questions":[{"header":"Colour","id":"colour","multi_select":false,"options":[{"description":"A blue-green","label":"Teal"}],"question":"Which colour?"}]}}}}}
+{"at":"in:8","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"7","run":1}}}}
+{"at":"out:7285","event":{"Raw":{"at":{"file":"Out","len":105,"offset":7285,"run":1},"json":{"method":"thread/someFutureThing/changed","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}}}
+{"at":"out:7603","event":{"ItemStarted":{"id":"msg:1:msg_u1:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:7603","event":{"ItemDelta":{"delta":{"Text":{"text":"Teal."}},"id":"msg:1:msg_u1:0"}}}
+{"at":"out:8003","event":{"ItemCompleted":{"item":{"at_ms":7603,"body":{"AssistantText":{"resume_at":"01a24e00-0000-7000-8000-000000000001","text":"Teal."}},"id":"msg:1:msg_u1:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:8003","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

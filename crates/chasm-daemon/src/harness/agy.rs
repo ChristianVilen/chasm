@@ -109,7 +109,7 @@ impl HarnessDriver for Agy {
                 let msg = wire::initialize(id, "chasm", env!("CARGO_PKG_VERSION"));
                 (intent, msg)
             }
-            Some(Handshake::Initialized {}) => {
+            Some(Handshake::Initialized {} | Handshake::Configured { .. }) => {
                 let intent = intent("open", run);
                 let id = Id::Str(rpc_id(&intent));
                 let msg = match run.resume {

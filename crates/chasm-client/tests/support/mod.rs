@@ -149,6 +149,7 @@ impl Publisher {
                 stash: Vec::new(),
                 outbox: vec![],
                 resume_blocked: None,
+                heartbeats: Vec::new(),
                 catalog: None,
                 aside: None,
             },

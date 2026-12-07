@@ -637,11 +637,15 @@ fn handle(
             req,
             what: FetchReq::Heartbeats { session },
         } => {
-            let body = crate::schedule::list(&shared.db(), &session.to_string())
-                .map(|heartbeats| FetchBody::Heartbeats { heartbeats })
-                .map_err(|e| FetchError::Internal {
-                    message: e.to_string(),
-                });
+            let body = if shared.engine().exists(&session.to_string()) {
+                crate::schedule::list(&shared.db(), &session.to_string())
+                    .map(|heartbeats| FetchBody::Heartbeats { heartbeats })
+                    .map_err(|e| FetchError::Internal {
+                        message: e.to_string(),
+                    })
+            } else {
+                Err(FetchError::NotFound {})
+            };
             conn.push_global(ServerMsg::FetchResult { req, body });
         }
         ClientMsg::Fetch {

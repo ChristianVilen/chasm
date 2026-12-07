@@ -185,7 +185,7 @@ impl ChatView {
                 };
                 let sender = source.as_ref().map(|source| match source {
                     chasm_model::PromptSource::Agent { session } => Sender::Agent(*session),
-                    chasm_model::PromptSource::Chasm { .. } => Sender::Chasm,
+                    chasm_model::PromptSource::Chasm { reason } => Sender::Chasm(reason.clone()),
                 });
                 self.user(key, text, attachments, sender, rewind, open, ix, cx)
             }
@@ -227,7 +227,14 @@ impl ChatView {
                 }
                 col.into_any_element()
             }
-            ItemBody::ToolCall { .. } => self.tool(key, row, cx),
+            ItemBody::ToolCall { .. } => {
+                match super::heartbeats::wake_up_set(&item.body)
+                    .and_then(|id| self.wake_up_row(id, cx))
+                {
+                    Some(row) => row,
+                    None => self.tool(key, row, cx),
+                }
+            }
             ItemBody::Subagent {
                 task, description, ..
             } => {
@@ -584,6 +591,17 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let thumbnails = super::attachments::thumbnails(attachments, cx);
+        // A heartbeat's prompt shows the agent's own words as the body,
+        // between the line that says which wake it is and the one that says
+        // how to end it.
+        let full = text;
+        let (head, text, foot) = match &from {
+            Some(Sender::Chasm(chasm_model::ChasmSource::Heartbeat { .. })) => {
+                let (head, body, foot) = super::heartbeats::wake_parts(text);
+                (Some(head), body, foot)
+            }
+            _ => (None, text, None),
+        };
         let lines = text.lines().count();
         let folded = folded_prompt(text);
         let long = folded.is_some();
@@ -618,8 +636,25 @@ impl ChatView {
             });
             after_quote = run.quote;
         }
-        let bubble = prompt_bubble(matches!(from, Some(Sender::Agent(_))))
+        let kind = match &from {
+            Some(Sender::Agent(_)) => Bubble::Agent,
+            Some(Sender::Chasm(_)) => Bubble::Chasm,
+            None => Bubble::User,
+        };
+        let aside = |text: &str, top: bool| {
+            let line = div()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child(SharedString::from(text.to_owned()));
+            match top {
+                true => line.mb(style::r(6.)),
+                false => line.mt(style::r(6.)),
+            }
+        };
+        let bubble = prompt_bubble(kind)
+            .children(head.map(|head| aside(head, true)))
             .children(runs)
+            .children(foot.map(|foot| aside(foot, false)))
             .children(long.then(|| {
                 div()
                     .id("more")
@@ -634,7 +669,7 @@ impl ChatView {
                         format!("Show more · {lines} lines")
                     })
             }));
-        let bubble = (!text.is_empty()).then_some(bubble);
+        let bubble = (!full.is_empty()).then_some(bubble);
         let sender = from.map(|from| match from {
             Sender::Agent(session) => div()
                 .id("from")
@@ -645,17 +680,62 @@ impl ChatView {
                     cx.emit(super::ShowSession(session));
                 }))
                 .child(format!("from {}", self.sender_name(session, cx))),
-            Sender::Chasm => div()
-                .id("from")
-                .ty(style::ty::LABEL)
-                .text_color(style::muted())
-                .child("sent by Chasm"),
+            Sender::Chasm(reason) => {
+                let (glyph, label) = match reason {
+                    chasm_model::ChasmSource::RateLimit {} => (
+                        Icon::Refresh,
+                        "Continued after the rate limit".into_any_element(),
+                    ),
+                    chasm_model::ChasmSource::Heartbeat {
+                        name, once, run, ..
+                    } => match (once, name) {
+                        (true, _) => (Icon::Clock, "Wake-up".into_any_element()),
+                        (false, name) => (
+                            Icon::Loop,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(style::space::S4)
+                                .child("Heartbeat")
+                                .children(name.map(|name| {
+                                    div()
+                                        .ty(style::ty::CAPTION.mono())
+                                        .text_color(style::text2())
+                                        .child(SharedString::from(name))
+                                }))
+                                .child(format!("· run {run}"))
+                                .into_any_element(),
+                        ),
+                    },
+                };
+                div()
+                    .id("from")
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S5)
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .child(
+                        div()
+                            .px(style::space::S5)
+                            .rounded(style::radius::R4)
+                            .border_1()
+                            .border_color(style::border())
+                            .bg(style::panel2())
+                            .ty(style::ty::CAPTION)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(style::text2())
+                            .child("Chasm"),
+                    )
+                    .child(icon(glyph, style::icon::I11).text_color(style::muted()))
+                    .child(label)
+            }
         });
         let actions = match rewind {
             Rewind::None => None,
             // As tall as the action, which shows only under the pointer.
             Rewind::Room => Some(div().h(px(20.)).into_any_element()),
-            Rewind::To(to) => Some(self.rewind_action(to, text, cx)),
+            Rewind::To(to) => Some(self.rewind_action(to, full, cx)),
         };
         div()
             .group("prompt")
@@ -1122,27 +1202,42 @@ pub(crate) fn tool_summary(tool: ToolKind, input: &serde_json::Value) -> Div {
 }
 
 /// Who sent a prompt the user didn't.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Sender {
     /// The agent of this Chasm session.
     Agent(chasm_model::SessionId),
-    /// Chasm itself.
+    /// Chasm itself, for this reason.
+    Chasm(chasm_model::ChasmSource),
+}
+
+/// How a prompt's bubble stands out from the user's own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bubble {
+    /// The user's: filled.
+    User,
+    /// Another agent's: outlined in the accent colour.
+    Agent,
+    /// chasm's: unfilled and dashed, never a person's words.
     Chasm,
 }
 
-/// The bubble a prompt's text sits in, outlined in the accent colour when
-/// another agent sent it.
-pub(crate) fn prompt_bubble(accent: bool) -> Div {
-    div()
+/// The bubble a prompt's text sits in.
+pub(crate) fn prompt_bubble(kind: Bubble) -> Div {
+    let bubble = div()
         .max_w(relative(0.8))
         .px(style::r(13.))
         .py(style::r(8.))
-        .bg(style::panel2())
         .border_1()
-        .border_color(match accent {
-            true => style::accent(),
-            false => style::border(),
-        })
+        .border_color(match kind {
+            Bubble::Agent => style::accent(),
+            Bubble::User => style::border(),
+            Bubble::Chasm => style::edge(),
+        });
+    let bubble = match kind {
+        Bubble::Chasm => bubble.border_dashed().text_color(style::text2()),
+        _ => bubble.bg(style::panel2()),
+    };
+    bubble
         .rounded_tl(px(12.))
         .rounded_tr(px(12.))
         .rounded_bl(px(12.))

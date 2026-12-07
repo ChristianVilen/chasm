@@ -122,7 +122,7 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
                 }
                 HeartbeatCadence::Every { every_ms } => println!(
                     "heartbeat {id}: every {}, first at {}",
-                    chasm_daemon::schedule::every_text(every_ms),
+                    chasm_protocol::every_text(every_ms),
                     clock(now.saturating_add(i64::try_from(every_ms)?), now)
                 ),
             }
@@ -188,7 +188,7 @@ fn line(beat: &Heartbeat, now: i64) -> String {
     let when = match beat.cadence {
         HeartbeatCadence::At { at_ms } => format!("once at {}", clock(at_ms, now)),
         HeartbeatCadence::Every { every_ms } => {
-            format!("every {}", chasm_daemon::schedule::every_text(every_ms))
+            format!("every {}", chasm_protocol::every_text(every_ms))
         }
     };
     let mut out = format!(
@@ -236,18 +236,24 @@ fn parse_at(text: &str, now: DateTime<Local>) -> Result<i64> {
     if let Ok(time) = NaiveTime::parse_from_str(text, "%H:%M") {
         let today = now.date_naive();
         for date in [today, today.succ_opt().unwrap_or(today)] {
-            if let Some(at) = local(date.and_time(time))
-                && at > now
-            {
-                return Ok(at.timestamp_millis());
+            let wall = date.and_time(time);
+            match local_after(wall, now) {
+                Some(at) if at > now => return Ok(at.timestamp_millis()),
+                Some(_) => {}
+                // Clocks skip it that day: a time still ahead on the wall
+                // clock can't be meant for a later one.
+                None if wall > now.naive_local() => {
+                    bail!("{text} doesn't exist on {date}: the clocks skip it")
+                }
+                None => {}
             }
         }
         bail!("{text} doesn't exist today or tomorrow in this time zone");
     }
     if let Ok(dt) = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M") {
-        return local(dt)
+        return local_after(dt, now)
             .map(|at| at.timestamp_millis())
-            .ok_or_else(|| anyhow!("{text} doesn't exist in this time zone"));
+            .ok_or_else(|| anyhow!("{text} doesn't exist in this time zone: the clocks skip it"));
     }
     if let Ok(dt) = DateTime::parse_from_rfc3339(text) {
         return Ok(dt.timestamp_millis());
@@ -255,8 +261,18 @@ fn parse_at(text: &str, now: DateTime<Local>) -> Result<i64> {
     bail!("{text:?} is not a time: use 23:00, \"2026-12-08 07:30\" or an RFC 3339 time")
 }
 
-fn local(dt: NaiveDateTime) -> Option<DateTime<Local>> {
-    Local.from_local_datetime(&dt).earliest()
+/// The moment local time `dt` happens: none if the clocks skip it, and of
+/// the two moments of a repeated hour the first one that is still ahead of
+/// `now`, else the last.
+fn local_after(dt: NaiveDateTime, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    match Local.from_local_datetime(&dt) {
+        chrono::LocalResult::Single(at) => Some(at),
+        chrono::LocalResult::Ambiguous(a, b) => {
+            let (first, last) = (a.min(b), a.max(b));
+            Some(if first > now { first } else { last })
+        }
+        chrono::LocalResult::None => None,
+    }
 }
 
 #[cfg(test)]
@@ -264,7 +280,10 @@ mod tests {
     use super::*;
 
     fn at(s: &str) -> DateTime<Local> {
-        local(NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()).unwrap()
+        Local
+            .from_local_datetime(&NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap())
+            .earliest()
+            .unwrap()
     }
 
     #[test]
@@ -283,5 +302,57 @@ mod tests {
             at("2026-12-10 07:30").timestamp_millis()
         );
         assert!(parse_at("soon", now).is_err());
+    }
+
+    /// Runs in a process of its own (nextest), so the zone is read after
+    /// it is set.
+    fn in_new_york() {
+        // SAFETY: one test thread, before anything reads the zone.
+        unsafe { std::env::set_var("TZ", "America/New_York") };
+    }
+
+    #[test]
+    fn a_time_the_clocks_skip_is_refused() {
+        in_new_york();
+        // 2026-03-08 02:30 doesn't exist in New York.
+        let now = at("2026-03-08 00:30");
+        assert!(
+            parse_at("02:30", now)
+                .unwrap_err()
+                .to_string()
+                .contains("skip")
+        );
+        assert!(
+            parse_at("2026-03-08 02:30", now)
+                .unwrap_err()
+                .to_string()
+                .contains("skip")
+        );
+        // Already past that day, it means the next.
+        let now = at("2026-03-08 05:00");
+        assert_eq!(
+            parse_at("02:30", now).unwrap(),
+            at("2026-03-09 02:30").timestamp_millis()
+        );
+    }
+
+    #[test]
+    fn a_repeated_hour_is_the_one_ahead() {
+        in_new_york();
+        // 2026-11-01 01:30 happens twice.
+        let wall = NaiveDateTime::parse_from_str("2026-11-01 01:30", "%Y-%m-%d %H:%M").unwrap();
+        let chrono::LocalResult::Ambiguous(a, b) = Local.from_local_datetime(&wall) else {
+            panic!("the hour repeats")
+        };
+        let (first, last) = (a.min(b), a.max(b));
+        assert_eq!(last - first, chrono::Duration::hours(1));
+        assert_eq!(
+            parse_at("01:30", first - chrono::Duration::minutes(10)).unwrap(),
+            first.timestamp_millis()
+        );
+        assert_eq!(
+            parse_at("01:30", first + chrono::Duration::minutes(10)).unwrap(),
+            last.timestamp_millis()
+        );
     }
 }

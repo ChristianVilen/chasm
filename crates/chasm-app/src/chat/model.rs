@@ -329,7 +329,11 @@ impl ChatModel {
             if main && is_edit(item) {
                 turn.1.push(item);
             }
-            if let ItemBody::ToolCall { .. } = item.item.body {
+            // A wake-up the agent set has a row of its own.
+            let wake_up = super::heartbeats::wake_up_set(&item.item.body).is_some();
+            if let ItemBody::ToolCall { .. } = item.item.body
+                && !wake_up
+            {
                 let joins = run.last().is_some_and(|last| {
                     same_turn(&last.item.turn, &item.item.turn)
                         && seams
@@ -347,7 +351,7 @@ impl ChatModel {
             let key = RowKey::Item(scope.clone(), item.item.id.clone());
             let open = self.is_open(&key);
             let kind = match item.item.body {
-                ItemBody::Subagent { .. } => Kind::Step,
+                ItemBody::Subagent { .. } | ItemBody::ToolCall { .. } => Kind::Step,
                 ItemBody::UserMessage { .. } => Kind::User,
                 _ => Kind::Other,
             };

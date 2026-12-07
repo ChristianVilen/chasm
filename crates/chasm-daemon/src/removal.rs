@@ -554,6 +554,8 @@ pub(crate) fn settle_and_close(
     crate::discard::forget(shared, &discarded, false);
     for session in &settled {
         shared.publish(GlobalMsg::Disposition(*session));
+        // Settling ended its heartbeats.
+        shared.engine().control_changed(&session.to_string());
     }
     for (session, run) in &stops {
         stop::requested(shared, session, run);

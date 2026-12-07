@@ -48,6 +48,10 @@ impl HarnessDriver for Claude {
     ) -> Result<Vec<String>, String> {
         let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), env)?;
         argv.extend(plugin_args(data_dir));
+        argv.extend([
+            "--append-system-prompt".to_owned(),
+            crate::skill::HINT.to_owned(),
+        ]);
         if let Some(id) = launch.resume {
             argv.extend(["--resume".to_owned(), id.to_owned()]);
             // A new session with the conversation through that entry, or

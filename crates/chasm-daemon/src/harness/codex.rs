@@ -132,9 +132,16 @@ impl HarnessDriver for Codex {
                 Next::Write { intent, payload }
             }
             Some(Handshake::Initialized {}) => {
-                let intent = format!("open:{}:{}", run.session, run.run);
+                let intent = format!("config:{}:{}", run.session, run.run);
                 let skills = crate::plugin::arg(&crate::plugin::CODEX, run.data_dir)
                     .map(|dir| format!("{dir}/skills"));
+                let payload = wire::configure(&rpc_id(&intent), skills.as_deref(), run.cwd);
+                Next::Write { intent, payload }
+            }
+            Some(Handshake::Configured {
+                developer_instructions,
+            }) => {
+                let intent = format!("open:{}:{}", run.session, run.run);
                 let open = match (run.resume, run.fork_at) {
                     (Some(thread), Some(at)) => wire::Open::Fork {
                         thread,
@@ -148,10 +155,10 @@ impl HarnessDriver for Codex {
                 };
                 let payload = wire::open(
                     &rpc_id(&intent),
-                    skills.as_deref(),
                     run.cwd,
                     open,
                     run.ask_approvals,
+                    &wire::instructions(developer_instructions.as_deref(), crate::skill::HINT),
                 );
                 Next::Write { intent, payload }
             }
@@ -812,9 +819,9 @@ mod tests {
         };
         live.handshake = stage(Handshake::Initialized {});
         let Next::Write { intent, payload } = Codex.handshake(&ctx, &live) else {
-            panic!("then open");
+            panic!("then configure");
         };
-        assert_eq!(intent, "open:S:2");
+        assert_eq!(intent, "config:S:2");
         let msgs = parse(&payload);
         let skills = data.path().join(crate::plugin::CODEX.dir).join("skills");
         assert_eq!(
@@ -822,9 +829,29 @@ mod tests {
             json!([skills.display().to_string()])
         );
         assert!(skills.join("chasm/SKILL.md").is_file());
-        assert_eq!(msgs[3]["method"], "thread/start");
-        assert_eq!(msgs[3]["params"]["approvalPolicy"], "on-request");
-        assert_eq!(msgs[3]["params"]["sandbox"], "read-only");
+        assert_eq!(msgs[3]["method"], "config/read");
+        // The thread opens with the user's own instructions and chasm's hint,
+        // as Codex takes a thread's in place of the user's.
+        for (user, expected) in [
+            (None, crate::skill::HINT.to_owned()),
+            (
+                Some("Be brief."),
+                format!("Be brief.\n\n{}", crate::skill::HINT),
+            ),
+        ] {
+            live.handshake = stage(Handshake::Configured {
+                developer_instructions: user.map(str::to_owned),
+            });
+            let Next::Write { intent, payload } = Codex.handshake(&ctx, &live) else {
+                panic!("then open");
+            };
+            assert_eq!(intent, "open:S:2");
+            let msgs = parse(&payload);
+            assert_eq!(msgs[0]["method"], "thread/start");
+            assert_eq!(msgs[0]["params"]["approvalPolicy"], "on-request");
+            assert_eq!(msgs[0]["params"]["sandbox"], "read-only");
+            assert_eq!(msgs[0]["params"]["developerInstructions"], expected);
+        }
         live.handshake = stage(Handshake::Ready {
             session: THREAD.into(),
         });
@@ -884,7 +911,9 @@ mod tests {
         let live = LiveState {
             handshake: Some(RunHandshake {
                 run: RunSeq(1),
-                stage: Handshake::Initialized {},
+                stage: Handshake::Configured {
+                    developer_instructions: None,
+                },
             }),
             ..LiveState::default()
         };

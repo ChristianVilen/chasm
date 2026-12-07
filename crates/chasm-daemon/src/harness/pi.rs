@@ -110,6 +110,10 @@ impl HarnessDriver for Pi {
         let file = file.as_deref().and_then(Path::to_str);
         let resume = resume(launch.resume, launch.fork_at, file)?;
         argv.extend(chasm_pi::launch::args(resume, guide.as_slice()));
+        argv.extend([
+            "--append-system-prompt".to_owned(),
+            crate::skill::HINT.to_owned(),
+        ]);
         Ok(argv)
     }
 
@@ -227,7 +231,7 @@ impl HarnessDriver for Pi {
             Some(Handshake::Ready { session }) if !self.valid_native_id(session) => Next::Failed,
             Some(Handshake::Ready { .. }) => Next::Ready,
             Some(Handshake::Failed {}) => Next::Failed,
-            Some(Handshake::Initialized {}) | None => {
+            Some(Handshake::Initialized {} | Handshake::Configured { .. }) | None => {
                 let intent = format!("open:{}:{}", run.session, run.run);
                 let payload = wire::handshake(&rpc_id(&intent));
                 Next::Write { intent, payload }
@@ -925,9 +929,18 @@ mod tests {
         };
         let guide = tmp.path().join(crate::plugin::PI.dir);
         let (bin, guide) = (bin.display().to_string(), guide.display().to_string());
+        let hint = crate::skill::HINT;
         assert_eq!(
             argv(None).unwrap(),
-            [&bin, "--mode", "rpc", "--skill", &guide]
+            [
+                &bin,
+                "--mode",
+                "rpc",
+                "--skill",
+                &guide,
+                "--append-system-prompt",
+                hint
+            ]
         );
         assert_eq!(
             argv(Some("abc-1")).unwrap(),
@@ -938,7 +951,9 @@ mod tests {
                 "--session-id",
                 "abc-1",
                 "--skill",
-                &guide
+                &guide,
+                "--append-system-prompt",
+                hint
             ]
         );
         assert_eq!(
@@ -965,7 +980,15 @@ mod tests {
         let blocked = tempfile::tempdir().unwrap();
         std::fs::write(blocked.path().join(crate::plugin::PI.dir), "").unwrap();
         let argv = Pi.argv(&env, blocked.path(), Launch::default()).unwrap();
-        assert_eq!(argv[1..], ["--mode", "rpc"]);
+        assert_eq!(
+            argv[1..],
+            [
+                "--mode",
+                "rpc",
+                "--append-system-prompt",
+                crate::skill::HINT
+            ]
+        );
         assert!(crate::plugin::problem().is_some_and(|p| p.contains("Pi's chasm skill")));
     }
 

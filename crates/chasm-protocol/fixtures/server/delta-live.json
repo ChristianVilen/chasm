@@ -37,7 +37,22 @@
               "text": "next"
             },
             "queued": [],
-            "outbox": []
+            "outbox": [],
+            "heartbeats": [
+              {
+                "id": "k3x9ab",
+                "name": "ci",
+                "prompt": "Check CI.",
+                "cadence": {
+                  "Every": {
+                    "every_ms": 600000
+                  }
+                },
+                "created_ms": 1764850000000,
+                "next_ms": 1764850600000,
+                "runs": 3
+              }
+            ]
           }
         }
       }

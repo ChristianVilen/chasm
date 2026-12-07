@@ -91,6 +91,8 @@ pub struct Control {
     /// Why the last resume from the current run was blocked, while no
     /// resume from it has started since.
     pub resume_blocked: Option<String>,
+    /// The session's heartbeats ([`crate::schedule::recent`]).
+    pub heartbeats: Vec<chasm_protocol::Heartbeat>,
 }
 
 impl Control {
@@ -145,6 +147,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         seen,
         stopped: crate::stop::stopped_runs(db, session)?,
         resume_blocked: resume_blocked(db, session)?,
+        heartbeats: crate::schedule::recent(db, session)?,
     })
 }
 
@@ -1242,6 +1245,7 @@ fn decide(
             (Ok((session, cwd)), Some(handover)) => {
                 insert_session(tx, session, &cwd, *to, handover.ask_approvals, now)?;
                 crate::handover::record(tx, session, *source, &handover, action_id)?;
+                fx.schedule = true;
                 if let Some(owner) = &owner {
                     crate::layout::place_new_session(tx, owner, session)?;
                 }
@@ -2150,6 +2154,7 @@ fn settle(
     };
     let running = running.then_some(current.as_deref()).flatten();
     disposition::settle(tx, &session, action_id, now)?;
+    fx.schedule = true;
     crate::layout::unbind_agent(tx, id)?;
     if let Some(run) = running {
         match stop::request(tx, &session, run, now) {
@@ -2763,6 +2768,18 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     if fx.schedule {
         shared.wake_schedule();
+        // Its live snapshot lists the session's heartbeats, and a handover
+        // moves them to the new session.
+        if let Some(session) = &session {
+            shared.engine().control_changed(session);
+        }
+        if let ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } = &result
+        {
+            shared.engine().control_changed(&session.to_string());
+        }
     }
     // Republished whatever the result, ahead of the Ack: a replay's first
     // publication may still be on its way, and a conflict reports a

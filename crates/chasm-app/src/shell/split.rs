@@ -1080,6 +1080,35 @@ impl Shell {
             };
             Some(div().flex_none().child(label))
         });
+        // The next wake-up and the heartbeats that repeat, with the popover
+        // that lists them.
+        let beats = chat.and_then(|c| {
+            let me = c.downgrade();
+            let chat = c.read(cx);
+            let marks = chat.heartbeat_marks(me.clone(), cx);
+            if marks.is_empty() {
+                return None;
+            }
+            let popover = chat.heartbeat_popover(me, cx);
+            Some(
+                div()
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S10)
+                    .children(marks.into_iter().enumerate().flat_map(|(n, mark)| {
+                        // A separator between the marks, and before the first.
+                        [(n == 0).then(|| sep().into_any_element()), Some(mark)]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                    }))
+                    .children(
+                        popover.map(|p| div().absolute().top(style::height::H18).left_0().child(p)),
+                    ),
+            )
+        });
         // The place gives way first in a narrow pane. In a worktree, it
         // opens the worktree's menu.
         let worktree = agent.and_then(|a| a.worktree.clone());
@@ -1139,6 +1168,7 @@ impl Shell {
             .child(status)
             .when_some(harness, |m, h| m.child(sep()).child(h))
             .when_some(bypass, |m, b| m.child(sep()).child(b))
+            .children(beats)
             .when_some(place, |m, p| m.child(sep()).child(p))
             .children(pr);
         let top = div()

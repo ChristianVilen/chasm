@@ -339,6 +339,7 @@ impl Engine {
                     stash: Vec::new(),
                     outbox: Vec::new(),
                     resume_blocked: None,
+                    heartbeats: Vec::new(),
                     catalog: None,
                     aside: None,
                 }),

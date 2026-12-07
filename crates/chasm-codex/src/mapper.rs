@@ -85,6 +85,7 @@ enum Call {
     Initialize,
     Skills,
     Models,
+    Config,
     Open,
     Turn { turn: TurnId },
     Steer { turn: TurnId },
@@ -237,6 +238,7 @@ impl CodexMapper {
             "initialize" => Call::Initialize,
             "skills/extraRoots/set" => Call::Skills,
             "model/list" => Call::Models,
+            "config/read" => Call::Config,
             "thread/start" | "thread/resume" | "thread/fork" => Call::Open,
             "turn/start" => self.prompt(msg, false, at_ms, out),
             "turn/steer" => self.prompt(msg, true, at_ms, out),
@@ -345,6 +347,16 @@ impl CodexMapper {
                 stage: Handshake::Initialized {},
             }),
             (Call::Initialize | Call::Open, Some(e)) => self.fail(e, out),
+            // Without the user's instructions the thread opens with chasm's
+            // alone: a configuration Codex can't read is no reason to fail.
+            (Call::Config, error) => out.push(CanonicalEvent::Handshake {
+                stage: Handshake::Configured {
+                    developer_instructions: result["config"]["developer_instructions"]
+                        .as_str()
+                        .filter(|_| error.is_none())
+                        .map(str::to_owned),
+                },
+            }),
             (Call::Skills, Some(e)) => {
                 self.notice(format!("Codex can't load chasm's skill: {e}"), out);
             }
