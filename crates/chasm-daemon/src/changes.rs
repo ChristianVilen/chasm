@@ -139,36 +139,40 @@ pub(crate) fn fetch(
             if Instant::now() >= deadline {
                 return Err(internal("reading the turns took too long".into()));
             }
-            let mut changes = match ends(shared, &tools, (&catalog, at), scope, deadline)? {
-                Err(unavailable) => Changes {
-                    unavailable: Some(unavailable),
-                    ..Changes::default()
-                },
-                Ok((from, to)) => {
-                    let list =
-                        changes::files(&tools, &dir, &from, &to, deadline).map_err(internal)?;
-                    let mut bytes = 0;
-                    let files: Vec<ChangedFile> = (list.files.iter())
-                        .take(MAX_CHANGED_FILES)
-                        .take_while(|f| {
-                            bytes += f.path.len() + f.old_path.as_ref().map_or(0, String::len);
-                            bytes <= LIST_PATH_BYTES
-                        })
-                        .map(|f| ChangedFile {
-                            path: f.path.clone(),
-                            old_path: f.old_path.clone(),
-                            status: f.status,
-                            lines: f.lines,
-                        })
-                        .collect();
-                    Changes {
-                        omitted: (list.omitted + list.files.len() - files.len()) as u32,
-                        files,
-                        live: to == End::Live,
-                        ..Changes::default()
+            let find = || ends(shared, &tools, (&catalog, at), scope, deadline);
+            let turn = matches!(scope, ChangeScope::Turn { .. });
+            let mut changes = settled(turn, find, |found| {
+                let (from, to) = match found {
+                    Err(unavailable) => {
+                        return Ok(Changes {
+                            unavailable: Some(unavailable),
+                            ..Changes::default()
+                        });
                     }
-                }
-            };
+                    Ok(found) => found,
+                };
+                let list = changes::files(&tools, &dir, &from, &to, deadline).map_err(internal)?;
+                let mut bytes = 0;
+                let files: Vec<ChangedFile> = (list.files.iter())
+                    .take(MAX_CHANGED_FILES)
+                    .take_while(|f| {
+                        bytes += f.path.len() + f.old_path.as_ref().map_or(0, String::len);
+                        bytes <= LIST_PATH_BYTES
+                    })
+                    .map(|f| ChangedFile {
+                        path: f.path.clone(),
+                        old_path: f.old_path.clone(),
+                        status: f.status,
+                        lines: f.lines,
+                    })
+                    .collect();
+                Ok(Changes {
+                    omitted: (list.omitted + list.files.len() - files.len()) as u32,
+                    files,
+                    live: to == End::Live,
+                    ..Changes::default()
+                })
+            })?;
             if let Some((_, turns)) = listed {
                 changes.turns = (turns.into_iter().rev())
                     .filter(|t| t.top.as_deref().is_some_and(|top| same(top, &dir)))
@@ -192,18 +196,21 @@ pub(crate) fn fetch(
             }
             let (catalog, at) = checkout(shared, worktree, deadline)?;
             let dir = catalog.worktrees[at].path.clone();
-            let (from, to) =
-                ends(shared, &tools, (&catalog, at), scope, deadline)?.map_err(internal)?;
-            let patch = changes::patch(
-                &tools,
-                &dir,
-                &from,
-                &to,
-                path,
-                old_path.as_deref(),
-                deadline,
-            )
-            .map_err(internal)?;
+            let find = || ends(shared, &tools, (&catalog, at), scope, deadline);
+            let turn = matches!(scope, ChangeScope::Turn { .. });
+            let patch = settled(turn, find, |found| {
+                let (from, to) = found.map_err(internal)?;
+                changes::patch(
+                    &tools,
+                    &dir,
+                    &from,
+                    &to,
+                    path,
+                    old_path.as_deref(),
+                    deadline,
+                )
+                .map_err(internal)
+            })?;
             Ok(FetchBody::ChangedFile {
                 patch: match patch {
                     Patch::Hunks { hunks, truncated } => FilePatch::Hunks {
@@ -223,6 +230,32 @@ pub(crate) fn fetch(
             })
         }
         _ => unreachable!("only change fetches come here"),
+    }
+}
+
+/// Where a scope starts and ends, or why it can't be compared.
+type Found = Result<(String, End), String>;
+
+/// What `read` makes of the ends `find` finds. A turn's read up to the
+/// files now, they are found again after: a turn that was the latest may have ended
+/// meanwhile, the next one's first edits already in the files read, and is
+/// read again between its checkpoints. A turn's next checkpoint is
+/// recorded before its prompt goes to the agent, so a turn found still
+/// the latest after the read had none of the next one's edits in it.
+fn settled<T>(
+    turn: bool,
+    mut find: impl FnMut() -> Result<Found, FetchError>,
+    mut read: impl FnMut(Found) -> Result<T, FetchError>,
+) -> Result<T, FetchError> {
+    let found = find()?;
+    let live = turn && matches!(found, Ok((_, End::Live)));
+    let out = read(found.clone())?;
+    if !live {
+        return Ok(out);
+    }
+    match find()? {
+        again if again == found => Ok(out),
+        again => read(again),
     }
 }
 
@@ -385,7 +418,64 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, mpsc};
 
-    use super::{Pool, WORKERS, plain};
+    use chasm_catalog::changes::End;
+
+    use super::{Pool, WORKERS, plain, settled};
+
+    /// A turn read up to the files now while the next one started is read
+    /// again between its checkpoints; one still the latest is read once.
+    #[test]
+    fn a_turn_that_ended_while_read_is_read_again_between_its_checkpoints() {
+        let live = Ok(("before".to_owned(), End::Live));
+        let ended = Ok(("before".to_owned(), End::Tree("next".to_owned())));
+        let mut found = vec![ended.clone(), live.clone()];
+        let mut reads = Vec::new();
+        let out = settled(
+            true,
+            || Ok(found.pop().unwrap()),
+            |f| {
+                reads.push(f.clone());
+                Ok(f)
+            },
+        );
+        assert_eq!(out, Ok(ended.clone()));
+        assert_eq!(reads, [live.clone(), ended.clone()]);
+
+        let mut found = vec![live.clone(), live.clone()];
+        let mut reads = 0;
+        let out = settled(
+            true,
+            || Ok(found.pop().unwrap()),
+            |f| {
+                reads += 1;
+                Ok(f)
+            },
+        );
+        assert_eq!((out, reads), (Ok(live.clone()), 1));
+
+        // Between two checkpoints already, nothing can change.
+        let mut finds = 0;
+        let out = settled(
+            true,
+            || {
+                finds += 1;
+                Ok(ended.clone())
+            },
+            Ok,
+        );
+        assert_eq!((out, finds), (Ok(ended), 1));
+        // Nor for the branch's changes, which have no turns.
+        let mut finds = 0;
+        let out = settled(
+            false,
+            || {
+                finds += 1;
+                Ok(live.clone())
+            },
+            Ok,
+        );
+        assert_eq!((out, finds), (Ok(live), 1));
+    }
 
     /// However many jobs are given at once, no more than [`WORKERS`] run
     /// together, and every one runs.
