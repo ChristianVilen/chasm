@@ -1769,6 +1769,7 @@ fn reopen(
             None
         })
     });
+    let mode = command::default_mode(shared, harness);
     let stored = (|| -> Result<ActResult, ActResult> {
         let mut db = shared.db();
         let tx = db
@@ -1778,6 +1779,7 @@ fn reopen(
         let now = now_ms();
         if let (Some((session, cwd)), Some((text, from))) = (&made, prompt) {
             command::insert_session(&tx, *session, cwd, harness, false, now).map_err(internal)?;
+            command::start_mode(&tx, *session, harness, false, mode).map_err(internal)?;
             if let Some(owner) = &owner {
                 crate::layout::place_new_session(&tx, owner, *session).map_err(internal)?;
                 // Its first prompt, as a send's would.
@@ -1841,12 +1843,14 @@ fn attach(
         eprintln!("chasmd: no tab for the session in {cwd}: {e}");
         None
     });
+    let harness = op.request.harness.unwrap_or(Harness::Claude);
+    let mode = command::default_mode(shared, harness);
     let stored = (|| {
         let mut db = shared.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
-        let harness = op.request.harness.unwrap_or(Harness::Claude);
         command::insert_session(&tx, session, &cwd, harness, false, now)?;
+        command::start_mode(&tx, session, harness, false, mode)?;
         if let Some(owner) = &owner {
             crate::layout::place_new_session(&tx, owner, session)?;
         }

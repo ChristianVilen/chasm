@@ -9,6 +9,7 @@ license.workspace = true
 # into the effective settings of one channel with a diagnostic per problem.
 # chasmd and the CLI read the file; the app gets what chasmd publishes.
 [dependencies]
+chasm-model = { path = "../chasm-model" }
 humantime = "2"
 saphyr-parser = "0.4"
 serde = { version = "1", features = ["derive"] }

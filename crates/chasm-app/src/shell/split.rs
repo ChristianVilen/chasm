@@ -1065,6 +1065,29 @@ impl Shell {
                 .child(div().flex_none().child(a.harness.display_name()))
                 .children(model.map(|m| div().text_color(style::faint()).child(m)))
         });
+        // An agent that bypasses permissions, or will from its next turn,
+        // says so beside it.
+        let bypass = chat.and_then(|c| {
+            let chat = c.read(cx);
+            let label = match (chat.bypasses_now(cx), chat.bypasses(cx)) {
+                (true, _) => "Bypass permissions",
+                (false, true) => "Bypass permissions from the next turn",
+                (false, false) => return None,
+            };
+            Some(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S4)
+                    .text_color(style::warn())
+                    .child(
+                        crate::icons::icon(crate::icons::Icon::ShieldOff, style::icon::I12)
+                            .text_color(style::warn()),
+                    )
+                    .child(label),
+            )
+        });
         // The place gives way first in a narrow pane. In a worktree, it
         // opens the worktree's menu.
         let worktree = agent.and_then(|a| a.worktree.clone());
@@ -1123,6 +1146,7 @@ impl Shell {
             .text_color(style::muted())
             .child(status)
             .when_some(harness, |m, h| m.child(sep()).child(h))
+            .when_some(bypass, |m, b| m.child(sep()).child(b))
             .when_some(place, |m, p| m.child(sep()).child(p))
             .children(pr);
         let top = div()

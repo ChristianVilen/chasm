@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use chasm_agy::scenario;
 use chasm_model::{
-    ActionId, ApprovalMode, Handshake, Harness, Item, ItemBody, Notice, Request, RunOutcome,
-    RunSeq, RunState, SessionId, TurnState,
+    ActionId, AgentMode, ApprovalMode, Handshake, Harness, Item, ItemBody, Notice, Request,
+    RunOutcome, RunSeq, RunState, SessionId, TurnState,
 };
 use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
@@ -962,4 +962,25 @@ fn a_rewind_starts_agy_afresh_with_the_conversation_kept() {
         .collect();
     assert_eq!(users, ["What is 2+2? Plan it first.", typed]);
     no_duplicates(&live, &id, "2");
+}
+
+/// agy bypasses permissions by skipping approvals at launch; any other
+/// mode asks for them, in agy's own mode.
+#[test]
+fn bypassing_permissions_is_agy_skipping_approvals() {
+    let live = Live::agy(&scripts("resume"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, true);
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    for (mode, approvals) in [
+        (AgentMode::Bypass, ApprovalMode::Skip),
+        (AgentMode::Plan, ApprovalMode::Ask),
+    ] {
+        let set = app.act(Action::SetMode { session, mode });
+        assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
+        app.wait("the mode published", |app| {
+            app.summary(index, session)
+                .is_some_and(|s| s.mode == Some(mode) && s.approvals == approvals)
+        });
+    }
 }

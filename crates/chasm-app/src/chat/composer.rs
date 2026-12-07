@@ -30,7 +30,7 @@ use gpui::{
 };
 
 use super::completion::{self, Choice, Entry, Kind, Trigger};
-use super::foot::{self, PillText, Squeeze};
+use super::foot::{self, Squeeze};
 use super::mentions;
 use super::recall;
 use super::ui::{Cap, kbd};
@@ -1143,7 +1143,7 @@ impl ChatView {
                     }
                 })
         });
-        let squeeze = self.foot_squeeze(self.run_alive(cx), window, cx);
+        let squeeze = self.foot_squeeze(window, cx);
         let editor_box = composer_box(
             div()
                 .flex()
@@ -1164,7 +1164,6 @@ impl ChatView {
                 [
                     self.mode_pill(can_act, squeeze, cx),
                     self.effort_pill(can_act, squeeze, cx),
-                    self.approvals_pill(self.run_alive(cx), can_act, squeeze, cx),
                 ],
                 hint,
                 foot_action,
@@ -1260,7 +1259,7 @@ impl ChatView {
     /// draft or a placeholder, and what the session waits on. A click
     /// anywhere in the pane makes the chat the active one.
     pub(super) fn composer_preview(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let squeeze = self.foot_squeeze(self.run_alive(cx), window, cx);
+        let squeeze = self.foot_squeeze(window, cx);
         let live = self.live_ref(cx);
         let running = Turn::of(live).running.is_some();
         let strip = live.and_then(|l| self.task_strip(&l.state, true, cx));
@@ -1324,7 +1323,6 @@ impl ChatView {
                     [
                         self.mode_pill(false, squeeze, cx),
                         self.effort_pill(false, squeeze, cx),
-                        self.approvals_pill(self.run_alive(cx), false, squeeze, cx),
                     ],
                     status,
                     action.into_any_element(),
@@ -1350,188 +1348,10 @@ impl ChatView {
         self.harness().caps().steer
     }
 
-    /// Whether the agent asks before it runs commands and edits, for a
-    /// harness that can switch, and a menu to switch it unless `inert`.
-    /// The agent takes it as it starts, so chasmd restarts a running agent
-    /// to switch it, once its turn ends: until then the pill shows the
-    /// mode in force and the one to come.
-    fn approvals_pill(
-        &self,
-        running: bool,
-        enabled: bool,
-        squeeze: Squeeze,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
-        let (now, _) = approvals_now(facts, running);
-        let text = self.approvals_text(running, cx)?;
-        let in_turn = self.in_turn(cx);
-        let glyph = match now {
-            ApprovalMode::Ask => Icon::Shield,
-            ApprovalMode::Skip => Icon::ShieldOff,
-        };
-        let label = text.shown(squeeze, Squeeze::Approvals).to_owned();
-        let name = facts.harness.as_str();
-        let tip = SharedString::from(format!(
-            "Whether {name} asks before running commands and edits"
-        ));
-        let pill = div()
-            .id("approvals")
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(style::space::S5)
-            .h(style::height::H22)
-            .px(style::space::S6)
-            .rounded(style::radius::R5)
-            .ty(style::ty::LABEL)
-            .text_color(style::muted())
-            .child(icon(glyph, style::icon::I12).text_color(style::muted()))
-            .child(label)
-            .child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
-            .when(enabled, |p| {
-                p.cursor_pointer()
-                    .hover(|s| s.bg(style::hover()))
-                    .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.approvals_menu = !this.approvals_menu;
-                        cx.notify();
-                    }))
-            });
-        let menu = (enabled && self.approvals_menu).then(|| {
-            let checked = facts.approvals;
-            let row = |mode: ApprovalMode, title: &str, sub: String| MenuItem {
-                label: title.to_owned().into(),
-                checked: mode == checked,
-                enabled: true,
-                action: Some(Some(mode)),
-                detail: None,
-                heading: false,
-                icon: None,
-                icon_color: None,
-                subtitle: Some(sub.into()),
-            };
-            let mut items = vec![
-                MenuItem {
-                    label: "Approvals".into(),
-                    checked: false,
-                    enabled: false,
-                    action: None,
-                    detail: None,
-                    heading: true,
-                    icon: None,
-                    icon_color: None,
-                    subtitle: None,
-                },
-                row(
-                    ApprovalMode::Skip,
-                    "Skip approvals",
-                    format!("{name} runs commands and edits without asking"),
-                ),
-                row(
-                    ApprovalMode::Ask,
-                    "Ask for approvals",
-                    "Allow or deny each command and edit".to_owned(),
-                ),
-            ];
-            if running {
-                items.push(MenuItem {
-                    label: match in_turn {
-                        true => format!("Restarts {name} when this turn ends"),
-                        false => format!("Restarts {name} to apply"),
-                    }
-                    .into(),
-                    checked: false,
-                    enabled: false,
-                    action: Some(None),
-                    detail: None,
-                    heading: false,
-                    icon: None,
-                    icon_color: None,
-                    subtitle: None,
-                });
-            }
-            let this = cx.entity().downgrade();
-            let dismiss = this.clone();
-            deferred(
-                anchored()
-                    .anchor(gpui::Anchor::BottomLeft)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        div()
-                            .id("approvals-menu")
-                            .mb(style::r(4.))
-                            .child(menu_panel(
-                                &chasm_ui::theme::Palette::dark(),
-                                &items,
-                                move |mode: Option<ApprovalMode>, _, cx| {
-                                    if let Some(mode) = mode {
-                                        this.update(cx, |this, cx| this.set_approvals(mode, cx))
-                                            .ok();
-                                    }
-                                },
-                                move |_, cx| {
-                                    dismiss
-                                        .update(cx, |this, cx| {
-                                            this.approvals_menu = false;
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                },
-                            )),
-                    ),
-            )
-            .with_priority(1)
-        });
-        let note = text.note(squeeze).map(|note| {
-            div()
-                .flex_none()
-                .ty(style::ty::CAPTION)
-                .text_color(style::faint())
-                .child(note.to_owned())
-        });
-        Some(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(style::space::S6)
-                .child(
-                    div()
-                        .relative()
-                        .child(pill)
-                        .children(menu.map(|m| div().absolute().top_0().left_0().child(m))),
-                )
-                .children(note)
-                .into_any_element(),
-        )
-    }
-
     /// Whether the agent is in a turn.
-    fn in_turn(&self, cx: &App) -> bool {
+    pub(super) fn in_turn(&self, cx: &App) -> bool {
         self.live_ref(cx)
             .is_some_and(|l| matches!(l.state.turn, chasm_model::TurnState::Running { .. }))
-    }
-
-    /// What the approvals pill says, for a harness that can switch.
-    pub(super) fn approvals_text(&self, running: bool, cx: &App) -> Option<PillText> {
-        let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
-        let (now, next) = approvals_now(facts, running);
-        let (label, short) = match now {
-            ApprovalMode::Ask => ("Asks for approvals", "Asks"),
-            ApprovalMode::Skip => ("Skips approvals", "Skips"),
-        };
-        let note = next.map(|next| match (next, self.in_turn(cx)) {
-            (ApprovalMode::Ask, true) => "→ asks after this turn",
-            (ApprovalMode::Skip, true) => "→ skips after this turn",
-            (ApprovalMode::Ask, false) => "→ restarting to ask",
-            (ApprovalMode::Skip, false) => "→ restarting to skip",
-        });
-        Some(PillText {
-            label: label.to_owned(),
-            short: short.to_owned(),
-            note: note.map(str::to_owned),
-        })
     }
 
     /// What the model pill shows, and whether it opens a menu; nothing
@@ -1702,19 +1522,6 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Asks chasmd to make the agent ask for approvals, or not.
-    fn set_approvals(&mut self, mode: ApprovalMode, cx: &mut Context<Self>) {
-        self.approvals_menu = false;
-        // Sent also when the Index has it already: it may not have the
-        // choice this one undoes yet.
-        let action = Action::SetApprovals {
-            session: self.session,
-            mode,
-        };
-        self.hub.update(cx, |hub, _| hub.act(action));
-        cx.notify();
-    }
-
     /// A conflict with the draft chasmd has, or why something failed.
     fn draft_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let actions = self.actions.read(cx);
@@ -1822,7 +1629,7 @@ fn foot(
     harness: Harness,
     inert: bool,
     model: Option<AnyElement>,
-    settings: [Option<AnyElement>; 3],
+    settings: [Option<AnyElement>; 2],
     hint: Option<AnyElement>,
     action: AnyElement,
     room: impl IntoElement,
@@ -1858,7 +1665,7 @@ fn foot(
 
 /// The approvals mode in force, and the one to come while a running
 /// agent hasn't taken it.
-fn approvals_now(
+pub(super) fn approvals_now(
     facts: &super::facts::Facts,
     running: bool,
 ) -> (ApprovalMode, Option<ApprovalMode>) {

@@ -54,8 +54,8 @@ use std::thread;
 
 use chasm_claude_rpc::protocol::Content;
 use chasm_model::{
-    ActionId, Attachment, Harness, LiveState, Request, RequestId, RunState, SessionId, TaskStatus,
-    TerminalId, TurnId, TurnState,
+    ActionId, AgentMode, Attachment, Harness, LiveState, Request, RequestId, RunState, SessionId,
+    TaskStatus, TerminalId, TurnId, TurnState,
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
 use chasm_protocol::{
@@ -449,6 +449,9 @@ struct Prepared {
     rewind: Option<Result<crate::rewind::Prepared, Rejection>>,
     /// The files an `UndoRewind` put back, if its rewind restored them.
     undo: Option<Result<Option<crate::rewind::PutBack>, Rejection>>,
+    /// The modes new sessions start in by harness, for a `NewSession` or
+    /// `SetHarness` (`agents.default_mode`).
+    default_modes: std::collections::BTreeMap<Harness, AgentMode>,
 }
 
 impl Prepared {
@@ -472,6 +475,12 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
     };
     let worktree = worktree.map(|w| terminal::resolve(shared, w)).transpose()?;
     let mut prepared = Prepared::default();
+    if matches!(
+        action,
+        Action::NewSession { .. } | Action::SetHarness { .. }
+    ) {
+        prepared.default_modes = shared.settings.config().agents.default_mode.clone();
+    }
     if let Action::Send {
         text, attachments, ..
     } = action
@@ -856,6 +865,83 @@ pub(crate) fn insert_session(
     .map(drop)
 }
 
+/// The mode a new session of `harness` starts in (`agents.default_mode`),
+/// if one is configured.
+pub(crate) fn default_mode(shared: &Shared, harness: Harness) -> Option<AgentMode> {
+    (shared.settings.config().agents.default_mode)
+        .get(&harness)
+        .copied()
+}
+
+/// Puts a fresh session, just inserted, in `default`, the mode its
+/// harness starts in: asking for approvals, asked for (`ask_approvals`),
+/// overrides a default that bypasses them. Every fresh session takes it;
+/// a fork or handover carries on its source's.
+pub(crate) fn start_mode(
+    tx: &Connection,
+    session: SessionId,
+    harness: Harness,
+    ask_approvals: bool,
+    default: Option<AgentMode>,
+) -> rusqlite::Result<()> {
+    match default {
+        Some(mode) if takes_default(ask_approvals, mode) => put_in_mode(
+            tx,
+            &session.to_string(),
+            harness,
+            mode,
+            ActionId(ulid::Ulid::generate()),
+        ),
+        _ => Ok(()),
+    }
+}
+
+fn takes_default(ask_approvals: bool, default: AgentMode) -> bool {
+    !(ask_approvals && default == AgentMode::Bypass)
+}
+
+/// Whether a fresh session of `harness` asks for approvals, as
+/// [`start_mode`] leaves it.
+pub(crate) fn starts_asking(
+    harness: Harness,
+    ask_approvals: bool,
+    default: Option<AgentMode>,
+) -> bool {
+    match default {
+        Some(mode) if harness.caps().approvals_mode && takes_default(ask_approvals, mode) => {
+            mode != AgentMode::Bypass
+        }
+        _ => ask_approvals,
+    }
+}
+
+/// Puts session `id`, of `harness`, in `mode` from its next turn: the
+/// agent's own mode, for a harness whose agent switches between them, and
+/// for one that takes the approvals mode at launch, asking for approvals
+/// unless `mode` bypasses them; its running agent restarts for a change.
+/// Chosen again, a mode is given again: the agent may have left it.
+fn put_in_mode(
+    tx: &Connection,
+    id: &str,
+    harness: Harness,
+    mode: AgentMode,
+    action_id: ActionId,
+) -> rusqlite::Result<()> {
+    if harness.agent_modes() {
+        tx.execute(
+            "UPDATE sessions SET mode = ?1, mode_action = ?2 WHERE session_id = ?3",
+            params![mode.as_str(), action_id.to_string(), id],
+        )?;
+    }
+    if harness.caps().approvals_mode {
+        tx.execute(
+            "UPDATE sessions SET ask_approvals = ?1 WHERE session_id = ?2",
+            params![mode != AgentMode::Bypass, id],
+        )?;
+    }
+    Ok(())
+}
+
 /// Makes `harness` the default of `project`'s next new session.
 pub(crate) fn remember_harness(
     tx: &Connection,
@@ -996,6 +1082,7 @@ fn decide(
         content,
         rewind: rewound,
         undo: put_back,
+        default_modes,
     } = prepared;
     let target = target.as_ref();
     let default_live = LiveState::default();
@@ -1044,6 +1131,13 @@ fn decide(
             }),
             Ok((session, cwd)) => {
                 insert_session(tx, session, &cwd, *harness, *ask_approvals, now)?;
+                start_mode(
+                    tx,
+                    session,
+                    *harness,
+                    *ask_approvals,
+                    default_modes.get(harness).copied(),
+                )?;
                 if let (Some(native), Some(tip)) = (resume, &fork_tip) {
                     let owner = fork_owner(tx, *harness, native)?;
                     crate::fork::record_tip(tx, session, owner, native, tip, action_id)?;
@@ -1598,10 +1692,12 @@ fn decide(
             if let Err(unavailable) = crate::harness::startable(*harness) {
                 return Ok(rejected(unavailable.into()));
             }
-            // Another harness's choices mean nothing to it.
+            let was = crate::harness::session_harness(tx, &id)?;
+            // Another harness's choices mean nothing to it, its approvals
+            // included: it starts as its own default has it.
             tx.execute(
                 "UPDATE sessions SET model = NULL, model_action = NULL, mode = NULL, \
-                 mode_action = NULL, effort = NULL, effort_action = NULL \
+                 mode_action = NULL, effort = NULL, effort_action = NULL, ask_approvals = 0 \
                  WHERE session_id = ?2 AND harness != ?1",
                 params![harness.as_str(), id],
             )?;
@@ -1609,6 +1705,11 @@ fn decide(
                 "UPDATE sessions SET harness = ?1 WHERE session_id = ?2",
                 params![harness.as_str(), id],
             )?;
+            if was != *harness
+                && let Some(&mode) = default_modes.get(harness)
+            {
+                put_in_mode(tx, &id, *harness, mode, action_id)?;
+            }
             if let Some(owner) = &owner {
                 remember_harness(tx, &owner.project, *harness)?;
                 fx.projects = true;
@@ -1626,6 +1727,8 @@ fn decide(
             {
                 return Ok(rejected(Rejection::Unsupported {}));
             }
+            // Skipping approvals is bypassing permissions, which leaves
+            // the agent's own mode as it is.
             tx.execute(
                 "UPDATE sessions SET ask_approvals = ?1 WHERE session_id = ?2",
                 params![*mode == chasm_model::ApprovalMode::Ask, id],
@@ -1665,17 +1768,11 @@ fn decide(
             if session_row(tx, &id)?.is_none() {
                 return Ok(rejected(Rejection::NotFound {}));
             }
-            if !crate::harness::session_harness(tx, &id)?
-                .modes()
-                .contains(mode)
-            {
+            let harness = crate::harness::session_harness(tx, &id)?;
+            if !harness.modes().contains(mode) {
                 return Ok(rejected(Rejection::Unsupported {}));
             }
-            // Chosen again, it is given again: the agent may have left it.
-            tx.execute(
-                "UPDATE sessions SET mode = ?1, mode_action = ?2 WHERE session_id = ?3",
-                params![mode.as_str(), action_id.to_string(), id],
-            )?;
+            put_in_mode(tx, &id, harness, *mode, action_id)?;
             fx.poke = true;
             done()
         }
@@ -2637,5 +2734,45 @@ mod tests {
             .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
             .unwrap();
         assert_eq!(sessions, 0);
+    }
+
+    /// A fresh session starts in its harness's configured mode: for a
+    /// harness launched to ask or not, bypassing permissions is not asking
+    /// and any other mode asks, but asking, asked for, overrides a default
+    /// that bypasses them. Without a default it is as asked.
+    #[test]
+    fn a_fresh_session_starts_in_its_harness_s_default_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let start = |harness, ask, default| {
+            let id = SessionId(ulid::Ulid::generate());
+            insert_session(&db, id, "/", harness, ask, 0).unwrap();
+            start_mode(&db, id, harness, ask, default).unwrap();
+            let (mode, asks): (Option<String>, bool) = db
+                .query_row(
+                    "SELECT mode, ask_approvals FROM sessions WHERE session_id = ?1",
+                    [id.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(asks, starts_asking(harness, ask, default));
+            (mode, asks)
+        };
+        let s = |m: &str| Some(m.to_owned());
+        use AgentMode::{Bypass, Default, Plan};
+        assert_eq!(start(Harness::Claude, false, None), (None, false));
+        assert_eq!(
+            start(Harness::Claude, false, Some(Bypass)),
+            (s("bypassPermissions"), false)
+        );
+        assert_eq!(start(Harness::Codex, false, None), (None, false));
+        assert_eq!(start(Harness::Codex, false, Some(Default)), (None, true));
+        assert_eq!(start(Harness::Codex, true, Some(Bypass)), (None, true));
+        assert_eq!(start(Harness::Agy, false, Some(Plan)), (s("plan"), true));
+        assert_eq!(
+            start(Harness::Agy, false, Some(Bypass)),
+            (s("bypassPermissions"), false)
+        );
+        assert_eq!(start(Harness::Agy, true, None), (None, true));
     }
 }

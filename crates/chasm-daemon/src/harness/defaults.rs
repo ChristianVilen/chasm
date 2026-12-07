@@ -116,19 +116,31 @@ fn last_str<'a>(layers: &'a [Value], path: &[&str]) -> Option<&'a str> {
 /// local ones, the last that names one winning; an alias such as `opus`
 /// is what `ANTHROPIC_DEFAULT_OPUS_MODEL` says, if it says. The effort is
 /// the settings' `modelSettings.<model>.effortLevel`, else `effortLevel`;
-/// the mode their `permissions.defaultMode`. Without a model named its
-/// default rests on the account, so it is unknown.
+/// the mode their `permissions.defaultMode`, which only the user's may
+/// set to one that runs tools unasked (`bypassPermissions`, `auto`): a
+/// repository's can't. Without a model named its default rests on the
+/// account, so it is unknown.
 fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
     let config = src.dir("CLAUDE_CONFIG_DIR", &[".claude"]);
     let project = src.cwd.join(".claude");
-    let layers: Vec<Value> = [
-        config.join("settings.json"),
+    let user = read_json(&config.join("settings.json"));
+    let projects: Vec<Value> = [
         project.join("settings.json"),
         project.join("settings.local.json"),
     ]
     .iter()
     .filter_map(|p| read_json(p))
     .collect();
+    let mode = (projects.iter().rev())
+        .filter_map(|layer| layer.get("permissions")?.get("defaultMode")?.as_str())
+        .find(|m| !m.is_empty() && !matches!(*m, "bypassPermissions" | "auto"))
+        .or_else(|| {
+            let user = user.as_ref()?;
+            user.get("permissions")?.get("defaultMode")?.as_str()
+        })
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned);
+    let layers: Vec<Value> = user.into_iter().chain(projects).collect();
     let named = src
         .var("ANTHROPIC_MODEL")
         .or_else(|| last_str(&layers, &["model"]));
@@ -152,7 +164,7 @@ fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
     });
     StartDefaults {
         model: model.as_deref().and_then(set),
-        mode: last_str(&layers, &["permissions", "defaultMode"]).and_then(set),
+        mode: mode.as_deref().and_then(set),
         effort: per_model
             .or_else(|| last_str(&layers, &["effortLevel"]))
             .and_then(set),
@@ -303,6 +315,34 @@ mod tests {
         assert_eq!(d.model, set("sonnet"));
         assert_eq!(d.mode, set("plan"));
         assert_eq!(d.effort, set("high"));
+
+        // A repository can't make it bypass permissions; the user can.
+        f.write(
+            false,
+            ".claude/settings.local.json",
+            r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
+        );
+        assert_eq!(f.resolve(Harness::Claude, None).mode, set("acceptEdits"));
+        f.write(
+            true,
+            ".claude/settings.json",
+            r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
+        );
+        assert_eq!(
+            f.resolve(Harness::Claude, None).mode,
+            set("bypassPermissions")
+        );
+        f.write(
+            true,
+            ".claude/settings.json",
+            r#"{"model": "opus", "effortLevel": "high",
+                "permissions": {"defaultMode": "acceptEdits"}}"#,
+        );
+        f.write(
+            false,
+            ".claude/settings.local.json",
+            r#"{"permissions": {"defaultMode": "plan"}}"#,
+        );
 
         let f = f.env("ANTHROPIC_MODEL", "haiku");
         assert_eq!(f.resolve(Harness::Claude, None).model, set("haiku"));

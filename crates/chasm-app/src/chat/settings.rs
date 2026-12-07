@@ -2,9 +2,15 @@
 //! that has them: each pill names what the agent last reported, falling
 //! back on the choice, with a menu to choose what its next turns use. A
 //! choice the agent hasn't taken yet follows the pill. ⇧⇥ steps through
-//! the modes, as it does in Claude Code.
+//! the modes, as it does in Claude Code, short of bypassing permissions,
+//! which only its menu item chooses. A mode that bypasses them is drawn
+//! in the warning colour, so it is never on unnoticed.
+//!
+//! For a harness that takes the approvals mode at launch (agy, Codex),
+//! bypassing permissions is skipping approvals, and any other mode asks
+//! for them; switching between the two restarts its running agent.
 
-use chasm_model::AgentMode;
+use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*, px};
@@ -53,6 +59,7 @@ fn mode_label(mode: AgentMode) -> &'static str {
         AgentMode::Default => "Default mode",
         AgentMode::AcceptEdits => "Accept edits",
         AgentMode::Plan => "Plan mode",
+        AgentMode::Bypass => "Bypass permissions",
     }
 }
 
@@ -61,6 +68,36 @@ fn mode_subtitle(mode: AgentMode) -> &'static str {
         AgentMode::Default => "Works as its approvals say",
         AgentMode::AcceptEdits => "Makes edits without asking",
         AgentMode::Plan => "Plans without changing anything, then asks to go on",
+        AgentMode::Bypass => "Runs every tool without asking",
+    }
+}
+
+const BYPASS: &str = "bypassPermissions";
+
+/// The mode in force and the one to come of a harness that takes the
+/// approvals mode at launch, from `agent`'s, the agent's own, and the
+/// approvals mode `now` and the one it restarts in, `next`: skipping
+/// approvals is bypassing permissions, and asking is the agent's own
+/// mode, else the default. `chosen` is the mode chosen for it.
+fn launched_view(
+    agent: SettingView<String>,
+    chosen: Option<String>,
+    now: ApprovalMode,
+    next: Option<ApprovalMode>,
+) -> SettingView<String> {
+    let own = |m: Option<String>| m.filter(|m| m != BYPASS);
+    let mode = |a: ApprovalMode, own: Option<String>| match a {
+        ApprovalMode::Skip => Some(BYPASS.to_owned()),
+        ApprovalMode::Ask => own.or_else(|| Some(AgentMode::Default.as_str().to_owned())),
+    };
+    let own_next = own(agent.next);
+    SettingView {
+        now: mode(now, own(agent.now)),
+        next: match next {
+            Some(a) => mode(a, own_next.or_else(|| own(chosen))),
+            None if now == ApprovalMode::Ask => own_next,
+            None => None,
+        },
     }
 }
 
@@ -175,9 +212,66 @@ impl ChatView {
     /// The mode in force and the one to come, by the agent's names.
     fn mode_view(&self, cx: &gpui::App) -> SettingView<String> {
         let reported = self.live_ref(cx).and_then(|l| l.state.mode.clone());
-        let chosen = self.facts.as_ref().and_then(|f| f.mode);
-        let view = SettingView::of(reported, chosen.map(|m| m.as_str().to_owned()));
-        self.or_set(view, |d| &d.mode)
+        let chosen = (self.facts.as_ref())
+            .and_then(|f| f.mode)
+            .map(|m| m.as_str().to_owned());
+        let view = self.or_set(SettingView::of(reported, chosen.clone()), |d| &d.mode);
+        match self.facts.as_ref().filter(|f| f.caps().approvals_mode) {
+            Some(facts) => {
+                let (now, next) = super::composer::approvals_now(facts, self.run_alive(cx));
+                launched_view(view, chosen, now, next)
+            }
+            None => view,
+        }
+    }
+
+    /// The line under the modes of an agent that takes the approvals mode
+    /// at launch, while it runs: switching between bypassing permissions
+    /// and asking restarts it.
+    fn restart_notice(&self, cx: &gpui::App) -> Option<MenuItem<Option<AgentMode>>> {
+        let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
+        if !self.run_alive(cx) {
+            return None;
+        }
+        let name = facts.harness.display_name();
+        let label = match self.in_turn(cx) {
+            true => format!("Bypassing permissions or not restarts {name} when this turn ends"),
+            false => format!("Bypassing permissions or not restarts {name}"),
+        };
+        Some(MenuItem {
+            label: label.into(),
+            checked: false,
+            enabled: false,
+            action: Some(None),
+            detail: None,
+            heading: false,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+        })
+    }
+
+    /// Whether the agent bypasses permissions now.
+    pub(crate) fn bypasses_now(&self, cx: &gpui::App) -> bool {
+        self.mode_view(cx).now.as_deref() == Some(BYPASS)
+    }
+
+    /// Whether the agent bypasses permissions, or will from its next turn.
+    pub(crate) fn bypasses(&self, cx: &gpui::App) -> bool {
+        let view = self.mode_view(cx);
+        view.now.as_deref() == Some(BYPASS) || view.next.as_deref() == Some(BYPASS)
+    }
+
+    /// Whether the mode to come waits on a restart of the agent, which
+    /// takes the approvals mode at launch.
+    fn mode_restarts(&self, cx: &gpui::App) -> bool {
+        (self.facts.as_ref())
+            .filter(|f| f.caps().approvals_mode)
+            .is_some_and(|f| {
+                super::composer::approvals_now(f, self.run_alive(cx))
+                    .1
+                    .is_some()
+            })
     }
 
     fn effort_view(&self, cx: &gpui::App) -> SettingView<String> {
@@ -198,10 +292,20 @@ impl ChatView {
             (None, Some(fallback)) => format!("Default ({})", reported_label(fallback)),
             (None, None) => mode_label(AgentMode::Default).to_owned(),
         };
+        let restarts = self.mode_restarts(cx);
+        let in_turn = self.in_turn(cx);
+        let note = view.next.as_deref().map(|m| {
+            let next = reported_label(m).to_lowercase();
+            match (restarts, in_turn) {
+                (true, true) => format!("→ {next} after this turn"),
+                (true, false) => format!("→ restarting in {next}"),
+                (false, _) => next_note(&next),
+            }
+        });
         Some(PillText {
             short: label.split(' ').next().unwrap_or_default().to_owned(),
             label,
-            note: (view.next.as_deref()).map(|m| next_note(&reported_label(m).to_lowercase())),
+            note,
         })
     }
 
@@ -212,12 +316,13 @@ impl ChatView {
         squeeze: Squeeze,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if squeeze >= Squeeze::NoMode {
-            return None;
-        }
         let text = self.mode_text(cx)?;
         let modes = self.facts.as_ref()?.harness.modes();
         let view = self.mode_view(cx);
+        let bypass = self.bypasses_now(cx);
+        if squeeze >= Squeeze::NoMode && !self.bypasses(cx) {
+            return None;
+        }
         let checked = view
             .next
             .as_deref()
@@ -226,22 +331,35 @@ impl ChatView {
         let items = modes
             .iter()
             .map(|m| {
-                item(
+                let mut item = item(
                     mode_label(*m).into(),
                     Some(mode_subtitle(*m)),
                     Some(*m) == checked,
-                    *m,
-                )
+                    Some(*m),
+                );
+                if *m == AgentMode::Bypass {
+                    item.icon = Some((Icon::ShieldOff.path().into(), 12.));
+                    item.icon_color = Some(style::warn().into());
+                }
+                item
             })
+            .chain(self.restart_notice(cx))
             .collect();
         let pill = Pill {
             setting: Setting::Mode,
-            glyph: None,
+            glyph: bypass.then(|| {
+                div().child(icon(Icon::ShieldOff, style::icon::I12).text_color(style::warn()))
+            }),
+            tone: bypass.then(style::warn),
             described: None,
             label: text.shown(squeeze, Squeeze::Mode).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
             choices: items,
-            choose: Self::set_agent_mode,
+            choose: |this, mode, cx| {
+                if let Some(mode) = mode {
+                    this.set_agent_mode(mode, cx);
+                }
+            },
         };
         Some(self.setting_pill(pill, enabled, cx))
     }
@@ -321,6 +439,7 @@ impl ChatView {
         let pill = Pill {
             setting: Setting::Effort,
             glyph: (count > 0).then(|| effort_bars(count, level)),
+            tone: None,
             described: Some(76.),
             label: text.shown(squeeze, Squeeze::Effort).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
@@ -339,6 +458,7 @@ impl ChatView {
         let Pill {
             setting,
             glyph,
+            tone,
             described,
             label,
             note,
@@ -346,11 +466,17 @@ impl ChatView {
             choose,
         } = pill;
         let (id, menu_id, heading, tip) = match setting {
-            Setting::Mode => (
+            Setting::Mode if self.steps_modes() => (
                 "agent-mode",
                 "agent-mode-menu",
                 "Mode",
                 "How the agent works from its next turn (⇧⇥)",
+            ),
+            Setting::Mode => (
+                "agent-mode",
+                "agent-mode-menu",
+                "Mode",
+                "How the agent works from its next turn",
             ),
             Setting::Effort => (
                 "agent-effort",
@@ -369,7 +495,7 @@ impl ChatView {
             .px(style::space::S6)
             .rounded(style::radius::R5)
             .ty(style::ty::LABEL)
-            .text_color(style::muted())
+            .text_color(tone.unwrap_or(style::muted()))
             .children(glyph)
             .child(label)
             .when(!choices.is_empty(), |p| {
@@ -453,6 +579,14 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// Whether ⇧⇥ steps through the harness's modes: it has two to step
+    /// between.
+    fn steps_modes(&self) -> bool {
+        self.facts
+            .as_ref()
+            .is_some_and(|f| f.harness.modes().iter().filter(|m| m.cycles()).count() >= 2)
+    }
+
     /// Steps to the harness's next mode after the one the next turn uses,
     /// if it has modes; whether it does.
     pub(super) fn cycle_mode(&mut self, cx: &mut Context<Self>) -> bool {
@@ -460,7 +594,7 @@ impl ChatView {
             return false;
         };
         let modes = facts.harness.modes();
-        if modes.is_empty() {
+        if modes.iter().filter(|m| m.cycles()).count() < 2 {
             return false;
         }
         if self.mode != super::Mode::Active || !self.hub.read(cx).state().can_act() {
@@ -469,12 +603,19 @@ impl ChatView {
         let view = self.mode_view(cx);
         let current = view.next.or(view.now);
         let current = current.as_deref().and_then(AgentMode::parse);
-        // From a mode Chasm doesn't offer, the first is next.
+        let cycle: Vec<AgentMode> = modes.iter().copied().filter(|m| m.cycles()).collect();
+        if cycle.len() < 2 {
+            return false;
+        }
+        // From a mode Chasm doesn't offer, or one out of the cycle, the
+        // first is next.
         let at = current
-            .and_then(|c| modes.iter().position(|m| *m == c))
-            .unwrap_or(modes.len() - 1);
-        let next = modes[(at + 1) % modes.len()];
-        self.set_agent_mode(next, cx);
+            .and_then(|c| cycle.iter().position(|m| *m == c))
+            .unwrap_or(cycle.len() - 1);
+        let next = cycle[(at + 1) % cycle.len()];
+        if Some(next) != current {
+            self.set_agent_mode(next, cx);
+        }
         true
     }
 
@@ -482,8 +623,22 @@ impl ChatView {
     fn set_agent_mode(&mut self, mode: AgentMode, cx: &mut Context<Self>) {
         self.setting_menu = None;
         // Shown, and stepped on from, until the Index has it.
+        let running = self.run_alive(cx);
         if let Some(facts) = &mut self.facts {
             facts.mode = Some(mode);
+            if facts.caps().approvals_mode {
+                let next = match mode {
+                    AgentMode::Bypass => ApprovalMode::Skip,
+                    _ => ApprovalMode::Ask,
+                };
+                // A running agent keeps the one it launched with until
+                // chasmd restarts it.
+                if running {
+                    let ran = facts.run_approvals.unwrap_or(facts.approvals);
+                    facts.run_approvals = (ran != next).then_some(ran);
+                }
+                facts.approvals = next;
+            }
         }
         let action = Action::SetMode {
             session: self.session,
@@ -513,6 +668,8 @@ struct Pill<A> {
     setting: Setting,
     /// Drawn before the label.
     glyph: Option<gpui::Div>,
+    /// The label's colour, where it isn't the pills' own.
+    tone: Option<gpui::Rgba>,
     /// Draws the menu's items on one line each, their names this wide.
     described: Option<f32>,
     label: String,
@@ -580,6 +737,64 @@ mod tests {
         assert_eq!(reported_label("bypassPermissions"), "Bypass permissions");
         assert_eq!(reported_label("auto"), "Auto");
         assert_eq!(reported_label("accept-edits"), "Accept edits");
+    }
+
+    #[test]
+    fn a_harness_launched_to_skip_approvals_bypasses_permissions() {
+        let s = |m: &str| Some(m.to_owned());
+        let agent = |now: Option<String>, next: Option<String>| SettingView { now, next };
+        let view = |now: Option<String>, next: Option<String>| SettingView { now, next };
+        use ApprovalMode::{Ask, Skip};
+        // Skipping, its own mode doesn't show; asking, it does.
+        assert_eq!(
+            launched_view(agent(s("plan"), None), None, Skip, None),
+            view(s(BYPASS), None)
+        );
+        assert_eq!(
+            launched_view(agent(s("plan"), None), None, Ask, None),
+            view(s("plan"), None)
+        );
+        // Codex has none of its own: asking is the default.
+        assert_eq!(
+            launched_view(agent(None, None), None, Ask, None),
+            view(s("default"), None)
+        );
+        // Restarting to ask, in the mode chosen; to skip, bypassing.
+        assert_eq!(
+            launched_view(agent(s("default"), None), s("plan"), Skip, Some(Ask)),
+            view(s(BYPASS), s("plan"))
+        );
+        assert_eq!(
+            launched_view(agent(s("default"), None), s(BYPASS), Skip, Some(Ask)),
+            view(s(BYPASS), s("default"))
+        );
+        assert_eq!(
+            launched_view(agent(s("plan"), s(BYPASS)), s(BYPASS), Ask, Some(Skip)),
+            view(s("plan"), s(BYPASS))
+        );
+        // Asking, a change of its own mode is still to come.
+        assert_eq!(
+            launched_view(agent(s("default"), s("plan")), s("plan"), Ask, None),
+            view(s("default"), s("plan"))
+        );
+    }
+
+    #[test]
+    fn bypassing_permissions_is_never_stepped_into() {
+        for harness in chasm_model::Harness::ALL {
+            let modes = harness.modes();
+            if modes.is_empty() {
+                continue;
+            }
+            assert_eq!(modes.last(), Some(&AgentMode::Bypass), "{harness}");
+            assert!(!AgentMode::Bypass.cycles());
+            assert!(modes[..modes.len() - 1].iter().all(|m| m.cycles()));
+        }
+        assert_eq!(mode_label(AgentMode::Bypass), "Bypass permissions");
+        assert_eq!(
+            mode_subtitle(AgentMode::Bypass),
+            "Runs every tool without asking"
+        );
     }
 
     #[test]

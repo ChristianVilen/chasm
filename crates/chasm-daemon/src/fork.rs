@@ -251,9 +251,10 @@ fn read_tip(mut reader: impl std::io::BufRead) -> std::io::Result<Option<Past>> 
             continue;
         }
         if let Some(mode) = entry["permissionMode"].as_str() {
-            // One chasm can't choose, as bypassing permissions, leaves the
-            // harness's default.
-            now.mode = AgentMode::parse(mode);
+            // One chasm can't choose leaves the harness's default, and so
+            // does bypassing permissions: a copy of a conversation only
+            // bypasses them chosen anew.
+            now.mode = AgentMode::parse(mode).filter(|m| *m != AgentMode::Bypass);
         }
         if entry["type"] != "assistant" {
             continue;

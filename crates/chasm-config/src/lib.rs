@@ -44,6 +44,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chasm_model::{AgentMode, Harness};
 use serde::{Deserialize, Serialize};
 
 pub use crate::fonts::{Fonts, SystemFonts};
@@ -74,6 +75,7 @@ pub struct Config {
     pub terminal: Terminal,
     pub worktree: Worktree,
     pub ui: Ui,
+    pub agents: Agents,
     /// `keys`: key bindings over the built-in ones.
     pub keys: Keys,
     /// `popups`: named commands a key can run over the window.
@@ -189,6 +191,18 @@ pub struct Ui {
     pub text_size: u8,
 }
 
+/// `agents`: how new sessions' agents start.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Agents {
+    /// `agents.default_mode.<harness>`: the mode a new session of
+    /// `claude`, `agy` or `codex` starts in, one of its harness's modes by
+    /// its `chasm ctl` name: `default`, `acceptEdits`, `plan` (Claude Code
+    /// and agy) or `bypassPermissions`. Default: Claude Code's own
+    /// (`permissions.defaultMode` of its settings), and for agy and Codex
+    /// `bypassPermissions`.
+    pub default_mode: BTreeMap<Harness, AgentMode>,
+}
+
 impl Ui {
     pub const DEFAULT_TEXT_SIZE: u8 = 14;
     pub const MIN_TEXT_SIZE: u8 = 11;
@@ -217,6 +231,7 @@ impl Default for Config {
             ui: Ui {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
             },
+            agents: Agents::default(),
             keys: Keys::default(),
             popups: BTreeMap::new(),
             popup_sizes: BTreeMap::new(),
@@ -557,7 +572,43 @@ const KEYS: &[Key] = &[
         get: |c| Some(c.ui.text_size.to_string()),
         default: "",
     },
+    Key {
+        path: "agents.default_mode.claude",
+        set: |c, n, _| set_mode(c, Harness::Claude, n),
+        get: |c| get_mode(c, Harness::Claude),
+        default: "Claude Code's own",
+    },
+    Key {
+        path: "agents.default_mode.agy",
+        set: |c, n, _| set_mode(c, Harness::Agy, n),
+        get: |c| get_mode(c, Harness::Agy),
+        default: "bypassPermissions",
+    },
+    Key {
+        path: "agents.default_mode.codex",
+        set: |c, n, _| set_mode(c, Harness::Codex, n),
+        get: |c| get_mode(c, Harness::Codex),
+        default: "bypassPermissions",
+    },
 ];
+
+/// Sets `harness`'s `agents.default_mode` from `node`, one of its modes.
+fn set_mode(c: &mut Config, harness: Harness, node: &Node) -> Result<(), String> {
+    let text = scalar(node, "a mode")?;
+    let modes = harness.modes();
+    let mode = AgentMode::parse(text.trim())
+        .filter(|m| modes.contains(m))
+        .ok_or_else(|| {
+            let names: Vec<_> = modes.iter().map(|m| m.as_str()).collect();
+            format!("expected one of {}, not {text:?}", names.join(", "))
+        })?;
+    c.agents.default_mode.insert(harness, mode);
+    Ok(())
+}
+
+fn get_mode(c: &Config, harness: Harness) -> Option<String> {
+    (c.agents.default_mode.get(&harness)).map(|m| m.as_str().to_owned())
+}
 
 /// A key as `chasm config show` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]

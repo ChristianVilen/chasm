@@ -64,7 +64,8 @@ fn session_new_send_raw_streams_to_the_sink_and_records_the_exit() {
         .replace("### eof", "### exit 0");
     let script = format!(
         "### args -p --input-format stream-json --output-format stream-json --verbose \
-         --include-partial-messages --replay-user-messages --permission-prompt-tool stdio\n{script}"
+         --include-partial-messages --replay-user-messages --permission-prompt-tool stdio \
+         --allow-dangerously-skip-permissions\n{script}"
     );
     let live = Live::new(&[&script]);
     let (session, run) = live.new_session();

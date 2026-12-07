@@ -191,7 +191,9 @@ impl HarnessDriver for Agy {
     /// `thought_level` config options, once it has a session.
     fn choose(&self, intent: &str, choice: Choice<'_>, session: Option<&str>) -> Option<Vec<u8>> {
         let (option, value) = match choice {
-            Choice::Mode(AgentMode::Default) => ("mode", "default"),
+            // Bypassing permissions is its launch's: under it, agy's own
+            // mode is its default.
+            Choice::Mode(AgentMode::Default | AgentMode::Bypass) => ("mode", "default"),
             Choice::Mode(AgentMode::AcceptEdits) => ("mode", "accept-edits"),
             Choice::Mode(AgentMode::Plan) => ("mode", "plan"),
             Choice::Effort(effort) => ("thought_level", effort),

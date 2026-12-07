@@ -336,6 +336,9 @@ impl HarnessDriver for Claude {
 
 /// Claude's command line: stream-json in and out with partial messages,
 /// user messages echoed back, and permission prompts asked over stdio.
+/// Bypassing permissions is allowed, not entered, so a session can be
+/// switched to it between turns like to any other mode; Claude refuses
+/// that switch in a run launched without it.
 /// `claude` is [`CLAUDE_BIN_ENV`], resolved against chasmd's directory, or
 /// the first `claude` in an absolute directory on the `PATH` in `env`. It
 /// is absolute, since the agent starts in the session's directory, and the
@@ -357,6 +360,7 @@ pub(crate) fn claude_argv(
         "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
+        "--allow-dangerously-skip-permissions",
     ]
     .map(str::to_owned)
     .to_vec())
@@ -670,7 +674,8 @@ mod tests {
             argv.join(" "),
             format!(
                 "{} -p --input-format stream-json --output-format stream-json --verbose \
-                 --include-partial-messages --replay-user-messages --permission-prompt-tool stdio",
+                 --include-partial-messages --replay-user-messages --permission-prompt-tool stdio \
+                 --allow-dangerously-skip-permissions",
                 bin.display()
             )
         );

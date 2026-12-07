@@ -1,10 +1,10 @@
 //! How the composer's foot fits a narrow pane. Its pills give up text in
 //! a set order, each step with those before it, until the row holds
 //! them: first the notes on what the next turn takes, then the effort's,
-//! the mode's and the approvals' labels, each for a short one, then the
-//! effort pill and the mode pill (⇧⇥ still steps through the modes). Past
-//! the last step the model's name is cut short; its mark and chevron
-//! stay.
+//! the mode's labels, each for a short one, then the effort pill and the
+//! mode pill (⇧⇥ still steps through the modes), unless it bypasses
+//! permissions, which always shows. Past the last step the model's name
+//! is cut short; its mark and chevron stay.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -26,19 +26,16 @@ pub(super) enum Squeeze {
     Effort,
     /// The mode pill says "Plan", not "Plan mode".
     Mode,
-    /// The approvals pill says "Asks", not "Asks for approvals".
-    Approvals,
     /// The effort pill goes.
     NoEffort,
     /// The mode pill goes.
     NoMode,
 }
 
-const STEPS: [Squeeze; 6] = [
+const STEPS: [Squeeze; 5] = [
     Squeeze::Notes,
     Squeeze::Effort,
     Squeeze::Mode,
-    Squeeze::Approvals,
     Squeeze::NoEffort,
     Squeeze::NoMode,
 ];
@@ -51,10 +48,10 @@ pub(super) struct PillText {
     pub note: Option<String>,
 }
 
-/// The pills' sides, chevron and gap, in design px; the approvals pill
-/// has its shield and a gap more.
+/// The pills' sides, chevron and gap, in design px; a mode pill that
+/// bypasses permissions has its shield and a gap more.
 const SETTING_CHROME: f32 = 6. + 6. + 5. + 10.;
-const APPROVALS_CHROME: f32 = SETTING_CHROME + 12. + 5.;
+const BYPASS_CHROME: f32 = SETTING_CHROME + 12. + 5.;
 /// The model pill's sides, less its negative margin, mark and gap.
 const MODEL_CHROME: f32 = 6. + 6. - 6. + 14. + 5.;
 /// The model pill's chevron, and its gap, when it opens a menu.
@@ -72,7 +69,7 @@ const PILL_GAP: f32 = 4.;
 /// The least squeeze that fits pills `need` design px wide in `room`,
 /// `savings` being what each step gives back, in order. The last step
 /// when none fits: what is left, the model's name gives up.
-pub(super) fn squeeze(room: f32, need: f32, savings: [f32; 6]) -> Squeeze {
+pub(super) fn squeeze(room: f32, need: f32, savings: [f32; 5]) -> Squeeze {
     if need <= room {
         return Squeeze::None;
     }
@@ -134,7 +131,7 @@ impl Room {
 impl ChatView {
     /// How much the foot's pills give up to fit the room they had last
     /// frame; nothing before the foot is laid out.
-    pub(super) fn foot_squeeze(&self, running: bool, window: &Window, cx: &App) -> Squeeze {
+    pub(super) fn foot_squeeze(&self, window: &Window, cx: &App) -> Squeeze {
         let Some(room) = self.foot_room.0.get() else {
             return Squeeze::None;
         };
@@ -143,7 +140,7 @@ impl ChatView {
         };
         let mut need = 0.;
         let mut pills: usize = 0;
-        let mut savings = [0.; 6];
+        let mut savings = [0.; 5];
         let mut note = |note: Option<&str>, need: &mut f32| {
             if let Some(note) = note {
                 let w = NOTE_GAP + width(note, style::ty::CAPTION);
@@ -167,12 +164,20 @@ impl ChatView {
             None => SETTING_CHROME - MODEL_MENU,
         };
         // Each with the step that shortens it and the one that hides it.
+        let mode_chrome = match self.bypasses_now(cx) {
+            true => BYPASS_CHROME,
+            false => SETTING_CHROME,
+        };
         let settings = [
-            (1, Some(4), self.effort_text(cx), effort_chrome),
-            (2, Some(5), self.mode_text(cx), SETTING_CHROME),
-            (3, None, self.approvals_text(running, cx), APPROVALS_CHROME),
+            (1, Some(3), self.effort_text(cx), effort_chrome),
+            (
+                2,
+                (!self.bypasses(cx)).then_some(4),
+                self.mode_text(cx),
+                mode_chrome,
+            ),
         ];
-        let mut shorter = [0.; 6];
+        let mut shorter = [0.; 5];
         for (step, hide, text, chrome) in settings {
             let Some(text) = text else { continue };
             pills += 1;
@@ -199,9 +204,9 @@ mod tests {
 
     #[test]
     fn pills_give_up_text_in_order_until_they_fit() {
-        // Notes 40, effort 30, mode 20, approvals 10; hiding the effort
-        // pill 60 more, the mode pill 50.
-        let savings = [40., 30., 20., 10., 60., 50.];
+        // Notes 40, effort 30, mode 20; hiding the effort pill 60 more,
+        // the mode pill 50.
+        let savings = [40., 30., 20., 60., 50.];
         let need = 300.;
         assert_eq!(squeeze(300., need, savings), Squeeze::None);
         assert_eq!(squeeze(299., need, savings), Squeeze::Notes);
@@ -209,13 +214,13 @@ mod tests {
         assert_eq!(squeeze(259., need, savings), Squeeze::Effort);
         assert_eq!(squeeze(230., need, savings), Squeeze::Effort);
         assert_eq!(squeeze(210., need, savings), Squeeze::Mode);
-        assert_eq!(squeeze(200., need, savings), Squeeze::Approvals);
-        assert_eq!(squeeze(140., need, savings), Squeeze::NoEffort);
-        assert_eq!(squeeze(90., need, savings), Squeeze::NoMode);
+        assert_eq!(squeeze(209., need, savings), Squeeze::NoEffort);
+        assert_eq!(squeeze(150., need, savings), Squeeze::NoEffort);
+        assert_eq!(squeeze(149., need, savings), Squeeze::NoMode);
         // Short of room even then, the model's name gives up the rest.
         assert_eq!(squeeze(20., need, savings), Squeeze::NoMode);
         // A step that gives nothing back, as with no note, is passed over.
-        let savings = [0., 30., 20., 10., 60., 50.];
+        let savings = [0., 30., 20., 60., 50.];
         assert_eq!(squeeze(270., need, savings), Squeeze::Effort);
     }
 
@@ -230,6 +235,6 @@ mod tests {
         assert!(text.note(Squeeze::None).is_some());
         assert!(text.note(Squeeze::Notes).is_none());
         assert_eq!(text.shown(Squeeze::Mode, Squeeze::Mode), "Plan");
-        assert_eq!(text.shown(Squeeze::Approvals, Squeeze::Mode), "Plan");
+        assert_eq!(text.shown(Squeeze::NoEffort, Squeeze::Mode), "Plan");
     }
 }

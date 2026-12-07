@@ -90,8 +90,6 @@ pub struct ChatView {
     picks: HashMap<RequestId, dock::Picks>,
     /// Forms' open questions and own answers, until answered.
     forms: HashMap<RequestId, dock::Form>,
-    /// The approvals menu is open.
-    approvals_menu: bool,
     /// The model menu is open.
     model_menu: bool,
     /// The composer foot's room for its pills.
@@ -312,7 +310,6 @@ impl ChatView {
             editor,
             picks: HashMap::new(),
             forms: HashMap::new(),
-            approvals_menu: false,
             model_menu: false,
             foot_room: foot::Room::default(),
             setting_menu: None,

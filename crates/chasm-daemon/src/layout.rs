@@ -445,9 +445,15 @@ pub(crate) fn resolve_target(
 /// A resource a `Place` creates, as [`prepare`] made it ready.
 pub(crate) enum Fresh {
     /// A session [`allocate`](crate::command::allocate)d, with its
-    /// canonical working directory, the harness it runs and whether its
-    /// agent asks before it runs a tool.
-    Agent(SessionId, String, Harness, bool),
+    /// canonical working directory, the harness it runs, whether its
+    /// agent asks before it runs a tool and the mode it starts in.
+    Agent(
+        SessionId,
+        String,
+        Harness,
+        bool,
+        Option<chasm_model::AgentMode>,
+    ),
     /// A terminal, with the directory it starts in, the command it runs
     /// in place of an interactive shell, if it has one, and whether its
     /// pane remains once that exits.
@@ -544,8 +550,9 @@ pub(crate) fn prepare(
         if let Err(unavailable) = crate::harness::startable(harness) {
             return Ok(Some(Err(unavailable.into())));
         }
+        let mode = crate::command::default_mode(shared, harness);
         crate::command::allocate(shared, &dir)
-            .map(|(session, cwd)| Fresh::Agent(session, cwd, harness, ask))
+            .map(|(session, cwd)| Fresh::Agent(session, cwd, harness, ask, mode))
     } else {
         Ok(Fresh::Terminal(dir, command, remain))
     }))
@@ -765,9 +772,10 @@ fn create(
     Ok(Ok(
         match fresh.expect("a resolved worktree's resource is prepared") {
             Err(reason) => return Ok(Err(reason)),
-            Ok(Fresh::Agent(session, cwd, harness, ask_approvals)) => {
+            Ok(Fresh::Agent(session, cwd, harness, ask_approvals, mode)) => {
                 crate::command::insert_session(tx, session, &cwd, harness, ask_approvals, now)?;
                 crate::discard::mark(tx, session)?;
+                crate::command::start_mode(tx, session, harness, ask_approvals, mode)?;
                 (Binding::Agent { session }, Placed::Agent { session })
             }
             Ok(Fresh::Terminal(cwd, command, remain)) => {

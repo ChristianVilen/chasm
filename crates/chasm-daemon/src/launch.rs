@@ -314,6 +314,9 @@ pub(crate) fn new_session(
     let id = SessionId(ulid::Ulid::generate());
     let session = id.to_string();
     let run = RunSeq(1);
+    // Launched at once, it asks as its starting mode has it.
+    let mode = crate::command::default_mode(shared, harness);
+    let ask_approvals = crate::command::starts_asking(harness, ask_approvals, mode);
     let agent = Agent {
         driver,
         resume: None,
@@ -335,6 +338,8 @@ pub(crate) fn new_session(
             ],
         )
         .map_err(|e| format!("cannot record the session: {e}"))?;
+        crate::command::start_mode(db, id, harness, ask_approvals, mode)
+            .map_err(|e| format!("cannot record the session's mode: {e}"))?;
         match &owner {
             Some(owner) => {
                 crate::command::remember_harness(db, &owner.project, harness)

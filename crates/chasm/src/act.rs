@@ -297,10 +297,11 @@ enum Command {
     /// The model the session's agent uses from its next turn on, such as
     /// opus
     SetModel { session: SessionId, model: String },
-    /// The mode the session's agent works in from its next turn on
+    /// The mode the session's agent works in from its next turn on;
+    /// bypassPermissions runs every tool without asking
     SetMode {
         session: SessionId,
-        #[arg(value_parser = ["default", "acceptEdits", "plan"])]
+        #[arg(value_parser = ["default", "acceptEdits", "plan", "bypassPermissions"])]
         mode: String,
     },
     /// The reasoning effort the session's agent uses from its next turn

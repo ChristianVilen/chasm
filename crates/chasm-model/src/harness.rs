@@ -198,22 +198,32 @@ pub enum AgentMode {
     /// It explores and proposes a plan, changing nothing until the plan
     /// is approved.
     Plan,
+    /// It runs every tool without asking. A harness that takes it only
+    /// at launch ([`HarnessCaps::approvals_mode`]) is restarted for it.
+    Bypass,
 }
 
 impl AgentMode {
+    pub const ALL: [AgentMode; 4] = [Self::Default, Self::AcceptEdits, Self::Plan, Self::Bypass];
+
     /// Its name in `chasm ctl` and in Claude Code's `permissionMode`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
+            Self::Bypass => "bypassPermissions",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [Self::Default, Self::AcceptEdits, Self::Plan]
-            .into_iter()
-            .find(|m| m.as_str() == s)
+        Self::ALL.into_iter().find(|m| m.as_str() == s)
+    }
+
+    /// Whether stepping through the modes (⇧⇥) comes to it: bypassing
+    /// permissions is only ever chosen by name.
+    pub fn cycles(self) -> bool {
+        self != Self::Bypass
     }
 
     /// Its short name, as a menu lists it.
@@ -222,13 +232,22 @@ impl AgentMode {
             Self::Default => "Default",
             Self::AcceptEdits => "Accept edits",
             Self::Plan => "Plan",
+            Self::Bypass => "Bypass permissions",
         }
     }
 }
 
 /// The modes Claude Code and agy share, in the order Claude Code's ⇧⇥
-/// cycles them.
-const CLAUDE_MODES: &[AgentMode] = &[AgentMode::Default, AgentMode::AcceptEdits, AgentMode::Plan];
+/// cycles them, bypassing permissions last.
+const CLAUDE_MODES: &[AgentMode] = &[
+    AgentMode::Default,
+    AgentMode::AcceptEdits,
+    AgentMode::Plan,
+    AgentMode::Bypass,
+];
+
+/// Codex's: asking for approvals, or not.
+const CODEX_MODES: &[AgentMode] = &[AgentMode::Default, AgentMode::Bypass];
 
 /// Claude Code's reasoning efforts, lowest first, as its models list them
 /// (`supportedEffortLevels`).
@@ -238,13 +257,23 @@ const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const AGY_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
 impl Harness {
-    /// The modes a session of this harness can be switched to between
-    /// turns, in cycling order; none for a harness that can't.
+    /// The modes a session of this harness can be switched to, in
+    /// cycling order; none for a harness that has none (Pi, which never
+    /// asks). For a harness with [`HarnessCaps::approvals_mode`],
+    /// [`AgentMode::Bypass`] is skipping approvals and every other mode
+    /// asks for them.
     pub fn modes(self) -> &'static [AgentMode] {
         match self {
             Self::Claude | Self::Agy => CLAUDE_MODES,
-            Self::Pi | Self::Codex => &[],
+            Self::Codex => CODEX_MODES,
+            Self::Pi => &[],
         }
+    }
+
+    /// Whether the agent itself switches between its modes between turns,
+    /// as Claude Code and agy do; Codex's are only its approvals.
+    pub fn agent_modes(self) -> bool {
+        matches!(self, Self::Claude | Self::Agy)
     }
 
     /// The reasoning efforts a session of this harness can be given,

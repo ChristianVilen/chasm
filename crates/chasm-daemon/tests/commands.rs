@@ -3865,3 +3865,42 @@ fn an_unstarted_session_shows_what_its_agent_starts_with() {
         live.log()
     );
 }
+
+/// `agents.default_mode` puts a new Claude session in its mode, which
+/// reaches Claude before its first prompt: bypassing permissions, which
+/// Claude takes as it was launched allowing it.
+#[test]
+fn a_configured_default_mode_starts_claude_bypassing_permissions() {
+    let live = Live::with_config(
+        &["### respond"],
+        &[],
+        "agents:\n  default_mode:\n    claude: bypassPermissions\n",
+    );
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    app.wait("the default mode published", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.mode == Some(chasm_model::AgentMode::Bypass))
+    });
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn to end bypassing permissions", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {}
+            && state.last_turn.is_some_and(|t| t.n == 1)
+            && state.mode.as_deref() == Some("bypassPermissions")
+    });
+    let writes: Vec<String> = accepted(&live, &session_id, "1")
+        .into_iter()
+        .map(|(_, p)| String::from_utf8_lossy(&p).into_owned())
+        .collect();
+    let at = |needles: &[&str]| {
+        writes
+            .iter()
+            .position(|w| needles.iter().all(|n| w.contains(n)))
+    };
+    let prompt = at(&[r#""type":"user""#]).expect("the prompt");
+    let bypass = at(&["set_permission_mode", r#""mode":"bypassPermissions""#]);
+    assert!(bypass.is_some_and(|i| i < prompt), "{writes:?}");
+}

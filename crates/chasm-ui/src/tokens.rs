@@ -152,6 +152,11 @@ pub mod color {
     pub const fn wait() -> Rgba {
         rgb(0xf2b155)
     }
+    /// What runs without the user's say, such as an agent that bypasses
+    /// permissions.
+    pub const fn warn() -> Rgba {
+        rgb(0xf08c4f)
+    }
     /// Failed, removed.
     pub const fn fail() -> Rgba {
         rgb(0xef6b73)

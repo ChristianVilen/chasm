@@ -758,3 +758,35 @@ fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
     assert!(input.contains("User: The secret word is heron."), "{input}");
     assert!(input.contains(typed), "{input}");
 }
+
+/// Codex's modes are its approvals: bypassing permissions skips them,
+/// the default asks; it has no mode of its own to give.
+#[test]
+fn bypassing_permissions_is_codex_skipping_approvals() {
+    use chasm_model::{AgentMode, ApprovalMode};
+    let live = Live::codex(&scripts("choose"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    for (mode, approvals) in [
+        (AgentMode::Default, ApprovalMode::Ask),
+        (AgentMode::Bypass, ApprovalMode::Skip),
+    ] {
+        let set = app.act(Action::SetMode { session, mode });
+        assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
+        app.wait("the approvals published", |app| {
+            app.summary(index, session)
+                .is_some_and(|s| s.mode.is_none() && s.approvals == approvals)
+        });
+    }
+    let plan = app.act(Action::SetMode {
+        session,
+        mode: AgentMode::Plan,
+    });
+    assert_eq!(
+        plan,
+        ActResult::Rejected {
+            reason: Rejection::Unsupported {}
+        }
+    );
+}

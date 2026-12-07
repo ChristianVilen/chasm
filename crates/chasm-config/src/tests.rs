@@ -322,6 +322,30 @@ fn a_missing_file_is_every_default() {
 }
 
 #[test]
+fn a_default_mode_is_one_of_its_harness_s_modes() {
+    let parsed = parse(
+        "agents:\n  default_mode:\n    claude: bypassPermissions\n    agy: plan\n    \
+         codex: plan\n    pi: default\n",
+    );
+    let c = parsed.config.as_ref().unwrap();
+    assert_eq!(
+        c.agents.default_mode,
+        BTreeMap::from([
+            (Harness::Claude, AgentMode::Bypass),
+            (Harness::Agy, AgentMode::Plan),
+        ])
+    );
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:5: agents.default_mode.codex: expected one of default, \
+             bypassPermissions, not \"plan\"",
+            "config.yaml:6: warning: agents.default_mode.pi: unknown key",
+        ]
+    );
+}
+
+#[test]
 fn show_lists_every_key_with_its_source() {
     let parsed = parse("retention: { keep: 1h }\nchannels: { dev-x: { editor: zed } }\n");
     let shown = show(parsed.config.as_ref().unwrap(), &parsed);
