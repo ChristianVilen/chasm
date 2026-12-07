@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 use std::rc::Rc;
 
+pub use chasm_config::display_key;
 use chasm_config::{KeyBinding, canonical, parse_key};
 use chasm_protocol::Interaction;
 use chasm_protocol::layout::{Axis, Direction};
@@ -190,46 +191,6 @@ impl Cmd {
     }
 }
 
-/// `key` as a keycap label: `ctrl-o` is `⌃O`, `shift-n` is `N`, `space`
-/// is `Space`.
-pub fn display_key(key: &str) -> String {
-    let Ok(parsed) = parse_key(key) else {
-        return key.to_owned();
-    };
-    let mut out = String::new();
-    let letter = parsed.key.chars().count() == 1;
-    let bare_shift = parsed.shift && letter && !(parsed.ctrl || parsed.alt || parsed.cmd);
-    for (on, symbol) in [
-        (parsed.ctrl, "⌃"),
-        (parsed.alt, "⌥"),
-        (parsed.shift && !bare_shift, "⇧"),
-        (parsed.cmd, "⌘"),
-    ] {
-        if on {
-            out.push_str(symbol);
-        }
-    }
-    out.push_str(&match parsed.key.as_str() {
-        "space" => "Space".to_owned(),
-        "tab" => "⇥".to_owned(),
-        "enter" => "↩".to_owned(),
-        "escape" => "Esc".to_owned(),
-        "left" => "←".to_owned(),
-        "right" => "→".to_owned(),
-        "up" => "↑".to_owned(),
-        "down" => "↓".to_owned(),
-        // A bare letter is shown as typed; with a modifier it's a capital.
-        other
-            if other.chars().count() == 1
-                && (parsed.shift || parsed.ctrl || parsed.alt || parsed.cmd) =>
-        {
-            other.to_uppercase()
-        }
-        other => other.to_owned(),
-    });
-    out
-}
-
 /// Binds `key`, as the config spells it, to `action` in `context`; a key
 /// or context gpui can't read binds nothing.
 fn bind<A: Action>(cx: &mut App, key: &str, action: A, context: &str) {
@@ -359,20 +320,6 @@ mod tests {
         }
         assert_eq!(Cmd::from_name("tab-0"), None);
         assert_eq!(Cmd::from_name("line-10"), None);
-    }
-
-    #[test]
-    fn keys_are_labelled_as_keycaps() {
-        assert_eq!(display_key("ctrl-o"), "⌃O");
-        assert_eq!(display_key("shift-n"), "N");
-        assert_eq!(display_key("space"), "Space");
-        assert_eq!(display_key("tab"), "⇥");
-        assert_eq!(display_key("cmd-shift-e"), "⇧⌘E");
-        assert_eq!(display_key("ctrl-space"), "⌃Space");
-        assert_eq!(display_key("&"), "&");
-        assert_eq!(display_key("f"), "f");
-        assert_eq!(display_key("shift-f"), "F");
-        assert_eq!(display_key("ctrl-o"), "⌃O");
     }
 
     #[test]

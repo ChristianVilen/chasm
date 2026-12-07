@@ -39,6 +39,11 @@ pub struct Keys {
     pub prefix: BTreeMap<String, KeyBinding>,
     /// `keys.direct.<key>`.
     pub direct: BTreeMap<String, KeyBinding>,
+    /// The line of each `prefix` entry in the file, by the key's
+    /// [`canonical`] spelling.
+    pub prefix_lines: BTreeMap<String, u32>,
+    /// The line of each `direct` entry in the file, by canonical key.
+    pub direct_lines: BTreeMap<String, u32>,
 }
 
 pub const DEFAULT_PREFIX_KEY: &str = "ctrl-f";
@@ -49,11 +54,24 @@ impl Default for Keys {
             prefix_key: DEFAULT_PREFIX_KEY.to_owned(),
             prefix: BTreeMap::new(),
             direct: BTreeMap::new(),
+            prefix_lines: BTreeMap::new(),
+            direct_lines: BTreeMap::new(),
         }
     }
 }
 
 impl Keys {
+    /// The line of the file's entry for `key`, in the `direct` table or
+    /// the `prefix` one, however the key is spelled.
+    pub fn line_of(&self, direct: bool, key: &str) -> Option<u32> {
+        let lines = if direct {
+            &self.direct_lines
+        } else {
+            &self.prefix_lines
+        };
+        lines.get(&canonical(key)).copied()
+    }
+
     /// Every key bound after the prefix: the built-ins with the file's
     /// entries over them, unbound ones left out.
     pub fn prefix_bindings(&self) -> Vec<(String, KeyBinding)> {
@@ -144,6 +162,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "toggle-focus",
     "toggle-changes",
     "maximise-changes",
+    "command-palette",
 ];
 
 /// The keys the armed prefix takes by default, and what each runs. A
@@ -199,6 +218,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("e", "open-in-editor"),
     ("d", "toggle-changes"),
     ("shift-d", "maximise-changes"),
+    (":", "command-palette"),
 ];
 
 /// The keys that run a command without the prefix. Each has ⌘, which a
@@ -233,6 +253,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-w", "close-terminal"),
     ("cmd-k", "search"),
     ("cmd-o", "open-in-editor"),
+    ("shift-cmd-p", "command-palette"),
     ("cmd-1", "line-1"),
     ("cmd-2", "line-2"),
     ("cmd-3", "line-3"),
@@ -386,9 +407,82 @@ pub fn parse_binding(text: &str) -> Result<KeyBinding, String> {
     if COMMAND_NAMES.contains(&text) {
         return Ok(KeyBinding::Command(text.to_owned()));
     }
-    Err(format!(
-        "expected a command, `popup <name>` or `none`, not {text:?}"
-    ))
+    let mut message = format!("expected a command, `popup <name>` or `none`, not {text:?}");
+    if let Some(near) = nearest_command(text) {
+        message.push_str(&format!("; did you mean {near}?"));
+    }
+    Err(message)
+}
+
+/// The command named closest to `text`, if within [`NEAR`] edits.
+fn nearest_command(text: &str) -> Option<&'static str> {
+    COMMAND_NAMES
+        .iter()
+        .map(|name| (edit_distance(text, name), *name))
+        .filter(|(distance, _)| *distance <= NEAR)
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, name)| name)
+}
+
+/// How many edits apart a misspelt command and the one meant may be.
+const NEAR: usize = 3;
+
+/// The Levenshtein distance between `a` and `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(ca != *cb))
+                .min(above + 1)
+                .min(row[j] + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// `key` as a keycap label: `ctrl-o` is `⌃O`, `shift-n` is `N`, `space`
+/// is `Space`.
+pub fn display_key(key: &str) -> String {
+    let Ok(parsed) = parse_key(key) else {
+        return key.to_owned();
+    };
+    let mut out = String::new();
+    let letter = parsed.key.chars().count() == 1;
+    let bare_shift = parsed.shift && letter && !(parsed.ctrl || parsed.alt || parsed.cmd);
+    for (on, symbol) in [
+        (parsed.ctrl, "⌃"),
+        (parsed.alt, "⌥"),
+        (parsed.shift && !bare_shift, "⇧"),
+        (parsed.cmd, "⌘"),
+    ] {
+        if on {
+            out.push_str(symbol);
+        }
+    }
+    out.push_str(&match parsed.key.as_str() {
+        "space" => "Space".to_owned(),
+        "tab" => "⇥".to_owned(),
+        "enter" => "↩".to_owned(),
+        "escape" => "Esc".to_owned(),
+        "left" => "←".to_owned(),
+        "right" => "→".to_owned(),
+        "up" => "↑".to_owned(),
+        "down" => "↓".to_owned(),
+        // A bare letter is shown as typed; with a modifier it's a capital.
+        other
+            if other.chars().count() == 1
+                && (parsed.shift || parsed.ctrl || parsed.alt || parsed.cmd) =>
+        {
+            other.to_uppercase()
+        }
+        other => other.to_owned(),
+    });
+    out
 }
 
 #[cfg(test)]
@@ -447,6 +541,35 @@ mod tests {
         );
         assert!(parse_binding("popup").is_err());
         assert!(parse_binding("nope").is_err());
+    }
+
+    #[test]
+    fn a_misspelt_command_suggests_the_nearest() {
+        assert_eq!(
+            parse_binding("toggle-chnages"),
+            Err(
+                "expected a command, `popup <name>` or `none`, not \"toggle-chnages\"; \
+                 did you mean toggle-changes?"
+                    .to_owned()
+            )
+        );
+        assert_eq!(nearest_command("split-rite"), Some("split-right"));
+        assert_eq!(nearest_command("sing"), None);
+        assert_eq!(edit_distance("kitten", "sitting"), 3);
+        assert_eq!(edit_distance("", "abc"), 3);
+    }
+
+    #[test]
+    fn keys_are_labelled_as_keycaps() {
+        assert_eq!(display_key("ctrl-o"), "⌃O");
+        assert_eq!(display_key("shift-n"), "N");
+        assert_eq!(display_key("space"), "Space");
+        assert_eq!(display_key("tab"), "⇥");
+        assert_eq!(display_key("cmd-shift-e"), "⇧⌘E");
+        assert_eq!(display_key("ctrl-space"), "⌃Space");
+        assert_eq!(display_key("&"), "&");
+        assert_eq!(display_key("f"), "f");
+        assert_eq!(display_key("shift-f"), "F");
     }
 
     #[test]

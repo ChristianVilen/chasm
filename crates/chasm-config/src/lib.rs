@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::keys::{
     COMMAND_NAMES, DEFAULT_DIRECT, DEFAULT_PREFIX, DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS,
-    canonical, parse_key,
+    canonical, display_key, parse_key,
 };
 pub use crate::popups::{DEFAULT_PRESET, Dim, Dims, Dir, PRESETS, Paste, Popup, SizeSpec};
 use crate::yaml::{Entry, Kind, Node};
@@ -412,6 +412,10 @@ pub fn parse_with_fonts(text: &str, channel: &str, home: &Path, fonts: &dyn Font
     }
     merge.check_bindings();
     merge.check_fonts();
+    // Errors first, then by line, as the banner lists them.
+    merge
+        .diagnostics
+        .sort_by_key(|d| (d.severity != Severity::Error, d.line));
     Parsed {
         config: Some(merge.config),
         sources: merge.sources,
@@ -631,12 +635,20 @@ pub fn show(config: &Config, parsed: &Parsed) -> Vec<Shown> {
         .collect()
 }
 
+/// A key binding as the file wrote it.
+struct Written {
+    line: u32,
+    /// The binding's dotted path, as the file spells it.
+    label: String,
+    source: Source,
+}
+
 struct Merge<'a> {
     config: Config,
     sources: BTreeMap<&'static str, Source>,
     diagnostics: Vec<Diagnostic>,
-    /// The line and label of each key binding, by `(direct, key)`.
-    binding_lines: BTreeMap<(bool, String), (u32, String)>,
+    /// Where each key binding was written, by `(direct, canonical key)`.
+    binding_lines: BTreeMap<(bool, String), Written>,
     /// The label and item lines of the `terminal.font_family` in force.
     font_lines: Option<(String, Vec<u32>)>,
     fonts: &'a dyn Fonts,

@@ -4,7 +4,7 @@
 use crate::keys::{self, KeyBinding};
 use crate::popups::{Dim, Dims, Dir, Paste, Popup, SizeSpec};
 use crate::yaml::{Entry, Kind, Node};
-use crate::{Diagnostic, Merge, Severity, Source, scalar};
+use crate::{Diagnostic, Merge, Severity, Source, Written, scalar};
 
 pub(crate) const SECTIONS: [&str; 3] = ["keys", "popups", "popup_sizes"];
 
@@ -29,7 +29,7 @@ impl Merge<'_> {
         };
         self.sources.insert(name, source);
         match name {
-            "keys" => self.keys(entries, label),
+            "keys" => self.keys(entries, label, source),
             "popups" => self.popups(entries, label),
             _ => self.popup_sizes(entries, label),
         }
@@ -49,7 +49,7 @@ impl Merge<'_> {
         });
     }
 
-    fn keys(&mut self, entries: &[Entry], label: &str) {
+    fn keys(&mut self, entries: &[Entry], label: &str, source: Source) {
         for entry in entries {
             let shown = format!("{label}.{}", entry.key);
             let value = &entry.value;
@@ -76,7 +76,7 @@ impl Merge<'_> {
                     };
                     let direct = entry.key == "direct";
                     for key in bound {
-                        self.bind(key, &shown, direct);
+                        self.bind(key, &shown, direct, source);
                     }
                 }
                 _ => self.warning(entry.line, &shown, "unknown key".to_owned()),
@@ -84,7 +84,7 @@ impl Merge<'_> {
         }
     }
 
-    fn bind(&mut self, entry: &Entry, label: &str, direct: bool) {
+    fn bind(&mut self, entry: &Entry, label: &str, direct: bool, source: Source) {
         let shown = format!("{label}.{}", entry.key);
         if entry.value.is_null() {
             return;
@@ -98,22 +98,7 @@ impl Merge<'_> {
         };
         let canonical = keys::canonical(&entry.key);
         if direct && binding != KeyBinding::None {
-            if keys::PANE_KEYS.contains(&canonical.as_str()) {
-                self.warning(
-                    entry.line,
-                    &shown,
-                    "hides the key a terminal or the composer uses itself".to_owned(),
-                );
-            } else if let Some((_, name)) = keys::DEFAULT_DIRECT
-                .iter()
-                .find(|(k, _)| keys::canonical(k) == canonical)
-            {
-                self.warning(
-                    entry.line,
-                    &shown,
-                    format!("replaces the built-in binding to {name}"),
-                );
-            }
+            self.check_direct(entry, &shown, &canonical);
         }
         let map = if direct {
             &mut self.config.keys.direct
@@ -121,42 +106,127 @@ impl Merge<'_> {
             &mut self.config.keys.prefix
         };
         // A key written two ways is one key: the later entry replaces it.
+        let earlier = map
+            .keys()
+            .find(|k| keys::canonical(k) == canonical)
+            .cloned();
         map.retain(|k, _| keys::canonical(k) != canonical);
         map.insert(entry.key.clone(), binding);
-        self.binding_lines
-            .insert((direct, canonical), (entry.value.line, shown));
+        let lines = if direct {
+            &mut self.config.keys.direct_lines
+        } else {
+            &mut self.config.keys.prefix_lines
+        };
+        lines.insert(canonical.clone(), entry.line);
+        let written = Written {
+            line: entry.value.line,
+            label: shown.clone(),
+            source,
+        };
+        let before = self.binding_lines.insert((direct, canonical), written);
+        if let (Some(spelt), Some(before)) = (earlier, before)
+            && spelt != entry.key
+            && before.source == source
+        {
+            self.warning(
+                entry.line,
+                &shown,
+                format!(
+                    "is the same key as {} (line {}); this line wins",
+                    before.label, before.line
+                ),
+            );
+        }
     }
 
-    /// Drops the bindings that name a popup that isn't there.
+    /// Warns of a direct key a terminal or the composer would lose.
+    fn check_direct(&mut self, entry: &Entry, shown: &str, canonical: &str) {
+        let line = entry.line;
+        if keys::PANE_KEYS.contains(&canonical) {
+            self.warning(
+                line,
+                shown,
+                "hides the key a terminal or the composer uses itself".to_owned(),
+            );
+            return;
+        }
+        let Ok(key) = keys::parse_key(&entry.key) else {
+            return;
+        };
+        if key.ctrl && !key.cmd {
+            self.warning(
+                line,
+                shown,
+                format!(
+                    "takes {} from terminals and the composer; a key with cmd doesn't",
+                    keys::display_key(&entry.key)
+                ),
+            );
+        } else if key.alt && !key.cmd {
+            self.warning(
+                line,
+                shown,
+                "doesn't work while a terminal has focus, which keeps ⌥ keys; \
+                 a key with cmd does"
+                    .to_owned(),
+            );
+        }
+    }
+
+    /// Drops the bindings that name a popup that isn't there, and the
+    /// direct keys that are the prefix key.
     pub(crate) fn check_bindings(&mut self) {
+        let prefix_key = keys::canonical(&self.config.keys.prefix_key);
         for direct in [false, true] {
             let map = if direct {
                 &self.config.keys.direct
             } else {
                 &self.config.keys.prefix
             };
-            let missing: Vec<(String, String)> = map
+            let bad: Vec<(String, Option<String>)> = map
                 .iter()
                 .filter_map(|(key, binding)| match binding {
                     KeyBinding::Popup { name, .. } if !self.config.popups.contains_key(name) => {
-                        Some((key.clone(), name.clone()))
+                        Some((key.clone(), Some(name.clone())))
+                    }
+                    _ if direct
+                        && *binding != KeyBinding::None
+                        && keys::canonical(key) == prefix_key =>
+                    {
+                        Some((key.clone(), None))
                     }
                     _ => None,
                 })
                 .collect();
-            for (key, name) in missing {
+            for (key, popup) in bad {
+                let canonical = keys::canonical(&key);
                 let (line, shown) = self
                     .binding_lines
-                    .get(&(direct, keys::canonical(&key)))
-                    .cloned()
-                    .unwrap_or((1, key.clone()));
-                self.error(line, &shown, format!("no popup named {name:?}"));
-                let map = if direct {
-                    &mut self.config.keys.direct
+                    .get(&(direct, canonical.clone()))
+                    .map_or((1, key.clone()), |w| (w.line, w.label.clone()));
+                let message = match popup {
+                    Some(name) => format!("no popup named {name:?}"),
+                    None => "is the prefix key; bind it under keys.prefix, \
+                             or change keys.prefix_key"
+                        .to_owned(),
+                };
+                // The key is dropped, so what it would have cost is moot.
+                self.diagnostics
+                    .retain(|d| d.severity == Severity::Error || d.key.as_deref() != Some(&shown));
+                self.error(line, &shown, message);
+                let (map, lines) = if direct {
+                    (
+                        &mut self.config.keys.direct,
+                        &mut self.config.keys.direct_lines,
+                    )
                 } else {
-                    &mut self.config.keys.prefix
+                    (
+                        &mut self.config.keys.prefix,
+                        &mut self.config.keys.prefix_lines,
+                    )
                 };
                 map.remove(&key);
+                lines.remove(&canonical);
             }
         }
     }

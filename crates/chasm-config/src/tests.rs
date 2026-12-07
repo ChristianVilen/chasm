@@ -478,7 +478,7 @@ fn bad_keys_and_popups_are_errors_that_leave_the_default() {
 }
 
 #[test]
-fn shadowing_a_built_in_or_pane_key_warns_but_applies() {
+fn a_pane_key_warns_but_rebinding_a_built_in_is_quiet() {
     let parsed = parse(
         "popups: { p: { command: x } }\nkeys:\n  direct:\n    cmd-v: popup p\n    cmd-k: popup p\n    cmd-shift-e: popup p\n",
     );
@@ -486,9 +486,111 @@ fn shadowing_a_built_in_or_pane_key_warns_but_applies() {
     assert_eq!(c.keys.direct.len(), 3);
     assert!(!parsed.has_errors());
     let warnings = rendered(&parsed);
-    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("keys.direct.cmd-v"));
-    assert!(warnings[1].contains("replaces the built-in binding to search"));
+}
+
+#[test]
+fn keys_carry_the_line_they_were_written_on() {
+    let parsed = parse(
+        "keys:\n  prefix:\n    y: choose-window\n    w: none\n  direct:\n    shift-cmd-e: toggle-changes\n",
+    );
+    let keys = parsed.config.unwrap().keys;
+    assert_eq!(keys.line_of(false, "y"), Some(3));
+    assert_eq!(keys.line_of(false, "w"), Some(4));
+    // However the key is spelled.
+    assert_eq!(keys.line_of(true, "cmd-shift-e"), Some(6));
+    assert_eq!(keys.line_of(true, "cmd-d"), None);
+    assert_eq!(keys.line_of(false, "n"), None);
+}
+
+#[test]
+fn an_unknown_command_suggests_the_nearest() {
+    let parsed = parse("keys:\n  prefix:\n    b: toggle-chnages\n");
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:3: keys.prefix.b: expected a command, `popup <name>` or `none`, \
+             not \"toggle-chnages\"; did you mean toggle-changes?"
+        ]
+    );
+}
+
+#[test]
+fn a_direct_key_that_is_the_prefix_key_is_dropped() {
+    let parsed = parse("keys:\n  direct:\n    ctrl-f: split-right\n    cmd-j: split-down\n");
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:3: keys.direct.ctrl-f: is the prefix key; bind it under keys.prefix, \
+          or change keys.prefix_key"
+        ]
+    );
+    let keys = parsed.config.unwrap().keys;
+    assert!(!keys.direct.contains_key("ctrl-f"));
+    assert_eq!(keys.line_of(true, "ctrl-f"), None);
+    assert!(keys.direct.contains_key("cmd-j"));
+    // Under another prefix key, ctrl-f is free.
+    let parsed = parse("keys:\n  prefix_key: ctrl-space\n  direct:\n    ctrl-f: split-right\n");
+    assert!(!parsed.has_errors());
+}
+
+#[test]
+fn a_direct_ctrl_or_alt_key_without_cmd_warns() {
+    let parsed = parse(
+        "keys:\n  direct:\n    ctrl-l: split-right\n    alt-x: split-down\n    ctrl-cmd-x: split-down\n    alt-cmd-x: split-down\n    ctrl-y: none\n",
+    );
+    assert!(!parsed.has_errors());
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:3: warning: keys.direct.ctrl-l: takes ⌃L from terminals and the \
+             composer; a key with cmd doesn't",
+            "config.yaml:4: warning: keys.direct.alt-x: doesn't work while a terminal has \
+             focus, which keeps ⌥ keys; a key with cmd does",
+        ]
+    );
+}
+
+#[test]
+fn one_key_written_two_ways_warns_and_the_later_wins() {
+    let parsed = parse(
+        "keys:\n  direct:\n    cmd-shift-e: split-right\n    shift-cmd-e: split-down\n    cmd-j: none\n    cmd-j: none\n",
+    );
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:4: warning: keys.direct.shift-cmd-e: is the same key as \
+          keys.direct.cmd-shift-e (line 3); this line wins"
+        ]
+    );
+    let keys = parsed.config.unwrap().keys;
+    assert_eq!(keys.direct.len(), 2);
+    assert_eq!(
+        keys.direct["shift-cmd-e"],
+        KeyBinding::Command("split-down".into())
+    );
+    assert_eq!(keys.line_of(true, "cmd-shift-e"), Some(4));
+}
+
+#[test]
+fn problems_list_errors_first_then_by_line() {
+    let parsed = parse(
+        "keys:\n  direct:\n    ctrl-l: split-right\n    cmd-j: nope\n  prefix:\n    b: none\n    c: nah\n",
+    );
+    let lines: Vec<_> = parsed
+        .diagnostics
+        .iter()
+        .map(|d| (d.severity, d.line))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            (Severity::Error, Some(4)),
+            (Severity::Error, Some(7)),
+            (Severity::Warning, Some(3)),
+        ]
+    );
 }
 
 /// Installed font families, `None` for none listed; those named in
