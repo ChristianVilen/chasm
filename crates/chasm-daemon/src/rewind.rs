@@ -1107,6 +1107,19 @@ fn undoable(
     if queued || current != Some(latest.after_run.to_string()) {
         return Ok(Err(Rejection::AlreadyResolved {}));
     }
+    // The conversation it went back from is free for another session to
+    // continue while the rewind stands; once one has, it is that one's.
+    if let Some(provider) = &latest.provider {
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM provider_sessions WHERE provider_session_id = ?1 \
+             AND session_id <> ?2)",
+            params![provider, session],
+            |r| r.get(0),
+        )?;
+        if taken {
+            return Ok(Err(Rejection::AlreadyResolved {}));
+        }
+    }
     Ok(Ok(latest))
 }
 
@@ -1472,6 +1485,47 @@ mod tests {
             catch_up: false,
             created_at: 0,
         }
+    }
+
+    /// Once another session continues the conversation a rewind went
+    /// back from, undoing the rewind would give both sessions one
+    /// conversation, so it is refused.
+    #[test]
+    fn a_rewind_whose_conversation_another_session_took_isnt_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let (session, other) = ("01JEB6Q9X1Y2Z3A4B5C6D7E8S1", "01JEB6Q9X1Y2Z3A4B5C6D7E8S2");
+        for id in [session, other] {
+            db.execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+                 VALUES (?1, 'p', '/', '1', 0)",
+                [id],
+            )
+            .unwrap();
+        }
+        let action = rewind(1, 1, 0, 1).action;
+        db.execute(
+            "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
+             cut_run, cut_seq, after_run, provider, files, created_at) \
+             VALUES (?1, ?2, 'p', 'text', '1', 0, '1', 'before', '{\"Kept\":{}}', 0)",
+            params![action.to_string(), session],
+        )
+        .unwrap();
+        let own = |owner: &str| {
+            db.execute(
+                "INSERT OR REPLACE INTO provider_sessions (provider_session_id, session_id) \
+                 VALUES ('before', ?1)",
+                [owner],
+            )
+            .unwrap();
+        };
+        own(session);
+        assert!(undoable(&db, session, action).unwrap().is_ok());
+        own(other);
+        assert_eq!(
+            undoable(&db, session, action).unwrap().err(),
+            Some(Rejection::AlreadyResolved {})
+        );
     }
 
     #[test]
