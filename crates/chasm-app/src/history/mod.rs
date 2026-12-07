@@ -5,7 +5,9 @@
 //! query or a filter changes and for the next as it scrolls near its end;
 //! only the latest request's answer is shown. The preview asks for the
 //! selected session's newest messages ([`FetchReq::HistoryMessages`]) and
-//! for earlier ones on request. The shell acts on what's chosen
+//! for earlier ones on request, and shows each run of tool calls between
+//! them folded into one line, as the chat does; its prompts and replies
+//! select and copy as the chat's do. The shell acts on what's chosen
 //! ([`HistoryEvent`]).
 
 mod filter;
@@ -16,11 +18,14 @@ use std::time::Duration;
 
 use chrono::Local;
 use chasm_editor::{Editor, EditorEvent};
+use chasm_markup_view::SelectBody;
 use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
     HistoryMessage, WorktreeRef,
 };
+use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::menu::{MenuItem, menu_panel};
+use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     ListAlignment, ListState, SharedString, StyledText, Subscription, Task, Window, anchored,
@@ -28,7 +33,9 @@ use gpui::{
 };
 use markup::Document;
 
-use crate::chat::{folded_prompt, prompt_bubble};
+use crate::chat::{
+    calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble, tool_name, tool_summary,
+};
 use crate::chooser::{Confirm, Dismiss, KEY_CONTEXT, Next, Previous, key_hint, query_style};
 use crate::harness;
 use crate::icons::{Icon, icon};
@@ -40,8 +47,8 @@ use filter::{Filters, Group, Kind, Place, When};
 
 /// Sessions asked for per page.
 const PAGE: u32 = 50;
-/// Messages asked for per page of a preview.
-const MESSAGES: u32 = 40;
+/// Messages asked for per page of a preview, tool calls among them.
+const MESSAGES: u32 = 100;
 /// The pause in typing after which the query is asked.
 const DEBOUNCE: Duration = Duration::from_millis(120);
 /// How often History asks again while the index is being built.
@@ -100,10 +107,56 @@ struct Preview {
     error: Option<String>,
     /// The last ask for earlier messages failed; showing them asks again.
     earlier_failed: bool,
+    /// What each line after the first shows, oldest first.
+    rows: Vec<Shown>,
     list: ListState,
     docs: HashMap<i64, Rc<Document>>,
-    /// Prompts unfolded to their whole text.
+    /// Prompts unfolded to their whole text and runs of calls opened, by
+    /// their first message's ID.
     open: Vec<i64>,
+    /// Keyed by message ID, so earlier messages loading above a selection
+    /// leave it where it was.
+    selection: Entity<TextSelection>,
+    _selection: Subscription,
+}
+
+/// One line of a preview's messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Shown {
+    /// A prompt or reply, at its index in the messages.
+    Message(usize),
+    /// Tool calls one after another, as one line.
+    Calls(std::ops::Range<usize>),
+}
+
+impl Preview {
+    /// The ID of the first message `row` shows.
+    fn first_id(&self, row: &Shown) -> i64 {
+        match row {
+            Shown::Message(at) => self.messages[*at].id,
+            Shown::Calls(calls) => self.messages[calls.start].id,
+        }
+    }
+}
+
+/// The lines `messages` show: each prompt and reply, and each run of tool
+/// calls between them.
+fn shown(messages: &[HistoryMessage]) -> Vec<Shown> {
+    let mut rows = Vec::new();
+    let mut at = 0;
+    while at < messages.len() {
+        let start = at;
+        while at < messages.len() && messages[at].tool.is_some() {
+            at += 1;
+        }
+        if at > start {
+            rows.push(Shown::Calls(start..at));
+        } else {
+            rows.push(Shown::Message(at));
+            at += 1;
+        }
+    }
+    rows
 }
 
 pub struct HistoryBrowser {
@@ -334,11 +387,12 @@ impl HistoryBrowser {
             preview.req = None;
             match &fetched.body {
                 Ok(FetchBody::HistoryMessages { messages, earlier }) => {
-                    let added = messages.len();
                     let mut all = messages.clone();
                     all.append(&mut preview.messages);
                     let first = !preview.answered;
+                    let before = preview.rows.len();
                     preview.messages = all;
+                    preview.rows = shown(&preview.messages);
                     preview.earlier = *earlier;
                     preview.answered = true;
                     preview.error = None;
@@ -346,8 +400,16 @@ impl HistoryBrowser {
                     match first {
                         true => preview.list.reset(preview_rows(preview)),
                         // The earlier messages go above the ones shown, and
-                        // the line offering them goes or stays.
-                        false => preview.list.splice(0..1, added + 1),
+                        // the line offering them goes or stays. The first
+                        // line shown is drawn again: calls loaded may join
+                        // the run it begins.
+                        false => {
+                            let kept = before.saturating_sub(1);
+                            let replaced = 1 + before.min(1);
+                            preview
+                                .list
+                                .splice(0..replaced, preview.rows.len() - kept + 1);
+                        }
                     }
                 }
                 Err(FetchError::Superseded {}) => {}
@@ -474,6 +536,15 @@ impl HistoryBrowser {
                 },
                 cx,
             );
+            let list = ListState::new(0, ListAlignment::Bottom, px(600.));
+            let selection = cx.new(|cx| {
+                let mut selection = TextSelection::new(cx);
+                selection.set_scroller(Some(Scroller::List(list.clone())));
+                selection
+            });
+            // Its highlight is painted from the selection, which changes
+            // without History otherwise drawing again.
+            let _selection = cx.observe(&selection, |_, _, cx| cx.notify());
             Preview {
                 key: k,
                 req: Some(req),
@@ -482,9 +553,12 @@ impl HistoryBrowser {
                 answered: false,
                 error: None,
                 earlier_failed: false,
-                list: ListState::new(0, ListAlignment::Bottom, px(600.)),
+                rows: Vec::new(),
+                list,
                 docs: HashMap::new(),
                 open: Vec::new(),
+                selection,
+                _selection,
             }
         });
         if let Some(k) = &self.selected {
@@ -544,6 +618,23 @@ impl HistoryBrowser {
         cx.notify();
     }
 
+    /// Unfolds or folds the prompt or run of calls whose first message is
+    /// `id`.
+    fn toggle_open(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(p) = &mut self.preview else {
+            return;
+        };
+        match p.open.iter().position(|&o| o == id) {
+            Some(at) => _ = p.open.remove(at),
+            None => p.open.push(id),
+        }
+        // Its line moves as earlier messages load.
+        if let Some(at) = p.rows.iter().position(|r| p.first_id(r) == id) {
+            p.list.splice(at + 1..at + 2, 1);
+        }
+        cx.notify();
+    }
+
     fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
         self.menu = None;
         match pick {
@@ -593,9 +684,9 @@ impl HistoryBrowser {
 }
 
 /// How many lines the preview's list has: the one before the messages,
-/// then one per message.
+/// then one per [`Shown`].
 fn preview_rows(preview: &Preview) -> usize {
-    preview.messages.len() + 1
+    preview.rows.len() + 1
 }
 
 // Drawing.
@@ -1178,13 +1269,20 @@ impl HistoryBrowser {
             Some(p) if p.error.is_some() => note(p.error.clone().unwrap_or_default()),
             Some(p) if !p.answered => note("Loading…".into()),
             Some(p) if p.messages.is_empty() => note("Nothing indexed in this session.".into()),
-            Some(p) => list(
-                p.list.clone(),
-                cx.processor(|this, ix: usize, _, cx| this.message(ix, cx)),
-            )
-            .flex_1()
-            .min_h_0()
-            .into_any_element(),
+            Some(p) => selectable::area(&p.selection, cx)
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(
+                    list(
+                        p.list.clone(),
+                        cx.processor(|this, ix: usize, _, cx| this.message(ix, cx)),
+                    )
+                    .flex_1()
+                    .min_h_0(),
+                )
+                .into_any_element(),
             None => note("".into()),
         };
         div()
@@ -1204,7 +1302,7 @@ impl HistoryBrowser {
                     .border_color(style::border())
                     .text_size(style::size::S11_5)
                     .text_color(style::faint())
-                    .child("Prompts and replies only; tool calls aren't shown here."),
+                    .child("Tool calls show what they worked on; their output isn't kept."),
             )
             .into_any_element()
     }
@@ -1255,9 +1353,54 @@ impl HistoryBrowser {
             };
             return column(div().child(line)).into_any_element();
         }
-        let Some(m) = preview.messages.get(ix - 1).cloned() else {
+        let Some(row) = preview.rows.get(ix - 1).cloned() else {
             return div().into_any_element();
         };
+        let color = chasm_ui::theme::Palette::dark().selection;
+        let at = match row {
+            Shown::Calls(calls) => {
+                let first = preview.first_id(&Shown::Calls(calls.clone()));
+                let calls: Vec<_> = (preview.messages[calls].iter())
+                    .filter_map(|m| m.tool.clone())
+                    .collect();
+                let card = |t: &chasm_protocol::HistoryTool| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(style::height::H28)
+                        .px(style::space::S10)
+                        .border_1()
+                        .border_color(style::border())
+                        .rounded(style::radius::R8)
+                        .overflow_hidden()
+                        .child(tool_name(&t.name))
+                        .child(tool_summary(t.tool, &t.input))
+                };
+                let body = match calls.as_slice() {
+                    [one] => card(one),
+                    calls => {
+                        let open = preview.open.contains(&first);
+                        let sentence =
+                            calls_sentence(calls.iter().map(|t| (t.tool, &t.input, false)));
+                        let header = fold_header(
+                            open,
+                            cx.listener(move |this, _, _, cx| this.toggle_open(first, cx)),
+                        )
+                        .child(ellipsis(sentence));
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(style::r(4.))
+                            .child(header)
+                            .when(open, |d| d.children(calls.iter().map(card)))
+                    }
+                };
+                return column(div().py(style::r(4.)).child(body)).into_any_element();
+            }
+            Shown::Message(at) => at,
+        };
+        let m = preview.messages[at].clone();
         let body = if m.user {
             let open = preview.open.contains(&m.id);
             let folded = folded_prompt(&m.text);
@@ -1266,6 +1409,16 @@ impl HistoryBrowser {
                 Some(f) => f,
                 None => m.text.clone(),
             };
+            let text = InlineText::new(vec![Segment {
+                text: SharedString::from(shown),
+                ..Segment::default()
+            }])
+            .selectable(Some(Select {
+                state: preview.selection.clone(),
+                key: (m.id as usize, 0),
+                color,
+                registry: None,
+            }));
             div()
                 .w_full()
                 .flex()
@@ -1276,7 +1429,7 @@ impl HistoryBrowser {
                     prompt_bubble(false)
                         .text_color(style::text())
                         .whitespace_normal()
-                        .child(SharedString::from(shown)),
+                        .child(text),
                 )
                 .when(more, |d| {
                     let id = m.id;
@@ -1287,19 +1440,7 @@ impl HistoryBrowser {
                             .text_color(style::faint())
                             .cursor_pointer()
                             .hover(|s| s.text_color(style::text()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(p) = &mut this.preview {
-                                    match p.open.iter().position(|&o| o == id) {
-                                        Some(at) => _ = p.open.remove(at),
-                                        None => p.open.push(id),
-                                    }
-                                    // Its row moves as earlier messages load.
-                                    if let Some(at) = p.messages.iter().position(|m| m.id == id) {
-                                        p.list.splice(at + 1..at + 2, 1);
-                                    }
-                                    cx.notify();
-                                }
-                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_open(id, cx)))
                             .child(if open { "Show less" } else { "Show all" }),
                     )
                 })
@@ -1314,7 +1455,12 @@ impl HistoryBrowser {
                 &doc,
                 &markup,
                 ElementId::Name(format!("history-md-{}", m.id).into()),
-                None,
+                Some(SelectBody {
+                    state: preview.selection.clone(),
+                    body: m.id as usize,
+                    color,
+                    registry: None,
+                }),
             )
         };
         column(div().py(style::r(8.)).child(body)).into_any_element()
@@ -1534,12 +1680,27 @@ mod tests {
         sent.borrow().last().cloned().expect("a request")
     }
 
+    fn call(id: i64, command: &str) -> HistoryMessage {
+        HistoryMessage {
+            id,
+            user: false,
+            at_ms: 0,
+            text: String::new(),
+            tool: Some(chasm_protocol::HistoryTool {
+                tool: chasm_model::ToolKind::Bash,
+                name: "Bash".into(),
+                input: serde_json::json!({ "command": command }),
+            }),
+        }
+    }
+
     fn message(id: i64, user: bool, text: &str) -> HistoryMessage {
         HistoryMessage {
             id,
             user,
             at_ms: id,
             text: text.into(),
+            tool: None,
         }
     }
 
@@ -1717,6 +1878,71 @@ mod tests {
             assert_eq!(p.list.item_count(), 4);
             assert!(!p.earlier);
         });
+    }
+
+    #[gpui::test]
+    fn tool_calls_between_messages_show_as_one_line_per_run(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount(cx);
+        answer(&view, last(&sent).0, page(0..1, false), cx);
+        let body = FetchBody::HistoryMessages {
+            messages: vec![
+                call(4, "ls"),
+                message(5, false, "Found it."),
+                call(6, "cargo test"),
+                call(7, "git diff"),
+                message(8, false, "Done."),
+            ],
+            earlier: true,
+        };
+        answer(&view, last(&sent).0, body, cx);
+        view.read_with(cx, |view, _| {
+            let p = view.preview.as_ref().unwrap();
+            assert_eq!(
+                p.rows,
+                [
+                    Shown::Calls(0..1),
+                    Shown::Message(1),
+                    Shown::Calls(2..4),
+                    Shown::Message(4)
+                ]
+            );
+            assert_eq!(p.list.item_count(), 5);
+        });
+        // A run opens to its calls, and stays open as earlier messages load.
+        view.update(cx, |view, cx| view.toggle_open(6, cx));
+        view.update(cx, |view, cx| view.earlier(cx));
+        // Calls just before the ones shown join their run.
+        let body = FetchBody::HistoryMessages {
+            messages: vec![message(1, true, "fix it"), call(2, "pwd")],
+            earlier: false,
+        };
+        answer(&view, last(&sent).0, body, cx);
+        view.read_with(cx, |view, _| {
+            let p = view.preview.as_ref().unwrap();
+            assert_eq!(p.rows[..2], [Shown::Message(0), Shown::Calls(1..3)]);
+            assert_eq!(p.list.item_count(), p.rows.len() + 1);
+            assert_eq!(p.open, [6]);
+        });
+        // The open run and the rest draw.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let p = view.preview.as_ref().unwrap();
+            assert!(p.list.viewport_bounds().size.height > px(0.));
+        });
+        // The prompt and replies select as one text, from the prompt's
+        // first byte to the last reply's last.
+        let selection = view.read_with(cx, |view, _| {
+            view.preview.as_ref().unwrap().selection.clone()
+        });
+        let pos = |key, offset| chasm_ui::selectable::Pos { key, offset };
+        selection.update(cx, |s, cx| s.select(pos((1, 0), 0), pos((8, 1), 5), cx));
+        let text = selection.read_with(cx, |s, _| s.selected_text());
+        assert!(
+            text.starts_with("fix it") && text.ends_with("Done."),
+            "{text:?}"
+        );
+        assert!(text.contains("Found it."), "{text:?}");
     }
 
     #[gpui::test]

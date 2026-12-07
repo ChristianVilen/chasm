@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-use crate::{Harness, Parsed, Resume, Role, SessionRef, Source, home};
+use serde_json::Value;
+
+use crate::{Harness, Parsed, Resume, Role, SessionRef, Source, ToolKind, home};
 
 /// What an adapter carries from one line of a file to the next, kept with
 /// the file's cursor so an append is read on from where it was left.
@@ -27,7 +29,14 @@ pub struct LineState {
     /// replace that name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub named: bool,
+    /// Claude: the IDs of the latest tool calls indexed, so a streamed
+    /// message repeating one is skipped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<String>,
 }
+
+/// Tool call IDs [`LineState::calls`] keeps.
+const CALLS_KEPT: usize = 32;
 
 /// A session's name and directory, kept by its harness outside its
 /// transcript.
@@ -45,9 +54,10 @@ pub trait Adapter: Send + Sync {
     /// is no transcripts.
     fn discover(&self, out: &mut Vec<Source>);
 
-    /// Reads one line, without its newline, into `out`. A line that isn't
-    /// JSON, or that says nothing indexed, leaves it as it was.
-    fn line(&self, line: &[u8], state: &mut LineState, out: &mut Parsed);
+    /// Reads one line of `source`, without its newline, into `out`. A
+    /// line that isn't JSON, or that says nothing indexed, leaves it as it
+    /// was.
+    fn line(&self, source: &Source, line: &[u8], state: &mut LineState, out: &mut Parsed);
 
     /// Sessions' names and directories the harness keeps outside its
     /// transcripts, read once per discovery.
@@ -120,10 +130,25 @@ fn stem(path: &Path) -> Option<String> {
     path.file_stem()?.to_str().map(str::to_owned)
 }
 
-/// Message content: a string, or blocks of which only the text blocks
-/// are kept.
+/// Message content: a string, or blocks of which the text blocks and
+/// tool calls are kept, in order.
 #[derive(Debug, Default)]
-struct Content(Vec<(String, String)>);
+struct Content(Vec<Part>);
+
+#[derive(Debug)]
+enum Part {
+    Text {
+        kind: String,
+        text: String,
+    },
+    /// A tool call: Claude's `tool_use` (`input`), Pi's `toolCall`
+    /// (`arguments`).
+    Call {
+        id: Option<String>,
+        name: String,
+        input: Value,
+    },
+}
 
 impl Content {
     /// The text of blocks of a type in `kinds`, a string counting as text.
@@ -134,8 +159,11 @@ impl Content {
     /// [`Self::text`] of the blocks whose text passes `keep`.
     fn text_where(&self, kinds: &[&str], keep: impl Fn(&str) -> bool) -> String {
         let mut out = String::new();
-        for (kind, text) in &self.0 {
-            if kinds.contains(&kind.as_str()) && keep(text) {
+        for part in &self.0 {
+            if let Part::Text { kind, text } = part
+                && kinds.contains(&kind.as_str())
+                && keep(text)
+            {
                 if !out.is_empty() {
                     out.push_str("\n\n");
                 }
@@ -143,6 +171,14 @@ impl Content {
             }
         }
         out
+    }
+
+    /// The tool calls, in order: ID, name and input.
+    fn calls(&self) -> impl Iterator<Item = (Option<&str>, &str, &Value)> {
+        self.0.iter().filter_map(|part| match part {
+            Part::Call { id, name, input } => Some((id.as_deref(), name.as_str(), input)),
+            Part::Text { .. } => None,
+        })
     }
 }
 
@@ -155,7 +191,10 @@ impl<'de> Deserialize<'de> for Content {
                 f.write_str("a string or content blocks")
             }
             fn visit_str<E: de::Error>(self, s: &str) -> Result<Content, E> {
-                Ok(Content(vec![("text".to_owned(), s.to_owned())]))
+                Ok(Content(vec![Part::Text {
+                    kind: "text".to_owned(),
+                    text: s.to_owned(),
+                }]))
             }
             fn visit_unit<E: de::Error>(self) -> Result<Content, E> {
                 Ok(Content::default())
@@ -167,15 +206,33 @@ impl<'de> Deserialize<'de> for Content {
                     kind: Option<String>,
                     #[serde(default)]
                     text: Option<String>,
+                    #[serde(default)]
+                    id: Option<String>,
+                    #[serde(default)]
+                    name: Option<String>,
+                    #[serde(default, alias = "arguments")]
+                    input: Option<Value>,
                 }
                 let mut out = Vec::new();
                 while let Some(block) = seq.next_element::<Option<Block>>()? {
-                    if let Some(Block {
-                        kind: Some(kind),
-                        text: Some(text),
-                    }) = block
-                    {
-                        out.push((kind, text));
+                    match block {
+                        Some(Block {
+                            kind: Some(kind),
+                            text: Some(text),
+                            ..
+                        }) => out.push(Part::Text { kind, text }),
+                        Some(Block {
+                            kind: Some(kind),
+                            id,
+                            name: Some(name),
+                            input,
+                            ..
+                        }) if kind == "tool_use" || kind == "toolCall" => out.push(Part::Call {
+                            id,
+                            name,
+                            input: input.unwrap_or(Value::Null),
+                        }),
+                        _ => {}
                     }
                 }
                 Ok(Content(out))
@@ -287,7 +344,7 @@ impl Adapter for Claude {
         }
     }
 
-    fn line(&self, line: &[u8], state: &mut LineState, out: &mut Parsed) {
+    fn line(&self, _source: &Source, line: &[u8], state: &mut LineState, out: &mut Parsed) {
         // Most bytes are tool output and tool calls; lines with no text
         // block are skipped before they are decoded.
         if contains(line, br#""tool_result""#) && !contains(line, br#""type":"text""#) {
@@ -354,18 +411,27 @@ impl Adapter for Claude {
                 out.push(Role::User, at, &text);
             }
             Some("assistant") if !l.is_sidechain => {
+                out.saw(at);
                 let Some(m) = l.message else { return };
-                let text = m.content.map(|c| c.text(&["text"])).unwrap_or_default();
-                if text.trim().is_empty() {
-                    out.saw(at);
-                    return;
-                }
+                let content = m.content.unwrap_or_default();
+                let text = content.text(&["text"]);
                 let key = (m.id.unwrap_or_default(), fnv(&text));
-                if state.last_reply.as_ref() == Some(&key) {
-                    return;
+                if !text.trim().is_empty() && state.last_reply.as_ref() != Some(&key) {
+                    state.last_reply = Some(key);
+                    out.push(Role::Assistant, at, &text);
                 }
-                state.last_reply = Some(key);
-                out.push(Role::Assistant, at, &text);
+                for (id, name, input) in content.calls() {
+                    if let Some(id) = id {
+                        if state.calls.iter().any(|c| c == id) {
+                            continue;
+                        }
+                        if state.calls.len() == CALLS_KEPT {
+                            state.calls.remove(0);
+                        }
+                        state.calls.push(id.to_owned());
+                    }
+                    out.push_tool(at, chasm_claude::tool_kind(name), name, input);
+                }
             }
             _ => out.saw(at),
         }
@@ -408,7 +474,7 @@ impl Adapter for Pi {
         }
     }
 
-    fn line(&self, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
+    fn line(&self, _source: &Source, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
         #[derive(Deserialize)]
         struct Line<'a> {
             #[serde(rename = "type", borrow)]
@@ -447,11 +513,18 @@ impl Adapter for Pi {
                     Some("assistant") => Role::Assistant,
                     _ => return out.saw(at),
                 };
-                let text = m.content.map(|c| c.text(&["text"])).unwrap_or_default();
+                let content = m.content.unwrap_or_default();
+                let text = content.text(&["text"]);
                 if text.trim().is_empty() {
                     out.saw(at);
                 } else {
                     out.push(role, at, &text);
+                }
+                if role == Role::Assistant {
+                    for (_, name, input) in content.calls() {
+                        let input = chasm_pi::normalise_input(name, input);
+                        out.push_tool(at, chasm_pi::tool_kind(name), name, &input);
+                    }
                 }
             }
             _ => out.saw(at),
@@ -518,7 +591,7 @@ impl Adapter for Agy {
         }
     }
 
-    fn line(&self, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
+    fn line(&self, source: &Source, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
         let Some(step) = crate::agy::Step::decode(line) else {
             return;
         };
@@ -533,6 +606,31 @@ impl Adapter for Agy {
         match text {
             Some((role, text)) => out.push(role, at, text),
             None => out.saw(at),
+        }
+        if !step.is_model_call() {
+            return;
+        }
+        use crate::agy::{ToolCalls, Transcript};
+        match step.tool_calls(Transcript::of(&source.path)) {
+            Some(ToolCalls::Calls(calls)) => {
+                for call in calls {
+                    let input = chasm_agy::normalise_input(&Value::Object(call.args));
+                    out.push_tool(
+                        at,
+                        chasm_agy::tool_kind(&call.name, None),
+                        &call.name,
+                        &input,
+                    );
+                }
+            }
+            // Its names alone.
+            Some(calls @ ToolCalls::Text(_)) => {
+                for name in calls.names() {
+                    let input = Value::Object(Default::default());
+                    out.push_tool(at, chasm_agy::tool_kind(&name, None), &name, &input);
+                }
+            }
+            None => {}
         }
     }
 
@@ -629,6 +727,95 @@ fn codex_generated(text: &str) -> bool {
     closed && (name.contains(['_', '-']) || matches!(name, "image" | "skill"))
 }
 
+/// The tool family of Codex tool `name` and its input with the keys
+/// chasm's renderers read: a shell command as `command`, a patch as the
+/// `file_path` it edits first. Code mode's `exec` is read for the tool it
+/// calls (`tools.exec_command({cmd: "…"})`, `tools.apply_patch("…")`).
+fn codex_call(name: &str, input: Value) -> (ToolKind, Value) {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let command = |input: &Value| {
+        let cmd = input.get("command").or_else(|| input.get("cmd"))?;
+        match cmd {
+            Value::Array(words) => Some(
+                words
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            other => text(other),
+        }
+    };
+    let patched = |patch: &str| {
+        patch.lines().find_map(|l| {
+            ["*** Add File: ", "*** Update File: ", "*** Delete File: "]
+                .iter()
+                .find_map(|p| l.strip_prefix(p))
+                .map(|p| p.trim().to_owned())
+        })
+    };
+    let bash = |c: String| (ToolKind::Bash, serde_json::json!({ "command": c }));
+    let edit = |p: String| (ToolKind::Edit, serde_json::json!({ "file_path": p }));
+    match name {
+        "shell" | "shell_command" | "exec_command" | "container.exec" => match command(&input) {
+            Some(c) => bash(c),
+            None => (ToolKind::Bash, input),
+        },
+        "apply_patch" => {
+            let patch = text(&input).or_else(|| input.get("input").and_then(text));
+            match patch.as_deref().and_then(patched) {
+                Some(p) => edit(p),
+                None => (ToolKind::Edit, Value::Null),
+            }
+        }
+        "web_search" => (ToolKind::WebSearch, input),
+        "exec" if let Some(code) = input.as_str() => {
+            if code.contains("tools.apply_patch(")
+                && let Some(p) = patched(&code.replace("\\n", "\n"))
+            {
+                return edit(p);
+            }
+            // The command is the string literal after `cmd:`.
+            let cmd = code
+                .find("cmd:")
+                .and_then(|at| js_string(code[at + 4..].trim_start()));
+            match cmd {
+                Some(c) if code.contains("tools.exec_command(") => bash(c),
+                _ => (ToolKind::Other, serde_json::json!({ "code": code })),
+            }
+        }
+        _ => (
+            if name.starts_with("mcp__") {
+                ToolKind::Mcp
+            } else {
+                ToolKind::Other
+            },
+            input,
+        ),
+    }
+}
+
+/// The JavaScript string literal `code` starts with, in double, single or
+/// back quotes, with its common escapes read; `None` if it starts with
+/// none or doesn't end.
+fn js_string(code: &str) -> Option<String> {
+    let mut chars = code.chars();
+    let quote = chars.next().filter(|q| ['"', '\'', '`'].contains(q))?;
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                c => out.push(c),
+            },
+            c if c == quote => return Some(out),
+            c => out.push(c),
+        }
+    }
+    None
+}
+
 impl Adapter for Codex {
     fn harness(&self) -> Harness {
         Harness::Codex
@@ -639,7 +826,7 @@ impl Adapter for Codex {
         Self::rollouts(&self.root.join("archived_sessions"), 0, out);
     }
 
-    fn line(&self, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
+    fn line(&self, _source: &Source, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
         #[derive(Deserialize)]
         struct Line<'a> {
             #[serde(rename = "type", borrow)]
@@ -656,10 +843,15 @@ impl Adapter for Codex {
             cwd: Option<String>,
             role: Option<String>,
             content: Option<Content>,
+            name: Option<String>,
+            /// A `function_call`'s input, as JSON.
+            arguments: Option<String>,
+            /// A `custom_tool_call`'s input.
+            input: Option<String>,
         }
-        // Tool calls and their output carry no text the user reads.
-        if contains(line, br#""payload":{"type":"custom_tool_call"#)
-            || contains(line, br#""payload":{"type":"function_call"#)
+        // Tool output carries no text the user reads.
+        if contains(line, br#""payload":{"type":"custom_tool_call_output"#)
+            || contains(line, br#""payload":{"type":"function_call_output"#)
         {
             return;
         }
@@ -675,6 +867,16 @@ impl Adapter for Codex {
                 out.native_id = p.id.or(out.native_id.take());
                 out.cwd = p.cwd.or(out.cwd.take());
                 out.saw(at);
+            }
+            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+                let Some(name) = p.name else { return };
+                let input = match (p.arguments, p.input) {
+                    (Some(args), _) => serde_json::from_str(&args).unwrap_or(Value::String(args)),
+                    (None, Some(input)) => Value::String(input),
+                    (None, None) => Value::Null,
+                };
+                let (tool, input) = codex_call(&name, input);
+                out.push_tool(at, tool, &name, &input);
             }
             (Some("response_item"), Some("message")) => {
                 let Some(content) = p.content else { return };

@@ -6,12 +6,13 @@
 //!   (the name the harness gave it, else its first prompt), directory, the
 //!   file it continues from and when it was last active.
 //! - `files`: every transcript read, with its [`Cursor`].
-//! - `items`: the user prompts and assistant replies of each file. An
+//! - `items`: the user prompts, assistant replies and tool calls of each
+//!   file. An
 //!   item's rowid is its time in milliseconds shifted left by
 //!   [`TIME_SHIFT`] bits, plus a counter, so FTS5 hands matches out newest
 //!   first without sorting them.
-//! - `items_fts`, `sessions_fts`: external-content FTS5 tables over
-//!   `items.text`, and over `sessions.title` and the last two components
+//! - `items_fts`, `sessions_fts`: external-content FTS5 tables over the
+//!   `items.text` of prompts and replies, and over `sessions.title` and the last two components
 //!   of its directory.
 //! - `sessions_text`: a contentless FTS5 table with one document per
 //!   session, its title, place and messages, which a browse matches: a
@@ -40,7 +41,7 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.
@@ -90,10 +91,11 @@ CREATE VIRTUAL TABLE items_fts USING fts5(
   text, content = 'items', content_rowid = 'id',
   tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
 );
-CREATE TRIGGER items_ai AFTER INSERT ON items BEGIN
+-- Tool calls (role 2) are never searched.
+CREATE TRIGGER items_ai AFTER INSERT ON items WHEN new.role != 2 BEGIN
   INSERT INTO items_fts (rowid, text) VALUES (new.id, new.text);
 END;
-CREATE TRIGGER items_ad AFTER DELETE ON items BEGIN
+CREATE TRIGGER items_ad AFTER DELETE ON items WHEN old.role != 2 BEGIN
   INSERT INTO items_fts (items_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
 CREATE VIRTUAL TABLE sessions_fts USING fts5(
@@ -891,9 +893,15 @@ impl Searcher {
     pub fn messages(&self, harness: Harness, native_id: &str) -> Result<Vec<crate::Item>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT i.role, i.id, i.text FROM items i JOIN sessions s ON s.id = i.session_id \
-             WHERE s.harness = ?1 AND s.native_id = ?2 ORDER BY i.id",
+             WHERE s.harness = ?1 AND s.native_id = ?2 AND i.role IN (?3, ?4) ORDER BY i.id",
         )?;
-        let rows = stmt.query_map(params![harness.as_str(), native_id], |r| {
+        let args = params![
+            harness.as_str(),
+            native_id,
+            Role::User.as_i64(),
+            Role::Assistant.as_i64()
+        ];
+        let rows = stmt.query_map(args, |r| {
             Ok(crate::Item {
                 role: Role::from_i64(r.get(0)?),
                 at_ms: Some(r.get::<_, i64>(1)? >> TIME_SHIFT),

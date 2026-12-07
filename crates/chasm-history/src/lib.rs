@@ -3,10 +3,10 @@
 //!
 //! An [`Adapter`] knows one harness's files: where its transcripts are
 //! ([`Adapter::discover`]), how to read one line of one into the common
-//! [`Parsed`] model of titles, user prompts and assistant replies
-//! ([`Adapter::line`]), and how to continue a session in the harness
-//! ([`Adapter::resume`]). Tool calls, tool output and reasoning are never
-//! read into it.
+//! [`Parsed`] model of titles, user prompts, assistant replies and the
+//! tools the assistant called ([`Adapter::line`]), and how to continue a
+//! session in the harness ([`Adapter::resume`]). Tool output and
+//! reasoning are never read into it, and a call's input only in part.
 //!
 //! [`index::Index`] keeps that model in SQLite with FTS5. It remembers how
 //! far it read each file ([`cursor::Cursor`]), so a file that grew is read
@@ -26,13 +26,16 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use adapters::{Adapter, adapters};
-pub use chasm_model::Harness;
+pub use chasm_model::{Harness, ToolKind};
 
 /// Who said an indexed message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     User,
     Assistant,
+    /// A tool the assistant called: its text is a [`ToolCall`] as JSON.
+    /// Never searched.
+    Tool,
 }
 
 impl Role {
@@ -40,19 +43,58 @@ impl Role {
         match self {
             Self::User => 0,
             Self::Assistant => 1,
+            Self::Tool => 2,
         }
     }
 
     pub fn from_i64(n: i64) -> Self {
-        if n == 0 { Self::User } else { Self::Assistant }
+        match n {
+            0 => Self::User,
+            2 => Self::Tool,
+            _ => Self::Assistant,
+        }
     }
+}
+
+/// A tool call as indexed: enough of it to name what it worked on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub tool: ToolKind,
+    /// The harness's name of the tool.
+    pub name: String,
+    /// Its input, with the keys chasm's renderers read, cut short
+    /// ([`bounded`]).
+    pub input: serde_json::Value,
+}
+
+/// `v` cut to what a one-line summary of a call reads: strings to 300
+/// bytes, lists to 8 entries, objects to 16 keys, three levels deep.
+pub fn bounded(v: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    fn cut(v: &Value, depth: usize) -> Value {
+        match v {
+            Value::String(s) if s.len() > 300 => {
+                Value::String(format!("{}…", &s[..s.floor_char_boundary(300)]))
+            }
+            Value::Array(_) | Value::Object(_) if depth == 0 => Value::Null,
+            Value::Array(a) => Value::Array(a.iter().take(8).map(|v| cut(v, depth - 1)).collect()),
+            Value::Object(o) => Value::Object(
+                o.iter()
+                    .take(16)
+                    .map(|(k, v)| (k.clone(), cut(v, depth - 1)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    cut(v, 3)
 }
 
 /// Bytes of a message indexed; the rest of a longer one, a paste or an
 /// attached file, isn't.
 pub const MAX_TEXT: usize = 32 * 1024;
 
-/// One user prompt or assistant reply, as plain text.
+/// One user prompt or assistant reply, as plain text, or a tool call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub role: Role,
@@ -80,6 +122,26 @@ impl Parsed {
         if let Some(at) = at_ms {
             self.last_ms = Some(self.last_ms.map_or(at, |l| l.max(at)));
         }
+    }
+
+    fn push_tool(
+        &mut self,
+        at_ms: Option<i64>,
+        tool: ToolKind,
+        name: &str,
+        input: &serde_json::Value,
+    ) {
+        let call = ToolCall {
+            tool,
+            name: name.to_owned(),
+            input: bounded(input),
+        };
+        self.saw(at_ms);
+        self.items.push(Item {
+            role: Role::Tool,
+            at_ms,
+            text: serde_json::to_string(&call).expect("a call encodes"),
+        });
     }
 
     fn push(&mut self, role: Role, at_ms: Option<i64>, text: &str) {

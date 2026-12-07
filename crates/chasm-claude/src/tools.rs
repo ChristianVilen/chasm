@@ -51,7 +51,8 @@ pub fn kind(name: &str) -> ItemKind {
     }
 }
 
-fn tool_kind(name: &str) -> ToolKind {
+/// The tool family of Claude Code tool `name`.
+pub fn tool_kind(name: &str) -> ToolKind {
     match name {
         "Bash" => ToolKind::Bash,
         "Read" => ToolKind::Read,

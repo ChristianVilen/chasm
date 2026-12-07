@@ -97,6 +97,12 @@ impl Transcript {
         let parser = Claude {
             root: PathBuf::new(),
         };
+        let source = chasm_history::Source {
+            harness: parser.harness(),
+            path: path.clone(),
+            compressed: false,
+            native_id: None,
+        };
         let mut reader = BufReader::new(file);
         let mut line = Vec::new();
         loop {
@@ -107,7 +113,7 @@ impl Transcript {
             }
             self.offset += n as u64;
             if TITLE_LINES.iter().any(|k| contains(&line, k)) {
-                parser.line(&line[..n - 1], &mut self.state, &mut self.parsed);
+                parser.line(&source, &line[..n - 1], &mut self.state, &mut self.parsed);
                 self.parsed.items.clear();
             }
         }

@@ -1,10 +1,16 @@
 use super::*;
 
 fn parse(adapter: &dyn Adapter, lines: &[&str]) -> Parsed {
+    let source = Source {
+        harness: adapter.harness(),
+        path: PathBuf::from(crate::agy::Transcript::Full.file_name()),
+        compressed: false,
+        native_id: None,
+    };
     let mut state = LineState::default();
     let mut out = Parsed::default();
     for l in lines {
-        adapter.line(l.as_bytes(), &mut state, &mut out);
+        adapter.line(&source, l.as_bytes(), &mut state, &mut out);
     }
     out
 }
@@ -28,7 +34,7 @@ fn times_parse_as_unix_milliseconds() {
 }
 
 #[test]
-fn claude_keeps_prompts_and_replies_but_no_tools_or_generated_prompts() {
+fn claude_keeps_prompts_replies_and_tool_calls_but_no_tool_output_or_generated_prompts() {
     let c = Claude {
         root: PathBuf::new(),
     };
@@ -57,6 +63,10 @@ fn claude_keeps_prompts_and_replies_but_no_tools_or_generated_prompts() {
         [
             (Role::User, "fix the bug"),
             (Role::Assistant, "Looking."),
+            (
+                Role::Tool,
+                r#"{"tool":"Bash","name":"Bash","input":{"command":"ls"}}"#
+            ),
             (Role::User, "and images")
         ]
     );
@@ -88,7 +98,7 @@ fn pi_reads_its_header_name_and_text_blocks() {
         &[
             r#"{"type":"session","version":3,"id":"p1","timestamp":"2026-01-01T00:00:00Z","cwd":"/r"}"#,
             r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}"#,
-            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"x"},{"type":"toolCall","name":"bash"}]}}"#,
+            r#"{"type":"message","message":{"role":"assistant","content":[{"type":"thinking","thinking":"x"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}]}}"#,
             r#"{"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"tool says"}]}}"#,
             r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}"#,
             r#"{"type":"session_info","name":"Greeting"}"#,
@@ -99,11 +109,21 @@ fn pi_reads_its_header_name_and_text_blocks() {
         (Some("p1"), Some("/r"))
     );
     assert_eq!(p.title.as_deref(), Some("Greeting"));
-    assert_eq!(texts(&p), [(Role::User, "hello"), (Role::Assistant, "hi")]);
+    assert_eq!(
+        texts(&p),
+        [
+            (Role::User, "hello"),
+            (
+                Role::Tool,
+                r#"{"tool":"Bash","name":"bash","input":{"command":"ls"}}"#
+            ),
+            (Role::Assistant, "hi")
+        ]
+    );
 }
 
 #[test]
-fn agy_unwraps_prompts_and_skips_tool_steps() {
+fn agy_unwraps_prompts_and_reads_tool_calls_but_not_tool_steps() {
     let agy = Agy {
         root: PathBuf::new(),
     };
@@ -111,19 +131,26 @@ fn agy_unwraps_prompts_and_skips_tool_steps() {
         &agy,
         &[
             r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>\nwrite it\n</USER_REQUEST>\n<ADDITIONAL_METADATA>m</ADDITIONAL_METADATA>"}"#,
-            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[]}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"ls"}}]}"#,
             r#"{"step_index":2,"source":"MODEL","type":"GENERIC","content":"file contents"}"#,
             r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","content":"Done."}"#,
         ],
     );
     assert_eq!(
         texts(&p),
-        [(Role::User, "write it"), (Role::Assistant, "Done.")]
+        [
+            (Role::User, "write it"),
+            (
+                Role::Tool,
+                r#"{"tool":"Bash","name":"run_command","input":{"command":"ls"}}"#
+            ),
+            (Role::Assistant, "Done.")
+        ]
     );
 }
 
 #[test]
-fn codex_reads_messages_but_not_instructions_or_tools() {
+fn codex_reads_messages_and_tool_calls_but_not_instructions_or_tool_output() {
     let codex = Codex {
         root: PathBuf::new(),
     };
@@ -134,6 +161,8 @@ fn codex_reads_messages_but_not_instructions_or_tools() {
             r#"{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"rules"}]}}"#,
             r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /c"},{"type":"input_text","text":"<environment_context>x</environment_context>"},{"type":"input_text","text":"add a flag"}]}}"##,
             r#"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"ls"}}"#,
+            r#"{"type":"response_item","payload":{"type":"custom_tool_call_output","output":"secret"}}"#,
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"git\",\"status\"]}"}}"#,
             r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Added."}]}}"#,
             r#"{"type":"event_msg","payload":{"type":"agent_message","message":"Added."}}"#,
         ],
@@ -144,8 +173,81 @@ fn codex_reads_messages_but_not_instructions_or_tools() {
     );
     assert_eq!(
         texts(&p),
-        [(Role::User, "add a flag"), (Role::Assistant, "Added.")]
+        [
+            (Role::User, "add a flag"),
+            (
+                Role::Tool,
+                r#"{"tool":"Other","name":"exec","input":{"code":"ls"}}"#
+            ),
+            (
+                Role::Tool,
+                r#"{"tool":"Bash","name":"shell","input":{"command":"git status"}}"#
+            ),
+            (Role::Assistant, "Added.")
+        ]
     );
+}
+
+#[test]
+fn claude_indexes_a_streamed_tool_call_once() {
+    let c = Claude {
+        root: PathBuf::new(),
+    };
+    let call = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/a"}}]}}"#;
+    let p = parse(&c, &[call, call]);
+    assert_eq!(
+        texts(&p),
+        [(
+            Role::Tool,
+            r#"{"tool":"Read","name":"Read","input":{"file_path":"/a"}}"#
+        )]
+    );
+}
+
+#[test]
+fn codex_code_mode_calls_read_as_the_tool_they_run() {
+    let (tool, input) = codex_call(
+        "exec",
+        Value::String(
+            r#"text(await tools.exec_command({cmd:"cargo test -p x", yield_time_ms:1000}))"#.into(),
+        ),
+    );
+    assert_eq!(
+        (tool, input),
+        (
+            ToolKind::Bash,
+            serde_json::json!({"command": "cargo test -p x"})
+        )
+    );
+    let (tool, input) = codex_call(
+        "exec",
+        Value::String(r#"text(await tools.apply_patch("*** Begin Patch\n*** Update File: /w/a.rs\n@@\n-x\n+y\n*** End Patch"))"#.into()),
+    );
+    assert_eq!(
+        (tool, input),
+        (ToolKind::Edit, serde_json::json!({"file_path": "/w/a.rs"}))
+    );
+    let (tool, input) = codex_call(
+        "exec",
+        Value::String(r#"text((await tools.exec_command({cmd:`rg -n 'a\`b' src`})))"#.into()),
+    );
+    assert_eq!(
+        (tool, input),
+        (
+            ToolKind::Bash,
+            serde_json::json!({"command": "rg -n 'a`b' src"})
+        )
+    );
+}
+
+#[test]
+fn a_long_tool_input_is_cut_short() {
+    let long = "x".repeat(1000);
+    let v = crate::bounded(
+        &serde_json::json!({ "command": long, "list": (0..20).collect::<Vec<_>>() }),
+    );
+    assert_eq!(v["command"].as_str().unwrap().len(), 300 + "…".len());
+    assert_eq!(v["list"].as_array().unwrap().len(), 8);
 }
 
 #[test]

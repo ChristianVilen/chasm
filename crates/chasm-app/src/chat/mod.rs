@@ -61,7 +61,9 @@ use markdown::MarkdownCache;
 use model::{ChatModel, Row, RowKey, diff};
 
 pub use activation::Mode;
-pub(crate) use rows::{folded_prompt, prompt_bubble};
+pub(crate) use rows::{
+    calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble, tool_name, tool_summary,
+};
 
 /// Items of a scope subscribed at first; older ones load as the list
 /// scrolls up to them.

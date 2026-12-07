@@ -181,7 +181,7 @@ pub fn read(
             if lines.read_until(b'\n', &mut buf)? == 0 {
                 break;
             }
-            adapter.line(trim_newline(&buf), &mut state, &mut parsed);
+            adapter.line(source, trim_newline(&buf), &mut state, &mut parsed);
         }
         let cursor = Cursor {
             dev: stat.dev,
@@ -216,7 +216,7 @@ pub fn read(
         if !whole {
             break;
         }
-        adapter.line(trim_newline(&buf), &mut state, &mut parsed);
+        adapter.line(source, trim_newline(&buf), &mut state, &mut parsed);
         offset += n as u64;
     }
     drop(lines);

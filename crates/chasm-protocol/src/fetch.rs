@@ -1,6 +1,6 @@
 //! One-shot requests, outside any subscription.
 
-use chasm_model::{ActionId, Harness, Hunk, ItemId, SessionId, TerminalId};
+use chasm_model::{ActionId, Harness, Hunk, ItemId, SessionId, TerminalId, ToolKind};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{ProjectId, WorktreeRef};
@@ -558,7 +558,7 @@ pub struct HistoryCursor {
     pub id: i64,
 }
 
-/// One indexed prompt or reply of a past session.
+/// One indexed prompt, reply or tool call of a past session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryMessage {
     /// Its place in the session: later messages have greater IDs.
@@ -567,8 +567,22 @@ pub struct HistoryMessage {
     #[serde(default, skip_serializing_if = "is_false")]
     pub user: bool,
     pub at_ms: i64,
-    /// At most 32 KiB of it.
+    /// At most 32 KiB of it; empty for a tool call.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// A tool the assistant called, in place of text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<HistoryTool>,
+}
+
+/// A tool call of a past session, as indexed: its input holds only the
+/// start of each value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryTool {
+    pub tool: ToolKind,
+    /// The harness's name of the tool.
+    pub name: String,
+    pub input: serde_json::Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

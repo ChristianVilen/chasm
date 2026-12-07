@@ -573,6 +573,41 @@ fn a_sessions_messages_page_back_from_the_newest() {
     );
 }
 
+#[test]
+fn tool_calls_page_with_the_messages_but_are_never_searched() {
+    let mut f = Fixture::new();
+    let call = r#"{"type":"assistant","sessionId":"t","cwd":"/code/proj/wt","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m2","content":[{"type":"tool_use","id":"u1","name":"Bash","input":{"command":"zebrafish --count"}}]}}"#;
+    let text = claude_line("t", "user", "2026-01-01T00:00:00Z", "count the fish")
+        + &claude_line("t", "assistant", "2026-01-01T00:00:01Z", "Counting.")
+        + call
+        + "\n"
+        + &claude_line("t", "assistant", "2026-01-01T00:00:03Z", "Seven.");
+    fs::write(f.path("claude/projects/-p/t.jsonl"), text).unwrap();
+    f.sync();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let page = searcher
+        .messages_page(Harness::Claude, "t", None, 10)
+        .unwrap()
+        .unwrap();
+    let roles: Vec<Role> = page.messages.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        [Role::User, Role::Assistant, Role::Tool, Role::Assistant]
+    );
+    let call: crate::ToolCall = serde_json::from_str(&page.messages[2].text).unwrap();
+    assert_eq!(call.tool, crate::ToolKind::Bash);
+    assert_eq!(call.input["command"], "zebrafish --count");
+
+    assert!(f.search("zebrafish").is_empty());
+    assert_eq!(
+        browse_all(&f, "zebrafish", &Filter::default(), 10),
+        [Vec::<String>::new()]
+    );
+    assert_eq!(browse_all(&f, "fish", &Filter::default(), 10), [["t"]]);
+    let messages = searcher.messages(Harness::Claude, "t").unwrap();
+    assert!(messages.iter().all(|m| m.role != Role::Tool));
+}
+
 /// A browse's first page for each letter, as the first key typed into
 /// History, over an index the size of a heavy user's: 6400 sessions of
 /// 12 messages each.

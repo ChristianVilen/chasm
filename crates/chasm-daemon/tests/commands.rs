@@ -669,30 +669,42 @@ fn past_sessions_browse_in_pages_and_preview_their_messages() {
     };
     assert_eq!(page(app.fetch(browse(None, elsewhere))), (vec![], None));
 
-    let messages = |before| FetchReq::HistoryMessages {
+    let messages = |before, limit| FetchReq::HistoryMessages {
         harness: chasm_model::Harness::Claude,
         native_id: A.into(),
         before,
-        limit: 1,
+        limit,
     };
+    // The tool call it ended on, then its reply and prompt.
     let Ok(FetchBody::HistoryMessages {
         messages: newest,
         earlier: true,
-    }) = app.fetch(messages(None))
+    }) = app.fetch(messages(None, 1))
     else {
         panic!("no messages");
     };
     assert_eq!(newest.len(), 1);
-    assert!(!newest[0].user);
+    let call = newest[0].tool.as_ref().expect("a tool call");
+    assert_eq!(
+        (call.tool, call.name.as_str()),
+        (chasm_model::ToolKind::Bash, "Bash")
+    );
+    assert!(newest[0].text.is_empty() && !newest[0].user);
     let Ok(FetchBody::HistoryMessages {
         messages: older,
         earlier: false,
-    }) = app.fetch(messages(Some(newest[0].id)))
+    }) = app.fetch(messages(Some(newest[0].id), 10))
     else {
         panic!("no earlier messages");
     };
-    assert_eq!(older[0].text, "untangle the yak parser");
-    assert!(older[0].user);
+    let older: Vec<(bool, &str)> = older.iter().map(|m| (m.user, m.text.as_str())).collect();
+    assert_eq!(
+        older,
+        [
+            (true, "untangle the yak parser"),
+            (false, "**done** with untangle the yak parser")
+        ]
+    );
     let missing = app.fetch(FetchReq::HistoryMessages {
         harness: chasm_model::Harness::Pi,
         native_id: A.into(),
@@ -709,7 +721,7 @@ fn past_sessions_browse_in_pages_and_preview_their_messages() {
             query: "yak".into(),
             limit: 10,
         },
-        messages(None),
+        messages(None, 1),
         browse(None, Default::default()),
     ]);
     assert!(

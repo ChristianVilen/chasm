@@ -935,21 +935,8 @@ impl ChatView {
             .when(open, |d| d.bg(style::panel()))
             .on_click(cx.listener(toggle(key)))
             .child(ui::chevron(open, style::icon::I12))
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(style::size::S12)
-                    .text_color(style::soft())
-                    .child(SharedString::from(name.clone())),
-            )
-            .child(
-                ellipsis(tool_arg(*tool, input))
-                    .flex_1()
-                    .font_family(style::mono())
-                    .text_size(style::size::S11_5)
-                    .text_color(style::muted()),
-            )
+            .child(tool_name(name))
+            .child(tool_summary(*tool, input))
             .child(
                 annotation
                     .flex_none()
@@ -1013,6 +1000,26 @@ impl ChatView {
             }))
             .into_any_element()
     }
+}
+
+/// A tool call's name, as its header shows it.
+pub(crate) fn tool_name(name: &str) -> Div {
+    div()
+        .flex_none()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(style::size::S12)
+        .text_color(style::soft())
+        .child(SharedString::from(name.to_owned()))
+}
+
+/// What a tool call works on, as its header shows it, filling the rest of
+/// the line.
+pub(crate) fn tool_summary(tool: ToolKind, input: &serde_json::Value) -> Div {
+    ellipsis(tool_arg(tool, input))
+        .flex_1()
+        .font_family(style::mono())
+        .text_size(style::size::S11_5)
+        .text_color(style::muted())
 }
 
 /// The bubble a prompt's text sits in, outlined in the accent colour when
@@ -1146,7 +1153,7 @@ fn fold_row(glyph: impl IntoElement) -> Div {
 }
 
 /// A one-line clickable row: chevron, then what the caller adds.
-fn fold_header(
+pub(crate) fn fold_header(
     open: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
@@ -1176,7 +1183,7 @@ fn chip(text: &'static str) -> Div {
         .child(text)
 }
 
-fn ellipsis(text: impl Into<SharedString>) -> Div {
+pub(crate) fn ellipsis(text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()
         .overflow_hidden()
@@ -1499,14 +1506,7 @@ pub(super) enum Well {
 
 /// "Read 2 files, searched once and ran 3 commands".
 fn run_sentence(members: &[&TimelineRow]) -> String {
-    struct Group {
-        verb: &'static str,
-        noun: &'static str,
-        calls: usize,
-        args: Vec<String>,
-    }
-    let mut groups: Vec<Group> = Vec::new();
-    for m in members {
+    calls_sentence(members.iter().filter_map(|m| {
         let ItemBody::ToolCall {
             tool,
             input,
@@ -1514,13 +1514,30 @@ fn run_sentence(members: &[&TimelineRow]) -> String {
             ..
         } = &m.item.body
         else {
-            continue;
+            return None;
         };
         // An edit that failed or was cancelled changed nothing.
         let failed = m.item.status == ItemStatus::Interrupted
             || result
                 .as_ref()
                 .is_some_and(|r| r.outcome != ToolOutcome::Success);
+        Some((*tool, input, failed))
+    }))
+}
+
+/// Tool calls as one sentence ("Read 2 files and ran 3 commands"), each
+/// call its tool, its input and whether it failed.
+pub(crate) fn calls_sentence<'a>(
+    calls: impl IntoIterator<Item = (ToolKind, &'a serde_json::Value, bool)>,
+) -> String {
+    struct Group {
+        verb: &'static str,
+        noun: &'static str,
+        calls: usize,
+        args: Vec<String>,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for (tool, input, failed) in calls {
         let (verb, noun) = match tool {
             ToolKind::Read => ("read", "file"),
             ToolKind::Grep | ToolKind::Glob | ToolKind::WebSearch => ("searched", "time"),
@@ -1530,7 +1547,7 @@ fn run_sentence(members: &[&TimelineRow]) -> String {
             ToolKind::WebFetch => ("fetched", "page"),
             ToolKind::Mcp | ToolKind::Other => ("performed", "other action"),
         };
-        let arg = tool_arg(*tool, input);
+        let arg = tool_arg(tool, input);
         match groups.iter_mut().find(|g| g.verb == verb) {
             Some(g) => {
                 g.calls += 1;

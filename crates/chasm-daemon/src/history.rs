@@ -27,7 +27,7 @@ use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions};
 use chasm_history::{Adapter, Harness, Resume, Role, SessionRef};
 use chasm_protocol::{
     FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistoryResume,
-    HistorySnippet,
+    HistorySnippet, HistoryTool,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
@@ -343,11 +343,28 @@ impl SearchWorker {
                 messages: page
                     .messages
                     .into_iter()
-                    .map(|m| HistoryMessage {
-                        id: m.id,
-                        user: m.role == Role::User,
-                        at_ms: m.at_ms,
-                        text: m.text,
+                    .filter_map(|m| {
+                        let (text, tool) = match m.role {
+                            // A call that doesn't read is left out.
+                            Role::Tool => {
+                                let call: chasm_history::ToolCall =
+                                    serde_json::from_str(&m.text).ok()?;
+                                let tool = HistoryTool {
+                                    tool: call.tool,
+                                    name: call.name,
+                                    input: call.input,
+                                };
+                                (String::new(), Some(tool))
+                            }
+                            Role::User | Role::Assistant => (m.text, None),
+                        };
+                        Some(HistoryMessage {
+                            id: m.id,
+                            user: m.role == Role::User,
+                            at_ms: m.at_ms,
+                            text,
+                            tool,
+                        })
                     })
                     .collect(),
                 earlier: page.earlier,

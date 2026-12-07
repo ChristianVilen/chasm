@@ -2078,7 +2078,10 @@ dependencies = [
 name = "chasm-history"
 version = "0.1.0"
 dependencies = [
+ "chasm-agy",
+ "chasm-claude",
  "chasm-model",
+ "chasm-pi",
  "rusqlite",
  "serde",
  "serde_json",
