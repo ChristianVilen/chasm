@@ -15,10 +15,11 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     s.text_size = design_px(body.size);
     s.background = bg().into();
     s.line_height = body.line.0 / body.size.0;
-    // h1 18 px and h2 16 px; the rest at the body's size, set apart by
-    // weight and colour, so no heading reads smaller than its text.
-    s.heading_scale = [18. / 14., 16. / 14., 1., 1., 1., 1.];
     s.text_features = body.features();
+    // h1 16 px and h2 15 px, no larger than the chat header's title; the
+    // rest at the body's size, set apart from it by weight and colour, so
+    // no heading reads smaller than its text.
+    s.heading_scale = [16. / 14., 15. / 14., 1., 1., 1., 1.];
     s.heading_rule_max_level = 0;
     s.heading_line_height = 1.3;
     s.block_gap = design_px(space::S12);
@@ -27,8 +28,8 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     s.heading_color = Some(strong().into());
     s.strong_color = Some(strong().into());
     s.tight_item_gap = design_px(space::S4);
-    // `padding-left: 21px` on the list and 2px on each item; the marker
-    // sits in the space before, in the faint 12.5 px marker's size.
+    // `padding-left: 21px` on the list and 2px on each item; the faint
+    // marker sits in the space before, centred on the first line.
     s.list_indent = gpui::px(23.);
     s.bullet.size = gpui::px(4.5);
     s.bullet.left = gpui::px(9.);
