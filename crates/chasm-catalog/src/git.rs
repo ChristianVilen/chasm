@@ -3,6 +3,7 @@ use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::time::Instant;
 
 use crate::Tools;
 
@@ -64,6 +65,15 @@ impl Catalog {
     /// in the repository or one of its linked worktrees) and lists its
     /// worktrees.
     pub fn load(tools: &Tools, path: &Path) -> Result<Self, CatalogError> {
+        Self::load_by(tools, path, None)
+    }
+
+    /// [`Catalog::load`], its git stopped at `deadline` if given.
+    pub fn load_by(
+        tools: &Tools,
+        path: &Path,
+        deadline: Option<Instant>,
+    ) -> Result<Self, CatalogError> {
         // A file is resolved from its directory, so a tracked symlink to a
         // file in another repository still belongs to this one.
         path.symlink_metadata().map_err(|source| CatalogError::Io {
@@ -83,6 +93,7 @@ impl Catalog {
             tools,
             &dir,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            deadline,
         ) {
             Ok(stdout) => stdout,
             Err(CatalogError::Git { stderr, .. }) if stderr.contains("not a git repository") => {
@@ -91,7 +102,7 @@ impl Catalog {
             Err(error) => return Err(error),
         };
         let git_dir = canonicalize(Path::new(OsStr::from_bytes(trim_newline(&common))))?;
-        let worktrees = list(tools, &dir, &git_dir)?;
+        let worktrees = list(tools, &dir, &git_dir, deadline)?;
         let main = worktrees.first().ok_or_else(|| {
             CatalogError::Parse("git worktree list printed no worktrees".to_string())
         })?;
@@ -108,11 +119,21 @@ impl Catalog {
 
 /// Lists the project's worktrees, main worktree first.
 pub fn list_worktrees(tools: &Tools, project: &Project) -> Result<Vec<Worktree>, CatalogError> {
-    list(tools, &project.root, &project.git_dir)
+    list(tools, &project.root, &project.git_dir, None)
 }
 
-fn list(tools: &Tools, dir: &Path, git_dir: &Path) -> Result<Vec<Worktree>, CatalogError> {
-    let stdout = git(tools, dir, &["worktree", "list", "--porcelain", "-z"])?;
+fn list(
+    tools: &Tools,
+    dir: &Path,
+    git_dir: &Path,
+    deadline: Option<Instant>,
+) -> Result<Vec<Worktree>, CatalogError> {
+    let stdout = git(
+        tools,
+        dir,
+        &["worktree", "list", "--porcelain", "-z"],
+        deadline,
+    )?;
     let mut worktrees = parse_worktree_list(&stdout)?;
     for worktree in &mut worktrees {
         if let Ok(path) = std::fs::canonicalize(&worktree.path) {
@@ -130,6 +151,7 @@ fn list(tools: &Tools, dir: &Path, git_dir: &Path) -> Result<Vec<Worktree>, Cata
             tools,
             git_dir,
             &["--git-dir=.", "rev-parse", "--show-toplevel"],
+            deadline,
         )?;
         main.path = canonicalize(Path::new(OsStr::from_bytes(trim_newline(&top))))?;
     }
@@ -199,20 +221,30 @@ pub fn parse_worktree_list(bytes: &[u8]) -> Result<Vec<Worktree>, CatalogError> 
     Ok(worktrees)
 }
 
-fn git(tools: &Tools, dir: &Path, args: &[&str]) -> Result<Vec<u8>, CatalogError> {
-    let output = tools
-        .command(&tools.git)
-        .arg("-C")
+fn git(
+    tools: &Tools,
+    dir: &Path,
+    args: &[&str],
+    deadline: Option<Instant>,
+) -> Result<Vec<u8>, CatalogError> {
+    let mut cmd = tools.command(&tools.git);
+    cmd.arg("-C")
         .arg(dir)
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         // Untranslated messages, so "not a git repository" can be matched.
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|source| CatalogError::Io {
-            context: format!("run {}", tools.git.display()),
-            source,
-        })?;
+        .env("LC_ALL", "C");
+    let output = match deadline {
+        None => cmd.output().map(Some),
+        Some(deadline) => crate::proc::output_by(&mut cmd, deadline),
+    }
+    .map_err(|source| CatalogError::Io {
+        context: format!("run {}", tools.git.display()),
+        source,
+    })?
+    .ok_or_else(|| CatalogError::TimedOut {
+        args: args.join(" "),
+    })?;
     if !output.status.success() {
         return Err(CatalogError::Git {
             args: args.join(" "),
@@ -254,6 +286,10 @@ pub enum CatalogError {
         stderr: String,
     },
     Parse(String),
+    /// git didn't finish by the deadline and was stopped.
+    TimedOut {
+        args: String,
+    },
 }
 
 impl fmt::Display for CatalogError {
@@ -274,6 +310,7 @@ impl fmt::Display for CatalogError {
                 stderr,
             } => write!(f, "git {args} failed ({status}): {stderr}"),
             Self::Parse(message) => write!(f, "unexpected git worktree list output: {message}"),
+            Self::TimedOut { args } => write!(f, "git {args} took too long"),
         }
     }
 }

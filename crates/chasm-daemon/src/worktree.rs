@@ -831,6 +831,16 @@ fn kind_of(name: &str) -> Option<WorktreeOpKind> {
 
 /// The project `id` names, as git finds it at its root now.
 pub(crate) fn project_of(shared: &Shared, id: &ProjectId) -> Result<Option<Project>, String> {
+    Ok(catalog_of(shared, id, None)?.map(|c| c.project))
+}
+
+/// The catalog of project `id`, checked to be still the repository it was
+/// registered as, its git stopped at `deadline` if given.
+pub(crate) fn catalog_of(
+    shared: &Shared,
+    id: &ProjectId,
+    deadline: Option<std::time::Instant>,
+) -> Result<Option<Catalog>, String> {
     let row: Option<(String, String)> = shared
         .with_db(|db| {
             db.query_row(
@@ -845,13 +855,14 @@ pub(crate) fn project_of(shared: &Shared, id: &ProjectId) -> Result<Option<Proje
         return Ok(None);
     };
     let tools = tools()?;
-    let catalog = Catalog::load(&tools, Path::new(&root)).map_err(|e| e.to_string())?;
+    let catalog =
+        Catalog::load_by(&tools, Path::new(&root), deadline).map_err(|e| e.to_string())?;
     if catalog.project.git_dir != Path::new(&git_dir) {
         return Err(format!(
             "{root} is no longer in the project's repository {git_dir}"
         ));
     }
-    Ok(Some(catalog.project))
+    Ok(Some(catalog))
 }
 
 /// A stored operation.

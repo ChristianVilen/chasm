@@ -17,6 +17,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 use chasm_catalog::Tools;
 use serde::{Deserialize, Serialize};
@@ -332,10 +333,21 @@ fn commit(
 
 /// The checkpoint `reference` names, if it names one.
 pub fn load(tools: &Tools, dir: &Path, reference: &str) -> Result<Option<Checkpoint>, String> {
-    let Some(oid) = git::commit(tools, dir, reference)? else {
+    load_by(tools, dir, reference, None)
+}
+
+/// [`load`], its git stopped at `deadline` if given.
+pub fn load_by(
+    tools: &Tools,
+    dir: &Path,
+    reference: &str,
+    deadline: Option<Instant>,
+) -> Result<Option<Checkpoint>, String> {
+    let Some(oid) = git::commit_by(tools, dir, reference, deadline)? else {
         return Ok(None);
     };
-    let out = git::text(tools, dir, ["show", "-s", "--format=%T%x00%P%x00%B", &oid])?;
+    let show = ["show", "-s", "--format=%T%x00%P%x00%B", &oid];
+    let out = git::text_by(tools, dir, show, deadline)?;
     let mut fields = out.splitn(3, '\0');
     let work_tree = fields.next().unwrap_or_default().to_owned();
     let parents: Vec<&str> = fields.next().unwrap_or_default().split(' ').collect();

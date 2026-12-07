@@ -390,3 +390,35 @@ fn a_file_renamed_into_a_directory_of_its_name_has_its_own_patch() {
     }
 }
 
+/// The deadline covers the catalog load that finds the worktree, whose
+/// git is stopped once it passes.
+#[test]
+fn a_slow_catalog_load_runs_out_the_deadline() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let real = String::from_utf8(
+        std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let slow = sandbox.path("bin/slow-git");
+    write(
+        &slow,
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = worktree ] && exec sleep 30; done\nexec {} \"$@\"\n",
+            real.trim()
+        ),
+    );
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    sandbox.tools.git = slow;
+
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(300);
+    let err = changes::base(&sandbox.tools, &repo, false, deadline).unwrap_err();
+    assert!(err.contains("took too long"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}

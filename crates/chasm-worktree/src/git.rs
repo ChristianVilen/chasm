@@ -4,6 +4,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::Instant;
 
 use chasm_catalog::Tools;
 
@@ -46,7 +47,27 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    run(tools, dir, args).map(|out| String::from_utf8_lossy(&out).trim().to_owned())
+    text_by(tools, dir, args, None)
+}
+
+/// [`text`], git stopped at `deadline` if given.
+pub fn text_by<I, S>(
+    tools: &Tools,
+    dir: &Path,
+    args: I,
+    deadline: Option<Instant>,
+) -> Result<String, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = command(tools, dir);
+    cmd.args(args);
+    let output = output_by(&mut cmd, deadline)?;
+    if !output.status.success() {
+        return Err(failed(&cmd, &output));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 /// Runs git in `dir`: `Some(stdout)` on success, `None` when it exits 1
@@ -56,9 +77,23 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    maybe_by(tools, dir, args, None)
+}
+
+/// [`maybe`], git stopped at `deadline` if given.
+pub fn maybe_by<I, S>(
+    tools: &Tools,
+    dir: &Path,
+    args: I,
+    deadline: Option<Instant>,
+) -> Result<Option<String>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut cmd = command(tools, dir);
     cmd.args(args);
-    let output = output(&mut cmd)?;
+    let output = output_by(&mut cmd, deadline)?;
     match output.status.code() {
         Some(0) => Ok(Some(
             String::from_utf8_lossy(&output.stdout).trim().to_owned(),
@@ -71,6 +106,16 @@ where
 fn output(cmd: &mut Command) -> Result<Output, String> {
     cmd.output()
         .map_err(|e| format!("cannot run {}: {e}", describe(cmd)))
+}
+
+/// [`output`], git stopped at `deadline` if given.
+fn output_by(cmd: &mut Command, deadline: Option<Instant>) -> Result<Output, String> {
+    let Some(deadline) = deadline else {
+        return output(cmd);
+    };
+    chasm_catalog::proc::output_by(cmd, deadline)
+        .map_err(|e| format!("cannot run {}: {e}", describe(cmd)))?
+        .ok_or_else(|| format!("{} took too long", describe(cmd)))
 }
 
 fn failed(cmd: &Command, output: &Output) -> String {
@@ -94,7 +139,17 @@ fn describe(cmd: &Command) -> String {
 
 /// The commit `rev` names, if it names one.
 pub fn commit(tools: &Tools, dir: &Path, rev: &str) -> Result<Option<String>, String> {
-    maybe(
+    commit_by(tools, dir, rev, None)
+}
+
+/// [`commit`], git stopped at `deadline` if given.
+pub fn commit_by(
+    tools: &Tools,
+    dir: &Path,
+    rev: &str,
+    deadline: Option<Instant>,
+) -> Result<Option<String>, String> {
+    maybe_by(
         tools,
         dir,
         [
@@ -103,6 +158,7 @@ pub fn commit(tools: &Tools, dir: &Path, rev: &str) -> Result<Option<String>, St
             "--quiet",
             &format!("{rev}^{{commit}}"),
         ],
+        deadline,
     )
 }
 

@@ -10,7 +10,8 @@
 //! changes can't be shown rather than run on into the next turn's.
 //!
 //! git runs on the caller's thread, which isn't one of chasmd's own, after
-//! the database is read.
+//! the database is read. One deadline covers the whole request: the
+//! catalog load that finds the worktree, the checkpoints and the diff.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -26,7 +27,7 @@ use chasm_protocol::{
 use crate::Shared;
 use crate::checkpoints::Recorded;
 
-/// How long a fetch's git may take.
+/// How long a fetch may take.
 const DEADLINE: Duration = Duration::from_secs(20);
 
 /// The most bytes of paths one list holds: escaped for the wire, they
@@ -45,17 +46,21 @@ pub(crate) fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, Fetch
             scope,
             turns_of,
         } => {
-            let dir = checkout(shared, &tools, worktree)?;
+            let (catalog, at) = checkout(shared, worktree, deadline)?;
+            let dir = catalog.worktrees[at].path.clone();
             let listed = match turns_of {
                 Some(session) => Some((*session, turns(shared, *session)?)),
                 None => None,
             };
+            if Instant::now() >= deadline {
+                return Err(internal("reading the turns took too long".into()));
+            }
             let known = (listed.as_ref())
                 .filter(
                     |(of, _)| matches!(scope, ChangeScope::Turn { session, .. } if session == of),
                 )
                 .map(|(_, turns)| turns.as_slice());
-            let mut changes = match ends(shared, &tools, &dir, scope, known, deadline)? {
+            let mut changes = match ends(shared, &tools, (&catalog, at), scope, known, deadline)? {
                 Err(unavailable) => Changes {
                     unavailable: Some(unavailable),
                     ..Changes::default()
@@ -106,9 +111,10 @@ pub(crate) fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, Fetch
             {
                 return Err(FetchError::NotFound {});
             }
-            let dir = checkout(shared, &tools, worktree)?;
+            let (catalog, at) = checkout(shared, worktree, deadline)?;
+            let dir = catalog.worktrees[at].path.clone();
             let (from, to) =
-                ends(shared, &tools, &dir, scope, None, deadline)?.map_err(internal)?;
+                ends(shared, &tools, (&catalog, at), scope, None, deadline)?.map_err(internal)?;
             let patch = changes::patch(
                 &tools,
                 &dir,
@@ -141,20 +147,24 @@ pub(crate) fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, Fetch
     }
 }
 
-/// The worktree's directory, if it is a checkout of its project.
-fn checkout(shared: &Shared, tools: &Tools, worktree: &WorktreeRef) -> Result<PathBuf, FetchError> {
+/// The worktree's project's catalog and the worktree's place in it, if it
+/// is a checkout of its project.
+fn checkout(
+    shared: &Shared,
+    worktree: &WorktreeRef,
+    deadline: Instant,
+) -> Result<(Catalog, usize), FetchError> {
     let internal = |message: String| FetchError::Internal { message };
-    let project = crate::worktree::project_of(shared, &worktree.project)
+    let catalog = crate::worktree::catalog_of(shared, &worktree.project, Some(deadline))
         .map_err(internal)?
         .ok_or(FetchError::NotFound {})?;
-    let catalog = Catalog::load(tools, &project.root).map_err(|e| internal(e.to_string()))?;
     let dir = Path::new(&worktree.path)
         .canonicalize()
         .map_err(|_| FetchError::NotFound {})?;
-    (catalog.worktrees.iter())
-        .find(|w| w.path == dir && !w.bare)
-        .map(|w| w.path.clone())
-        .ok_or(FetchError::NotFound {})
+    let at = (catalog.worktrees.iter())
+        .position(|w| w.path == dir && !w.bare)
+        .ok_or(FetchError::NotFound {})?;
+    Ok((catalog, at))
 }
 
 /// Whether `path` names one file under the checkout: relative, with no
@@ -165,21 +175,23 @@ fn plain(path: &str) -> bool {
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
-/// Where `scope` starts and ends in the checkout at `dir`, or why it
+/// Where `scope` starts and ends in the worktree at `at` of `catalog`, or why it
 /// can't be compared. `known` is the scope's session's turns, if read.
 fn ends(
     shared: &Shared,
     tools: &Tools,
-    dir: &Path,
+    (catalog, at): (&Catalog, usize),
     scope: &ChangeScope,
     known: Option<&[Turn]>,
     deadline: Instant,
 ) -> Result<Result<(String, End), String>, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
+    let dir = &catalog.worktrees[at].path;
     match scope {
         ChangeScope::Branch {} | ChangeScope::Uncommitted {} => {
             let uncommitted = matches!(scope, ChangeScope::Uncommitted {});
-            let from = changes::base(tools, dir, uncommitted, deadline).map_err(internal)?;
+            let from =
+                changes::base_in(tools, catalog, at, uncommitted, deadline).map_err(internal)?;
             Ok(Ok((from, End::Live)))
         }
         ChangeScope::Turn { session, prompt } => {
@@ -213,7 +225,9 @@ fn ends(
                     &session.to_string(),
                     &turn.summary.prompt.to_string(),
                 );
-                match chasm_worktree::checkpoint::load(tools, top, &reference).map_err(internal)? {
+                let loaded =
+                    chasm_worktree::checkpoint::load_by(tools, top, &reference, Some(deadline));
+                match loaded.map_err(internal)? {
                     Some(checkpoint) => Ok(Ok(checkpoint.work_tree)),
                     None => reason("it was deleted".to_owned()),
                 }

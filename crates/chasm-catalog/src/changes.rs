@@ -99,14 +99,25 @@ pub fn base(
     uncommitted: bool,
     deadline: Instant,
 ) -> Result<String, String> {
-    let catalog = Catalog::load(tools, dir).map_err(|e| e.to_string())?;
+    let catalog = Catalog::load_by(tools, dir, Some(deadline)).map_err(|e| e.to_string())?;
     let dir = dir.canonicalize().map_err(|e| e.to_string())?;
     let at = (catalog.worktrees.iter())
         .position(|w| w.path == dir)
         .ok_or_else(|| format!("{} is not a worktree of its repository", dir.display()))?;
+    base_in(tools, &catalog, at, uncommitted, deadline)
+}
+
+/// [`base`] of the worktree at `at` of `catalog`, as loaded.
+pub fn base_in(
+    tools: &Tools,
+    catalog: &Catalog,
+    at: usize,
+    uncommitted: bool,
+    deadline: Instant,
+) -> Result<String, String> {
     let worktree = &catalog.worktrees[at];
     if commit(worktree).is_none() {
-        return empty_tree(tools, &dir, deadline);
+        return empty_tree(tools, &worktree.path, deadline);
     }
     let main = (!uncommitted && at > 0).then(|| &catalog.worktrees[0]);
     crate::diff::base(tools, worktree, main, deadline)

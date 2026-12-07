@@ -3,7 +3,7 @@
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt as _;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -127,6 +127,25 @@ impl Lines {
             }
         }
     }
+}
+
+/// Runs `cmd` as [`Command::output`] does, but stops its process group
+/// at `deadline`, returning `None`. Keeps at most 16 MiB of stdout and the
+/// tail of stderr.
+pub fn output_by(cmd: &mut Command, deadline: Instant) -> io::Result<Option<Output>> {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    if timeout.is_zero() {
+        return Ok(None);
+    }
+    let mut run = Run::spawn(cmd.stdin(Stdio::null()), 16 << 20)?;
+    let Some(status) = run.wait(timeout)? else {
+        return Ok(None);
+    };
+    Ok(Some(Output {
+        status,
+        stdout: std::mem::take(&mut run.stdout),
+        stderr: run.log().text.into_bytes(),
+    }))
 }
 
 impl Run {
