@@ -2,8 +2,11 @@
 //! environment, output captured.
 
 use std::ffi::OsStr;
+use std::os::fd::RawFd;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use chasm_catalog::Tools;
@@ -13,6 +16,39 @@ use chasm_catalog::Tools;
 pub fn command(tools: &Tools, dir: &Path) -> Command {
     let mut cmd = tools.command(&tools.git);
     cmd.current_dir(dir).env("LC_ALL", "C");
+    cmd
+}
+
+/// The file descriptor of the lease [`leased`] git holds, once lent.
+static LEASE: OnceLock<RawFd> = OnceLock::new();
+
+/// Has every git [`leased`] starts from now on hold open `fd`, a file
+/// this process holds a lock on, until it exits. The lock is held until
+/// the last of them has, even after this process is killed. `fd` must
+/// stay open for the life of the process; a second call is ignored.
+pub fn lend(fd: RawFd) {
+    let _ = LEASE.set(fd);
+}
+
+/// git in `dir`, as [`command`] runs it, holding the lease [`lend`]
+/// lent while it runs: for git that writes a worktree's files or index,
+/// which whoever takes the lock next waits for.
+pub fn leased(tools: &Tools, dir: &Path) -> Command {
+    let mut cmd = command(tools, dir);
+    // A daemon git started would hold the lease for good.
+    cmd.args(["-c", "core.fsmonitor=false"]);
+    if let Some(&fd) = LEASE.get() {
+        // SAFETY: fcntl is async-signal-safe, and only clears the
+        // close-on-exec flag of the child's copy of `fd`.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     cmd
 }
 
@@ -175,4 +211,42 @@ pub fn branch_exists(tools: &Tools, dir: &Path, branch: &str) -> Result<bool, St
         ],
     )?
     .is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::process::Stdio;
+
+    /// git started under the lease holds its lock after the process that
+    /// lent it let go of it, as a killed one would, until git exits.
+    #[test]
+    fn leased_git_holds_the_lock_until_it_exits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lease");
+        let lent = File::create(&path).unwrap();
+        lent.lock_shared().unwrap();
+        lend(lent.as_raw_fd());
+        let tools = Tools::inherit();
+        // Waits for its input.
+        let mut git = leased(&tools, tmp.path())
+            .args(["hash-object", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        // chasmd is gone; its git isn't.
+        drop(lent);
+        let taker = File::open(&path).unwrap();
+        assert!(matches!(
+            taker.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        git.stdin.take().unwrap().write_all(b"x").unwrap();
+        assert!(git.wait().unwrap().success());
+        taker.try_lock().unwrap();
+    }
 }

@@ -37,6 +37,7 @@ pub mod remove;
 pub mod snapshot;
 
 pub use create::{CreatePlan, CreateRequest, Source, Step};
+pub use git::lend as lend_git_lease;
 pub use hooks::{FailKind, StepCtx, StepError};
 pub use inspect::{Inspection, Token};
 pub use remove::{BranchOutcome, RemoveError, RemovePlan, RemoveStep, Removed};

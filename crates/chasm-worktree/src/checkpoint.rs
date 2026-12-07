@@ -123,7 +123,7 @@ impl Scratch {
 
     /// git at the worktree's top, through the copy.
     pub(crate) fn git(&self, tools: &Tools) -> Command {
-        let mut cmd = git::command(tools, &self.top);
+        let mut cmd = git::leased(tools, &self.top);
         cmd.env("GIT_INDEX_FILE", &self.index);
         cmd
     }
@@ -570,9 +570,12 @@ fn put(
         scratch.git(tools),
         ["read-tree", "--reset", "-u", &checkpoint.work_tree],
     )?;
-    git::run(tools, top, ["read-tree", "--reset", &checkpoint.index_tree])?;
+    git::run_with(
+        git::leased(tools, top),
+        ["read-tree", "--reset", &checkpoint.index_tree],
+    )?;
     // Fills in the stat data, so status doesn't hash every file.
-    git::maybe(tools, top, ["update-index", "-q", "--refresh"]).ok();
+    git::run_with(git::leased(tools, top), ["update-index", "-q", "--refresh"]).ok();
     Ok(())
 }
 

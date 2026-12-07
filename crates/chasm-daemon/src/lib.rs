@@ -33,6 +33,7 @@ pub mod db;
 pub mod disposition;
 pub mod fold;
 pub(crate) mod fork;
+mod git_lease;
 pub(crate) mod handover;
 mod harness;
 mod history;
@@ -300,6 +301,8 @@ impl Daemon {
     /// keeps the scheduler off; it is enabled once that is empty, which may
     /// be later, when a background attach succeeds.
     pub fn recover(&self) -> Vec<String> {
+        // Before any git recovery runs on a worktree.
+        git_lease::take(&self.shared.paths.data_dir);
         let mut errors = recovery::recover_all(&self.shared);
         errors.extend(worktree::reconcile(&self.shared));
         // Which runs ended must be known first; a start that can't tell
