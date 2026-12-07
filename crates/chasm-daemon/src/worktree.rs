@@ -747,6 +747,21 @@ fn plan(
     })))
 }
 
+/// Whether an operation runs on the worktree at `dir`, one in it, or one
+/// above it: a rewind or undo doesn't put files back there meanwhile.
+pub(crate) fn running_in(db: &Connection, dir: &Path) -> rusqlite::Result<bool> {
+    let mut stmt = db.prepare_cached(
+        "SELECT path FROM worktree_ops WHERE state = 'running' AND path IS NOT NULL",
+    )?;
+    let paths = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(paths
+        .iter()
+        .map(Path::new)
+        .any(|path| path.starts_with(dir) || dir.starts_with(path)))
+}
+
 /// Whether a setup that holds a session, unfinished, keeps the worktree
 /// at `path` until it ends.
 fn held(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
@@ -784,9 +799,9 @@ fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Resul
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(internal)?;
     decided(&tx, shared, action_id, hash)?;
-    if op.kind == WorktreeOpKind::Remove
-        && crate::rewind::stepping_in(&tx, op.path()).map_err(internal)?
-    {
+    // A rewind or undo putting files back there: a setup hook would
+    // write between its copy of the files and its restore.
+    if crate::rewind::stepping_in(&tx, op.path()).map_err(internal)? {
         let result = rejected(Rejection::WorktreeBusy {});
         command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
         tx.commit().map_err(internal)?;
@@ -1013,8 +1028,7 @@ fn resume(
         }
         // A rewind or undo putting files back there.
         Some(Ok(stored))
-            if stored.op.kind == WorktreeOpKind::Remove
-                && crate::rewind::stepping_in(&tx, stored.op.path()).map_err(internal)? =>
+            if crate::rewind::stepping_in(&tx, stored.op.path()).map_err(internal)? =>
         {
             Err(rejected(Rejection::WorktreeBusy {}))
         }

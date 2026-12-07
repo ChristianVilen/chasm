@@ -1136,7 +1136,9 @@ pub(crate) fn put_back(
             |r| r.get(0),
         )?;
         // Nothing else changes the files there meanwhile.
-        if crate::removal::fenced(&tx, Path::new(top))? {
+        if crate::removal::fenced(&tx, Path::new(top))?
+            || crate::worktree::running_in(&tx, Path::new(top))?
+        {
             return Ok(Err(Rejection::WorktreeBusy {}));
         }
         let step = Step {

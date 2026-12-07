@@ -1783,7 +1783,10 @@ fn rewind(
             now,
         )?,
         // Nothing else changes the files there meanwhile.
-        Some(files) if crate::removal::fenced(tx, &files.top)? => {
+        Some(files)
+            if crate::removal::fenced(tx, &files.top)?
+                || crate::worktree::running_in(tx, &files.top)? =>
+        {
             return Ok(rejected(Rejection::WorktreeBusy {}));
         }
         Some(files) => crate::rewind::begin(tx, action_id, &session, plan, files, now)?,

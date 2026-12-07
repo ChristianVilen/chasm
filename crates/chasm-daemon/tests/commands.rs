@@ -2049,6 +2049,49 @@ fn a_rewind_cut_short_keeps_the_files_it_found_while_it_cannot_finish() {
     assert_eq!(r.notes(), "third");
 }
 
+/// A rewind or an undo doesn't put files back in a worktree a setup runs
+/// in: its hook would write between the copy of the files and their
+/// restore.
+#[test]
+fn files_dont_go_back_while_a_worktree_operation_runs_there() {
+    let mut r = Rewinding::new(three_turns, &[]);
+    let rewind = chasm_client::new_action_id();
+    assert_eq!(r.rewind(rewind, "second"), done(None));
+    wait_until("the rewind to show", || !r.rewound().is_empty());
+    let setup = |r: &Rewinding, running: bool| {
+        let db = r.live.env.db();
+        match running {
+            true => db.execute(
+                "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+                 started_at, updated_at, path) \
+                 VALUES ('op', 'create', 'p', 'running', '{}', '{}', 0, 0, 0, ?1)",
+                [r.cwd.to_string_lossy()],
+            ),
+            false => db.execute("DELETE FROM worktree_ops", []),
+        }
+        .unwrap();
+    };
+    setup(&r, true);
+    let undo = Action::UndoRewind {
+        session: r.session,
+        rewind,
+    };
+    assert_eq!(
+        r.app.act(undo.clone()),
+        rejected(Rejection::WorktreeBusy {})
+    );
+    setup(&r, false);
+    assert_eq!(r.app.act(undo), done(None));
+    assert_eq!(r.notes(), "third");
+    wait_until("the undo to show", || r.rewound().is_empty());
+    setup(&r, true);
+    let again = r.rewind(chasm_client::new_action_id(), "second");
+    assert_eq!(again, rejected(Rejection::WorktreeBusy {}));
+    assert_eq!(r.steps(), 0);
+    assert_eq!(r.notes(), "third");
+    setup(&r, false);
+}
+
 /// An undo whose files can't be put back is refused, and leaves the
 /// rewind, the draft and the files as they were.
 #[test]
