@@ -1338,8 +1338,10 @@ fn drop_refs(tx: &Connection, top: &Path, refs: &[String]) -> rusqlite::Result<(
 }
 
 /// Deletes the refs [`drop_refs`] recorded, and their rows once they are
-/// gone; returns how many there were. Those of a worktree gone went with
-/// it. What fails is logged and tried again on the next call.
+/// gone; returns how many were deleted. Those of a worktree removed by
+/// chasm are deleted with its others ([`crate::checkpoints::forget_worktree`]);
+/// those of one gone otherwise are forgotten. What fails is logged and
+/// tried again on the next call.
 pub(crate) fn delete_dropped(shared: &Shared) -> u64 {
     let rows: rusqlite::Result<Vec<(String, String)>> = shared.with_db(|db| {
         db.prepare("SELECT top, ref FROM dropped_refs ORDER BY top")?
@@ -1359,7 +1361,8 @@ pub(crate) fn delete_dropped(shared: &Shared) -> u64 {
     }
     let mut deleted = 0;
     for (top, refs) in by_top {
-        if Path::new(&top).exists() {
+        let there = Path::new(&top).exists();
+        if there {
             let gone = crate::worktree::tools()
                 .and_then(|tools| checkpoint::delete(&tools, Path::new(&top), &refs));
             if let Err(e) = gone {
@@ -1378,7 +1381,8 @@ pub(crate) fn delete_dropped(shared: &Shared) -> u64 {
             tx.commit()
         });
         match forgotten {
-            Ok(()) => deleted += refs.len() as u64,
+            Ok(()) if there => deleted += refs.len() as u64,
+            Ok(()) => {}
             Err(e) => eprintln!("chasmd: cannot forget the refs deleted in {top}: {e}"),
         }
     }
