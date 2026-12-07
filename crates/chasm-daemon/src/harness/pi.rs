@@ -666,6 +666,8 @@ mod tests {
             session: "S",
             run: RunSeq(2),
             cwd: "/w",
+            data_dir: Path::new("/d"),
+            ask_approvals: false,
             resume: None,
             fork: false,
         };

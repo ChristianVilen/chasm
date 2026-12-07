@@ -115,7 +115,11 @@ impl Fixture {
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
         let live = Live::with_config(
             scripts,
-            &[(NAMING_BIN_ENV, leak(namer.to_string_lossy().into_owned()))],
+            &[
+                (NAMING_BIN_ENV, leak(namer.to_string_lossy().into_owned())),
+                // Codex can't start, whatever the machine has installed.
+                (chasm_codex::launch::BIN_ENV, "/nonexistent/codex"),
+            ],
             &format!(
                 "terminal: {{ shell: /bin/sh }}\nworktree: {{ hook_timeout: {timeout_ms}ms }}\n"
             ),
@@ -1389,7 +1393,7 @@ fn a_worktree_for_a_harness_that_cannot_start_is_refused() {
         ActResult::Rejected {
             reason: Rejection::HarnessUnavailable {
                 harness: chasm_model::Harness::Codex,
-                reason: "codex driver not built".into(),
+                reason: "codex is not installed (/nonexistent/codex is not an executable)".into(),
             }
         }
     );

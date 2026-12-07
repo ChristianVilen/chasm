@@ -10,6 +10,7 @@
 
 pub(crate) mod agy;
 pub(crate) mod claude;
+pub(crate) mod codex;
 pub(crate) mod demo_agy;
 pub(crate) mod pi;
 
@@ -301,6 +302,10 @@ pub(crate) struct RunCtx<'a> {
     /// own: a run opening `resume` forks it, for a harness that forks in
     /// its handshake.
     pub fork: bool,
+    /// The channel's data directory, which holds the guide bundles.
+    pub data_dir: &'a std::path::Path,
+    /// The approvals mode the run was launched with.
+    pub ask_approvals: bool,
 }
 
 /// What a run's handshake needs next.
@@ -378,10 +383,7 @@ pub(crate) fn driver(harness: Harness) -> Result<&'static dyn HarnessDriver, Una
         Harness::Agy if demo_agy::availability().is_some() => Ok(&demo_agy::DemoAgy),
         Harness::Agy => Ok(&agy::Agy),
         Harness::Pi => Ok(&pi::Pi),
-        Harness::Codex => Err(Unavailable {
-            harness,
-            reason: format!("{harness} driver not built"),
-        }),
+        Harness::Codex => Ok(&codex::Codex),
     }
 }
 

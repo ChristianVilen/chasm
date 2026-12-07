@@ -95,7 +95,22 @@ impl Harness {
                 reported_models: true,
                 approvals_mode: false,
             },
-            Self::Codex => HarnessCaps::default(),
+            Self::Codex => HarnessCaps {
+                deny_message: false,
+                question_free_text: false,
+                question_multi_select: false,
+                interrupt_turn_scoped: false,
+                steer: false,
+                stop_task: false,
+                subagent_items: false,
+                context_split: false,
+                rate_limits: false,
+                resume: true,
+                terminal_skill: true,
+                model_picker: true,
+                reported_models: true,
+                approvals_mode: true,
+            },
         }
     }
 }

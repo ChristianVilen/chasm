@@ -1128,6 +1128,8 @@ impl ChatView {
             .collect();
         let queued = (!live.queued.is_empty()).then(|| {
             let running = matches!(live.state.turn, TurnState::Running { .. });
+            // A harness that can't steer takes a prompt only between turns.
+            let sends_now = !running || self.harness().caps().steer;
             let held = self.setup_row().is_some();
             let n = live.queued.len();
             strip()
@@ -1238,7 +1240,7 @@ impl ChatView {
                         .child(act("edit", "Edit", |_, _| None))
                         // Sending again retries a resume that can't start,
                         // whichever way the prompt was queued.
-                        .when(q.mode == SendMode::Queue || blocked, |d| {
+                        .when((q.mode == SendMode::Queue && sends_now) || blocked, |d| {
                             d.child(act("send", "Send now", |session, prompt| {
                                 Some(Action::SendQueuedNow { session, prompt })
                             }))

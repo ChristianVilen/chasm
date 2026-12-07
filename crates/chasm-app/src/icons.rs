@@ -53,6 +53,7 @@ icons! {
     ChevronRight => "chevron-right.svg",
     Circle => "circle.svg",
     Claude => "claude.svg",
+    Codex => "codex.svg",
     Compact => "compact.svg",
     Dot => "dot.svg",
     File => "file.svg",

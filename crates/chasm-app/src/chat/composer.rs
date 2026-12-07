@@ -993,9 +993,11 @@ impl ChatView {
                 return;
             }
         }
-        // A steer needs a turn to land in; without one it is a prompt.
+        // A steer needs a turn to land in, and an agent that takes one;
+        // without either it is a prompt.
         let mode = match (mode, turn.running) {
             (SendMode::Steer, None) => SendMode::Queue,
+            (SendMode::Steer, Some(_)) if !self.steers() => SendMode::Queue,
             (mode, _) => mode,
         };
         let session = self.session;
@@ -1089,7 +1091,7 @@ impl ChatView {
             ))
         } else if held {
             Some(hint_text("Sends when the worktree is ready", style::wait()))
-        } else if turn.running.is_some() && !empty {
+        } else if turn.running.is_some() && !empty && self.steers() {
             Some(
                 div()
                     .flex_none()
@@ -1122,7 +1124,10 @@ impl ChatView {
                     (_, Some(n)) => {
                         SharedString::from(format!("Type your own answer to question {n}"))
                     }
-                    (Some(_), None) => "Queue a follow-up, or steer with ⌘↵".into(),
+                    (Some(_), None) if self.steers() => {
+                        "Queue a follow-up, or steer with ⌘↵".into()
+                    }
+                    (Some(_), None) => "Queue a follow-up".into(),
                     (None, None) => {
                         format!("Message {}", crate::harness::short_name(harness)).into()
                     }
@@ -1329,6 +1334,11 @@ impl ChatView {
 
     pub(super) fn harness(&self) -> Harness {
         self.facts.as_ref().map_or(Harness::Claude, |f| f.harness)
+    }
+
+    /// Whether a prompt sent while a turn runs can join it.
+    fn steers(&self) -> bool {
+        self.harness().caps().steer
     }
 
     /// Whether the agent asks before it runs commands and edits, for a

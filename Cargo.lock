@@ -2016,6 +2016,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-codex"
+version = "0.1.0"
+dependencies = [
+ "chasm-model",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "chasm-config"
 version = "0.1.0"
 dependencies = [
@@ -2046,6 +2055,7 @@ dependencies = [
  "chasm-claude",
  "chasm-claude-rpc",
  "chasm-client",
+ "chasm-codex",
  "chasm-config",
  "chasm-core",
  "chasm-history",

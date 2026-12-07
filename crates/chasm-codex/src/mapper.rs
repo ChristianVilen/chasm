@@ -1,0 +1,1394 @@
+//! One run of `codex app-server` as [`CanonicalEvent`]s.
+
+use std::collections::{HashMap, HashSet};
+
+use chasm_model::{
+    AlwaysOffer, CanonicalEvent, Delta, Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus,
+    ModelOption, RawJson, Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome,
+    RunSeq, ScopeId, SpoolFile, SpoolPos, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome,
+    UsageSnapshot,
+};
+use serde_json::Value;
+use serde_json::value::RawValue;
+
+use crate::tools::{self, Call as ToolCall};
+use crate::wire;
+
+/// The most of a tool's output a result's preview holds, in bytes.
+pub const PREVIEW_MAX: usize = 4096;
+
+/// The decision that approves every call like the one asked about for
+/// the rest of the thread, and how chasm offers it.
+pub const ACCEPT_FOR_SESSION: &str = "acceptForSession";
+const ACCEPT_FOR_SESSION_LABEL: &str = "Allow for this session";
+
+/// Decodes one run of Codex's app server: what chasm wrote to it and what
+/// it wrote back, in the order the shim observed them.
+///
+/// The events depend only on that evidence, its offsets and times, so
+/// decoding a run again from its start gives the same events and item IDs.
+/// A chasm turn is one `turn/start` chasm wrote, from that write until
+/// Codex completes the turn. Item keys:
+///
+/// - a prompt is `user:<uuid>` of the chasm action it carries;
+/// - a tool call is `tool:` Codex's item ID;
+/// - assistant text and reasoning are block 0 of Codex's item ID;
+/// - Codex's request of chasm is `req:` its run and JSON-RPC ID.
+pub struct CodexMapper {
+    run: RunSeq,
+    started: bool,
+    /// The thread last reported in `RunStarted`.
+    session: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    models: Option<Vec<ModelOption>>,
+    turns: u32,
+    turn: Option<TurnId>,
+    /// Codex's ID of the turn running, once it names it.
+    native_turn: Option<String>,
+    /// chasm's requests awaiting Codex's response, by their JSON IDs.
+    calls: HashMap<String, Call>,
+    /// The thread's token totals Codex last reported, and what they were
+    /// when the running turn started.
+    totals: Totals,
+    turn_base: Totals,
+    window: Option<u64>,
+    /// What the running turn failed with, if Codex said so before it
+    /// completed.
+    failure: Option<String>,
+    /// Assistant messages and reasoning being streamed, in the order
+    /// they started.
+    texts: Vec<Text>,
+    /// Codex's IDs of the texts it completed: what it streams of one
+    /// later changes nothing.
+    done_texts: HashSet<String>,
+    /// Tool calls by Codex's item ID.
+    tools: HashMap<String, Tool>,
+    /// Codex's requests of chasm awaiting an answer.
+    asks: Vec<RequestId>,
+}
+
+enum Call {
+    Initialize,
+    Skills,
+    Models,
+    Open,
+    Turn { turn: TurnId },
+    SetModel { model: String },
+    SetEffort { effort: String },
+    Other,
+}
+
+/// Assistant text or reasoning being streamed: one Codex item. Its chasm
+/// item opens with its first text.
+struct Text {
+    native: String,
+    open: bool,
+    reasoning: bool,
+    text: String,
+    at_ms: i64,
+    turn: Option<TurnId>,
+}
+
+struct Tool {
+    call: ToolCall,
+    done: bool,
+    /// Output Codex streamed, up to a little past what a preview holds.
+    streamed: String,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Totals {
+    input: u64,
+    cached: u64,
+    cache_write: u64,
+    output: u64,
+}
+
+/// One line being decoded: where it is and when it was read.
+struct At<'a> {
+    offset: u64,
+    bytes: &'a [u8],
+    ms: i64,
+}
+
+impl RunMapper for CodexMapper {
+    fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
+        let mut out = Vec::new();
+        match ev {
+            RunEvidence::Out {
+                offset,
+                line,
+                at_ms,
+            } => {
+                let at = At {
+                    offset,
+                    bytes: line,
+                    ms: at_ms,
+                };
+                self.out(&at, &mut out);
+            }
+            RunEvidence::In { bytes, at_ms, .. } => {
+                for line in bytes.split(|&b| b == b'\n') {
+                    if let Ok(msg) = serde_json::from_slice::<Value>(line)
+                        && msg.is_object()
+                    {
+                        self.ensure_run(None, &mut out);
+                        self.written(&msg, at_ms, &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
+        let mut out = Vec::new();
+        self.ensure_run(None, &mut out);
+        out.push(CanonicalEvent::RunEnded { outcome });
+        out
+    }
+}
+
+impl CodexMapper {
+    pub fn new(run: RunSeq) -> Self {
+        Self {
+            run,
+            started: false,
+            session: None,
+            model: None,
+            effort: None,
+            models: None,
+            turns: 0,
+            turn: None,
+            native_turn: None,
+            calls: HashMap::new(),
+            totals: Totals::default(),
+            turn_base: Totals::default(),
+            window: None,
+            failure: None,
+            texts: Vec::new(),
+            done_texts: HashSet::new(),
+            tools: HashMap::new(),
+            asks: Vec::new(),
+        }
+    }
+
+    /// A line of Codex's stdout.
+    fn out(&mut self, at: &At, out: &mut Vec<CanonicalEvent>) {
+        let text = at.bytes.strip_suffix(b"\n").unwrap_or(at.bytes);
+        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        if text.iter().all(u8::is_ascii_whitespace) {
+            return;
+        }
+        self.ensure_run(None, out);
+        let known = match serde_json::from_slice::<Value>(text) {
+            Ok(msg) if msg["method"].is_string() && msg.get("id").is_some() => {
+                self.request(&msg, at, out)
+            }
+            Ok(msg) if msg["method"].is_string() => self.notification(&msg, at, out),
+            Ok(msg) if msg.get("id").is_some() => self.response(&msg, out),
+            _ => false,
+        };
+        if !known {
+            let json = match serde_json::from_slice::<&RawValue>(text) {
+                Ok(_) => raw_json(text),
+                // Output that isn't JSON, kept as its text.
+                Err(_) => {
+                    let text = String::from_utf8_lossy(text);
+                    RawJson(serde_json::value::to_raw_value(&text).expect("a string"))
+                }
+            };
+            out.push(CanonicalEvent::Raw {
+                at: self.pos(at),
+                json,
+            });
+        }
+    }
+
+    /// A message chasm wrote to Codex: a request, or its answer to one of
+    /// Codex's.
+    fn written(&mut self, msg: &Value, at_ms: i64, out: &mut Vec<CanonicalEvent>) {
+        let Some(id) = msg.get("id").map(wire::provider_id) else {
+            return;
+        };
+        let Some(method) = msg["method"].as_str() else {
+            return self.answered(&id, msg, out);
+        };
+        let call = match method {
+            "initialize" => Call::Initialize,
+            "skills/extraRoots/set" => Call::Skills,
+            "model/list" => Call::Models,
+            "thread/start" | "thread/resume" => Call::Open,
+            "turn/start" => self.prompt(msg, at_ms, out),
+            "thread/settings/update" => {
+                let params = &msg["params"];
+                match (params["model"].as_str(), params["effort"].as_str()) {
+                    (Some(model), _) => Call::SetModel {
+                        model: model.to_owned(),
+                    },
+                    (None, Some(effort)) => Call::SetEffort {
+                        effort: effort.to_owned(),
+                    },
+                    _ => Call::Other,
+                }
+            }
+            _ => Call::Other,
+        };
+        self.calls.insert(id, call);
+    }
+
+    /// A turn chasm started: the prompt's turn.
+    fn prompt(&mut self, msg: &Value, at_ms: i64, out: &mut Vec<CanonicalEvent>) -> Call {
+        let action = wire::turn_action(msg);
+        let id = msg["id"].as_str().unwrap_or_default();
+        let turn = self.start_turn(
+            TurnCause::Prompt {
+                action,
+                message: Some(id.to_owned()),
+            },
+            out,
+        );
+        let text = msg["params"]["input"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|i| i["type"] == "text")
+            .filter_map(|i| i["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let item_id = match action {
+            Some(action) => ItemId::for_action(action),
+            None => ItemId::user(&format!("{}-{id}", self.run)),
+        };
+        out.push(CanonicalEvent::ItemCompleted {
+            item: Item {
+                id: item_id,
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: Some(turn),
+                status: ItemStatus::Complete,
+                at_ms,
+                body: ItemBody::UserMessage {
+                    attachments: Vec::new(),
+                    text,
+                    action,
+                    from: None,
+                },
+            },
+        });
+        Call::Turn { turn }
+    }
+
+    /// chasm's answer to Codex's request `id`.
+    fn answered(&mut self, id: &str, msg: &Value, out: &mut Vec<CanonicalEvent>) {
+        let how = match msg["result"]["decision"].as_str() {
+            _ if msg.get("error").is_some() => Resolution::Refused {},
+            Some("accept" | ACCEPT_FOR_SESSION) => Resolution::Approved { action: None },
+            Some(_) => Resolution::Denied {
+                action: None,
+                message: None,
+            },
+            None => Resolution::Answered { action: None },
+        };
+        self.resolve(id, how, out);
+    }
+
+    /// Codex's response to one of chasm's requests. Returns `false` for one
+    /// chasm didn't send.
+    fn response(&mut self, msg: &Value, out: &mut Vec<CanonicalEvent>) -> bool {
+        let Some(call) = self.calls.remove(&wire::provider_id(&msg["id"])) else {
+            return false;
+        };
+        let error = msg.get("error").map(|e| {
+            e["message"]
+                .as_str()
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or("Codex refused the request")
+                .to_owned()
+        });
+        let result = &msg["result"];
+        match (call, error) {
+            (Call::Initialize, None) => out.push(CanonicalEvent::Handshake {
+                stage: Handshake::Initialized {},
+            }),
+            (Call::Initialize | Call::Open, Some(e)) => self.fail(e, out),
+            (Call::Skills, Some(e)) => {
+                self.notice(format!("Codex can't load chasm's skill: {e}"), out);
+            }
+            (Call::Models, None) => self.list_models(&result["data"], out),
+            (Call::Models, Some(e)) => {
+                self.notice(format!("Codex can't list its models: {e}"), out);
+            }
+            (Call::Open, None) => self.thread(result, out),
+            (Call::Turn { turn }, None) => {
+                if self.turn == Some(turn) && self.native_turn.is_none() {
+                    self.native_turn = result["turn"]["id"].as_str().map(str::to_owned);
+                }
+            }
+            (Call::Turn { turn }, Some(e)) => {
+                if self.turn == Some(turn) {
+                    self.end_turn(TurnOutcome::Error { message: e }, out);
+                } else {
+                    self.notice(e, out);
+                }
+            }
+            (Call::SetModel { model }, None) => {
+                self.model = Some(model.clone());
+                out.push(CanonicalEvent::ModelSwitched { model });
+                out.push(CanonicalEvent::ChoiceAnswered {});
+            }
+            (Call::SetModel { model }, Some(e)) => {
+                self.notice(format!("Codex can't switch to {model}: {e}"), out);
+                out.push(CanonicalEvent::ChoiceAnswered {});
+            }
+            (Call::SetEffort { effort }, None) => {
+                self.set_effort(Some(&effort), out);
+                out.push(CanonicalEvent::ChoiceAnswered {});
+            }
+            (Call::SetEffort { effort }, Some(e)) => {
+                self.notice(format!("Codex can't reason at {effort}: {e}"), out);
+                out.push(CanonicalEvent::ChoiceAnswered {});
+            }
+            (Call::Skills, None) | (Call::Other, _) => {}
+        }
+        true
+    }
+
+    /// The thread the run opened, which readies it.
+    fn thread(&mut self, result: &Value, out: &mut Vec<CanonicalEvent>) {
+        let Some(thread) = result["thread"]["id"].as_str().filter(|s| !s.is_empty()) else {
+            return self.fail("Codex opened a thread without naming it".to_owned(), out);
+        };
+        self.ensure_run(Some(thread), out);
+        out.push(CanonicalEvent::Handshake {
+            stage: Handshake::Ready {
+                session: thread.to_owned(),
+            },
+        });
+        if let Some(model) = result["model"].as_str() {
+            self.report_model(model, out);
+        }
+        if let Some(effort) = result["reasoningEffort"].as_str() {
+            self.set_effort(Some(effort), out);
+        }
+    }
+
+    /// The run can't take prompts: `message` ends a turn of its own, so it
+    /// shows and stays with the live state.
+    fn fail(&mut self, message: String, out: &mut Vec<CanonicalEvent>) {
+        out.push(CanonicalEvent::Handshake {
+            stage: Handshake::Failed {},
+        });
+        self.ensure_turn(out);
+        self.end_turn(TurnOutcome::Error { message }, out);
+    }
+
+    /// One of Codex's notifications. Returns `false` for one chasm doesn't
+    /// know, which the caller keeps raw.
+    fn notification(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+        let params = &msg["params"];
+        // Codex tells every client of the threads it starts besides the
+        // run's own, such as the agents a turn spawns: theirs aren't the
+        // run's.
+        if let (Some(ours), Some(theirs)) = (self.session.as_deref(), params["threadId"].as_str())
+            && ours != theirs
+        {
+            return true;
+        }
+        match msg["method"].as_str().unwrap_or_default() {
+            "turn/started" => {
+                self.ensure_turn(out);
+                if self.native_turn.is_none() {
+                    self.native_turn = params["turn"]["id"].as_str().map(str::to_owned);
+                }
+            }
+            "turn/completed" => self.turn_completed(&params["turn"], out),
+            "item/started" => self.item_started(&params["item"], at, out),
+            "item/completed" => self.item_completed(&params["item"], at, out),
+            "item/agentMessage/delta" => self.delta(params, false, at, out),
+            "item/reasoning/summaryTextDelta" => self.delta(params, true, at, out),
+            "item/reasoning/summaryPartAdded" => {
+                // A new paragraph of the summary.
+                let native = params["itemId"].as_str().unwrap_or_default();
+                if let Some(ix) = self.text_ix(native)
+                    && !self.texts[ix].text.is_empty()
+                {
+                    self.push_text(ix, "\n\n", at, out);
+                }
+            }
+            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
+                let native = params["itemId"].as_str().unwrap_or_default();
+                if let Some(tool) = self.tools.get_mut(native)
+                    && tool.streamed.len() <= PREVIEW_MAX
+                {
+                    tool.streamed
+                        .push_str(params["delta"].as_str().unwrap_or_default());
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                self.usage(&params["tokenUsage"], params["turnId"].as_str(), out);
+            }
+            "thread/settings/updated" => {
+                let settings = &params["threadSettings"];
+                if let Some(model) = settings["model"].as_str()
+                    && self.model.as_deref() != Some(model)
+                {
+                    self.report_model(model, out);
+                }
+                // A null effort is the model's default.
+                if settings.get("effort").is_some() {
+                    self.set_effort(settings["effort"].as_str(), out);
+                }
+            }
+            "model/rerouted" => {
+                if let Some(model) = params["toModel"].as_str() {
+                    self.report_model(model, out);
+                }
+            }
+            "error" => {
+                // Codex retries some failures itself; the turn's end says
+                // how one it gave up on ended it.
+                if params["willRetry"] != true {
+                    self.failure = params["error"]["message"].as_str().map(str::to_owned);
+                }
+            }
+            "warning" | "guardianWarning" => {
+                if let Some(message) = params["message"].as_str().filter(|m| !m.trim().is_empty()) {
+                    self.notice(message.to_owned(), out);
+                }
+            }
+            "configWarning" => {
+                let summary = params["summary"]
+                    .as_str()
+                    .unwrap_or("Codex's config has a problem");
+                self.notice(summary.to_owned(), out);
+            }
+            "serverRequest/resolved" => {
+                // Codex settled it without chasm's answer: the turn it was
+                // for ended.
+                let id = wire::provider_id(&params["requestId"]);
+                self.resolve(&id, Resolution::Cancelled {}, out);
+            }
+            // What Codex reports that chasm reads elsewhere or has no
+            // place for: the user's own message echoed, the thread's
+            // status and name (its index file holds the name), Codex's
+            // hooks and MCP servers starting, accounts and rate limits,
+            // and the turn's diff, which its file changes carry.
+            "thread/started"
+            | "thread/status/changed"
+            | "thread/readState/changed"
+            | "thread/name/updated"
+            | "thread/goal/updated"
+            | "thread/goal/cleared"
+            | "thread/compacted"
+            | "thread/closed"
+            | "thread/archived"
+            | "thread/unarchived"
+            | "thread/environment/connected"
+            | "thread/environment/disconnected"
+            | "turn/diff/updated"
+            | "turn/plan/updated"
+            | "turn/moderationMetadata"
+            | "item/plan/delta"
+            | "item/reasoning/textDelta"
+            | "item/fileChange/patchUpdated"
+            | "item/commandExecution/terminalInteraction"
+            | "item/mcpToolCall/progress"
+            | "item/autoApprovalReview/started"
+            | "item/autoApprovalReview/completed"
+            | "hook/started"
+            | "hook/completed"
+            | "skills/changed"
+            | "mcpServer/startupStatus/updated"
+            | "account/updated"
+            | "account/rateLimits/updated"
+            | "remoteControl/status/changed"
+            | "deprecationNotice"
+            | "fs/changed"
+            | "app/list/updated" => {}
+            _ => return false,
+        }
+        true
+    }
+
+    /// Codex ended a turn.
+    fn turn_completed(&mut self, turn: &Value, out: &mut Vec<CanonicalEvent>) {
+        if self.turn.is_none() {
+            return;
+        }
+        let error = turn["error"]["message"]
+            .as_str()
+            .filter(|m| !m.trim().is_empty())
+            .map(str::to_owned);
+        let outcome = match turn["status"].as_str() {
+            Some("interrupted") => TurnOutcome::Interrupted {},
+            Some("failed") => TurnOutcome::Error {
+                message: error
+                    .or_else(|| self.failure.take())
+                    .unwrap_or_else(|| "the turn failed".to_owned()),
+            },
+            _ => match self.failure.take() {
+                Some(message) => TurnOutcome::Error { message },
+                None => TurnOutcome::Completed {},
+            },
+        };
+        self.end_turn(outcome, out);
+    }
+
+    fn item_started(&mut self, item: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+        let Some(native) = item["id"].as_str() else {
+            return;
+        };
+        match item["type"].as_str().unwrap_or_default() {
+            kind @ ("agentMessage" | "reasoning") => {
+                let ix = self.text(native, kind == "reasoning", at, out);
+                if let Some(text) = item["text"].as_str().filter(|t| !t.is_empty()) {
+                    self.push_text(ix, text, at, out);
+                }
+            }
+            _ => {
+                if let Some(call) = tools::call(item) {
+                    self.tool_start(native, call, at, out);
+                }
+            }
+        }
+    }
+
+    fn item_completed(&mut self, item: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+        let Some(native) = item["id"].as_str() else {
+            return;
+        };
+        match item["type"].as_str().unwrap_or_default() {
+            "agentMessage" => {
+                let text = item["text"].as_str().unwrap_or_default();
+                self.complete_text(native, false, text, at, out);
+            }
+            "reasoning" => {
+                let joined = |key: &str| {
+                    item[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
+                };
+                let summary = joined("summary");
+                let text = if summary.is_empty() {
+                    joined("content")
+                } else {
+                    summary
+                };
+                self.complete_text(native, true, &text, at, out);
+            }
+            "contextCompaction" => out.push(CanonicalEvent::Compacted {
+                pre_tokens: None,
+                post_tokens: None,
+            }),
+            _ => {
+                if let Some(call) = tools::call(item) {
+                    self.tool_end(native, call, item, at, out);
+                }
+            }
+        }
+    }
+
+    /// The index of the text Codex streams as item `native`, started at
+    /// `at` if it isn't yet.
+    fn text(
+        &mut self,
+        native: &str,
+        reasoning: bool,
+        at: &At,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> usize {
+        if let Some(ix) = self.text_ix(native) {
+            return ix;
+        }
+        self.ensure_turn(out);
+        self.texts.push(Text {
+            native: native.to_owned(),
+            open: false,
+            reasoning,
+            text: String::new(),
+            at_ms: at.ms,
+            turn: self.turn,
+        });
+        self.texts.len() - 1
+    }
+
+    fn text_ix(&self, native: &str) -> Option<usize> {
+        self.texts.iter().position(|t| t.native == native)
+    }
+
+    /// A streamed part of an item's text.
+    fn delta(&mut self, params: &Value, reasoning: bool, at: &At, out: &mut Vec<CanonicalEvent>) {
+        let (Some(native), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str())
+        else {
+            return;
+        };
+        if delta.is_empty() || self.done_texts.contains(native) {
+            return;
+        }
+        let ix = self.text(native, reasoning, at, out);
+        self.push_text(ix, delta, at, out);
+    }
+
+    /// Appends `delta` to text `ix`, opening its item first if it has
+    /// none.
+    fn push_text(&mut self, ix: usize, delta: &str, at: &At, out: &mut Vec<CanonicalEvent>) {
+        let id = self.open_text(ix, at, out);
+        self.texts[ix].text.push_str(delta);
+        out.push(CanonicalEvent::ItemDelta {
+            id,
+            delta: Delta::Text {
+                text: delta.to_owned(),
+            },
+        });
+    }
+
+    fn open_text(&mut self, ix: usize, at: &At, out: &mut Vec<CanonicalEvent>) -> ItemId {
+        let run = self.run;
+        let text = &mut self.texts[ix];
+        let id = ItemId::message_block(run, &text.native, 0);
+        if !text.open {
+            text.open = true;
+            text.at_ms = at.ms;
+            out.push(CanonicalEvent::ItemStarted {
+                id: id.clone(),
+                kind: if text.reasoning {
+                    ItemKind::Reasoning {}
+                } else {
+                    ItemKind::AssistantText {}
+                },
+                scope: ScopeId::Main {},
+                parent: None,
+            });
+        }
+        id
+    }
+
+    /// Codex's final text of item `native`, which settles it.
+    fn complete_text(
+        &mut self,
+        native: &str,
+        reasoning: bool,
+        text: &str,
+        at: &At,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        if !self.done_texts.insert(native.to_owned()) {
+            return;
+        }
+        let ix = self.text(native, reasoning, at, out);
+        if !text.is_empty() {
+            self.open_text(ix, at, out);
+            self.texts[ix].text = text.to_owned();
+        }
+        let text = self.texts.remove(ix);
+        complete_text(self.run, text, ItemStatus::Complete, out);
+    }
+
+    /// Completes the texts being streamed.
+    fn flush_text(&mut self, status: ItemStatus, out: &mut Vec<CanonicalEvent>) {
+        for text in std::mem::take(&mut self.texts) {
+            complete_text(self.run, text, status, out);
+        }
+    }
+
+    /// A tool call starts.
+    fn tool_start(&mut self, native: &str, call: ToolCall, at: &At, out: &mut Vec<CanonicalEvent>) {
+        if self.tools.contains_key(native) {
+            return;
+        }
+        self.ensure_turn(out);
+        let id = ItemId::tool(self.run, native);
+        let body = ItemBody::ToolCall {
+            tool: call.kind,
+            name: call.name.clone(),
+            input: call.input.clone(),
+            result: None,
+        };
+        out.push(CanonicalEvent::ItemStarted {
+            id: id.clone(),
+            kind: body.kind(),
+            scope: ScopeId::Main {},
+            parent: None,
+        });
+        out.push(CanonicalEvent::ItemCompleted {
+            item: Item {
+                id,
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: self.turn,
+                status: ItemStatus::Complete,
+                at_ms: at.ms,
+                body,
+            },
+        });
+        self.tools.insert(
+            native.to_owned(),
+            Tool {
+                call,
+                done: false,
+                streamed: String::new(),
+            },
+        );
+    }
+
+    /// A tool call ended: its input as Codex last described it, and its
+    /// result.
+    fn tool_end(
+        &mut self,
+        native: &str,
+        call: ToolCall,
+        item: &Value,
+        at: &At,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        if !self.tools.contains_key(native) {
+            self.tool_start(native, call.clone(), at, out);
+        }
+        let tool = self.tools.get_mut(native).expect("started above");
+        if tool.done {
+            return;
+        }
+        tool.done = true;
+        let turn = self.turn;
+        if tool.call != call {
+            tool.call = call.clone();
+            out.push(CanonicalEvent::ItemCompleted {
+                item: Item {
+                    id: ItemId::tool(self.run, native),
+                    scope: ScopeId::Main {},
+                    parent: None,
+                    turn,
+                    status: ItemStatus::Complete,
+                    at_ms: at.ms,
+                    body: ItemBody::ToolCall {
+                        tool: call.kind,
+                        name: call.name,
+                        input: call.input,
+                        result: None,
+                    },
+                },
+            });
+        }
+        let streamed = std::mem::take(&mut tool.streamed);
+        let ended = tools::outcome(item, &streamed);
+        let (preview, cut) = preview(&ended.output);
+        let whole = tools::whole(item);
+        out.push(CanonicalEvent::ItemResult {
+            id: ItemId::tool(self.run, native),
+            result: ToolResult {
+                outcome: ended.outcome,
+                preview: preview.to_owned(),
+                full: (cut && whole).then(|| self.pos(at)),
+                patch: ended.patch,
+            },
+        });
+    }
+
+    /// One of Codex's requests of chasm. Returns `false` for one without
+    /// an ID chasm can answer.
+    fn request(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+        let id = &msg["id"];
+        if !(id.is_string() || id.is_number()) {
+            return false;
+        }
+        let params = &msg["params"];
+        let method = msg["method"].as_str().unwrap_or_default();
+        let item = params["itemId"].as_str();
+        let always = || AlwaysOffer::Option {
+            option_id: ACCEPT_FOR_SESSION.to_owned(),
+            label: ACCEPT_FOR_SESSION_LABEL.to_owned(),
+            warning: None,
+        };
+        let req = match method {
+            "item/commandExecution/requestApproval" => {
+                let offered = match params["availableDecisions"].as_array() {
+                    Some(decisions) => decisions.iter().any(|d| d == ACCEPT_FOR_SESSION),
+                    None => true,
+                };
+                // Network access and wider permissions show whole, as
+                // what the card asks besides a command.
+                let (tool, mut input) = if let Some(network) = params
+                    .get("networkApprovalContext")
+                    .filter(|n| n.is_object())
+                {
+                    ("Network".to_owned(), network.clone())
+                } else {
+                    let mut input = serde_json::json!({
+                        "command": tools::script(params["command"].as_str().unwrap_or_default()),
+                        "cwd": params["cwd"],
+                    });
+                    match params.get("additionalPermissions").filter(|p| !p.is_null()) {
+                        Some(more) => {
+                            input["additionalPermissions"] = more.clone();
+                            ("Shell".to_owned(), input)
+                        }
+                        None => ("Bash".to_owned(), input),
+                    }
+                };
+                if let Some(reason) = params["reason"].as_str() {
+                    input["reason"] = reason.into();
+                }
+                Request::Approval {
+                    tool,
+                    input,
+                    item: item.map(|i| ItemId::tool(self.run, i)),
+                    always: offered.then(always),
+                    options: None,
+                }
+            }
+            "item/fileChange/requestApproval" => {
+                let call = item.and_then(|i| self.tools.get(i)).map(|t| t.call.clone());
+                let (tool, mut input) = match call {
+                    Some(call) => (call.name, call.input),
+                    None => ("Edit".to_owned(), serde_json::json!({})),
+                };
+                if let Some(reason) = params["reason"].as_str() {
+                    input["reason"] = reason.into();
+                }
+                Request::Approval {
+                    tool,
+                    input,
+                    item: item.map(|i| ItemId::tool(self.run, i)),
+                    always: Some(always()),
+                    options: None,
+                }
+            }
+            _ => Request::Unsupported {
+                subtype: method.to_owned(),
+                raw: raw_json(at.bytes),
+            },
+        };
+        let req_id = RequestId {
+            run: self.run,
+            provider: wire::provider_id(id),
+        };
+        out.push(CanonicalEvent::RequestOpened {
+            id: req_id.clone(),
+            req,
+        });
+        self.asks.push(req_id);
+        true
+    }
+
+    fn resolve(&mut self, provider: &str, how: Resolution, out: &mut Vec<CanonicalEvent>) {
+        if let Some(ix) = self.asks.iter().position(|r| r.provider == provider) {
+            let id = self.asks.remove(ix);
+            out.push(CanonicalEvent::RequestResolved { id, how });
+        }
+    }
+
+    /// Remembers the models Codex listed, and reports them.
+    fn list_models(&mut self, data: &Value, out: &mut Vec<CanonicalEvent>) {
+        let listed: Vec<ModelOption> = data
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["hidden"] != true)
+            .filter_map(|m| {
+                let id = m["model"].as_str().or(m["id"].as_str())?;
+                Some(ModelOption {
+                    id: id.to_owned(),
+                    name: m["displayName"]
+                        .as_str()
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or(id)
+                        .to_owned(),
+                    provider: None,
+                    efforts: m["supportedReasoningEfforts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e["reasoningEffort"].as_str())
+                        .map(str::to_owned)
+                        .collect(),
+                })
+            })
+            .collect();
+        if self.models.as_ref() != Some(&listed) {
+            self.models = Some(listed.clone());
+            out.push(CanonicalEvent::Models { models: listed });
+        }
+    }
+
+    /// Reports the model the thread runs on.
+    fn report_model(&mut self, model: &str, out: &mut Vec<CanonicalEvent>) {
+        self.model = Some(model.to_owned());
+        out.push(CanonicalEvent::Context {
+            model: Some(model.to_owned()),
+            tokens: None,
+            window: None,
+        });
+    }
+
+    fn set_effort(&mut self, effort: Option<&str>, out: &mut Vec<CanonicalEvent>) {
+        if self.effort.as_deref() != effort {
+            self.effort = effort.map(str::to_owned);
+            out.push(CanonicalEvent::Effort {
+                effort: self.effort.clone(),
+            });
+        }
+    }
+
+    /// The thread's token use: the turn's share of its totals, and how
+    /// full the context is after its last model call.
+    /// Totals for another turn than the running one, such as those a
+    /// resumed thread reports of its last, count before the running one.
+    fn usage(&mut self, usage: &Value, for_turn: Option<&str>, out: &mut Vec<CanonicalEvent>) {
+        let n = |part: &str, key: &str| usage[part][key].as_u64().unwrap_or(0);
+        self.totals = Totals {
+            input: n("total", "inputTokens"),
+            cached: n("total", "cachedInputTokens"),
+            cache_write: n("total", "cacheWriteInputTokens"),
+            output: n("total", "outputTokens"),
+        };
+        if let Some(window) = usage["modelContextWindow"].as_u64() {
+            self.window = Some(window);
+        }
+        let ours = match (for_turn, self.native_turn.as_deref()) {
+            (Some(theirs), ours) => ours == Some(theirs),
+            (None, _) => true,
+        };
+        if self.turn.is_some() && !ours {
+            self.turn_base = self.totals;
+        } else if self.turn.is_some() {
+            let (now, base) = (self.totals, self.turn_base);
+            let input = now.input.saturating_sub(base.input);
+            let cached = now.cached.saturating_sub(base.cached);
+            out.push(CanonicalEvent::Usage {
+                usage: UsageSnapshot {
+                    // Codex counts cached input in its input.
+                    input_tokens: input.saturating_sub(cached),
+                    output_tokens: now.output.saturating_sub(base.output),
+                    cache_read_tokens: cached,
+                    cache_creation_tokens: now.cache_write.saturating_sub(base.cache_write),
+                    context_window: self.window,
+                    cost_usd: None,
+                },
+            });
+        }
+        let last = n("last", "totalTokens");
+        if last > 0 {
+            out.push(CanonicalEvent::Context {
+                model: None,
+                tokens: Some(last),
+                window: self.window,
+            });
+        }
+    }
+
+    /// An error notice of what went wrong, in the running turn if any.
+    fn notice(&mut self, message: String, out: &mut Vec<CanonicalEvent>) {
+        out.push(CanonicalEvent::AgentError { message });
+    }
+
+    /// Emits `RunStarted` before the run's first event, and again once
+    /// Codex names its thread.
+    fn ensure_run(&mut self, session: Option<&str>, out: &mut Vec<CanonicalEvent>) {
+        let session = session.filter(|s| !s.is_empty() && self.session.as_deref() != Some(*s));
+        if self.started && session.is_none() {
+            return;
+        }
+        self.started = true;
+        if let Some(session) = session {
+            self.session = Some(session.to_owned());
+        }
+        out.push(CanonicalEvent::RunStarted {
+            run: self.run,
+            provider_session: session.map(str::to_owned),
+            resumed_from: None,
+        });
+    }
+
+    /// Starts a turn for output that arrives with none running: Codex went
+    /// on by itself.
+    fn ensure_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
+        if self.turn.is_none() {
+            self.start_turn(TurnCause::Resume {}, out);
+        }
+    }
+
+    fn start_turn(&mut self, cause: TurnCause, out: &mut Vec<CanonicalEvent>) -> TurnId {
+        if self.turn.is_some() {
+            // Codex queues a turn started while one runs; the one running
+            // gives way to it in chasm's view.
+            self.end_turn(TurnOutcome::Completed {}, out);
+        }
+        self.turns += 1;
+        let turn = TurnId {
+            run: self.run,
+            n: self.turns,
+        };
+        self.turn = Some(turn);
+        self.native_turn = None;
+        self.turn_base = self.totals;
+        self.failure = None;
+        out.push(CanonicalEvent::TurnStarted { turn, cause });
+        turn
+    }
+
+    /// Ends the running turn as `outcome`. A tool still running won't
+    /// report.
+    fn end_turn(&mut self, outcome: TurnOutcome, out: &mut Vec<CanonicalEvent>) {
+        let status = match outcome {
+            TurnOutcome::Interrupted {} => ItemStatus::Interrupted,
+            _ => ItemStatus::Complete,
+        };
+        self.flush_text(status, out);
+        let mut open: Vec<(&String, &mut Tool)> =
+            self.tools.iter_mut().filter(|(_, t)| !t.done).collect();
+        open.sort_by_key(|(id, _)| id.as_str());
+        for (native, tool) in open {
+            tool.done = true;
+            out.push(CanonicalEvent::ItemResult {
+                id: ItemId::tool(self.run, native),
+                result: ToolResult {
+                    outcome: ToolOutcome::Interrupted,
+                    preview: String::new(),
+                    full: None,
+                    patch: Vec::new(),
+                },
+            });
+        }
+        // A turn's tools end with it.
+        self.tools.clear();
+        if let Some(turn) = self.turn.take() {
+            out.push(CanonicalEvent::TurnEnded { turn, outcome });
+        }
+        self.native_turn = None;
+        self.failure = None;
+    }
+
+    fn pos(&self, at: &At) -> SpoolPos {
+        SpoolPos {
+            run: self.run,
+            file: SpoolFile::Out,
+            offset: at.offset,
+            len: at.bytes.len() as u64,
+        }
+    }
+}
+
+/// Completes a streamed text that has an item.
+fn complete_text(run: RunSeq, text: Text, status: ItemStatus, out: &mut Vec<CanonicalEvent>) {
+    if !text.open {
+        return;
+    }
+    let body = if text.reasoning {
+        ItemBody::Reasoning { text: text.text }
+    } else {
+        ItemBody::AssistantText {
+            text: text.text,
+            resume_at: None,
+        }
+    };
+    out.push(CanonicalEvent::ItemCompleted {
+        item: Item {
+            id: ItemId::message_block(run, &text.native, 0),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: text.turn,
+            status,
+            at_ms: text.at_ms,
+            body,
+        },
+    });
+}
+
+/// The start of `text`, at most [`PREVIEW_MAX`] bytes, and whether it was
+/// cut.
+fn preview(text: &str) -> (&str, bool) {
+    if text.len() <= PREVIEW_MAX {
+        return (text, false);
+    }
+    let end = (0..=PREVIEW_MAX)
+        .rev()
+        .find(|&i| text.is_char_boundary(i))
+        .unwrap_or(0);
+    (&text[..end], true)
+}
+
+/// The exact text of a JSON line, without its line ending.
+fn raw_json(line: &[u8]) -> RawJson {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let text = String::from_utf8(line.to_vec()).expect("serde_json parsed it, so it is UTF-8");
+    RawJson(RawValue::from_string(text).expect("serde_json parsed it"))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Feeds `steps`, each chasm's write (`true`) or Codex's line, and
+    /// gives every event.
+    fn feed(steps: &[(bool, Value)]) -> Vec<CanonicalEvent> {
+        let mut mapper = CodexMapper::new(RunSeq(1));
+        let mut events = Vec::new();
+        for (ix, (written, msg)) in steps.iter().enumerate() {
+            let line = format!("{msg}\n");
+            let ev = if *written {
+                RunEvidence::In {
+                    req_id: ix as u128,
+                    bytes: line.as_bytes(),
+                    at_ms: ix as i64,
+                }
+            } else {
+                RunEvidence::Out {
+                    offset: ix as u64 * 1000,
+                    line: line.as_bytes(),
+                    at_ms: ix as i64,
+                }
+            };
+            events.extend(mapper.evidence(ev));
+        }
+        events
+    }
+
+    fn turn_start(id: &str) -> (bool, Value) {
+        (
+            true,
+            json!({"id": id, "method": "turn/start", "params": {"threadId": "T", "input": [{"type": "text", "text": "hi"}]}}),
+        )
+    }
+
+    fn ends(events: &[CanonicalEvent]) -> Vec<TurnOutcome> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::TurnEnded { outcome, .. } => Some(outcome.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// chasm opening thread `T`, and Codex's answer.
+    fn opened() -> [(bool, Value); 2] {
+        [
+            (
+                true,
+                json!({"id": "o", "method": "thread/start", "params": {"cwd": "/w"}}),
+            ),
+            (
+                false,
+                json!({"id": "o", "result": {"thread": {"id": "T"}, "model": "m", "reasoningEffort": "high"}}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn another_thread_s_turn_leaves_the_run_s_running() {
+        let mut steps = opened().to_vec();
+        steps.extend([
+            turn_start("a"),
+            (
+                false,
+                json!({"method": "turn/completed", "params": {"threadId": "child", "turn": {"id": "c", "status": "completed"}}}),
+            ),
+        ]);
+        assert!(ends(&feed(&steps)).is_empty());
+        steps.push((
+            false,
+            json!({"method": "turn/completed", "params": {"threadId": "T", "turn": {"id": "t", "status": "completed"}}}),
+        ));
+        assert_eq!(ends(&feed(&steps)), [TurnOutcome::Completed {}]);
+    }
+
+    #[test]
+    fn a_null_effort_is_the_default() {
+        let mut steps = opened().to_vec();
+        steps.push((
+            false,
+            json!({"method": "thread/settings/updated", "params": {"threadId": "T", "threadSettings": {"model": "m", "effort": null}}}),
+        ));
+        let efforts: Vec<_> = feed(&steps)
+            .into_iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::Effort { effort } => Some(effort),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(efforts, [Some("high".to_owned()), None]);
+    }
+
+    #[test]
+    fn a_network_approval_shows_where_it_goes() {
+        let events = feed(&[
+            turn_start("a"),
+            (
+                false,
+                json!({"id": 7, "method": "item/commandExecution/requestApproval", "params": {
+                    "threadId": "T", "turnId": "t", "itemId": "i",
+                    "networkApprovalContext": {"host": "example.com", "protocol": "https"},
+                    "availableDecisions": ["accept", "acceptForSession", "cancel"]}}),
+            ),
+        ]);
+        let req = events.iter().find_map(|e| match e {
+            CanonicalEvent::RequestOpened { req, .. } => Some(req.clone()),
+            _ => None,
+        });
+        let Some(Request::Approval {
+            tool,
+            input,
+            always,
+            ..
+        }) = req
+        else {
+            panic!("an approval");
+        };
+        assert_eq!(tool, "Network");
+        assert_eq!(input["host"], "example.com");
+        assert!(always.is_some());
+    }
+
+    #[test]
+    fn a_refused_turn_ends_with_codex_s_error() {
+        let events = feed(&[
+            turn_start("a"),
+            (
+                false,
+                json!({"id": "a", "error": {"code": -32600, "message": "thread not found"}}),
+            ),
+        ]);
+        assert_eq!(
+            ends(&events),
+            [TurnOutcome::Error {
+                message: "thread not found".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_failed_turn_carries_the_error_codex_gave_up_on() {
+        let events = feed(&[
+            turn_start("a"),
+            (
+                false,
+                json!({"method": "error", "params": {"error": {"message": "retrying"}, "willRetry": true}}),
+            ),
+            (
+                false,
+                json!({"method": "error", "params": {"error": {"message": "429 too many"}, "willRetry": false}}),
+            ),
+            (
+                false,
+                json!({"method": "turn/completed", "params": {"turn": {"id": "t", "status": "failed", "error": null}}}),
+            ),
+        ]);
+        assert_eq!(
+            ends(&events),
+            [TurnOutcome::Error {
+                message: "429 too many".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_request_codex_withdrew_is_cancelled_and_an_answered_one_resolved() {
+        let ask = |id: i64| {
+            (
+                false,
+                json!({"id": id, "method": "item/commandExecution/requestApproval", "params": {"itemId": "x", "command": "ls", "cwd": "/w"}}),
+            )
+        };
+        let events = feed(&[
+            turn_start("a"),
+            ask(0),
+            (true, json!({"id": 0, "result": {"decision": "decline"}})),
+            ask(1),
+            (
+                false,
+                json!({"method": "serverRequest/resolved", "params": {"requestId": 1}}),
+            ),
+        ]);
+        let how: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::RequestResolved { id, how } => {
+                    Some((id.provider.clone(), how.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            how,
+            [
+                (
+                    "0".to_owned(),
+                    Resolution::Denied {
+                        action: None,
+                        message: None
+                    }
+                ),
+                ("1".to_owned(), Resolution::Cancelled {}),
+            ]
+        );
+    }
+
+    #[test]
+    fn usage_is_the_turn_s_share_of_the_thread_s() {
+        let usage = |input: u64, cached: u64, output: u64| {
+            (
+                false,
+                json!({"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {
+                    "total": {"inputTokens": input, "cachedInputTokens": cached, "cacheWriteInputTokens": 0, "outputTokens": output, "totalTokens": input + output},
+                    "last": {"totalTokens": 50},
+                    "modelContextWindow": 1000}}}),
+            )
+        };
+        let events = feed(&[usage(100, 40, 10), turn_start("a"), usage(160, 70, 15)]);
+        let last = events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                CanonicalEvent::Usage { usage } => Some(usage.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (
+                last.input_tokens,
+                last.cache_read_tokens,
+                last.output_tokens
+            ),
+            (30, 30, 5)
+        );
+        assert_eq!(last.context_window, Some(1000));
+    }
+
+    #[test]
+    fn another_turn_s_usage_counts_before_the_running_one() {
+        let usage = |turn: &str, input: u64| {
+            (
+                false,
+                json!({"method": "thread/tokenUsage/updated", "params": {"turnId": turn, "tokenUsage": {
+                    "total": {"inputTokens": input, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0, "totalTokens": input},
+                    "last": {"totalTokens": 0}}}}),
+            )
+        };
+        let events = feed(&[
+            turn_start("a"),
+            usage("old", 900),
+            (
+                false,
+                json!({"method": "turn/started", "params": {"turn": {"id": "new"}}}),
+            ),
+            usage("new", 950),
+        ]);
+        let inputs: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::Usage { usage } => Some(usage.input_tokens),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inputs, [50]);
+    }
+}

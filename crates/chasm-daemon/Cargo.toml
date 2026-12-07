@@ -11,6 +11,7 @@ license.workspace = true
 chasm-acp = { path = "../chasm-acp" }
 chasm-agy = { path = "../chasm-agy" }
 chasm-pi = { path = "../chasm-pi" }
+chasm-codex = { path = "../chasm-codex" }
 chasm-build = { path = "../chasm-build" }
 chasm-catalog = { path = "../chasm-catalog" }
 chasm-claude = { path = "../chasm-claude" }

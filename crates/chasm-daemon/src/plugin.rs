@@ -10,6 +10,9 @@
 //!   whose `.agents/skills` agy reads.
 //! - Pi loads [`PI`] with `--skill`, which loads each skill in the
 //!   directory besides the user's own.
+//! - Codex loads [`CODEX`]'s `skills` directory as an extra skills root,
+//!   which chasm sets over its app-server connection
+//!   (`skills/extraRoots/set`), besides the user's own skills.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -58,6 +61,14 @@ pub const AGY: Bundle = Bundle {
 pub const PI: Bundle = Bundle {
     dir: "pi-guide",
     what: "Pi's chasm skill",
+    skills: "skills",
+    files: &[("skills/chasm/SKILL.md", crate::skill::SKILL_MD)],
+};
+
+/// Codex's directory of skills.
+pub const CODEX: Bundle = Bundle {
+    dir: "codex-guide",
+    what: "Codex's chasm skill",
     skills: "skills",
     files: &[("skills/chasm/SKILL.md", crate::skill::SKILL_MD)],
 };

@@ -2316,11 +2316,12 @@ fn only_a_recorded_new_session_keeps_a_directory() {
     assert_eq!(dirs(), [session.to_string()]);
 }
 
-/// A session of a harness chasmd has no driver for is refused before
-/// anything is made for it, whether allocated or started at once.
+/// A session of a harness chasmd can't start is refused before anything
+/// is made for it, whether allocated or started at once.
 #[test]
-fn a_harness_without_a_driver_gets_no_session() {
-    let live = Live::new(&[]);
+fn a_harness_that_cannot_start_gets_no_session() {
+    const NOT_INSTALLED: &str = "codex is not installed (/nonexistent/codex is not an executable)";
+    let live = Live::with_vars(&[], &[(chasm_codex::launch::BIN_ENV, "/nonexistent/codex")]);
     let mut app = App::new(&live);
     let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
     let cwd = project(&live);
@@ -2337,7 +2338,7 @@ fn a_harness_without_a_driver_gets_no_session() {
         ActResult::Rejected {
             reason: Rejection::HarnessUnavailable {
                 harness: chasm_model::Harness::Codex,
-                reason: "codex driver not built".into(),
+                reason: NOT_INSTALLED.into(),
             }
         }
     );
@@ -2348,7 +2349,7 @@ fn a_harness_without_a_driver_gets_no_session() {
     });
     assert_eq!(
         started,
-        chasm_daemon::ctl::Response::Error("codex driver not built".into())
+        chasm_daemon::ctl::Response::Error(NOT_INSTALLED.into())
     );
     assert!(
         fs::read_dir(&sessions).map_or(true, |mut d| d.next().is_none()),

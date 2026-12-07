@@ -1,0 +1,485 @@
+//! Codex sessions end to end: a real chasmd whose Codex runs are fake-codex
+//! playing `chasm_codex`'s scenarios and recordings, driven as the app
+//! drives them.
+
+mod support;
+
+use std::fs;
+use std::path::PathBuf;
+
+use chasm_codex::scenario;
+use chasm_daemon::ctl::{self, Request as Ctl, Response};
+use chasm_model::{
+    ActionId, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState, SessionId, ToolKind,
+    ToolOutcome, TurnState,
+};
+use chasm_protocol::{ActResult, Action, Created, Rejection, SendMode};
+use chasm_run::session_dir::{self, IN_LOG, InRecord};
+use serde_json::Value;
+use support::app::App;
+use support::live::{Live, now_ns};
+use support::wait_until;
+
+/// The thread `session`'s and `resume`'s scripts open.
+const THREAD: &str = "01a24df0-4e49-7532-a01e-c4730af5d480";
+
+fn scripts(name: &str) -> Vec<String> {
+    scenario::scripts(name).unwrap()
+}
+
+fn project(live: &Live) -> PathBuf {
+    let cwd = live.env.home.path().join(format!("proj-{}", now_ns()));
+    fs::create_dir(&cwd).unwrap();
+    cwd
+}
+
+fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
+    let cwd = project(live);
+    match app.act(Action::NewSession {
+        harness: Harness::Codex,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        fork: false,
+        ask_approvals,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    }
+}
+
+fn send_as(app: &mut App, session: SessionId, text: &str, mode: SendMode) -> ActionId {
+    let id = chasm_client::new_action_id();
+    let action = Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: text.into(),
+        mode,
+        consumes_draft_rev: None,
+        from: None,
+    };
+    assert!(
+        matches!(app.act_as(id, action), ActResult::Done { .. }),
+        "the send is taken"
+    );
+    id
+}
+
+fn send(app: &mut App, session: SessionId, text: &str) -> ActionId {
+    send_as(app, session, text, SendMode::Queue)
+}
+
+fn done(result: ActResult) {
+    assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+}
+
+fn wait_turn(live: &Live, session: &str, run: RunSeq, n: u32) {
+    wait_until(&format!("turn {n} of run {run} to end"), || {
+        let state = live.live_state(session);
+        state.turn == TurnState::Idle {}
+            && state.last_turn.is_some_and(|t| t.run == run && t.n >= n)
+    });
+}
+
+fn wait_request(live: &Live, session: &str) -> chasm_model::OpenRequest {
+    wait_until("a request", || {
+        !live.live_state(session).open_requests.is_empty()
+    });
+    live.live_state(session).open_requests[0].clone()
+}
+
+/// The JSON chasm wrote to the run, in order, each with how much of
+/// Codex's output there was as it was written.
+fn accepted(live: &Live, session: &str, run: &str) -> Vec<(u64, Value)> {
+    let log = live.dir(session, run).join(IN_LOG);
+    session_dir::scan_log::<InRecord>(&log)
+        .unwrap()
+        .records
+        .into_iter()
+        .filter_map(|r| match r {
+            InRecord::Accepted {
+                payload,
+                out_offset,
+                ..
+            } => Some((out_offset, payload)),
+            _ => None,
+        })
+        // A write may hold more than one message.
+        .flat_map(|(at, payload)| {
+            payload
+                .split(|b| *b == b'\n')
+                .filter(|l| !l.is_empty())
+                .map(|l| (at, serde_json::from_slice::<Value>(l).unwrap()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn written(live: &Live, session: &str, run: &str) -> Vec<Value> {
+    accepted(live, session, run)
+        .into_iter()
+        .map(|(_, w)| w)
+        .collect()
+}
+
+/// The methods of what chasm wrote, a reply to Codex as `reply`.
+fn methods(writes: &[Value]) -> Vec<String> {
+    writes
+        .iter()
+        .map(|w| w["method"].as_str().unwrap_or("reply").to_owned())
+        .collect()
+}
+
+/// Where Codex's output holds the line `pred` picks, from its end.
+fn out_end(live: &Live, session: &str, run: &str, pred: impl Fn(&Value) -> bool) -> u64 {
+    let out = fs::read(live.dir(session, run).join(session_dir::OUT)).unwrap();
+    let mut end = 0;
+    for line in out.split_inclusive(|b| *b == b'\n') {
+        end += line.len() as u64;
+        if let Ok(msg) = serde_json::from_slice::<Value>(line)
+            && pred(&msg)
+        {
+            return end;
+        }
+    }
+    panic!("no such line from Codex")
+}
+
+fn texts(items: &[(u64, Item)]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .filter_map(|(_, item)| match &item.body {
+            ItemBody::UserMessage { text, .. } => Some(("user".into(), text.clone())),
+            ItemBody::AssistantText { text, .. } => Some(("agent".into(), text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn args(live: &Live, n: usize) -> Vec<String> {
+    live.codex_record(n)["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A session that asks for approvals runs Codex read-only and on request:
+/// the command Codex asks to run is an approval card, approved, and the
+/// command's call and the reply show in the timeline. chasm's skill is
+/// Codex's extra skills root.
+#[test]
+fn a_command_codex_asks_to_run_is_approved() {
+    let live = Live::codex(&scripts("tool-approval"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, true);
+    let session_id = session.to_string();
+    let sent = send(&mut app, session, "Run the shell command `touch b.txt`.");
+    let open = wait_request(&live, &session_id);
+    let Request::Approval { tool, input, .. } = &open.req else {
+        panic!("{open:?}");
+    };
+    assert_eq!(
+        (tool.as_str(), input["command"].as_str()),
+        ("Bash", Some("touch b.txt"))
+    );
+    done(app.act(Action::Approve {
+        session,
+        request: open.id.clone(),
+    }));
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+
+    assert_eq!(
+        args(&live, 0),
+        [
+            "app-server",
+            "-c",
+            r#"approval_policy="on-request""#,
+            "-c",
+            r#"sandbox_mode="read-only""#
+        ]
+    );
+    let writes = written(&live, &session_id, "1");
+    assert_eq!(
+        methods(&writes),
+        [
+            "initialize",
+            "initialized",
+            "skills/extraRoots/set",
+            "model/list",
+            "thread/start",
+            "turn/start",
+            "reply"
+        ]
+    );
+    let skills = live
+        .env
+        .paths
+        .data_dir
+        .join(chasm_daemon::plugin::CODEX.dir)
+        .join("skills");
+    assert_eq!(
+        writes[2]["params"]["extraRoots"],
+        serde_json::json!([skills.to_str().unwrap()])
+    );
+    assert!(skills.join("chasm/SKILL.md").is_file());
+    assert_eq!(writes[5]["params"]["clientUserMessageId"], sent.to_string());
+    assert_eq!(
+        writes[6],
+        serde_json::json!({"id": 0, "result": {"decision": "accept"}})
+    );
+    let state = live.live_state(&session_id);
+    assert_eq!(
+        state.handshake.map(|h| h.stage),
+        Some(Handshake::Ready {
+            session: "01a24def-bd19-7ba1-b239-cfdfe316bbf7".into()
+        })
+    );
+    assert_eq!(state.model.as_deref(), Some("gpt-6-astra"));
+    let timeline = live.timeline(&session_id);
+    let tools: Vec<_> = timeline
+        .iter()
+        .filter_map(|(_, i)| match &i.body {
+            ItemBody::ToolCall {
+                tool,
+                result: Some(result),
+                ..
+            } => Some((*tool, result.outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools, [(ToolKind::Bash, ToolOutcome::Success)]);
+    assert_eq!(texts(&timeline).last().unwrap().1, "done");
+}
+
+/// A model and an effort chosen while a turn runs, and a steer sent then,
+/// wait for the turn's end: Codex can't steer. The choices are written
+/// first, each once Codex answered the one before, and the prompt after
+/// them; an interrupt then stops the turn mid-stream.
+#[test]
+fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
+    let live = Live::codex(&scripts("choose"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_until("the first turn and the models", || {
+        let state = live.live_state(&session_id);
+        matches!(state.turn, TurnState::Running { .. }) && !state.models.is_empty()
+    });
+    let unsupported = ActResult::Rejected {
+        reason: Rejection::Unsupported {},
+    };
+    assert_eq!(
+        app.act(Action::SetModel {
+            session,
+            model: "nope".into()
+        }),
+        unsupported
+    );
+    done(app.act(Action::SetModel {
+        session,
+        model: "gpt-6.2-sol".into(),
+    }));
+    done(app.act(Action::SetEffort {
+        session,
+        effort: "low".into(),
+    }));
+    send_as(
+        &mut app,
+        session,
+        "Write a 600-word essay about rivers. Do not use any tools.",
+        SendMode::Steer,
+    );
+    wait_until("the second turn to stream", || {
+        let state = live.live_state(&session_id);
+        matches!(state.turn, TurnState::Running { .. })
+            && state.last_turn.is_some()
+            && texts(&live.timeline(&session_id))
+                .iter()
+                .filter(|(who, _)| who == "agent")
+                .count()
+                > 1
+    });
+    let TurnState::Running { turn, .. } = live.live_state(&session_id).turn else {
+        unreachable!();
+    };
+    done(app.act(Action::Interrupt { session, turn }));
+    wait_turn(&live, &session_id, RunSeq(1), 2);
+
+    let (at, writes): (Vec<u64>, Vec<Value>) =
+        accepted(&live, &session_id, "1").into_iter().unzip();
+    assert_eq!(
+        methods(&writes)[5..],
+        [
+            "turn/start",
+            "thread/settings/update",
+            "thread/settings/update",
+            "turn/start",
+            "turn/interrupt"
+        ]
+    );
+    assert_eq!(writes[6]["params"]["model"], "gpt-6.2-sol");
+    assert_eq!(writes[7]["params"]["effort"], "low");
+    // Nothing went into the first turn.
+    let first_ended = out_end(&live, &session_id, "1", |m| m["method"] == "turn/completed");
+    assert!(at[6] >= first_ended);
+    // Each choice and the prompt wait for the answer to the one before.
+    for ix in [6, 7] {
+        let id = writes[ix]["id"].clone();
+        let answered = out_end(&live, &session_id, "1", |m| {
+            m["id"] == id && m.get("method").is_none()
+        });
+        assert!(at[ix + 1] >= answered, "{id}");
+    }
+    let state = live.live_state(&session_id);
+    assert_eq!(state.model.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(state.effort.as_deref(), Some("low"));
+    let ended: Vec<_> = live
+        .timeline(&session_id)
+        .into_iter()
+        .filter_map(|(_, i)| match i.body {
+            ItemBody::Notice {
+                notice: chasm_model::Notice::Interrupted {},
+            } => Some(()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ended.len(), 1);
+}
+
+/// A request chasm doesn't serve, a question Codex asks of the user, is
+/// refused, and the turn goes on without it.
+#[test]
+fn a_request_chasm_does_not_serve_is_refused() {
+    let live = Live::codex(&scripts("unsupported"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Ask me which colour.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let writes = written(&live, &session_id, "1");
+    let refusal = writes.last().unwrap();
+    assert_eq!(refusal["id"], 7);
+    assert_eq!(refusal["error"]["code"], chasm_codex::wire::METHOD_NOT_FOUND);
+    assert_eq!(
+        texts(&live.timeline(&session_id)).last().unwrap().1,
+        "Teal."
+    );
+    assert!(live.live_state(&session_id).open_requests.is_empty());
+}
+
+/// Where the test's Codex keeps thread [`THREAD`].
+fn rollout(live: &Live) -> PathBuf {
+    live.codex_home()
+        .join("sessions/2026/12/07")
+        .join(format!("rollout-2026-12-07T02-40-00-{THREAD}.jsonl"))
+}
+
+/// A thread Codex kept continues in a new run, which resumes it over the
+/// app server; once its rollout is gone, resuming is refused.
+#[test]
+fn a_send_after_codex_exits_resumes_its_thread() {
+    let mut runs = scripts("resume");
+    runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
+    let live = Live::codex(&runs);
+    let file = rollout(&live);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{}\n").unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_until("the run to end", || {
+        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
+    });
+    let resume = || {
+        live.ctl(Ctl::Resume {
+            session_id: session_id.clone(),
+        })
+    };
+    fs::remove_file(&file).unwrap();
+    match resume() {
+        Response::ResumeBlocked {
+            check: ctl::Check::Unavailable,
+            ..
+        } => {}
+        other => panic!("{other:?}"),
+    }
+    fs::write(&file, "{}\n").unwrap();
+    send(
+        &mut app,
+        session,
+        "What one word did you reply in your last turn?",
+    );
+    wait_turn(&live, &session_id, RunSeq(2), 1);
+    let writes = written(&live, &session_id, "2");
+    assert_eq!(
+        methods(&writes),
+        [
+            "initialize",
+            "initialized",
+            "skills/extraRoots/set",
+            "model/list",
+            "thread/resume",
+            "turn/start"
+        ]
+    );
+    assert_eq!(writes[4]["params"]["threadId"], THREAD);
+    assert_eq!(writes[4]["params"]["excludeTurns"], true);
+    assert_eq!(writes[5]["params"]["threadId"], THREAD);
+    let said = texts(&live.timeline(&session_id));
+    assert_eq!(said.iter().filter(|(who, _)| who == "agent").count(), 2);
+}
+
+/// A thread Codex never kept, which it does once the thread has a turn,
+/// can't be resumed: the new run starts a thread.
+#[test]
+fn a_thread_codex_never_kept_starts_afresh() {
+    let mut first = scripts("resume").remove(0);
+    let second = first.clone();
+    first.push_str("{\"do\": \"exit\", \"code\": 0}\n");
+    let live = Live::codex(&[first, second]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_until("the run to end", || {
+        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
+    });
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_turn(&live, &session_id, RunSeq(2), 1);
+    assert_eq!(
+        methods(&written(&live, &session_id, "2"))[4],
+        "thread/start"
+    );
+}
+
+/// Without Codex installed a new Codex session is refused before
+/// anything is made for it.
+#[test]
+fn codex_not_installed_gets_no_session() {
+    let live = Live::with_vars(&[], &[(chasm_codex::launch::BIN_ENV, "/nonexistent/codex")]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let refused = app.act(Action::NewSession {
+        harness: Harness::Codex,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    });
+    let ActResult::Rejected {
+        reason: Rejection::HarnessUnavailable { harness, reason },
+    } = refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(harness, Harness::Codex);
+    assert!(reason.starts_with("codex is not installed"), "{reason}");
+}

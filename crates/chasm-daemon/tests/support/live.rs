@@ -31,6 +31,9 @@ pub struct Live {
     /// The wrapper chasmd starts as pi, running fake-pi on the scripts in
     /// `fake/pi`, if [`Live::pi`] made one.
     pub pi: Option<PathBuf>,
+    /// The wrapper chasmd starts as codex, running fake-codex on the
+    /// scripts in `fake/codex`, if [`Live::codex`] made one.
+    pub codex: Option<PathBuf>,
 }
 
 /// Path of an up-to-date `fake-agy`.
@@ -43,6 +46,12 @@ pub fn fake_agy() -> &'static std::path::Path {
 pub fn fake_pi() -> &'static std::path::Path {
     static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     PATH.get_or_init(|| scenario::cargo_bin("chasm-pi", "fake-pi", "CHASM_FAKE_PI"))
+}
+
+/// Path of an up-to-date `fake-codex`.
+pub fn fake_codex() -> &'static std::path::Path {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| scenario::cargo_bin("chasm-codex", "fake-codex", "CHASM_FAKE_CODEX"))
 }
 
 /// Set in chasmd's environment, so a test can tell the child didn't get it.
@@ -97,6 +106,7 @@ impl Live {
             vars: vars.to_vec(),
             agy: None,
             pi: None,
+            codex: None,
         }
     }
 
@@ -122,6 +132,22 @@ impl Live {
         live.vars
             .push(("PI_CODING_AGENT_DIR", Box::leak(agent.into_boxed_str())));
         live.vars.push(("PI_CODING_AGENT_SESSION_DIR", ""));
+        live.start();
+        live
+    }
+
+    /// A chasmd whose Codex runs are fake-codex playing `scripts`, one per
+    /// process started, in order (see `chasm_codex::scenario`).
+    pub fn codex(scripts: &[String]) -> Self {
+        let mut live = Self::unstarted(&[], &[]);
+        let dir = live.codex_dir();
+        live.codex =
+            Some(live.fake_harness("codex", &dir, "FAKE_CODEX_DIR", fake_codex(), scripts));
+        // chasmd reads Codex's rollouts and thread names where the test's
+        // own Codex would keep them.
+        let home = live.codex_home().display().to_string();
+        live.vars
+            .push(("CODEX_HOME", Box::leak(home.into_boxed_str())));
         live.start();
         live
     }
@@ -182,6 +208,22 @@ impl Live {
         serde_json::from_slice(&record).unwrap()
     }
 
+    /// Where fake-codex finds its scripts and leaves its records.
+    pub fn codex_dir(&self) -> PathBuf {
+        self.fake.path().join("codex")
+    }
+
+    /// Codex's home, as chasmd reads it.
+    pub fn codex_home(&self) -> PathBuf {
+        self.env.home.path().join(".codex")
+    }
+
+    /// What the `n`th codex process started with: its `args`, `env`, `pid`.
+    pub fn codex_record(&self, n: usize) -> serde_json::Value {
+        let record = fs::read(self.codex_dir().join(format!("record-{n}"))).unwrap();
+        serde_json::from_slice(&record).unwrap()
+    }
+
     pub fn start(&mut self) {
         let mut vars = vec![
             ("CHASM_SHIM_BIN", shim_bin().as_os_str()),
@@ -197,6 +239,9 @@ impl Live {
         }
         if let Some(pi) = &self.pi {
             vars.push((chasm_pi::launch::BIN_ENV, pi.as_os_str()));
+        }
+        if let Some(codex) = &self.codex {
+            vars.push((chasm_codex::launch::BIN_ENV, codex.as_os_str()));
         }
         let chasmd = self.env.chasmd_with(&vars);
         let pid = chasmd.id();

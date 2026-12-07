@@ -125,7 +125,7 @@ impl ChatView {
                     div()
                         .mt(style::space::S12)
                         .w_full()
-                        .max_w(style::r(420.))
+                        .max_w(style::r(480.))
                         .flex()
                         .flex_col()
                         .border_1()

@@ -130,6 +130,7 @@ pub(crate) fn shell_inherits(key: &str) -> bool {
     crate::harness::claude::inherits(key)
         || crate::harness::agy::inherits(key)
         || crate::harness::pi::inherits(key)
+        || crate::harness::codex::inherits(key)
 }
 
 /// The environment of a child of `profile_id`, built from `parent`, chasmd's

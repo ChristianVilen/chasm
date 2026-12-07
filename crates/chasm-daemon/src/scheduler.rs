@@ -313,6 +313,15 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
         return Ok(None);
     }
     let (steer_only, wait_turn) = match live.turn {
+        // A harness that can't steer takes the prompt once the turn ends.
+        TurnState::Running { .. }
+            if !crate::harness::session_harness(&shared.db(), session)
+                .map_err(|e| e.to_string())?
+                .caps()
+                .steer =>
+        {
+            return Ok(None);
+        }
         TurnState::Running { .. } => (true, None),
         TurnState::Idle {} => {
             if in_flight(&shared.db(), session, run, &live).map_err(|e| e.to_string())? {
@@ -792,20 +801,26 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     if !shared.state().session_blockers(session).is_empty() {
         return Ok(());
     }
-    let (driver, cwd, run) = {
+    let (driver, cwd, run, ask_approvals) = {
         let db = shared.db();
-        let row: Option<(String, Option<String>)> = db
+        let row: Option<(String, Option<String>, bool)> = db
             .query_row(
-                "SELECT cwd, current_run FROM sessions WHERE session_id = ?1",
+                "SELECT cwd, current_run, COALESCE(run_ask_approvals, ask_approvals) \
+                 FROM sessions WHERE session_id = ?1",
                 [session],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        let Some((cwd, Some(run))) = row else {
+        let Some((cwd, Some(run), ask_approvals)) = row else {
             return Ok(());
         };
-        (crate::harness::session_driver(&db, session)?, cwd, run)
+        (
+            crate::harness::session_driver(&db, session)?,
+            cwd,
+            run,
+            ask_approvals,
+        )
     };
     let seq = crate::source::parse_run(&run).ok_or_else(|| format!("bad run {run}"))?;
     let live = shared.engine().live(session)?;
@@ -834,6 +849,8 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         cwd: &cwd,
         resume: resume.as_deref(),
         fork,
+        data_dir: &shared.paths.data_dir,
+        ask_approvals,
     };
     match driver.handshake(&ctx, &live) {
         crate::harness::Next::Ready => {}

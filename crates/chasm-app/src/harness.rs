@@ -11,7 +11,7 @@ use crate::style;
 
 /// The harnesses a new session can run, in the order the chooser shows
 /// them.
-pub const CHOICES: [Harness; 3] = [Harness::Claude, Harness::Pi, Harness::Agy];
+pub const CHOICES: [Harness; 4] = [Harness::Claude, Harness::Pi, Harness::Agy, Harness::Codex];
 
 /// The name a transcript or a session's fallback title uses.
 pub fn short_name(harness: Harness) -> &'static str {
@@ -44,8 +44,11 @@ pub fn mark(harness: Harness, slot: gpui::Rems, tone: Rgba, opacity: f32) -> Any
                     .opacity(opacity),
             )
             .into_any_element(),
-        Harness::Pi | Harness::Codex => inner()
+        Harness::Pi => inner()
             .child(icon(Icon::Pi, slot * 12. / 14.).text_color(tone))
+            .into_any_element(),
+        Harness::Codex => inner()
+            .child(icon(Icon::Codex, slot * 13. / 14.).text_color(tone))
             .into_any_element(),
     }
 }
@@ -122,16 +125,16 @@ mod tests {
         let all = |_| true;
         assert_eq!(next_choice(Harness::Claude, all), Some(Harness::Pi));
         assert_eq!(next_choice(Harness::Pi, all), Some(Harness::Agy));
-        assert_eq!(next_choice(Harness::Agy, all), Some(Harness::Claude));
+        assert_eq!(next_choice(Harness::Agy, all), Some(Harness::Codex));
+        assert_eq!(next_choice(Harness::Codex, all), Some(Harness::Claude));
         // One that can't run is skipped.
         let no_agy = |h| h != Harness::Agy;
-        assert_eq!(next_choice(Harness::Pi, no_agy), Some(Harness::Claude));
+        assert_eq!(next_choice(Harness::Pi, no_agy), Some(Harness::Codex));
         let no_pi = |h| h != Harness::Pi;
         assert_eq!(next_choice(Harness::Claude, no_pi), Some(Harness::Agy));
         // Nothing else can run.
         let only_claude = |h| h == Harness::Claude;
         assert_eq!(next_choice(Harness::Claude, only_claude), None);
-        // From a harness that isn't a choice, the first that can run.
         assert_eq!(
             next_choice(Harness::Codex, only_claude),
             Some(Harness::Claude)
