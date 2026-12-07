@@ -25,6 +25,8 @@
 //!   again; with `wait` it asks to run a command and waits for the answer.
 //! - `context P`: completes with a reply whose call filled `P` percent of
 //!   the context window.
+//! - `run COMMAND`: runs COMMAND in a shell as a Bash call that needs no
+//!   approval, shows its output, then completes.
 //! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
 //!   most 600), then completes. It reads no input until then.
 //!
@@ -374,6 +376,26 @@ impl<W: Write> Agent<'_, W> {
                     }
                     _ => self.success(),
                 }
+            }
+            "run" => {
+                let command = text.trim_start().strip_prefix("run").unwrap_or_default().trim();
+                let tool = self.tool_use("Bash", json!({"command": command}));
+                let out = std::process::Command::new("sh")
+                    .args(["-c", command])
+                    .current_dir(&self.cwd)
+                    .output();
+                let (text, error) = match out {
+                    Ok(o) => (
+                        String::from_utf8_lossy(&[o.stdout, o.stderr].concat())
+                            .trim_end()
+                            .to_owned(),
+                        !o.status.success(),
+                    ),
+                    Err(e) => (e.to_string(), true),
+                };
+                self.tool_result(&tool, &text, error);
+                self.text("Done.");
+                self.success();
             }
             "work" => {
                 let tool = self.tool_use("Bash", json!({"command": "cargo build --release"}));
