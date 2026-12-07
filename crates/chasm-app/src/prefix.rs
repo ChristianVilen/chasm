@@ -85,6 +85,8 @@ pub enum Cmd {
     /// Lists only the current project in the sidebar, or every project
     /// again.
     ToggleFocus,
+    /// Shows the changes panel beside the tabs, or hides it.
+    ToggleChanges,
     /// A key kept for a later feature: it only says so.
     Reserved(&'static str),
 }
@@ -187,6 +189,7 @@ pub const COMMANDS: &[(&str, Cmd)] = {
         ("space", NextAttention),
         ("shift-f", ToggleFocus),
         ("e", OpenInEditor),
+        ("d", ToggleChanges),
         ("f", Reserved("⌃F f is kept for the file picker.")),
     ]
 };
@@ -285,6 +288,7 @@ const HINTS: &[(&[&str], &str, bool)] = &[
     (&["(", ")"], "line", false),
     (&["p"], "popup", false),
     (&["e"], "editor", false),
+    (&["d"], "changes", false),
     (&["h", "j", "k", "l"], "move", false),
     (&["z"], "zoom", false),
     (&["x"], "close", false),
@@ -574,6 +578,7 @@ mod tests {
             (typed("a", none, Some("a")), SendPrefix),
             (typed("space", none, Some(" ")), NextAttention),
             (typed("f", shift, Some("F")), ToggleFocus),
+            (typed("d", none, Some("d")), ToggleChanges),
             // A symbol typed with a modifier on another layout matches
             // by what it types.
             (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),

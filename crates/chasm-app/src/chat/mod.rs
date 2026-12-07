@@ -17,7 +17,7 @@ pub mod attachments;
 mod blank;
 pub(crate) mod completion;
 pub mod composer;
-mod diff;
+pub(crate) mod diff;
 mod dock;
 mod facts;
 pub mod find;

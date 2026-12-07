@@ -35,7 +35,7 @@ use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EntityId, FocusHandle,
     Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, Pixels, Point, PromptLevel, Render, SharedString, StyleRefinement,
-    Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px,
+    Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px, relative,
 };
 
 use crate::actions::Actions;
@@ -285,6 +285,8 @@ pub struct Shell {
     chooser: Option<keys::Open>,
     /// History, shown in the main area over what's selected.
     history: Option<keys::OpenHistory>,
+    /// The changes panel, kept while hidden so its comments stay.
+    changes: Option<keys::Changes>,
     /// A brief word shown in the prefix bar's place, until its task ends.
     hint: Option<(SharedString, Task<()>)>,
     /// Where ⌃F Space last went.
@@ -469,6 +471,7 @@ impl Shell {
             pending_sheet: None,
             chooser: None,
             history: None,
+            changes: None,
             hint: None,
             traversal: None,
             prefix: Prefix::new(prefix_focus),
@@ -2583,9 +2586,27 @@ impl Shell {
         )
     }
 
-    /// The main area: a worktree's tab strip at the window's top edge,
-    /// what the window has to say under it, then what is in view.
+    /// The main area, with the changes panel at its right when it shows.
     fn pane(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let main = self.main_area(window, cx);
+        let Some(changes) = self.shown_changes() else {
+            return main;
+        };
+        div().flex_1().min_w_0().h_full().flex().child(main).child(
+            div()
+                .flex_none()
+                .w(relative(0.45))
+                .min_w(style::r(320.))
+                .h_full()
+                .border_l_1()
+                .border_color(style::border())
+                .child(changes.clone()),
+        )
+    }
+
+    /// A worktree's tab strip at the window's top edge, what the window
+    /// has to say under it, then what is in view.
+    fn main_area(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let area = div()
             .flex_1()
             .min_w_0()
@@ -2868,6 +2889,7 @@ struct PaneStamp {
     notice: Option<String>,
     fullscreen: bool,
     history: Option<EntityId>,
+    changes: Option<EntityId>,
 }
 
 impl Shell {
@@ -2892,6 +2914,7 @@ impl Shell {
             notice: self.notice.clone(),
             fullscreen: self.fullscreen,
             history: self.history.as_ref().map(|h| h.view.entity_id()),
+            changes: self.shown_changes().map(|v| v.entity_id()),
         }
     }
 
@@ -2961,6 +2984,7 @@ impl Shell {
         let (sidebar, spinners) = self.sidebar_child(window, cx);
         let chats = self.visible_chats();
         self.show_chat_ink(&chats, cx);
+        self.aim_changes(cx);
         let stamp = self.pane_stamp(window, cx);
         // A pane showing more than one chat or terminal isn't cached
         // itself: a cached view that renders again renders every cached

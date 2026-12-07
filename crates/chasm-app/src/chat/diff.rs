@@ -43,7 +43,7 @@ pub(super) const DIFF_ROWS: usize = 500;
 const CAPACITY: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Sign {
+pub(crate) enum Sign {
     Same,
     Added,
     Removed,
@@ -52,7 +52,7 @@ pub(super) enum Sign {
 /// Part of an edit: its lines, and where it starts in the old and the new
 /// file if known.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Hunk {
+pub(crate) struct Hunk {
     pub start: Option<(u32, u32)>,
     pub lines: Vec<(Sign, String)>,
 }
@@ -62,23 +62,7 @@ pub(super) fn hunks(tool: ToolKind, input: &Value, result: Option<&ToolResult>) 
     if let Some(result) = result
         && !result.patch.is_empty()
     {
-        return (result.patch.iter())
-            .map(|hunk| Hunk {
-                start: Some((hunk.old_start, hunk.new_start)),
-                lines: (hunk.lines.iter())
-                    // `\ No newline at end of file` is no line.
-                    .filter(|line| !line.starts_with('\\'))
-                    .map(|line| {
-                        let sign = match line.as_bytes().first() {
-                            Some(b'+') => Sign::Added,
-                            Some(b'-') => Sign::Removed,
-                            _ => Sign::Same,
-                        };
-                        (sign, line.get(1..).unwrap_or("").to_owned())
-                    })
-                    .collect(),
-            })
-            .collect();
+        return patch_hunks(&result.patch);
     }
     let field = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
     match tool {
@@ -99,6 +83,27 @@ pub(super) fn hunks(tool: ToolKind, input: &Value, result: Option<&ToolResult>) 
                 .collect()
         }
     }
+}
+
+/// The hunks of a unified diff whose hunks say where they are.
+pub(crate) fn patch_hunks(patch: &[chasm_model::Hunk]) -> Vec<Hunk> {
+    (patch.iter())
+        .map(|hunk| Hunk {
+            start: Some((hunk.old_start, hunk.new_start)),
+            lines: (hunk.lines.iter())
+                // `\ No newline at end of file` is no line.
+                .filter(|line| !line.starts_with('\\'))
+                .map(|line| {
+                    let sign = match line.as_bytes().first() {
+                        Some(b'+') => Sign::Added,
+                        Some(b'-') => Sign::Removed,
+                        _ => Sign::Same,
+                    };
+                    (sign, line.get(1..).unwrap_or("").to_owned())
+                })
+                .collect(),
+        })
+        .collect()
 }
 
 /// Lines of a replacement aligned line by line; past this many pairs of
@@ -154,7 +159,7 @@ fn replacement(old: &str, new: &str) -> Hunk {
 
 /// One row of a diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Row {
+pub(crate) enum Row {
     /// Between hunks.
     Gap,
     Line {
@@ -169,7 +174,7 @@ pub(super) enum Row {
 }
 
 /// An edit's rows, ready to draw, and their highlighting once known.
-pub(super) struct Prepared {
+pub(crate) struct Prepared {
     lang: SharedString,
     /// The old file's lines and the new file's, as far as the rows show.
     sides: [SharedString; 2],
@@ -187,12 +192,17 @@ pub(super) struct Prepared {
 
 impl Prepared {
     pub fn new(path: &str, hunks: &[Hunk]) -> Self {
+        Self::capped(path, hunks, DIFF_ROWS)
+    }
+
+    /// `hunks` of the file at `path`, at most `cap` rows shown.
+    pub fn capped(path: &str, hunks: &[Hunk], cap: usize) -> Self {
         let mut sides = [String::new(), String::new()];
         let mut rows = Vec::new();
         let (mut added, mut removed, mut hidden) = (0, 0, 0);
         for (i, hunk) in hunks.iter().enumerate() {
             if i > 0 {
-                if rows.len() < DIFF_ROWS {
+                if rows.len() < cap {
                     rows.push(Row::Gap);
                 } else {
                     hidden += 1;
@@ -216,7 +226,7 @@ impl Prepared {
                 if *sign != Sign::Removed {
                     new += 1;
                 }
-                if rows.len() >= DIFF_ROWS {
+                if rows.len() >= cap {
                     hidden += 1;
                     continue;
                 }
@@ -256,10 +266,28 @@ impl Prepared {
         }
     }
 
+    /// Row `row`'s line as a diff prints it: its sign, `+`, `-` or a
+    /// space, then its text.
+    pub(crate) fn line(&self, row: usize) -> Option<String> {
+        let Some(Row::Line {
+            sign, new, range, ..
+        }) = self.rows.get(row)
+        else {
+            return None;
+        };
+        let text = self.sides[usize::from(*new)].get(range.clone())?;
+        let sign = match sign {
+            Sign::Same => ' ',
+            Sign::Added => '+',
+            Sign::Removed => '-',
+        };
+        Some(format!("{sign}{text}"))
+    }
+
     /// Each row's code, highlighted in `colors` once the fenced-code cache
     /// has its tokens; until then plain, and `view` draws again when
     /// they're ready.
-    fn segments(
+    pub(crate) fn segments(
         &mut self,
         colors: Option<&SyntaxColors>,
         view: EntityId,
@@ -456,7 +484,7 @@ impl DiffCache {
 }
 
 /// One row: the number in 4ch, a space, the sign in 2ch, then the code.
-fn draw_row(row: &Row, code: &[Segment]) -> AnyElement {
+pub(crate) fn draw_row(row: &Row, code: &[Segment]) -> AnyElement {
     let (sign, number) = match row {
         Row::Gap => (Sign::Same, None),
         Row::Line { sign, number, .. } => (*sign, *number),

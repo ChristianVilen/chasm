@@ -44,6 +44,8 @@ pub enum Busy {
     Queued(SessionId, ActionId),
     /// An undo of a rewind.
     Rewind(SessionId),
+    /// Review comments sent as a prompt ([`Actions::send_text`]).
+    Comments(SessionId),
 }
 
 impl Busy {
@@ -56,7 +58,8 @@ impl Busy {
             | Self::Resend(s, _)
             | Self::Seen(s)
             | Self::Queued(s, _)
-            | Self::Rewind(s) => *s,
+            | Self::Rewind(s)
+            | Self::Comments(s) => *s,
         }
     }
 }
@@ -493,6 +496,29 @@ impl Actions {
         Some(id)
     }
 
+    /// Sends `text` to `session` as a prompt of its own, queued while a
+    /// turn runs, leaving the composer's draft as it is. `None` if it
+    /// can't be sent now, or one is on its way.
+    pub fn send_text(
+        &mut self,
+        session: SessionId,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Option<ActionId> {
+        let action = Action::Send {
+            session,
+            text: text.clone(),
+            attachments: Vec::new(),
+            mode: SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+        };
+        let id = self.act(Busy::Comments(session), action, cx)?;
+        self.prompts
+            .add(session, id, text, Vec::new(), SendMode::Queue);
+        Some(id)
+    }
+
     /// Sends the uncertain prompt `intent_id`, of `text` and
     /// `attachments`, again as a new prompt.
     pub fn resend(
@@ -611,7 +637,7 @@ impl Actions {
                 // render, so trying again would repeat the rejection at
                 // once. The session's next turn is marked as usual.
                 Busy::Seen(_) => {}
-                Busy::Resend(session, _) => {
+                Busy::Resend(session, _) | Busy::Comments(session) => {
                     self.prompts.remove(session, acked.id);
                     self.notices.insert(session, capitalized(&describe(reason)));
                 }

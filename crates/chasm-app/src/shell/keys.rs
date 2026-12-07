@@ -10,10 +10,13 @@ use chasm_protocol::layout::{
 };
 use chasm_protocol::{Action, Harness, HistoryHit, HistoryResume, WorktreeRef};
 use gpui::{
-    AnyView, AppContext, Context, FocusHandle, Modifiers, SharedString, Subscription, Task, Window,
+    AnyView, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString, Subscription,
+    Task, Window,
 };
 
 use super::Shell;
+use crate::actions::Actions;
+use crate::changes::{ChangesEvent, ChangesView, Recipient};
 use crate::chooser::{self, Chooser, ChooserEvent, Target};
 use crate::history::{HistoryBrowser, HistoryEvent};
 use crate::open_in;
@@ -21,6 +24,7 @@ use crate::prefix::{Cmd, Held};
 use crate::search::{self, Continue, SearchEvent, SearchPalette};
 use crate::sidebar::SidebarEvent;
 use crate::sidebar::menu::OpenIn;
+use crate::sidebar::model::AgentRow;
 use crate::sidebar::traversal::{self, Step};
 use crate::tabs::TabEvent;
 use crate::workspace::{self, Selection};
@@ -31,6 +35,13 @@ const HINT: Duration = Duration::from_millis(1800);
 /// The open History view.
 pub(super) struct OpenHistory {
     pub view: gpui::Entity<HistoryBrowser>,
+    _events: Subscription,
+}
+
+/// The changes panel, and whether it shows.
+pub(super) struct Changes {
+    pub view: gpui::Entity<ChangesView>,
+    pub open: bool,
     _events: Subscription,
 }
 
@@ -81,6 +92,9 @@ impl Shell {
         // The app's own: it doesn't wait for chasmd.
         if cmd == Cmd::ToggleFocus {
             return self.toggle_focus(cx);
+        }
+        if cmd == Cmd::ToggleChanges {
+            return self.toggle_changes(window, cx);
         }
         if cmd == Cmd::OpenInEditor {
             return match self.selected_worktree() {
@@ -446,6 +460,81 @@ impl Shell {
         });
         self.refresh_status(cx);
         cx.notify();
+    }
+
+    /// Shows the changes panel and gives it the keys, or hides it if it
+    /// has them.
+    pub(super) fn toggle_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(changes) = &mut self.changes
+            && changes.open
+        {
+            if changes.view.focus_handle(cx).contains_focused(window, cx) {
+                return self.close_changes(cx);
+            }
+            return window.focus(&changes.view.focus_handle(cx), cx);
+        }
+        let changes = self.changes.get_or_insert_with(|| {
+            let view = cx.new(|cx| ChangesView::new(Actions::global(cx), cx));
+            let events = cx.subscribe(&view, |this, _, event: &ChangesEvent, cx| match event {
+                ChangesEvent::Close => this.close_changes(cx),
+            });
+            Changes {
+                view,
+                open: false,
+                _events: events,
+            }
+        });
+        changes.open = true;
+        let view = changes.view.clone();
+        // Showing again, it reads the changes again.
+        if !self.aim_changes(cx) {
+            view.update(cx, |view, cx| view.refresh(cx));
+        }
+        window.focus(&view.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Hides the changes panel; what's selected takes the keys again.
+    pub(super) fn close_changes(&mut self, cx: &mut Context<Self>) {
+        if let Some(changes) = &mut self.changes
+            && changes.open
+        {
+            changes.open = false;
+            self.focus_selected = true;
+            cx.notify();
+        }
+    }
+
+    /// The changes panel, while it shows: History covers it.
+    pub(super) fn shown_changes(&self) -> Option<&gpui::Entity<ChangesView>> {
+        (self.changes.as_ref())
+            .filter(|c| c.open && self.history.is_none())
+            .map(|c| &c.view)
+    }
+
+    /// Points the changes panel at the selected worktree and the agent its
+    /// comments go to: the selected agent if it works there, else the one
+    /// there that was active last.
+    /// True if the panel asked for its changes.
+    pub(super) fn aim_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.shown_changes().cloned() else {
+            return false;
+        };
+        let worktree = self.selected_worktree();
+        let selected = self.selected().and_then(Selection::agent);
+        let recipient = worktree.as_ref().and_then(|w| {
+            let here = |a: &&AgentRow| a.worktree.as_ref() == Some(w);
+            let row = (selected.and_then(|id| self.model.agent(id)))
+                .filter(here)
+                .or_else(|| {
+                    (self.model.agents().filter(here)).max_by_key(|a| a.last_activity_ms)
+                })?;
+            Some(Recipient {
+                id: row.id,
+                title: row.title.clone(),
+            })
+        });
+        view.update(cx, |view, cx| view.set_target(worktree, recipient, cx))
     }
 
     /// Stops showing History; what's selected takes the keys again.

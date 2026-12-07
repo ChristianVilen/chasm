@@ -1,4 +1,5 @@
 mod actions;
+mod changes;
 mod chat;
 mod chooser;
 mod dev_control;
@@ -72,6 +73,7 @@ fn run_shell() -> Result<()> {
             new_worktree::init(cx);
             remove_worktree::init(cx);
             rewind::init(cx);
+            changes::init(cx);
             chooser::init(cx);
             tabs::init(cx);
             shell::init(cx);
