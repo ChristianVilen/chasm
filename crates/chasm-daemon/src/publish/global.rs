@@ -70,8 +70,8 @@ use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AppConfig, AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention,
     HarnessRow, HarnessUsage, Key, Op, ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
-    SessionSummary, SubId, TerminalCommand, TerminalKind, TerminalLifecycle, TerminalRow, Topic,
-    TopicSnapshot, WorktreeOpRow, WorktreeRef, WorktreeRow,
+    SessionStatus, SessionSummary, SubId, TerminalCommand, TerminalKind, TerminalLifecycle,
+    TerminalRow, Topic, TopicSnapshot, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -1459,6 +1459,15 @@ impl Actor {
         if let Some(at) = entry.lapses_ms {
             self.next_lapse = Some(self.next_lapse.map_or(at, |next| next.min(at)));
         }
+        // Until it runs and its agent reports its own; read each time
+        // the row is built, so it follows edits of the harness's settings.
+        let defaults = matches!(entry.facts.status, SessionStatus::New {}).then(|| {
+            crate::harness::defaults::of_session(
+                entry.harness,
+                Path::new(&entry.cwd),
+                entry.chosen.model.as_deref(),
+            )
+        });
         let set_aside = entry.disposition.set_aside();
         let summary = SessionSummary {
             id,
@@ -1467,6 +1476,7 @@ impl Actor {
             model: entry.chosen.model.clone(),
             mode: entry.chosen.mode,
             effort: entry.chosen.effort.clone(),
+            defaults,
             run_approvals: entry.run_approvals,
             cwd: entry.cwd.clone(),
             project,

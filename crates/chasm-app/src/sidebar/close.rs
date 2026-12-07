@@ -199,6 +199,7 @@ mod tests {
             model: None,
             mode: None,
             effort: None,
+            defaults: None,
             run_approvals: None,
             id: ulid::<SessionId>(n),
             cwd: cwd.into(),

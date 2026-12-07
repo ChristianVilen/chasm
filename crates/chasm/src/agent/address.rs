@@ -384,6 +384,7 @@ mod tests {
             model: None,
             mode: None,
             effort: None,
+            defaults: None,
             run_approvals: None,
             cwd: cwd.into(),
             project: Some(ProjectId(project.into())),

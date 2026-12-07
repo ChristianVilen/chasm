@@ -516,6 +516,7 @@ impl Publisher {
             model: None,
             mode: None,
             effort: None,
+            defaults: None,
             run_approvals: None,
             id,
             cwd: format!("/tmp/s{n}"),

@@ -39,6 +39,11 @@ pub struct SessionSummary {
     /// until one is chosen, which leaves the agent's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// What its agent starts with where nothing is chosen, as chasmd reads
+    /// the harness's own settings; only before its first run, after which
+    /// the agent reports its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<StartDefaults>,
     /// The mode its current run was launched with, when that isn't
     /// [`Self::approvals`]: a running one restarts with the new one once
     /// its turn ends, and an ended one's next run takes it.
@@ -476,6 +481,37 @@ pub struct HarnessUsage {
 pub struct HarnessRow {
     pub harness: Harness,
     pub availability: Availability,
+}
+
+/// The model, permission mode and reasoning effort a session's agent
+/// starts with when none is chosen, by the agent's own names: what its
+/// settings say, else the default known to apply; `None` where neither is
+/// known before it runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartDefaults {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Preset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Preset>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Preset>,
+}
+
+/// One of a session's [`StartDefaults`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Preset {
+    /// The user's settings for the harness name it.
+    Set { value: String },
+    /// Nothing names it, and the harness's built-in default is this.
+    Fallback { value: String },
+}
+
+impl Preset {
+    pub fn value(&self) -> &str {
+        match self {
+            Self::Set { value } | Self::Fallback { value } => value,
+        }
+    }
 }
 
 /// Whether a harness can run, and why not.

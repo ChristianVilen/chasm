@@ -1543,10 +1543,19 @@ impl ChatView {
         let reported = state.and_then(|s| s.model.clone());
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
         let listed = state.map_or(&[][..], |s| &s.models[..]);
-        let view = meta::ModelView::of(harness, listed, reported.as_deref(), chosen.as_deref());
+        let default = self.facts.as_ref().and_then(|f| f.defaults.model.as_ref());
+        let view = meta::ModelView::of(
+            harness,
+            listed,
+            reported.as_deref(),
+            chosen.as_deref(),
+            default,
+        );
         // An agent that lists its own models has no choice until it does.
         let choosable = choosable && (!harness.caps().reported_models || !listed.is_empty());
-        (view.now.is_some() || choosable).then_some((view, choosable))
+        // Before its first run it says what it starts with, known or not.
+        let blank = self.facts.as_ref().is_some_and(|f| f.blank);
+        (view.now.is_some() || choosable || blank).then_some((view, choosable))
     }
 
     /// The session's model, with a menu to choose the one its next turns
@@ -1679,17 +1688,7 @@ impl ChatView {
 
     /// The session's model as the pill names it, for the pane's header.
     pub fn model_name(&self, cx: &App) -> Option<String> {
-        let state = self.live_ref(cx).map(|l| &l.state);
-        let reported = state.and_then(|s| s.model.clone());
-        let listed = state.map_or(&[][..], |s| &s.models[..]);
-        let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
-        meta::ModelView::of(
-            self.harness(),
-            listed,
-            reported.as_deref(),
-            chosen.as_deref(),
-        )
-        .now
+        self.model_view(cx).and_then(|(view, _)| view.now)
     }
 
     /// Asks chasmd to make the agent use `model` from its next turn on.

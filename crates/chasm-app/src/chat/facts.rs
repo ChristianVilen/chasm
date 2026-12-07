@@ -20,6 +20,8 @@ pub(super) struct Facts {
     pub mode: Option<AgentMode>,
     /// The reasoning effort chosen for its next turns, if any.
     pub effort: Option<String>,
+    /// What its agent starts with where nothing is chosen, as known.
+    pub defaults: chasm_protocol::StartDefaults,
     /// The sessions whose prompts its composer recalls, in order: itself,
     /// then its project's others, the latest active first.
     pub recall: Vec<SessionId>,
@@ -96,6 +98,7 @@ impl Facts {
             model: s.model.clone(),
             mode: s.mode,
             effort: s.effort.clone(),
+            defaults: s.defaults.clone().unwrap_or_default(),
             recall,
             run_approvals: s.run_approvals,
             blank: s.status == SessionStatus::New {},

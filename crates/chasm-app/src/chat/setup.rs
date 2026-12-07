@@ -407,6 +407,7 @@ mod tests {
                 model: None,
                 mode: None,
                 effort: None,
+                defaults: Default::default(),
                 recall: Vec::new(),
                 blank: false,
                 harnesses: Vec::new(),

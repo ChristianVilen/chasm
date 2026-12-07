@@ -5,7 +5,7 @@
 //! the modes, as it does in Claude Code.
 
 use chasm_model::AgentMode;
-use chasm_protocol::Action;
+use chasm_protocol::{Action, Preset, StartDefaults};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*, px};
 
@@ -139,16 +139,51 @@ fn reported_label(mode: &str) -> String {
 }
 
 impl ChatView {
+    /// What `field` of the session's start defaults is, if it has one.
+    fn start_default(&self, field: fn(&StartDefaults) -> &Option<Preset>) -> Option<&Preset> {
+        field(&self.facts.as_ref()?.defaults).as_ref()
+    }
+
+    /// `view`, with nothing reported or chosen, in what the harness's
+    /// settings start it in.
+    fn or_set(
+        &self,
+        mut view: SettingView<String>,
+        field: fn(&StartDefaults) -> &Option<Preset>,
+    ) -> SettingView<String> {
+        if view.now.is_none()
+            && let Some(Preset::Set { value }) = self.start_default(field)
+        {
+            view.now = Some(value.clone());
+        }
+        view
+    }
+
+    /// The harness's built-in default for `field`, while nothing is
+    /// reported, chosen or set.
+    fn fallback(
+        &self,
+        view: &SettingView<String>,
+        field: fn(&StartDefaults) -> &Option<Preset>,
+    ) -> Option<&str> {
+        match self.start_default(field) {
+            Some(Preset::Fallback { value }) if view.now.is_none() => Some(value),
+            _ => None,
+        }
+    }
+
     /// The mode in force and the one to come, by the agent's names.
     fn mode_view(&self, cx: &gpui::App) -> SettingView<String> {
         let reported = self.live_ref(cx).and_then(|l| l.state.mode.clone());
         let chosen = self.facts.as_ref().and_then(|f| f.mode);
-        SettingView::of(reported, chosen.map(|m| m.as_str().to_owned()))
+        let view = SettingView::of(reported, chosen.map(|m| m.as_str().to_owned()));
+        self.or_set(view, |d| &d.mode)
     }
 
     fn effort_view(&self, cx: &gpui::App) -> SettingView<String> {
         let reported = self.live_ref(cx).and_then(|l| l.state.effort.clone());
-        SettingView::of(reported, self.facts.as_ref().and_then(|f| f.effort.clone()))
+        let view = SettingView::of(reported, self.facts.as_ref().and_then(|f| f.effort.clone()));
+        self.or_set(view, |d| &d.effort)
     }
 
     /// What the mode pill says, for a harness with modes.
@@ -158,10 +193,11 @@ impl ChatView {
             return None;
         }
         let view = self.mode_view(cx);
-        let label = view
-            .now
-            .as_deref()
-            .map_or_else(|| mode_label(AgentMode::Default).to_owned(), reported_label);
+        let label = match (&view.now, self.fallback(&view, |d| &d.mode)) {
+            (Some(now), _) => reported_label(now),
+            (None, Some(fallback)) => format!("Default ({})", reported_label(fallback)),
+            (None, None) => mode_label(AgentMode::Default).to_owned(),
+        };
         Some(PillText {
             short: label.split(' ').next().unwrap_or_default().to_owned(),
             label,
@@ -230,12 +266,21 @@ impl ChatView {
     }
 
     /// What the effort pill says, for a harness with efforts.
+    /// Before the agent lists its efforts, it shows the one it starts
+    /// with if that is known.
     pub(super) fn effort_text(&self, cx: &gpui::App) -> Option<PillText> {
-        self.efforts(cx)?;
         let view = self.effort_view(cx);
-        let (label, short) = match &view.now {
-            Some(e) => (format!("{} effort", effort_label(e)), effort_label(e)),
-            None => ("Default effort".to_owned(), "Effort".to_owned()),
+        let fallback = self.fallback(&view, |d| &d.effort);
+        if self.efforts(cx).is_none() && view.now.is_none() && fallback.is_none() {
+            return None;
+        }
+        let (label, short) = match (&view.now, fallback) {
+            (Some(e), _) => (format!("{} effort", effort_label(e)), effort_label(e)),
+            (None, Some(e)) => (
+                format!("Default ({} effort)", effort_label(e).to_lowercase()),
+                effort_label(e),
+            ),
+            (None, None) => ("Default effort".to_owned(), "Effort".to_owned()),
         };
         Some(PillText {
             label,
@@ -255,8 +300,9 @@ impl ChatView {
         if squeeze >= Squeeze::NoEffort {
             return None;
         }
-        let efforts = self.efforts(cx)?;
         let text = self.effort_text(cx)?;
+        let efforts = self.efforts(cx).unwrap_or_default();
+        let enabled = enabled && !efforts.is_empty();
         let view = self.effort_view(cx);
         // Unlit while the agent's default stands.
         let level = (view.now.as_ref())
@@ -274,7 +320,7 @@ impl ChatView {
             .collect();
         let pill = Pill {
             setting: Setting::Effort,
-            glyph: Some(effort_bars(count, level)),
+            glyph: (count > 0).then(|| effort_bars(count, level)),
             described: Some(76.),
             label: text.shown(squeeze, Squeeze::Effort).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
@@ -326,7 +372,9 @@ impl ChatView {
             .text_color(style::muted())
             .children(glyph)
             .child(label)
-            .child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
+            .when(!choices.is_empty(), |p| {
+                p.child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
+            })
             .when(enabled, |p| {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))

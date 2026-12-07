@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use chasm_model::{Harness, LiveState, ModelOption, model_short_name};
+use chasm_protocol::Preset;
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Div, FontWeight, Path, PathBuilder, Pixels, Point, Rgba,
     SharedString, Stateful, Window, canvas, div, point, prelude::*, px, quad, transparent_black,
@@ -35,19 +36,37 @@ pub(super) struct ModelView {
 impl ModelView {
     /// From the model the agent `reported` and the one `chosen` for the
     /// session's next turns: one of `harness`'s models, or of those the
-    /// agent `listed` if it lists its own.
+    /// agent `listed` if it lists its own. With neither, the model the
+    /// agent starts with, by `default`, if that is known.
     pub fn of(
         harness: Harness,
         listed: &[ModelOption],
         reported: Option<&str>,
         chosen: Option<&str>,
+        default: Option<&Preset>,
     ) -> Self {
+        if reported.is_none() && chosen.is_none() {
+            return match default {
+                Some(Preset::Set { value }) => Self::of(harness, listed, Some(value), None, None),
+                Some(Preset::Fallback { value }) => Self {
+                    now: (Self::of(harness, listed, Some(value), None, None).now)
+                        .map(|name| format!("Default ({name})")),
+                    next: None,
+                    checked: None,
+                },
+                None => Self {
+                    now: None,
+                    next: None,
+                    checked: None,
+                },
+            };
+        }
         if harness.caps().reported_models {
             let name = |m: &str| {
                 listed
                     .iter()
                     .find(|o| o.id == m)
-                    .map_or_else(|| m.to_owned(), |o| o.name.clone())
+                    .map_or_else(|| model_short_name(m), |o| o.name.clone())
             };
             let next = chosen.filter(|c| reported.is_some_and(|r| r != *c));
             return Self {
@@ -73,6 +92,10 @@ impl ModelView {
     }
 }
 
+/// What the model pill says while the model a session starts with isn't
+/// known.
+pub(super) const DEFAULT_MODEL: &str = "Default model";
+
 /// The model pill (`.mpill`): the harness's mark and the model's name, cut
 /// short to fit, with a chevron when it opens a menu. A harness whose
 /// model Chasm doesn't choose says so in its tooltip unless `inert`. The
@@ -85,8 +108,10 @@ pub(super) fn model_pill(
     menu: bool,
     inert: bool,
 ) -> Stateful<Div> {
-    let mut tip = if harness.caps().model_picker {
+    let mut tip = if menu {
         "Model for this session's next turns".to_owned()
+    } else if harness.caps().model_picker {
+        "The model this session starts with. The others can be chosen once it runs.".to_owned()
     } else {
         format!(
             "{}'s default model. Chasm doesn't choose {} models yet.",
@@ -121,7 +146,7 @@ pub(super) fn model_pill(
                 .min_w_0()
                 .overflow_hidden()
                 .text_ellipsis()
-                .child(name.unwrap_or_else(|| "Model".to_owned())),
+                .child(name.unwrap_or_else(|| DEFAULT_MODEL.to_owned())),
         )
         .when(menu, |pill| {
             pill.child(
@@ -444,8 +469,46 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn before_its_first_run_the_pill_names_the_model_it_starts_with() {
+        let set = |v: &str| Preset::Set { value: v.into() };
+        let fallback = |v: &str| Preset::Fallback { value: v.into() };
+        let view = |harness, chosen, default: Option<&Preset>| {
+            let v = ModelView::of(harness, &[], None, chosen, default);
+            (v.now, v.next, v.checked)
+        };
+        let s = |s: &str| Some(s.to_owned());
+        // Its settings name it: as if the agent had reported it.
+        let opus = set("opus");
+        assert_eq!(
+            view(Harness::Claude, None, Some(&opus)),
+            (s("Opus 5.5"), None, s("opus"))
+        );
+        let id = set("claude-sonnet-5-5[1m]");
+        assert_eq!(
+            view(Harness::Claude, None, Some(&id)),
+            (s("Sonnet 5.5 1M"), None, s("sonnet"))
+        );
+        // A choice stands over it.
+        assert_eq!(
+            view(Harness::Claude, Some("haiku"), Some(&opus)),
+            (s("Haiku 5.5"), None, s("haiku"))
+        );
+        // The harness's own default, said to be one and checking nothing.
+        let fb = fallback("claude-opus-5-5");
+        assert_eq!(
+            view(Harness::Claude, None, Some(&fb)),
+            (s("Default (Opus 5.5)"), None, None)
+        );
+        let codex = set("gpt-6-astra");
+        assert_eq!(view(Harness::Codex, None, Some(&codex)).0, s("gpt-6-astra"));
+        // Unknown: the pill says so in words.
+        assert_eq!(view(Harness::Codex, None, None), (None, None, None));
+        assert_eq!(DEFAULT_MODEL, "Default model");
+    }
+
+    #[test]
     fn the_pill_shows_the_model_now_and_the_next_turns() {
-        let view = |reported, chosen| ModelView::of(Harness::Claude, &[], reported, chosen);
+        let view = |reported, chosen| ModelView::of(Harness::Claude, &[], reported, chosen, None);
         let names = |v: ModelView| (v.now, v.next, v.checked);
         let s = |s: &str| Some(s.to_owned());
         // Nothing known yet; then a choice before the first turn.
@@ -484,6 +547,7 @@ pub(super) mod tests {
                 Harness::Agy,
                 &[],
                 Some("Gemini 4 Neon (High)"),
+                None,
                 None
             )),
             (s("Gemini 4 Neon (High)"), None, None)
@@ -512,7 +576,7 @@ pub(super) mod tests {
                 efforts: Vec::new(),
             },
         ];
-        let view = |reported, chosen| ModelView::of(Harness::Pi, &listed, reported, chosen);
+        let view = |reported, chosen| ModelView::of(Harness::Pi, &listed, reported, chosen, None);
         let names = |v: ModelView| (v.now, v.next, v.checked);
         let s = |s: &str| Some(s.to_owned());
         assert_eq!(

@@ -595,6 +595,7 @@ pub(crate) mod tests {
             model: None,
             mode: None,
             effort: None,
+            defaults: None,
             run_approvals: None,
             id: id(n),
             cwd: cwd.into(),

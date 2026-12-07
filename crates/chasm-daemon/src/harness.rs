@@ -11,6 +11,7 @@
 pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
+pub(crate) mod defaults;
 pub(crate) mod demo_agy;
 pub(crate) mod pi;
 

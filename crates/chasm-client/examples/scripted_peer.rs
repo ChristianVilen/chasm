@@ -97,6 +97,7 @@ fn agent() -> Row {
         model: None,
         mode: None,
         effort: None,
+        defaults: None,
         run_approvals: None,
         id: session(),
         cwd: "/w/feature".into(),

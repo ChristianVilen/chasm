@@ -153,17 +153,22 @@ impl ChatView {
         };
         if let Some((view, menu)) = self.model_view(cx) {
             pills += 1;
-            let name = view.now.as_deref().unwrap_or("Model");
+            let name = view.now.as_deref().unwrap_or(super::meta::DEFAULT_MODEL);
             need += MODEL_CHROME + width(name, style::ty::LABEL);
             if menu {
                 need += MODEL_MENU;
             }
             note(view.next.as_deref().map(next_note).as_deref(), &mut need);
         }
-        let bars = (self.efforts(cx)).map_or(0., |e| super::settings::effort_bars_width(e.len()));
+        // An effort pill without efforts to choose, before the agent lists
+        // them, has neither bars nor a chevron.
+        let effort_chrome = match self.efforts(cx) {
+            Some(e) => SETTING_CHROME + super::settings::effort_bars_width(e.len()),
+            None => SETTING_CHROME - MODEL_MENU,
+        };
         // Each with the step that shortens it and the one that hides it.
         let settings = [
-            (1, Some(4), self.effort_text(cx), SETTING_CHROME + bars),
+            (1, Some(4), self.effort_text(cx), effort_chrome),
             (2, Some(5), self.mode_text(cx), SETTING_CHROME),
             (3, None, self.approvals_text(running, cx), APPROVALS_CHROME),
         ];

@@ -3824,3 +3824,44 @@ fn a_queued_prompt_waits_out_a_removal_of_its_worktree() {
         ["first", "queued one", "queued two"]
     );
 }
+
+/// Before its first run a session's row says what its agent starts with,
+/// from the harness's settings as they are then; once it runs, the agent
+/// reports its own.
+#[test]
+fn an_unstarted_session_shows_what_its_agent_starts_with() {
+    use chasm_protocol::Preset;
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("notes.txt");
+    let live = Live::new(&[&rewind_turns(SID, &["first"], 1, &file, "")]);
+    let settings = live.fake.path().join("settings.json");
+    fs::write(&settings, r#"{"model": "sonnet", "effortLevel": "low"}"#).unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("the row", |app| app.summary(index, session).is_some());
+    let set = |v: &str| Some(Preset::Set { value: v.into() });
+    let defaults = app.summary(index, session).unwrap().defaults.unwrap();
+    assert_eq!(defaults.model, set("sonnet"));
+    assert_eq!(defaults.effort, set("low"));
+    assert_eq!(defaults.mode, None);
+
+    // An edit of the settings shows with the row's next change.
+    fs::write(&settings, r#"{"model": "haiku"}"#).unwrap();
+    assert_eq!(app.act(set_draft(session)), done(Some(1)));
+    let defaults = app.summary(index, session).unwrap().defaults.unwrap();
+    assert_eq!(defaults.model, set("haiku"));
+    assert_eq!(defaults.effort, None);
+
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    app.wait("the run", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.status != chasm_protocol::SessionStatus::New {})
+    });
+    assert_eq!(
+        app.summary(index, session).unwrap().defaults,
+        None,
+        "{}",
+        live.log()
+    );
+}

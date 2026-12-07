@@ -893,6 +893,7 @@ pub(super) mod tests {
                     model: None,
                     mode: None,
                     effort: None,
+                    defaults: None,
                     run_approvals: None,
                     id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap(),
                     cwd: path.clone(),
