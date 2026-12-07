@@ -1555,6 +1555,37 @@ fn a_rewind_cut_short_putting_files_back_finishes_on_restart() {
     assert_eq!(r.app.act_as(rewind, action), done(None));
 }
 
+/// A rewind cut short once its files were back, before it was recorded,
+/// is recorded when chasmd starts again, counting the paths from the files
+/// it found first; its undo puts those back.
+#[test]
+fn a_rewind_cut_short_after_its_files_went_back_is_recorded_on_restart() {
+    let mut r = Rewinding::new(three_turns, &[("CHASM_TEST_KILL_AT", "rewind-restored")]);
+    let rewind = chasm_client::new_action_id();
+    let action = Action::Rewind {
+        session: r.session,
+        to: r.prompt("second"),
+        files: true,
+    };
+    r.app.client.act_with_id(rewind, action);
+    r.restart();
+    wait_until("the rewind to finish", || r.steps() == 0);
+    assert_eq!(
+        r.rewound(),
+        [(
+            "second".to_owned(),
+            chasm_model::RewoundFiles::Restored { paths: 1 }
+        )]
+    );
+    assert_eq!(r.notes(), "first");
+    let undo = r.app.act(Action::UndoRewind {
+        session: r.session,
+        rewind,
+    });
+    assert_eq!(undo, done(None));
+    assert_eq!(r.notes(), "third");
+}
+
 /// An undo whose files can't be put back is refused, and leaves the
 /// rewind, the draft and the files as they were.
 #[test]
@@ -1599,7 +1630,7 @@ fn an_undo_cut_short_is_rolled_back_on_restart() {
     };
     r.app.client.act_with_id(undo, action.clone());
     r.restart();
-    assert_eq!(r.steps(), 0);
+    wait_until("the undo to roll back", || r.steps() == 0);
     assert_eq!(r.notes(), "first");
     assert_eq!(r.draft(), "second");
     assert_eq!(user_texts(&r.live.timeline(&r.id)), ["first"]);
@@ -1632,6 +1663,8 @@ fn late_writer(file: &Path) -> Vec<String> {
 fn a_rewind_fences_its_worktree_until_its_files_are_back() {
     let mut r = Rewinding::new(late_writer, &[]);
     let other = Rewinding::claude(&r.live, &mut r.app, &r.cwd);
+    let live = r.app.subscribe(Topic::Live { session: r.session });
+    r.app.wait("the live state", |app| app.live(live).is_some());
     assert_eq!(r.rewind(chasm_client::new_action_id(), "second"), done(None));
     // Another session there can't start meanwhile.
     let sent = r.app.act(send(other, "elsewhere", SendMode::Queue));
@@ -1651,6 +1684,11 @@ fn a_rewind_fences_its_worktree_until_its_files_are_back() {
             chasm_model::RewoundFiles::Restored { paths: 1 }
         )]
     );
+    // The draft, filled once the files went back, reaches a client that
+    // was subscribed before.
+    r.app.wait("the draft to show", |app| {
+        app.live(live).is_some_and(|l| l.draft.text == "second")
+    });
 }
 
 /// The undo of a rewind is refused while another session runs a turn in

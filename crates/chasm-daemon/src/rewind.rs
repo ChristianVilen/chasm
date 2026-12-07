@@ -34,7 +34,7 @@ use chasm_model::{
     RunSeq, ScopeId, SessionId, TaskStatus, TurnState,
 };
 use chasm_protocol::{FetchError, MAX_REWIND_PATHS, Rejection, RewindFiles, RewindPreview};
-use chasm_worktree::checkpoint::{self, Checkpoint};
+use chasm_worktree::checkpoint::{self, Checkpoint, Unavailable};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
@@ -523,23 +523,26 @@ fn files(shared: &Shared, session: &str, prompt: ActionId) -> Result<Files, Stri
     Ok(Files { top, checkpoint })
 }
 
-/// The other sessions, not settled, whose directory is in `top`.
+/// The other sessions whose directory is in `top`: those not settled,
+/// and settled ones still doing something there.
 fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, String> {
-    let others: Vec<(String, String)> = {
+    let others: Vec<(String, String, Option<String>, bool)> = {
         let db = shared.db();
         let mut stmt = db
             .prepare(
-                "SELECT s.session_id, s.cwd FROM sessions s WHERE s.session_id != ?1 \
-                 AND NOT EXISTS (SELECT 1 FROM dispositions d \
-                   WHERE d.session_id = s.session_id AND d.kind = 'settled')",
+                "SELECT s.session_id, s.cwd, s.current_run, EXISTS (SELECT 1 FROM dispositions d \
+                   WHERE d.session_id = s.session_id AND d.kind = 'settled') \
+                 FROM sessions s WHERE s.session_id != ?1",
             )
             .map_err(|e| e.to_string())?;
-        stmt.query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))
-            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-            .map_err(|e| e.to_string())?
+        stmt.query_map([session], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+        .map_err(|e| e.to_string())?
     };
     let mut out = Vec::new();
-    for (id, cwd) in others {
+    for (id, cwd, run, settled) in others {
         let inside = Path::new(&cwd)
             .canonicalize()
             .is_ok_and(|cwd| cwd.starts_with(top));
@@ -547,19 +550,34 @@ fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, S
             continue;
         }
         let live = shared.engine().live(&id)?;
+        let (going_out, stopping) = shared
+            .with_db(|db| {
+                let going_out = match &run {
+                    Some(run) => crate::scheduler::in_flight(db, &id, run, &live)?,
+                    None => false,
+                };
+                Ok::<_, rusqlite::Error>((going_out, crate::stop::pending(db, &id)?.is_some()))
+            })
+            .map_err(|e| e.to_string())?;
+        let busy = if matches!(live.turn, TurnState::Running { .. }) || going_out {
+            Some("is running a turn")
+        } else if live.tasks.iter().any(|t| t.status == TaskStatus::Running) {
+            Some("has a background task running")
+        } else if stopping {
+            Some("is stopping")
+        } else {
+            None
+        };
+        if settled && busy.is_none() {
+            continue;
+        }
         out.push(Sharing {
             title: live
                 .title
                 .clone()
                 .or_else(|| live.first_prompt.clone())
                 .unwrap_or(id),
-            busy: if matches!(live.turn, TurnState::Running { .. }) {
-                Some("is running a turn")
-            } else if live.tasks.iter().any(|t| t.status == TaskStatus::Running) {
-                Some("has a background task running")
-            } else {
-                None
-            },
+            busy,
         });
     }
     Ok(out)
@@ -724,6 +742,19 @@ pub(crate) fn stepping(db: &Connection, session: &str) -> rusqlite::Result<bool>
     )
 }
 
+/// Whether a file step is under way in `dir`, a directory in it, or one
+/// above it: a worktree removal there waits for it.
+pub(crate) fn stepping_in(db: &Connection, dir: &Path) -> rusqlite::Result<bool> {
+    let mut stmt = db.prepare_cached("SELECT top FROM rewind_files")?;
+    let tops = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(tops
+        .iter()
+        .map(Path::new)
+        .any(|top| top.starts_with(dir) || dir.starts_with(top)))
+}
+
 fn insert_step(tx: &Connection, step: &Step, now: i64) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO rewind_files (action_id, kind, session_id, rewind, top, target, keep, \
@@ -812,15 +843,29 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
     };
     let (files, undo) = match restore_files(shared, &step, plan.after_run) {
         Ok(paths) => (RewoundFiles::Restored { paths }, Some(step.keep.as_str())),
-        Err(message) => {
+        Err(Unrestored::AsWere(message)) => {
             eprintln!(
                 "chasmd: session {}: rewind {action}: {message}",
                 step.session
             );
-            // What the restore kept, if it got that far, stays until the
-            // rewind can't be undone, in case it went wrong putting the
-            // files back too.
-            (RewoundFiles::Failed { message }, Some(step.keep.as_str()))
+            // The files are as they were: nothing to keep.
+            let gone = crate::worktree::tools().and_then(|tools| {
+                checkpoint::delete(&tools, &step.top, std::slice::from_ref(&step.keep))
+            });
+            if let Err(e) = gone {
+                eprintln!("chasmd: cannot delete {}: {e}", step.keep);
+            }
+            (RewoundFiles::Failed { message }, None)
+        }
+        Err(Unrestored::Unfinished(message)) => {
+            // The step stays, and its fence: the files are half put back,
+            // and the next start tries again from the copy kept.
+            eprintln!(
+                "chasmd: session {}: rewind {action}: {message}; it is tried again when chasmd \
+                 starts again",
+                step.session
+            );
+            return;
         }
     };
     let top = step.top.to_string_lossy();
@@ -848,6 +893,8 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
         return;
     }
     shared.engine().rewound(&step.session);
+    // The draft has the prompt.
+    shared.engine().control_changed(&step.session);
     // Prompts the fence held back go.
     shared.engine().poke_all();
 }
@@ -861,19 +908,45 @@ fn undo_ref(session: &str, action: ActionId) -> String {
 /// stopped, has ended with nothing left of it, and if no other session
 /// works there now; returns how many paths changed: those from the files
 /// it found first to the checkpoint.
-fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, String> {
-    let as_were = |e: String| format!("{e}; the files are as they were");
+fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unrestored> {
+    let as_were = |e: String| Unrestored::AsWere(format!("{e}; the files are as they were"));
     ended(shared, &step.session, run).map_err(as_were)?;
-    if let Some(busy) = busy_there(shared, &step.session, &step.top)? {
+    if let Some(busy) = busy_there(shared, &step.session, &step.top).map_err(as_were)? {
         return Err(as_were(busy));
     }
     crate::kill_point("rewind-files");
-    let tools = crate::worktree::tools()?;
-    let target = checkpoint::load(&tools, &step.top, &step.target)?
-        .ok_or("the checkpoint before that prompt was deleted")?;
-    let kept = checkpoint::restore(&tools, &step.top, &target, &step.keep, now_ms())
-        .map_err(|e| e.to_string())?;
-    Ok(checkpoint::changes(&tools, &step.top, &kept, &target)?.len() as u32)
+    let tools = crate::worktree::tools().map_err(as_were)?;
+    let target = checkpoint::load(&tools, &step.top, &step.target)
+        .map_err(as_were)?
+        .ok_or_else(|| as_were("the checkpoint before that prompt was deleted".into()))?;
+    // Counted before anything changes: from the copy a cut-short restore
+    // kept, which holds the files found first, or else from the files.
+    let paths = match checkpoint::load(&tools, &step.top, &step.keep).map_err(as_were)? {
+        Some(found) => checkpoint::changes(&tools, &step.top, &found, &target).map_err(as_were)?,
+        None => {
+            checkpoint::preview(&tools, &step.top, &target)
+                .map_err(|e| as_were(e.to_string()))?
+                .paths
+        }
+    };
+    match checkpoint::restore(&tools, &step.top, &target, &step.keep, now_ms()) {
+        Ok(_) => {}
+        Err(e @ Unavailable::Unfinished { .. }) => {
+            return Err(Unrestored::Unfinished(e.to_string()));
+        }
+        // The restore says the files are as they were if it changed them.
+        Err(e) => return Err(Unrestored::AsWere(e.to_string())),
+    }
+    crate::kill_point("rewind-restored");
+    Ok(paths.len() as u32)
+}
+
+/// Why a rewind's files weren't put back.
+enum Unrestored {
+    /// They are as they were.
+    AsWere(String),
+    /// They are half put back; the copy kept holds them as they were.
+    Unfinished(String),
 }
 
 /// How long the run a rewind stops gets to end before its files go back.
@@ -931,9 +1004,15 @@ pub(crate) fn recover(shared: &Arc<Shared>) {
 }
 
 /// Puts the files an undo's `step` was putting back as they were before
-/// it, and ends the step. One that can't stays, for the next start.
+/// it, and ends the step. If they can't be, the log says where they are
+/// kept, and the step ends all the same: a fence nothing lifts would hold
+/// the worktree for good.
 fn roll_back(shared: &Shared, step: &Step) {
     let back = crate::worktree::tools().and_then(|tools| {
+        // A worktree removed since has no files to put back.
+        if !step.top.exists() {
+            return Ok(());
+        }
         // Without the copy, git never touched the files.
         if let Some(found) = checkpoint::load(&tools, &step.top, &step.keep)? {
             checkpoint::put_back(&tools, &step.top, &found)?;
@@ -947,7 +1026,6 @@ fn roll_back(shared: &Shared, step: &Step) {
              were: {e}; they are kept in {}",
             step.session, step.action, step.keep
         );
-        return;
     }
     if let Err(e) = shared.with_db(|db| delete_step(db, step.action)) {
         eprintln!("chasmd: undo {}: cannot end its step: {e}", step.action);
@@ -1027,6 +1105,11 @@ pub(crate) fn put_back(
     let started = || -> rusqlite::Result<Result<Option<(Step, String)>, Rejection>> {
         let mut db = shared.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // This undo, sent again while it is under way or left to roll
+        // back: it answers once that is done.
+        if step(&tx, action)?.is_some() {
+            return Ok(Err(Rejection::NotReady {}));
+        }
         if stepping(&tx, &id)? {
             return Ok(Err(Rejection::WorktreeBusy {}));
         }
@@ -1069,37 +1152,59 @@ pub(crate) fn put_back(
     let Some((step, restored)) = started().map_err(|e| internal(e.to_string()))?? else {
         return Ok(None);
     };
-    // A session there that went on before the fence went up.
-    let put = busy_there(shared, &id, &step.top).and_then(|busy| match busy {
-        Some(busy) => Err(busy),
-        None => Ok(()),
-    });
-    let put = put
-        .and_then(|()| crate::worktree::tools())
-        .and_then(|tools| {
-            let found = checkpoint::load(&tools, &step.top, &step.target)?
-                .ok_or("the files the rewind found were deleted")?;
-            let replaced = checkpoint::restore(&tools, &step.top, &found, &step.keep, now_ms())
-                .map_err(|e| e.to_string())?;
-            let left = checkpoint::load(&tools, &step.top, &restored)?;
-            Ok(left.is_some_and(|l| {
-                (&l.index_tree, &l.work_tree) == (&replaced.index_tree, &replaced.work_tree)
-            }))
-        });
-    match put {
+    let put = || -> Result<bool, Unrestored> {
+        let as_were = Unrestored::AsWere;
+        // A session there that went on before the fence went up.
+        if let Some(busy) = busy_there(shared, &id, &step.top).map_err(as_were)? {
+            return Err(as_were(busy));
+        }
+        let tools = crate::worktree::tools().map_err(as_were)?;
+        let found = checkpoint::load(&tools, &step.top, &step.target)
+            .map_err(as_were)?
+            .ok_or_else(|| as_were("the files the rewind found were deleted".into()))?;
+        let left = checkpoint::load(&tools, &step.top, &restored).map_err(as_were)?;
+        let replaced = match checkpoint::restore(&tools, &step.top, &found, &step.keep, now_ms()) {
+            Ok(replaced) => replaced,
+            Err(e @ Unavailable::Unfinished { .. }) => {
+                return Err(Unrestored::Unfinished(e.to_string()));
+            }
+            Err(e) => return Err(as_were(e.to_string())),
+        };
+        Ok(left.is_some_and(|l| {
+            (&l.index_tree, &l.work_tree) == (&replaced.index_tree, &replaced.work_tree)
+        }))
+    };
+    match put() {
         Ok(unchanged) => {
             crate::kill_point("undo-files");
             Ok(Some(PutBack { step, unchanged }))
         }
-        Err(message) => {
+        Err(Unrestored::AsWere(message)) => {
             eprintln!("chasmd: session {id}: undo {action}: cannot put the files back: {message}");
-            // The restore put them as they were, or says where they are.
+            // They are as they were: nothing to keep, and the step ends.
+            let gone = crate::worktree::tools().and_then(|tools| {
+                checkpoint::delete(&tools, &step.top, std::slice::from_ref(&step.keep))
+            });
+            if let Err(e) = gone {
+                eprintln!("chasmd: cannot delete {}: {e}", step.keep);
+            }
             if let Err(e) = shared.with_db(|db| delete_step(db, action)) {
                 eprintln!("chasmd: undo {action}: cannot end its step: {e}");
             }
             shared.engine().poke_all();
             Err(Rejection::CannotRewind {
                 reason: format!("the files can't be put back: {message}"),
+            })
+        }
+        Err(Unrestored::Unfinished(message)) => {
+            // The step stays, and its fence, for the next start to put
+            // the files as they were.
+            eprintln!("chasmd: session {id}: undo {action}: {message}");
+            Err(Rejection::CannotRewind {
+                reason: format!(
+                    "the files can't be put back: {message}; they go back as they were when \
+                     chasmd starts again"
+                ),
             })
         }
     }

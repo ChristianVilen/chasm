@@ -292,7 +292,6 @@ impl Daemon {
     pub fn recover(&self) -> Vec<String> {
         let mut errors = recovery::recover_all(&self.shared);
         errors.extend(worktree::reconcile(&self.shared));
-        rewind::recover(&self.shared);
         // Which runs ended must be known first; a start that can't tell
         // leaves adoption to the next.
         if errors.is_empty() {
@@ -309,6 +308,9 @@ impl Daemon {
         let blockers = st.blockers();
         drop(st);
         self.shared.publish(GlobalMsg::Phase);
+        // Once the runs are recovered: a rewind's step waits for its run
+        // to have ended, and checks the other sessions there.
+        rewind::recover(&self.shared);
         self.shared.engine.poke_all();
         self.shared.wake_stop(stop::Wake::All);
         prune::spawn(Arc::downgrade(&self.shared));

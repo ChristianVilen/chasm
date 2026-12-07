@@ -143,12 +143,13 @@ fn a_second_capture_replaces_the_first() {
     write(dir, "a.txt", "later\n");
     let again = capture(&tools(), dir, REF, 2_000).unwrap();
     assert_ne!(first.work_tree, again.work_tree);
-    assert_eq!(load(&tools(), dir, REF).unwrap(), Some(again.clone()));
-    // The first one's taker, late, leaves the second alone.
-    delete_own(&tools(), dir, REF, &first.oid).unwrap();
-    assert_eq!(load(&tools(), dir, REF).unwrap(), Some(again.clone()));
-    delete_own(&tools(), dir, REF, &again.oid).unwrap();
-    assert_eq!(load(&tools(), dir, REF).unwrap(), None);
+    assert_eq!(load(&tools(), dir, REF).unwrap(), Some(again));
+    // A snapshot names nothing until published.
+    write(dir, "a.txt", "later still\n");
+    let unpublished = snapshot(&tools(), dir, REF, 3_000).unwrap();
+    assert_ne!(load(&tools(), dir, REF).unwrap(), Some(unpublished.clone()));
+    publish(&tools(), dir, &unpublished).unwrap();
+    assert_eq!(load(&tools(), dir, REF).unwrap(), Some(unpublished));
 }
 
 #[test]

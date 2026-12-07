@@ -17,9 +17,8 @@
 //! ([`forget_worktree`]).
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chasm_catalog::Tools;
@@ -113,7 +112,10 @@ fn capture(
     deadline: Duration,
 ) -> Result<(PathBuf, Checkpoint), Unavailable> {
     let (tx, rx) = mpsc::channel();
-    let abandoned = Arc::new(AtomicBool::new(false));
+    // Whether the capture was given up; a capture publishes its ref only
+    // under this lock, and not once it was, so it can't replace a later
+    // capture's of the same prompt.
+    let abandoned = Arc::new(Mutex::new(false));
     let reference = reference(session, action);
     {
         let (tools, cwd, abandoned, reference) = (
@@ -130,23 +132,24 @@ fn capture(
                     .map_err(Unavailable::from)
                     .and_then(|top| {
                         let top = top.ok_or(Unavailable::NotGit)?;
-                        let taken = checkpoint::capture(&tools, &top, &reference, now_ms())?;
+                        let taken = checkpoint::snapshot(&tools, &top, &reference, now_ms())?;
                         Ok((top, taken))
                     });
-                if abandoned.load(Ordering::SeqCst) {
-                    // A later capture of the same prompt may have taken
-                    // the ref since.
-                    if let Ok((top, taken)) = &outcome
-                        && let Err(e) = checkpoint::delete_own(&tools, top, &reference, &taken.oid)
-                    {
-                        eprintln!("chasmd: cannot delete a late checkpoint: {e}");
-                    }
+                let given_up = abandoned.lock().unwrap();
+                if *given_up {
                     return;
                 }
+                let outcome = outcome.and_then(|(top, taken)| {
+                    checkpoint::publish(&tools, &top, &taken)?;
+                    Ok((top, taken))
+                });
+                // Sent under the lock, so a capture given up after it
+                // published has its outcome.
+                tx.send(outcome.clone()).ok();
+                drop(given_up);
                 if let Ok((top, _)) = &outcome {
                     keep_latest(&tools, top, &prefix);
                 }
-                tx.send(outcome).ok();
             })
             .map_err(|e| Unavailable::Failed {
                 message: format!("cannot start a checkpoint: {e}"),
@@ -155,7 +158,7 @@ fn capture(
     match rx.recv_timeout(deadline) {
         Ok(outcome) => outcome,
         Err(_) => {
-            abandoned.store(true, Ordering::SeqCst);
+            *abandoned.lock().unwrap() = true;
             // It may have finished meanwhile.
             match rx.try_recv() {
                 Ok(outcome) => outcome,
@@ -352,7 +355,9 @@ fn record(
         Err(Unavailable::NotGit) => ("not_git", None, None),
         Err(e @ Unavailable::Conflicted { .. }) => ("conflicted", Some(e.to_string()), None),
         Err(Unavailable::Failed { message }) if message == SLOW => ("slow", Some(message), None),
-        Err(Unavailable::Failed { message }) => ("failed", Some(message), None),
+        Err(Unavailable::Failed { message } | Unavailable::Unfinished { message }) => {
+            ("failed", Some(message), None)
+        }
     };
     if let Some(detail) = &detail {
         eprintln!("chasmd: session {session}: no checkpoint before {action}: {detail}");

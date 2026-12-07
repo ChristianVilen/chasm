@@ -50,6 +50,11 @@ pub enum Unavailable {
     Failed {
         message: String,
     },
+    /// Writing the files failed and putting them back did too: they are
+    /// neither as they were nor as asked, and the copy kept holds them.
+    Unfinished {
+        message: String,
+    },
 }
 
 impl std::fmt::Display for Unavailable {
@@ -59,7 +64,9 @@ impl std::fmt::Display for Unavailable {
             Unavailable::Conflicted { paths } => {
                 write!(f, "merge conflicts in {}", paths.join(", "))
             }
-            Unavailable::Failed { message } => f.write_str(message),
+            Unavailable::Failed { message } | Unavailable::Unfinished { message } => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -200,6 +207,18 @@ pub fn capture(
     reference: &str,
     now_ms: i64,
 ) -> Result<Checkpoint, Unavailable> {
+    let checkpoint = snapshot(tools, dir, reference, now_ms)?;
+    publish(tools, dir, &checkpoint)?;
+    Ok(checkpoint)
+}
+
+/// The checkpoint [`capture`] takes, before `reference` names it.
+pub fn snapshot(
+    tools: &Tools,
+    dir: &Path,
+    reference: &str,
+    now_ms: i64,
+) -> Result<Checkpoint, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
     let paths = conflicted(tools, &top)?;
     if !paths.is_empty() {
@@ -207,12 +226,37 @@ pub fn capture(
     }
     let scratch = Scratch::new(tools, &top)?;
     let (index_tree, work_tree) = scratch.trees(tools)?;
-    let checkpoint = commit(tools, &top, reference, index_tree, work_tree, now_ms, true)?;
+    let checkpoint = commit(
+        tools,
+        &top,
+        reference,
+        index_tree,
+        work_tree,
+        now_ms,
+        Ref::Leave,
+    )?;
     Ok(checkpoint)
 }
 
-/// Commits the trees and points `reference` at them: in place of what it
-/// names if `replace`, else only if it names nothing yet.
+/// Points `checkpoint`'s reference at it, in place of what it named.
+pub fn publish(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<(), String> {
+    git::run(
+        tools,
+        dir,
+        ["update-ref", &checkpoint.reference, &checkpoint.oid],
+    )
+    .map(drop)
+}
+
+/// What [`commit`] does with its reference.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ref {
+    Leave,
+    /// Points it at the commit unless it names one already, which wins.
+    Create,
+}
+
+/// Commits the trees, for `reference` to name as `update` says.
 fn commit(
     tools: &Tools,
     top: &Path,
@@ -220,7 +264,7 @@ fn commit(
     index_tree: String,
     work_tree: String,
     now_ms: i64,
-    replace: bool,
+    update: Ref,
 ) -> Result<Checkpoint, String> {
     let head = git::commit(tools, top, "HEAD")?;
     let commit = |tree: &str, parents: &[&str], message: &str| -> Result<String, String> {
@@ -248,9 +292,9 @@ fn commit(
     let message =
         format!("chasm: checkpoint\n\nChasm-Checkpoint: {FORMAT}\nChasm-Index-Tree: {index_tree}\n");
     let oid = commit(&work_tree, &parents, &message)?;
-    if replace {
-        git::run(tools, top, ["update-ref", reference, &oid])?;
-    } else if let Err(e) = git::run(tools, top, ["update-ref", reference, &oid, ""]) {
+    if update == Ref::Create
+        && let Err(e) = git::run(tools, top, ["update-ref", reference, &oid, ""])
+    {
         // The empty old value made it create-only:
         // Another capture of the same reference won.
         return load(tools, top, reference)?.ok_or(e);
@@ -439,7 +483,15 @@ pub fn restore(
     let (index_tree, work_tree) = scratch.trees(tools)?;
     let kept = match load(tools, &top, undo)? {
         Some(kept) => kept,
-        None => commit(tools, &top, undo, index_tree, work_tree, now_ms, false)?,
+        None => commit(
+            tools,
+            &top,
+            undo,
+            index_tree,
+            work_tree,
+            now_ms,
+            Ref::Create,
+        )?,
     };
     if let Err(e) = put(tools, &top, &scratch, checkpoint) {
         // The copy may hold the half-written state; start from a fresh one.
@@ -447,12 +499,14 @@ pub fn restore(
             s.trees(tools)?;
             put(tools, &top, &s, &kept)
         });
-        return Err(Unavailable::Failed {
-            message: match back {
-                Ok(()) => format!("{e}; the files are as they were"),
-                Err(b) => {
-                    format!("{e}; putting the files back failed too: {b}; they are kept in {undo}")
-                }
+        return Err(match back {
+            Ok(()) => Unavailable::Failed {
+                message: format!("{e}; the files are as they were"),
+            },
+            Err(b) => Unavailable::Unfinished {
+                message: format!(
+                    "{e}; putting the files back failed too: {b}; they are kept in {undo}"
+                ),
             },
         });
     }
@@ -464,6 +518,13 @@ pub fn restore(
 /// kept, after it was cut short.
 pub fn put_back(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<(), String> {
     let top = top(tools, dir)?.ok_or("the directory isn't in a git repository")?;
+    let ignored = overwritten_ignored(tools, &top, &checkpoint.work_tree)?;
+    if !ignored.is_empty() {
+        return Err(format!(
+            "it would overwrite files git ignores: {}",
+            ignored.join(", ")
+        ));
+    }
     let scratch = Scratch::new(tools, &top)?;
     scratch.trees(tools)?;
     put(tools, &top, &scratch, checkpoint)
@@ -506,17 +567,6 @@ pub fn list(tools: &Tools, dir: &Path, prefix: &str) -> Result<Vec<(String, i64)
             Some((name.to_owned(), secs.parse::<i64>().ok()? * 1000))
         })
         .collect())
-}
-
-/// Deletes `reference` in the repository `dir` is in if it still names
-/// commit `oid`: a later capture of it stays.
-pub fn delete_own(tools: &Tools, dir: &Path, reference: &str, oid: &str) -> Result<(), String> {
-    match git::commit(tools, dir, reference)? {
-        Some(now) if now == oid => {
-            git::run(tools, dir, ["update-ref", "-d", reference, oid]).map(drop)
-        }
-        _ => Ok(()),
-    }
 }
 
 /// Deletes `refs` in the repository `dir` is in, in one transaction; a

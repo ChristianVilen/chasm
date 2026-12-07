@@ -784,6 +784,14 @@ fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Resul
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(internal)?;
     decided(&tx, shared, action_id, hash)?;
+    if op.kind == WorktreeOpKind::Remove
+        && crate::rewind::stepping_in(&tx, op.path()).map_err(internal)?
+    {
+        let result = rejected(Rejection::WorktreeBusy {});
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        return Err(result);
+    }
     tx.execute(
         "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
          pending_action, pending_hash, started_at, updated_at, path, attempt) \
@@ -990,6 +998,13 @@ fn resume(
         }
         Some(Ok(stored)) if stored.state == "running" => Err(rejected(Rejection::WorktreeBusy {})),
         Some(Ok(stored)) if busy(running, stored.op.path()) => {
+            Err(rejected(Rejection::WorktreeBusy {}))
+        }
+        // A rewind or undo putting files back there.
+        Some(Ok(stored))
+            if stored.op.kind == WorktreeOpKind::Remove
+                && crate::rewind::stepping_in(&tx, stored.op.path()).map_err(internal)? =>
+        {
             Err(rejected(Rejection::WorktreeBusy {}))
         }
         // Only a step after the worktree has its files may be skipped.

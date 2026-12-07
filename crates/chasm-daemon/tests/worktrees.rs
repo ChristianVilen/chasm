@@ -1402,3 +1402,44 @@ fn a_worktree_for_a_harness_that_cannot_start_is_refused() {
     created(&app.act(action));
     assert!(fx.path("pi-plain").exists());
 }
+
+/// A worktree whose files a rewind or an undo is putting back isn't
+/// removed under it.
+#[test]
+fn removal_waits_for_a_rewind_putting_files_back() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("rewound", false)));
+    let wt = fx.path("rewound");
+    // A rewind's file step, as one under way records it.
+    fx.live
+        .env
+        .db()
+        .execute(
+            "INSERT INTO rewind_files (action_id, kind, session_id, rewind, top, target, keep, \
+             started_at) VALUES ('a', 'undo', 's', 'r', ?1, 't', 'k', 0)",
+            [wt.to_string_lossy()],
+        )
+        .unwrap();
+    let shown = inspect(&mut app, fx.worktree("rewound"));
+    let remove = |token: String| Action::RemoveWorktree {
+        worktree: fx.worktree("rewound"),
+        token,
+        delete_branch: false,
+        allow_processes: false,
+    };
+    assert_eq!(
+        app.act(remove(shown.token)),
+        ActResult::Rejected {
+            reason: Rejection::WorktreeBusy {}
+        }
+    );
+    assert!(wt.exists());
+    fx.live
+        .env
+        .db()
+        .execute("DELETE FROM rewind_files", [])
+        .unwrap();
+    let shown = inspect(&mut app, fx.worktree("rewound"));
+    removed(&app.act(remove(shown.token)));
+}
