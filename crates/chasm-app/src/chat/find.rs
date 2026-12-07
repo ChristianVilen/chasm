@@ -714,6 +714,7 @@ pub(super) mod tests {
                     action: None,
                     attachments: Vec::new(),
                     from: None,
+                    by_chasm: false,
                 },
             },
         }

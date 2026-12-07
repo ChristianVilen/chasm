@@ -21,6 +21,7 @@
 //! ([`stop`]).
 
 pub mod attach;
+pub mod auto_continue;
 pub mod cache;
 pub(crate) mod carry;
 mod changes;
@@ -149,6 +150,8 @@ pub struct Shared {
     pub(crate) awake: power::Assertion,
     /// When the idle sweep first saw runs waiting.
     pub(crate) idle_seen: idle_stop::Seen,
+    /// When the next session may be continued after a rate limit.
+    pub(crate) continue_pace: auto_continue::Pace,
     /// Where changes fetches run, a few at a time.
     pub(crate) changes: Arc<changes::Pool>,
     /// The worktrees clients wait on for their files to change.
@@ -279,6 +282,7 @@ impl Daemon {
             settings,
             awake: power::Assertion::default(),
             idle_seen: idle_stop::Seen::default(),
+            continue_pace: auto_continue::Pace::default(),
             changes: Arc::default(),
             watches: Arc::default(),
         });
@@ -343,6 +347,7 @@ impl Daemon {
         self.shared.wake_stop(stop::Wake::All);
         prune::spawn(Arc::downgrade(&self.shared));
         idle_stop::spawn(Arc::downgrade(&self.shared));
+        auto_continue::spawn(Arc::downgrade(&self.shared));
         // Last: indexing reads gigabytes, behind everything recovery woke.
         self.shared.history.index();
         blockers

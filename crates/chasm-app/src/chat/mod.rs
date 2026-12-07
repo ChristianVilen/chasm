@@ -2250,6 +2250,7 @@ pub(crate) mod tests {
                     attachments: Vec::new(),
                     action: Some(id),
                     from: None,
+                    by_chasm: false,
                 },
             },
         };

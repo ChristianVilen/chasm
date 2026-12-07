@@ -203,7 +203,13 @@ pub fn text(
         out.push('\n');
         match turn.prompt {
             Some(Item {
-                body: ItemBody::UserMessage { text, from, .. },
+                body:
+                    ItemBody::UserMessage {
+                        text,
+                        from,
+                        by_chasm,
+                        ..
+                    },
                 ..
             }) => {
                 match from {
@@ -211,6 +217,7 @@ pub fn text(
                         let from = agents.name(*from);
                         let _ = writeln!(out, "prompt (from agent {from}):");
                     }
+                    None if *by_chasm => out.push_str("prompt (from chasm):\n"),
                     None => out.push_str("prompt:\n"),
                 }
                 indent(&mut out, text);

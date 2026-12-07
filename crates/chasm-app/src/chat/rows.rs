@@ -170,6 +170,7 @@ impl ChatView {
                 attachments,
                 from,
                 action,
+                by_chasm,
             } => {
                 // A prompt Chasm sent to the main conversation can be
                 // rewound to, by a harness that rewinds.
@@ -183,7 +184,12 @@ impl ChatView {
                 } else {
                     Rewind::None
                 };
-                self.user(key, text, attachments, *from, rewind, open, ix, cx)
+                let sender = match (from, by_chasm) {
+                    (Some(session), _) => Some(Sender::Agent(*session)),
+                    (None, true) => Some(Sender::Chasm),
+                    (None, false) => None,
+                };
+                self.user(key, text, attachments, sender, rewind, open, ix, cx)
             }
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
@@ -555,15 +561,15 @@ impl ChatView {
         });
     }
 
-    /// A prompt; one another agent sent, `from` that agent's session,
-    /// is outlined in the accent colour under a link to the sender.
+    /// A prompt; one another agent sent is outlined in the accent colour
+    /// under a link to the sender, and one Chasm sent is labelled so.
     #[allow(clippy::too_many_arguments)]
     fn user(
         &mut self,
         key: &RowKey,
         text: &str,
         attachments: &[chasm_model::Attachment],
-        from: Option<chasm_model::SessionId>,
+        from: Option<Sender>,
         rewind: Rewind,
         open: bool,
         ix: usize,
@@ -604,7 +610,7 @@ impl ChatView {
             });
             after_quote = run.quote;
         }
-        let bubble = prompt_bubble(from.is_some())
+        let bubble = prompt_bubble(matches!(from, Some(Sender::Agent(_))))
             .children(runs)
             .children(long.then(|| {
                 div()
@@ -621,8 +627,8 @@ impl ChatView {
                     })
             }));
         let bubble = (!text.is_empty()).then_some(bubble);
-        let sender = from.map(|session| {
-            div()
+        let sender = from.map(|from| match from {
+            Sender::Agent(session) => div()
                 .id("from")
                 .ty(style::ty::LABEL)
                 .text_color(style::accent())
@@ -630,7 +636,12 @@ impl ChatView {
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
                     cx.emit(super::ShowSession(session));
                 }))
-                .child(format!("from {}", self.sender_name(session, cx)))
+                .child(format!("from {}", self.sender_name(session, cx))),
+            Sender::Chasm => div()
+                .id("from")
+                .ty(style::ty::LABEL)
+                .text_color(style::muted())
+                .child("sent by Chasm"),
         });
         let actions = match rewind {
             Rewind::None => None,
@@ -1100,6 +1111,15 @@ pub(crate) fn tool_summary(tool: ToolKind, input: &serde_json::Value) -> Div {
         .flex_1()
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
+}
+
+/// Who sent a prompt the user didn't.
+#[derive(Clone, Copy)]
+enum Sender {
+    /// The agent of this Chasm session.
+    Agent(chasm_model::SessionId),
+    /// Chasm itself.
+    Chasm,
 }
 
 /// The bubble a prompt's text sits in, outlined in the accent colour when

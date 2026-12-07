@@ -337,6 +337,7 @@ mod tests {
                     action: None,
                     attachments: Vec::new(),
                     from: None,
+                    by_chasm: false,
                 },
                 false => ItemBody::AssistantText {
                     text: text.to_owned(),
@@ -498,6 +499,7 @@ mod tests {
                 action: None,
                 attachments: vec![pasted],
                 from: None,
+                by_chasm: false,
             },
         )];
         let paste = |_: &Attachment| Some(format!("panic at line 3\n{}", "z".repeat(9_000)));

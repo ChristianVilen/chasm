@@ -303,6 +303,7 @@ impl CodexMapper {
                     text,
                     action,
                     from: None,
+                    by_chasm: false,
                 },
             },
         });

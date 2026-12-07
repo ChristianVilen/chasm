@@ -4,12 +4,14 @@
 //! A sweep looks at every session whose current run is live. A run idles
 //! from the end of its latest turn, or, before its first, from when a
 //! sweep first saw it waiting (a restarted chasmd gives such a run a whole
-//! period again). Once it has idled for the period, it is stopped unless
-//! anything could still need its process: a turn running, an open
+//! period again); a rate limit it waited for idles it from the reset
+//! instead, if later. Once it has idled for the period, it is stopped
+//! unless anything could still need its process: a turn running, an open
 //! request, a background task or subagent still running, a prompt queued
-//! or on its way, a rate limit waiting for its reset, a provider session not yet
-//! named (a resume couldn't continue it), a resume, rewind, worktree setup
-//! or removal under way, or the session settled or already being stopped.
+//! or on its way, a rate limit waiting for its reset, a provider session
+//! not yet named (a resume couldn't continue it), a resume, rewind,
+//! worktree setup or removal under way, or the session settled or already
+//! being stopped.
 //! The agent's state is read again just before the stop is recorded, and
 //! the stored state is checked in the transaction that records it, so a
 //! prompt sent meanwhile either keeps the run or is marked to resume it.
@@ -90,8 +92,18 @@ fn veto(live: &LiveState, run: RunSeq, now: i64) -> Option<&'static str> {
 }
 
 /// When run `run` started idling: its latest turn's end if that was in
-/// this run, else when a sweep first saw it waiting.
+/// this run, else when a sweep first saw it waiting; or the reset of a
+/// rate limit it waited for, if later, which leaves
+/// [`crate::auto_continue`] time to continue it.
 fn idle_since(live: &LiveState, session: &str, run: RunSeq, seen: &Seen, now: i64) -> i64 {
+    let reset = (live.rate_limit_rejection.as_ref())
+        .filter(|ep| ep.run == run)
+        .and_then(|ep| ep.resets_at_ms)
+        .unwrap_or(i64::MIN);
+    turn_idle_since(live, session, run, seen, now).max(reset)
+}
+
+fn turn_idle_since(live: &LiveState, session: &str, run: RunSeq, seen: &Seen, now: i64) -> i64 {
     let mut seen = seen.0.lock().unwrap_or_else(|e| e.into_inner());
     match &live.last_turn_end {
         Some(end) if end.turn.run == run && Some(end.turn) == live.last_turn => {
@@ -103,7 +115,7 @@ fn idle_since(live: &LiveState, session: &str, run: RunSeq, seen: &Seen, now: i6
 }
 
 /// The sessions whose current run is live and not being stopped.
-fn candidates(db: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+pub(crate) fn candidates(db: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
     let mut stmt = db.prepare(
         "SELECT s.session_id, s.current_run FROM sessions s \
          WHERE s.current_run IS NOT NULL \
@@ -290,5 +302,13 @@ mod tests {
         assert_eq!(idle_since(&live, "s", run, &seen, 60), 30);
         // A turn of an earlier run doesn't count.
         assert_eq!(idle_since(&live, "s", RunSeq(3), &seen, 70), 70);
+        // A rate limit's reset counts as the start, if later.
+        live.rate_limit_rejection = Some(RateLimitEpisode {
+            run,
+            offset: 0,
+            since_ms: 25,
+            resets_at_ms: Some(40),
+        });
+        assert_eq!(idle_since(&live, "s", run, &seen, 80), 40);
     }
 }

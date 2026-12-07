@@ -1425,7 +1425,7 @@ fn decide(
                 text,
                 attachments,
                 *mode,
-                *from,
+                from.map(|session| crate::prompts::Sender::Agent { session }),
                 now,
             )?;
             fx.poke = true;
@@ -1585,8 +1585,8 @@ fn decide(
                     &text,
                     &attachments,
                     SendMode::Queue,
-                    // Sent again for the agent that sent it.
-                    from.and_then(|f| f.parse().ok()),
+                    // Sent again for whoever sent it.
+                    from.as_deref().and_then(crate::prompts::sender),
                     now,
                 )?;
                 fx.poke = true;
@@ -2480,9 +2480,9 @@ pub(crate) fn draft_unprepend(
     set_draft(tx, session, DraftRev(current.rev.0 + 1), rest, left)
 }
 
-/// Queues a prompt to `session`; `from` is the session whose agent sent
-/// it, if another agent did. Only the user's own prompts are kept for the
-/// composer to recall. Sent while the session's current run has ended, or
+/// Queues a prompt to `session`; `from` is who sent it, if the user
+/// didn't. Only the user's own prompts are kept for the composer to
+/// recall. Sent while the session's current run has ended, or
 /// is being stopped for idling, it marks that run to be resumed from,
 /// durably with the prompt.
 #[allow(clippy::too_many_arguments)]
@@ -2493,7 +2493,7 @@ pub(crate) fn queue(
     text: &str,
     attachments: &[Attachment],
     mode: SendMode,
-    from: Option<SessionId>,
+    from: Option<crate::prompts::Sender>,
     now: i64,
 ) -> rusqlite::Result<()> {
     let resume_from = resume_mark(tx, session)?;
@@ -2510,7 +2510,7 @@ pub(crate) fn queue(
             mode_str(mode),
             now,
             resume_from,
-            from.map(|f| f.to_string()),
+            from.map(crate::prompts::sender_text),
         ],
     )?;
     match from {
@@ -2856,7 +2856,7 @@ mod tests {
             "hi",
             &[],
             SendMode::Queue,
-            Some(sender),
+            Some(crate::prompts::Sender::Agent { session: sender }),
             0,
         )
         .unwrap();

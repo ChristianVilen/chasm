@@ -1225,6 +1225,7 @@ mod tests {
                 attachments: Vec::new(),
                 action: Some(action),
                 from: None,
+                by_chasm: false,
             },
         );
         echo.item.id = id.clone();

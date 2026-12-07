@@ -99,3 +99,41 @@ mod tests {
         assert_eq!(all.last().unwrap(), "p5");
     }
 }
+
+/// Who sent a prompt the user didn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sender {
+    /// The agent of chasm session `session`.
+    Agent { session: SessionId },
+    /// chasm itself, as to continue a turn once a rate limit reset.
+    Chasm {},
+}
+
+impl Sender {
+    /// The session whose agent sent it, if an agent did.
+    pub fn session(self) -> Option<SessionId> {
+        match self {
+            Self::Agent { session } => Some(session),
+            Self::Chasm {} => None,
+        }
+    }
+}
+
+/// How `prompts.from_session` stores a prompt's sender: the sending
+/// agent's session, or `chasm`.
+pub fn sender_text(from: Sender) -> String {
+    match from {
+        Sender::Agent { session } => session.to_string(),
+        Sender::Chasm {} => CHASM.to_owned(),
+    }
+}
+
+/// The sender `prompts.from_session` holds ([`sender_text`]).
+pub fn sender(text: &str) -> Option<Sender> {
+    match text {
+        CHASM => Some(Sender::Chasm {}),
+        _ => text.parse().ok().map(|session| Sender::Agent { session }),
+    }
+}
+
+const CHASM: &str = "chasm";

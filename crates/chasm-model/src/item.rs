@@ -83,6 +83,10 @@ pub enum ItemBody {
         /// rather than the user.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
+        /// chasm sent it itself, as to continue a turn once a rate limit
+        /// reset.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_chasm: bool,
     },
     AssistantText {
         text: String,

@@ -319,6 +319,7 @@ pub(in crate::publish) mod tests {
             text: text.into(),
             action: None,
             from: None,
+            by_chasm: false,
         };
         item(
             ItemId::user(&format!("u{n}")),

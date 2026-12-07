@@ -58,6 +58,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0045_discardable_sessions.sql"),
     include_str!("../migrations/0046_draft_stash.sql"),
     include_str!("../migrations/0047_idle_stop.sql"),
+    include_str!("../migrations/0048_auto_continues.sql"),
 ];
 
 #[derive(Debug)]

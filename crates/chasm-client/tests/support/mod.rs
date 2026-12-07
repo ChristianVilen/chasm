@@ -351,6 +351,7 @@ impl Publisher {
                     text: text.clone(),
                     action: Some(id),
                     from: None,
+                    by_chasm: false,
                 };
                 let changes = self.add_item(ItemId::for_action(id), ItemStatus::Complete, body);
                 let done = ActResult::Done {

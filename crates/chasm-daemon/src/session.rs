@@ -1815,6 +1815,7 @@ fn attribute(
             action: Some(action),
             attachments,
             from,
+            by_chasm,
         } = &mut item.body
         && attachments.is_empty()
         && from.is_none()
@@ -1825,7 +1826,8 @@ fn attribute(
                     *text = sent.text;
                     *attachments = sent.attachments;
                 }
-                *from = sent.from;
+                *from = sent.from.and_then(crate::prompts::Sender::session);
+                *by_chasm = sent.from == Some(crate::prompts::Sender::Chasm {});
             }
             Ok(None) => {}
             Err(e) => eprintln!("chasmd: cannot look up the prompt of {action}: {e}"),
@@ -1837,7 +1839,7 @@ fn attribute(
 struct SentPrompt {
     text: String,
     attachments: Vec<Attachment>,
-    from: Option<SessionId>,
+    from: Option<crate::prompts::Sender>,
     /// It carried a rewind's catch-up ahead of its text.
     caught_up: bool,
 }
@@ -1858,7 +1860,10 @@ fn sent_prompt(
             Ok(SentPrompt {
                 text: r.get(0)?,
                 attachments: crate::attach::from_json(&r.get::<_, String>(1)?),
-                from: r.get::<_, Option<String>>(2)?.and_then(|f| f.parse().ok()),
+                from: r
+                    .get::<_, Option<String>>(2)?
+                    .as_deref()
+                    .and_then(crate::prompts::sender),
                 caught_up: r.get(3)?,
             })
         },

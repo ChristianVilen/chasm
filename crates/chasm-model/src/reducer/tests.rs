@@ -1469,6 +1469,7 @@ fn user(text: &str) -> ItemBody {
         text: text.into(),
         action: None,
         from: None,
+        by_chasm: false,
     }
 }
 

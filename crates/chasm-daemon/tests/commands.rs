@@ -4318,3 +4318,130 @@ fn the_machine_is_kept_awake_while_a_turn_runs() {
     });
     wait_until("the end to let it sleep", || !awake());
 }
+
+/// A turn a rate limit fails, then one turn for the prompt `next`, if any:
+/// either answers with `reply`, or fails again.
+fn limited_script(next: Option<&str>, reply: Option<&str>) -> String {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let rejected = format!(
+        r#"{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","resetsAt":{LIMIT_RESETS_AT}}},"session_id":"{SID}"}}"#
+    );
+    let failed = format!(
+        r#"{{"type":"result","subtype":"success","is_error":true,"result":"API Error: rate limited","terminal_reason":"completed","num_turns":1,"session_id":"{SID}"}}"#
+    );
+    let mut s = format!(
+        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n{rejected}\n{failed}\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
+        user_line(&u(1), "go"),
+        system_init(),
+        replay(&u(1), "go"),
+    );
+    if let Some(next) = next {
+        s += &format!(">>> {}\n{}\n", user_line(&u(2), next), replay(&u(2), next));
+        s += &match reply {
+            Some(reply) => format!("{}\n{}\n", assistant("msg_2", reply), result()),
+            None => format!("{failed}\n"),
+        };
+    }
+    s + "### hang\n"
+}
+
+/// When [`limited_script`]'s limit resets, in seconds: 2100-01-01.
+const LIMIT_RESETS_AT: i64 = 4_102_444_800;
+
+/// Turns a rate limit failed are continued by chasm once it resets, a few
+/// seconds apart and once each, unless the session is snoozed or the user
+/// sent anything since.
+#[test]
+fn turns_a_rate_limit_failed_are_continued_once_it_resets() {
+    let text = chasm_daemon::auto_continue::TEXT;
+    let continued = limited_script(Some(text), Some("continuing"));
+    let user_sent = limited_script(Some("again"), None);
+    let live = Live::new(&[&continued, &continued, &user_sent]);
+    let mut app = App::new(&live);
+    let auto_continue = |now_ms| match live.ctl(chasm_daemon::ctl::Request::AutoContinue {
+        now_ms: Some(now_ms),
+    }) {
+        chasm_daemon::ctl::Response::AutoContinued(session) => session,
+        other => panic!("{other:?}"),
+    };
+    let failed = |session: &str, n: u32| {
+        wait_until("the limit to fail the turn", || {
+            let state = live.live_state(session);
+            state.turn == TurnState::Idle {}
+                && state.rate_limit_rejection.is_some()
+                && state.last_turn_end.is_some_and(|end| {
+                    end.turn.n == n && matches!(end.outcome, chasm_model::TurnOutcome::Error { .. })
+                })
+        });
+    };
+    // One at a time: fake-claude plays the scripts in the order their
+    // processes start.
+    let mut sessions = Vec::new();
+    for _ in 0..3 {
+        let (session_id, _) = live.new_session();
+        live.sent(&session_id, INIT);
+        let session: SessionId = session_id.parse().unwrap();
+        assert_eq!(app.act(send(session, "go", SendMode::Queue)), done(None));
+        failed(&session_id, 1);
+        sessions.push(session_id);
+    }
+    let user_sent = &sessions[2];
+    assert_eq!(
+        app.act(send(user_sent.parse().unwrap(), "again", SendMode::Queue)),
+        done(None)
+    );
+    failed(user_sent, 2);
+
+    let reset = LIMIT_RESETS_AT * 1000;
+    let slack = 10_000;
+    assert_eq!(auto_continue(reset + slack - 1), None, "too soon");
+    let first = auto_continue(reset + slack).expect("one continued");
+    assert_eq!(auto_continue(reset + slack + 4_999), None, "staggered");
+    let other = if first == sessions[0] {
+        &sessions[1]
+    } else {
+        &sessions[0]
+    };
+    assert!(first == sessions[0] || first == sessions[1], "{first}");
+    let snoozed: SessionId = other.parse().unwrap();
+    assert_eq!(
+        app.act(Action::Snooze {
+            session: snoozed,
+            until: chasm_protocol::SnoozeUntil::UntilNeeded {},
+        }),
+        done(None)
+    );
+    assert_eq!(auto_continue(reset + slack + 5_000), None, "snoozed");
+    assert_eq!(app.act(Action::Wake { session: snoozed }), done(None));
+    assert_eq!(auto_continue(reset + slack + 5_001).as_ref(), Some(other));
+    for session in &sessions[..2] {
+        wait_until("the continued turn to end", || {
+            live.live_state(session)
+                .last_turn_end
+                .is_some_and(|end| end.turn.n == 2)
+        });
+        let sent: Vec<_> = live
+            .timeline(session)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::UserMessage {
+                    text,
+                    from,
+                    by_chasm,
+                    ..
+                } => Some((text, from, by_chasm)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("go".to_owned(), None, false),
+                (text.to_owned(), None, true)
+            ]
+        );
+    }
+    // Each was continued once, and the session the user sent to not at all.
+    assert_eq!(auto_continue(reset + slack + 60_000), None);
+}

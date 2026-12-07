@@ -44,6 +44,12 @@ pub enum Request {
     IdleStop {
         now_ms: Option<i64>,
     },
+    /// Continue, as of `now_ms` or of now, the next session whose turn a
+    /// rate limit failed and that `agents.auto_continue` continues
+    /// ([`crate::auto_continue`]).
+    AutoContinue {
+        now_ms: Option<i64>,
+    },
     /// Start a session of `harness` with one agent run in `cwd`, an
     /// absolute path.
     SessionNew {
@@ -128,6 +134,8 @@ pub enum Response {
     Pruned(crate::prune::Pruned),
     /// The sessions whose idle runs are being stopped.
     IdleStopped(Vec<String>),
+    /// The session continued, if one was.
+    AutoContinued(Option<String>),
     /// The session's run was started; `state` is where it got to in the
     /// time chasmd waited for it.
     SessionStarted {
@@ -203,9 +211,11 @@ pub fn item_text(seq: u64, item: &Item) -> String {
             action,
             attachments,
             from,
+            by_chasm,
         } => {
             let who = match from {
                 Some(from) => format!("from {from}"),
+                None if *by_chasm => "chasm".to_owned(),
                 None => "user".to_owned(),
             };
             let mut line = match action {

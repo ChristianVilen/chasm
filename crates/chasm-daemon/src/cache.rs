@@ -464,6 +464,7 @@ mod tests {
                 text: format!("m{n}"),
                 action: None,
                 from: None,
+                by_chasm: false,
             },
         }
     }

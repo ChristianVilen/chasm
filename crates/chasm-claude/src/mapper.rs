@@ -451,6 +451,7 @@ impl Mapper {
             text: command_prompt(text).unwrap_or_else(|| text.to_owned()),
             action: None,
             from: None,
+            by_chasm: false,
         };
         let item = self.item(id, ScopeId::Main {}, None, body, ItemStatus::Complete, at);
         out.push(CanonicalEvent::ItemCompleted { item });

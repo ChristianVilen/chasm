@@ -1792,7 +1792,7 @@ fn reopen(
                 text,
                 &[],
                 SendMode::Queue,
-                from,
+                from.map(|session| crate::prompts::Sender::Agent { session }),
                 now,
             )
             .map_err(internal)?;
@@ -1866,7 +1866,9 @@ fn attach(
                 text,
                 &[],
                 SendMode::Queue,
-                op.request.from,
+                op.request
+                    .from
+                    .map(|session| crate::prompts::Sender::Agent { session }),
                 now,
             )?;
         }
