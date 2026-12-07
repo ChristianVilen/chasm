@@ -5,10 +5,12 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Run format, dependency, clippy and test checks on the default members
+# Format the workspace, then run the dependency, clippy and test checks on
+# the default members, the cheap read-only ones first
 check:
-    @checkle run no-gpui
-    @checkle run all
+    @cargo fmt --all -- --files-with-diff
+    @checkle run readonly
+    @checkle run build
 
 # Lint and test only the given packages, reusing `just check`'s builds
 check-pkg +packages:
