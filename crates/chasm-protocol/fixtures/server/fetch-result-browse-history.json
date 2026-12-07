@@ -17,6 +17,7 @@
               ],
               "cwd": "/code/acme",
               "last_ms": 1764806400000,
+              "path": "/Users/me/.claude/projects/-code-acme/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl",
               "resume": {
                 "Claude": {
                   "native_id": "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"
@@ -29,6 +30,7 @@
               "title": "Add a flag",
               "cwd": "/code/acme",
               "last_ms": 1764806300000,
+              "path": "/Users/me/.codex/sessions/2025/12/04/rollout-2025-12-04T00-00-00-3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl",
               "resume": {
                 "Command": {
                   "command": "codex resume 019a2b3c-4d5e-7f60-8a1b-2c3d4e5f6a7b"

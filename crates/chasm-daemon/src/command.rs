@@ -261,6 +261,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. }
         | Action::DiscardUntouched {}
+        | Action::DeleteHistory { .. }
         | Action::Layout(_) => None,
     }
 }
@@ -1103,10 +1104,12 @@ fn decide(
     let live = live.unwrap_or(&default_live);
     let now = now_ms();
     Ok(match action {
-        // Decided by `crate::aside`, which has no transaction.
-        Action::AskAside { .. } | Action::CloseAside { .. } | Action::UndoAside { .. } => {
-            rejected(Rejection::Unsupported {})
-        }
+        // Decided by `crate::aside` and `crate::history_delete`, which
+        // have no transaction.
+        Action::AskAside { .. }
+        | Action::CloseAside { .. }
+        | Action::UndoAside { .. }
+        | Action::DeleteHistory { .. } => rejected(Rejection::Unsupported {}),
         Action::NewSession {
             harness,
             resume,
@@ -2571,6 +2574,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     if crate::aside::handles(action) {
         return crate::aside::act(shared, conn, action_id, action);
+    }
+    if let Action::DeleteHistory { .. } = action {
+        return crate::history_delete::act(shared, conn, action_id, action);
     }
     if let Action::OpenProject { path } = action {
         return open_project(shared, conn, action_id, path);

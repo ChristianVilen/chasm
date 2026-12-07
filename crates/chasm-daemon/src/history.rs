@@ -5,20 +5,23 @@
 //! recovery has finished, then every [`INTERVAL`], reading only what
 //! changed, at utility priority. A search thread answers
 //! [`FetchReq::SearchHistory`], [`FetchReq::BrowseHistory`] and
-//! [`FetchReq::HistoryMessages`]: when requests queue up, it answers only
-//! each connection's latest of each kind and fails the rest as
-//! superseded. A harness's session a chasm session runs
-//! (`provider_sessions`) is found as that chasm session.
+//! [`FetchReq::HistoryMessages`] and [`FetchReq::HistoryDeletion`]: when
+//! requests queue up, it answers only each connection's latest of each
+//! kind and fails the rest as superseded. A harness's session a chasm
+//! session runs (`provider_sessions`) is found as that chasm session.
+//! Deleting a session ([`crate::history_delete`]) moves its files and
+//! forgets it on the indexer thread, between syncs ([`History::delete`]).
 //!
 //! [`FetchReq::SearchHistory`]: chasm_protocol::FetchReq::SearchHistory
 //! [`FetchReq::BrowseHistory`]: chasm_protocol::FetchReq::BrowseHistory
 //! [`FetchReq::HistoryMessages`]: chasm_protocol::FetchReq::HistoryMessages
+//! [`FetchReq::HistoryDeletion`]: chasm_protocol::FetchReq::HistoryDeletion
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Mutex, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -81,13 +84,23 @@ struct Flags {
     /// The index can't be opened: searches fail rather than wait.
     failed: AtomicBool,
     stop: AtomicBool,
+    /// Set with `stop`, and when a [`Command`] is sent: a sync stops at
+    /// its next commit so the command runs.
+    interrupt: AtomicBool,
 }
+
+/// What the indexer thread does between syncs.
+/// Work on the index between syncs.
+type Command = Box<dyn FnOnce(&mut Index) + Send>;
 
 pub(crate) struct History {
     paths: ChannelPaths,
     searches: Sender<Search>,
     flags: Arc<Flags>,
     indexer: Once,
+    commands: Sender<Command>,
+    /// The indexer's end of `commands`, until it starts.
+    inbox: Mutex<Option<Receiver<Command>>>,
 }
 
 impl History {
@@ -107,11 +120,14 @@ impl History {
             .name("history-search".into())
             .spawn(move || worker.run(rx))
             .expect("spawn the history search thread");
+        let (commands, inbox) = mpsc::channel();
         Self {
             paths: paths.clone(),
             searches,
             flags,
             indexer: Once::new(),
+            commands,
+            inbox: Mutex::new(Some(inbox)),
         }
     }
 
@@ -120,11 +136,34 @@ impl History {
         self.indexer.call_once(|| {
             let path = self.paths.data_dir.join(INDEX_FILE);
             let flags = self.flags.clone();
+            let inbox = self.inbox.lock().unwrap().take().expect("started once");
             thread::Builder::new()
                 .name("history-index".into())
-                .spawn(move || run_indexer(path, &flags))
+                .spawn(move || run_indexer(path, &flags, &inbox))
                 .expect("spawn the history indexer");
         });
+    }
+
+    /// Runs `work` on the indexer thread once its sync in flight has
+    /// committed, so what `work` changes no sync reads back. Waits for the
+    /// indexer to start; fails, with `work` not run, if it can't.
+    pub(crate) fn between_syncs<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Index) -> R + Send + 'static,
+    ) -> Result<R, String> {
+        let (reply, answer) = mpsc::channel();
+        let command: Command = Box::new(move |index| {
+            let _ = reply.send(work(index));
+        });
+        // Before sending, so a sync that starts after the command is taken
+        // doesn't wait for one.
+        self.flags.interrupt.store(true, Ordering::Relaxed);
+        self.commands
+            .send(command)
+            .map_err(|_| "chasmd cannot open the history index".to_owned())?;
+        answer
+            .recv()
+            .map_err(|_| "chasmd cannot open the history index".to_owned())
     }
 
     /// Answers connection `conn`'s `SearchHistory`, `BrowseHistory` or
@@ -142,6 +181,7 @@ impl History {
 impl Drop for History {
     fn drop(&mut self) {
         self.flags.stop.store(true, Ordering::Relaxed);
+        self.flags.interrupt.store(true, Ordering::Relaxed);
     }
 }
 
@@ -154,7 +194,7 @@ fn lower_priority() {
     }
 }
 
-fn run_indexer(path: PathBuf, flags: &Flags) {
+fn run_indexer(path: PathBuf, flags: &Flags, inbox: &Receiver<Command>) {
     lower_priority();
     let mut index = match Index::open(&path, chasm_history::adapters()) {
         Ok(index) => index,
@@ -172,26 +212,52 @@ fn run_indexer(path: PathBuf, flags: &Flags) {
         let started = Instant::now();
         let synced = index.sync(SyncOptions {
             readers: READERS,
-            stop: &flags.stop,
+            stop: &flags.interrupt,
             progress: &mut |_, _| {},
         });
-        match synced {
-            Ok(s) if !flags.indexed.load(Ordering::Relaxed) => eprintln!(
-                "chasmd: indexed the history in {:.1?}: {} files, {} read, {} failed",
-                started.elapsed(),
-                s.files,
-                s.appended + s.replaced,
-                s.failed
-            ),
-            Ok(_) => {}
-            Err(e) => eprintln!("chasmd: cannot index the history: {e}"),
+        // Cut short for a command, the sync goes on once it has run.
+        let interrupted = flags.interrupt.swap(false, Ordering::Relaxed);
+        if !interrupted || flags.indexed.load(Ordering::Relaxed) {
+            match synced {
+                Ok(s) if !flags.indexed.load(Ordering::Relaxed) => eprintln!(
+                    "chasmd: indexed the history in {:.1?}: {} files, {} read, {} failed",
+                    started.elapsed(),
+                    s.files,
+                    s.appended + s.replaced,
+                    s.failed
+                ),
+                Ok(_) => {}
+                Err(e) => eprintln!("chasmd: cannot index the history: {e}"),
+            }
+            flags.indexed.store(true, Ordering::Release);
         }
-        flags.indexed.store(true, Ordering::Release);
-        let until = Instant::now() + INTERVAL;
-        while Instant::now() < until && !flags.stop.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(200));
+        let until = if interrupted {
+            Instant::now()
+        } else {
+            Instant::now() + INTERVAL
+        };
+        loop {
+            while let Ok(command) = inbox.try_recv() {
+                command(&mut index);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || flags.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Ok(command) = inbox.recv_timeout(left.min(Duration::from_millis(200))) {
+                command(&mut index);
+            }
         }
     }
+}
+
+/// chasm.sqlite at `path`, read-only.
+fn open_chasm(path: &Path) -> Option<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(path, flags)
+        .and_then(|c| c.busy_timeout(Duration::from_secs(1)).map(|()| c))
+        .inspect_err(|e| eprintln!("chasmd: cannot open the database to search: {e}"))
+        .ok()
 }
 
 /// What the index answered, before hits are told how they continue.
@@ -273,7 +339,9 @@ impl SearchWorker {
             }
             // Nothing is indexed yet.
             return match req {
-                FetchReq::HistoryMessages { .. } => Err(FetchError::NotFound {}),
+                FetchReq::HistoryMessages { .. } | FetchReq::HistoryDeletion { .. } => {
+                    Err(FetchError::NotFound {})
+                }
                 FetchReq::BrowseHistory { .. } => Ok(FetchBody::BrowseHistory {
                     hits: Vec::new(),
                     next: None,
@@ -285,6 +353,31 @@ impl SearchWorker {
                 }),
             };
         };
+        if let FetchReq::HistoryDeletion { harness, native_id } = &req {
+            if self.chasm.is_none() {
+                self.chasm = open_chasm(&self.db);
+            }
+            let Some(chasm) = &self.chasm else {
+                return Err(FetchError::Internal {
+                    message: "chasmd cannot open its database".into(),
+                });
+            };
+            let planned =
+                crate::history_delete::plan(searcher, chasm, &self.adapters, *harness, native_id);
+            return match planned {
+                Ok(Some(plan)) => Ok(FetchBody::HistoryDeletion {
+                    deletion: plan.deletion(),
+                }),
+                Ok(None) => Err(FetchError::NotFound {}),
+                Err(e) => {
+                    self.searcher = None;
+                    self.chasm = None;
+                    Err(FetchError::Internal {
+                        message: format!("cannot read the history: {e}"),
+                    })
+                }
+            };
+        }
         let answered = match req {
             FetchReq::SearchHistory { query, limit } => searcher
                 .search(&query, limit.min(MAX_LIMIT) as usize)
@@ -436,6 +529,7 @@ impl SearchWorker {
                 matches: ranges(s.matches),
             }),
             session,
+            path: hit.path.to_string_lossy().into_owned(),
             resume,
             no_fork: None,
         }
@@ -447,11 +541,7 @@ impl SearchWorker {
     /// adapter says.
     fn chasm_session(&mut self, harness: Harness, native_id: &str) -> Option<chasm_model::SessionId> {
         if self.chasm.is_none() {
-            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-            self.chasm = Connection::open_with_flags(&self.db, flags)
-                .and_then(|c| c.busy_timeout(Duration::from_secs(1)).map(|()| c))
-                .inspect_err(|e| eprintln!("chasmd: cannot open the database to search: {e}"))
-                .ok();
+            self.chasm = open_chasm(&self.db);
         }
         let found =
             crate::command::owner_of_provider_session(self.chasm.as_ref()?, harness, native_id);

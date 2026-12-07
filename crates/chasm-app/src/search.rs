@@ -771,6 +771,7 @@ mod tests {
                 matches: Vec::new(),
             }),
             session: None,
+            path: String::new(),
             resume,
             no_fork: None,
         }

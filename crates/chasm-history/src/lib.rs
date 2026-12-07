@@ -13,7 +13,8 @@
 //! from where it was left, and one rewritten is read again whole.
 //! [`index::Searcher`] answers queries as the user types.
 //!
-//! The harnesses' files are only ever read.
+//! The harnesses' files are only ever read here; [`Adapter::deleted`]
+//! names what deleting a session moves to the Trash, which chasmd does.
 
 pub mod adapters;
 pub mod agy;

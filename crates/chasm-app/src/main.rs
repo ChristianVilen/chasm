@@ -89,6 +89,7 @@ fn run_shell() -> Result<()> {
         changes::init(cx);
         chooser::init(cx);
         history::init(cx);
+        history::delete::init(cx);
         tabs::init(cx);
         shell::init(cx);
         chat::attachments::init(paths.clone(), cx);

@@ -34,6 +34,15 @@ sha2 = "0.10"
 toml = "0.8"
 ulid = { version = "3", default-features = false, features = ["std"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSError",
+    "NSFileManager",
+    "NSString",
+    "NSURL",
+] }
+
 [[bin]]
 name = "chasmd"
 path = "src/bin/chasmd.rs"

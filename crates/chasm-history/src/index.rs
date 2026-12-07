@@ -230,6 +230,11 @@ impl Index {
         Ok(Self { conn, adapters })
     }
 
+    /// What reads the harnesses' files.
+    pub fn adapters(&self) -> &[Box<dyn Adapter>] {
+        &self.adapters
+    }
+
     fn adapter(&self, harness: Harness) -> Option<&dyn Adapter> {
         self.adapters
             .iter()
@@ -478,6 +483,29 @@ impl Index {
     /// The adapter of a session's harness, for continuing it.
     pub fn adapter_of(&self, harness: Harness) -> Option<&dyn Adapter> {
         self.adapter(harness)
+    }
+
+    /// Forgets `harness`'s session `native_id`, its files and messages;
+    /// whether the index held it. Read again only if a sync finds its
+    /// files again.
+    pub fn forget(&mut self, harness: Harness, native_id: &str) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM sessions WHERE harness = ?1 AND native_id = ?2",
+                params![harness.as_str(), native_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(id) = id else {
+            return Ok(false);
+        };
+        tx.execute("DELETE FROM items WHERE session_id = ?1", [id])?;
+        tx.execute("DELETE FROM files WHERE session_id = ?1", [id])?;
+        tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+        refresh_text(&tx, id)?;
+        tx.commit()?;
+        Ok(true)
     }
 }
 
@@ -885,6 +913,19 @@ impl Searcher {
                 row_hit,
             )
             .optional()
+    }
+
+    /// The transcripts `harness`'s session `native_id` was indexed from;
+    /// none for a session the index doesn't hold.
+    pub fn files(&self, harness: Harness, native_id: &str) -> Result<Vec<PathBuf>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.path FROM files f JOIN sessions s ON s.id = f.session_id \
+             WHERE s.harness = ?1 AND s.native_id = ?2 ORDER BY f.id",
+        )?;
+        let rows = stmt.query_map(params![harness.as_str(), native_id], |r| {
+            r.get::<_, String>(0).map(PathBuf::from)
+        })?;
+        rows.collect()
     }
 
     /// The prompts and replies of `harness`'s session `native_id`, oldest

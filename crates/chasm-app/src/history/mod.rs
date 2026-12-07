@@ -7,28 +7,33 @@
 //! selected session's newest messages ([`FetchReq::HistoryMessages`]) and
 //! for earlier ones on request, and shows each run of tool calls between
 //! them folded into one line, as the chat does; its prompts and replies
-//! select and copy as the chat's do. The shell acts on what's chosen
-//! ([`HistoryEvent`]).
+//! select and copy as the chat's do. A row's right-click menu holds the
+//! preview's actions, copying its ID or resume command, revealing its
+//! transcript and deleting it; ⌘⌫ deletes the selected row while the query
+//! is empty. The shell acts on what's chosen ([`HistoryEvent`]); deleting
+//! asks first ([`delete`]).
 
+pub mod delete;
 mod filter;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use chasm_editor::{Editor, EditorEvent};
+use chasm_editor::{DeleteToLineStart, Editor, EditorEvent};
 use chasm_markup_view::SelectBody;
 use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
-    HistoryMessage, WorktreeRef,
+    HistoryMessage, HistoryResume, WorktreeRef,
 };
 use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    KeyBinding, ListAlignment, ListState, SharedString, StyledText, Subscription, Task, Window,
-    anchored, deferred, div, list, prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, ElementId, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, StyledText, Subscription, Task, Window, actions, anchored,
+    deferred, div, list, prelude::*, px,
 };
 use markup::Document;
 
@@ -60,8 +65,12 @@ pub enum HistoryEvent {
     Continue(Box<HistoryHit>),
     Fork(Box<HistoryHit>),
     OpenWorktree(WorktreeRef),
+    /// Asks to delete the session.
+    Delete(Box<HistoryHit>),
     Close,
 }
+
+actions!(history, [DeleteSelected]);
 
 type FetchFn = Box<dyn Fn(FetchReq, &mut App) -> FetchId>;
 
@@ -94,6 +103,27 @@ enum Pick {
     When(When),
     Place(Place),
     Kind(Kind),
+}
+
+/// What a row's menu does to its session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowPick {
+    Continue,
+    Fork,
+    OpenWorktree,
+    CopyId,
+    CopyResume,
+    Reveal,
+    Delete,
+}
+
+/// A row's menu, open.
+struct RowMenu {
+    key: Key,
+    /// Where, in window coordinates.
+    at: Point<Pixels>,
+    /// Which opening it is.
+    opened: usize,
 }
 
 struct Preview {
@@ -166,6 +196,12 @@ pub struct HistoryBrowser {
     filters: Filters,
     group: Group,
     menu: Option<Menu>,
+    row_menu: Option<RowMenu>,
+    /// Row menus opened so far.
+    row_menus: usize,
+    /// Sessions deleted since the rows were last asked for, which answers
+    /// read before then still hold.
+    forgotten: HashSet<Key>,
     hits: Vec<HistoryHit>,
     lines: Vec<Line>,
     list: ListState,
@@ -221,6 +257,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("ctrl-p", Previous, ctx),
             KeyBinding::new("enter", Confirm, ctx),
             KeyBinding::new("escape", Dismiss, ctx),
+            KeyBinding::new("cmd-backspace", DeleteSelected, ctx),
         ]);
     }
 }
@@ -282,6 +319,9 @@ impl HistoryBrowser {
             filters: Filters::default(),
             group: Group::default(),
             menu: None,
+            row_menu: None,
+            row_menus: 0,
+            forgotten: HashSet::new(),
             hits: Vec::new(),
             lines: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -348,6 +388,7 @@ impl HistoryBrowser {
         self.debounce = None;
         self.refresh = None;
         self.more = None;
+        self.forgotten.clear();
         let asked = (
             self.query.read(cx).text().to_owned(),
             self.filters
@@ -395,7 +436,12 @@ impl HistoryBrowser {
                     next,
                     indexing,
                 }) => {
-                    self.hits.extend(hits.iter().cloned());
+                    let forgotten = &self.forgotten;
+                    (self.hits).extend(
+                        hits.iter()
+                            .filter(|h| !forgotten.contains(&key(h)))
+                            .cloned(),
+                    );
                     self.next = *next;
                     self.indexing = *indexing;
                     self.arrange();
@@ -461,7 +507,10 @@ impl HistoryBrowser {
                 next,
                 indexing,
             }) => {
-                self.hits = hits.clone();
+                self.hits = (hits.iter())
+                    .filter(|h| !self.forgotten.contains(&key(h)))
+                    .cloned()
+                    .collect();
                 self.next = *next;
                 self.indexing = *indexing;
                 self.error = None;
@@ -478,6 +527,9 @@ impl HistoryBrowser {
         }
         self.answered = true;
         self.more_failed = None;
+        if (self.row_menu.as_ref()).is_some_and(|m| !self.hits.iter().any(|h| key(h) == m.key)) {
+            self.row_menu = None;
+        }
         // The same rows asked again while the index reads keep their place.
         let fresh = self.shown != self.asked;
         self.shown = self.asked.clone();
@@ -686,7 +738,7 @@ impl HistoryBrowser {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
+        if self.menu.take().is_some() || self.row_menu.take().is_some() {
             return cx.notify();
         }
         if self.query.read(cx).text().is_empty() {
@@ -704,6 +756,175 @@ impl HistoryBrowser {
         if let Some(event) = self.selected_hit().and_then(event) {
             cx.emit(event);
         }
+    }
+
+    /// Opens `k`'s menu at `at`, selecting its row.
+    fn open_row_menu(&mut self, k: Key, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.select(Some(k.clone()), cx);
+        self.row_menus += 1;
+        self.row_menu = Some(RowMenu {
+            key: k,
+            at,
+            opened: self.row_menus,
+        });
+        cx.notify();
+    }
+
+    /// Does what `pick` says to `k`'s session.
+    fn row_pick(&mut self, k: &Key, pick: RowPick, cx: &mut Context<Self>) {
+        self.row_menu = None;
+        cx.notify();
+        let Some(hit) = self.hits.iter().find(|h| key(h) == *k).cloned() else {
+            return;
+        };
+        match pick {
+            RowPick::Continue => cx.emit(HistoryEvent::Continue(Box::new(hit))),
+            RowPick::Fork => cx.emit(HistoryEvent::Fork(Box::new(hit))),
+            RowPick::OpenWorktree => {
+                if let Some(w) = self.worktree(&hit) {
+                    cx.emit(HistoryEvent::OpenWorktree(w));
+                }
+            }
+            RowPick::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(hit.native_id)),
+            RowPick::CopyResume => {
+                cx.write_to_clipboard(ClipboardItem::new_string(resume_command(&hit)))
+            }
+            RowPick::Reveal => cx.reveal_path(std::path::Path::new(&hit.path)),
+            RowPick::Delete => cx.emit(HistoryEvent::Delete(Box::new(hit))),
+        }
+    }
+
+    /// ⌘⌫: deletes the selected session while the query is empty, and
+    /// otherwise edits the query as ⌘⌫ does in a field.
+    fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query.read(cx).text().is_empty() {
+            return window.dispatch_action(Box::new(DeleteToLineStart), cx);
+        }
+        self.menu = None;
+        self.row_menu = None;
+        cx.notify();
+        // One Chasm runs isn't deleted from here.
+        self.act(
+            |h| (h.session.is_none()).then(|| HistoryEvent::Delete(Box::new(h.clone()))),
+            cx,
+        );
+    }
+
+    /// Drops `harness`'s session `native_id`, deleted, from the list,
+    /// selecting the row that took its place.
+    pub fn forget(&mut self, harness: Harness, native_id: &str, cx: &mut Context<Self>) {
+        let k: Key = (harness, native_id.to_owned());
+        let order: Vec<usize> = self.order().collect();
+        let Some(at) = order.iter().position(|&i| key(&self.hits[i]) == k) else {
+            return;
+        };
+        let next = (order
+            .get(at + 1)
+            .or(at.checked_sub(1).and_then(|b| order.get(b))))
+        .map(|&i| key(&self.hits[i]));
+        self.hits.remove(order[at]);
+        self.forgotten.insert(k.clone());
+        if self.row_menu.as_ref().is_some_and(|m| m.key == k) {
+            self.row_menu = None;
+        }
+        self.arrange();
+        if self.selected.as_ref() == Some(&k) {
+            self.select(next, cx);
+        }
+        cx.notify();
+    }
+
+    /// The items of `hit`'s menu.
+    fn row_items(&self, hit: &HistoryHit) -> Vec<MenuItem<RowPick>> {
+        let entry = |label: &str, detail: Option<String>, pick: RowPick, enabled: bool| MenuItem {
+            label: SharedString::from(label.to_owned()),
+            checked: false,
+            enabled,
+            action: Some(pick),
+            detail: detail.map(Into::into),
+            heading: false,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+        };
+        let separator = || MenuItem {
+            action: None,
+            ..entry("", None, RowPick::CopyId, false)
+        };
+        let forks = hit.no_fork.is_none() && hit.cwd.is_some();
+        let live = hit.session.is_some();
+        vec![
+            entry(
+                if live { "Show" } else { "Continue" },
+                Some("↵".into()),
+                RowPick::Continue,
+                true,
+            ),
+            entry("Fork", None, RowPick::Fork, forks),
+            entry(
+                "Open worktree",
+                None,
+                RowPick::OpenWorktree,
+                self.worktree(hit).is_some(),
+            ),
+            separator(),
+            entry("Copy session ID", None, RowPick::CopyId, true),
+            entry("Copy resume command", None, RowPick::CopyResume, true),
+            entry(
+                "Reveal transcript in Finder",
+                None,
+                RowPick::Reveal,
+                !hit.path.is_empty(),
+            ),
+            separator(),
+            entry(
+                "Move to Trash…",
+                Some(if live { "open in Chasm" } else { "⌘⌫" }.into()),
+                RowPick::Delete,
+                !live,
+            ),
+        ]
+    }
+
+    /// The open row menu, over everything.
+    fn row_menu_overlay(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let menu = self.row_menu.as_ref()?;
+        let hit = self.hits.iter().find(|h| key(h) == menu.key)?;
+        let items = self.row_items(hit);
+        let this = cx.entity().downgrade();
+        let dismiss = this.clone();
+        let k = menu.key.clone();
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div()
+                            .id(("history-row-menu", menu.opened))
+                            .child(menu_panel(
+                                &chasm_ui::theme::Palette::dark(),
+                                &items,
+                                move |pick: RowPick, window, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.keep_keys(window, cx);
+                                        this.row_pick(&k, pick, cx);
+                                    });
+                                },
+                                move |window, cx| {
+                                    let _ = dismiss.update(cx, |this, cx| {
+                                        this.row_menu = None;
+                                        this.keep_keys(window, cx);
+                                        cx.notify();
+                                    });
+                                },
+                            )),
+                    ),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 
     /// The listed worktree `hit` ran in.
@@ -807,6 +1028,17 @@ impl HistoryBrowser {
             .cursor_pointer()
             .when(selected, |d| d.bg(style::sel()))
             .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener({
+                    let k = k.clone();
+                    move |this, e: &MouseDownEvent, window, cx| {
+                        this.keep_keys(window, cx);
+                        this.open_row_menu(k.clone(), e.position, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 this.keep_keys(window, cx);
                 this.select(Some(k.clone()), cx);
@@ -1566,6 +1798,9 @@ impl Render for HistoryBrowser {
                 this.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx)
             }))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.escape(cx)))
+            .on_action(cx.listener(|this, _: &DeleteSelected, window, cx| {
+                this.delete_selected(window, cx)
+            }))
             .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
                 if event.keystroke.key == "escape" {
                     this.escape_down = false;
@@ -1635,6 +1870,16 @@ impl Render for HistoryBrowser {
                     )
                     .child(preview),
             )
+            .children(self.row_menu_overlay(cx))
+    }
+}
+
+/// The command that continues `hit` in a terminal. The index keeps only
+/// session IDs that pass to a command as one word.
+fn resume_command(hit: &HistoryHit) -> String {
+    match &hit.resume {
+        HistoryResume::Command { command } => command.clone(),
+        HistoryResume::Claude { native_id } => format!("claude --resume {native_id}"),
     }
 }
 
@@ -1678,6 +1923,7 @@ mod tests {
                 matches: Vec::new(),
             }),
             session: None,
+            path: String::new(),
             resume: HistoryResume::Claude {
                 native_id: format!("s{n}"),
             },
@@ -2089,6 +2335,80 @@ mod tests {
         let after = view.read_with(cx, |view, _| view.selected.clone());
         assert_ne!(before, after, "⌃N moves in the list");
         assert_eq!(host.read_with(cx, |host, _| host.seen.len()), 5);
+    }
+
+    /// ⌘⌫ with the query empty and a row's menu both ask to delete the
+    /// session, never one Chasm runs; a deleted row goes and the next one
+    /// takes its selection.
+    #[gpui::test]
+    fn a_session_is_deleted_from_its_menu_or_cmd_backspace(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            chasm_editor::init(cx);
+            init(cx);
+        });
+        let (view, sent, cx) = mount(cx);
+        let (req, _) = last(&sent);
+        answer(&view, req, page(0..3, false), cx);
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let seen = asked.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &HistoryEvent, _| {
+                if let HistoryEvent::Delete(hit) = event {
+                    seen.borrow_mut().push(hit.native_id.clone());
+                }
+            })
+        });
+        cx.simulate_keystrokes("cmd-backspace");
+        assert_eq!(*asked.borrow(), ["s0"]);
+        // With a query, it edits the query.
+        view.update(cx, |view, cx| {
+            view.query.update(cx, |q, cx| q.set_text("yak", cx))
+        });
+        cx.simulate_keystrokes("cmd-right cmd-backspace");
+        assert_eq!(asked.borrow().len(), 1);
+        view.read_with(cx, |view, cx| assert_eq!(view.query.read(cx).text(), ""));
+
+        let s1 = key(&hit(1));
+        view.update(cx, |view, cx| {
+            view.open_row_menu(s1.clone(), gpui::point(px(10.), px(10.)), cx)
+        });
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.selected.as_ref(), Some(&s1));
+            let items = view.row_items(&view.hits[1]);
+            let delete = items.last().unwrap();
+            assert_eq!(
+                (delete.label.as_ref(), delete.enabled),
+                ("Move to Trash…", true)
+            );
+        });
+        view.update(cx, |view, cx| view.row_pick(&s1, RowPick::Delete, cx));
+        assert_eq!(*asked.borrow(), ["s0", "s1"]);
+        view.read_with(cx, |view, _| assert!(view.row_menu.is_none()));
+
+        // Answers asked for before it went don't bring it back.
+        view.update(cx, |view, cx| view.ask(cx));
+        let (req, _) = last(&sent);
+        view.update(cx, |view, cx| view.forget(Harness::Claude, "s1", cx));
+        answer(&view, req, page(0..3, false), cx);
+        view.read_with(cx, |view, _| {
+            let ids: Vec<_> = view.hits.iter().map(|h| h.native_id.as_str()).collect();
+            assert_eq!(ids, ["s0", "s2"]);
+            assert_eq!(view.selected, Some(key(&hit(2))));
+            // One Chasm runs isn't offered.
+            let live = HistoryHit {
+                session: Some(format!("{:026}", 1).parse().unwrap()),
+                ..hit(3)
+            };
+            let items = view.row_items(&live);
+            assert_eq!(items[0].label.as_ref(), "Show");
+            assert!(!items.last().unwrap().enabled);
+        });
+        view.update(cx, |view, cx| {
+            view.hits[1].session = Some(format!("{:026}", 1).parse().unwrap());
+            view.select(Some(key(&hit(2))), cx);
+        });
+        cx.simulate_keystrokes("cmd-backspace");
+        assert_eq!(asked.borrow().len(), 2);
     }
 
     #[gpui::test]

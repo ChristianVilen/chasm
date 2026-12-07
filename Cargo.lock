@@ -2071,6 +2071,7 @@ dependencies = [
  "chasm-worktree",
  "libc",
  "notify",
+ "objc2-foundation 0.3.2",
  "proptest",
  "rusqlite",
  "serde",

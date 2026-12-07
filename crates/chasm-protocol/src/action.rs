@@ -477,6 +477,23 @@ pub enum Action {
         session: SessionId,
         rewind: ActionId,
     },
+    /// Deletes a past session from History: moves its transcripts, and
+    /// what its harness keeps of it beside them, to the Trash, deletes the
+    /// settled chasm sessions that ran it, and drops it from the history
+    /// index. `paths` and `settled` are the [`HistoryDeletion`] it was
+    /// confirmed on; rejected as `CannotDelete` if deleting would now do
+    /// something else, or while it may still be running, in chasm or
+    /// outside it. Done if the history no longer holds it.
+    ///
+    /// [`HistoryDeletion`]: crate::HistoryDeletion
+    DeleteHistory {
+        harness: Harness,
+        native_id: String,
+        #[serde(default)]
+        paths: Vec<String>,
+        #[serde(default)]
+        settled: u32,
+    },
 }
 
 /// When a snooze ends by itself.
@@ -612,6 +629,10 @@ pub enum Rejection {
     },
     /// The session can't be rewound to that prompt, for `reason`.
     CannotRewind {
+        reason: String,
+    },
+    /// The past session can't be deleted, for `reason`.
+    CannotDelete {
         reason: String,
     },
     /// chasmd can't run sessions of `harness`, for `reason`.

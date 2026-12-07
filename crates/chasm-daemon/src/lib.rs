@@ -40,6 +40,7 @@ mod git_lease;
 pub(crate) mod handover;
 mod harness;
 mod history;
+mod history_delete;
 mod idle;
 pub mod idle_stop;
 pub mod launch;

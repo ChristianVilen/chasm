@@ -30,8 +30,8 @@ use chasm_editor::Editor;
 use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{LayoutAction, PlaceResource, Placement};
 use chasm_protocol::{
-    ActResult, Action, Created, DaemonPhase, Interaction, Key, ProjectId, Refusal, Rejection, Row,
-    TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
+    ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, Refusal,
+    Rejection, Row, TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
 };
 use chasm_shim_protocol::{InputEvent, Key as TermKey, KeyKind, Mods, Rgb};
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
@@ -46,6 +46,7 @@ use crate::actions::Actions;
 use crate::actions::draft::describe;
 use crate::actions::focus::{FocusOp, Undo, UndoOffer};
 use crate::chat::{self, ChatView};
+use crate::history::delete::{DeleteEvent, DeleteHistory};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
 use crate::new_worktree::{NewWorktree, SheetEvent};
@@ -197,6 +198,8 @@ enum PendingSheet {
         to: ItemId,
         text: String,
     },
+    /// Deleting a past session from History.
+    DeleteHistory(Box<HistoryHit>),
 }
 
 /// A session menu open in the window.
@@ -1848,6 +1851,21 @@ impl Shell {
             PendingSheet::Rewind { session, to, text } => {
                 let view = cx.new(|cx| Rewind::new(session, to, text, window, cx));
                 let sub = cx.subscribe_in(&view, window, |this, _, _: &RewindEvent, _, cx| {
+                    this.sheet = None;
+                    this.focus_selected = true;
+                    cx.notify();
+                });
+                (view.into(), sub)
+            }
+            PendingSheet::DeleteHistory(hit) => {
+                let view = cx.new(|cx| DeleteHistory::new(*hit, window, cx));
+                let sub = cx.subscribe_in(&view, window, |this, _, e: &DeleteEvent, _, cx| {
+                    if let DeleteEvent::Deleted { harness, native_id } = e
+                        && let Some(open) = &this.history
+                    {
+                        open.view
+                            .update(cx, |h, cx| h.forget(*harness, native_id, cx));
+                    }
                     this.sheet = None;
                     this.focus_selected = true;
                     cx.notify();

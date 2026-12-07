@@ -593,7 +593,8 @@ fn handle(
             what:
                 what @ (FetchReq::SearchHistory { .. }
                 | FetchReq::BrowseHistory { .. }
-                | FetchReq::HistoryMessages { .. }),
+                | FetchReq::HistoryMessages { .. }
+                | FetchReq::HistoryDeletion { .. }),
         } => {
             let conn = conn.clone();
             let id = conn.id;
@@ -730,6 +731,7 @@ fn handle(
                 FetchReq::SearchHistory { .. }
                 | FetchReq::BrowseHistory { .. }
                 | FetchReq::HistoryMessages { .. }
+                | FetchReq::HistoryDeletion { .. }
                 | FetchReq::PromptHistory { .. }
                 | FetchReq::InspectWorktree { .. }
                 | FetchReq::RemovedWorktrees { .. }

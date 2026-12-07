@@ -1,0 +1,11 @@
+{
+  "Fetch": {
+    "req": 14,
+    "what": {
+      "HistoryDeletion": {
+        "harness": "Claude",
+        "native_id": "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"
+      }
+    }
+  }
+}

@@ -332,6 +332,57 @@ fn discovery_finds_each_layout() {
 }
 
 #[test]
+fn deleting_a_session_takes_what_its_harness_keeps_of_it_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let mk = |p: &str| {
+        let p = r.join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "").unwrap();
+        p
+    };
+    let claude = Claude {
+        root: r.join("claude"),
+    };
+    let t = mk("claude/projects/-w/aaa.jsonl");
+    mk("claude/projects/-w/aaa/subagents/agent-1.jsonl");
+    mk("claude/projects/-w/bbb.jsonl");
+    mk("claude/projects/-w/memory/notes.md");
+    assert_eq!(
+        claude.deleted("aaa", std::slice::from_ref(&t)),
+        [t.clone(), r.join("claude/projects/-w/aaa")]
+    );
+    // One with nothing beside it is only its transcript.
+    let b = r.join("claude/projects/-w/bbb.jsonl");
+    assert_eq!(
+        claude.deleted("bbb", std::slice::from_ref(&b)),
+        std::slice::from_ref(&b)
+    );
+
+    let agy = Agy {
+        root: r.join("agy"),
+    };
+    let full = mk("agy/brain/g1/.system_generated/logs/transcript_full.jsonl");
+    mk("agy/brain/g1/.system_generated/logs/transcript.jsonl");
+    mk("agy/conversations/g1.db");
+    mk("agy/conversations/g1.db-wal");
+    mk("agy/conversations/g2.db");
+    mk("agy/conversation_summaries.db");
+    assert_eq!(
+        agy.deleted("g1", &[full]),
+        [
+            r.join("agy/brain/g1"),
+            r.join("agy/conversations/g1.db"),
+            r.join("agy/conversations/g1.db-wal"),
+        ]
+    );
+
+    let pi = Pi { root: r.join("pi") };
+    let p = mk("pi/sessions/--w--/2026-01-01T00-00-00-000Z_p1.jsonl");
+    assert_eq!(pi.deleted("p1", std::slice::from_ref(&p)), [p]);
+}
+
+#[test]
 fn resume_commands_name_the_session() {
     let s = SessionRef {
         native_id: "id1",

@@ -80,6 +80,13 @@ pub trait Adapter: Send + Sync {
     }
 
     fn resume(&self, session: &SessionRef<'_>) -> Resume;
+
+    /// What deleting session `native_id`, indexed from `transcripts`,
+    /// moves to the Trash: its transcripts, and what the harness keeps of
+    /// that session alone beside them.
+    fn deleted(&self, _native_id: &str, transcripts: &[PathBuf]) -> Vec<PathBuf> {
+        transcripts.to_vec()
+    }
 }
 
 /// Every harness's adapter, its files found under the user's home or the
@@ -327,6 +334,23 @@ const CLAUDE_GENERATED: &[&str] = &[
 impl Adapter for Claude {
     fn harness(&self) -> Harness {
         Harness::Claude
+    }
+
+    /// Each transcript, and the directory of the same name beside it,
+    /// where Claude Code keeps the session's subagents' transcripts and
+    /// its larger tool results. What it keeps elsewhere under its
+    /// config directory (file history, todos, debug logs) it cleans up
+    /// itself.
+    fn deleted(&self, _native_id: &str, transcripts: &[PathBuf]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for t in transcripts {
+            out.push(t.clone());
+            let dir = t.with_extension("");
+            if dir != *t && dir.is_dir() {
+                out.push(dir);
+            }
+        }
+        out
     }
 
     fn discover(&self, out: &mut Vec<Source>) {
@@ -636,6 +660,31 @@ impl Adapter for Agy {
 
     fn metadata(&self) -> Vec<Metadata> {
         crate::agy::metadata(&self.root, None).unwrap_or_default()
+    }
+
+    /// The conversation's directory under `brain/`, which holds its
+    /// transcripts, and the files under `conversations/` by which agy
+    /// lists it ([`crate::agy::listed`]).
+    fn deleted(&self, native_id: &str, transcripts: &[PathBuf]) -> Vec<PathBuf> {
+        if !crate::native_id_ok(native_id) {
+            return transcripts.to_vec();
+        }
+        let brain = crate::agy::brain(&self.root, native_id);
+        let mut out: Vec<PathBuf> = (transcripts.iter())
+            .filter(|t| !t.starts_with(&brain))
+            .cloned()
+            .collect();
+        if brain.is_dir() {
+            out.push(brain);
+        }
+        let conversations = self.root.join("conversations");
+        for ext in ["db", "db-wal", "db-shm", "pb"] {
+            let file = conversations.join(format!("{native_id}.{ext}"));
+            if file.is_file() {
+                out.push(file);
+            }
+        }
+        out
     }
 
     /// A transcript is gone once agy no longer lists its conversation,

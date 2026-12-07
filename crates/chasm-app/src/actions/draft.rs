@@ -617,6 +617,7 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::StopPending {} => "its run is still stopping".into(),
         Rejection::CannotFork { reason }
         | Rejection::CannotRewind { reason }
+        | Rejection::CannotDelete { reason }
         | Rejection::CannotHandOver { reason } => reason.clone(),
         Rejection::Internal { message } => message.clone(),
     }

@@ -767,6 +767,166 @@ fn past_claude_session(live: &Live, sid: &str, cwd: &std::path::Path, minute: u3
     fs::write(&path, lines.join("\n") + "\n").unwrap();
 }
 
+/// Deleting a past session moves its transcript, and Claude's directory
+/// of the same name, to the Trash and drops it from search, for good:
+/// chasmd restarted doesn't find it again. One written to just now, or
+/// that a chasm session is about to resume, isn't deleted.
+#[test]
+fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
+    const A: &str = "00000000-0000-4000-8000-00000000000a";
+    const B: &str = "00000000-0000-4000-8000-00000000000b";
+    const C: &str = "00000000-0000-4000-8000-00000000000c";
+    let trash = tempfile::tempdir().unwrap();
+    let dir: &'static str = Box::leak(trash.path().to_str().unwrap().to_owned().into_boxed_str());
+    let mut live = Live::with_vars(&[], &[("CHASM_TEST_TRASH", dir)]);
+    let cwd = project(&live);
+    let projects = live.fake.path().join("projects/-p");
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let age = |path: PathBuf| {
+        fs::File::open(&path)
+            .unwrap()
+            .set_modified(an_hour_ago)
+            .unwrap()
+    };
+    for (sid, minute, prompt) in [(A, 1, "untangle the yak parser"), (B, 2, "shave the yak")] {
+        past_claude_session(&live, sid, &cwd, minute, prompt);
+        age(projects.join(format!("{sid}.jsonl")));
+    }
+    fs::create_dir_all(projects.join(A).join("subagents")).unwrap();
+    fs::write(projects.join(A).join("subagents/agent-1.jsonl"), "").unwrap();
+    let mut app = App::new(&live);
+    assert_eq!(search_history(&mut app, "yak").len(), 2);
+    let hit = search_history(&mut app, "untangle").remove(0);
+    assert_eq!(Path::new(&hit.path), projects.join(format!("{A}.jsonl")));
+
+    let ask = |sid: &str| FetchReq::HistoryDeletion {
+        harness: chasm_model::Harness::Claude,
+        native_id: sid.to_owned(),
+    };
+    let delete = |sid: &str, confirmed: &chasm_protocol::HistoryDeletion| Action::DeleteHistory {
+        harness: chasm_model::Harness::Claude,
+        native_id: sid.to_owned(),
+        paths: confirmed.paths.clone(),
+        settled: confirmed.settled,
+    };
+    // A subagent of it written to just now may still be running.
+    let Ok(FetchBody::HistoryDeletion { deletion }) = app.fetch(ask(A)) else {
+        panic!("no deletion\n{}", live.log());
+    };
+    assert!(
+        deletion.refused.as_deref().unwrap().contains("written to"),
+        "{deletion:?}"
+    );
+    for path in ["subagents/agent-1.jsonl", "subagents", ""] {
+        age(projects.join(A).join(path));
+    }
+    let Ok(FetchBody::HistoryDeletion { deletion }) = app.fetch(ask(A)) else {
+        panic!("no deletion");
+    };
+    assert_eq!(deletion.refused, None);
+    assert_eq!(deletion.settled, 0);
+    let names: Vec<_> = (deletion.paths.iter())
+        .map(|p| {
+            Path::new(p)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(names, [format!("{A}.jsonl"), A.to_owned()]);
+    // Confirmed on what it no longer does, it isn't deleted.
+    let stale = chasm_protocol::HistoryDeletion {
+        paths: deletion.paths[..1].to_vec(),
+        ..deletion.clone()
+    };
+    assert!(matches!(
+        app.act(delete(A, &stale)),
+        ActResult::Rejected { reason: Rejection::CannotDelete { reason } } if reason.contains("changed")
+    ));
+    assert!(projects.join(format!("{A}.jsonl")).is_file());
+    assert_eq!(app.act(delete(A, &deletion)), done(None));
+    assert!(trash.path().join(format!("{A}.jsonl")).is_file());
+    assert!(
+        trash
+            .path()
+            .join(A)
+            .join("subagents/agent-1.jsonl")
+            .is_file()
+    );
+    assert!(!projects.join(format!("{A}.jsonl")).exists());
+    let ids = |hits: Vec<HistoryHit>| hits.into_iter().map(|h| h.native_id).collect::<Vec<_>>();
+    assert_eq!(ids(search_history(&mut app, "yak")), [B]);
+    assert!(matches!(
+        app.fetch(FetchReq::HistoryMessages {
+            harness: chasm_model::Harness::Claude,
+            native_id: A.into(),
+            before: None,
+            limit: 10,
+        }),
+        Err(chasm_protocol::FetchError::NotFound {})
+    ));
+    // Done again, as there's nothing left to delete.
+    assert_eq!(app.act(delete(A, &deletion)), done(None));
+
+    // Written to just now, it may be running outside Chasm.
+    past_claude_session(&live, C, &cwd, 3, "groom the yak");
+    search_history(&mut app, "groom");
+    let Ok(FetchBody::HistoryDeletion { deletion }) = app.fetch(ask(C)) else {
+        panic!("no deletion");
+    };
+    assert!(
+        deletion.refused.as_deref().unwrap().contains("written to"),
+        "{deletion:?}"
+    );
+    assert!(matches!(
+        app.act(delete(C, &deletion)),
+        ActResult::Rejected {
+            reason: Rejection::CannotDelete { .. }
+        }
+    ));
+    assert!(projects.join(format!("{C}.jsonl")).is_file());
+
+    // A chasm session about to resume it holds it.
+    let resumed = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: Some(B.to_owned()),
+        fork: false,
+        ask_approvals: false,
+    });
+    assert!(matches!(resumed, ActResult::Done { .. }), "{resumed:?}");
+    let Ok(FetchBody::HistoryDeletion { deletion }) = app.fetch(ask(B)) else {
+        panic!("no deletion");
+    };
+    assert!(
+        deletion
+            .refused
+            .as_deref()
+            .unwrap()
+            .contains("open in chasm"),
+        "{deletion:?}"
+    );
+    assert!(matches!(
+        app.act(delete(B, &deletion)),
+        ActResult::Rejected {
+            reason: Rejection::CannotDelete { .. }
+        }
+    ));
+
+    // Restarted, chasmd indexes again and doesn't find it.
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    search_history(&mut app, "groom");
+    let mut found = ids(search_history(&mut app, "yak"));
+    found.sort();
+    assert_eq!(found, [B, C]);
+}
+
 /// Browsing lists every past session a page at a time, filtered, and a
 /// session's indexed messages load a page at a time from the newest.
 #[test]

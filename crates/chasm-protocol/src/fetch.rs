@@ -66,6 +66,11 @@ pub enum FetchReq {
         before: Option<i64>,
         limit: u32,
     },
+    /// What deleting a past session ([`Action::DeleteHistory`]) would move
+    /// to the Trash and remove from chasm, or why it would be refused.
+    ///
+    /// [`Action::DeleteHistory`]: crate::Action::DeleteHistory
+    HistoryDeletion { harness: Harness, native_id: String },
     /// What removing `worktree` would lose, and the token a
     /// [`RemoveWorktree`](crate::Action::RemoveWorktree) names it by.
     InspectWorktree { worktree: WorktreeRef },
@@ -169,6 +174,9 @@ pub enum FetchBody {
         /// Messages before the first are indexed.
         #[serde(default, skip_serializing_if = "is_false")]
         earlier: bool,
+    },
+    HistoryDeletion {
+        deletion: HistoryDeletion,
     },
     InspectWorktree {
         inspection: Box<WorktreeInspection>,
@@ -299,6 +307,21 @@ pub enum FilePatch {
     TooLarge {},
     /// The content is the same: only the mode or the path changed.
     Unchanged {},
+}
+
+/// What deleting a past session would do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryDeletion {
+    /// The files and directories that would move to the Trash: the
+    /// session's transcripts and what its harness keeps of it beside them.
+    pub paths: Vec<String>,
+    /// Settled chasm sessions that ran it, which would be deleted with it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub settled: u32,
+    /// Why it can't be deleted now, if it can't: the deletion would be
+    /// refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// What a rewind to a prompt would do.
@@ -547,6 +570,9 @@ pub struct HistoryHit {
     /// showing that session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    /// The transcript it was indexed from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
     /// How it continues outside chasm's sessions.
     pub resume: HistoryResume,
     /// Why it can't be forked into a chasm session ([`Action::NewSession`]

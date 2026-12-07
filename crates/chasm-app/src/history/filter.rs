@@ -364,6 +364,7 @@ mod tests {
             last_ms,
             snippet: None,
             session: None,
+            path: String::new(),
             resume: HistoryResume::Claude {
                 native_id: id.into(),
             },

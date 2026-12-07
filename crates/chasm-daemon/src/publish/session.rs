@@ -782,6 +782,7 @@ impl SessionPub {
             FetchReq::SearchHistory { .. }
             | FetchReq::BrowseHistory { .. }
             | FetchReq::HistoryMessages { .. }
+            | FetchReq::HistoryDeletion { .. }
             | FetchReq::PromptHistory { .. }
             | FetchReq::InspectWorktree { .. }
             | FetchReq::RemovedWorktrees { .. }

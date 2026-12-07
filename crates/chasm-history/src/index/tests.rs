@@ -331,6 +331,40 @@ fn a_full_agy_transcript_replaces_the_short_one() {
     assert_eq!(ids(&f.search("uncommitted")), ["c1"]);
 }
 
+#[test]
+fn a_forgotten_session_is_gone_from_search_and_comes_back_only_with_its_file() {
+    let mut f = Fixture::new();
+    claude_session(&f, "s1", "/code/proj/wt", 1, "tidy the yak", "tidied");
+    claude_session(&f, "s2", "/code/proj/wt", 2, "shave the yak", "shaved");
+    f.sync();
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let file = f.path("claude/projects/-p/s1.jsonl");
+    assert_eq!(
+        searcher.files(Harness::Claude, "s1").unwrap(),
+        std::slice::from_ref(&file)
+    );
+
+    let moved = f.tmp.path().join("s1.jsonl");
+    fs::rename(&file, &moved).unwrap();
+    assert!(f.index.forget(Harness::Claude, "s1").unwrap());
+    assert!(!f.index.forget(Harness::Claude, "s1").unwrap());
+    assert_eq!(ids(&f.search("yak")), ["s2"]);
+    assert_eq!(ids(&f.search("tidied")), Vec::<&str>::new());
+    assert!(searcher.files(Harness::Claude, "s1").unwrap().is_empty());
+    assert!(searcher.messages(Harness::Claude, "s1").unwrap().is_empty());
+    let left: i64 = (f.index.conn)
+        .query_row("SELECT COUNT(*) FROM sessions_text", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 1);
+
+    // Not found again while its file is away; put back, it is.
+    f.sync();
+    assert_eq!(ids(&f.search("yak")), ["s2"]);
+    fs::rename(&moved, &file).unwrap();
+    f.sync();
+    assert_eq!(ids(&f.search("yak")), ["s2", "s1"]);
+}
+
 /// A Claude session `sid` in `cwd`: a prompt at `minute` past midnight
 /// of 2026-01-01 and a reply a second later.
 fn claude_session(f: &Fixture, sid: &str, cwd: &str, minute: u32, prompt: &str, reply: &str) {

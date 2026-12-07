@@ -14,7 +14,7 @@ use gpui::{
     Task, Window,
 };
 
-use super::Shell;
+use super::{PendingSheet, Shell};
 use crate::actions::Actions;
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
 use crate::chooser::{self, Chooser, ChooserEvent, Target};
@@ -498,6 +498,10 @@ impl Shell {
             HistoryEvent::Continue(hit) => this.continue_hit(hit, cx),
             HistoryEvent::Fork(hit) => this.fork_hit(hit, cx),
             HistoryEvent::OpenWorktree(worktree) => this.select_worktree(worktree.clone(), cx),
+            HistoryEvent::Delete(hit) => {
+                this.pending_sheet = Some(PendingSheet::DeleteHistory(hit.clone()));
+                cx.notify();
+            }
             HistoryEvent::Close => this.close_history(cx),
         });
         self.history = Some(OpenHistory {

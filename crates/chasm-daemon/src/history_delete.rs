@@ -1,0 +1,531 @@
+//! Deleting a past session from History ([`Action::DeleteHistory`]).
+//!
+//! What goes is planned from the history index and chasmd's database
+//! ([`plan`]), for the dialog that asks ([`FetchReq::HistoryDeletion`]) and
+//! again when the action comes:
+//!
+//! - the session's transcripts, and what its harness keeps of it alone
+//!   beside them ([`chasm_history::Adapter::deleted`]), move to the Trash,
+//!   so they can be put back;
+//! - the settled chasm sessions that ran it and no other are deleted, with
+//!   their rows, directories and checkpoint refs, so Settled offers
+//!   nothing that would resume a conversation that's gone;
+//! - the index forgets it.
+//!
+//! The action plans again, and does it, on the indexer thread between
+//! syncs ([`crate::history::History::between_syncs`]), so no sync in
+//! flight reads the session back, holding chasmd's database from the check
+//! of who runs it until those it ran in are deleted, so none resumes it
+//! meanwhile. With its files gone, no later sync, or index rebuilt after
+//! a restart, finds it again.
+//!
+//! A session that may still be running is refused: one a chasm session
+//! that isn't settled, or hasn't stopped, ran or is about to resume, and
+//! one any of whose files was written to in the last [`QUIET`], which may
+//! be running outside Chasm.
+//!
+//! [`Action::DeleteHistory`]: chasm_protocol::Action::DeleteHistory
+//! [`FetchReq::HistoryDeletion`]: chasm_protocol::FetchReq::HistoryDeletion
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, UNIX_EPOCH};
+
+use chasm_history::Adapter;
+use chasm_history::index::{INDEX_FILE, Index, Searcher};
+use chasm_model::{ActionId, Harness, SessionId};
+use chasm_protocol::{ActResult, Action, HistoryDeletion, Rejection, ServerMsg};
+use rusqlite::{Connection, params};
+
+use crate::publish::global::{Ack, GlobalMsg};
+use crate::publish::out::Conn;
+use crate::{Shared, now_ms};
+
+/// How long a session must have gone unwritten before it can be deleted:
+/// an agent running it outside chasm writes to it as it works.
+pub(crate) const QUIET: Duration = Duration::from_secs(120);
+
+/// Names a directory deleted sessions move to instead of the Trash, for
+/// tests.
+pub(crate) const TRASH_ENV: &str = "CHASM_TEST_TRASH";
+
+/// What deleting a session does.
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    /// What moves to the Trash.
+    pub targets: Vec<PathBuf>,
+    /// The settled chasm sessions deleted with it.
+    pub settled: Vec<SessionId>,
+    /// Why it can't be deleted now.
+    pub refused: Option<String>,
+}
+
+impl Plan {
+    pub(crate) fn deletion(&self) -> HistoryDeletion {
+        HistoryDeletion {
+            paths: (self.targets.iter())
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            settled: self.settled.len() as u32,
+            refused: self.refused.clone(),
+        }
+    }
+}
+
+/// A chasm session tied to the harness's session.
+struct Owner {
+    id: String,
+    settled: bool,
+    /// Its current run has ended and no stop of it is pending.
+    stopped: bool,
+    /// It ran the session, rather than only being about to.
+    ran: bool,
+    /// It ran no other session of its harness.
+    only: bool,
+}
+
+/// The chasm sessions that ran `harness`'s session `native_id`, are about
+/// to resume or fork it, or can undo a rewind back to it.
+fn owners(db: &Connection, harness: Harness, native_id: &str) -> rusqlite::Result<Vec<Owner>> {
+    const RAN: &str = "(EXISTS (SELECT 1 FROM provider_sessions p \
+                         WHERE p.session_id = s.session_id AND p.provider_session_id = ?1) \
+                       OR EXISTS (SELECT 1 FROM run_jsonl j \
+                         WHERE j.session_id = s.session_id AND j.provider_session_id = ?1))";
+    let mut stmt = db.prepare_cached(&format!(
+        "SELECT s.session_id, \
+           EXISTS (SELECT 1 FROM dispositions d \
+             WHERE d.session_id = s.session_id AND d.kind = 'settled'), \
+           (s.current_run IS NULL OR EXISTS (SELECT 1 FROM runs r \
+             WHERE r.session_id = s.session_id AND r.run_id = s.current_run)) \
+           AND NOT EXISTS (SELECT 1 FROM stop_intents i \
+             WHERE i.session_id = s.session_id AND i.completed_ms IS NULL), \
+           {RAN}, \
+           NOT EXISTS (SELECT 1 FROM provider_sessions p \
+             WHERE p.session_id = s.session_id AND p.provider_session_id != ?1) \
+           AND NOT EXISTS (SELECT 1 FROM run_jsonl j \
+             WHERE j.session_id = s.session_id AND j.provider_session_id != ?1) \
+         FROM sessions s WHERE s.harness = ?2 AND ({RAN} OR s.resume_from = ?1 \
+           OR EXISTS (SELECT 1 FROM session_rewinds w \
+             WHERE w.session_id = s.session_id AND w.provider = ?1))"
+    ))?;
+    stmt.query_map(params![native_id, harness.as_str()], |r| {
+        Ok(Owner {
+            id: r.get(0)?,
+            settled: r.get(1)?,
+            stopped: r.get(2)?,
+            ran: r.get(3)?,
+            only: r.get(4)?,
+        })
+    })?
+    .collect()
+}
+
+/// What deleting `harness`'s session `native_id` would do; `None` if the
+/// index doesn't hold it.
+pub(crate) fn plan(
+    searcher: &Searcher,
+    db: &Connection,
+    adapters: &[Box<dyn Adapter>],
+    harness: Harness,
+    native_id: &str,
+) -> rusqlite::Result<Option<Plan>> {
+    let Some(hit) = searcher.session(harness, native_id)? else {
+        return Ok(None);
+    };
+    let transcripts = searcher.files(harness, native_id)?;
+    let mut targets = match adapters.iter().find(|a| a.harness() == harness) {
+        Some(adapter) => adapter.deleted(native_id, &transcripts),
+        None => transcripts.clone(),
+    };
+    targets.retain(|t| t.symlink_metadata().is_ok());
+    let owners = owners(db, harness, native_id)?;
+    let mut entries = WRITTEN_ENTRIES;
+    let written = (transcripts.iter().chain(&targets))
+        .filter_map(|t| written_ms(t, &mut entries))
+        .chain([hit.last_ms])
+        .max()
+        .unwrap_or(0);
+    let refused = if owners.iter().any(|o| !o.settled) {
+        Some("it's open in chasm; settle it first".to_owned())
+    } else if owners.iter().any(|o| !o.stopped) {
+        Some("its chasm session is still stopping".to_owned())
+    } else if now_ms() - written < QUIET.as_millis() as i64 {
+        Some(format!(
+            "it was written to in the last {} minutes, so its agent may still be running",
+            QUIET.as_secs() / 60
+        ))
+    } else {
+        None
+    };
+    let settled = (owners.iter())
+        .filter(|o| o.ran && o.only)
+        .filter_map(|o| o.id.parse().ok())
+        .collect();
+    Ok(Some(Plan {
+        targets,
+        settled,
+        refused,
+    }))
+}
+
+/// Entries of the directories deleted with a session [`plan`] looks at
+/// for when they were written, at most.
+const WRITTEN_ENTRIES: usize = 10_000;
+
+/// When `path`, or anything under it, was last written, in ms since the
+/// epoch, looking at no more than `entries` more entries.
+fn written_ms(path: &Path, entries: &mut usize) -> Option<i64> {
+    let meta = path.symlink_metadata().ok()?;
+    let mut latest = (meta.modified().ok())
+        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64);
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            if *entries == 0 {
+                break;
+            }
+            *entries -= 1;
+            latest = latest.max(written_ms(&entry.path(), entries));
+        }
+    }
+    latest
+}
+
+/// Moves `path` to the Trash, or into [`TRASH_ENV`]'s directory when that
+/// is set. One already gone is done.
+pub(crate) fn trash(path: &Path) -> Result<(), String> {
+    if path.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    if let Some(dir) = std::env::var_os(TRASH_ENV).filter(|d| !d.is_empty()) {
+        let dir = PathBuf::from(dir);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut to = dir.join(&*name);
+        let mut n = 1;
+        while to.symlink_metadata().is_ok() {
+            n += 1;
+            to = dir.join(format!("{name} {n}"));
+        }
+        return std::fs::rename(path, &to).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    trash_native(path)
+}
+
+#[cfg(target_os = "macos")]
+fn trash_native(path: &Path) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, None)
+        .map_err(|e| format!("{}: {}", path.display(), e.localizedDescription()))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn trash_native(path: &Path) -> Result<(), String> {
+    Err(format!(
+        "{}: moving files to the Trash isn't supported here",
+        path.display()
+    ))
+}
+
+/// The tables holding a session's rows, beside `sessions`.
+const ROWS: &[&str] = &[
+    "auto_continues",
+    "dispositions",
+    "draft_stash",
+    "drafts",
+    "outbox",
+    "prompt_history",
+    "prompts",
+    "provider_sessions",
+    "resume_attempts",
+    "rewind_files",
+    "run_jsonl",
+    "runs",
+    "seen_marks",
+    "session_forks",
+    "session_handovers",
+    "session_rewinds",
+    "stop_intents",
+    "turn_checkpoints",
+];
+
+/// Deletes settled, stopped `session` and every row of it, queueing its
+/// checkpoint refs for deletion; whether it did. One restored or running
+/// again since it was planned is kept.
+fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
+    let gone: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM dispositions d \
+           WHERE d.session_id = ?1 AND d.kind = 'settled') \
+         AND NOT EXISTS (SELECT 1 FROM stop_intents i \
+           WHERE i.session_id = ?1 AND i.completed_ms IS NULL) \
+         AND EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = ?1 \
+           AND (s.current_run IS NULL OR EXISTS (SELECT 1 FROM runs r \
+             WHERE r.session_id = s.session_id AND r.run_id = s.current_run)))",
+        [session],
+        |r| r.get(0),
+    )?;
+    if !gone {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO dropped_refs (top, ref) \
+         SELECT top, ?2 || action_id FROM turn_checkpoints \
+         WHERE session_id = ?1 AND top IS NOT NULL",
+        params![session, crate::checkpoints::prefix(session)],
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO dropped_refs (top, ref) \
+         SELECT top, undo_ref FROM session_rewinds \
+         WHERE session_id = ?1 AND top IS NOT NULL AND undo_ref IS NOT NULL",
+        [session],
+    )?;
+    tx.execute(
+        "UPDATE worktree_ops SET session_id = NULL WHERE session_id = ?1",
+        [session],
+    )?;
+    crate::layout::unbind_agent(tx, session.parse().expect("a session ID"))?;
+    for table in ROWS {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE session_id = ?1"),
+            [session],
+        )?;
+    }
+    tx.execute("DELETE FROM sessions WHERE session_id = ?1", [session])?;
+    Ok(true)
+}
+
+/// Carries out a `DeleteHistory` and queues its `Ack`.
+pub(crate) fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
+    let Action::DeleteHistory {
+        harness,
+        native_id,
+        paths,
+        settled,
+    } = action
+    else {
+        return;
+    };
+    let confirmed = HistoryDeletion {
+        paths: paths.clone(),
+        settled: *settled,
+        refused: None,
+    };
+    let result = match delete(shared, *harness, native_id.clone(), confirmed) {
+        Ok(()) => ActResult::Done {
+            created: None,
+            draft_rev: None,
+        },
+        Err(reason) => ActResult::Rejected { reason },
+    };
+    let (done, queued) = mpsc::channel();
+    shared.publish(GlobalMsg::Ack(Ack {
+        conn: conn.clone(),
+        msg: ServerMsg::Ack { action_id, result },
+        done,
+        disposition: None,
+    }));
+    let _ = queued.recv();
+}
+
+fn delete(
+    shared: &Arc<Shared>,
+    harness: Harness,
+    native_id: String,
+    confirmed: HistoryDeletion,
+) -> Result<(), Rejection> {
+    let on_index = shared.clone();
+    let purged = shared
+        .history
+        .between_syncs(move |index| delete_now(&on_index, index, harness, &native_id, &confirmed))
+        .map_err(|reason| Rejection::CannotDelete { reason })??;
+    if !purged.is_empty() {
+        crate::discard::forget(shared, &purged, false);
+        crate::rewind::delete_dropped(shared);
+        shared.publish(GlobalMsg::Workspace);
+    }
+    Ok(())
+}
+
+/// Deletes `harness`'s session `native_id` as planned now, if that is
+/// what was `confirmed`; the chasm sessions it deleted with it.
+fn delete_now(
+    shared: &Shared,
+    index: &mut Index,
+    harness: Harness,
+    native_id: &str,
+    confirmed: &HistoryDeletion,
+) -> Result<Vec<SessionId>, Rejection> {
+    let internal = |message: String| Rejection::Internal { message };
+    let searcher = Searcher::open(&shared.paths.data_dir.join(INDEX_FILE))
+        .map_err(|e| internal(format!("cannot open the history index: {e}")))?;
+    let mut db = shared.db();
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| internal(e.to_string()))?;
+    let planned = plan(&searcher, &tx, index.adapters(), harness, native_id)
+        .map_err(|e| internal(format!("cannot read the history: {e}")))?;
+    // Already gone.
+    let Some(plan) = planned else {
+        return Ok(Vec::new());
+    };
+    if let Some(reason) = plan.refused {
+        return Err(Rejection::CannotDelete { reason });
+    }
+    let deletion = plan.deletion();
+    if (deletion.paths, deletion.settled) != (confirmed.paths.clone(), confirmed.settled) {
+        return Err(Rejection::CannotDelete {
+            reason: "what it would delete has changed; look again".into(),
+        });
+    }
+    for (n, target) in plan.targets.iter().enumerate() {
+        trash(target).map_err(|e| Rejection::CannotDelete {
+            reason: match n {
+                0 => e,
+                _ => format!("{e}, after moving {n} of its files to the Trash"),
+            },
+        })?;
+    }
+    index
+        .forget(harness, native_id)
+        .map_err(|e| internal(format!("cannot update the history index: {e}")))?;
+    let mut purged = Vec::new();
+    for session in plan.settled {
+        if purge(&tx, &session.to_string()).map_err(|e| internal(e.to_string()))? {
+            purged.push(session);
+        }
+    }
+    tx.commit().map_err(|e| internal(e.to_string()))?;
+    Ok(purged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        (dir, db)
+    }
+
+    fn session(db: &Connection, id: &str, current_run: Option<&str>, settled: bool) {
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, harness) \
+             VALUES (?1, 'p', '/w', ?2, 0, 'claude')",
+            params![id, current_run],
+        )
+        .unwrap();
+        if settled {
+            db.execute(
+                "INSERT INTO dispositions (session_id, generation, kind, since_ms, action_id) \
+                 VALUES (?1, 1, 'settled', 0, 'a')",
+                [id],
+            )
+            .unwrap();
+        }
+    }
+
+    const A: &str = "01JEB6Q8Z3M4N5P6Q7R8S9T001";
+    const B: &str = "01JEB6Q8Z3M4N5P6Q7R8S9T002";
+
+    #[test]
+    fn a_session_is_owned_by_the_chasm_sessions_that_ran_or_will_resume_it_and_maybe_others() {
+        let (_dir, db) = db();
+        session(&db, A, Some("r1"), true);
+        db.execute("INSERT INTO provider_sessions VALUES ('native', ?1)", [A])
+            .unwrap();
+        db.execute(
+            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES (?1, 'r1', 'exited', 0)",
+            [A],
+        )
+        .unwrap();
+        session(&db, B, None, false);
+        let owned = |db: &Connection| {
+            owners(db, Harness::Claude, "native")
+                .unwrap()
+                .into_iter()
+                .map(|o| (o.id, o.settled, o.stopped, o.ran))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(owned(&db), [(A.to_owned(), true, true, true)]);
+        assert!(owners(&db, Harness::Codex, "native").unwrap().is_empty());
+
+        db.execute(
+            "UPDATE sessions SET resume_from = 'native' WHERE session_id = ?1",
+            [B],
+        )
+        .unwrap();
+        let mut got = owned(&db);
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                (A.to_owned(), true, true, true),
+                (B.to_owned(), false, true, false)
+            ]
+        );
+        // Rewound to another conversation, it holds more than this one.
+        assert!(owners(&db, Harness::Claude, "native").unwrap()[0].only);
+        db.execute("INSERT INTO provider_sessions VALUES ('after', ?1)", [A])
+            .unwrap();
+        assert!(!owners(&db, Harness::Claude, "native").unwrap()[0].only);
+        // A stop not done yet.
+        db.execute(
+            "INSERT INTO stop_intents (session_id, run_id, requested_ms) VALUES (?1, 'r1', 0)",
+            [A],
+        )
+        .unwrap();
+        assert!(!owners(&db, Harness::Claude, "native").unwrap()[0].stopped);
+    }
+
+    #[test]
+    fn a_purge_deletes_a_settled_session_s_rows_and_queues_its_refs() {
+        let (_dir, db) = db();
+        session(&db, A, Some("r1"), true);
+        db.execute(
+            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES (?1, 'r1', 'exited', 0)",
+            [A],
+        )
+        .unwrap();
+        db.execute("INSERT INTO provider_sessions VALUES ('native', ?1)", [A])
+            .unwrap();
+        db.execute(
+            "INSERT INTO turn_checkpoints (session_id, action_id, status, top, created_at) \
+             VALUES (?1, 'p1', 'taken', '/w', 0)",
+            [A],
+        )
+        .unwrap();
+        session(&db, B, None, false);
+        assert!(purge(&db, A).unwrap());
+        for table in ROWS.iter().chain(&["sessions"]) {
+            let n: i64 = db
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM {table} WHERE session_id = ?1"),
+                    [A],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 0, "{table}");
+        }
+        let refs: Vec<(String, String)> = db
+            .prepare("SELECT top, ref FROM dropped_refs")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            refs,
+            [("/w".to_owned(), crate::checkpoints::reference(A, "p1"))]
+        );
+        // One not settled stays.
+        assert!(!purge(&db, B).unwrap());
+        let left: i64 = db
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 1);
+    }
+}
