@@ -170,7 +170,7 @@ impl ChatView {
                                 .whitespace_nowrap()
                                 .ty(style::ty::CAPTION.mono())
                                 .text_color(style::text())
-                                .child(SharedString::from(task.description.clone())),
+                                .child(SharedString::from(first_line(&task.description))),
                         )
                         .child(
                             text_button(
@@ -1391,6 +1391,8 @@ pub(super) fn duration(secs: i64) -> String {
     }
 }
 
+/// `text`'s first line, as a tool-call header shows a command, so a row
+/// that shows it stays one line tall.
 fn first_line(text: &str) -> String {
     text.trim().lines().next().unwrap_or("").to_owned()
 }
@@ -1646,4 +1648,16 @@ fn hint(text: &'static str) -> Div {
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .child(text)
+}
+
+#[cfg(test)]
+mod first_line_tests {
+    use super::first_line;
+
+    #[test]
+    fn a_multi_line_command_shows_its_first_line() {
+        assert_eq!(first_line("cd /repo\ngit worktree list"), "cd /repo");
+        assert_eq!(first_line("\n  ls -la\r\npwd"), "ls -la");
+        assert_eq!(first_line(""), "");
+    }
 }
