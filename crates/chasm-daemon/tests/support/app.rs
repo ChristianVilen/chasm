@@ -128,7 +128,21 @@ impl App {
         &mut self,
         whats: Vec<chasm_protocol::FetchReq>,
     ) -> Vec<Result<chasm_protocol::FetchBody, chasm_protocol::FetchError>> {
-        let reqs: Vec<_> = whats.into_iter().map(|w| self.client.fetch(w)).collect();
+        let reqs: Vec<_> = whats.into_iter().map(|w| self.ask(w)).collect();
+        self.answers(&reqs)
+    }
+
+    /// Sends the fetch `what`, for [`Self::answers`] to wait for.
+    pub fn ask(&mut self, what: chasm_protocol::FetchReq) -> chasm_protocol::FetchId {
+        self.client.fetch(what)
+    }
+
+    /// The answers to the fetches `reqs` asked, in the same order,
+    /// applying every event before the last.
+    pub fn answers(
+        &mut self,
+        reqs: &[chasm_protocol::FetchId],
+    ) -> Vec<Result<chasm_protocol::FetchBody, chasm_protocol::FetchError>> {
         let mut answers: Vec<Option<_>> = vec![None; reqs.len()];
         let deadline = Instant::now() + TIMEOUT;
         while answers.iter().any(Option::is_none) {

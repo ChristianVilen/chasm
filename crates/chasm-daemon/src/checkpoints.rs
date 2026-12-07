@@ -72,6 +72,15 @@ pub(crate) fn recorded(
     .optional()
 }
 
+/// The worktrees `session` has checkpoints in.
+pub(crate) fn tops(db: &Connection, session: &str) -> rusqlite::Result<Vec<PathBuf>> {
+    db.prepare_cached(
+        "SELECT DISTINCT top FROM turn_checkpoints WHERE session_id = ?1 AND top IS NOT NULL",
+    )?
+    .query_map([session], |r| r.get::<_, String>(0).map(PathBuf::from))?
+    .collect()
+}
+
 /// The prompts of `session` that started turns, with their rows, in the
 /// order they went to the agent: each turn runs until the next starts.
 /// Prompts a rewind discarded are among them while their rows last.

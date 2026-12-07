@@ -763,6 +763,7 @@ impl SessionPub {
             | FetchReq::Changes { .. }
             | FetchReq::ChangedFile { .. }
             | FetchReq::FilesMoved { .. }
+            | FetchReq::FilesMovedEnd { .. }
             | FetchReq::Repos {} => Err(FetchError::NotFound {}),
         };
         conn.push_global(ServerMsg::FetchResult { req, body });

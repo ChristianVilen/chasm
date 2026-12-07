@@ -296,14 +296,22 @@ pub(crate) fn files_moved(
     shared: &Shared,
     worktree: &WorktreeRef,
     seen: u64,
+    asked: crate::watch::Asked,
     gone: &dyn Fn() -> bool,
 ) -> Result<FetchBody, FetchError> {
-    let (catalog, at) = checkout(shared, worktree, deadline())?;
-    let top = &catalog.worktrees[at].path;
-    let moved = (shared.watches)
-        .wait(top, seen, FILES_MOVED_WAIT, gone)
-        .map_err(|message| FetchError::Internal { message })?;
-    Ok(FetchBody::FilesMoved { moved })
+    let internal = |message: String| FetchError::Internal { message };
+    let wait = || {
+        let tools = crate::worktree::tools().map_err(internal)?;
+        let (catalog, at) = checkout(shared, worktree, deadline())?;
+        let top = &catalog.worktrees[at].path;
+        let moved = (shared.watches)
+            .wait(&tools.git, top, seen, FILES_MOVED_WAIT, asked, gone)
+            .map_err(internal)?;
+        Ok(FetchBody::FilesMoved { moved })
+    };
+    let answer = wait();
+    shared.watches.end(asked);
+    answer
 }
 
 /// The worktree's project's catalog and the worktree's place in it, if it

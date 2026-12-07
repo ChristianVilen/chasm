@@ -680,12 +680,25 @@ fn handle(
             what: FetchReq::FilesMoved { worktree, seen },
         } => {
             // Waits a while: on a thread of its own, one per client
-            // showing a worktree's changes.
+            // showing a worktree's changes. Asked here, so an end that
+            // follows finds it.
+            let asked = (conn.id, req.0);
+            shared.watches.ask(asked);
             let (shared, conn) = (shared.clone(), conn.clone());
             std::thread::spawn(move || {
-                let body =
-                    crate::changes::files_moved(&shared, &worktree, seen, &|| conn.is_closed());
+                let gone = || conn.is_closed();
+                let body = crate::changes::files_moved(&shared, &worktree, seen, asked, &gone);
                 conn.push_global(ServerMsg::FetchResult { req, body });
+            });
+        }
+        ClientMsg::Fetch {
+            req,
+            what: FetchReq::FilesMovedEnd { req: ended },
+        } => {
+            shared.watches.end((conn.id, ended.0));
+            conn.push_global(ServerMsg::FetchResult {
+                req,
+                body: Ok(FetchBody::FilesMovedEnded {}),
             });
         }
         ClientMsg::Fetch {
@@ -718,6 +731,7 @@ fn handle(
                 | FetchReq::Changes { .. }
                 | FetchReq::ChangedFile { .. }
                 | FetchReq::FilesMoved { .. }
+                | FetchReq::FilesMovedEnd { .. }
                 | FetchReq::Repos {} => unreachable!("answered above"),
             };
             if !shared.engine().fetch(&session, conn.clone(), req, what) {

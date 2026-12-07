@@ -33,6 +33,9 @@ pub struct SyncHub {
     /// The last connection announced on stderr, and whether it was
     /// announced ready.
     announced: (u64, bool),
+    /// Every fetch asked, for tests to read.
+    #[cfg(test)]
+    asked: Vec<(FetchId, FetchReq)>,
 }
 
 /// An action's result, emitted by the hub once per result.
@@ -182,6 +185,8 @@ impl SyncHub {
             _release: release,
             channel,
             announced: (0, false),
+            #[cfg(test)]
+            asked: Vec::new(),
         }
     }
 
@@ -366,7 +371,18 @@ impl SyncHub {
     /// the returned ID, an error at once while not connected and when the
     /// connection drops before it arrives.
     pub fn fetch(&mut self, what: FetchReq) -> FetchId {
-        self.client.fetch(what)
+        #[cfg(test)]
+        let asked = what.clone();
+        let id = self.client.fetch(what);
+        #[cfg(test)]
+        self.asked.push((id, asked));
+        id
+    }
+
+    /// Every fetch asked, in order.
+    #[cfg(test)]
+    pub fn asked(&self) -> &[(FetchId, FetchReq)] {
+        &self.asked
     }
 
     /// Tells chasmd a window became active, so it can refresh what it

@@ -786,6 +786,7 @@ pub(crate) fn begin(
 pub(crate) fn applied(shared: &Arc<Shared>, session: &str, action: ActionId, files: bool) {
     if !files {
         shared.engine().rewound(session);
+        moved_in(shared, session);
         return;
     }
     let shared = shared.clone();
@@ -870,6 +871,17 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
     shared.engine().control_changed(&step.session);
     // Prompts the fence held back go.
     shared.engine().poke_all();
+    moved_in(shared, &step.session);
+}
+
+/// Has clients showing the changes of a worktree `session` has turns in
+/// read them again, once a rewind or undo of it committed: its turns
+/// changed, and a read during its step was refused.
+fn moved_in(shared: &Shared, session: &str) {
+    match crate::checkpoints::tops(&shared.db(), session) {
+        Ok(tops) => tops.iter().for_each(|top| shared.watches.changed(top)),
+        Err(e) => eprintln!("chasmd: session {session}: cannot read its worktrees: {e}"),
+    }
 }
 
 /// The ref keeping the files a rewind or its undo found.
@@ -1004,6 +1016,7 @@ fn roll_back(shared: &Shared, step: &Step) {
         eprintln!("chasmd: undo {}: cannot end its step: {e}", step.action);
     }
     shared.engine().poke_all();
+    moved_in(shared, &step.session);
 }
 
 /// Files an undo put back before its transaction.
@@ -1165,6 +1178,7 @@ pub(crate) fn put_back(
                 eprintln!("chasmd: undo {action}: cannot end its step: {e}");
             }
             shared.engine().poke_all();
+            moved_in(shared, &id);
             Err(Rejection::CannotRewind {
                 reason: format!("the files can't be put back: {message}"),
             })
@@ -1255,6 +1269,7 @@ pub(crate) fn undone(shared: &Shared, session: &str, undone: Undone) {
     }
     shared.engine().rewound(session);
     shared.engine().poke_all();
+    moved_in(shared, session);
 }
 
 /// Answers `RewindPreview`. Reads git, so on a thread of the caller's.

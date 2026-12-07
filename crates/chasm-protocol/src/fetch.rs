@@ -4,6 +4,7 @@ use chasm_model::{ActionId, Harness, Hunk, ItemId, SessionId, TerminalId, ToolKi
 use serde::{Deserialize, Serialize};
 
 use crate::index::{ProjectId, WorktreeRef};
+use crate::msg::FetchId;
 use crate::topic::{TimelinePos, TimelineRow};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,13 +111,17 @@ pub enum FetchReq {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         old_path: Option<String>,
     },
-    /// Answered once the worktree's files or its index or HEAD changed
-    /// past `seen`, a [`FetchBody::FilesMoved`] `moved` from an earlier
-    /// answer (0 for none), and they settled; or after a while without a
-    /// change, with `moved` as it was. A client keeps one asked while it
-    /// shows the worktree's changes and reads them again when `moved`
-    /// grows.
+    /// Answered once the worktree's files or its index, HEAD or branches
+    /// changed past `seen`, a [`FetchBody::FilesMoved`] `moved` from an
+    /// earlier answer (0 for none), and they settled; or after a while
+    /// without a change, or once [`FetchReq::FilesMovedEnd`] ends it, with
+    /// `moved` as it was. Files git ignores don't count. A client keeps one
+    /// asked while it shows the worktree's changes and reads them again
+    /// when `moved` grows.
     FilesMoved { worktree: WorktreeRef, seen: u64 },
+    /// Ends the [`FetchReq::FilesMoved`] this connection asked as `req`,
+    /// if it still waits. Answered [`FetchBody::FilesMovedEnded`] at once.
+    FilesMovedEnd { req: FetchId },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,6 +194,7 @@ pub enum FetchBody {
         /// without one, as when chasmd started watching it again.
         moved: u64,
     },
+    FilesMovedEnded {},
 }
 
 /// Which changes of a worktree a review shows.

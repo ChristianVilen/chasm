@@ -243,7 +243,7 @@ impl ChangesView {
         if moved {
             self.outcome = None;
             self.moved = None;
-            self.watch_req = None;
+            self.unwatch(cx);
             self.watch(cx);
         }
         if moved || turn_gone {
@@ -277,11 +277,19 @@ impl ChangesView {
     pub fn set_watching(&mut self, watching: bool, cx: &mut Context<Self>) {
         self.watching = watching;
         if !watching {
-            // Its answer is ignored.
-            self.watch_req = None;
+            self.unwatch(cx);
             self.moved = None;
         }
         self.watch(cx);
+    }
+
+    /// Ends the wait for the files to change, if one is out. Its answer
+    /// is ignored.
+    fn unwatch(&mut self, cx: &mut Context<Self>) {
+        if let Some((req, _)) = self.watch_req.take() {
+            self.hub
+                .update(cx, |hub, _| hub.fetch(FetchReq::FilesMovedEnd { req }));
+        }
     }
 
     /// Asks chasmd to answer once the worktree's files change, unless it
@@ -1483,11 +1491,44 @@ mod tests {
         });
         assert!(asked);
 
+        // Another worktree: the wait on the last one ends, and one on the
+        // new one starts.
+        let (req, _) = watched(&view, cx).unwrap();
+        let mut other = worktree();
+        other.path = "/w2".to_owned();
+        view.update(cx, |view, cx| {
+            view.set_target(Some(other.clone()), Some(recipient(false)), cx)
+        });
+        let sent = fetches(&view, cx);
+        assert_eq!(
+            sent[sent.len() - 2..]
+                .iter()
+                .map(|(_, a)| a)
+                .collect::<Vec<_>>(),
+            [
+                &FetchReq::FilesMovedEnd { req },
+                &FetchReq::FilesMoved {
+                    worktree: other,
+                    seen: 0
+                }
+            ]
+        );
+        listed(&view, cx);
+
         // Hidden, it stops waiting; an answer still out is ignored.
         let (req, _) = watched(&view, cx).unwrap();
         view.update(cx, |view, cx| view.set_watching(false, cx));
+        assert_eq!(
+            fetches(&view, cx).last().map(|(_, a)| a.clone()),
+            Some(FetchReq::FilesMovedEnd { req })
+        );
         listed(&view, cx);
         answer(&view, req, Ok(FetchBody::FilesMoved { moved: 14 }), cx);
         assert_eq!((listing(&view, cx), watched(&view, cx)), (None, None));
+    }
+
+    /// Every fetch the panel asked, in order.
+    fn fetches(view: &Entity<ChangesView>, cx: &mut VisualTestContext) -> Vec<(FetchId, FetchReq)> {
+        view.read_with(cx, |view, cx| view.hub.read(cx).asked().to_vec())
     }
 }

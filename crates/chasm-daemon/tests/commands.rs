@@ -1569,7 +1569,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         "{changes:?}"
     );
     let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
-        worktree,
+        worktree: worktree.clone(),
         scope: first,
         turns_of: None,
     }) else {
@@ -1580,6 +1580,46 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         .db()
         .execute("DELETE FROM rewind_files WHERE action_id = 'fence'", [])
         .unwrap();
+
+    // A wait the client ends is answered at once, as it was.
+    let now = files_moved(&mut app, 0);
+    let started = std::time::Instant::now();
+    let waiting = app.ask(FetchReq::FilesMoved {
+        worktree: worktree.clone(),
+        seen: now,
+    });
+    let end = app.ask(FetchReq::FilesMovedEnd { req: waiting });
+    assert_eq!(
+        app.answers(&[waiting, end]),
+        [
+            Ok(FetchBody::FilesMoved { moved: now }),
+            Ok(FetchBody::FilesMovedEnded {})
+        ]
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    // A rewind of the conversation alone moves no file, but the turns: a
+    // client waiting on the changes learns of it.
+    let again = (live.timeline(&id).into_iter())
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "again"))
+        .map(|(_, i)| i.id)
+        .unwrap();
+    let started = std::time::Instant::now();
+    let waiting = app.ask(FetchReq::FilesMoved {
+        worktree: worktree.clone(),
+        seen: now,
+    });
+    let rewound = app.act(Action::Rewind {
+        session,
+        to: again,
+        files: false,
+    });
+    assert_eq!(rewound, done(None));
+    let [Ok(FetchBody::FilesMoved { moved })] = &app.answers(&[waiting])[..] else {
+        panic!("no answer");
+    };
+    assert_ne!(*moved, now);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 
     // The timeline is a function of the runs and the rewinds: a lost cache
     // gives it back the same.

@@ -2,7 +2,8 @@
 //! reads them again. A worktree is watched while clients wait on it, and
 //! for a while after, so a client asking again soon misses nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -16,6 +17,9 @@ const SETTLE: Duration = Duration::from_secs(2);
 /// How long a worktree stays watched with no one waiting.
 const LINGER: Duration = Duration::from_secs(60);
 
+/// A wait as its client asked it: the connection and its request.
+pub(crate) type Asked = (u64, u32);
+
 pub(crate) struct Watches {
     state: Mutex<State>,
     moved: Condvar,
@@ -26,6 +30,8 @@ struct State {
     /// a worktree watched again starts past what was answered before.
     clock: u64,
     watched: HashMap<PathBuf, Watch>,
+    /// The waits asked and not yet ended.
+    asked: HashSet<Asked>,
 }
 
 struct Watch {
@@ -48,6 +54,7 @@ impl Default for Watches {
             state: Mutex::new(State {
                 clock: start,
                 watched: HashMap::new(),
+                asked: HashSet::new(),
             }),
             moved: Condvar::new(),
         }
@@ -55,15 +62,31 @@ impl Default for Watches {
 }
 
 impl Watches {
+    /// Records the wait `asked` before it starts, so an [`Watches::end`]
+    /// that comes first ends it. Its asker ends it once answered.
+    pub(crate) fn ask(&self, asked: Asked) {
+        self.state.lock().unwrap().asked.insert(asked);
+    }
+
+    /// Ends the wait `asked`, if it still waits.
+    pub(crate) fn end(&self, asked: Asked) {
+        if self.state.lock().unwrap().asked.remove(&asked) {
+            self.moved.notify_all();
+        }
+    }
+
     /// Waits until the files of the worktree at `top`, or what git
-    /// compares them to, changed since `seen` and settled, at most `limit`, and returns
-    /// its last change's count. One not watched yet counts as changed. Stops
-    /// waiting soon after `gone` says no one wants the answer.
+    /// compares them to, changed since `seen` and settled, at most `limit`,
+    /// and returns its last change's count. One not watched yet counts as
+    /// changed. Files `git` says are ignored don't count. Stops waiting once
+    /// `asked` is ended, or soon after `gone` says no one wants the answer.
     pub(crate) fn wait(
         self: &Arc<Self>,
+        git: &Path,
         top: &Path,
         seen: u64,
         limit: Duration,
+        asked: Asked,
         gone: impl Fn() -> bool,
     ) -> Result<u64, String> {
         // Dropping a watcher waits for its thread, which may be waiting
@@ -76,7 +99,7 @@ impl Watches {
             watch.waiters += 1;
         } else {
             drop(state);
-            let watcher = self.watcher(top)?;
+            let watcher = self.watcher(git, top)?;
             state = self.state.lock().unwrap();
             if let Some(watch) = state.watched.get_mut(top) {
                 // Another waiter watched it meanwhile: this watcher goes,
@@ -103,7 +126,9 @@ impl Watches {
             // Watches with a waiter aren't swept.
             let watch = &state.watched[top];
             let now = Instant::now();
-            let wait = if watch.moved != seen {
+            let wait = if !state.asked.contains(&asked) {
+                break watch.moved;
+            } else if watch.moved != seen {
                 let first = *first.get_or_insert(now);
                 let settled = (watch.at + QUIET).min(first + SETTLE);
                 if now >= settled {
@@ -117,6 +142,7 @@ impl Watches {
             };
             state = self.moved.wait_timeout(state, wait).unwrap().0;
         };
+        state.asked.remove(&asked);
         let watch = state.watched.get_mut(top).expect("watched");
         watch.waiters -= 1;
         if watch.waiters == 0 {
@@ -137,10 +163,15 @@ impl Watches {
             .collect()
     }
 
-    fn watcher(self: &Arc<Self>, top: &Path) -> Result<notify::RecommendedWatcher, String> {
+    fn watcher(
+        self: &Arc<Self>,
+        git: &Path,
+        top: &Path,
+    ) -> Result<notify::RecommendedWatcher, String> {
         let linked = linked_git_dir(top);
         let common = linked.as_ref().map(|l| l.common.clone());
         let (weak, at): (Weak<Self>, _) = (Arc::downgrade(self), top.to_owned());
+        let mut ignored = Ignored::new(git, top);
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 let counts = match &event {
@@ -148,7 +179,9 @@ impl Watches {
                     Err(_) => true,
                     Ok(event) if event.need_rescan() => true,
                     Ok(event) if matches!(event.kind, EventKind::Access(_)) => false,
-                    Ok(event) => (event.paths.iter()).any(|p| counts(p, &at, linked.as_ref())),
+                    Ok(event) => (event.paths.iter())
+                        .filter(|p| counts(p, &at, linked.as_ref()))
+                        .any(|p| !ignored.is(p)),
                 };
                 if let (true, Some(watches)) = (counts, weak.upgrade()) {
                     watches.changed(&at);
@@ -168,7 +201,8 @@ impl Watches {
         Ok(watcher)
     }
 
-    fn changed(&self, top: &Path) {
+    /// Counts a change in the worktree at `top`, as its files moving does.
+    pub(crate) fn changed(&self, top: &Path) {
         let mut state = self.state.lock().unwrap();
         state.clock += 1;
         let clock = state.clock;
@@ -177,6 +211,91 @@ impl Watches {
             watch.at = Instant::now();
             self.moved.notify_all();
         }
+    }
+}
+
+/// Which paths of a worktree git ignores, asked of git once a path and
+/// kept until an ignore file changes. A directory git ignores holds no
+/// file it doesn't (one holding a tracked file isn't ignored).
+struct Ignored {
+    git: PathBuf,
+    top: PathBuf,
+    known: HashMap<PathBuf, bool>,
+}
+
+impl Ignored {
+    fn new(git: &Path, top: &Path) -> Self {
+        Self {
+            git: git.to_owned(),
+            top: top.to_owned(),
+            known: HashMap::new(),
+        }
+    }
+
+    /// Whether git ignores `path`, a file under the worktree or in its
+    /// git directories (which aren't ignored).
+    fn is(&mut self, path: &Path) -> bool {
+        if path.file_name().is_some_and(|n| n == ".gitignore") || path.ends_with("info/exclude") {
+            // What git ignores may have changed.
+            self.known.clear();
+        }
+        let Ok(rel) = path.strip_prefix(&self.top) else {
+            return false;
+        };
+        if rel.starts_with(".git") || rel.as_os_str().is_empty() {
+            return false;
+        }
+        let mut unknown = Vec::new();
+        for part in rel.ancestors().filter(|a| !a.as_os_str().is_empty()) {
+            match self.known.get(part) {
+                Some(true) => return true,
+                Some(false) => {}
+                None => unknown.push(part.to_owned()),
+            }
+        }
+        if unknown.is_empty() {
+            return false;
+        }
+        // Can't ask: counts it.
+        let Some(found) = self.ask(&unknown) else {
+            return false;
+        };
+        for part in unknown {
+            let ignored = found.contains(&part);
+            self.known.insert(part, ignored);
+        }
+        !found.is_empty()
+    }
+
+    /// The paths of `paths` git ignores.
+    fn ask(&self, paths: &[PathBuf]) -> Option<HashSet<PathBuf>> {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let mut child = std::process::Command::new(&self.git)
+            .arg("-C")
+            .arg(&self.top)
+            .args(["check-ignore", "-z", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut stdin = child.stdin.take()?;
+        for path in paths {
+            stdin.write_all(path.as_os_str().as_bytes()).ok()?;
+            stdin.write_all(b"\0").ok()?;
+        }
+        drop(stdin);
+        let out = child.wait_with_output().ok()?;
+        // 1: none is ignored.
+        if !matches!(out.status.code(), Some(0 | 1)) {
+            return None;
+        }
+        Some(
+            (out.stdout.split(|b| *b == 0))
+                .filter(|p| !p.is_empty())
+                .map(|p| PathBuf::from(std::ffi::OsString::from_vec(p.to_vec())))
+                .collect(),
+        )
     }
 }
 
@@ -201,11 +320,11 @@ fn linked_git_dir(top: &Path) -> Option<Linked> {
 
 /// Whether a change at `path` changes what the worktree at `top`, with
 /// git directories `linked` if it is a linked worktree, compares: any
-/// file but those in git's directories other than an index, HEAD and the
-/// branches.
+/// file but those in git's directories other than an index, HEAD, the
+/// branches and `info/exclude`.
 fn counts(path: &Path, top: &Path, linked: Option<&Linked>) -> bool {
     let git = |rel: &Path| {
-        ["index", "HEAD", "packed-refs"]
+        ["index", "HEAD", "packed-refs", "info/exclude"]
             .iter()
             .any(|name| rel == Path::new(name))
             || rel.starts_with("refs/heads")
@@ -258,6 +377,7 @@ mod tests {
             ("/repo/.git/HEAD", true),
             ("/repo/.git/refs/heads/feature/x", true),
             ("/repo/.git/refs/tags/v1", false),
+            ("/repo/.git/info/exclude", true),
             ("/repo/.git/objects/ab/cd", false),
             ("/elsewhere/a", false),
         ] {
@@ -269,35 +389,115 @@ mod tests {
         }
     }
 
-    /// A waiter learns of a file written in the worktree, and not of
-    /// git's objects.
-    #[test]
-    fn a_wait_ends_when_a_file_changes() {
+    /// A repository at a new temporary directory ignoring `target/`.
+    fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let top = tmp.path().canonicalize().unwrap();
-        fs::create_dir_all(top.join(".git/objects")).unwrap();
-        let watches = Arc::new(Watches::default());
-        // Not watched before: answered at once.
-        let first = watches
-            .wait(&top, 0, Duration::from_secs(5), || false)
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&top)
+            .status()
             .unwrap();
-        let waiting = {
-            let (watches, top) = (watches.clone(), top.clone());
-            std::thread::spawn(move || watches.wait(&top, first, Duration::from_secs(5), || false))
-        };
+        assert!(init.success());
+        fs::write(top.join(".gitignore"), "target/\n").unwrap();
+        fs::create_dir_all(top.join("target/debug")).unwrap();
+        (tmp, top)
+    }
+
+    fn wait_in_thread(
+        watches: &Arc<Watches>,
+        top: &Path,
+        seen: u64,
+        limit: Duration,
+        asked: super::Asked,
+    ) -> std::thread::JoinHandle<Result<u64, String>> {
+        let (watches, top) = (watches.clone(), top.to_owned());
+        watches.ask(asked);
+        std::thread::spawn(move || {
+            watches.wait(Path::new("git"), &top, seen, limit, asked, || false)
+        })
+    }
+
+    /// A waiter learns of a file written in the worktree, and not of
+    /// git's objects or of files git ignores.
+    #[test]
+    fn a_wait_ends_when_a_file_git_does_not_ignore_changes() {
+        let (_tmp, top) = repo();
+        let watches = Arc::new(Watches::default());
+        let long = Duration::from_secs(5);
+        // Not watched before: answered at once.
+        let first = wait_in_thread(&watches, &top, 0, long, (1, 1))
+            .join()
+            .unwrap()
+            .unwrap();
+
+        let quiet = wait_in_thread(&watches, &top, first, Duration::from_millis(1500), (1, 2));
+        std::thread::sleep(Duration::from_millis(300));
+        fs::write(top.join(".git/objects/ab"), "x").unwrap();
+        for n in 0..20 {
+            fs::write(top.join(format!("target/debug/out{n}")), "x").unwrap();
+        }
+        fs::write(top.join("debug.log"), "x").unwrap();
+        fs::remove_file(top.join("debug.log")).unwrap();
+        assert_eq!(
+            quiet.join().unwrap().unwrap(),
+            first,
+            "ignored files moved it"
+        );
+
+        let waiting = wait_in_thread(&watches, &top, first, long, (1, 3));
         std::thread::sleep(Duration::from_millis(300));
         fs::write(top.join("a.txt"), "a").unwrap();
         let moved = waiting.join().unwrap().unwrap();
         assert_ne!(moved, first);
 
-        let quiet = {
-            let (watches, top) = (watches.clone(), top.clone());
-            std::thread::spawn(move || {
-                watches.wait(&top, moved, Duration::from_millis(1500), || false)
-            })
-        };
+        // An ignore file changing counts, and what it ignores is asked again.
+        let waiting = wait_in_thread(&watches, &top, moved, long, (1, 4));
         std::thread::sleep(Duration::from_millis(300));
-        fs::write(top.join(".git/objects/ab"), "x").unwrap();
-        assert_eq!(quiet.join().unwrap().unwrap(), moved);
+        fs::write(top.join(".gitignore"), "").unwrap();
+        let after = waiting.join().unwrap().unwrap();
+        assert_ne!(after, moved);
+        let waiting = wait_in_thread(&watches, &top, after, long, (1, 5));
+        std::thread::sleep(Duration::from_millis(300));
+        fs::write(top.join("target/debug/out0"), "y").unwrap();
+        assert_ne!(
+            waiting.join().unwrap().unwrap(),
+            after,
+            "target/ no longer ignored"
+        );
+    }
+
+    /// Ending a wait answers it at once, as it was; one ended before it
+    /// started doesn't wait at all.
+    #[test]
+    fn an_ended_wait_answers_at_once() {
+        let (_tmp, top) = repo();
+        let watches = Arc::new(Watches::default());
+        let long = Duration::from_secs(20);
+        let first = wait_in_thread(&watches, &top, 0, long, (1, 1))
+            .join()
+            .unwrap()
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let waiting = wait_in_thread(&watches, &top, first, long, (1, 2));
+        // Another client's wait isn't ended with it.
+        let other = wait_in_thread(&watches, &top, first, Duration::from_secs(2), (2, 2));
+        std::thread::sleep(Duration::from_millis(300));
+        watches.end((1, 2));
+        assert_eq!(waiting.join().unwrap().unwrap(), first);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(other.join().unwrap().unwrap(), first);
+        assert!(
+            started.elapsed() >= Duration::from_secs(2),
+            "the other wait ended early"
+        );
+
+        watches.ask((1, 3));
+        watches.end((1, 3));
+        let started = std::time::Instant::now();
+        let answered = watches.wait(Path::new("git"), &top, first, long, (1, 3), || false);
+        assert_eq!(answered.unwrap(), first);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

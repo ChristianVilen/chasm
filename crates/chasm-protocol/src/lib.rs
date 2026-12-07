@@ -104,5 +104,5 @@ pub use topic::*;
 /// worktree's changes, version 24 the tool calls of past sessions,
 /// version 25 forking those of every harness that forks, version 26
 /// handing a session over to another harness, version 27 waiting for a
-/// worktree's files to change.
-pub const PROTOCOL: u16 = 27;
+/// worktree's files to change, version 28 ending such a wait.
+pub const PROTOCOL: u16 = 28;
