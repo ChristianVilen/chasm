@@ -204,10 +204,25 @@ fn reduce(runs: &[(RunSeq, &Decoded)]) -> (Vec<Item>, LiveState) {
     (items.into_values().collect(), state.live().clone())
 }
 
+/// `v` with every object's keys in sorted order, so a snapshot reads the
+/// same whether serde_json keeps keys sorted or in insertion order (its
+/// `preserve_order` feature, which another crate in the build may enable).
+fn sorted(v: Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
 fn snapshot(path: &Path, lines: impl IntoIterator<Item = Value>) {
     let mut actual = String::new();
     for line in lines {
-        actual.push_str(&line.to_string());
+        actual.push_str(&sorted(line).to_string());
         actual.push('\n');
     }
     if std::env::var_os("CHASM_BLESS").is_some() {
