@@ -396,7 +396,7 @@ pub fn rejection(reason: &Rejection) -> String {
             "the agent waits on a request chasm can't answer: deny it or interrupt".to_owned()
         }
         Rejection::Unsupported {} => "the agent's harness doesn't support that".to_owned(),
-        Rejection::BadAttachment { reason } => reason.clone(),
+        Rejection::BadAttachment { reason } | Rejection::BadHeartbeat { reason } => reason.clone(),
         Rejection::HarnessUnavailable { harness, reason } => {
             format!("chasm can't run {}: {reason}", harness.as_str())
         }

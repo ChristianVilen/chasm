@@ -29,7 +29,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, TimeZone};
-use chasm_model::{ActionId, ChasmSource, LiveState, PromptSource, SessionId, TurnState};
+use chasm_model::{ActionId, ChasmSource, LiveState, PromptSource, RunState, SessionId, TurnState};
 use chasm_protocol::{Heartbeat, HeartbeatCadence, HeartbeatEnd};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
@@ -147,6 +147,17 @@ pub(crate) fn spawn(shared: Weak<Shared>) -> Sender<()> {
 pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Duration, String> {
     let sql = |e: rusqlite::Error| e.to_string();
     fall_due(&mut shared.db(), now).map_err(sql)?;
+    // A session deleted outright (discarded, its history deleted) takes its
+    // heartbeats with it.
+    shared
+        .db()
+        .execute(
+            "UPDATE schedules SET ended = 'settled', ended_ms = ?1, pending_ms = NULL, \
+             next_ms = NULL WHERE kind = 'heartbeat' AND ended IS NULL AND session_id NOT IN \
+             (SELECT session_id FROM sessions)",
+            [now],
+        )
+        .map_err(sql)?;
     let pending: Vec<(String, String)> = {
         let db = shared.db();
         let mut stmt = db
@@ -258,19 +269,21 @@ fn ready(
         None => Writable::Gone,
     };
     drop(st);
+    let limited = live
+        .rate_limit_rejection
+        .as_ref()
+        .and_then(|ep| ep.resets_at_ms)
+        .is_some_and(|reset| reset > now);
     Ok(match writable {
         // The run is being attached; ask again.
         Writable::NotNow => false,
-        // An ended run is resumed by the prompt.
-        Writable::Gone => true,
+        // An ended run is resumed by the prompt, once the limit is over.
+        Writable::Gone => !limited,
         Writable::Yes(_) => {
-            matches!(live.turn, TurnState::Idle {})
+            matches!(live.run, RunState::Running { .. })
+                && matches!(live.turn, TurnState::Idle {})
                 && live.open_requests.is_empty()
-                && !live
-                    .rate_limit_rejection
-                    .as_ref()
-                    .and_then(|ep| ep.resets_at_ms)
-                    .is_some_and(|reset| reset > now)
+                && !limited
         }
     })
 }
@@ -285,11 +298,13 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
     if !shared.state().session_blockers(session).is_empty() || shared.resuming(session) {
         return Ok(false);
     }
+    // The mark first: a write after it shows in the check below, whatever
+    // the state read next missed.
+    let mark = crate::idle_stop::writes_mark(&shared.db(), session).map_err(sql)?;
     // A session that can't say what it is doing yet isn't ready.
     let Ok(live) = shared.engine().live(session) else {
         return Ok(false);
     };
-    let mark = crate::idle_stop::writes_mark(&shared.db(), session).map_err(sql)?;
     {
         let mut db = shared.db();
         let tx = db
@@ -298,7 +313,16 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         let Some(beat) = load(&tx, id).map_err(sql)? else {
             return Ok(false);
         };
-        if beat.ended.is_some() || beat.pending_ms.is_none() {
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT session_id FROM schedules WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        // A handover may have moved it since the scan: the next pass reads
+        // its new session.
+        if owner.as_deref() != Some(session) || beat.ended.is_some() || beat.pending_ms.is_none() {
             return Ok(false);
         }
         if beat.expires_ms.is_some_and(|at| at <= now) {
@@ -390,7 +414,8 @@ fn end(tx: &Connection, id: &str, why: HeartbeatEnd, now: i64) -> rusqlite::Resu
 pub(crate) fn end_session(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
     tx.execute(
         "UPDATE schedules SET ended = 'settled', ended_ms = ?2, pending_ms = NULL, \
-         next_ms = NULL WHERE session_id = ?1 AND ended IS NULL",
+         next_ms = NULL WHERE session_id = ?1 AND ended IS NULL \
+         AND kind = 'heartbeat'",
         params![session, now],
     )
     .map(drop)
@@ -400,7 +425,8 @@ pub(crate) fn end_session(tx: &Connection, session: &str, now: i64) -> rusqlite:
 /// on.
 pub(crate) fn move_session(tx: &Connection, from: &str, to: &str) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE schedules SET session_id = ?2 WHERE session_id = ?1 AND ended IS NULL",
+        "UPDATE schedules SET session_id = ?2 WHERE session_id = ?1 AND ended IS NULL \
+         AND kind = 'heartbeat'",
         [from, to],
     )
     .map(drop)
@@ -564,7 +590,7 @@ pub(crate) fn remove(
     let id: Option<String> = tx
         .query_row(
             "SELECT id FROM schedules WHERE session_id = ?1 AND ended IS NULL \
-             AND kind = 'heartbeat' AND (id = ?2 OR name = ?2)",
+             AND kind = 'heartbeat' AND (id = ?2 OR name = ?2) ORDER BY id = ?2 DESC LIMIT 1",
             [session, which],
             |r| r.get(0),
         )
