@@ -8,6 +8,11 @@
           "path": "/Users/u/.config/chasm/config.yaml",
           "editor": "zed",
           "text_size": 14,
+          "terminal_font": {
+            "family": ["Iosevka", "Menlo"],
+            "size": 13.5,
+            "line_height": 1.25
+          },
           "interaction": {
             "keys": {
               "prefix_key": "ctrl-f",

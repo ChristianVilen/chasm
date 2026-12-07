@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 async-channel = "2.5.0"
 editor = { package = "chasm-editor", path = "../chasm-editor" }
+chasm-config = { path = "../chasm-config" }
 gpui.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

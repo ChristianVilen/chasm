@@ -7,7 +7,7 @@ use std::sync::Arc;
 use chasm_client::terminal::{Damage, FindMatch, HistoryPage, Status, Updates, Viewer};
 use chasm_shim_protocol::{DefaultColors, Frame, InputEvent, OutOfSync, Rgb, Row, RowShift, Screen};
 use gpui::{
-    Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks,
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, LineLayout,
     ParentElement, Pixels, Render, ShapedGlyph, ShapedRun, SharedString, Styled, TextRun, Window,
     WindowTextSystem, div, point, px,
@@ -53,18 +53,32 @@ pub struct TerminalFont {
 
 impl Default for TerminalFont {
     fn default() -> Self {
+        let font = chasm_config::TerminalFont::default();
         Self {
-            family: chasm_ui::tokens::font::mono(),
+            family: chasm_ui::tokens::font::code_mono(),
             fallbacks: Vec::new(),
-            // In pixels: a terminal keeps its size when the UI's text
-            // size changes.
-            size: gpui::px(12.),
-            line_height: chasm_ui::tokens::text::LINE_HEIGHT,
+            size: gpui::px(font.size),
+            line_height: font.line_height,
         }
     }
 }
 
 impl TerminalFont {
+    /// The config's terminal font at the theme's text zoom: its first
+    /// family, else the built-in one, with the rest as fallbacks.
+    pub fn from_theme(cx: &App) -> Self {
+        let font = chasm_ui::theme::terminal_font(cx);
+        Self {
+            family: font
+                .family
+                .first()
+                .map_or_else(chasm_ui::tokens::font::code_mono, |f| f.clone().into()),
+            fallbacks: font.family.iter().skip(1).cloned().collect(),
+            size: gpui::px(font.size * chasm_ui::theme::zoom(cx)),
+            line_height: font.line_height,
+        }
+    }
+
     /// The font for a grapheme's style.
     pub fn font(&self, bold: bool, italic: bool) -> Font {
         Font {
@@ -499,9 +513,13 @@ impl TerminalView {
         &self.font
     }
 
+    /// Sets the font; the next paint measures the cells again, which
+    /// resizes the terminal's grid to fit.
     pub fn set_font(&mut self, font: TerminalFont, cx: &mut Context<Self>) {
-        self.font = font;
-        cx.notify();
+        if self.font != font {
+            self.font = font;
+            cx.notify();
+        }
     }
 
     /// Measures the grid for `bounds` and prepares the rows that changed.

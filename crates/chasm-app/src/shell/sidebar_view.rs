@@ -689,6 +689,7 @@ pub(super) mod tests {
                     editor: None,
                     text_size,
                     cursor_blink: false,
+                    terminal_font: Default::default(),
                     interaction: Default::default(),
                     diagnostics: Vec::new(),
                 }),

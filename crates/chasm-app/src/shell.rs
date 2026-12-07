@@ -811,6 +811,9 @@ impl Shell {
         // those the app couldn't store in it.
         let mut text_size = self.text_size;
         text_size.base = (view.config.as_ref()).map_or(Ui::DEFAULT_TEXT_SIZE, |c| c.text_size);
+        let terminal_font = (view.config.as_ref())
+            .map(|c| c.terminal_font.clone())
+            .unwrap_or_default();
         if let Some(config) = &view.config {
             self.config_dismissed.read(&config.diagnostics);
         }
@@ -878,6 +881,7 @@ impl Shell {
         if cx.try_global::<chasm_terminal_view::CursorBlink>() != Some(&blink) {
             cx.set_global(blink);
         }
+        chasm_ui::theme::set_terminal_font(terminal_font, cx);
         if let Some(interaction) = new_keys {
             self.keymap = Keymap::new(&interaction);
             self.interaction = interaction;
@@ -2472,10 +2476,13 @@ impl Shell {
         // A configured popup is as big as its size says; the popup shell is
         // a share of the window.
         let (card_w, card_h) = match command {
-            Some(command) => (
-                px(command.size.0 as f32 * command_popup::CELL.0 + 24.).min(viewport.width * 0.96),
-                px(command.size.1 as f32 * command_popup::CELL.1 + 50.).min(viewport.height * 0.96),
-            ),
+            Some(command) => {
+                let cell = command_popup::cell(window, cx);
+                (
+                    px(command.size.0 as f32 * cell.0 + 24.).min(viewport.width * 0.96),
+                    px(command.size.1 as f32 * cell.1 + 50.).min(viewport.height * 0.96),
+                )
+            }
             None => (
                 (viewport.width * 0.74).min(px(1000.)),
                 (viewport.height * 0.66).min(px(620.)),

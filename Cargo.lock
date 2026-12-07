@@ -2028,6 +2028,8 @@ dependencies = [
 name = "chasm-config"
 version = "0.1.0"
 dependencies = [
+ "core-foundation",
+ "core-text",
  "humantime",
  "saphyr-parser",
  "serde",
@@ -2202,6 +2204,7 @@ dependencies = [
  "async-channel",
  "compact_str",
  "chasm-client",
+ "chasm-config",
  "chasm-core",
  "chasm-editor",
  "chasm-model",
@@ -2219,6 +2222,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
+ "chasm-config",
  "chasm-core",
  "chasm-editor",
  "gpui",

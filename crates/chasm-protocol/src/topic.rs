@@ -99,6 +99,9 @@ pub struct AppConfig {
     /// when its program hasn't asked for a blinking one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cursor_blink: bool,
+    /// `terminal.font_family`, `font_size` and `line_height`, the families
+    /// those installed.
+    pub terminal_font: chasm_config::TerminalFont,
     /// `keys`, `popups` and `popup_sizes`.
     pub interaction: Box<Interaction>,
     /// The file's problems as of its last reading, for the app to show.

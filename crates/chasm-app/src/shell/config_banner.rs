@@ -94,7 +94,7 @@ fn summary(diagnostics: &[Diagnostic], file: &str) -> (gpui::Rgba, String) {
     } else {
         (
             style::wait(),
-            format!("{file} has settings Chasm doesn't know."),
+            format!("Some settings in {file} may not apply as meant."),
         )
     }
 }

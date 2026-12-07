@@ -21,8 +21,12 @@ pub struct Theme {
     pub palette: Palette,
     /// The size of the UI's text relative to the design's: windows set
     /// their rem from it ([`rem`]), and editors made or styled here, and
-    /// the chat's markdown, scale with it. Terminals don't.
+    /// the chat's markdown, scale with it, and so do terminals.
     pub zoom: f32,
+    /// The config's terminal font, its size before the zoom. Its first
+    /// family is also content's mono family
+    /// ([`crate::tokens::font::code_mono`]).
+    pub terminal_font: chasm_config::TerminalFont,
     /// Keeps the accessibility display options observer registered.
     _observer: system::AppearanceObserver,
 }
@@ -43,11 +47,13 @@ pub fn palette(cx: &App) -> &Palette {
 pub fn init(cx: &mut App) {
     cx.set_reduce_motion(system::reduce_motion());
     crate::tokens::font::init(cx);
+    crate::tokens::font::set_code_mono(None);
     let observer = system::observe_appearance(cx);
     cx.set_global(Theme {
         dark: system::system_dark(cx),
         palette: Palette::dark(),
         zoom: 1.,
+        terminal_font: chasm_config::TerminalFont::default(),
         _observer: observer,
     });
 }
@@ -79,6 +85,26 @@ pub fn set_zoom(zoom: f32, cx: &mut App) {
         cx.global_mut::<Theme>().zoom = zoom;
         cx.refresh_windows();
     }
+}
+
+/// Sets the terminal font, and its first family as content's mono family, and
+/// redraws every window with them; nothing before [`init`].
+pub fn set_terminal_font(font: chasm_config::TerminalFont, cx: &mut App) {
+    if !cx.has_global::<Theme>() || get(cx).terminal_font == font {
+        return;
+    }
+    let family = font.family.first().map(|f| f.clone().into());
+    crate::tokens::font::set_code_mono(family);
+    cx.global_mut::<Theme>().terminal_font = font;
+    cx.refresh_windows();
+}
+
+/// The config's terminal font, its size before the zoom; the default
+/// before [`init`].
+pub fn terminal_font(cx: &App) -> chasm_config::TerminalFont {
+    cx.try_global::<Theme>()
+        .map(|t| t.terminal_font.clone())
+        .unwrap_or_default()
 }
 
 /// The text zoom; 1 before [`init`].

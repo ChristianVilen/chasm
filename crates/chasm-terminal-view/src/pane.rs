@@ -44,7 +44,7 @@ use crate::keyboard::{KEY_CONTEXT, KeyDown, Keyboard, Paste, fit};
 use crate::pointer;
 use crate::theme::TerminalTheme;
 use crate::trace;
-use crate::view::{TerminalView, ViewRequest};
+use crate::view::{TerminalFont, TerminalView, ViewRequest};
 
 /// How long a refusal or unsent input stays on screen.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
@@ -123,7 +123,17 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let view = cx.new(TerminalView::empty);
+        let view = cx.new(|cx| {
+            let mut view = TerminalView::empty(cx);
+            view.set_font(TerminalFont::from_theme(cx), cx);
+            view
+        });
+        // The config's font and the text zoom are the theme's.
+        cx.observe_global::<chasm_ui::theme::Theme>(|pane: &mut Self, cx| {
+            let font = TerminalFont::from_theme(cx);
+            pane.view.update(cx, |view, cx| view.set_font(font, cx));
+        })
+        .detach();
         let focus_handle = view.read(cx).focus_handle(cx);
         // Focus moving and the window (de)activating change who owns the
         // terminal, even while the pane isn't rendered.

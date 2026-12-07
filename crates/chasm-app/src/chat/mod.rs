@@ -126,6 +126,8 @@ pub struct ChatView {
     markup_plain: Rc<MarkupStyle>,
     /// The text zoom the markup styles and row heights are for.
     zoom: f32,
+    /// Content's mono family the markup styles are for.
+    mono: gpui::SharedString,
     /// Where each open tool card's wells are scrolled to.
     wells: HashMap<(RowKey, rows::Well), ScrollHandle>,
     /// The transcript's selected text. Its paragraphs are keyed by row,
@@ -317,6 +319,7 @@ impl ChatView {
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
             zoom,
+            mono: style::code_mono(),
             wells: HashMap::new(),
             selection,
             find: None,
@@ -819,8 +822,10 @@ impl Render for ChatView {
             self.sync(window, cx);
         }
         let zoom = chasm_ui::theme::zoom(cx);
-        if zoom != self.zoom {
+        let mono = style::code_mono();
+        if zoom != self.zoom || mono != self.mono {
             self.zoom = zoom;
+            self.mono = mono;
             self.markup = Rc::new(style::chat_markup(true, zoom));
             self.markup_plain = Rc::new(style::chat_markup(false, zoom));
             self.list.remeasure();

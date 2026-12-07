@@ -1197,7 +1197,7 @@ pub(crate) fn ellipsis(text: impl Into<SharedString>) -> Div {
 }
 
 fn pre(text: impl Into<SharedString>) -> Div {
-    div().ty(style::ty::CAPTION.mono()).child(text.into())
+    div().ty(style::ty::CAPTION.code()).child(text.into())
 }
 
 /// The last `n` lines of `text`, and how many came before them.

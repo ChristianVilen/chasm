@@ -29,6 +29,7 @@
 //! may start with `~/`. The keys are [`Config`]'s fields, grouped as
 //! written.
 
+mod fonts;
 mod keys;
 mod popups;
 mod sections;
@@ -45,6 +46,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::keys::{
     COMMAND_NAMES, DEFAULT_DIRECT, DEFAULT_PREFIX, DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS,
     canonical, parse_key,
@@ -92,8 +94,8 @@ pub struct Retention {
     pub prune_every: Duration,
 }
 
-/// `terminal`: terminals started from then on, and how every terminal
-/// draws its cursor.
+/// `terminal`: terminals started from then on, how every terminal
+/// draws its cursor, and the font of every terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Terminal {
     /// `terminal.shell`: the shell terminals run, an absolute path to an
@@ -107,6 +109,59 @@ pub struct Terminal {
     /// A program can still ask for a blinking cursor when it is off, as
     /// shells and editors do through DECSCUSR. Default false.
     pub cursor_blink: bool,
+    pub font: TerminalFont,
+}
+
+/// The font terminals are drawn in, which open terminals take up at once.
+/// Its family is also that of code blocks, inline code, diffs and tool
+/// output in chats; the app's own monospaced text, such as paths, branch
+/// names and key hints, keeps the built-in family. Its size and line
+/// height are the terminals' only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerminalFont {
+    /// `terminal.font_family`: a monospaced font family, or a list of them
+    /// tried in order, e.g. `[Iosevka, Menlo]`. The first installed one is
+    /// used and the others draw what it lacks. One that isn't installed is
+    /// left out with a warning, and the one used is a warning if it isn't
+    /// monospaced. Default, and when none is installed:
+    /// the first installed of [`TerminalFont::DEFAULT_STACK`]. Empty for
+    /// the default.
+    pub family: Vec<String>,
+    /// `terminal.font_size`: the size in points at 100% text size, from
+    /// [`TerminalFont::MIN_SIZE`] to [`TerminalFont::MAX_SIZE`]. Terminals
+    /// scale with the rest of the app's text: a `ui.text_size` other than
+    /// 14, and ⌘= and ⌘-, change it by the same ratio. Default 12.
+    pub size: f32,
+    /// `terminal.line_height`: the height of a line as a multiple of the
+    /// size, from [`TerminalFont::MIN_LINE_HEIGHT`] to
+    /// [`TerminalFont::MAX_LINE_HEIGHT`]; never less than the font's own.
+    /// Default 1.5.
+    pub line_height: f32,
+}
+
+// The sizes are checked to be finite numbers.
+impl Eq for TerminalFont {}
+
+impl TerminalFont {
+    /// The families tried, in order, without `terminal.font_family`.
+    pub const DEFAULT_STACK: &[&str] = &["Berkeley Mono", "JetBrains Mono", "SF Mono", "Menlo"];
+    pub const DEFAULT_SIZE: f32 = 12.;
+    pub const MIN_SIZE: f32 = 6.;
+    pub const MAX_SIZE: f32 = 72.;
+    pub const DEFAULT_LINE_HEIGHT: f32 = 1.5;
+    pub const MIN_LINE_HEIGHT: f32 = 1.;
+    pub const MAX_LINE_HEIGHT: f32 = 3.;
+    const FAMILY_KEY: &str = "terminal.font_family";
+}
+
+impl Default for TerminalFont {
+    fn default() -> Self {
+        Self {
+            family: Vec::new(),
+            size: Self::DEFAULT_SIZE,
+            line_height: Self::DEFAULT_LINE_HEIGHT,
+        }
+    }
 }
 
 /// `worktree`: chasm's own worktree settings. How worktrees are made is
@@ -124,8 +179,8 @@ pub struct Ui {
     /// `ui.text_size`: the size in pixels of the app's body text, from
     /// [`Ui::MIN_TEXT_SIZE`] to [`Ui::MAX_TEXT_SIZE`]; the rest of its
     /// text, and the rows and icons around it, scale with it. Terminals
-    /// keep their own size. ⌘= and ⌘- change the size from this, and ⌘0
-    /// goes back to it. Default 14.
+    /// scale with it too, from `terminal.font_size` at 14. ⌘= and ⌘-
+    /// change the size from this, and ⌘0 goes back to it. Default 14.
     pub text_size: u8,
 }
 
@@ -148,6 +203,7 @@ impl Default for Config {
                 shell: None,
                 scrollback: None,
                 cursor_blink: false,
+                font: TerminalFont::default(),
             },
             worktree: Worktree {
                 hook_timeout: Duration::from_secs(10 * 60),
@@ -177,7 +233,8 @@ pub struct Diagnostic {
 pub enum Severity {
     /// The file, or the key, isn't applied.
     Error,
-    /// Applied, but likely not as meant: an unknown key.
+    /// Applied, but likely not as meant: an unknown key, a font that
+    /// isn't installed.
     Warning,
 }
 
@@ -288,8 +345,15 @@ pub fn load(path: &Path, channel: &str, home: &Path) -> Parsed {
     }
 }
 
-/// Reads `text` for `channel`; `home` is what `~` stands for.
+/// Reads `text` for `channel`; `home` is what `~` stands for. The fonts
+/// it names are looked for among those installed.
 pub fn parse(text: &str, channel: &str, home: &Path) -> Parsed {
+    parse_with_fonts(text, channel, home, &SystemFonts)
+}
+
+/// [`parse`], checking the fonts it names against `fonts`, which is asked
+/// only if the file names one.
+pub fn parse_with_fonts(text: &str, channel: &str, home: &Path, fonts: &dyn Fonts) -> Parsed {
     let (root, more) = match yaml::parse(text) {
         Ok(parsed) => parsed,
         Err(e) => return Parsed::broken(Diagnostic::error(e.line, None, e.message)),
@@ -309,6 +373,8 @@ pub fn parse(text: &str, channel: &str, home: &Path) -> Parsed {
         sources: BTreeMap::new(),
         diagnostics: Vec::new(),
         binding_lines: BTreeMap::new(),
+        font_lines: None,
+        fonts,
         home,
     };
     if more {
@@ -324,6 +390,7 @@ pub fn parse(text: &str, channel: &str, home: &Path) -> Parsed {
         merge.channels(&channels.value, channel);
     }
     merge.check_bindings();
+    merge.check_fonts();
     Parsed {
         config: Some(merge.config),
         sources: merge.sources,
@@ -414,6 +481,50 @@ const KEYS: &[Key] = &[
         default: "",
     },
     Key {
+        path: TerminalFont::FAMILY_KEY,
+        set: |c, n, _| {
+            c.terminal.font.family = fonts::families(n)?;
+            Ok(())
+        },
+        get: |c| {
+            let family = &c.terminal.font.family;
+            match family.as_slice() {
+                [] => None,
+                [one] => Some(one.clone()),
+                _ => Some(format!("[{}]", family.join(", "))),
+            }
+        },
+        default: "the first installed of Berkeley Mono, JetBrains Mono, SF Mono and Menlo",
+    },
+    Key {
+        path: "terminal.font_size",
+        set: |c, n, _| {
+            c.terminal.font.size = number(
+                n,
+                "a size in points",
+                TerminalFont::MIN_SIZE,
+                TerminalFont::MAX_SIZE,
+            )?;
+            Ok(())
+        },
+        get: |c| Some(c.terminal.font.size.to_string()),
+        default: "",
+    },
+    Key {
+        path: "terminal.line_height",
+        set: |c, n, _| {
+            c.terminal.font.line_height = number(
+                n,
+                "a multiple of the font size",
+                TerminalFont::MIN_LINE_HEIGHT,
+                TerminalFont::MAX_LINE_HEIGHT,
+            )?;
+            Ok(())
+        },
+        get: |c| Some(c.terminal.font.line_height.to_string()),
+        default: "",
+    },
+    Key {
         path: "worktree.hook_timeout",
         set: |c, n, _| {
             c.worktree.hook_timeout = duration(n)?;
@@ -460,6 +571,9 @@ struct Merge<'a> {
     diagnostics: Vec<Diagnostic>,
     /// The line and label of each key binding, by `(direct, key)`.
     binding_lines: BTreeMap<(bool, String), (u32, String)>,
+    /// The label and item lines of the `terminal.font_family` in force.
+    font_lines: Option<(String, Vec<u32>)>,
+    fonts: &'a dyn Fonts,
     home: &'a Path,
 }
 
@@ -488,6 +602,9 @@ impl Merge<'_> {
                 match (key.set)(&mut self.config, &entry.value, self.home) {
                     Ok(()) => {
                         self.sources.insert(key.path, source);
+                        if key.path == TerminalFont::FAMILY_KEY {
+                            self.note_font_family(&entry.value, &shown);
+                        }
                     }
                     Err(message) => self.diagnostics.push(Diagnostic::error(
                         Some(entry.value.line),
@@ -595,6 +712,16 @@ fn lines(node: &Node) -> Result<usize, String> {
     text.trim()
         .parse()
         .map_err(|_| format!("expected a number of lines, not {text:?}"))
+}
+
+/// A number from `min` to `max`, as `expected` describes it.
+fn number(node: &Node, expected: &str, min: f32, max: f32) -> Result<f32, String> {
+    let text = scalar(node, expected)?;
+    text.trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|n| (min..=max).contains(n))
+        .ok_or_else(|| format!("expected {expected} from {min} to {max}, not {text:?}"))
 }
 
 fn text_size(node: &Node) -> Result<u8, String> {

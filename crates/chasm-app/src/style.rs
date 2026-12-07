@@ -2,7 +2,7 @@
 //! style built from them.
 
 pub use chasm_ui::tokens::color::*;
-pub use chasm_ui::tokens::font::mono;
+pub use chasm_ui::tokens::font::{code_mono, mono};
 pub use chasm_ui::tokens::ty::{self, Typed};
 pub use chasm_ui::tokens::{border, column, design_px, height, icon, motion, r, radius, space};
 

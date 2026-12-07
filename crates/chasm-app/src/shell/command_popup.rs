@@ -75,9 +75,16 @@ pub(super) struct PendingInsert {
 /// Frames a result waits for its composer before going to the clipboard.
 const INSERT_FRAMES: u8 = 8;
 
-/// What a cell of the popup's terminal is, in pixels, as far as sizing its
-/// card goes.
-pub(super) const CELL: (f32, f32) = (8., 17.);
+/// A cell of the popup's terminal in pixels, `(width, height)`, in the
+/// terminal font at the text zoom, as its card is sized by.
+pub(super) fn cell(window: &gpui::Window, cx: &gpui::App) -> (f32, f32) {
+    let font = chasm_terminal_view::TerminalFont::from_theme(cx);
+    let metrics = chasm_terminal_view::font_metrics(&font, window);
+    let bounds = gpui::Bounds::default();
+    let cell =
+        chasm_terminal_view::CellGeometry::new(metrics, bounds, window.scale_factor()).cell_size();
+    (f32::from(cell.width), f32::from(cell.height))
+}
 
 impl Shell {
     /// Opens the popup `call` names, over the selection, from where focus
@@ -132,9 +139,10 @@ impl Shell {
             env.push(("CHASM_POPUP_HARNESS".to_owned(), harness));
         }
         let viewport = window.viewport_size();
+        let cell = cell(window, cx);
         let window_cells = (
-            cells(f32::from(viewport.width), CELL.0),
-            cells(f32::from(viewport.height), CELL.1),
+            cells(f32::from(viewport.width), cell.0),
+            cells(f32::from(viewport.height), cell.1),
         );
         let size = def
             .size

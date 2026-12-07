@@ -534,7 +534,7 @@ pub(crate) fn draw_row(row: &Row, code: &[Segment]) -> AnyElement {
         .border_color(bar)
         .bg(bg)
         .text_color(style::text2())
-        .ty(style::ty::CAPTION.mono())
+        .ty(style::ty::CAPTION.code())
         .whitespace_nowrap()
         .child(InlineText::new(segments))
         .into_any_element()

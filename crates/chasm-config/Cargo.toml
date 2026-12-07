@@ -13,5 +13,9 @@ humantime = "2"
 saphyr-parser = "0.4"
 serde = { version = "1", features = ["derive"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+core-text = "21"
+
 [dev-dependencies]
 tempfile = "3"

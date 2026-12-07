@@ -189,7 +189,9 @@ pub struct HistoryBrowser {
     selected: Option<Key>,
     preview: Option<Preview>,
     markup: Rc<chasm_markup_view::MarkupStyle>,
+    /// The text zoom and mono family `markup` is for.
     zoom: f32,
+    mono: SharedString,
     debounce: Option<Task<()>>,
     refresh: Option<Task<()>>,
     /// Escape is down since it last dismissed something: its repeats
@@ -297,6 +299,7 @@ impl HistoryBrowser {
             preview: None,
             markup: Rc::new(style::chat_markup(true, zoom)),
             zoom,
+            mono: style::code_mono(),
             debounce: None,
             refresh: None,
             escape_down: false,
@@ -1530,9 +1533,14 @@ fn note(text: String) -> AnyElement {
 impl Render for HistoryBrowser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = chasm_ui::theme::zoom(cx);
-        if zoom != self.zoom {
+        let mono = style::code_mono();
+        if zoom != self.zoom || mono != self.mono {
             self.zoom = zoom;
+            self.mono = mono;
             self.markup = Rc::new(style::chat_markup(true, zoom));
+            if let Some(preview) = &self.preview {
+                preview.list.remeasure();
+            }
         }
         let status = self.list_status(cx);
         let more = self.more.is_some();

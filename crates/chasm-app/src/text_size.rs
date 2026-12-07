@@ -4,8 +4,8 @@
 //! `Workspace` topic's `ui_state` blob, so a changed `ui.text_size` moves
 //! the gestures' size with it.
 //!
-//! The size scales the whole UI but its terminals, like a browser's zoom:
-//! [`TextSize::scale`] is the text zoom of `chasm_ui::theme`, which sets the
+//! The size scales the whole UI, terminals included, like a browser's
+//! zoom: [`TextSize::scale`] is the text zoom of `chasm_ui::theme`, which sets the
 //! window's rem the design tokens are in.
 
 use chasm_config::Ui;

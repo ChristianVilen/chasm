@@ -40,7 +40,7 @@ impl Merge<'_> {
             .push(Diagnostic::error(Some(line), Some(key.to_owned()), message));
     }
 
-    fn warning(&mut self, line: u32, key: &str, message: String) {
+    pub(crate) fn warning(&mut self, line: u32, key: &str, message: String) {
         self.diagnostics.push(Diagnostic {
             severity: Severity::Warning,
             line: Some(line),

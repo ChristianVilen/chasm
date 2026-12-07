@@ -78,6 +78,34 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert_eq!(removed.text_size, chasm_config::Ui::DEFAULT_TEXT_SIZE);
 }
 
+// Other platforms take every family as installed.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_terminal_font_is_published_with_its_missing_families() {
+    let live = Live::with_config(&[], &[], "editor: zed\n");
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Workspace {});
+    wait_for(&mut app, handle, "the config", |c| {
+        c.editor.as_deref() == Some("zed")
+    });
+    live.env.write_config(
+        "terminal:\n  font_family: [No Such Chasm Font, menlo]\n  font_size: 15\n  line_height: 1.25\n",
+    );
+    let font = wait_for(&mut app, handle, "the terminal font", |c| {
+        c.terminal_font.size == 15.
+    });
+    assert_eq!(font.terminal_font.family, ["Menlo"]);
+    assert_eq!(font.terminal_font.line_height, 1.25);
+    assert_eq!(font.diagnostics.len(), 1, "{font:?}");
+    let warning = &font.diagnostics[0];
+    assert_eq!(warning.severity, Severity::Warning);
+    assert_eq!(warning.line, Some(2));
+    assert_eq!(
+        warning.message,
+        "font family \"No Such Chasm Font\" is not installed; using \"Menlo\""
+    );
+}
+
 #[test]
 fn a_broken_file_at_startup_leaves_the_defaults() {
     let live = Live::with_config(&[], &[], "editor: 'unterminated\n");

@@ -239,24 +239,34 @@ pub mod color {
     }
 }
 
-/// Font families. The mono family is the first of the prototype's stack
-/// that is installed, found by [`init`]; until then it is the platform's
-/// monospaced font. The UI family is the system font, as the prototype's
-/// `--ui` stack starts with `-apple-system`; GPUI's text style defaults to
-/// it, and editors take it from `editor::platform::ui_font`.
+/// Font families. Monospaced text comes in two families:
+///
+/// - [`font::mono`], the chrome's: paths, branch names, commands, key
+///   hints and counts in the app's own surfaces. The first of the
+///   prototype's stack that is installed, found by [`init`]; until then
+///   the platform's monospaced font.
+/// - [`font::code_mono`], content's: terminals, and code blocks, inline
+///   code, diffs and tool output in chats. `terminal.font_family`'s
+///   first installed family once the app has the config
+///   (`theme::set_terminal_font`), else the chrome's.
+///
+/// The UI family is the system font, as the prototype's `--ui` stack
+/// starts with `-apple-system`; GPUI's text style defaults to it, and
+/// editors take it from `editor::platform::ui_font`.
 pub mod font {
-    use std::sync::OnceLock;
+    use std::sync::{OnceLock, RwLock};
 
     use gpui::{App, SharedString};
 
     /// The prototype's `--mono` stack, in order of preference.
-    pub const MONO_STACK: &[&str] = &["Berkeley Mono", "JetBrains Mono", "SF Mono", "Menlo"];
+    pub const MONO_STACK: &[&str] = chasm_config::TerminalFont::DEFAULT_STACK;
 
-    static MONO: OnceLock<SharedString> = OnceLock::new();
+    static BUILT_IN: OnceLock<SharedString> = OnceLock::new();
+    static CHOSEN: RwLock<Option<SharedString>> = RwLock::new(None);
 
     /// Picks the mono family from the installed fonts.
     pub fn init(cx: &App) {
-        MONO.get_or_init(|| pick(&cx.text_system().all_font_names()));
+        BUILT_IN.get_or_init(|| pick(&cx.text_system().all_font_names()));
     }
 
     fn pick(installed: &[String]) -> SharedString {
@@ -270,11 +280,26 @@ pub mod font {
             .map_or_else(|| editor::platform::MONO.into(), |name| name.clone().into())
     }
 
-    /// The monospaced family for code, paths, model names and terminals.
+    /// Makes `family` the code family, `None` for the chrome's; the caller
+    /// redraws.
+    pub(crate) fn set_code_mono(family: Option<SharedString>) {
+        *CHOSEN.write().unwrap_or_else(|e| e.into_inner()) = family;
+    }
+
+    /// The chrome's monospaced family: paths, names, commands and
+    /// figures in the app's own surfaces.
     pub fn mono() -> SharedString {
-        MONO.get()
+        BUILT_IN
+            .get()
             .cloned()
             .unwrap_or_else(|| editor::platform::MONO.into())
+    }
+
+    /// The monospaced family of content: terminals, code, diffs and tool
+    /// output.
+    pub fn code_mono() -> SharedString {
+        let chosen = CHOSEN.read().unwrap_or_else(|e| e.into_inner());
+        chosen.clone().unwrap_or_else(mono)
     }
 
     /// Figures of one width, for counts and times that change in place.
@@ -301,13 +326,18 @@ pub mod font {
             assert_eq!(pick(&installed), "jetbrains mono");
             assert_eq!(pick(&[]), editor::platform::MONO);
         }
-    }
-}
 
-/// Line heights outside the roles.
-pub mod text {
-    /// A terminal's line height, as a multiple of its size.
-    pub const LINE_HEIGHT: f32 = 1.5;
+        #[test]
+        fn the_configured_family_is_content_s_only() {
+            set_code_mono(Some("Courier New".into()));
+            assert_eq!(code_mono(), "Courier New");
+            assert_ne!(mono(), "Courier New");
+            assert_eq!(crate::tokens::ty::CODE.family(), mono());
+            assert_eq!(crate::tokens::ty::CAPTION.code().family(), "Courier New");
+            set_code_mono(None);
+            assert_eq!(code_mono(), mono());
+        }
+    }
 }
 
 /// Text roles: what a piece of text is, each a size on a line of whole
@@ -317,19 +347,30 @@ pub mod text {
 ///
 /// The UI roles take tabular figures, since chrome's digits are counts,
 /// times and ids that line up or change in place; chat prose keeps
-/// proportional ones. [`Type::mono`] is the same role in the mono family,
-/// half a pixel smaller, as mono runs wider and darker than the UI font
+/// proportional ones. [`Type::mono`] is the same role in the chrome's mono
+/// family and [`Type::code`] in content's ([`super::font`]), half a pixel
+/// smaller, as mono runs wider and darker than the UI font
 /// at a size, on the same line.
 pub mod ty {
     use super::r;
     use gpui::{Rems, Styled};
+
+    /// Which family a role's text is in.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Face {
+        Ui,
+        /// The chrome's mono, [`super::font::mono`].
+        Mono,
+        /// Content's mono, [`super::font::code_mono`].
+        Code,
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Type {
         pub size: Rems,
         pub line: Rems,
         pub tabular: bool,
-        pub mono: bool,
+        pub face: Face,
     }
 
     impl Type {
@@ -338,7 +379,7 @@ pub mod ty {
                 size: r(size),
                 line: r(line),
                 tabular: true,
-                mono: false,
+                face: Face::Ui,
             }
         }
 
@@ -353,19 +394,19 @@ pub mod ty {
             super::design_px(self.line)
         }
 
-        /// The role's family: the mono family or the system UI font.
+        /// The role's family.
         pub fn family(self) -> gpui::SharedString {
-            if self.mono {
-                super::font::mono()
-            } else {
-                editor::platform::ui_font()
+            match self.face {
+                Face::Ui => editor::platform::ui_font(),
+                Face::Mono => super::font::mono(),
+                Face::Code => super::font::code_mono(),
             }
         }
 
         /// The role's OpenType features. Every role sets them, so text
         /// never inherits a parent's figures or ligatures.
         pub fn features(self) -> gpui::FontFeatures {
-            if self.mono {
+            if self.face != Face::Ui {
                 super::font::code()
             } else if self.tabular {
                 super::font::tabular()
@@ -374,12 +415,20 @@ pub mod ty {
             }
         }
 
-        /// The role in the mono family, half a pixel smaller.
+        /// The role in the chrome's mono family, half a pixel smaller.
         pub const fn mono(self) -> Self {
             Self {
                 size: Rems(self.size.0 - r(0.5).0),
-                mono: true,
+                face: Face::Mono,
                 ..self
+            }
+        }
+
+        /// The role in content's mono family, half a pixel smaller.
+        pub const fn code(self) -> Self {
+            Self {
+                face: Face::Code,
+                ..self.mono()
             }
         }
     }
@@ -402,7 +451,8 @@ pub mod ty {
     };
     /// The chat header's title, dialog and sheet titles.
     pub const TITLE: Type = Type::ui(15., 22.);
-    /// Code, diffs, tool output and commands.
+    /// Paths, branch names and commands in the chrome. Code, diffs and
+    /// tool output take a role's [`Type::code`] instead.
     pub const CODE: Type = LABEL.mono();
 
     /// Styles text by its role.

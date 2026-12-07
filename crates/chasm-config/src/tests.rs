@@ -461,3 +461,228 @@ fn shadowing_a_built_in_or_pane_key_warns_but_applies() {
     assert!(warnings[0].contains("keys.direct.cmd-v"));
     assert!(warnings[1].contains("replaces the built-in binding to search"));
 }
+
+/// Installed font families, `None` for none listed; those named in
+/// `proportional` aren't monospaced.
+struct TestFonts {
+    installed: Option<Vec<String>>,
+    proportional: Vec<String>,
+}
+
+impl Fonts for TestFonts {
+    fn installed(&self) -> Option<Vec<String>> {
+        self.installed.clone()
+    }
+
+    fn monospaced(&self, family: &str) -> bool {
+        !self.proportional.iter().any(|f| f == family)
+    }
+}
+
+/// No fonts may be asked about.
+struct NoFonts;
+
+impl Fonts for NoFonts {
+    fn installed(&self) -> Option<Vec<String>> {
+        panic!("listed the installed fonts")
+    }
+
+    fn monospaced(&self, _: &str) -> bool {
+        panic!("asked about a font")
+    }
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|s| s.to_string()).collect()
+}
+
+/// `text` read with `installed` as the installed font families, all
+/// monospaced.
+fn parse_fonts(text: &str, installed: &[&str]) -> Parsed {
+    let fonts = TestFonts {
+        installed: Some(names(installed)),
+        proportional: Vec::new(),
+    };
+    super::parse_with_fonts(text, "dev-x", Path::new(HOME), &fonts)
+}
+
+#[test]
+fn terminal_font_keys_are_read() {
+    let parsed = parse_fonts(
+        "terminal:\n  font_family: iosevka\n  font_size: 13.5\n  line_height: 1.2\n",
+        &["Iosevka", "Menlo"],
+    );
+    assert_eq!(parsed.diagnostics, []);
+    let font = parsed.config.unwrap().terminal.font;
+    assert_eq!(
+        font,
+        TerminalFont {
+            family: vec!["Iosevka".into()],
+            size: 13.5,
+            line_height: 1.2,
+        }
+    );
+}
+
+#[test]
+fn fonts_are_looked_up_only_when_a_family_is_set() {
+    let parsed = super::parse_with_fonts(
+        "terminal: { font_size: 14 }\n",
+        "dev-x",
+        Path::new(HOME),
+        &NoFonts,
+    );
+    let font = parsed.config.unwrap().terminal.font;
+    assert_eq!(font.family, Vec::<String>::new());
+    assert_eq!(font.size, 14.);
+    assert_eq!(font.line_height, TerminalFont::DEFAULT_LINE_HEIGHT);
+}
+
+#[test]
+fn a_font_family_not_installed_warns_and_the_next_is_used() {
+    let parsed = parse_fonts(
+        "terminal:\n  font_family:\n    - Nope Mono\n    - menlo\n    - Gone\n    - Menlo\n",
+        &["Menlo", "Monaco"],
+    );
+    assert!(!parsed.has_errors());
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:3: warning: terminal.font_family: font family \"Nope Mono\" is not installed; using \"Menlo\"",
+            "config.yaml:5: warning: terminal.font_family: font family \"Gone\" is not installed; using \"Menlo\"",
+        ]
+    );
+    let c = parsed.config.as_ref().unwrap();
+    assert_eq!(c.terminal.font.family, ["Menlo"]);
+    assert_eq!(parsed.source("terminal.font_family"), Source::File);
+}
+
+#[test]
+fn no_installed_font_family_is_the_default() {
+    let parsed = parse_fonts("terminal: { font_family: Nope Mono }\n", &["Menlo"]);
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:1: warning: terminal.font_family: font family \"Nope Mono\" is not installed; using the built-in font"
+        ]
+    );
+    let c = parsed.config.as_ref().unwrap();
+    assert_eq!(c.terminal.font.family, Vec::<String>::new());
+    assert_eq!(parsed.source("terminal.font_family"), Source::Default);
+    let shown = show(c, &parsed);
+    let family = shown.iter().find(|s| s.key == "terminal.font_family");
+    assert!(family.unwrap().value.starts_with("(the first installed of"));
+}
+
+#[test]
+fn only_the_font_family_in_force_is_checked() {
+    let parsed = parse_fonts(
+        "terminal: { font_family: Nope }\nchannels:\n  dev-x:\n    terminal: { font_family: [Menlo, Monaco] }\n",
+        &["Menlo", "Monaco"],
+    );
+    assert_eq!(parsed.diagnostics, []);
+    let c = parsed.config.as_ref().unwrap();
+    assert_eq!(c.terminal.font.family, ["Menlo", "Monaco"]);
+    assert_eq!(parsed.source("terminal.font_family"), Source::Channel);
+    let shown = show(c, &parsed);
+    let family = shown.iter().find(|s| s.key == "terminal.font_family");
+    assert_eq!(family.unwrap().value, "[Menlo, Monaco]");
+}
+
+#[test]
+fn unlisted_fonts_are_kept_as_written() {
+    let parsed = super::parse_with_fonts(
+        "terminal: { font_family: [A, B] }\n",
+        "dev-x",
+        Path::new(HOME),
+        &TestFonts {
+            installed: None,
+            proportional: names(&["A"]),
+        },
+    );
+    assert_eq!(parsed.diagnostics, []);
+    assert_eq!(parsed.config.unwrap().terminal.font.family, ["A", "B"]);
+}
+
+#[test]
+fn a_font_family_in_use_that_is_not_monospaced_warns() {
+    let fonts = TestFonts {
+        installed: Some(names(&["Helvetica", "Menlo", "Symbols"])),
+        proportional: names(&["Helvetica", "Symbols"]),
+    };
+    let parsed = super::parse_with_fonts(
+        "terminal:\n  font_family:\n    - Gone\n    - helvetica\n    - Symbols\n",
+        "dev-x",
+        Path::new(HOME),
+        &fonts,
+    );
+    assert!(!parsed.has_errors());
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:3: warning: terminal.font_family: font family \"Gone\" is not installed; using \"Helvetica\"",
+            "config.yaml:4: warning: terminal.font_family: font family \"Helvetica\" is not monospaced, so terminal columns won't line up",
+        ]
+    );
+    let c = parsed.config.unwrap();
+    assert_eq!(c.terminal.font.family, ["Helvetica", "Symbols"]);
+}
+
+#[test]
+fn bad_terminal_font_values_are_errors_that_keep_the_default() {
+    for (text, message) in [
+        (
+            "terminal: { font_family: [] }",
+            "terminal.font_family: expected a font family or a list of them, not an empty list",
+        ),
+        (
+            "terminal: { font_family: [Menlo, ''] }",
+            "terminal.font_family: expected a font family or a list of them, not an empty string",
+        ),
+        (
+            "terminal: { font_family: { a: b } }",
+            "terminal.font_family: expected a font family or a list of them, not a mapping",
+        ),
+        (
+            "terminal: { font_size: 5 }",
+            "terminal.font_size: expected a size in points from 6 to 72, not \"5\"",
+        ),
+        (
+            "terminal: { font_size: big }",
+            "terminal.font_size: expected a size in points from 6 to 72, not \"big\"",
+        ),
+        (
+            "terminal: { font_size: .nan }",
+            "terminal.font_size: expected a size in points from 6 to 72, not \".nan\"",
+        ),
+        (
+            "terminal: { line_height: 0.5 }",
+            "terminal.line_height: expected a multiple of the font size from 1 to 3, not \"0.5\"",
+        ),
+    ] {
+        let parsed = parse_fonts(text, &["Menlo"]);
+        assert_eq!(
+            parsed.config.as_ref().unwrap().terminal.font,
+            TerminalFont::default(),
+            "{text}"
+        );
+        assert_eq!(
+            rendered(&parsed),
+            [format!("config.yaml:1: {message}")],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn show_lists_the_terminal_font() {
+    let parsed = parse_fonts("terminal: { font_size: 13 }\n", &[]);
+    let shown = show(parsed.config.as_ref().unwrap(), &parsed);
+    let value = |key: &str| shown.iter().find(|s| s.key == key).unwrap().value.clone();
+    assert_eq!(value("terminal.font_size"), "13");
+    assert_eq!(value("terminal.line_height"), "1.5");
+    assert_eq!(
+        value("terminal.font_family"),
+        "(the first installed of Berkeley Mono, JetBrains Mono, SF Mono and Menlo)"
+    );
+}
