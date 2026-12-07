@@ -190,7 +190,7 @@ impl SidebarView {
             cx.observe(peek, |_, _, cx| cx.notify()),
             // Its times went stale while the clock skipped it.
             cx.observe_window_visibility(window, |_, _, window, cx| {
-                if window.is_visible() {
+                if crate::dev_control::shown(window) {
                     cx.notify();
                 }
             }),
@@ -207,7 +207,7 @@ impl SidebarView {
             loop {
                 cx.background_executor().timer(CLOCK).await;
                 let alive = this.update_in(cx, |_, window, cx| {
-                    if window.is_visible() {
+                    if crate::dev_control::shown(window) {
                         cx.notify();
                     }
                 });

@@ -9,6 +9,10 @@ license.workspace = true
 # Serves the dev control socket (`CHASM_DEV_CONTROL=1`) in an optimized build,
 # for `scripts/bench`. Debug builds always can.
 dev-control = []
+# Lets the dev control socket save the window's frame offscreen
+# (`capture`), for `scripts/demo-app shot` and `shoot`. Needs gpui's test
+# support for `Window::render_to_image`.
+demo-capture = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 anyhow = "1"

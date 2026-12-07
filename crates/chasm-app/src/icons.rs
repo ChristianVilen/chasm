@@ -280,7 +280,7 @@ impl SpinClock {
     /// draws and the spinners book again. The timer runs on the app, so a
     /// closed window can't strand the booking.
     fn book(delay: Duration, window: &mut Window, cx: &mut App) {
-        if !window.is_visible() {
+        if !crate::dev_control::shown(window) {
             return;
         }
         let view = window.current_view();
@@ -301,7 +301,7 @@ impl SpinClock {
                 }
                 pending.remove(&view);
                 let _ = handle.update(cx, |_, window, cx| {
-                    if window.is_visible() {
+                    if crate::dev_control::shown(window) {
                         cx.notify(view);
                     }
                 });

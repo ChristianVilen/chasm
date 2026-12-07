@@ -442,7 +442,7 @@ impl Shell {
         })
         .detach();
         cx.observe_window_visibility(window, |this, _, window, cx| {
-            this.window_visible = window.is_visible();
+            this.window_visible = crate::dev_control::shown(window);
             // A hidden window may draw no frame to say so.
             this.park_hidden(cx);
             cx.notify();
@@ -477,7 +477,7 @@ impl Shell {
             seen: HashMap::new(),
             index_snapshot: 0,
             window_active: window.is_window_active(),
-            window_visible: window.is_visible(),
+            window_visible: crate::dev_control::shown(window),
             focus_selected: false,
             focus,
             new_agent: None,

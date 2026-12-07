@@ -74,20 +74,21 @@ explicitly asked:
   `scripts/demo-app reap [--dry-run]` (also run by each start) removes
   what demos of removed worktrees left behind.
 - To look at the demo window or type into it, start it with
-  `scripts/demo-app --control --state DIR` (debug builds only). Then
-  `scripts/demo-app front --state DIR [--size WxH]` floats it above other
-  apps' windows and waits for a current frame, `keys --state DIR ctrl-f w`
+  `scripts/demo-app --control --state DIR` (debug builds only). The app
+  then stays off the user's screen: its window is never shown, it has no
+  Dock icon and it never takes the keyboard. `keys --state DIR ctrl-f w`
   types keys into it through GPUI, `move --state DIR X Y` and
   `click --state DIR X Y [right|double|triple]` hover and click at points of
   the window, from its top left (the content runs under the transparent
-  title bar), `shot --state DIR [--size WxH]
-  [--scale N] PATH` saves a PNG of just the window, and `back` puts it
-  behind the others again; run `back` when done, since a floating window
-  covers the user's work. None of these take the keyboard or mouse from
-  the user's app, and the window stays inactive (traffic lights grey).
-  Prefer them over clicks and OS-level keys. If you must send foreground
-  input anyway, first verify the Chasm window is the frontmost window under
-  the target point; input has landed in the user's Slack.
+  title bar), `drag`, `paste` and `drop` work the same way, and
+  `shot --state DIR [--size WxH] [--scale N] PATH` draws the window
+  offscreen and saves its content as a PNG (no traffic lights).
+  `front --state DIR --size WxH` resizes it, still hidden. Never use
+  `front --visible`, which floats the window above the user's work, unless
+  the user asks to watch; `back` hides it again. Never send OS-level clicks
+  or keys to a demo: everything goes through these commands. Links, Open
+  In and Reveal in Finder still open the user's own apps, so don't click
+  them in a demo.
 - `scripts/proto-shot [--size WxH] [--scale N] [--js CODE] PATH` renders the
   HTML prototype in headless Chrome to a PNG of the same size, for
   side-by-side comparison with `scripts/demo-app shot`. `--js` runs once the

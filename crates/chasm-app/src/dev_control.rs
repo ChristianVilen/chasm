@@ -1,22 +1,26 @@
 //! A control socket for agents checking a debug build, started only when
 //! [`ENV`] is `1` (`scripts/demo-app --control`), in a debug build or one
-//! with the `dev-control` feature (`scripts/bench`). It raises the window
-//! above other apps' windows without activating the app, so the user keeps
-//! the keyboard, types keys into the window through GPUI's own dispatch,
-//! and reports the window's WindowServer number for `screencapture -l`.
+//! with the `dev-control` feature (`scripts/bench`). The app it controls
+//! stays off the user's screen: it has no Dock icon, never activates, and
+//! its window is never shown unless `front` asks. Input goes into the
+//! window through GPUI's own dispatch, and a hidden window, which no
+//! display link draws, draws each frame the requests wait for when they
+//! ask AppKit's way (`displayLayer:`). `capture` saves what it draws.
 //!
 //! A client connects to [`SOCKET`] in the channel's runtime directory,
 //! sends one line and reads one line back: `ok <fields>` or
 //! `error <message>`. The lines:
 //!
-//! - `front [WxH] [passthrough] [corner]` floats the window above normal
-//!   windows, optionally resizes its content to W×H points, and answers
-//!   once a frame was drawn while visible, with what `info` answers. With
-//!   `passthrough`, the real pointer's clicks go to the windows beneath it,
-//!   though GPUI still sees it move over the window. With `corner`, the
-//!   window moves to the bottom right of its screen, out of the way.
-//! - `back` returns the window to the normal level, behind the others, and
-//!   to the real pointer.
+//! - `frame` answers what `info` does once a frame was drawn.
+//! - `size WxH` resizes the window's content to W×H points, left hidden,
+//!   and answers what `info` does once a frame was drawn at that size.
+//! - `front [WxH] [passthrough] [corner]` shows the window, floating above
+//!   other apps' windows, for a user who asked to watch; it optionally
+//!   resizes as `size` does, and answers once a frame was drawn while
+//!   visible. With `passthrough`, the real pointer's clicks go to the
+//!   windows beneath it, though GPUI still sees it move over the window.
+//!   With `corner`, the window moves to the bottom right of its screen.
+//! - `back` hides the window again and gives it back the real pointer.
 //! - `keys KEY...` types each key ([`Keystroke::parse`]'s syntax, e.g.
 //!   `ctrl-f w`) as a press and a release, a frame apart.
 //! - `move X Y` moves the pointer to (X, Y) points in the window's
@@ -44,6 +48,10 @@
 //!   is left alone.
 //! - `drop X Y PATH...` drops the files at (X, Y) as Finder would, without
 //!   activating the app as a real drop does.
+//! - `capture PATH`, in a build with the `demo-capture` feature, draws
+//!   the window and saves the frame to PATH as a PNG at the backing scale,
+//!   shown or not, without the title bar's traffic lights or the shadow,
+//!   and answers `width=<pixels> height=<pixels>`.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
 //! - `info` answers `window=<number> x=<left> y=<top> frame=<W>x<H>
@@ -65,6 +73,7 @@ use gpui::{
 };
 use objc2::encode::{Encode, Encoding};
 use objc2::msg_send;
+use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -73,7 +82,7 @@ pub const ENV: &str = "CHASM_DEV_CONTROL";
 /// The socket's name in the channel's runtime directory.
 pub const SOCKET: &str = "dev-control.sock";
 
-/// How long `front` and `keys` wait for the window to show and draw.
+/// How long the requests wait for the window to show, resize and draw.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a client may take to send its request or read the answer.
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
@@ -88,8 +97,18 @@ pub fn unthrottled() -> bool {
 }
 
 pub fn enabled() -> bool {
-    (cfg!(debug_assertions) || cfg!(feature = "dev-control"))
-        && std::env::var_os(ENV).is_some_and(|v| v == "1")
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        (cfg!(debug_assertions) || cfg!(feature = "dev-control"))
+            && std::env::var_os(ENV).is_some_and(|v| v == "1")
+    })
+}
+
+/// Whether `window` counts as on screen for what pauses while it isn't
+/// (terminal frames, clocks, spinners): a controlled window always does,
+/// since dev control draws it and takes its pictures hidden.
+pub fn shown(window: &Window) -> bool {
+    enabled() || window.is_visible()
 }
 
 /// Serves the socket for `window` until the app quits.
@@ -164,26 +183,39 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             let fronted = front(window, content, passthrough, corner, cx).await;
             if fronted.is_err() {
                 // Not left over the user's work, or in the pointer's way.
-                let _ = window.update(cx, |_, window, _| {
-                    let _ = ignore_pointer(window, false);
-                    let _ = float(window, false);
-                });
+                let _ = window.update(cx, |_, window, _| hide(window));
             }
             fronted
         }
         (Some("back"), []) => {
-            window.update(cx, |_, window, _| {
-                let restored = ignore_pointer(window, false);
-                float(window, false).and(restored)
-            })??;
+            window.update(cx, |_, window, _| hide(window))??;
             Ok(String::new())
+        }
+        (Some("size"), [dims]) => {
+            let content = parse_size(dims)?;
+            window.update(cx, |_, window, _| {
+                window.resize(size(px(content.0), px(content.1)))
+            })?;
+            settled(window, Some(content), false, cx).await?;
+            info(window, cx)
+        }
+        (Some("frame"), []) => {
+            drawn(window, cx).await?;
+            info(window, cx)
+        }
+        #[cfg(not(feature = "demo-capture"))]
+        (Some("capture"), _) => {
+            bail!("capture needs chasm-app built with --features demo-capture")
+        }
+        #[cfg(feature = "demo-capture")]
+        (Some("capture"), [_, ..]) => {
+            let path = line.trim_start()["capture".len()..].trim();
+            // What waits on a frame (layout, scrolling) has run.
+            drawn(window, cx).await?;
+            capture(window, path, cx)
         }
         (Some("keys"), keys) if !keys.is_empty() => {
             let keys = parse_keys(keys)?;
-            // Covered, it would take the first key and time out drawing.
-            if !window.update(cx, |_, window, _| window.is_visible())? {
-                bail!("the window is covered; run front first");
-            }
             for key in keys {
                 window.update(cx, |_, window, cx| {
                     window.dispatch_keystroke(key.clone(), cx);
@@ -205,7 +237,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 ("click", [x, y, "triple"]) => (parse_point(x, y)?, Some(MouseButton::Left), 3),
                 _ => bail!("usage: move X Y, or click X Y [right|double|triple]"),
             };
-            visible_at(window, at, cx)?;
+            inside(window, at, cx)?;
             let modifiers = Modifiers::default();
             window.update(cx, |_, window, cx| {
                 window.dispatch_event(
@@ -252,8 +284,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         }
         (Some("drag"), [x, y, x2, y2]) => {
             let (from, to) = (parse_point(x, y)?, parse_point(x2, y2)?);
-            visible_at(window, from, cx)?;
-            visible_at(window, to, cx)?;
+            inside(window, from, cx)?;
+            inside(window, to, cx)?;
             let modifiers = Modifiers::default();
             window.update(cx, |_, window, cx| {
                 window.dispatch_event(
@@ -302,7 +334,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         (Some("scroll"), [x, y, dx, dy, count, interval]) => {
             let at = parse_point(x, y)?;
             let delta = point(px(dx.parse()?), px(dy.parse()?));
-            visible_at(window, at, cx)?;
+            inside(window, at, cx)?;
             paced(window, count, interval, cx, |i, count, window, cx| {
                 let touch_phase = match i {
                     0 => TouchPhase::Started,
@@ -323,9 +355,6 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         }
         (Some("type"), [interval, keys @ ..]) if !keys.is_empty() => {
             let keys = parse_keys(keys)?;
-            if !window.update(cx, |_, window, _| window.is_visible())? {
-                bail!("the window is covered; run front first");
-            }
             let count = keys.len().to_string();
             paced(window, &count, interval, cx, |i, _, window, cx| {
                 let key = keys[i].clone();
@@ -342,7 +371,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 .map(|p| parse_point(p[0], p[1]))
                 .collect::<Result<Vec<_>>>()?;
             for &at in &points {
-                visible_at(window, at, cx)?;
+                inside(window, at, cx)?;
             }
             let count = points.len().to_string();
             paced(window, &count, interval, cx, |i, _, window, cx| {
@@ -358,9 +387,6 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             .await
         }
         (Some("paste"), [what, ..]) => {
-            if !window.update(cx, |_, window, _| window.is_visible())? {
-                bail!("the window is covered; run front first");
-            }
             let rest = line.trim_start()["paste".len()..].trim_start();
             let item = match what.strip_prefix("text:") {
                 Some(_) => gpui::ClipboardItem::new_string(rest["text:".len()..].to_owned()),
@@ -381,7 +407,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         }
         (Some("drop"), [x, y, files @ ..]) if !files.is_empty() => {
             let at = parse_point(x, y)?;
-            visible_at(window, at, cx)?;
+            inside(window, at, cx)?;
             let paths = gpui::ExternalPaths(files.iter().map(std::path::PathBuf::from).collect());
             window.update(cx, |_, window, cx| {
                 window.dispatch_event(
@@ -414,7 +440,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         }
         (Some("info"), []) => info(window, cx),
         _ => bail!(
-            "unknown request {line:?}; one of: front [WxH] [passthrough] [corner], back, \
+            "unknown request {line:?}; one of: frame, size WxH, front [WxH] [passthrough] [corner], \
+             back, capture PATH (with demo-capture), \
              keys KEY..., move X Y, click X Y [right|double|triple], \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
              moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, drop X Y PATH..., \
@@ -437,26 +464,27 @@ async fn front(
         // Before it comes forward, so it never takes a click meant for
         // what is beneath.
         ignore_pointer(window, passthrough)?;
-        float(window, true)?;
+        float(window)?;
         if let Some((w, h)) = content {
             window.resize(size(px(w), px(h)));
         }
         Ok(())
     })??;
-    shown(window, content, cx).await?;
+    settled(window, content, true, cx).await?;
     if corner {
         // Once resized: a resize keeps the frame it started from.
         window.update(cx, |_, window, _| to_corner(window))??;
-        shown(window, content, cx).await?;
+        settled(window, content, true, cx).await?;
     }
     info(window, cx)
 }
 
-/// Waits until the window is visible, at content size `content` if given,
-/// and has drawn a frame since.
-async fn shown(
+/// Waits until the window is at content size `content` if given, and
+/// visible if `visible`, and has drawn a frame since.
+async fn settled(
     window: AnyWindowHandle,
     content: Option<(f32, f32)>,
+    visible: bool,
     cx: &mut AsyncApp,
 ) -> Result<()> {
     // AppKit reports the new occlusion and size on later turns.
@@ -464,7 +492,7 @@ async fn shown(
     loop {
         let settled = window.update(cx, |_, window, _| {
             let viewport = window.viewport_size();
-            window.is_visible()
+            (window.is_visible() || !visible)
                 && content.is_none_or(|(w, h)| {
                     (f32::from(viewport.width) - w).abs() < 0.5
                         && (f32::from(viewport.height) - h).abs() < 0.5
@@ -474,7 +502,11 @@ async fn shown(
             return drawn(window, cx).await;
         }
         if waited >= FRAME_TIMEOUT {
-            bail!("the window did not become visible at the size asked for");
+            bail!(if visible {
+                "the window did not show at the size asked for"
+            } else {
+                "the window did not take the size asked for"
+            });
         }
         cx.background_executor()
             .timer(Duration::from_millis(50))
@@ -483,8 +515,6 @@ async fn shown(
     }
 }
 
-/// Waits until a frame drawn after this call, which needs the window to be
-/// visible: GPUI draws nothing while it's covered.
 /// The clipboard as copying `path` in an app leaves it: an image's
 /// bytes, or the file's text.
 fn clipboard_file(path: &std::path::Path) -> Result<gpui::ClipboardItem> {
@@ -504,30 +534,104 @@ fn clipboard_file(path: &std::path::Path) -> Result<gpui::ClipboardItem> {
     })
 }
 
+/// Waits until a frame drawn after this call. A window ordered out is
+/// asked for its frames until one comes; one on screen draws them while
+/// it isn't covered.
 async fn drawn(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
     // Next-frame callbacks run before that frame draws, so the second one
     // runs after the first's frame was drawn.
     for _ in 0..2 {
         let (done, frame) = async_channel::bounded(1);
-        window.update(cx, |_, window, _| {
+        let ordered_in = window.update(cx, |_, window, _| -> Result<bool> {
             window.refresh();
             window.on_next_frame(move |_, _| {
                 let _ = done.try_send(());
             });
-        })?;
-        let timeout = cx.background_executor().timer(FRAME_TIMEOUT);
-        futures_lite::future::or(
-            async { frame.recv().await.map_err(|_| anyhow!("the window closed")) },
-            async {
-                timeout.await;
-                Err(anyhow!(
-                    "no frame drawn; is the window covered or minimized?"
-                ))
-            },
-        )
-        .await?;
+            ordered_in(window)
+        })??;
+        if ordered_in {
+            let timeout = cx.background_executor().timer(FRAME_TIMEOUT);
+            futures_lite::future::or(
+                async { frame.recv().await.map_err(|_| anyhow!("the window closed")) },
+                async {
+                    timeout.await;
+                    Err(anyhow!(
+                        "no frame drawn; is the window covered or minimized?"
+                    ))
+                },
+            )
+            .await?;
+            continue;
+        }
+        let start = Instant::now();
+        loop {
+            // What the input spawned runs first, as it would before a
+            // display link's tick.
+            cx.background_executor()
+                .timer(Duration::from_millis(1))
+                .await;
+            request_frame(window, cx)?;
+            match frame.try_recv() {
+                Ok(()) => break,
+                Err(async_channel::TryRecvError::Closed) => bail!("the window closed"),
+                Err(async_channel::TryRecvError::Empty) => {}
+            }
+            if start.elapsed() >= FRAME_TIMEOUT {
+                bail!("no frame drawn in the hidden window");
+            }
+            // Past the frame rate cap of a window without the keyboard.
+            cx.background_executor()
+                .timer(Duration::from_millis(8))
+                .await;
+        }
     }
     Ok(())
+}
+
+/// Whether `window` is ordered in (shown, if perhaps covered), rather
+/// than hidden.
+fn ordered_in(window: &Window) -> Result<bool> {
+    let ns_window = ns_window(window)?;
+    // SAFETY: a live NSWindow, on the main thread.
+    let shown: Bool = unsafe { msg_send![ns_window, isVisible] };
+    Ok(shown.as_bool())
+}
+
+/// Asks a hidden window for a frame as AppKit asks a view to redraw:
+/// GPUI's view then runs a frame as a display link's tick would, its
+/// next-frame callbacks included.
+fn request_frame(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    let view = window.update(cx, |_, window, _| -> Result<Retained<AnyObject>> {
+        let view = ns_view(window)?;
+        // SAFETY: a live view; retained, it outlives the window's closing
+        // during the frame.
+        unsafe { Retained::retain(view as *const AnyObject as *mut AnyObject) }.context("no view")
+    })??;
+    // SAFETY: on the main thread and outside any update of the window, as
+    // AppKit calls it.
+    unsafe {
+        let layer: *mut AnyObject = msg_send![&*view, layer];
+        if layer.is_null() {
+            bail!("the window's view has no layer");
+        }
+        let _: () = msg_send![&*view, displayLayer: layer];
+    }
+    Ok(())
+}
+
+/// Draws the window as it stands and saves the frame to `path` as a PNG,
+/// at the backing scale, without presenting it.
+#[cfg(feature = "demo-capture")]
+fn capture(window: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> Result<String> {
+    window.update(cx, |_, window, cx| -> Result<String> {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let image = window.render_to_image()?;
+        image
+            .save_with_format(path, image::ImageFormat::Png)
+            .with_context(|| format!("write {path}"))?;
+        Ok(format!("width={} height={}", image.width(), image.height()))
+    })?
 }
 
 fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
@@ -554,12 +658,9 @@ fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
     })?
 }
 
-/// Fails unless the window is visible and `at` is inside its content.
-fn visible_at(window: AnyWindowHandle, at: Point<gpui::Pixels>, cx: &mut AsyncApp) -> Result<()> {
+/// Fails unless `at` is inside the window's content.
+fn inside(window: AnyWindowHandle, at: Point<gpui::Pixels>, cx: &mut AsyncApp) -> Result<()> {
     window.update(cx, |_, window, _| -> Result<()> {
-        if !window.is_visible() {
-            bail!("the window is covered; run front first");
-        }
         let viewport = window.viewport_size();
         if at.x >= viewport.width || at.y >= viewport.height {
             bail!(
@@ -645,25 +746,32 @@ fn parse_point(x: &str, y: &str) -> Result<Point<gpui::Pixels>> {
 const NS_NORMAL_WINDOW_LEVEL: isize = 0;
 const NS_FLOATING_WINDOW_LEVEL: isize = 3;
 
-/// Floats `window` above normal windows and orders it to the front, or
-/// returns it to the normal level behind the others.
-fn float(window: &Window, floating: bool) -> Result<()> {
+/// Floats `window` above normal windows and orders it to the front.
+fn float(window: &Window) -> Result<()> {
     let ns_window = ns_window(window)?;
     // SAFETY: a live NSWindow, on the main thread.
     unsafe {
-        if floating {
-            let minimized: Bool = msg_send![ns_window, isMiniaturized];
-            if minimized.as_bool() {
-                let _: () = msg_send![ns_window, deminiaturize: std::ptr::null::<AnyObject>()];
-            }
-            let _: () = msg_send![ns_window, setLevel: NS_FLOATING_WINDOW_LEVEL];
-            // Unlike orderFront:, this works for an inactive app, and
-            // leaves the key window where it is.
-            let _: () = msg_send![ns_window, orderFrontRegardless];
-        } else {
-            let _: () = msg_send![ns_window, setLevel: NS_NORMAL_WINDOW_LEVEL];
-            let _: () = msg_send![ns_window, orderBack: std::ptr::null::<AnyObject>()];
+        let minimized: Bool = msg_send![ns_window, isMiniaturized];
+        if minimized.as_bool() {
+            let _: () = msg_send![ns_window, deminiaturize: std::ptr::null::<AnyObject>()];
         }
+        let _: () = msg_send![ns_window, setLevel: NS_FLOATING_WINDOW_LEVEL];
+        // Unlike orderFront:, this works for an inactive app, and leaves
+        // the key window where it is.
+        let _: () = msg_send![ns_window, orderFrontRegardless];
+    }
+    Ok(())
+}
+
+/// Takes `window` off the screen, at the normal level, with the real
+/// pointer given back.
+fn hide(window: &Window) -> Result<()> {
+    ignore_pointer(window, false)?;
+    let ns_window = ns_window(window)?;
+    // SAFETY: a live NSWindow, on the main thread.
+    unsafe {
+        let _: () = msg_send![ns_window, setLevel: NS_NORMAL_WINDOW_LEVEL];
+        let _: () = msg_send![ns_window, orderOut: std::ptr::null::<AnyObject>()];
     }
     Ok(())
 }
@@ -751,17 +859,21 @@ fn to_corner(window: &Window) -> Result<()> {
     Ok(())
 }
 
-/// The NSWindow holding `window`'s view.
-fn ns_window(window: &Window) -> Result<&AnyObject> {
+/// GPUI's NSView of `window`.
+fn ns_view(window: &Window) -> Result<&AnyObject> {
     let handle = HasWindowHandle::window_handle(window).map_err(|e| anyhow!("{e}"))?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
         bail!("not an AppKit window");
     };
     // SAFETY: GPUI's view, alive as long as `window`, on the main thread.
-    let ns_window: *mut AnyObject = unsafe {
-        let view = handle.ns_view.cast::<AnyObject>().as_ref();
-        msg_send![view, window]
-    };
+    Ok(unsafe { handle.ns_view.cast::<AnyObject>().as_ref() })
+}
+
+/// The NSWindow holding `window`'s view.
+fn ns_window(window: &Window) -> Result<&AnyObject> {
+    let view = ns_view(window)?;
+    // SAFETY: a live view, on the main thread.
+    let ns_window: *mut AnyObject = unsafe { msg_send![view, window] };
     // SAFETY: the view's window outlives the view.
     unsafe { ns_window.as_ref() }.context("the view has no window")
 }

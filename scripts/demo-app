@@ -7,7 +7,7 @@ usage() {
 Usage:
   scripts/demo-app [up] [--headless] [--state DIR] [--no-build] [--control]
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
-  scripts/demo-app front --state DIR [--size WxH]
+  scripts/demo-app front --state DIR [--size WxH] [--visible]
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y
   scripts/demo-app click --state DIR X Y [right|double|triple]
@@ -76,10 +76,14 @@ Options:
                missing) after exiting, for restart testing. A later run
                with the same DIR reattaches: it starts chasmd again if it
                is stopped and skips the setup. Remove it all with `down`.
-  --no-build   Use the binaries already built in target/debug.
-  --control    Let front, keys, move, click, drag, shot and back drive the
-               app. Its window then opens without taking the keyboard
-               from the app in front.
+  --no-build   Use the binaries already built in target/debug (shot needs
+               chasm-app built with --features demo-capture, as --control
+               builds it).
+  --control    Let the commands below drive the app, which then stays off
+               the user's screen: its window is never shown (unless
+               `front --visible`), it has no Dock icon and never takes
+               the keyboard. Without --control, the app is a normal one
+               to use by hand.
 
 Commands:
   trigger      Send CAUSE as a prompt to SESSION, or to the agent in
@@ -102,18 +106,20 @@ environment or arguments, and those processes' shims' children; at most
 and terminals, once no app has been connected and no agent but a fake one
 has run for ten minutes (CHASM_DEMO_IDLE_SECS seconds if set).
 
-These drive an app started with --control, and never take the keyboard
-or the mouse from the app in front:
+These drive an app started with --control, in its hidden window, and
+never show it, take the keyboard or the mouse, or need Screen Recording
+permission:
 
-  front        Float the window above other apps' windows, resized to
-               WxH points of content if given, and wait until it has drawn
-               a current frame. Prints the window's number, size and scale.
+  front        Resize the window's content to WxH points if given, and
+               wait until it has drawn a frame at that size. Prints the
+               window's number, size and scale. The window stays hidden;
+               with --visible, it floats above other apps' windows, for a
+               user who wants to watch (`back` hides it again).
   keys         Type each KEY into the window, e.g. `ctrl-f w`, `escape`,
                `shift-c` (GPUI keystroke syntax), as a press and a release.
-               It must be in front. Put `--` before a KEY that starts
-               with -.
+               Put `--` before a KEY that starts with -.
   move         Move the pointer to X, Y points from the top left of the
-               window's content, so hover follows it. It must be in front.
+               window's content, so hover follows it.
   click        Move there, then click the left button, the right one, or
                the left one twice as a double click, or three times as
                a triple click.
@@ -125,10 +131,11 @@ or the mouse from the app in front:
                left alone.
   drop         Drop the FILEs at X, Y as Finder would, without
                activating the app.
-  shot         Do what front does, then save a PNG of just the window,
-               title bar included, to PATH, at N pixels per point if given
-               (no more than the display's own).
-  back         Return the window to the normal level, behind the others.
+  shot         Resize as front does, then draw the window offscreen and
+               save its content to PATH as a PNG, at N pixels per point
+               (the display's own if not given). The title bar's traffic
+               lights and the window's shadow aren't drawn.
+  back         Hide the window that front --visible showed.
 
 Without --state, closing the app (or Ctrl-C) does the same as `down` for
 a temporary directory. Each run prints its channel and fixture directory,
@@ -157,7 +164,7 @@ case "${1:-}" in
     shift
     ;;
 esac
-headless=false build=true control=false state="" size="" scale="" dry_run=false
+headless=false build=true control=false state="" size="" scale="" dry_run=false visible=false
 args=()
 while (($#)); do
   case "$1" in
@@ -165,6 +172,7 @@ while (($#)); do
     --no-build) build=false ;;
     --control) control=true ;;
     --dry-run) dry_run=true ;;
+    --visible) visible=true ;;
     --size | --scale)
       [[ $# -ge 2 ]] || {
         usage >&2
@@ -198,8 +206,10 @@ while (($#)); do
   esac
   shift
 done
-# --size for front and shot, --scale for shot, a positive number.
+# --size for front and shot, --scale for shot, a positive number,
+# --visible for front.
 [[ (-z "$size" || "$command" == front || "$command" == shot) &&
+  ($visible == false || "$command" == front) &&
   ($dry_run == false || "$command" == down || "$command" == reap) &&
   (-z "$scale" || ("$command" == shot && "$scale" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$)) ]] || {
   usage >&2
@@ -585,7 +595,15 @@ case "$command" in
     }
     load "$state"
     case "$command" in
-      front) control "front${size:+ $size}" ;;
+      front)
+        if $visible; then
+          control "front${size:+ $size}"
+        elif [[ -n "$size" ]]; then
+          control "size $size"
+        else
+          control frame
+        fi
+        ;;
       keys) control "keys ${args[*]}" >/dev/null ;;
       move | click)
         point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
@@ -622,24 +640,14 @@ case "$command" in
         ;;
       back) control back >/dev/null ;;
       shot)
-        if [[ -n "$scale" ]]; then
-          native="$(control info | sed -n 's/.*scale=\([^ ]*\).*/\1/p')"
-          awk -v s="$scale" -v n="$native" 'BEGIN { exit !(s > 0 && s <= n) }' ||
-            die "--scale $scale: more than 0, at most the display's $native"
-        fi
-        fields="$(control "front${size:+ $size}")"
-        window="" native=""
-        for field in $fields; do
-          case "$field" in
-            window=*) window=${field#window=} ;;
-            scale=*) native=${field#scale=} ;;
-          esac
-        done
-        [[ -n "$window" && -n "$native" ]] || die "unexpected answer: $fields"
+        [[ -z "$size" ]] || control "size $size" >/dev/null
+        native="$(control info | sed -n 's/.*scale=\([^ ]*\).*/\1/p')"
+        [[ -z "$scale" ]] || awk -v s="$scale" 'BEGIN { exit !(s > 0) }' ||
+          die "--scale $scale: more than 0"
+        dest="$(cd "$(dirname "${args[0]}")" && pwd)/$(basename "${args[0]}")"
         tmp="$(mktemp -d)"
         trap 'rm -rf "$tmp"' EXIT
-        screencapture -x -o -l"$window" "$tmp/shot.png" ||
-          die "screencapture failed; does this terminal have Screen Recording permission?"
+        control "capture $tmp/shot.png" >/dev/null
         if [[ -n "$scale" ]] && awk -v s="$scale" -v n="$native" 'BEGIN { exit s == n }'; then
           read -r width height < <(sips -g pixelWidth -g pixelHeight "$tmp/shot.png" |
             awk '/pixelWidth/ { w = $2 } /pixelHeight/ { h = $2 } END { print w, h }')
@@ -648,8 +656,8 @@ case "$command" in
           sips --resampleHeightWidth "$height" "$width" "$tmp/shot.png" >/dev/null ||
             die "cannot scale the screenshot"
         fi
-        mv "$tmp/shot.png" "${args[0]}"
-        printf '%s %s\n' "${args[0]}" "$(sips -g pixelWidth -g pixelHeight "${args[0]}" |
+        mv "$tmp/shot.png" "$dest"
+        printf '%s %s\n' "${args[0]}" "$(sips -g pixelWidth -g pixelHeight "$dest" |
           awk '/pixelWidth/ { w = $2 } /pixelHeight/ { h = $2 } END { print w "x" h }')"
         ;;
     esac
@@ -703,7 +711,11 @@ if $build; then
   # features into chasmd's.
   cargo build -j 2 --manifest-path "$root/Cargo.toml" \
     -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc
-  $headless || cargo build -j 2 --manifest-path "$root/Cargo.toml" -p chasm-app
+  # Controlled, with offscreen shots (`shot`); otherwise as `just dev-app`
+  # builds it.
+  features=()
+  ! $control || features=(--features demo-capture)
+  $headless || cargo build -j 2 --manifest-path "$root/Cargo.toml" -p chasm-app "${features[@]}"
 fi
 
 # Agents' records hold their environment, which may hold credentials.
