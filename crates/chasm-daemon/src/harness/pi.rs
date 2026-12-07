@@ -283,6 +283,25 @@ impl HarnessDriver for Pi {
         true
     }
 
+    /// Pi's session file is a tree of entries, but none says which of
+    /// chasm's prompts it holds (chasm's prompts steer, and an extension's
+    /// command may take one or expand it), so there is no entry to fork
+    /// at: a rewind opens a new session, and the next prompt carries the
+    /// conversation kept.
+    fn rewind_point(
+        &self,
+        _shared: &Shared,
+        _session: &str,
+        _native: &str,
+        _prompt: &super::Prompt<'_>,
+    ) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn rewinds_afresh(&self) -> bool {
+        true
+    }
+
     /// Pi keeps its sessions in its own session directory and writes a
     /// session's file once it has something to keep. A run resumed with
     /// an ID Pi has no file of starts a session afresh under that ID,

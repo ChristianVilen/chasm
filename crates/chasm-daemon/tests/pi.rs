@@ -535,6 +535,83 @@ fn a_session_continues_from_pi_s_file_and_not_without_it() {
     assert_eq!(args(&live, 1)[2..4], ["--session", file.to_str().unwrap()]);
 }
 
+/// Pi's session doesn't say which entry holds which of chasm's prompts,
+/// so a rewind opens a new session: the next prompt carries the
+/// conversation kept ahead of its own text, and the timeline shows the
+/// text typed.
+#[test]
+fn a_rewind_starts_pi_afresh_with_the_conversation_kept() {
+    let turn = scripts("simple-turn").remove(0);
+    let lines: Vec<&str> = turn.lines().collect();
+    // The same turn again, after the handshake, as a second prompt.
+    let again: String = lines[6..].iter().map(|l| format!("{l}\n")).collect();
+    let live = Live::pi(&[format!("{turn}{again}"), turn.clone()]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    send(&mut app, session, "Say hello.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    let second = send(&mut app, session, "Say hello.");
+    wait_turn(&live, &id, RunSeq(1), 2);
+
+    let rewind = Action::Rewind {
+        session,
+        to: chasm_model::ItemId::for_action(second),
+        files: false,
+    };
+    let rewound = app.act(rewind);
+    assert!(
+        matches!(rewound, ActResult::Done { .. }),
+        "{rewound:?}\n{}",
+        live.log()
+    );
+    wait_until("the rewound run to end", || {
+        matches!(live.live_state(&id).run, RunState::Ended { .. })
+    });
+    let typed = "Carry on.";
+    let action = || Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: typed.into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    };
+    let mut sent = app.act(action());
+    while sent
+        == (ActResult::Rejected {
+            reason: Rejection::StopPending {},
+        })
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        sent = app.act(action());
+    }
+    done(sent);
+    wait_turn(&live, &id, RunSeq(2), 1);
+
+    // A new Pi session, whose first prompt opens with the conversation
+    // kept.
+    assert!(
+        !args(&live, 1)
+            .iter()
+            .any(|a| a.starts_with("--session") || a == "--fork"),
+        "{:?}",
+        args(&live, 1)
+    );
+    let writes = written(&live, &id, "2");
+    let prompt = writes.iter().find(|w| w["type"] == "prompt").unwrap();
+    let message = prompt["message"].as_str().unwrap();
+    assert!(message.starts_with("<earlier-conversation>"), "{message}");
+    assert_eq!(message.matches("User: Say hello.").count(), 1, "{message}");
+    assert!(message.ends_with(typed), "{message}");
+    let users: Vec<String> = texts(&live.timeline(&id))
+        .into_iter()
+        .filter(|(who, _)| who == "user")
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(users, ["Say hello.", typed]);
+}
+
 /// Without Pi installed a new Pi session is refused before anything is
 /// made for it.
 #[test]
