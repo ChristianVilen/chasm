@@ -488,6 +488,7 @@ pub(crate) fn settle_and_close(
     let now = now_ms();
     let mut effects = Vec::new();
     let mut stops = Vec::new();
+    let mut discarded = Vec::new();
     let (settled, closed, inv) = {
         let mut db = shared.db();
         let tx = db
@@ -496,6 +497,12 @@ pub(crate) fn settle_and_close(
         let inv = inventory(&tx, path).map_err(sql)?;
         let mut settled = Vec::new();
         for agent in inv.agents.iter().filter(|a| !a.settled) {
+            // An untouched blank tab goes, as settling it would make it.
+            if crate::discard::discard(&tx, agent.session).map_err(sql)? {
+                layout::unbind_agent(&tx, agent.session).map_err(sql)?;
+                discarded.push(agent.session);
+                continue;
+            }
             let id = agent.session.to_string();
             disposition::settle(&tx, &id, op, now).map_err(sql)?;
             layout::unbind_agent(&tx, agent.session).map_err(sql)?;
@@ -544,6 +551,7 @@ pub(crate) fn settle_and_close(
             if closed.len() == 1 { "" } else { "s" },
         ));
     }
+    crate::discard::forget(shared, &discarded, false);
     for session in &settled {
         shared.publish(GlobalMsg::Disposition(*session));
     }
@@ -559,7 +567,7 @@ pub(crate) fn settle_and_close(
     for effect in effects {
         terminal::apply(shared, effect);
     }
-    if !settled.is_empty() || !closed.is_empty() {
+    if !settled.is_empty() || !closed.is_empty() || !discarded.is_empty() {
         shared.publish(GlobalMsg::Workspace);
     }
     drain(shared, &inv, &doomed, stop)

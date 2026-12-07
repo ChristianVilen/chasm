@@ -15,6 +15,7 @@ use chasm_protocol::layout::{
 };
 use chasm_protocol::{ActResult, Action, AttentionRank, Created, Rejection, WorktreeRef};
 
+use crate::actions::draft::Readiness;
 use crate::sidebar::Mark;
 use crate::sidebar::model::{AgentRow, SidebarModel};
 
@@ -279,6 +280,39 @@ fn closes(action: &LayoutAction) -> Option<(&WorktreeRef, WindowId, PaneId)> {
     }
 }
 
+/// The agent sessions the panes `action` closes show, as `view` has them.
+fn closed_agents(view: &WorkspaceView, action: &LayoutAction) -> Vec<SessionId> {
+    let (target, window, pane) = match action {
+        LayoutAction::ClosePane {
+            target,
+            window,
+            pane,
+        } => (target, window, Some(*pane)),
+        LayoutAction::CloseTab { target, window } => (target, window, None),
+        _ => return Vec::new(),
+    };
+    let Some(window) = (view.layouts.get(&target.worktree)).and_then(|l| l.window(*window)) else {
+        return Vec::new();
+    };
+    (window.root.leaves().into_iter())
+        .filter(|(p, _)| pane.is_none_or(|pane| pane == *p))
+        .filter_map(|(_, b)| match b {
+            Binding::Agent { session } => Some(*session),
+            Binding::Terminal { .. } => None,
+        })
+        .collect()
+}
+
+/// The readiness of drafts together: blocked if one is, else waiting if
+/// one is.
+fn worst(a: Readiness, b: Readiness) -> Readiness {
+    match (a, b) {
+        (Readiness::Blocked(why), _) | (_, Readiness::Blocked(why)) => Readiness::Blocked(why),
+        (Readiness::Waiting, _) | (_, Readiness::Waiting) => Readiness::Waiting,
+        _ => Readiness::Ready,
+    }
+}
+
 fn set_base(action: &mut LayoutAction, rev: Option<LayoutRev>) {
     match action {
         LayoutAction::SelectWorktree { base_rev, .. } => *base_rev = rev,
@@ -387,6 +421,9 @@ pub struct LayoutOps {
     sent: HashMap<ActionId, (Record, Queued)>,
     /// Closes dropped since last asked, their tab changed.
     outdated: usize,
+    /// Why the last close dropped since last asked for a draft that won't
+    /// save went.
+    blocked: Option<&'static str>,
 }
 
 /// What became of a layout action.
@@ -494,17 +531,38 @@ impl LayoutOps {
                 .is_some_and(|q| q.iter().any(creates))
     }
 
+    /// Why the last close dropped since last asked for a draft that won't
+    /// save went, if one did.
+    pub fn take_blocked(&mut self) -> Option<&'static str> {
+        self.blocked.take()
+    }
+
     /// How many closes were dropped since last asked, their tab having
     /// changed.
     pub fn take_outdated(&mut self) -> usize {
         std::mem::take(&mut self.outdated)
     }
 
+    /// The agent sessions the closes waiting to go would close: their
+    /// drafts are saved first.
+    pub fn closing(&self, view: &WorkspaceView) -> Vec<SessionId> {
+        (self.queued.values().flatten())
+            .flat_map(|q| closed_agents(view, &q.action))
+            .collect()
+    }
+
     /// Takes the actions to send now, with their IDs: each record's next
     /// one, if none of the record's is on its way. Worktree edits go
     /// before the worktree selection, so a worktree shows once it has
-    /// what was asked of it.
-    pub fn ready(&mut self, view: &WorkspaceView) -> Vec<(ActionId, Action)> {
+    /// what was asked of it. chasmd keeps or discards a blank tab's
+    /// session by its draft, so a close waits while the draft of an agent
+    /// it closes is on its way, as `readiness` tells, and is dropped if
+    /// that draft won't save without the user.
+    pub fn ready(
+        &mut self,
+        view: &WorkspaceView,
+        readiness: impl Fn(SessionId) -> Readiness,
+    ) -> Vec<(ActionId, Action)> {
         let mut out = Vec::new();
         let mut records: Vec<_> = self.queued.keys().cloned().collect();
         records.sort_by_key(|r| matches!(r, Record::Selection));
@@ -529,6 +587,20 @@ impl LayoutOps {
             let Some(mut next) = next else {
                 continue;
             };
+            let drafts = closed_agents(view, &next.action)
+                .into_iter()
+                .map(&readiness);
+            match drafts.fold(Readiness::Ready, worst) {
+                Readiness::Ready => {}
+                Readiness::Waiting => {
+                    queue.push_front(next);
+                    continue;
+                }
+                Readiness::Blocked(why) => {
+                    self.blocked = Some(why);
+                    continue;
+                }
+            }
             set_base(&mut next.action, rev);
             let id = chasm_client::new_action_id();
             out.push((id, Action::Layout(next.action.clone())));
@@ -868,7 +940,7 @@ mod tests {
             worktree: wt("/a"),
             base_rev: None,
         });
-        let sent = ops.ready(&v);
+        let sent = ops.ready(&v, |_| Readiness::Ready);
         assert_eq!(sent.len(), 2);
         let tab = sent
             .iter()
@@ -890,14 +962,14 @@ mod tests {
         // Two more selections of /a wait for the first; the newer wins.
         ops.push(select_tab("/a", 2));
         ops.push(select_tab("/a", 3));
-        assert!(ops.ready(&v).is_empty());
+        assert!(ops.ready(&v, |_| Readiness::Ready).is_empty());
         let done = ActResult::Done {
             created: None,
             draft_rev: None,
         };
         assert_eq!(ops.acked(tab.0, &done), Some(Outcome::Done(None)));
         v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(8);
-        let next = ops.ready(&v);
+        let next = ops.ready(&v, |_| Readiness::Ready);
         assert_eq!(next.len(), 1);
         let Action::Layout(LayoutAction::SelectTab { target, window }) = &next[0].1 else {
             panic!("{next:?}")
@@ -912,7 +984,7 @@ mod tests {
         };
         assert_eq!(ops.acked(next[0].0, &conflict), None);
         v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(9);
-        let again = ops.ready(&v);
+        let again = ops.ready(&v, |_| Readiness::Ready);
         let Action::Layout(LayoutAction::SelectTab { target, .. }) = &again[0].1 else {
             panic!()
         };
@@ -951,7 +1023,7 @@ mod tests {
             draft_rev: None,
         };
         for _ in 0..2 {
-            let sent = ops.ready(&v);
+            let sent = ops.ready(&v, |_| Readiness::Ready);
             assert!(ops.creating_in(&wt("/a")));
             for (id, _) in sent {
                 ops.acked(id, &done);
@@ -976,26 +1048,26 @@ mod tests {
         // A tab arrives before it's sent.
         let mut ops = LayoutOps::default();
         ops.push_when_empty(shell());
-        assert!(ops.ready(&filled).is_empty());
+        assert!(ops.ready(&filled, |_| Readiness::Ready).is_empty());
         assert!(!ops.creating_in(&wt("/a")));
 
         // A tab arrives while it's on its way, so it conflicts: it isn't
         // sent again.
         ops.push_when_empty(shell());
-        let sent = ops.ready(&empty);
+        let sent = ops.ready(&empty, |_| Readiness::Ready);
         assert_eq!(sent.len(), 1);
         let conflict = ActResult::Rejected {
             reason: Rejection::LayoutConflict { current: None },
         };
         assert!(ops.acked(sent[0].0, &conflict).is_none());
-        assert!(ops.ready(&filled).is_empty());
+        assert!(ops.ready(&filled, |_| Readiness::Ready).is_empty());
         assert!(!ops.creating_in(&wt("/a")));
 
         // Still empty after the conflict, it goes again.
         ops.push_when_empty(shell());
-        let sent = ops.ready(&empty);
+        let sent = ops.ready(&empty, |_| Readiness::Ready);
         ops.acked(sent[0].0, &conflict);
-        assert_eq!(ops.ready(&empty).len(), 1);
+        assert_eq!(ops.ready(&empty, |_| Readiness::Ready).len(), 1);
     }
 
     #[test]
@@ -1008,7 +1080,7 @@ mod tests {
                 base_rev: None,
             });
             ops.push(select_tab("/a", 1));
-            let sent = ops.ready(&v);
+            let sent = ops.ready(&v, |_| Readiness::Ready);
             assert!(matches!(
                 sent[1].1,
                 Action::Layout(LayoutAction::SelectWorktree { .. })
@@ -1028,7 +1100,7 @@ mod tests {
         let mut ops = LayoutOps::default();
         let v = view(vec![layout("/a", 1, &[(1, &[(1, agent(1))])], 1)], None);
         ops.push(select_tab("/a", 1));
-        let first = ops.ready(&v);
+        let first = ops.ready(&v, |_| Readiness::Ready);
         ops.push(LayoutAction::SelectPane {
             target: target(&wt("/a")),
             window: id::<_>(2),
@@ -1043,7 +1115,7 @@ mod tests {
             ops.acked(first[0].0, &conflict),
             Some(Outcome::Rejected { quiet: true, .. })
         ));
-        let pane = ops.ready(&v);
+        let pane = ops.ready(&v, |_| Readiness::Ready);
         assert!(matches!(
             pane[0].1,
             Action::Layout(LayoutAction::SelectPane { .. })
@@ -1055,7 +1127,7 @@ mod tests {
         let mut ops = LayoutOps::default();
         let mut v = view(vec![layout("/a", 1, &[(1, &[(1, agent(1))])], 1)], None);
         ops.push(select_tab("/a", 1));
-        let first = ops.ready(&v);
+        let first = ops.ready(&v, |_| Readiness::Ready);
         ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(1)]);
         // A pane split into the tab meanwhile.
         v = view(
@@ -1067,12 +1139,66 @@ mod tests {
             draft_rev: None,
         };
         ops.acked(first[0].0, &done);
-        assert!(ops.ready(&v).is_empty());
+        assert!(ops.ready(&v, |_| Readiness::Ready).is_empty());
         assert_eq!(ops.take_outdated(), 1);
         assert_eq!(ops.take_outdated(), 0);
 
         ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(1), id::<_>(2)]);
-        assert_eq!(ops.ready(&v).len(), 1);
+        assert_eq!(ops.ready(&v, |_| Readiness::Ready).len(), 1);
+    }
+
+    #[test]
+    fn a_close_waits_for_the_drafts_of_the_agents_it_closes() {
+        let mut ops = LayoutOps::default();
+        let v = view(
+            vec![layout("/a", 1, &[(1, &[(1, agent(1)), (2, agent(2))])], 1)],
+            None,
+        );
+        let close_pane = |pane: u8| LayoutAction::ClosePane {
+            target: target(&wt("/a")),
+            window: id::<_>(1),
+            pane: id::<_>(pane),
+        };
+        ops.push(close_pane(2));
+        assert_eq!(ops.closing(&v), [session(2)]);
+        // Another agent's draft doesn't hold it.
+        let saving = |s: SessionId| {
+            if s == session(1) {
+                Readiness::Waiting
+            } else {
+                Readiness::Ready
+            }
+        };
+        assert_eq!(ops.ready(&v, saving).len(), 1);
+
+        ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(1), id::<_>(2)]);
+        assert_eq!(ops.closing(&v), [session(1), session(2)]);
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        let sent = ops.ready(&v, |_| Readiness::Ready);
+        assert!(sent.is_empty(), "behind the pane's close");
+        let (id, _) = ops.sent.iter().next().map(|(id, q)| (*id, q)).unwrap();
+        ops.acked(id, &done);
+        // Held while agent 1's draft is on its way, then sent.
+        assert!(ops.ready(&v, saving).is_empty());
+        assert!(ops.ready(&v, saving).is_empty());
+        let sent = ops.ready(&v, |_| Readiness::Ready);
+        assert!(matches!(
+            &sent[..],
+            [(_, Action::Layout(LayoutAction::CloseTab { .. }))]
+        ));
+        assert!(ops.closing(&v).is_empty());
+
+        // A draft that won't save drops it, saying why.
+        ops.acked(sent[0].0, &done);
+        ops.push(close_pane(1));
+        let blocked = |_| Readiness::Blocked("its draft couldn't be saved");
+        assert!(ops.ready(&v, blocked).is_empty());
+        assert_eq!(ops.take_blocked(), Some("its draft couldn't be saved"));
+        assert!(ops.closing(&v).is_empty());
+        assert_eq!(ops.take_blocked(), None);
     }
 
     #[test]
@@ -1086,7 +1212,7 @@ mod tests {
             None,
         );
         ops.push(select_tab("/a", 1));
-        let sent = ops.ready(&v);
+        let sent = ops.ready(&v, |_| Readiness::Ready);
         ops.push(select_tab("/a", 1));
         ops.push(select_tab("/b", 2));
         assert_eq!(ops.supersede_selections(), vec![sent[0].0]);
@@ -1095,7 +1221,7 @@ mod tests {
             draft_rev: None,
         };
         ops.acked(sent[0].0, &done);
-        assert!(ops.ready(&v).is_empty());
+        assert!(ops.ready(&v, |_| Readiness::Ready).is_empty());
         assert!(ops.supersede_selections().is_empty());
     }
 
@@ -1112,26 +1238,26 @@ mod tests {
             pane: id::<_>(pane),
         };
         ops.push(close(1));
-        let first = ops.ready(&v);
+        let first = ops.ready(&v, |_| Readiness::Ready);
         assert_eq!(first.len(), 1);
         // Key repeats while it is on its way, and while it waits.
         ops.push(close(1));
         ops.push(close(2));
         ops.push(close(2));
-        assert!(ops.ready(&v).is_empty());
+        assert!(ops.ready(&v, |_| Readiness::Ready).is_empty());
         let done = ActResult::Done {
             created: None,
             draft_rev: None,
         };
         ops.acked(first[0].0, &done);
-        let next = ops.ready(&v);
+        let next = ops.ready(&v, |_| Readiness::Ready);
         assert_eq!(next.len(), 1);
         assert!(matches!(
             &next[0].1,
             Action::Layout(LayoutAction::ClosePane { pane, .. }) if *pane == id::<_>(2)
         ));
         ops.acked(next[0].0, &done);
-        assert!(ops.ready(&v).is_empty());
+        assert!(ops.ready(&v, |_| Readiness::Ready).is_empty());
     }
 
     #[test]
@@ -1149,21 +1275,21 @@ mod tests {
         };
         // Behind another edit of the record, which moves it on: dropped.
         ops.push(select_tab("/a", 1));
-        let first = ops.ready(&v);
+        let first = ops.ready(&v, |_| Readiness::Ready);
         ops.push_pinned(ratio(300), LayoutRev(4));
-        assert!(ops.ready(&v).is_empty());
+        assert!(ops.ready(&v, |_| Readiness::Ready).is_empty());
         v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(5);
         let done = ActResult::Done {
             created: None,
             draft_rev: None,
         };
         ops.acked(first[0].0, &done);
-        assert!(ops.ready(&v).is_empty());
+        assert!(ops.ready(&v, |_| Readiness::Ready).is_empty());
         assert_eq!(ops.take_outdated(), 0);
 
         // At its revision it goes with it, and a conflict isn't retried.
         ops.push_pinned(ratio(300), LayoutRev(5));
-        let sent = ops.ready(&v);
+        let sent = ops.ready(&v, |_| Readiness::Ready);
         let Action::Layout(LayoutAction::SetRatio { target, .. }) = &sent[0].1 else {
             panic!("{sent:?}")
         };
@@ -1180,7 +1306,7 @@ mod tests {
             Some(Outcome::Rejected { quiet: true, .. })
         ));
         v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(6);
-        assert!(ops.ready(&v).is_empty());
+        assert!(ops.ready(&v, |_| Readiness::Ready).is_empty());
         assert!(!ops.busy(&wt("/a")));
     }
 
@@ -1191,7 +1317,7 @@ mod tests {
             target: target(&wt("/gone")),
             window: id::<_>(1),
         });
-        let sent = ops.ready(&view(vec![], None));
+        let sent = ops.ready(&view(vec![], None), |_| Readiness::Ready);
         let Action::Layout(LayoutAction::CloseTab { target, .. }) = &sent[0].1 else {
             panic!()
         };

@@ -30,6 +30,7 @@ pub mod command;
 mod config;
 pub mod ctl;
 pub mod db;
+pub(crate) mod discard;
 pub mod disposition;
 pub mod fold;
 pub(crate) mod fork;
@@ -312,6 +313,11 @@ impl Daemon {
                 Ok(true) => self.shared.publish(GlobalMsg::Workspace),
                 Ok(false) => {}
                 Err(e) => eprintln!("chasmd: cannot adopt sessions and terminals into layouts: {e}"),
+            }
+            match discard::sweep_on_start(&self.shared) {
+                Ok(0) => {}
+                Ok(n) => eprintln!("chasmd: discarded {n} untouched blank sessions"),
+                Err(e) => eprintln!("chasmd: cannot discard untouched blank sessions: {e}"),
             }
         }
         let steps = rewind::left(&self.shared);

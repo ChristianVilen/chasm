@@ -160,7 +160,7 @@ fn resume_blocked(db: &Connection, session: &str) -> rusqlite::Result<Option<Str
     Ok(last.and_then(|(new_run, detail)| new_run.is_none().then_some(detail)))
 }
 
-fn draft(db: &Connection, session: &str) -> rusqlite::Result<Option<Draft>> {
+pub(crate) fn draft(db: &Connection, session: &str) -> rusqlite::Result<Option<Draft>> {
     db.query_row(
         "SELECT rev, text, attachments FROM drafts WHERE session_id = ?1",
         [session],
@@ -250,6 +250,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::RunPopup { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. }
+        | Action::DiscardUntouched {}
         | Action::Layout(_) => None,
     }
 }
@@ -283,6 +284,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::CloseTerminal { .. }
             | Action::ReopenTerminal { .. }
             | Action::Layout(_)
+            | Action::DiscardUntouched {}
             | Action::Wake { .. }
             | Action::UndoSnooze { .. }
             | Action::UndoSettle { .. }
@@ -357,6 +359,8 @@ struct Effects {
     rewound: Option<(ActionId, bool)>,
     /// A rewind undone.
     undone: Option<crate::rewind::Undone>,
+    /// Sessions discarded ([`crate::discard`]).
+    discarded: Vec<SessionId>,
 }
 
 /// Decides and commits `action`.
@@ -673,6 +677,15 @@ fn execute_with(
         Err(e) => return (internal(e), fx),
     }
     let st = shared.state();
+    // Again under the lock: a discard ([`crate::discard`]) may have
+    // deleted it since.
+    let known = match &session {
+        Some(s) if known => match session_row(&tx, s) {
+            Ok(row) => row.is_some(),
+            Err(e) => return (internal(e), fx),
+        },
+        _ => known,
+    };
     let mut prepared = prepared;
     if let Action::Settle { session } | Action::Rewind { session, .. } = action {
         prepared.resuming = shared.resuming(&session.to_string());
@@ -1128,7 +1141,16 @@ fn decide(
         | Action::DismissWorktreeOp { .. } => unreachable!("decided by crate::worktree"),
         Action::OpenProject { .. } => unreachable!("decided by open_project"),
         Action::Layout(layout) => {
-            crate::layout::decide(tx, layout, target, owner.as_ref(), fresh, &mut fx.terminals)?
+            let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
+            crate::layout::decide(
+                tx,
+                layout,
+                target,
+                owner.as_ref(),
+                fresh,
+                terminals,
+                discarded,
+            )?
         }
         Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
@@ -1498,6 +1520,10 @@ fn decide(
             done()
         }
         Action::Settle { session } => settle(tx, st, action_id, *session, live, resuming, now, fx)?,
+        Action::DiscardUntouched {} => {
+            fx.discarded = crate::discard::discard_all(tx)?;
+            done()
+        }
         Action::Rewind { session, .. } => match rewound.expect("prepared before deciding") {
             Ok(prepared) => rewind(
                 tx, st, action_id, *session, live, prepared, resuming, now, fx,
@@ -1851,6 +1877,14 @@ fn settle(
     let session = id.to_string();
     if disposition::is_settled(tx, &session)? {
         return Ok(rejected(Rejection::Settled {}));
+    }
+    if crate::discard::discard(tx, id)? {
+        crate::layout::unbind_agent(tx, id)?;
+        fx.discarded.push(id);
+        return Ok(ActResult::Done {
+            created: Some(Created::Discarded {}),
+            draft_rev: None,
+        });
     }
     // A rewind putting its files back records itself once they are.
     if crate::rewind::stepping(tx, &session)? {
@@ -2222,6 +2256,11 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     for effect in fx.terminals {
         terminal::apply(shared, effect);
     }
+    // Before the layout that no longer shows them, and the `Ack`; a
+    // replay checks every row again, as its first may still be on its way.
+    let discards = closes_panes(action, &result)
+        || matches!(action, Action::Settle { .. } | Action::DiscardUntouched {});
+    crate::discard::forget(shared, &fx.discarded, discards);
     if let Some((session, run)) = &fx.kick {
         shared.engine().control_changed(session);
         crate::live::kick(shared, &(session.clone(), run.clone()));
@@ -2290,6 +2329,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::HandOver { .. }
             | Action::CreateShell { .. }
             | Action::Settle { .. }
+            | Action::DiscardUntouched {}
     ) {
         shared.publish(GlobalMsg::Workspace);
     }

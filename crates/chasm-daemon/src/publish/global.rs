@@ -5,7 +5,9 @@
 //! was published last. Session rows combine the `sessions` table with the
 //! [`SessionFacts`] each session actor reports when they change, which they
 //! don't while text streams; sessions without a running actor start from
-//! their cache checkpoint.
+//! their cache checkpoint. A discarded session's row is dropped on
+//! [`GlobalMsg::Discarded`], which goes before the discarding action's
+//! `Ack`.
 //!
 //! Attention edges compare each session's causes in force with those last
 //! published, whenever its row is computed, and go out after the row
@@ -190,6 +192,9 @@ pub enum GlobalMsg {
     /// Terminals may have been closed: rows of terminals no longer open
     /// are dropped.
     ClosedTerminals,
+    /// Sessions may have been discarded ([`crate::discard`]): rows of
+    /// sessions no longer stored are dropped.
+    Discarded,
     /// A run's state changed. Only a terminal's current run matters.
     RunState {
         session: String,
@@ -939,6 +944,7 @@ impl Actor {
             GlobalMsg::Disposition(session) => self.reload_disposition(session),
             GlobalMsg::Terminal(id) => self.reload_terminal(id),
             GlobalMsg::ClosedTerminals => self.drop_closed_terminals(),
+            GlobalMsg::Discarded => self.drop_discarded_sessions(),
             GlobalMsg::RunState {
                 session,
                 run,
@@ -1005,6 +1011,37 @@ impl Actor {
             self.terminals.remove(&id);
             if self.index.terminals.remove(&id).is_some() {
                 ops.push(Op::Remove(Key::Terminal { id }));
+            }
+        }
+        if !ops.is_empty() {
+            self.push(ops);
+        }
+    }
+
+    fn drop_discarded_sessions(&mut self) {
+        let stored = self
+            .setup
+            .db
+            .prepare_cached("SELECT session_id FROM sessions")
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<HashSet<String>>>()
+            });
+        let stored = match stored {
+            Ok(stored) => stored,
+            Err(e) => return eprintln!("chasmd: cannot list the sessions: {e}"),
+        };
+        let gone: Vec<SessionId> = (self.sessions.keys())
+            .filter(|id| !stored.contains(&id.to_string()))
+            .copied()
+            .collect();
+        let mut ops = Vec::new();
+        for id in gone {
+            self.sessions.remove(&id);
+            self.seeding.remove(&id);
+            self.stale.retain(|s| *s != id);
+            if self.index.sessions.remove(&id).is_some() {
+                ops.push(Op::Remove(Key::Session { id }));
             }
         }
         if !ops.is_empty() {

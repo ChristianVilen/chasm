@@ -55,6 +55,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0042_dropped_refs.sql"),
     include_str!("../migrations/0043_command_popups.sql"),
     include_str!("../migrations/0044_terminal_remain_on_exit.sql"),
+    include_str!("../migrations/0045_discardable_sessions.sql"),
 ];
 
 #[derive(Debug)]

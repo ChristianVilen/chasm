@@ -2634,3 +2634,195 @@ fn a_shell_that_exits_while_chasmd_is_down_is_closed_on_start() {
     app.wait("the Index snapshot", |app| index(app, ix).is_some());
     assert!(terminal_row(&app, ix, terminal).is_none());
 }
+
+#[test]
+fn an_untouched_blank_tab_leaves_no_trace() {
+    use chasm_protocol::layout::{
+        Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placement,
+    };
+    let mut fx = Fixture::new();
+    let owner = fx.worktree_ref();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, ix).is_some());
+    let target = || LayoutTarget {
+        worktree: owner.clone(),
+        base_rev: None,
+    };
+    let blank_tab = |app: &mut App| {
+        let (window, pane, resource) = placed(layout_action(
+            app,
+            L::Place {
+                target: target(),
+                resource: PlaceResource::Agent {
+                    cwd: None,
+                    harness: chasm_model::Harness::Claude,
+                    ask_approvals: false,
+                },
+                at: Placement::NewTab {
+                    name: None,
+                    activate: true,
+                },
+            },
+        ));
+        let chasm_protocol::layout::Placed::Agent { session } = resource else {
+            panic!("{resource:?}")
+        };
+        assert!(app.summary(ix, session).is_some());
+        (window, pane, session)
+    };
+    let close = |app: &mut App, window| {
+        let base = workspace(app, ws).and_then(|w| w.layouts.get(&owner).map(|l| l.rev));
+        layout_action(
+            app,
+            L::CloseTab {
+                target: LayoutTarget {
+                    worktree: owner.clone(),
+                    base_rev: base,
+                },
+                window,
+            },
+        )
+        .unwrap();
+    };
+    let window_of = |app: &App, session| {
+        let layout = workspace(app, ws).and_then(|w| w.layouts.get(&owner).cloned())?;
+        layout.find(&Binding::Agent { session }).map(|(w, _)| w)
+    };
+    let stored = |fx: &Fixture, session: chasm_model::SessionId| {
+        let n: i64 = fx
+            .live
+            .env
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE session_id = ?1",
+                [session.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        n == 1
+    };
+    let dir = |fx: &Fixture, session: chasm_model::SessionId| {
+        (fx.live.env.paths.data_dir.join("sessions")).join(session.to_string())
+    };
+
+    // Opened and closed: by the close's Ack its row, its directory and
+    // its Index row are gone, and nothing is settled.
+    let (window, _, opened) = blank_tab(&mut app);
+    assert!(dir(&fx, opened).is_dir());
+    close(&mut app, window);
+    assert!(app.summary(ix, opened).is_none());
+    assert!(!stored(&fx, opened));
+    assert!(!dir(&fx, opened).exists());
+    assert_eq!(count(&fx, "dispositions"), 0);
+    assert_eq!(window_of(&app, opened), None);
+    // Its draft is gone too: writing one is refused.
+    let late = app.act(Action::SetDraft {
+        attachments: Vec::new(),
+        session: opened,
+        text: "late".into(),
+        base_rev: chasm_protocol::DraftRev(0),
+    });
+    assert!(matches!(late, ActResult::Rejected { .. }), "{late:?}");
+
+    // A draft keeps it, in no pane; whitespace alone doesn't.
+    let (window, _, drafted) = blank_tab(&mut app);
+    let saved = app.act(Action::SetDraft {
+        attachments: Vec::new(),
+        session: drafted,
+        text: "keep me".into(),
+        base_rev: chasm_protocol::DraftRev(0),
+    });
+    assert!(matches!(saved, ActResult::Done { .. }), "{saved:?}");
+    close(&mut app, window);
+    assert!(app.summary(ix, drafted).is_some());
+    assert!(stored(&fx, drafted));
+    let (window, _, spaces) = blank_tab(&mut app);
+    let saved = app.act(Action::SetDraft {
+        attachments: Vec::new(),
+        session: spaces,
+        text: " \n ".into(),
+        base_rev: chasm_protocol::DraftRev(0),
+    });
+    assert!(matches!(saved, ActResult::Done { .. }), "{saved:?}");
+    close(&mut app, window);
+    assert!(app.summary(ix, spaces).is_none());
+
+    // A session `chasm agent new` makes (`NewSession`) is kept, though its
+    // tab closes before it was sent anything.
+    let asked = new_session(&mut app, &fx.worktree);
+    app.wait("its tab", |app| window_of(app, asked).is_some());
+    let window = window_of(&app, asked).unwrap();
+    close(&mut app, window);
+    assert!(app.summary(ix, asked).is_some());
+    assert!(stored(&fx, asked));
+
+    // Settling an untouched blank tab discards it instead: nothing to undo,
+    // nothing in Settled.
+    let (_, _, settled) = blank_tab(&mut app);
+    let result = app.act(Action::Settle { session: settled });
+    assert!(
+        matches!(
+            result,
+            ActResult::Done {
+                created: Some(Created::Discarded {}),
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    assert!(app.summary(ix, settled).is_none());
+    assert_eq!(window_of(&app, settled), None);
+    assert_eq!(count(&fx, "dispositions"), 0);
+
+    // `DiscardUntouched`, as the app's window closes: the untouched blank
+    // tab and its pane go; the drafted one and the asked-for one stay.
+    let (_, _, open) = blank_tab(&mut app);
+    let kept = app.act(Action::DiscardUntouched {});
+    assert!(matches!(kept, ActResult::Done { .. }), "{kept:?}");
+    assert!(app.summary(ix, open).is_none());
+    assert_eq!(window_of(&app, open), None);
+    assert!(stored(&fx, drafted) && stored(&fx, asked));
+
+    // Leftovers from before: sessions with no record of how they were
+    // made count as blank tabs. On start the untouched ones no pane shows
+    // or that are settled go; a shown one, a drafted one and one that was
+    // sent a prompt stay.
+    let (_, _, shown) = blank_tab(&mut app);
+    let settled = new_session(&mut app, &fx.worktree);
+    let result = app.act(Action::Settle { session: settled });
+    assert!(
+        matches!(result, ActResult::Done { created: None, .. }),
+        "{result:?}"
+    );
+    let prompted = new_session(&mut app, &fx.worktree);
+    let sent = app.act(Action::Send {
+        session: prompted,
+        text: "hi".into(),
+        attachments: Vec::new(),
+        mode: chasm_protocol::SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    });
+    assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    drop(app);
+    fx.live.kill9();
+    fx.live
+        .env
+        .db()
+        .execute("UPDATE sessions SET discardable = 1", [])
+        .unwrap();
+    fx.live.start();
+    let (mut app, _) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, ix).is_some());
+    assert!(!stored(&fx, asked), "an untouched session in no pane");
+    assert!(!stored(&fx, settled), "an untouched settled session");
+    assert!(!dir(&fx, asked).exists());
+    for kept in [shown, drafted, prompted] {
+        assert!(stored(&fx, kept), "{kept}");
+        assert!(app.summary(ix, kept).is_some(), "{kept}");
+    }
+    assert!(app.summary(ix, asked).is_none());
+    assert!(app.summary(ix, settled).is_none());
+}

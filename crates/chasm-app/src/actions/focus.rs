@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use chasm_model::{ActionId, SessionId};
-use chasm_protocol::{ActResult, Action, Rejection, SnoozeUntil};
+use chasm_protocol::{ActResult, Action, Created, Rejection, SnoozeUntil};
 
 use super::draft::{Readiness, describe};
 
@@ -251,6 +251,16 @@ impl FocusActions {
             (FocusOp::Snooze(_), ActResult::Done { .. }) => {
                 self.undo = Some(offer(Undo::Snooze(id)));
             }
+            // A blank tab's untouched session went instead: nothing to undo.
+            (
+                FocusOp::Settle,
+                ActResult::Done {
+                    created: Some(Created::Discarded {}),
+                    ..
+                },
+            ) => {
+                self.undo.take_if(|o| o.session == session);
+            }
             (FocusOp::Settle, ActResult::Done { .. }) => {
                 self.undo = Some(offer(Undo::Settle(id)));
             }
@@ -285,6 +295,15 @@ impl FocusActions {
                     ));
                 }
             }
+            // A blank tab's untouched session that closing its pane
+            // discarded meanwhile, as closing a project does: there is
+            // nothing left to settle.
+            (
+                FocusOp::Settle,
+                ActResult::Rejected {
+                    reason: Rejection::NotFound {},
+                },
+            ) => {}
             (op, ActResult::Rejected { reason }) => {
                 let why = match (op, reason) {
                     (FocusOp::Restore, Rejection::AlreadyResolved {}) => {
@@ -375,6 +394,27 @@ mod tests {
         f.start(sid(2), "b".into(), FocusOp::Wake);
         advance(&mut f, &mut sent, Readiness::Waiting);
         assert_eq!(sent.0[1].1, Action::Wake { session: sid(2) });
+    }
+
+    #[test]
+    fn a_settle_that_discarded_offers_no_undo() {
+        let mut f = FocusActions::default();
+        let mut sent = Sent::default();
+        f.start(sid(1), "a".into(), FocusOp::Settle);
+        advance(&mut f, &mut sent, Readiness::Ready);
+        let discarded = ActResult::Done {
+            created: Some(Created::Discarded {}),
+            draft_rev: None,
+        };
+        assert!(f.acked(sent.last(), &discarded, Instant::now()));
+        assert_eq!(f.undo_offer(), None);
+        assert!(!f.is_pending(sid(1)));
+        // Gone already, its pane closed: nothing to tell.
+        f.start(sid(1), "a".into(), FocusOp::Settle);
+        advance(&mut f, &mut sent, Readiness::Ready);
+        let gone = rejected(Rejection::NotFound {});
+        assert!(f.acked(sent.last(), &gone, Instant::now()));
+        assert_eq!(f.notice(), None);
     }
 
     #[test]

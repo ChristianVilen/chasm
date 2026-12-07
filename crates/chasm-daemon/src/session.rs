@@ -286,6 +286,18 @@ impl Engine {
         !pty && !registered()
     }
 
+    /// Forgets `session`, whose rows are deleted: its directory goes, so
+    /// it no longer [exists](Self::exists), and its actor stops.
+    pub(crate) fn discarded(&self, session: &str) {
+        let dir = (self.paths.data_dir.join(chasm_run::SESSIONS_DIR)).join(session);
+        if let Err(e) = std::fs::remove_dir_all(&dir)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("chasmd: cannot remove {}: {e}", dir.display());
+        }
+        self.actors.lock().unwrap().remove(session);
+    }
+
     /// Sends `msg` to the session's actor if one is running.
     fn tell(&self, session: &str, msg: Msg) -> bool {
         let actors = self.actors.lock().unwrap();

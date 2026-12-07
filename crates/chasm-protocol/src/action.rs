@@ -319,7 +319,9 @@ pub enum Action {
     /// takes no prompts, until it is restored; its transcript, draft and
     /// seen mark stay. Rejected as `Busy` while a turn runs, a request is
     /// open or a prompt is queued or on its way, and as `Settled` if it is
-    /// settled already.
+    /// settled already. A blank tab's session that was never sent anything
+    /// and holds no draft goes instead, as closing its pane makes it go:
+    /// the result is [`Created::Discarded`].
     Settle { session: SessionId },
     /// Restores the session the `Settle` action `settle` settled, if it is
     /// still settled by it: rejected as `AlreadyResolved` once a restore or
@@ -328,6 +330,10 @@ pub enum Action {
         session: SessionId,
         settle: ActionId,
     },
+    /// Discards every blank tab's session that was never sent anything and
+    /// holds no draft, with the pane showing it, as closing that pane
+    /// would. The app sends it as its window closes.
+    DiscardUntouched {},
     /// Restores a settled session, in no pane, once its run has stopped:
     /// until then rejected as `StopPending`. Nothing is started or sent
     /// again; its draft is as it was. Rejected as `AlreadyResolved` for a
@@ -489,6 +495,9 @@ pub enum Created {
         pane: PaneId,
         resource: Placed,
     },
+    /// A `Settle`'s session went instead: a blank tab's, never sent
+    /// anything and with no draft. There is nothing to undo.
+    Discarded {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

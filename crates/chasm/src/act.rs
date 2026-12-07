@@ -269,7 +269,8 @@ enum Command {
         snooze: ActionId,
     },
     /// Archive a session: close its pane and stop its run, keeping its
-    /// transcript and draft
+    /// transcript and draft. A blank tab's session that was never sent
+    /// anything and holds no draft is discarded instead
     Settle { session: SessionId },
     /// Restore the session a settle action settled, if nothing ended it
     /// since

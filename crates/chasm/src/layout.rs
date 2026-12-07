@@ -67,7 +67,9 @@ struct ResourceKind {
     /// A new shell
     #[arg(long)]
     new_shell: bool,
-    /// A new agent session; its first run starts on its first send
+    /// A new agent session, as a blank tab: its first run starts on its
+    /// first send, and closing its pane before it was sent anything or
+    /// holds a draft discards it
     #[arg(long)]
     new_agent: bool,
 }
@@ -135,7 +137,8 @@ enum Command {
         before: bool,
     },
     /// Close a tab, or one pane of it: the shells shown end, sessions
-    /// keep running in no pane
+    /// keep running in no pane, except a blank tab's that was never sent
+    /// anything and holds no draft, which is discarded
     Close {
         #[command(flatten)]
         edit: Edit,

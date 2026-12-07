@@ -35,9 +35,10 @@
 //!
 //! Closing a pane or tab closes the terminals it showed, in the same
 //! transaction, and leaves their runs to end once it commits; a session it
-//! showed keeps running, with its draft, in no pane. `CloseTerminal`
-//! removes the terminal's pane ([`unbind`]), as does a terminal closing
-//! because its run exited by itself
+//! showed keeps running, with its draft, in no pane, unless it is a blank
+//! tab's untouched session, which goes ([`crate::discard`]).
+//! `CloseTerminal` removes the terminal's pane ([`unbind`]), as does a
+//! terminal closing because its run exited by itself
 //! ([`record_end`](crate::terminal::record_end)).
 //!
 //! Every write keeps the whole `Workspace` snapshot, layouts, selection and
@@ -580,8 +581,8 @@ fn done(created: Option<Created>) -> ActResult {
 /// `resolved` is the worktree [`resolves`] names, as git lists it, `owner`
 /// the [`owner_of`] the session [`shows_agent`] names, and `fresh` what
 /// [`prepare`] readied. The runs to start or end once it commits go to
-/// `effects`. A rejection may leave rows written: the caller rolls them
-/// back.
+/// `effects`, the sessions a close discarded to `discarded`. A rejection
+/// may leave rows written: the caller rolls them back.
 pub(crate) fn decide(
     tx: &Connection,
     action: &LayoutAction,
@@ -589,6 +590,7 @@ pub(crate) fn decide(
     owner: Option<&WorktreeRef>,
     fresh: Option<Result<Fresh, Rejection>>,
     effects: &mut Vec<terminal::Effect>,
+    discarded: &mut Vec<SessionId>,
 ) -> rusqlite::Result<ActResult> {
     // The record's key: the worktree as git lists it when it was looked up.
     let key = |w: &WorktreeRef| match resolved {
@@ -739,12 +741,12 @@ pub(crate) fn decide(
             window,
             pane,
         } => edit(tx, target, |l| match l.close_pane(*window, *pane) {
-            Ok(binding) => end(tx, &[binding], effects).map(|()| Ok(None)),
+            Ok(binding) => end(tx, &[binding], effects, discarded).map(|()| Ok(None)),
             Err(e) => Ok(Err(layout_rejection(e))),
         }),
         LayoutAction::CloseTab { target, window } => {
             edit(tx, target, |l| match l.close_window(*window) {
-                Ok(bindings) => end(tx, &bindings, effects).map(|()| Ok(None)),
+                Ok(bindings) => end(tx, &bindings, effects, discarded).map(|()| Ok(None)),
                 Err(e) => Ok(Err(layout_rejection(e))),
             })
         }
@@ -765,6 +767,7 @@ fn create(
             Err(reason) => return Ok(Err(reason)),
             Ok(Fresh::Agent(session, cwd, harness, ask_approvals)) => {
                 crate::command::insert_session(tx, session, &cwd, harness, ask_approvals, now)?;
+                crate::discard::mark(tx, session)?;
                 (Binding::Agent { session }, Placed::Agent { session })
             }
             Ok(Fresh::Terminal(cwd, command, remain)) => {
@@ -821,17 +824,26 @@ fn place(layout: &mut WorktreeLayout, at: &Placement, binding: Binding, placed: 
         .map_err(layout_rejection)
 }
 
-/// Closes the terminals of `bindings`, panes just removed; their sessions
+/// Closes the terminals of `bindings`, panes just removed, and discards
+/// their untouched blank sessions ([`crate::discard`]); other sessions
 /// stay as they are.
 fn end(
     tx: &Connection,
     bindings: &[Binding],
     effects: &mut Vec<terminal::Effect>,
+    discarded: &mut Vec<SessionId>,
 ) -> rusqlite::Result<()> {
     let now = now_ms();
     for binding in bindings {
-        if let Binding::Terminal { terminal } = binding {
-            terminal::mark_closed(tx, *terminal, now, effects)?;
+        match binding {
+            Binding::Terminal { terminal } => {
+                terminal::mark_closed(tx, *terminal, now, effects)?;
+            }
+            Binding::Agent { session } => {
+                if crate::discard::discard(tx, *session)? {
+                    discarded.push(*session);
+                }
+            }
         }
     }
     Ok(())
@@ -1361,6 +1373,21 @@ mod tests {
             Some(&worktree("/w")),
             None,
             &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .unwrap()
+    }
+
+    /// Decides `action`, which creates and shows nothing.
+    fn decided(conn: &Connection, action: &LayoutAction) -> ActResult {
+        decide(
+            conn,
+            action,
+            None,
+            None,
+            None,
+            &mut Vec::new(),
+            &mut Vec::new(),
         )
         .unwrap()
     }
@@ -1416,7 +1443,7 @@ mod tests {
             zoomed: true,
         };
         assert_eq!(
-            reason(decide(&conn, &stale, None, None, None, &mut Vec::new()).unwrap()),
+            reason(decided(&conn, &stale)),
             Rejection::LayoutConflict { current: None }
         );
         let (_, p2) = placed(&place(
@@ -1475,11 +1502,11 @@ mod tests {
         };
         let gone = DividerId(ulid::Ulid::generate());
         assert_eq!(
-            reason(decide(&conn, &ratio(2, gone), None, None, None, &mut Vec::new()).unwrap()),
+            reason(decided(&conn, &ratio(2, gone))),
             Rejection::NotFound {}
         );
         assert_eq!(
-            reason(decide(&conn, &ratio(1, gone), None, None, None, &mut Vec::new()).unwrap()),
+            reason(decided(&conn, &ratio(1, gone))),
             Rejection::LayoutConflict {
                 current: Some(LayoutRev(2))
             }
@@ -1489,10 +1516,7 @@ mod tests {
             target: target("/w", Some(2)),
             window: w,
         };
-        assert!(matches!(
-            decide(&conn, &select, None, None, None, &mut Vec::new()).unwrap(),
-            ActResult::Done { .. }
-        ));
+        assert!(matches!(decided(&conn, &select), ActResult::Done { .. }));
         assert_eq!(
             stored(&conn, &worktree("/w")).unwrap().layout.unwrap().rev,
             LayoutRev(2)
@@ -1540,10 +1564,7 @@ mod tests {
             },
             at: tab(),
         };
-        assert_eq!(
-            reason(decide(&conn, &other, None, None, None, &mut Vec::new()).unwrap()),
-            Rejection::NotFound {}
-        );
+        assert_eq!(reason(decided(&conn, &other)), Rejection::NotFound {});
     }
 
     #[test]
@@ -1561,7 +1582,17 @@ mod tests {
             .unwrap();
         let mut effects = Vec::new();
         let act = |action: LayoutAction, effects: &mut Vec<terminal::Effect>| {
-            decide(&conn, &action, None, Some(&worktree("/w")), None, effects).unwrap()
+            let discarded = &mut Vec::new();
+            decide(
+                &conn,
+                &action,
+                None,
+                Some(&worktree("/w")),
+                None,
+                effects,
+                discarded,
+            )
+            .unwrap()
         };
         let (w, p) = placed(&place(
             &conn,
@@ -1717,9 +1748,6 @@ mod tests {
             worktree: worktree("/a"),
             base_rev: None,
         };
-        assert_eq!(
-            reason(decide(&conn, &select, None, None, None, &mut Vec::new()).unwrap()),
-            Rejection::LayoutLimit {}
-        );
+        assert_eq!(reason(decided(&conn, &select)), Rejection::LayoutLimit {});
     }
 }

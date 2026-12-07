@@ -396,6 +396,8 @@ impl Shell {
                 this.actions_shown = shown;
                 cx.notify();
             }
+            // A close waiting on a draft goes once it is saved.
+            this.send_layout(cx);
         })
         .detach();
         cx.observe(index.cell(), |this, _, cx| this.index_changed(cx))
@@ -905,11 +907,32 @@ impl Shell {
     }
 
     /// Sends the layout edits that can go now, against the current view.
+    /// A close goes once the drafts of the agents it closes are saved, so
+    /// chasmd discards a blank tab's session only if it holds no draft.
     fn send_layout(&mut self, cx: &mut Context<Self>) {
-        let ready = match self.hub.read(cx).view(&self.workspace) {
-            Some((View::Workspace(view), true)) => self.ops.ready(view),
+        let closing = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), true)) => self.ops.closing(view),
             _ => return,
         };
+        let actions = Actions::global(cx);
+        if !closing.is_empty() {
+            actions.update(cx, |actions, cx| {
+                for session in closing {
+                    actions.flush(session, cx);
+                }
+            });
+        }
+        let ready = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), true)) => {
+                let actions = actions.read(cx);
+                self.ops.ready(view, |s| actions.readiness(s))
+            }
+            _ => return,
+        };
+        if let Some(why) = self.ops.take_blocked() {
+            self.notice = Some(format!("It stays open: {why}."));
+            cx.notify();
+        }
         if self.ops.take_outdated() > 0 {
             self.notice = Some("The tab changed before it closed, so it stays open.".to_owned());
             cx.notify();

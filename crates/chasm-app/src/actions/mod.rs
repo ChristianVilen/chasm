@@ -93,6 +93,9 @@ pub struct Actions {
     timer: Option<Task<()>>,
     /// The window is closing once drafts are saved.
     closing: bool,
+    /// While the window closes, the `DiscardUntouched` sent, until its
+    /// result is in (`Some(None)`).
+    discarding: Option<Option<ActionId>>,
     /// Why closing was held for drafts chasmd may not have; closing again
     /// discards them.
     close_held: Option<String>,
@@ -134,6 +137,7 @@ impl Actions {
                 seen: HashMap::new(),
                 timer: None,
                 closing: false,
+                discarding: None,
                 close_held: None,
                 focus: FocusActions::default(),
                 undo_timer: None,
@@ -327,6 +331,15 @@ impl Actions {
         self.imports.contains_key(&session)
     }
 
+    /// Whether chasmd has the session's draft as the composer shows it,
+    /// with what pastes or drops into it are still reading.
+    pub fn readiness(&self, session: SessionId) -> Readiness {
+        if self.importing(session) {
+            return Readiness::Waiting;
+        }
+        (self.drafts.get(&session)).map_or(Readiness::Ready, DraftMachine::readiness)
+    }
+
     /// The draft `Live` published for the session.
     pub fn live_draft(&mut self, session: SessionId, draft: &Draft, cx: &mut Context<Self>) {
         let shown = |a: &Self| {
@@ -449,16 +462,14 @@ impl Actions {
     /// go.
     fn advance_focus(&mut self, cx: &mut Context<Self>) {
         let (connected, can_act) = (self.connected(cx), self.can_act(cx));
-        let drafts = &self.drafts;
         let hub = self.hub.clone();
+        let readiness: Vec<_> = (self.focus.waiting())
+            .map(|s| (s, self.readiness(s)))
+            .collect();
         let changed = self.focus.advance(
             connected,
             can_act,
-            |s| {
-                drafts
-                    .get(&s)
-                    .map_or(Readiness::Ready, DraftMachine::readiness)
-            },
+            |s| (readiness.iter().find(|(r, _)| *r == s)).map_or(Readiness::Ready, |(_, r)| *r),
             &mut |action| hub.update(cx, |hub, _| hub.act(action)),
         );
         if changed {
@@ -614,6 +625,10 @@ impl Actions {
     }
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        if let Some(sent) = self.discarding.as_mut().filter(|d| **d == Some(acked.id)) {
+            *sent = None;
+            return;
+        }
         let now = Instant::now();
         let offer = self.focus.undo_offer().map(|o| (o.undo, o.expires));
         if self.focus.acked(acked.id, &acked.result, now) {
@@ -730,6 +745,30 @@ impl Actions {
         false
     }
 
+    /// Where closing the window stands; whether it is done waiting. Once
+    /// the drafts are saved, chasmd discards the blank tabs they don't keep
+    /// (`DiscardUntouched`), as closing each would; the window goes once
+    /// that is done.
+    fn close_step(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.connected(cx) {
+            return true;
+        }
+        let settled = self.settled() && self.imports.is_empty();
+        match self.discarding {
+            Some(Some(_)) => false,
+            Some(None) => true,
+            // A draft chasmd may not have holds the window; nothing goes.
+            None if settled && self.unsaved() > 0 && self.close_held.is_none() => true,
+            // Closing again discards what isn't saved.
+            None if settled || self.close_held.is_some() => {
+                let id = (self.hub).update(cx, |hub, _| hub.act(Action::DiscardUntouched {}));
+                self.discarding = Some(Some(id));
+                false
+            }
+            None => false,
+        }
+    }
+
     /// Asked before the window closes: saves the drafts first, closing the
     /// window once they are saved or [`CLOSE_WAIT`] passes. A draft chasmd
     /// may not have then, whether chasmd is away, the save is slow or a
@@ -743,17 +782,17 @@ impl Actions {
                 return false;
             }
             this.flush_all(cx);
-            if this.settled() || !this.connected(cx) {
+            if !this.connected(cx) {
                 return this.may_close(cx);
             }
             this.closing = true;
             cx.spawn(async move |this, cx| {
                 let deadline = Instant::now() + CLOSE_WAIT;
                 while Instant::now() < deadline {
-                    let settled = this
-                        .update(cx, |this, cx| this.settled() || !this.connected(cx))
+                    let done = this
+                        .update(cx, |this, cx| this.close_step(cx))
                         .unwrap_or(true);
-                    if settled {
+                    if done {
                         break;
                     }
                     cx.background_executor()
@@ -763,6 +802,7 @@ impl Actions {
                 let close = this
                     .update(cx, |this, cx| {
                         this.closing = false;
+                        this.discarding = None;
                         cx.notify();
                         this.may_close(cx)
                     })

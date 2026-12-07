@@ -955,7 +955,9 @@ pub enum LayoutAction {
         session: SessionId,
     },
     /// Removes the pane; a terminal it showed ends, an agent session keeps
-    /// running with its draft.
+    /// running with its draft. A session placed as a new agent
+    /// ([`PlaceResource::Agent`]) that was never sent anything and holds
+    /// no draft goes with it.
     ClosePane {
         target: LayoutTarget,
         window: WindowId,
@@ -1013,7 +1015,8 @@ pub enum LayoutAction {
 /// What a `Place` shows: a resource it creates, or one that exists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaceResource {
-    /// A new agent session.
+    /// A new agent session: a blank tab's, which goes, if it was never sent
+    /// anything and holds no draft, once its pane closes or it is settled.
     Agent {
         /// Where it runs; the worktree's root without one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
