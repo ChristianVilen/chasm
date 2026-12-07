@@ -318,8 +318,8 @@ reapable() {
 }
 
 # Whether executable $1 may be one of channel $2's processes: a chasm
-# binary built in a chasm worktree, or one under /tmp in a directory of the
-# channel's.
+# binary built in a chasm worktree (also from mbx's cache, which its
+# `target` links to), or one under /tmp in a directory of the channel's.
 # The fixture that demo channel $1's pointer names, if any.
 pointer_fixture() {
   local fixture
@@ -336,6 +336,7 @@ chasm_exe() {
   [[ -f "${exe%/*}/$stage_mark" && "$(<"${exe%/*}/$stage_mark")" == "$channel" ]] && return 0
   fixture="$(pointer_fixture "$channel")" && [[ "$exe" == "$fixture/bin/${exe##*/}" ]] && return 0
   [[ "$exe" == */chasm__worktrees/*/target/* ]] && return 0
+  mbx_home "$exe" >/dev/null || mbx_gone "$exe" && return 0
   [[ "$exe" == /tmp/* || "$exe" == /private/tmp/* ]] || return 1
   [[ "$exe" == */"$channel"/* ]] && return 0
   # The soak's copies, in /private/tmp/chasm-soak.XXXXXX for soak-xxxxxx.
@@ -344,6 +345,29 @@ chasm_exe() {
   dir=${dir%%/*}
   [[ "$dir" == chasm-soak.* &&
     "soak-$(tr '[:upper:]' '[:lower:]' <<<"${dir#chasm-soak.}")" == "$channel" ]]
+}
+
+# For executable $1 in a target directory mbx manages (a checkout's
+# `target` links to <cache>/mbx/targets/vN/<key>/, and a process runs from
+# there), prints the chasm checkout that mbx's record of the directory
+# names. Fails for any other executable, for another project's directory,
+# and once mbx has removed the record.
+mbx_home() {
+  local workspace
+  [[ "$1" =~ ^(.*/mbx/targets/v[0-9]+/[0-9a-f]{64})/ && -f "${BASH_REMATCH[1]}.json" ]] ||
+    return 1
+  workspace="$(sed -nE 's/.*"workspace_root"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' \
+    "${BASH_REMATCH[1]}.json")"
+  [[ "$workspace" == */chasm__worktrees/* || "$workspace" == "${worktrees%__worktrees}" ]] &&
+    printf '%s' "$workspace"
+}
+
+# Whether executable $1 is in a target directory that mbx has removed with
+# its record: whose checkout it was is unknown, and mbx also removes a live
+# checkout's unused target, so it proves nothing about the channel.
+mbx_gone() {
+  [[ "$1" =~ ^(.*/mbx/targets/v[0-9]+/[0-9a-f]{64})/ &&
+    ! -e "${BASH_REMATCH[1]}" && ! -e "${BASH_REMATCH[1]}.json" ]]
 }
 
 # Whether pid $1's environment or arguments name channel $2.
@@ -532,7 +556,7 @@ checkouts="$(dirname "${worktrees%__worktrees}")"
 # or soak directory it belongs to is gone, or one of its processes runs
 # a deleted executable.
 leftover() {
-  local channel=$1 owner="" fixture="" key value name dir found role pid exe
+  local channel=$1 owner="" fixture="" key value name dir found stranded role pid exe
   # A test's channel names its process's pid first among its numbers
   # (test-gd-<pid>-<n>): it is left over once that process is gone, and
   # never otherwise.
@@ -562,18 +586,24 @@ leftover() {
     done
     $found || { echo "its soak directory is gone" && return; }
   fi
-  found=false
+  found=false stranded=true
   # Not the executable itself: a build replaces it.
   [[ -z "${named_channels:-}" || "$named_channels" == *" $channel "* ]] &&
     while read -r role pid; do
     found=true
     exe="$(exe_of "$pid")" || continue
-    dir="$(exe_home "$exe")" || continue
-    [[ ! -d "$dir" ]] && echo "$role $pid runs from $dir, which is gone" && return
+    dir="$(exe_home "$exe")" &&
+      [[ ! -d "$dir" ]] && echo "$role $pid runs from $dir, which is gone" && return
+    [[ "$chasm_bins" != *" ${exe##*/} "* ]] || mbx_gone "$exe" || stranded=false
   done < <(channel_pids "$channel")
-  # A demo's runtime directory, with no data directory and nothing running.
-  [[ "$channel" == demo-* && $found == false && ! -e "$data_root/$channel" ]] &&
-    echo "only its runtime directory is left" && return
+  # A demo without its data directory, which a live demo always has: its
+  # runtime directory with nothing running, or chasm processes that all run
+  # from targets mbx has removed since.
+  if [[ "$channel" == demo-* && ! -e "$data_root/$channel" ]]; then
+    $found || { echo "only its runtime directory is left" && return; }
+    $stranded && echo "its data directory is gone and it runs from targets mbx removed" &&
+      return
+  fi
   return 1
 }
 
@@ -600,10 +630,13 @@ test_owner() {
 
 # Prints the worktree or /tmp directory that executable $1 was put in.
 exe_home() {
+  local home
   if [[ -f "${1%/*}/$stage_mark" ]]; then
     printf '%s' "${1%/bin/*}"
   elif [[ "$1" =~ ^(.*/chasm__worktrees/[^/]+)/target/ ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
+  elif home="$(mbx_home "$1")"; then
+    printf '%s' "$home"
   elif [[ "$1" =~ ^(/private/tmp/[^/]+)/ || "$1" =~ ^(/tmp/[^/]+)/ ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
   else
