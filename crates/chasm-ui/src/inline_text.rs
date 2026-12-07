@@ -29,6 +29,7 @@ use crate::selectable::Select;
 pub struct InlineText {
     segments: Vec<Segment>,
     blank_line: Option<Pixels>,
+    hanging: Pixels,
     select: Option<Select>,
     marks: Option<Rc<MarkHandlers>>,
     trailing: Option<Trailing>,
@@ -157,6 +158,7 @@ impl InlineText {
         Self {
             segments,
             blank_line: None,
+            hanging: px(0.),
             select: None,
             marks: None,
             trailing: None,
@@ -229,6 +231,13 @@ impl InlineText {
             })
     }
 
+    /// How far in a line wrapped onto the next starts; lines after a
+    /// line break start at the left.
+    pub fn hanging(mut self, indent: Pixels) -> Self {
+        self.hanging = indent;
+        self
+    }
+
     /// Height of an empty line; by default a full line.
     pub fn blank_line(mut self, height: Option<Pixels>) -> Self {
         self.blank_line = height;
@@ -249,6 +258,8 @@ struct Shaped {
     align: TextAlign,
     /// Lines only break at `\n`.
     nowrap: bool,
+    /// Where a wrapped line's continuation starts.
+    hanging: Pixels,
     /// How far past its line the ink of a piece can reach: scaled text,
     /// and a chip's padding, border and icon.
     reach: Pixels,
@@ -306,7 +317,9 @@ impl Element for InlineText {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let shaped = Rc::new(shape(&self.segments, self.blank_line, window, cx));
+        let mut shaped = shape(&self.segments, self.blank_line, window, cx);
+        shaped.hanging = self.hanging;
+        let shaped = Rc::new(shaped);
         let laid = self.laid.clone();
         let trailing = self.trailing.as_ref().map(|t| (t.gap, t.size.width));
         let layout_id =
@@ -1016,6 +1029,7 @@ fn shape(
         blank_line: blank_line.unwrap_or(line_height),
         align: style.text_align,
         nowrap: style.white_space == WhiteSpace::Nowrap,
+        hanging: px(0.),
         reach,
     }
 }
@@ -1035,7 +1049,7 @@ fn break_lines(shaped: &Shaped, wrap: Option<Pixels>, cut: bool) -> Vec<Line> {
     if shaped.nowrap {
         return unwrapped_lines(&items, shaped.trailing_breaks);
     }
-    layout_lines(&items, shaped.trailing_breaks, wrap, cut)
+    layout_hanging(&items, shaped.trailing_breaks, wrap, cut, shaped.hanging)
 }
 
 /// The lines [`layout_lines`] gives without a wrap width, with each item
@@ -1159,12 +1173,28 @@ type Word = Vec<(usize, Range<usize>)>;
 
 /// Breaks `items` into lines at most `wrap` wide. With `cut`, a word wider
 /// than a line is cut between characters.
+#[cfg(test)]
 fn layout_lines(
     items: &[Item],
     trailing_breaks: usize,
     wrap: Option<Pixels>,
     cut: bool,
 ) -> Vec<Line> {
+    layout_hanging(items, trailing_breaks, wrap, cut, px(0.))
+}
+
+/// Breaks `items` into lines at most `wrap` wide, a line wrapped onto the
+/// next continuing `hanging` in. With `cut`, a word wider than a line is
+/// cut between characters.
+fn layout_hanging(
+    items: &[Item],
+    trailing_breaks: usize,
+    wrap: Option<Pixels>,
+    cut: bool,
+    hanging: Pixels,
+) -> Vec<Line> {
+    // Past the width of a line, the indent would leave no room.
+    let hanging = wrap.map_or(px(0.), |wrap| hanging.min(wrap / 2.));
     let mut lines = vec![Line::default()];
     let mut x = px(0.);
     for word in words(items) {
@@ -1179,16 +1209,25 @@ fn layout_lines(
         let fits = wrap.is_none_or(|wrap| x + width - hang <= wrap);
         if !fits && !lines.last().unwrap().frags.is_empty() {
             lines.push(Line::default());
-            x = px(0.);
+            x = hanging;
         }
         let parts = match wrap {
-            Some(wrap) if cut && width - hang > wrap => cut_word(items, word, wrap),
+            // Cut where it runs past the line it starts on, then past each
+            // line it continues on, those `hanging` in.
+            Some(wrap) if cut && x + width - hang > wrap => {
+                let mut parts = cut_word(items, word, wrap - x);
+                if parts.len() > 1 {
+                    let rest: Word = parts.drain(1..).flatten().collect();
+                    parts.extend(cut_word(items, rest, wrap - hanging));
+                }
+                parts
+            }
             _ => vec![word],
         };
         for (ix, part) in parts.into_iter().enumerate() {
             if ix > 0 {
                 lines.push(Line::default());
-                x = px(0.);
+                x = hanging;
             }
             let (_, hang) = measure(items, &part);
             let line = lines.last_mut().unwrap();
@@ -1725,6 +1764,32 @@ mod tests {
         assert_eq!(texts(&items, &lines), ["one two ", "three-", "four five"]);
         // The trailing space hangs past the line end.
         assert_eq!(lines[0].width, px(7.));
+    }
+
+    #[test]
+    fn wrapped_lines_hang_in_and_lines_after_a_break_do_not() {
+        let items = [item("one two three"), {
+            let mut next = item("four five six");
+            next.breaks = 1;
+            next
+        }];
+        let lines = layout_hanging(&items, 0, Some(px(9.)), true, px(2.));
+        assert_eq!(
+            texts(&items, &lines),
+            ["one two ", "three", "four five ", "six"]
+        );
+        let starts: Vec<Pixels> = lines.iter().map(|l| l.frags[0].x).collect();
+        assert_eq!(starts, [px(0.), px(2.), px(0.), px(2.)]);
+        // A word too long for a line fills it, then is cut to fit the room
+        // past the indent.
+        let items = [item("abcdefghij")];
+        let lines = layout_hanging(&items, 0, Some(px(6.)), true, px(2.));
+        assert_eq!(texts(&items, &lines), ["abcdef", "ghij"]);
+        assert!(lines.iter().all(|l| l.width <= px(6.)));
+        // One that fits the rest of its line stays whole on it.
+        let items = [item("aa bbbbbbb")];
+        let lines = layout_hanging(&items, 0, Some(px(10.)), true, px(4.));
+        assert_eq!(texts(&items, &lines), ["aa bbbbbbb"]);
     }
 
     #[test]
