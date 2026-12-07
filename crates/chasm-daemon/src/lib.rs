@@ -140,6 +140,8 @@ pub struct Shared {
     history: history::History,
     /// The config file's settings in force.
     pub(crate) settings: config::Settings,
+    /// Where changes fetches run, a few at a time.
+    pub(crate) changes: Arc<changes::Pool>,
 }
 
 #[derive(Default)]
@@ -264,6 +266,7 @@ impl Daemon {
             stops: OnceLock::new(),
             history,
             settings,
+            changes: Arc::default(),
         });
         let publisher =
             Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;

@@ -663,21 +663,17 @@ fn handle(
             req,
             what: what @ (FetchReq::Changes { .. } | FetchReq::ChangedFile { .. }),
         } => {
-            // Reads git: off the connection's thread.
-            let (shared, failed, conn) = (shared.clone(), conn.clone(), conn.clone());
-            let spawned = std::thread::Builder::new()
-                .name("chasmd-changes".into())
-                .spawn(move || {
-                    let body = crate::changes::fetch(&shared, &what);
-                    conn.push_global(ServerMsg::FetchResult { req, body });
-                });
-            if let Err(e) = spawned {
-                eprintln!("chasmd: cannot answer a changes fetch: {e}");
-                let body = Err(FetchError::Internal {
-                    message: e.to_string(),
-                });
-                failed.push_global(ServerMsg::FetchResult { req, body });
-            }
+            // Reads git: on the changes pool, off the connection's thread.
+            let deadline = crate::changes::deadline();
+            let (job_shared, conn) = (shared.clone(), conn.clone());
+            shared.changes.submit(Box::new(move || {
+                // A client gone needs no answer.
+                if conn.is_closed() {
+                    return;
+                }
+                let body = crate::changes::fetch(&job_shared, &what, deadline);
+                conn.push_global(ServerMsg::FetchResult { req, body });
+            }));
         }
         ClientMsg::Fetch {
             req,

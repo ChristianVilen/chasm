@@ -9,11 +9,15 @@
 //! timeline. A turn whose next turn has no checkpoint has no end, so its
 //! changes can't be shown rather than run on into the next turn's.
 //!
-//! git runs on the caller's thread, which isn't one of chasmd's own, after
-//! the database is read. One deadline covers the whole request: the
-//! catalog load that finds the worktree, the checkpoints and the diff.
+//! Fetches run on a [`Pool`] of at most [`WORKERS`] threads shared by
+//! every client, the rest waiting their turn; git runs after the database
+//! is read. One deadline, started when the request arrives, covers the
+//! whole of it: its wait, the catalog load that finds the worktree, the
+//! checkpoints and the diff.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::changes::{self, End, Patch};
@@ -34,11 +38,89 @@ const DEADLINE: Duration = Duration::from_secs(20);
 /// stay well under a frame.
 const LIST_PATH_BYTES: usize = 2 << 20;
 
-/// Answers `Changes` and `ChangedFile`. Reads git, so on a thread of the
-/// caller's.
-pub(crate) fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> {
+/// Fetches run at once, across all clients.
+pub(crate) const WORKERS: usize = 4;
+
+/// A job of the pool.
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Runs jobs on at most [`WORKERS`] threads, in the order given. A thread
+/// starts when a job finds fewer running and ends once none waits.
+#[derive(Default)]
+pub(crate) struct Pool {
+    state: Mutex<PoolState>,
+}
+
+#[derive(Default)]
+struct PoolState {
+    waiting: VecDeque<Job>,
+    running: usize,
+}
+
+impl Pool {
+    pub(crate) fn submit(self: &std::sync::Arc<Self>, job: Job) {
+        let mut state = self.state.lock().unwrap();
+        state.waiting.push_back(job);
+        if state.running >= WORKERS {
+            return;
+        }
+        state.running += 1;
+        drop(state);
+        let pool = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("chasmd-changes".into())
+            .spawn(move || pool.work());
+        if let Err(e) = spawned {
+            eprintln!("chasmd: cannot start a changes worker: {e}");
+            // A running worker, if any, takes the job; else it runs here.
+            let mut state = self.state.lock().unwrap();
+            state.running -= 1;
+            if state.running == 0 {
+                let jobs: Vec<Job> = state.waiting.drain(..).collect();
+                drop(state);
+                jobs.into_iter().for_each(|job| job());
+            }
+        }
+    }
+
+    fn work(&self) {
+        loop {
+            let job = {
+                let mut state = self.state.lock().unwrap();
+                match state.waiting.pop_front() {
+                    Some(job) => job,
+                    None => {
+                        state.running -= 1;
+                        return;
+                    }
+                }
+            };
+            // A job that panics loses its answer, not the worker.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
+                eprintln!("chasmd: a changes fetch panicked");
+            }
+        }
+    }
+}
+
+/// The deadline of a request arriving now.
+pub(crate) fn deadline() -> Instant {
+    Instant::now() + DEADLINE
+}
+
+/// Answers `Changes` and `ChangedFile` by `deadline`. Reads git, so on a
+/// thread of the [`Pool`]'s.
+pub(crate) fn fetch(
+    shared: &Shared,
+    what: &FetchReq,
+    deadline: Instant,
+) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
-    let deadline = Instant::now() + DEADLINE;
+    if Instant::now() >= deadline {
+        return Err(internal(
+            "chasmd was too busy to read the changes in time".into(),
+        ));
+    }
     let tools = crate::worktree::tools().map_err(internal)?;
     match what {
         FetchReq::Changes {
@@ -313,7 +395,60 @@ fn same(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::plain;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier, mpsc};
+
+    use super::{Pool, WORKERS, plain};
+
+    /// However many jobs are given at once, no more than [`WORKERS`] run
+    /// together, and every one runs.
+    #[test]
+    fn the_pool_runs_every_job_but_only_so_many_at_once() {
+        let pool = Arc::new(Pool::default());
+        let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        // The first jobs hold their threads until all of them are running.
+        let full = Arc::new(Barrier::new(WORKERS + 1));
+        let (done, finished) = mpsc::channel();
+        let jobs = 3 * WORKERS;
+        for i in 0..jobs {
+            let (running, most, full, done) =
+                (running.clone(), most.clone(), full.clone(), done.clone());
+            pool.submit(Box::new(move || {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                if i < WORKERS {
+                    full.wait();
+                }
+                running.fetch_sub(1, Ordering::SeqCst);
+                done.send(i).unwrap();
+            }));
+        }
+        full.wait();
+        let mut ran: Vec<usize> = (0..jobs)
+            .map(|_| {
+                finished
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap()
+            })
+            .collect();
+        ran.sort();
+        assert_eq!(ran, (0..jobs).collect::<Vec<_>>());
+        assert_eq!(most.load(Ordering::SeqCst), WORKERS);
+    }
+
+    /// Jobs that panic leave the pool running the jobs after them.
+    #[test]
+    fn a_job_that_panics_keeps_its_worker() {
+        let pool = Arc::new(Pool::default());
+        for _ in 0..2 * WORKERS {
+            pool.submit(Box::new(|| panic!("a bug")));
+        }
+        let (done, finished) = mpsc::channel();
+        pool.submit(Box::new(move || done.send(()).unwrap()));
+        finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }
 
     #[test]
     fn only_a_relative_path_to_one_file_is_plain() {
