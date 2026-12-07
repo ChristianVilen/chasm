@@ -61,6 +61,12 @@ enum Command {
     /// Start a session in the same directory that continues SESSION's
     /// conversation from its reply AT, an item ID
     ForkSession { session: SessionId, at: String },
+    /// Start a session of harness TO in the same directory that carries on
+    /// SESSION's conversation: claude, agy, pi or codex
+    HandOver {
+        session: SessionId,
+        to: chasm_model::Harness,
+    },
     /// Take SESSION back to before its prompt TO, an item ID: the prompt
     /// and what followed leave the conversation, and the prompt goes into
     /// the draft
@@ -369,6 +375,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             // Item IDs are opaque; this is the one form they take on the wire.
             at: serde_json::from_value(serde_json::Value::String(at))?,
         },
+        Command::HandOver { session, to } => Action::HandOver { session, to },
         Command::Rewind { session, to, files } => Action::Rewind {
             session,
             to: serde_json::from_value(serde_json::Value::String(to))?,
@@ -597,6 +604,22 @@ pub fn run(paths: &ChannelPaths, act: Act) -> Result<bool> {
 /// rejected.
 pub fn send(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<bool> {
     print_result(id, ack(paths, id, action)?)
+}
+
+/// How long `chasm ctl fetch` waits for its answer.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Fetches `what` and prints its body as JSON, or `{"error": …}`; `false`
+/// if it failed.
+pub fn fetch(paths: &ChannelPaths, what: FetchReq) -> Result<bool> {
+    let answer = Conn::start(paths).first_fetch(what, FETCH_TIMEOUT)?;
+    let ok = answer.is_ok();
+    let line = match answer {
+        Ok(body) => serde_json::to_value(body)?,
+        Err(error) => serde_json::json!({ "error": error }),
+    };
+    println!("{line}");
+    Ok(ok)
 }
 
 /// Prints an action's result; `false` if it was rejected.

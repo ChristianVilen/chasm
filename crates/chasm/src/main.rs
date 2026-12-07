@@ -133,6 +133,13 @@ enum Ctl {
     },
     /// Send an action, as the app does, and print its result as JSON
     Act(act::Act),
+    /// Send a fetch, as the app does, and print its answer as JSON: the
+    /// body, or `{"error": …}` and exit with failure
+    Fetch {
+        /// The request as JSON, such as
+        /// `{"RewindPreview":{"session":"…","to":"…"}}`
+        request: String,
+    },
     /// Show and edit the window layouts chasmd stores
     Layout(layout::Layout),
     /// Inspect, list removed and remove worktrees
@@ -374,6 +381,11 @@ fn main() -> Result<ExitCode> {
         Ctl::Watch { topic, scope, tail } => watch::run(&paths, &topic, &scope, tail)?,
         Ctl::Act(a) => {
             if !act::run(&paths, a)? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        Ctl::Fetch { request } => {
+            if !act::fetch(&paths, serde_json::from_str(&request)?)? {
                 return Ok(ExitCode::FAILURE);
             }
         }

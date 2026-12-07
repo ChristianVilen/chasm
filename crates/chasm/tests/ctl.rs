@@ -438,4 +438,25 @@ fn act_open_project_registers_the_repository_once() {
     std::fs::create_dir_all(&outside).unwrap();
     let (ok, out) = ctl(&["act", "open-project", outside.to_str().unwrap()]);
     assert!(!ok && out.contains("NotARepository"), "{out}");
+
+    // `ctl fetch` prints the answer's body: the project's uncommitted
+    // changes include a new file.
+    std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+    let request = serde_json::json!({"Changes": {
+        "worktree": {"project": first["project"], "path": root},
+        "scope": {"Uncommitted": {}},
+    }});
+    let (ok, out) = ctl(&["fetch", &request.to_string()]);
+    assert!(ok, "{out}");
+    let body: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+    let files = body["Changes"]["changes"]["files"].as_array().unwrap();
+    assert!(files.iter().any(|f| f["path"] == "new.txt"), "{out}");
+    // An answer that is an error prints it and fails.
+    let request = serde_json::json!({"Changes": {
+        "worktree": {"project": "01M000000000000000000NOPE0", "path": root},
+        "scope": {"Uncommitted": {}},
+    }});
+    let (ok, out) = ctl(&["fetch", &request.to_string()]);
+    let body: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert!(!ok && body["error"].is_object(), "{out}");
 }
