@@ -344,7 +344,16 @@ pub(crate) fn target(
         .clone()
         .ok_or_else(|| cannot("the agent never named its session"))?;
     let resume_at = driver
-        .rewind_point(shared, &id, &provider, &prompt.user_uuid())
+        .rewind_point(
+            shared,
+            &id,
+            &provider,
+            &crate::harness::Prompt {
+                action: *prompt,
+                run: cut_run,
+                intent: &intent,
+            },
+        )
         .map_err(|reason| Rejection::CannotRewind { reason })?;
     // Afresh, the agent has none of the conversation kept: a handed over
     // session's, say, rewound to its first prompt.

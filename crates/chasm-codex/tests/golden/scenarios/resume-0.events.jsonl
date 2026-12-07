@@ -12,8 +12,8 @@
 {"at":"out:7071","event":{"TurnNamed":{"native":"01a24df0-75af-79f2-9dac-73839d6d4b54","turn":{"n":1,"run":1}}}}
 {"at":"out:9157","event":{"ItemStarted":{"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:9157","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0"}}}
-{"at":"out:10289","event":{"ItemCompleted":{"item":{"at_ms":9157,"body":{"AssistantText":{"text":"pong"}},"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:10767","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":36608,"context_window":475000,"input_tokens":54430,"output_tokens":142}}}}
 {"at":"out:10767","event":{"Context":{"tokens":44729,"window":475000}}}
+{"at":"out:11692","event":{"ItemCompleted":{"item":{"at_ms":9157,"body":{"AssistantText":{"resume_at":"01a24df0-75af-79f2-9dac-73839d6d4b54","text":"pong"}},"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:11692","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

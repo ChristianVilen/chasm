@@ -114,7 +114,7 @@ impl HarnessDriver for Agy {
                 let id = Id::Str(rpc_id(&intent));
                 let msg = match run.resume {
                     // Until the fork's agent names a session of its own.
-                    Some(session) if run.fork && live.provider_session.is_none() => {
+                    Some(session) if run.fork_at.is_some() && live.provider_session.is_none() => {
                         wire::fork_session(id, session, run.cwd)
                     }
                     Some(session) => wire::resume_session(id, session, run.cwd),
@@ -143,7 +143,7 @@ impl HarnessDriver for Agy {
         _shared: &Shared,
         _session: &str,
         _native: &str,
-        _prompt: &str,
+        _prompt: &super::Prompt<'_>,
     ) -> Result<Option<String>, String> {
         Ok(None)
     }
@@ -460,7 +460,7 @@ mod tests {
             data_dir: Path::new("/d"),
             ask_approvals: false,
             resume,
-            fork: false,
+            fork_at: None,
         };
         let mut live = LiveState::default();
         let Next::Write { intent, payload } = Agy.handshake(&ctx(None), &live) else {
@@ -505,7 +505,7 @@ mod tests {
         // A fork opens a new session with all of the one it forks, until
         // its agent has named that session.
         let fork = RunCtx {
-            fork: true,
+            fork_at: Some(ForkAt::Whole),
             ..ctx(Some("old"))
         };
         let Next::Write { payload, .. } = Agy.handshake(&fork, &live) else {

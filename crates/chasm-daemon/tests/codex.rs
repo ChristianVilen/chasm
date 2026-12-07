@@ -371,7 +371,7 @@ fn a_steer_joins_the_turn_codex_runs() {
     wait_until("Codex to name its turn", || {
         live.live_state(&session_id).native_turn.is_some()
     });
-    send_as(&mut app, session, "Make it teal.", SendMode::Steer);
+    let steer_action = send_as(&mut app, session, "Make it teal.", SendMode::Steer);
     wait_turn(&live, &session_id, RunSeq(1), 2);
     let writes = written(&live, &session_id, "1");
     let steer = writes
@@ -396,6 +396,18 @@ fn a_steer_joins_the_turn_codex_runs() {
         "{said:?}"
     );
     assert_eq!(said.last().unwrap().1, "Teal it is.");
+
+    // Nor can a rewind go back into Codex's turn, to before the steer.
+    let refused = app.act(Action::Rewind {
+        session,
+        to: chasm_model::ItemId::for_action(steer_action),
+        files: false,
+    });
+    assert!(
+        matches!(&refused, ActResult::Rejected { reason: Rejection::CannotRewind { reason } }
+            if reason.contains("didn't start a turn")),
+        "{refused:?}"
+    );
 }
 
 /// Codex's question for the user opens a question card, and the answer
@@ -511,6 +523,141 @@ fn a_send_after_codex_exits_resumes_its_thread() {
     assert_eq!(writes[5]["params"]["threadId"], THREAD);
     let said = texts(&live.timeline(&session_id));
     assert_eq!(said.iter().filter(|(who, _)| who == "agent").count(), 2);
+}
+
+/// The thread a fork of [`THREAD`] opens.
+const CHILD: &str = "01a24f00-0000-7000-8000-0000000000c1";
+
+/// The Codex turn `resume`'s first script runs.
+const TURN: &str = "01a24df0-75af-79f2-9dac-73839d6d4b54";
+
+/// `resume`'s second script, as Codex forking [`THREAD`] into [`CHILD`].
+fn forked_run() -> String {
+    scripts("resume")[1]
+        .replace(THREAD, CHILD)
+        .replace(r#""method": "thread/resume""#, r#""method": "thread/fork""#)
+}
+
+/// The reply that ends a Codex turn is a fork point: the fork's run opens
+/// a new thread off the source's, through the reply's turn.
+#[test]
+fn a_fork_from_a_reply_forks_codex_s_thread_through_its_turn() {
+    let live = Live::codex(&[scripts("resume").remove(0), forked_run()]);
+    let file = rollout(&live);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{}\n").unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let reply = live
+        .timeline(&session_id)
+        .into_iter()
+        .map(|(_, item)| item)
+        .find(|item| matches!(item.body, ItemBody::AssistantText { .. }))
+        .unwrap();
+    assert!(
+        matches!(&reply.body, ItemBody::AssistantText { resume_at: Some(at), .. } if at == TURN),
+        "{reply:?}"
+    );
+    let ActResult::Done {
+        created: Some(Created::Session { session: fork }),
+        ..
+    } = app.act(Action::ForkSession {
+        session,
+        at: reply.id.clone(),
+    })
+    else {
+        panic!("no fork\n{}", live.log());
+    };
+    let fork_id = fork.to_string();
+    send(
+        &mut app,
+        fork,
+        "What one word did you reply in your last turn?",
+    );
+    wait_turn(&live, &fork_id, RunSeq(1), 1);
+    let writes = written(&live, &fork_id, "1");
+    assert_eq!(methods(&writes)[4], "thread/fork");
+    assert_eq!(writes[4]["params"]["threadId"], THREAD);
+    assert_eq!(writes[4]["params"]["lastTurnId"], TURN);
+    assert_eq!(writes[5]["params"]["threadId"], CHILD);
+    assert_eq!(
+        live.live_state(&fork_id).provider_session.as_deref(),
+        Some(CHILD)
+    );
+}
+
+/// A rewind goes on in a fork of the thread before the prompt's turn,
+/// leaving the thread rewound from as it was.
+#[test]
+fn a_rewind_forks_codex_s_thread_before_the_prompt_s_turn() {
+    let live = Live::codex(&[scripts("resume").remove(0), forked_run()]);
+    let file = rollout(&live);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "{}\n").unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    let first = send(&mut app, session, "Reply with one word: pong.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    let rewind_to_first = || Action::Rewind {
+        session,
+        to: chasm_model::ItemId::for_action(first),
+        files: false,
+    };
+    // Without the thread's rollout there is nothing to fork.
+    let kept = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    let refused = app.act(rewind_to_first());
+    assert!(
+        matches!(&refused, ActResult::Rejected { reason: Rejection::CannotRewind { reason } }
+            if reason.contains("no rollout")),
+        "{refused:?}"
+    );
+    fs::write(&file, kept).unwrap();
+    let rewind = app.act(rewind_to_first());
+    assert!(
+        matches!(rewind, ActResult::Done { .. }),
+        "{rewind:?}\n{}",
+        live.log()
+    );
+    wait_until("the rewound run to end", || {
+        matches!(live.live_state(&id).run, RunState::Ended { .. })
+    });
+    let action = || Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: "What one word did you reply in your last turn?".into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    };
+    let mut sent = app.act(action());
+    while sent
+        == (ActResult::Rejected {
+            reason: Rejection::StopPending {},
+        })
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        sent = app.act(action());
+    }
+    assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    wait_turn(&live, &id, RunSeq(2), 1);
+    let writes = written(&live, &id, "2");
+    assert_eq!(methods(&writes)[4], "thread/fork");
+    assert_eq!(writes[4]["params"]["threadId"], THREAD);
+    assert_eq!(writes[4]["params"]["beforeTurnId"], TURN);
+    assert!(writes[4]["params"].get("lastTurnId").is_none());
+    assert_eq!(writes[5]["params"]["threadId"], CHILD);
+    // Only the prompt sent since shows.
+    let users: Vec<String> = texts(&live.timeline(&id))
+        .into_iter()
+        .filter(|(who, _)| who == "user")
+        .map(|(_, t)| t)
+        .collect();
+    assert_eq!(users, ["What one word did you reply in your last turn?"]);
 }
 
 /// A thread Codex never kept, which it does once the thread has a turn,

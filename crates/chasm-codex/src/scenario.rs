@@ -41,6 +41,7 @@ pub const SCENARIOS: &[(&str, &[&[&str]])] = &[
     ("unsupported", &[&["scenarios/unsupported.ndjson"]]),
     ("question", &[&["scenarios/question.ndjson"]]),
     ("steer", &[&["scenarios/steer.ndjson"]]),
+    ("fork", &[&["scenarios/fork.ndjson"]]),
 ];
 
 /// One step of a script.

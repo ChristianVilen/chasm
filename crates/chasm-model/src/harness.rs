@@ -58,6 +58,7 @@ impl Harness {
                 context_split: true,
                 rate_limits: true,
                 resume: true,
+                rewind: true,
                 terminal_skill: true,
                 model_picker: true,
                 reported_models: false,
@@ -74,6 +75,7 @@ impl Harness {
                 context_split: false,
                 rate_limits: false,
                 resume: true,
+                rewind: true,
                 terminal_skill: true,
                 model_picker: false,
                 reported_models: false,
@@ -90,6 +92,7 @@ impl Harness {
                 context_split: false,
                 rate_limits: false,
                 resume: true,
+                rewind: false,
                 terminal_skill: false,
                 model_picker: true,
                 reported_models: true,
@@ -104,8 +107,9 @@ impl Harness {
                 stop_task: false,
                 subagent_items: false,
                 context_split: false,
-                rate_limits: false,
+                rate_limits: true,
                 resume: true,
+                rewind: true,
                 terminal_skill: true,
                 model_picker: true,
                 reported_models: true,
@@ -140,6 +144,8 @@ pub struct HarnessCaps {
     pub rate_limits: bool,
     /// An ended session continues in a new run.
     pub resume: bool,
+    /// The session can go back to before one of its prompts.
+    pub rewind: bool,
     /// The agent gets chasm's skill, so it can open chasm terminals.
     pub terminal_skill: bool,
     /// The model can be chosen.

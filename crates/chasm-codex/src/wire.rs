@@ -35,18 +35,40 @@ pub fn initialize(id: &str) -> Vec<u8> {
     }))
 }
 
+/// How a run opens its thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open<'a> {
+    /// A new thread.
+    Start,
+    /// The thread, as it was left.
+    Resume(&'a str),
+    /// A new thread with the conversation of `thread` up to `at`.
+    Fork { thread: &'a str, at: ForkAt<'a> },
+}
+
+/// Where a fork of a thread ends, by Codex's turn IDs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForkAt<'a> {
+    /// All of it.
+    Whole,
+    /// Through the turn, inclusive.
+    Through(&'a str),
+    /// Before the turn: none of it, nor any after.
+    Before(&'a str),
+}
+
 /// What follows Codex's answer to [`initialize`]: the acknowledgement,
 /// chasm's skills (`skills`, a directory of skill directories), the
-/// models a thread can switch to, then the thread: started in `cwd`, or
-/// `resume`d, under the approvals mode the run launched with
-/// (`ask_approvals`), which a resumed thread would otherwise take from
-/// its rollout. The thread's answer readies the run. Several lines, the
-/// requests' IDs `id` and `id` with a suffix.
+/// models a thread can switch to, then the thread, opened in `cwd` as
+/// `open` says under the approvals mode the run launched with
+/// (`ask_approvals`), which a resumed or forked thread would otherwise
+/// take from its rollout. The thread's answer readies the run. Several
+/// lines, the requests' IDs `id` and `id` with a suffix.
 pub fn open(
     id: &str,
     skills: Option<&str>,
     cwd: &str,
-    resume: Option<&str>,
+    open: Open<'_>,
     ask_approvals: bool,
 ) -> Vec<u8> {
     let (policy, sandbox) = crate::launch::modes(ask_approvals);
@@ -63,26 +85,32 @@ pub fn open(
         "method": "model/list",
         "params": {},
     })));
-    out.extend(line(&match resume {
-        // Without `excludeTurns`, Codex answers with the thread's whole
-        // history, which chasm already has.
-        Some(thread) => json!({
-            "id": id,
-            "method": "thread/resume",
-            "params": {
-                "threadId": thread,
-                "cwd": cwd,
-                "excludeTurns": true,
-                "approvalPolicy": policy,
-                "sandbox": sandbox,
-            },
-        }),
-        None => json!({
-            "id": id,
-            "method": "thread/start",
-            "params": {"cwd": cwd, "approvalPolicy": policy, "sandbox": sandbox},
-        }),
-    }));
+    let mut params = json!({"cwd": cwd, "approvalPolicy": policy, "sandbox": sandbox});
+    let method = match open {
+        Open::Start => "thread/start",
+        Open::Resume(thread) | Open::Fork { thread, .. } => {
+            params["threadId"] = thread.into();
+            // Without `excludeTurns`, Codex answers with the thread's whole
+            // history, which chasm already has.
+            params["excludeTurns"] = true.into();
+            match open {
+                Open::Fork { .. } => "thread/fork",
+                _ => "thread/resume",
+            }
+        }
+    };
+    match open {
+        Open::Fork {
+            at: ForkAt::Through(turn),
+            ..
+        } => params["lastTurnId"] = turn.into(),
+        Open::Fork {
+            at: ForkAt::Before(turn),
+            ..
+        } => params["beforeTurnId"] = turn.into(),
+        _ => {}
+    }
+    out.extend(line(&json!({"id": id, "method": method, "params": params})));
     out
 }
 
@@ -208,7 +236,7 @@ mod tests {
                 .map(|l| serde_json::from_str(l).unwrap())
                 .collect()
         };
-        let start = lines(open("o", Some("/d/skills"), "/w", None, true));
+        let start = lines(open("o", Some("/d/skills"), "/w", Open::Start, true));
         let methods: Vec<_> = start.iter().map(|m| m["method"].clone()).collect();
         assert_eq!(
             methods,
@@ -221,7 +249,7 @@ mod tests {
         );
         assert_eq!(start[1]["params"]["extraRoots"], json!(["/d/skills"]));
         assert_eq!(start[3]["id"], "o");
-        let resume = lines(open("o", None, "/w", Some("T"), false));
+        let resume = lines(open("o", None, "/w", Open::Resume("T"), false));
         assert_eq!(resume.len(), 3);
         assert_eq!(
             resume[2]["params"],
@@ -233,5 +261,15 @@ mod tests {
                 "sandbox": "danger-full-access",
             })
         );
+        let fork = |at| lines(open("o", None, "/w", Open::Fork { thread: "T", at }, false));
+        let whole = fork(ForkAt::Whole);
+        assert_eq!(whole[2]["method"], "thread/fork");
+        assert_eq!(whole[2]["params"], resume[2]["params"]);
+        let through = fork(ForkAt::Through("U"));
+        assert_eq!(through[2]["params"]["lastTurnId"], "U");
+        assert!(through[2]["params"].get("beforeTurnId").is_none());
+        let before = fork(ForkAt::Before("U"));
+        assert_eq!(before[2]["params"]["beforeTurnId"], "U");
+        assert!(before[2]["params"].get("lastTurnId").is_none());
     }
 }

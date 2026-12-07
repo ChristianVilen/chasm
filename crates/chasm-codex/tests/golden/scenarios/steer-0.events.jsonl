@@ -13,7 +13,7 @@
 {"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":6530,"body":{"UserMessage":{"text":"Make it teal."}},"id":"user:1-chasm-steer","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:7008","event":{"ItemStarted":{"id":"msg:1:msg_s1:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:7008","event":{"ItemDelta":{"delta":{"Text":{"text":"Teal it is."}},"id":"msg:1:msg_s1:0"}}}
-{"at":"out:7194","event":{"ItemCompleted":{"item":{"at_ms":7008,"body":{"AssistantText":{"text":"Teal it is."}},"id":"msg:1:msg_s1:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:7420","event":{"ItemCompleted":{"item":{"at_ms":7008,"body":{"AssistantText":{"resume_at":"01a24e00-0000-7000-8000-000000000001","text":"Teal it is."}},"id":"msg:1:msg_s1:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:7420","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"out:7420","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

@@ -214,16 +214,16 @@ pub(crate) trait HarnessDriver: Sync {
     }
 
     /// Where a new run continues the agent's session `native` of chasm
-    /// session `session` to have the conversation before its prompt
-    /// `prompt` (the uuid chasm gave it) and nothing after: a position for
-    /// a fork as [`HarnessDriver::fork_check`] takes, or `None` to start
-    /// afresh where the prompt was the first. `Err` says why it can't.
+    /// session `session` to have the conversation before `prompt` and
+    /// nothing after: a position for a fork as [`HarnessDriver::fork_check`]
+    /// takes, or `None` to start afresh where the prompt was the first.
+    /// `Err` says why it can't.
     fn rewind_point(
         &self,
         _shared: &Shared,
         _session: &str,
         _native: &str,
-        _prompt: &str,
+        _prompt: &Prompt<'_>,
     ) -> Result<Option<String>, String> {
         Err("the agent can't go back to an earlier prompt".to_owned())
     }
@@ -299,6 +299,16 @@ impl<'a> ForkAt<'a> {
     }
 }
 
+/// A prompt chasm sent, as a rewind goes back to it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Prompt<'a> {
+    pub action: ActionId,
+    /// The run it was written to.
+    pub run: RunSeq,
+    /// The outbox intent that wrote it ([`rpc_id`] for a JSON-RPC agent).
+    pub intent: &'a str,
+}
+
 /// How a run starts.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Launch<'a> {
@@ -319,10 +329,10 @@ pub(crate) struct RunCtx<'a> {
     pub cwd: &'a str,
     /// The harness's session the run continues, if any.
     pub resume: Option<&'a str>,
-    /// The session is a fork whose agent hasn't named a session of its
-    /// own: a run opening `resume` forks it, for a harness that forks in
-    /// its handshake.
-    pub fork: bool,
+    /// Where the run forks `resume`, for a harness that forks in its
+    /// handshake: the session is a fork, or was rewound, and its agent
+    /// hasn't named a session of its own since.
+    pub fork_at: Option<ForkAt<'a>>,
     /// The channel's data directory, which holds the guide bundles.
     pub data_dir: &'a std::path::Path,
     /// The approvals mode the run was launched with.

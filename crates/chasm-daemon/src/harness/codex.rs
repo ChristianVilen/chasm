@@ -11,6 +11,11 @@
 //! as its terminal UI does; chasm writes none of them, and sets the
 //! session's approval policy and sandbox on the command line.
 //!
+//! A fork, and a rewind, opens a new thread off the one it continues
+//! (`thread/fork`), leaving that one as it was: through the turn a reply
+//! ended, or before the turn a prompt started. Codex's `thread/revert`
+//! would rewrite the thread itself, and an undone rewind goes back to it.
+//!
 //! Codex asks before running a command or applying a patch its sandbox
 //! doesn't allow; those requests are chasm's approval cards. Its other
 //! requests of a client are refused.
@@ -27,7 +32,9 @@ use chasm_model::{
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
-use super::{Choice, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id};
+use super::{
+    Choice, ForkAt, HarnessDriver, Launch, Next, Observer, Prompt, Reply, RunCtx, find_bin, rpc_id,
+};
 use crate::Shared;
 use crate::resume::Check;
 use crate::source::RunSource;
@@ -77,9 +84,6 @@ impl HarnessDriver for Codex {
         _data_dir: &Path,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
-        if launch.fork_at.is_some() {
-            return Err("Codex can't fork a session".to_owned());
-        }
         if let Some(thread) = launch.resume
             && !self.valid_native_id(thread)
         {
@@ -131,14 +135,22 @@ impl HarnessDriver for Codex {
                 let intent = format!("open:{}:{}", run.session, run.run);
                 let skills = crate::plugin::arg(&crate::plugin::CODEX, run.data_dir)
                     .map(|dir| format!("{dir}/skills"));
-                // Codex keeps a thread only once it has a turn: one it
-                // never kept starts afresh.
-                let resume = run.resume.filter(|t| rollout(t).is_some());
+                let open = match (run.resume, run.fork_at) {
+                    (Some(thread), Some(at)) => wire::Open::Fork {
+                        thread,
+                        at: fork_point(at),
+                    },
+                    // Codex keeps a thread only once it has a turn: one it
+                    // never kept starts afresh.
+                    (Some(thread), None) if rollout(thread).is_some() => wire::Open::Resume(thread),
+                    (None, Some(_)) => return Next::Failed,
+                    _ => wire::Open::Start,
+                };
                 let payload = wire::open(
                     &rpc_id(&intent),
                     skills.as_deref(),
                     run.cwd,
-                    resume,
+                    open,
                     run.ask_approvals,
                 );
                 Next::Write { intent, payload }
@@ -340,6 +352,55 @@ impl HarnessDriver for Codex {
         })
     }
 
+    /// Codex forks a thread it kept, whole or at a turn: through the turn
+    /// a reply ended, or before the turn a prompt started, for a rewind
+    /// ([`fork_point`]). Codex itself checks that the thread has the turn.
+    fn fork_check(
+        &self,
+        _shared: &Shared,
+        _session: &str,
+        native: &str,
+        _at: ForkAt<'_>,
+    ) -> Result<(), String> {
+        if !self.valid_native_id(native) {
+            return Err(format!("{native:?} is not a Codex thread ID"));
+        }
+        rollout(native)
+            .map(drop)
+            .ok_or_else(|| format!("Codex has no rollout of thread {native}"))
+    }
+
+    fn forks_whole(&self) -> bool {
+        true
+    }
+
+    /// The turn Codex started for the prompt, which a fork leaves out with
+    /// all after it: Codex's answer to the prompt's `turn/start`, in the
+    /// run it went to. Codex answers a `turn/start` that finds a turn
+    /// running with that turn's ID, joining it; a turn holds what came
+    /// before such a prompt, so it can't be gone back to.
+    fn rewind_point(
+        &self,
+        shared: &Shared,
+        session: &str,
+        native: &str,
+        prompt: &Prompt<'_>,
+    ) -> Result<Option<String>, String> {
+        self.fork_check(shared, session, native, ForkAt::Whole)?;
+        let id = rpc_id(prompt.intent);
+        let (turn, joined) = turn_of(shared, session, prompt.run, &id)
+            .map_err(|e| format!("cannot read run {}: {e}", prompt.run))?
+            .ok_or("Codex didn't start a turn for that prompt")?;
+        if joined {
+            return Err(
+                "that prompt joined a turn already running, and Codex can only \
+                 go back to the start of a turn"
+                    .to_owned(),
+            );
+        }
+        Ok(Some(format!("{BEFORE}{turn}")))
+    }
+
     /// Records where Codex keeps the thread `provider`, without copying
     /// it: Codex's own rollout is what a resume reads.
     fn capture(
@@ -382,6 +443,69 @@ impl HarnessDriver for Codex {
     fn observer(&self) -> Option<Box<dyn Observer>> {
         Some(Box::new(Names::default()))
     }
+}
+
+/// How chasm keeps a rewind's fork point: before the turn it names. A
+/// fork point without it is a reply's: through its turn.
+const BEFORE: &str = "before:";
+
+/// Codex's fork of a thread at chasm's fork point `at`.
+fn fork_point(at: ForkAt<'_>) -> wire::ForkAt<'_> {
+    match at {
+        ForkAt::Whole => wire::ForkAt::Whole,
+        ForkAt::Reply(at) => match at.strip_prefix(BEFORE) {
+            Some(turn) => wire::ForkAt::Before(turn),
+            None => wire::ForkAt::Through(at),
+        },
+    }
+}
+
+/// The turn Codex answered request `id` of run `run` with, and whether
+/// an earlier answer of the run named that turn too.
+fn turn_of(
+    shared: &Shared,
+    session: &str,
+    run: RunSeq,
+    id: &str,
+) -> std::io::Result<Option<(String, bool)>> {
+    let mut turns = std::collections::HashSet::new();
+    let mut found = None;
+    let mut line = Vec::new();
+    let mut take = |line: &[u8]| {
+        const PREFIX: &[u8] = b"\"chasm-";
+        if found.is_some() || !line.windows(PREFIX.len()).any(|w| w == PREFIX) {
+            return;
+        }
+        let Ok(msg) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        if msg.get("method").is_some() {
+            return;
+        }
+        let turn = msg["result"]["turn"]["id"]
+            .as_str()
+            .filter(|t| !t.is_empty());
+        if msg["id"] == id {
+            found = turn.map(|t| (t.to_owned(), turns.contains(t)));
+        } else if let Some(turn) = turn {
+            turns.insert(turn.to_owned());
+        }
+    };
+    shared
+        .engine()
+        .source()
+        .read_out(session, run, 0, None, &mut |_, chunk| {
+            for part in chunk.split_inclusive(|&b| b == b'\n') {
+                line.extend_from_slice(part);
+                if line.ends_with(b"\n") {
+                    take(&line);
+                    line.clear();
+                }
+            }
+            Ok(())
+        })?;
+    take(&line);
+    Ok(found)
 }
 
 /// A prompt's texts, in order.
@@ -576,7 +700,7 @@ mod tests {
             run: RunSeq(2),
             cwd: "/w",
             resume: None,
-            fork: false,
+            fork_at: None,
             data_dir: data.path(),
             ask_approvals: true,
         };
@@ -618,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_sets_the_approvals_and_refuses_forks() {
+    fn a_launch_sets_the_approvals() {
         let tmp = tempfile::tempdir().unwrap();
         let env = BTreeMap::from([("PATH".to_owned(), tmp.path().display().to_string())]);
         assert!(
@@ -651,8 +775,51 @@ mod tests {
                 .contains(&r#"approval_policy="never""#.to_owned())
         );
         assert!(launch(Some("bad id"), None, false).is_err());
-        assert!(launch(Some(THREAD), Some(ForkAt::Reply("x")), false).is_err());
-        assert!(launch(Some(THREAD), Some(ForkAt::Whole), false).is_err());
+        // A fork opens in the handshake.
+        assert_eq!(
+            launch(Some(THREAD), Some(ForkAt::Reply("x")), false).unwrap(),
+            launch(Some(THREAD), None, false).unwrap()
+        );
+    }
+
+    /// A fork's run opens a new thread off the one it forks: whole, through
+    /// a reply's turn, or before a rewound prompt's.
+    #[test]
+    fn a_fork_s_handshake_forks_the_thread_at_its_point() {
+        let data = tempfile::tempdir().unwrap();
+        let live = LiveState {
+            handshake: Some(RunHandshake {
+                run: RunSeq(1),
+                stage: Handshake::Initialized {},
+            }),
+            ..LiveState::default()
+        };
+        let open = |resume, fork_at| {
+            let ctx = RunCtx {
+                session: "S",
+                run: RunSeq(1),
+                cwd: "/w",
+                resume,
+                fork_at,
+                data_dir: data.path(),
+                ask_approvals: false,
+            };
+            match Codex.handshake(&ctx, &live) {
+                Next::Write { payload, .. } => Some(parse(&payload).pop().unwrap()),
+                _ => None,
+            }
+        };
+        let whole = open(Some(THREAD), Some(ForkAt::Whole)).unwrap();
+        assert_eq!(whole["method"], "thread/fork");
+        assert_eq!(whole["params"]["threadId"], THREAD);
+        assert!(whole["params"].get("lastTurnId").is_none());
+        let reply = open(Some(THREAD), Some(ForkAt::Reply("T1"))).unwrap();
+        assert_eq!(reply["params"]["lastTurnId"], "T1");
+        let rewind = open(Some(THREAD), Some(ForkAt::Reply("before:T2"))).unwrap();
+        assert_eq!(rewind["params"]["beforeTurnId"], "T2");
+        assert!(rewind["params"].get("lastTurnId").is_none());
+        // A fork of no thread can't open.
+        assert_eq!(open(None, Some(ForkAt::Whole)), None);
     }
 
     #[test]

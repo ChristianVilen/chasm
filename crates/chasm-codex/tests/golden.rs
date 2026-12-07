@@ -588,4 +588,43 @@ fn each_scenario_shows_what_it_is_for() {
     ));
     assert_eq!(p.turn_ends(), [completed(), completed()]);
     assert_eq!(p.texts(), ["Teal it is."]);
+
+    // A run forking a thread goes on in the new one. Only the turn's last
+    // reply can be forked from, through Codex's turn; the plan's weekly
+    // limit is its usage, and a model's own limit is left out.
+    let p = play("fork");
+    assert_eq!(p.sessions(), ["01a24f00-0000-7000-8000-0000000000c1"]);
+    let replies: Vec<_> = (p.items.iter())
+        .filter_map(|i| match &i.body {
+            ItemBody::AssistantText { text, resume_at } => {
+                Some((text.as_str(), resume_at.as_deref(), i.status))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            (
+                "Checking the theme.",
+                None,
+                chasm_model::ItemStatus::Complete
+            ),
+            (
+                "Teal too.",
+                Some("01a24f00-0000-7000-8000-000000000002"),
+                chasm_model::ItemStatus::Complete
+            ),
+        ]
+    );
+    let usage = p.live.plan_usage.as_ref().unwrap();
+    assert_eq!(
+        usage.windows,
+        [chasm_model::PlanWindow {
+            span: chasm_model::PlanSpan::SevenDays,
+            used_pct: 61,
+            resets_at_ms: Some(1_796_887_910_000),
+        }]
+    );
+    assert_eq!(p.live.rate_limit_rejection, None);
 }

@@ -228,9 +228,10 @@ impl HarnessDriver for Claude {
         shared: &Shared,
         session: &str,
         native: &str,
-        prompt: &str,
+        prompt: &super::Prompt<'_>,
     ) -> Result<Option<String>, String> {
         use std::io::BufRead;
+        let prompt = &prompt.action.user_uuid();
         let path = transcript(shared, session, native)?;
         let file = std::fs::File::open(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;

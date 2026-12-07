@@ -137,8 +137,9 @@ impl ChatView {
                 action,
             } => {
                 // A prompt Chasm sent to the main conversation can be
-                // rewound to.
+                // rewound to, by a harness that rewinds.
                 let rewind = (action.is_some()
+                    && self.harness().caps().rewind
                     && self.mode == super::Mode::Active
                     && item.status == ItemStatus::Complete
                     && item.scope == (ScopeId::Main {}))

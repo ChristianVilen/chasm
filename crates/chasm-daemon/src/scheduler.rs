@@ -844,14 +844,13 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         }
     }
     let resume = resume_target(&shared.db(), session, &run).map_err(|e| e.to_string())?;
-    let fork =
-        live.provider_session.is_none() && crate::fork::pending(&shared.db(), session)?.is_some();
+    let fork_at = fork_at(&shared.db(), session, &live)?;
     let ctx = crate::harness::RunCtx {
         session,
         run: seq,
         cwd: &cwd,
         resume: resume.as_deref(),
-        fork,
+        fork_at: fork_at.as_deref().map(crate::harness::ForkAt::stored),
         data_dir: &shared.paths.data_dir,
         ask_approvals,
     };
@@ -931,6 +930,21 @@ fn resume_target(db: &Connection, session: &str, run: &str) -> rusqlite::Result<
             .optional()
             .map(Option::flatten),
     }
+}
+
+/// Where a run of `session` forks the agent's session it resumes, as
+/// `session_forks.resume_at` holds it: a rewind's point until a run names
+/// a session of its own, else a fork's until its agent named one.
+fn fork_at(db: &Connection, session: &str, live: &LiveState) -> Result<Option<String>, String> {
+    use crate::rewind::Continue;
+    Ok(match crate::rewind::pending(db, session)? {
+        Some(Continue::Fork { at, .. }) => Some(at),
+        Some(Continue::Afresh) => None,
+        None if live.provider_session.is_none() => {
+            crate::fork::pending(db, session)?.map(|f| f.resume_at)
+        }
+        None => None,
+    })
 }
 
 /// Stops run `run` of `session`, whose handshake failed, unless it ended

@@ -671,7 +671,7 @@ mod tests {
             data_dir: Path::new("/d"),
             ask_approvals: false,
             resume: None,
-            fork: false,
+            fork_at: None,
         };
         let mut live = LiveState::default();
         let Next::Write { intent, payload } = Pi.handshake(&ctx, &live) else {

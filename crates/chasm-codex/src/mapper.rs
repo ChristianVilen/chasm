@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use chasm_model::{
     AlwaysOffer, CanonicalEvent, Delta, Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus,
-    ModelOption, Question, QuestionOption, RawJson, Request, RequestId, Resolution, RunEvidence,
-    RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, ToolOutcome, ToolResult,
-    TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    ModelOption, PlanSpan, PlanWindow, Question, QuestionOption, RateLimitInfo, RawJson, Request,
+    RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile,
+    SpoolPos, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 use serde_json::value::RawValue;
@@ -34,6 +34,11 @@ const ACCEPT_FOR_SESSION_LABEL: &str = "Allow for this session";
 /// - a tool call is `tool:` Codex's item ID;
 /// - assistant text and reasoning are block 0 of Codex's item ID;
 /// - Codex's request of chasm is `req:` its run and JSON-RPC ID.
+///
+/// A turn's last reply can be forked from: its `resume_at` is Codex's ID
+/// of the turn, which a fork keeps through. Codex says only once the turn
+/// completes that nothing followed a reply, so the latest reply completes
+/// once something else starts, or the turn ends.
 pub struct CodexMapper {
     run: RunSeq,
     started: bool,
@@ -65,6 +70,11 @@ pub struct CodexMapper {
     /// Codex's IDs of the texts it completed: what it streams of one
     /// later changes nothing.
     done_texts: HashSet<String>,
+    /// The latest reply Codex completed, while nothing came after it.
+    last_reply: Option<Text>,
+    /// The plan's usage windows Codex reported, each as last reported:
+    /// a report holds only those that changed.
+    plan: Vec<PlanWindow>,
     /// Tool calls by Codex's item ID.
     tools: HashMap<String, Tool>,
     /// Codex's requests of chasm awaiting an answer.
@@ -149,6 +159,7 @@ impl RunMapper for CodexMapper {
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
         self.ensure_run(None, &mut out);
+        self.settle_reply(None, &mut out);
         out.push(CanonicalEvent::RunEnded { outcome });
         out
     }
@@ -174,6 +185,8 @@ impl CodexMapper {
             failure: None,
             texts: Vec::new(),
             done_texts: HashSet::new(),
+            last_reply: None,
+            plan: Vec::new(),
             tools: HashMap::new(),
             asks: Vec::new(),
         }
@@ -224,7 +237,7 @@ impl CodexMapper {
             "initialize" => Call::Initialize,
             "skills/extraRoots/set" => Call::Skills,
             "model/list" => Call::Models,
-            "thread/start" | "thread/resume" => Call::Open,
+            "thread/start" | "thread/resume" | "thread/fork" => Call::Open,
             "turn/start" => self.prompt(msg, false, at_ms, out),
             "turn/steer" => self.prompt(msg, true, at_ms, out),
             "thread/settings/update" => {
@@ -253,6 +266,7 @@ impl CodexMapper {
         at_ms: i64,
         out: &mut Vec<CanonicalEvent>,
     ) -> Call {
+        self.settle_reply(None, out);
         let action = wire::turn_action(msg);
         let id = msg["id"].as_str().unwrap_or_default();
         let steer = steer && self.turn.is_some();
@@ -453,6 +467,11 @@ impl CodexMapper {
                         .push_str(params["delta"].as_str().unwrap_or_default());
                 }
             }
+            "account/rateLimits/updated" => {
+                if let Some(limit) = rate_limit(&params["rateLimits"], &mut self.plan) {
+                    out.push(CanonicalEvent::RateLimit { limit });
+                }
+            }
             "thread/tokenUsage/updated" => {
                 self.usage(&params["tokenUsage"], params["turnId"].as_str(), out);
             }
@@ -500,8 +519,8 @@ impl CodexMapper {
             // What Codex reports that chasm reads elsewhere or has no
             // place for: the user's own message echoed, the thread's
             // status and name (its index file holds the name), Codex's
-            // hooks and MCP servers starting, accounts and rate limits,
-            // and the turn's diff, which its file changes carry.
+            // hooks and MCP servers starting, accounts, and the turn's
+            // diff, which its file changes carry.
             "thread/started"
             | "thread/status/changed"
             | "thread/readState/changed"
@@ -529,7 +548,6 @@ impl CodexMapper {
             | "skills/changed"
             | "mcpServer/startupStatus/updated"
             | "account/updated"
-            | "account/rateLimits/updated"
             | "remoteControl/status/changed"
             | "deprecationNotice"
             | "fs/changed"
@@ -548,6 +566,14 @@ impl CodexMapper {
             .as_str()
             .filter(|m| !m.trim().is_empty())
             .map(str::to_owned);
+        let ours = turn["id"]
+            .as_str()
+            .is_some_and(|id| self.native_turn.as_deref() == Some(id));
+        let fork_at = match turn["status"].as_str() {
+            Some("completed") if ours && self.failure.is_none() => self.native_turn.clone(),
+            _ => None,
+        };
+        self.settle_reply(fork_at, out);
         let outcome = match turn["status"].as_str() {
             Some("interrupted") => TurnOutcome::Interrupted {},
             Some("failed") => TurnOutcome::Error {
@@ -609,10 +635,13 @@ impl CodexMapper {
                 };
                 self.complete_text(native, true, &text, at, out);
             }
-            "contextCompaction" => out.push(CanonicalEvent::Compacted {
-                pre_tokens: None,
-                post_tokens: None,
-            }),
+            "contextCompaction" => {
+                self.settle_reply(None, out);
+                out.push(CanonicalEvent::Compacted {
+                    pre_tokens: None,
+                    post_tokens: None,
+                });
+            }
             _ => {
                 if let Some(call) = tools::call(item) {
                     self.tool_end(native, call, item, at, out);
@@ -676,6 +705,9 @@ impl CodexMapper {
     }
 
     fn open_text(&mut self, ix: usize, at: &At, out: &mut Vec<CanonicalEvent>) -> ItemId {
+        if !self.texts[ix].open {
+            self.settle_reply(None, out);
+        }
         let run = self.run;
         let text = &mut self.texts[ix];
         let id = ItemId::message_block(run, &text.native, 0);
@@ -709,18 +741,35 @@ impl CodexMapper {
             return;
         }
         let ix = self.text(native, reasoning, at, out);
-        if !text.is_empty() {
-            self.open_text(ix, at, out);
-            self.texts[ix].text = text.to_owned();
+        // Codex's text is final, so what wasn't streamed shows now.
+        match text.strip_prefix(self.texts[ix].text.as_str()) {
+            Some(rest) if !rest.is_empty() => self.push_text(ix, rest, at, out),
+            Some(_) => {}
+            None => {
+                self.open_text(ix, at, out);
+                self.texts[ix].text = text.to_owned();
+            }
         }
         let text = self.texts.remove(ix);
-        complete_text(self.run, text, ItemStatus::Complete, out);
+        match reasoning {
+            true => complete_text(self.run, text, ItemStatus::Complete, None, out),
+            false => self.last_reply = Some(text),
+        }
+    }
+
+    /// Completes the reply held as the turn's last, which can be forked
+    /// from through Codex's turn `fork_at` if given.
+    fn settle_reply(&mut self, fork_at: Option<String>, out: &mut Vec<CanonicalEvent>) {
+        if let Some(text) = self.last_reply.take() {
+            complete_text(self.run, text, ItemStatus::Complete, fork_at, out);
+        }
     }
 
     /// Completes the texts being streamed.
     fn flush_text(&mut self, status: ItemStatus, out: &mut Vec<CanonicalEvent>) {
+        self.settle_reply(None, out);
         for text in std::mem::take(&mut self.texts) {
-            complete_text(self.run, text, status, out);
+            complete_text(self.run, text, status, None, out);
         }
     }
 
@@ -729,6 +778,7 @@ impl CodexMapper {
         if self.tools.contains_key(native) {
             return;
         }
+        self.settle_reply(None, out);
         self.ensure_turn(out);
         let id = ItemId::tool(self.run, native);
         let body = ItemBody::ToolCall {
@@ -1136,7 +1186,13 @@ impl CodexMapper {
 }
 
 /// Completes a streamed text that has an item.
-fn complete_text(run: RunSeq, text: Text, status: ItemStatus, out: &mut Vec<CanonicalEvent>) {
+fn complete_text(
+    run: RunSeq,
+    text: Text,
+    status: ItemStatus,
+    resume_at: Option<String>,
+    out: &mut Vec<CanonicalEvent>,
+) {
     if !text.open {
         return;
     }
@@ -1145,7 +1201,7 @@ fn complete_text(run: RunSeq, text: Text, status: ItemStatus, out: &mut Vec<Cano
     } else {
         ItemBody::AssistantText {
             text: text.text,
-            resume_at: None,
+            resume_at,
         }
     };
     out.push(CanonicalEvent::ItemCompleted {
@@ -1159,6 +1215,48 @@ fn complete_text(run: RunSeq, text: Text, status: ItemStatus, out: &mut Vec<Cano
             body,
         },
     });
+}
+
+/// Codex's report of the account's usage limits as chasm's, if it is of
+/// the plan's own limit (`codex`, which a report without an ID is), not
+/// one of a model's own. Each window Codex reports goes by how long it
+/// lasts, whichever of its two slots holds it, and replaces that one in
+/// `plan`; one of a length chasm has no meter for is left out. Requests
+/// are rejected once Codex says a limit is reached or a window is used
+/// up: a report that says nothing of it may leave out what still holds.
+fn rate_limit(report: &Value, plan: &mut Vec<PlanWindow>) -> Option<RateLimitInfo> {
+    let id = report["limitId"].as_str().unwrap_or("codex");
+    if !id.eq_ignore_ascii_case("codex") {
+        return None;
+    }
+    for slot in ["primary", "secondary"] {
+        let w = &report[slot];
+        let span = match w["windowDurationMins"].as_i64() {
+            Some(300) => PlanSpan::FiveHours,
+            Some(10_080) => PlanSpan::SevenDays,
+            _ => continue,
+        };
+        let Some(used) = w["usedPercent"].as_f64().filter(|p| *p >= 0.0) else {
+            continue;
+        };
+        let window = PlanWindow {
+            span,
+            used_pct: used.round().min(f64::from(u16::MAX)) as u16,
+            resets_at_ms: w["resetsAt"].as_i64().and_then(|s| s.checked_mul(1000)),
+        };
+        plan.retain(|w| w.span != span);
+        plan.push(window);
+    }
+    plan.sort_by_key(|w| w.span);
+    let full = || plan.iter().filter(|w| w.used_pct >= 100);
+    let rejected = !report["rateLimitReachedType"].is_null()
+        || report["spendControlReached"].as_bool() == Some(true)
+        || full().next().is_some();
+    Some(RateLimitInfo {
+        status: if rejected { "rejected" } else { "allowed" }.to_owned(),
+        resets_at_ms: full().filter_map(|w| w.resets_at_ms).max(),
+        windows: plan.clone(),
+    })
 }
 
 /// The start of `text`, at most [`PREVIEW_MAX`] bytes, and whether it was
@@ -1490,5 +1588,95 @@ mod tests {
             })
             .collect();
         assert_eq!(inputs, [50]);
+    }
+
+    #[test]
+    fn a_reply_codex_sends_whole_shows_at_once_and_ends_its_turn() {
+        let mut steps = opened().to_vec();
+        let item = |method: &str, item: Value| {
+            (
+                false,
+                json!({"method": method, "params": {"threadId": "T", "turnId": "U", "item": item}}),
+            )
+        };
+        steps.extend([
+            turn_start("a"),
+            (false, json!({"id": "a", "result": {"turn": {"id": "U"}}})),
+            item(
+                "item/completed",
+                json!({"id": "m", "type": "agentMessage", "text": "Hi."}),
+            ),
+        ]);
+        let shown = feed(&steps);
+        assert!(
+            shown.iter().any(|e| matches!(e,
+                CanonicalEvent::ItemDelta { delta: Delta::Text { text }, .. } if text == "Hi.")),
+            "{shown:?}"
+        );
+        // An item chasm shows nothing of leaves the reply the turn's last.
+        steps.extend([
+            item("item/started", json!({"id": "p", "type": "plan", "text": ""})),
+            item("item/completed", json!({"id": "p", "type": "plan", "text": "x"})),
+            (
+                false,
+                json!({"method": "turn/completed", "params": {"threadId": "T", "turn": {"id": "U", "status": "completed"}}}),
+            ),
+        ]);
+        let replies: Vec<_> = feed(&steps)
+            .into_iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::ItemCompleted {
+                    item:
+                        Item {
+                            body: ItemBody::AssistantText { text, resume_at },
+                            ..
+                        },
+                } => Some((text, resume_at)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies, [("Hi.".to_owned(), Some("U".to_owned()))]);
+    }
+
+    #[test]
+    fn a_rate_limit_report_keeps_the_windows_it_leaves_out() {
+        let report = |rate_limits: Value| {
+            (
+                false,
+                json!({"method": "account/rateLimits/updated", "params": {"rateLimits": rate_limits}}),
+            )
+        };
+        let limits: Vec<_> = feed(&[
+            report(json!({"limitId": "codex",
+                "primary": {"usedPercent": 40, "windowDurationMins": 300, "resetsAt": 10},
+                "secondary": {"usedPercent": 60, "windowDurationMins": 10080, "resetsAt": 20},
+                "rateLimitReachedType": null})),
+            report(json!({"limitId": "codex",
+                "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 11},
+                "secondary": null, "rateLimitReachedType": null})),
+        ])
+        .into_iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::RateLimit { limit } => Some(limit),
+            _ => None,
+        })
+        .collect();
+        let window = |span, used_pct, resets_at_ms| PlanWindow {
+            span,
+            used_pct,
+            resets_at_ms: Some(resets_at_ms),
+        };
+        assert_eq!(limits[0].status, "allowed");
+        assert_eq!(
+            limits[1],
+            RateLimitInfo {
+                status: "rejected".to_owned(),
+                resets_at_ms: Some(11_000),
+                windows: vec![
+                    window(PlanSpan::FiveHours, 100, 11_000),
+                    window(PlanSpan::SevenDays, 60, 20_000),
+                ],
+            }
+        );
     }
 }
