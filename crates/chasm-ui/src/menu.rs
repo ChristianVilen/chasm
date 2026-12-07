@@ -109,6 +109,40 @@ fn row_height<A>(item: &MenuItem<A>, described: bool) -> f32 {
     }
 }
 
+/// What a plain row draws in the leading column every row of its menu
+/// shares, so all labels start at one edge.
+#[derive(Debug, PartialEq)]
+enum Lead<'a> {
+    Blank,
+    Check,
+    /// An asset path and its size in pixels.
+    Icon(&'a SharedString, f32),
+}
+
+/// A checked row shows its check in place of its icon.
+fn lead<A>(item: &MenuItem<A>, checks: bool) -> Lead<'_> {
+    match &item.icon {
+        _ if checks && item.checked => Lead::Check,
+        Some((path, size)) => Lead::Icon(path, *size),
+        None => Lead::Blank,
+    }
+}
+
+/// The leading column's width, if a plain menu has checks or a row
+/// with an icon; a heading's icon sits in the heading.
+fn lead_width<A>(items: &[MenuItem<A>], checks: bool) -> Option<f32> {
+    if items
+        .iter()
+        .any(|item| item.action.is_some() && item.icon.is_some())
+    {
+        Some(16.)
+    } else if checks {
+        Some(12.)
+    } else {
+        None
+    }
+}
+
 /// How far the first row sits inside the panel: its padding and edge.
 const INSET: f32 = 4. + 1.;
 
@@ -234,6 +268,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         // described menu has it at the end.
         let checks =
             described.is_none() && (self.popup || self.items.iter().any(|item| item.checked));
+        let lead_width = lead_width(&self.items, checks);
         let checked = self
             .items
             .iter()
@@ -458,23 +493,21 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     } else {
                         row.h(r(row_height(item, false)))
                             .gap(r(9.))
-                            .when(checks, |row| {
-                                row.child(
-                                    div()
-                                        .w(r(12.))
-                                        .flex_none()
-                                        .text_center()
-                                        .child(if item.checked { "✓" } else { "" }),
-                                )
-                            })
-                            .children(item.icon.clone().map(|(path, size)| {
-                                div().w(r(16.)).flex_none().flex().justify_center().child(
-                                    svg().path(path).size(r(size)).text_color(if enabled {
-                                        item.icon_color.unwrap_or(c.muted)
-                                    } else {
-                                        c.faint
-                                    }),
-                                )
+                            .children(lead_width.map(|width| {
+                                let slot = div().w(r(width)).flex_none().flex().justify_center();
+                                match lead(item, checks) {
+                                    Lead::Check => slot.child("✓"),
+                                    Lead::Icon(path, size) => slot.child(
+                                        svg().path(path.clone()).size(r(size)).text_color(
+                                            if enabled {
+                                                item.icon_color.unwrap_or(c.muted)
+                                            } else {
+                                                c.faint
+                                            },
+                                        ),
+                                    ),
+                                    Lead::Blank => slot,
+                                }
                             }))
                             .child(
                                 div()
@@ -549,9 +582,46 @@ impl gpui::Render for Tip {
 #[cfg(test)]
 mod tests {
     use super::{
-        HEADING_HEIGHT, INSET, MenuItem, NAME_MAX, ROW_HEIGHT, SEPARATOR_HEIGHT, TALL_ROW_HEIGHT,
-        label_column, next_enabled, popup_geometry, row_height,
+        HEADING_HEIGHT, INSET, Lead, MenuItem, NAME_MAX, ROW_HEIGHT, SEPARATOR_HEIGHT,
+        TALL_ROW_HEIGHT, label_column, lead, lead_width, next_enabled, popup_geometry, row_height,
     };
+
+    #[test]
+    fn icons_and_checks_share_one_leading_column() {
+        let item = |checked, icon: bool| MenuItem {
+            label: "a".into(),
+            checked,
+            enabled: true,
+            action: Some(()),
+            detail: None,
+            heading: false,
+            icon: icon.then(|| ("shield.svg".into(), 12.)),
+            icon_color: None,
+            subtitle: None,
+        };
+        let shield = Lead::Icon(&"shield.svg".into(), 12.);
+        // Every row has one column before its label, whatever it holds.
+        assert_eq!(lead(&item(false, false), true), Lead::Blank);
+        assert_eq!(lead(&item(true, false), true), Lead::Check);
+        assert_eq!(lead(&item(false, true), true), shield);
+        assert_eq!(lead(&item(true, true), true), Lead::Check);
+        // A menu without checks keeps a checked row's icon.
+        assert_eq!(lead(&item(true, true), false), shield);
+        // An icon in any row widens the column for all of them.
+        let plain = [item(true, false), item(false, false)];
+        let mixed = [item(true, false), item(false, true)];
+        assert_eq!(lead_width(&plain, true), Some(12.));
+        assert_eq!(lead_width(&mixed, true), Some(16.));
+        assert_eq!(lead_width(&mixed, false), Some(16.));
+        assert_eq!(lead_width(&plain, false), None);
+        // A heading's icon doesn't.
+        let heading = MenuItem {
+            action: None,
+            heading: true,
+            ..item(false, true)
+        };
+        assert_eq!(lead_width(&[heading, item(true, false)], true), Some(12.));
+    }
 
     #[test]
     fn the_label_column_fits_the_widest_label_within_bounds() {
