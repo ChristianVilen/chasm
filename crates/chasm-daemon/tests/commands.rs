@@ -1480,7 +1480,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     };
     assert_eq!((changes.unavailable, changes.live), (None, false));
     let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
-        worktree,
+        worktree: worktree.clone(),
         scope: first,
         path: "notes.txt".into(),
         old_path: None,
@@ -1491,6 +1491,34 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         panic!("{patch:?}");
     };
     assert_eq!(hunks[0].lines, ["-before", "+first"]);
+
+    // A turn the rewind discarded is gone, said so with the turns left.
+    let second: chasm_model::ActionId = prompt_actions(&["second"])[0].parse().unwrap();
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree: worktree.clone(),
+        scope: chasm_protocol::ChangeScope::Turn {
+            session,
+            prompt: second,
+        },
+        turns_of: Some(session),
+    }) else {
+        panic!("no changes");
+    };
+    assert!(changes.turn_gone && changes.files.is_empty(), "{changes:?}");
+    assert_eq!(changes.turns.len(), 2);
+    // The branch's changes don't need the turns: a session that can't be
+    // read lists none.
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree,
+        scope: chasm_protocol::ChangeScope::Uncommitted {},
+        turns_of: Some("01ARZ3NDEKRSV4RRFFQ69G5FAV".parse().unwrap()),
+    }) else {
+        panic!("no changes");
+    };
+    assert!(
+        changes.turns.is_empty() && !changes.turn_gone,
+        "{changes:?}"
+    );
 
     // The timeline is a function of the runs and the rewinds: a lost cache
     // gives it back the same.

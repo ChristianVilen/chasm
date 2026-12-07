@@ -213,9 +213,14 @@ pub struct Changes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
     /// The turns of the session asked for that started in the worktree
-    /// with their files kept, the latest first.
+    /// with their files kept, the latest first. Left empty if they can't
+    /// be read for a scope other than a turn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub turns: Vec<TurnSummary>,
+    /// The turn asked for is no longer one of the session's, as a rewind
+    /// discarded it: `files` is empty, `turns` lists those left.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub turn_gone: bool,
 }
 
 /// The files a [`Changes`] lists at most.
@@ -230,7 +235,8 @@ pub struct ChangedFile {
     /// Its path at the start, for a rename or copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
-    /// git's status letter: `A`, `C`, `D`, `M`, `R`, `T`.
+    /// git's status letter: `A`, `C`, `D`, `M`, `R`, `T`. A file that
+    /// became a directory, or the reverse, is `T`.
     pub status: char,
     /// Lines added and deleted; `None` for a binary file.
     #[serde(default, skip_serializing_if = "Option::is_none")]

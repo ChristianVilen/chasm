@@ -338,6 +338,16 @@ impl ChangesView {
 
     fn listed(&mut self, changes: Changes, cx: &mut Context<Self>) {
         self.turns = changes.turns.clone();
+        if changes.turn_gone {
+            // A rewind discarded the turn shown: the latest left, else the
+            // branch's changes.
+            let latest = self.turns.first().zip(self.recipient.as_ref());
+            let scope = latest.map_or(ChangeScope::Branch {}, |(turn, to)| ChangeScope::Turn {
+                session: to.id,
+                prompt: turn.prompt,
+            });
+            return self.set_scope(scope, cx);
+        }
         // The file shown stays shown while it is still listed.
         let path = self.selected_file().map(|f| f.path.clone());
         let paths: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();

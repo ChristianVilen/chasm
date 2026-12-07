@@ -132,47 +132,73 @@ pub(crate) fn fetch(
         } => {
             let (catalog, at) = checkout(shared, worktree, deadline)?;
             let dir = catalog.worktrees[at].path.clone();
+            let in_turn = |of: &SessionId| matches!(scope, ChangeScope::Turn { session, .. } if session == of);
             let listed = match turns_of {
-                Some(session) => Some((*session, turns(shared, *session)?)),
+                // The branch's changes don't need the turns to be shown.
+                Some(session) => match turns(shared, *session) {
+                    Ok(turns) => Some((*session, turns)),
+                    Err(e) if in_turn(session) => return Err(e),
+                    Err(_) => None,
+                },
                 None => None,
             };
             if Instant::now() >= deadline {
                 return Err(internal("reading the turns took too long".into()));
             }
+            let gone = match (scope, &listed) {
+                (ChangeScope::Turn { prompt, .. }, Some((of, turns))) if in_turn(of) => {
+                    !turns.iter().any(|t| t.summary.prompt == *prompt)
+                }
+                _ => false,
+            };
             let find = || ends(shared, &tools, (&catalog, at), scope, deadline);
             let turn = matches!(scope, ChangeScope::Turn { .. });
-            let mut changes = settled(turn, find, |found| {
-                let (from, to) = match found {
-                    Err(unavailable) => {
-                        return Ok(Changes {
-                            unavailable: Some(unavailable),
-                            ..Changes::default()
-                        });
-                    }
-                    Ok(found) => found,
-                };
-                let list = changes::files(&tools, &dir, &from, &to, deadline).map_err(internal)?;
-                let mut bytes = 0;
-                let files: Vec<ChangedFile> = (list.files.iter())
-                    .take(MAX_CHANGED_FILES)
-                    .take_while(|f| {
-                        bytes += f.path.len() + f.old_path.as_ref().map_or(0, String::len);
-                        bytes <= LIST_PATH_BYTES
+            let read = || {
+                settled(turn, find, |found| {
+                    let (from, to) = match found {
+                        Err(unavailable) => {
+                            return Ok(Changes {
+                                unavailable: Some(unavailable),
+                                ..Changes::default()
+                            });
+                        }
+                        Ok(found) => found,
+                    };
+                    let list =
+                        changes::files(&tools, &dir, &from, &to, deadline).map_err(internal)?;
+                    let mut bytes = 0;
+                    let files: Vec<ChangedFile> = (list.files.iter())
+                        .take(MAX_CHANGED_FILES)
+                        .take_while(|f| {
+                            bytes += f.path.len() + f.old_path.as_ref().map_or(0, String::len);
+                            bytes <= LIST_PATH_BYTES
+                        })
+                        .map(|f| ChangedFile {
+                            path: f.path.clone(),
+                            old_path: f.old_path.clone(),
+                            status: f.status,
+                            lines: f.lines,
+                        })
+                        .collect();
+                    Ok(Changes {
+                        omitted: (list.omitted + list.files.len() - files.len()) as u32,
+                        files,
+                        live: to == End::Live,
+                        ..Changes::default()
                     })
-                    .map(|f| ChangedFile {
-                        path: f.path.clone(),
-                        old_path: f.old_path.clone(),
-                        status: f.status,
-                        lines: f.lines,
-                    })
-                    .collect();
-                Ok(Changes {
-                    omitted: (list.omitted + list.files.len() - files.len()) as u32,
-                    files,
-                    live: to == End::Live,
-                    ..Changes::default()
                 })
-            })?;
+            };
+            let gone_now = Changes {
+                turn_gone: true,
+                ..Changes::default()
+            };
+            let mut changes = match gone {
+                true => gone_now,
+                false => match read() {
+                    Err(FetchError::NotFound {}) if turn => gone_now,
+                    read => read?,
+                },
+            };
             if let Some((_, turns)) = listed {
                 changes.turns = (turns.into_iter().rev())
                     .filter(|t| t.top.as_deref().is_some_and(|top| same(top, &dir)))
