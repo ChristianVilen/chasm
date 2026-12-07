@@ -597,6 +597,8 @@ fn take(
             id,
             delta: chasm_model::Delta::Text { text },
         } => match open.texts.iter_mut().find(|(i, _)| *i == id) {
+            // What is past the cut is never shown, nor kept.
+            Some(_) if last.answer.len() >= ANSWER_BYTES => false,
             Some((_, kept)) => {
                 kept.push_str(&text);
                 last.answer = joined(&open.texts);
@@ -639,7 +641,27 @@ fn take(
     }
 }
 
+/// The most of an answer that is kept and published, in bytes: the live
+/// snapshot carries it whole with every change.
+pub(crate) const ANSWER_BYTES: usize = 64 * 1024;
+/// What an answer cut at [`ANSWER_BYTES`] ends with.
+const CUT: &str = "\n\n…";
+
+/// The texts of an answer, joined and cut to [`ANSWER_BYTES`].
 fn joined(texts: &[(ItemId, String)]) -> String {
+    let mut answer = whole(texts);
+    if answer.len() > ANSWER_BYTES {
+        let mut end = ANSWER_BYTES;
+        while !answer.is_char_boundary(end) {
+            end -= 1;
+        }
+        answer.truncate(end);
+        answer.push_str(CUT);
+    }
+    answer
+}
+
+fn whole(texts: &[(ItemId, String)]) -> String {
     let parts: Vec<&str> = texts
         .iter()
         .map(|(_, t)| t.trim())
@@ -712,6 +734,19 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    #[test]
+    fn an_answer_is_cut_at_a_char_boundary_and_marked() {
+        let id = |n: u8| ItemId::user(&format!("item-{n}"));
+        let short = [(id(1), " a ".to_owned()), (id(2), "b".to_owned())];
+        assert_eq!(joined(&short), "a\n\nb");
+        // A multi-byte char straddling the cut isn't split.
+        let long = "é".repeat(ANSWER_BYTES);
+        let cut = joined(&[(id(1), long)]);
+        assert!(cut.ends_with(CUT));
+        assert!(cut.len() <= ANSWER_BYTES + CUT.len());
+        assert!(cut.starts_with('é'));
+    }
 
     /// A harness that says it answers side questions can start the fork.
     #[test]

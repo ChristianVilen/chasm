@@ -67,6 +67,23 @@ pub(super) struct AsideUi {
     shown: Option<(usize, usize)>,
     /// What closing discarded, while an undo is offered.
     undo: Option<Undo>,
+    /// The question asked and not yet accepted, to put back if chasmd
+    /// refuses it.
+    asked: Option<Asked>,
+}
+
+/// A question on its way to chasmd, and where it was typed.
+struct Asked {
+    id: chasm_model::ActionId,
+    /// The text its field held.
+    text: String,
+    from: Field,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Composer,
+    Panel,
 }
 
 struct Undo {
@@ -86,6 +103,7 @@ impl AsideUi {
             list: ScrollHandle::new(),
             shown: None,
             undo: None,
+            asked: None,
         }
     }
 }
@@ -152,12 +170,50 @@ impl ChatView {
                 cx,
             )
         });
-        if sent.is_some() {
+        if let Some(id) = sent {
+            self.aside.asked = Some(Asked {
+                id,
+                text,
+                from: Field::Composer,
+            });
             // The draft first, or the editor would be set back to it.
             self.actions.update(cx, |a, cx| a.edited(session, "", cx));
             self.editor.update(cx, |e, cx| e.set_text("", cx));
         }
         true
+    }
+
+    /// Puts a question back where it was typed if chasmd refused it, unless
+    /// that field has text again; its reason shows as the session's notice.
+    pub(super) fn aside_acked(&mut self, acked: &crate::sync::Acked, cx: &mut Context<Self>) {
+        let Some(asked) = self.aside.asked.take_if(|a| a.id == acked.id) else {
+            return;
+        };
+        if !matches!(acked.result, chasm_protocol::ActResult::Rejected { .. }) {
+            return;
+        }
+        match asked.from {
+            Field::Composer => {
+                if self.draft_text(cx).trim().is_empty() {
+                    let session = self.session;
+                    self.actions
+                        .update(cx, |a, cx| a.edited(session, &asked.text, cx));
+                    self.editor.update(cx, |e, cx| {
+                        e.set_text(&asked.text, cx);
+                        e.select_range(asked.text.len()..asked.text.len(), cx);
+                    });
+                }
+            }
+            Field::Panel => {
+                self.aside.input.update(cx, |e, cx| {
+                    if e.text().trim().is_empty() {
+                        e.set_text(&asked.text, cx);
+                        e.select_range(asked.text.len()..asked.text.len(), cx);
+                    }
+                });
+            }
+        }
+        cx.notify();
     }
 
     fn ask_follow_up(&mut self, _: &AsideAsk, _: &mut Window, cx: &mut Context<Self>) {
@@ -170,17 +226,20 @@ impl ChatView {
             return;
         }
         let session = self.session;
+        let question = text.clone();
         let sent = self.actions.update(cx, |a, cx| {
             a.act(
                 Busy::Aside(session),
-                Action::AskAside {
-                    session,
-                    question: text,
-                },
+                Action::AskAside { session, question },
                 cx,
             )
         });
-        if sent.is_some() {
+        if let Some(id) = sent {
+            self.aside.asked = Some(Asked {
+                id,
+                text,
+                from: Field::Panel,
+            });
             self.aside.input.update(cx, |e, cx| e.set_text("", cx));
         }
     }
@@ -582,10 +641,10 @@ fn action_button(
 
 #[cfg(test)]
 mod tests {
-    use chasm_protocol::AsideExchange;
-    use gpui::TestAppContext;
+    use chasm_protocol::{ActResult, AsideExchange, Rejection};
+    use gpui::{Entity, TestAppContext};
 
-    use super::super::tests::{live, mount_split, serve_live};
+    use super::super::tests::{asked, live, mount_split, serve_live, text};
     use super::*;
 
     fn exchange(question: &str, status: AsideStatus) -> AsideExchange {
@@ -597,6 +656,65 @@ mod tests {
             },
             status,
         }
+    }
+
+    /// The side question asked from the composer, and its ack.
+    fn ask_and_ack(chat: &Entity<ChatView>, result: ActResult, cx: &mut gpui::VisualTestContext) {
+        cx.simulate_input("/btw why is it so?");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(text(chat, cx), "", "the composer clears as it is sent");
+        chat.update(cx, |c, cx| {
+            let id = c.aside.asked.as_ref().expect("the question is held").id;
+            c.aside_acked(&crate::sync::Acked { id, result }, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_refused_side_question_goes_back_in_the_composer(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        ask_and_ack(
+            &chat,
+            ActResult::Rejected {
+                reason: Rejection::NotFound {},
+            },
+            cx,
+        );
+        assert_eq!(text(&chat, cx), "/btw why is it so?");
+        assert!(chat.read_with(cx, |c, _| c.aside.asked.is_none()));
+    }
+
+    #[gpui::test]
+    fn an_accepted_side_question_leaves_the_composer_empty(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        ask_and_ack(
+            &chat,
+            ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+            cx,
+        );
+        assert_eq!(text(&chat, cx), "");
+        assert!(chat.read_with(cx, |c, _| c.aside.asked.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_refused_question_does_not_overwrite_what_was_typed_since(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        cx.simulate_input("/btw first");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_input("something else");
+        chat.update(cx, |c, cx| {
+            let id = c.aside.asked.as_ref().unwrap().id;
+            let result = ActResult::Rejected {
+                reason: Rejection::NotFound {},
+            };
+            c.aside_acked(&crate::sync::Acked { id, result }, cx);
+        });
+        assert_eq!(text(&chat, cx), "something else");
     }
 
     #[gpui::test]

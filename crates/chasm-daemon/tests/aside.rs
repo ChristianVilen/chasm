@@ -328,3 +328,23 @@ fn a_failing_fork_and_a_missing_session() {
         }
     );
 }
+
+/// A runaway answer is cut where the live snapshot keeps it, marked as cut.
+#[test]
+fn a_runaway_answer_is_cut_in_the_live_snapshot() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let handle = app.subscribe(Topic::Live { session });
+    // The first question carries a frame; a follow-up is the bare text.
+    assert_eq!(app.act(ask(session, "hello?")), done());
+    app.wait("the first answer", |app| answered(app, handle, 1));
+    // About 250 KB of answer.
+    assert_eq!(app.act(ask(session, "stream 2000 0")), done());
+    app.wait("the answer", |app| answered(app, handle, 2));
+    let view = aside(&app, handle).unwrap();
+    let answer = &view.exchanges[1].answer;
+    assert!(answer.ends_with('…'), "{}", answer.len());
+    assert!(answer.len() <= 64 * 1024 + 8, "{}", answer.len());
+    assert!(answer.starts_with("Here is the plan"));
+}

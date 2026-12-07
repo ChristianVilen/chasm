@@ -266,7 +266,8 @@ impl ChatView {
         // Repainted when it can act again.
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&hub, |this, _, acked: &crate::sync::Acked, cx| {
-            this.setup_acked(acked, cx)
+            this.setup_acked(acked, cx);
+            this.aside_acked(acked, cx);
         })
         .detach();
         cx.subscribe(&hub, |this, _, fetched: &crate::sync::Fetched, cx| {
@@ -1825,7 +1826,7 @@ pub(crate) mod tests {
     }
 
     /// The first chat, active, with its composer focused, showing `live`.
-    fn asked(
+    pub(super) fn asked(
         cx: &mut TestAppContext,
         live: chasm_protocol::LiveSnapshot,
     ) -> (Entity<ChatView>, &mut VisualTestContext) {
@@ -1957,7 +1958,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn text(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> String {
+    pub(super) fn text(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> String {
         chat.read_with(cx, |chat, cx| chat.editor.read(cx).text().to_owned())
     }
 
