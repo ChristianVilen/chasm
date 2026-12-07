@@ -1,0 +1,68 @@
+/* quote a selection */
+.quotebtn { position: fixed; z-index: 20; display: none; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 8px; border-radius: 6px; background: var(--panel2); border: 1px solid var(--edge); box-shadow: 0 6px 18px rgba(0,0,0,.45); font-size: 12px; color: var(--text); }
+.quotebtn.on { display: flex; } .quotebtn:hover { background: var(--hover); }
+/* what the button does from the keyboard */
+.quotebtn kbd { margin-left: 4px; font: 11px var(--mono); color: var(--faint); }
+.cattach { display: flex; flex-wrap: wrap; gap: 6px; }
+/* a quoted passage in a sent prompt, drawn from its "> " lines */
+.user .uq { display: block; margin: 1px 0 6px; padding-left: 10px; border-left: 2px solid var(--edge); color: var(--muted); }
+.user .uq + .uq { margin-top: 8px; }
+
+/* reply actions: copy, fork */
+.awrap { position: relative; display: flex; flex-direction: column; }
+/* reply actions keep their row so showing them never covers the next block */
+.macts { display: flex; gap: 2px; margin: 4px 0 0 -7px; visibility: hidden; }
+.awrap:hover .macts { visibility: visible; }
+.macts button { display: flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 5px; font-size: 11.5px; color: var(--muted); }
+.macts button:hover { background: var(--hover); color: var(--text); }
+/* composer autocomplete: "/" at the start lists the harness's commands, "@" anywhere lists the worktree's files.
+   Both open above the text box; the slash menu spans it, the file menu starts under the "@". */
+.cbox { position: relative; }
+.cin { position: relative; display: flex; flex-direction: column; }
+.cin textarea { position: relative; }
+/* a backdrop with the same text and wrapping as the textarea; it paints only the pills behind known mentions */
+.chl { position: absolute; inset: 0; padding: 11px 14px 4px; font: 13.5px/1.5 var(--ui); white-space: pre-wrap; overflow-wrap: break-word; color: transparent; overflow: hidden; pointer-events: none; }
+.chl .tok { border-radius: 4px; --tk: color-mix(in srgb, var(--accent) 20%, transparent); background: var(--tk); box-shadow: 0 0 0 2px var(--tk); }
+.chl .tok.cmd { --tk: color-mix(in srgb, var(--ask) 18%, transparent); }
+.acm { position: absolute; z-index: 25; bottom: calc(100% + 6px); left: 0; width: 100%; display: none; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 9px; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 14px 36px rgba(0,0,0,.5); font-size: 12.5px; overflow: hidden; }
+.acm.on { display: flex; }
+.acm.at { width: 500px; max-width: 100%; }
+.acl { position: relative; max-height: 296px; overflow-y: auto; padding: 4px; display: flex; flex-direction: column; }
+.acl .mh { flex: none; display: flex; gap: 6px; padding: 7px 8px 4px; color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.acl .mh:first-child { padding-top: 3px; }
+.acl .mh code { font: 500 10.5px var(--mono); letter-spacing: 0; text-transform: none; color: var(--faint); opacity: .8; }
+.acr { flex: none; display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 8px; border-radius: 5px; cursor: pointer; color: var(--text2); }
+.acr:hover { background: var(--hover); }
+.acr.on { background: var(--sel); color: var(--text); }
+.acr b { color: var(--accent); font-weight: 600; }
+.acr .cn { flex: none; min-width: 150px; font: 12px var(--mono); color: var(--text); white-space: nowrap; }
+.acr .cn i { font-style: normal; margin-left: 7px; color: var(--faint); font-size: 11px; }
+.acr .cd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.acr.on .cd { color: var(--text2); }
+.acr .tg { flex: none; height: 17px; padding: 0 6px; border: 1px solid var(--edge); border-radius: 9px; font-size: 10.5px; line-height: 15px; color: var(--faint); }
+.acr .tg.t-project { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--edge)); }
+.acr .tg.t-user { color: var(--merged); border-color: color-mix(in srgb, var(--merged) 35%, var(--edge)); }
+.acr .tg.t-skill { color: var(--run); border-color: color-mix(in srgb, var(--run) 35%, var(--edge)); }
+.acr .tg.t-chasm { color: var(--wait); border-color: color-mix(in srgb, var(--wait) 35%, var(--edge)); }
+.acr .fi { flex: none; display: flex; color: var(--faint); }
+.acr.dir .fi { color: var(--muted); }
+.acr .apath { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--mono); }
+.acr .apath .fd { color: var(--muted); } .acr .apath .fb { color: var(--text); }
+.acr.on .apath .fd { color: var(--text2); }
+.acr .gs { flex: none; width: 10px; font: 600 11px var(--mono); text-align: center; }
+.acr .gs.M { color: var(--wait); } .acr .gs.A { color: var(--run); } .acr .gs.D { color: var(--fail); }
+.acr .ago { flex: none; min-width: 22px; text-align: right; color: var(--faint); font-size: 11px; }
+.acr .dch { flex: none; display: flex; color: var(--faint); }
+.acempty { display: flex; flex-direction: column; gap: 3px; padding: 12px 10px 13px; }
+.acempty b { font-weight: 500; color: var(--text2); }
+.acempty b code { font-size: 12px; color: var(--text); }
+.acempty span { color: var(--faint); font-size: 11.5px; }
+.acf { flex: none; display: flex; align-items: center; gap: 12px; height: 29px; padding: 0 10px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 35%, var(--panel2)); color: var(--faint); font-size: 11.5px; white-space: nowrap; }
+.acf .src { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.acf .src code { font-size: 11px; color: var(--muted); }
+/* a sent mention reads as the file it points at; the harness received the plain "@path" */
+.user .umen { padding: 1px 5px 1px 4px; margin: 0 1px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 11%, var(--panel2)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--border)); font: 12px var(--mono); color: var(--text2); white-space: nowrap; }
+.user .umen .mi { display: inline; vertical-align: -1px; margin-right: 4px; color: var(--accent); }
+.user .umen b { font-weight: 500; color: var(--strong); }
+.user .ucmd { font: 12.5px var(--mono); color: var(--ask); }
+.banner .link { margin-left: auto; }

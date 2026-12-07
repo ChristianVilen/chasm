@@ -1,0 +1,24 @@
+// ---------- state ----------
+const S = { focus: {}, agyBin: 'ok', proj: { work: 'billing', hobby: 'workmux' }, lastSel: {}, winIds: [], pickI: 0, profile: 'work', layout: 'workspace', fopen: {}, model: 'switcher', sel: {}, q: '', filter: 'all', open: { 'gone-all': true }, closedGroups: {}, gone: 'recent', hidx: -1, paste: null, qpick: null, rewind: null, drafts: {}, menu: null, undo: null, find: null, sub: null, rm: null, quiet: {}, procs: null };
+PROJECTS.forEach(p => S.open['gone-' + p.id] = true);
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const wtOf = s => WORKTREES.find(w => w.id === s.wt);
+const projOf = w => PROJECTS.find(p => p.id === w.project);
+const profSessions = () => SESSIONS.filter(s => projOf(wtOf(s)).profile === S.profile);
+const live = s => s.state !== 'closed';
+const order = { approval: 0, running: 1, idle: 2, closed: 3 };
+const byRecency = (a, b) => (live(a) ? 0 : 1) - (live(b) ? 0 : 1) || a.ago - b.ago;
+const fmtAgo = m => m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h' : Math.floor(m / 1440) + 'd';
+const lastMsg = s => s.msgs[s.msgs.length - 1] || {};
+const ws = () => S.layout === 'workspace';
+const curProj = () => S.proj[S.profile];
+const initials = n => { const a = n.split('-'); return (a.length > 1 ? a[0][0] + a[1][0] : n.slice(0, 2)).toUpperCase(); };
+const projState = (pid, all) => { const ss = all.filter(s => wtOf(s).project === pid); return { needs: ss.filter(s => live(s) && !s.snooze && needsYou(s)).length, running: ss.filter(s => s.state === 'running').length, live: ss.filter(live).length, last: Math.min(9e9, ...ss.map(s => s.ago)) }; };
+const current = () => SESSIONS.find(s => s.id === S.sel[S.profile]);
+// A worktree with terminals and no live agent is selected on its own, as `wt:<id>`; its view is its terminals.
+const wtSel = id => typeof id === 'string' && id.startsWith('wt:') ? WORKTREES.find(w => w.id === id.slice(3)) || null : null;
+// Name matching ignores case and separators, and falls back to in-order letters: "billingapi" and "bapi" both find billing-api.
+const norm = t => t.toLowerCase().replace(/[^a-z0-9]/g, '');
+const subseq = (t, q) => { let i = 0; for (const c of t) if (c === q[i]) i++; return i === q.length; };
+const fz = (text, q, loose = true) => q.toLowerCase().split(/\s+/).filter(Boolean).every(t => { const a = norm(text), b = norm(t); return text.toLowerCase().includes(t) || (!!b && (a.includes(b) || (loose && subseq(a, b)))); });

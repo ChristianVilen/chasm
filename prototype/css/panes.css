@@ -1,0 +1,74 @@
+/* Main */
+.main, .scrim, .toast { --edge: #3a3d46; --well: #0f1013; --soft: #b6bac3; --strong: #eceef2; --ring: color-mix(in srgb, var(--accent) 22%, transparent); }
+.main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mi { flex: none; display: block; }
+
+/* Panes: the chat and the worktree's terminals are leaves of one split tree. A split is a flex row or column of two
+   slots and a divider; a slot's flex-grow is its share and its min size is the sum of the minimums beneath it. */
+.pane-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.wtabs { height: 34px; flex: none; display: flex; align-items: stretch; background: var(--panel); border-bottom: 1px solid var(--border); overflow: hidden; }
+.wtabs:empty { display: none; }
+.wtab { flex: none; display: flex; align-items: center; gap: 7px; max-width: 240px; padding: 0 10px 0 12px; border-right: 1px solid var(--border); color: var(--muted); font-size: 12.5px; position: relative; cursor: pointer; white-space: nowrap; }
+.wtab:hover { color: var(--text); }
+.nwin { flex: none; color: var(--faint); font-size: 10.5px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; }
+.tflag { flex: none; display: inline-flex; align-items: center; } .tflag.act { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.tflag.bell { color: var(--wait); } .fa.sh:has(.tflag.bell) .ftt { color: var(--text); }
+.wtab.need:not(.on) { color: var(--wait); background: color-mix(in srgb, var(--wait) 8%, transparent); box-shadow: inset 0 -2px 0 var(--wait); }
+.wtab b { font: 600 11px ui-monospace, Menlo, monospace; color: var(--faint); }
+.wtab .wtn { overflow: hidden; text-overflow: ellipsis; }
+.wtab.on { background: var(--bg); color: var(--text); }
+.wtab.on::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent); }
+.wtab.on b { color: var(--accent); }
+.wtab .wsplit { font-size: 10px; color: var(--faint); border: 1px solid var(--border); border-radius: 3px; padding: 0 3px; }
+.wtab .wx { display: flex; color: var(--faint); visibility: hidden; border-radius: 3px; } .wtab:hover .wx, .wtab.on .wx { visibility: visible; } .wtab .wx:hover { color: var(--text); background: var(--hover); }
+.wtab input { width: 130px; font: inherit; color: var(--text); background: var(--well, #0f1013); border: 1px solid var(--accent); border-radius: 4px; padding: 1px 5px; outline: none; }
+.wtab .st { width: 9px; height: 9px; }
+.wplus { flex: none; display: flex; align-items: center; padding: 0 12px; color: var(--faint); } .wplus:hover { color: var(--text); }
+.wtsp { flex: 1; }
+.wpop { flex: none; align-self: center; display: flex; align-items: center; gap: 6px; height: 22px; margin-right: 8px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; color: var(--muted); font-size: 11.5px; white-space: nowrap; } .wpop:hover { color: var(--text); }
+.wpop i { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); } .wpop i.run { background: var(--run, #5fd38d); }
+.apv { cursor: pointer; } .apv .conv { opacity: .7; pointer-events: none; }
+.apv-comp { opacity: .55; }
+.apv-ph { height: 58px; padding: 11px 14px 4px; overflow: hidden; color: var(--faint); font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; } .apv-ph.has { color: var(--text); }
+.pane-area { flex: 1; min-width: 0; min-height: 0; display: flex; --edge: #3a3d46; --well: #0f1013; --soft: #b6bac3; --strong: #eceef2; --ring: color-mix(in srgb, var(--accent) 22%, transparent); }
+.pane-split { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; }
+.pane-split.pane-col { flex-direction: column; }
+.pane-slot { flex: 1 1 0; min-width: 0; min-height: 0; display: flex; position: relative; overflow: hidden; }
+.pane-slot > .main { min-height: 0; }
+/* in a narrow chat pane the header's location gives way first and nothing runs over its neighbours */
+.pane-area .crumbs, .pane-area .crumbs .loc { overflow: hidden; }
+/* the active pane is the one splits, zoom and close act on; it is only marked when there is more than one */
+/* the active pane is told apart by a lifted header, full-strength text and a solid cursor; other terminals recede */
+.pane-area.multi .pane-slot.on .pane-head { background: var(--panel2); }
+.pane-area.multi .pane-slot:not(.on) .term-scr { opacity: .62; }
+.term-scr { transition: opacity .12s ease-out; }
+.pane-div { flex: none; position: relative; z-index: 8; background: var(--border); }
+.pane-split.pane-row > .pane-div { width: 1px; cursor: col-resize; }
+.pane-split.pane-col > .pane-div { height: 1px; cursor: row-resize; }
+/* the line is 1px; the grab area reaches 4px to either side of it */
+.pane-div::before { content: ''; position: absolute; inset: 0 -4px; }
+.pane-split.pane-col > .pane-div::before { inset: -4px 0; }
+.pane-div:hover, .pane-div.drag { background: var(--stripe); }
+body.pane-drag { user-select: none; -webkit-user-select: none; }
+body.pane-drag * { cursor: inherit !important; }
+.pane-acts { flex: none; display: flex; align-items: center; gap: 2px; }
+.pane-btn { flex: none; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; border-radius: 5px; color: var(--muted); }
+.pane-btn:hover { background: var(--hover); color: var(--text); }
+.pane-chip { flex: none; height: 20px; margin-right: 6px; padding: 0 8px; display: flex; align-items: center; gap: 6px; border: 1px solid var(--edge); border-radius: 10px; color: var(--soft); font-size: 11px; white-space: nowrap; }
+.pane-chip span { color: var(--faint); }
+button.pane-chip:hover { background: var(--hover); color: var(--text); }
+.pane-head { flex: none; height: 32px; padding: 0 6px 0 12px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); background: var(--panel); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.pane-head .pane-t { flex: none; font: 12px var(--mono); color: var(--text2); }
+.pane-slot.on .pane-head .pane-t { color: var(--strong); }
+.pane-head .pane-p { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font: 11px var(--mono); color: var(--faint); }
+.pane-head .st.running { width: 10px; height: 10px; }
+
+/* Terminal pane */
+.term-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--well); }
+.term-scr { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px 10px; font: 12px/18px var(--mono); color: var(--text2); white-space: pre-wrap; overflow-wrap: anywhere; cursor: text; }
+.term-ln { min-height: 18px; }
+.term-cur { background: none; box-shadow: inset 0 0 0 1px var(--muted); }
+/* the block cursor is solid and blinks only in the terminal that has the keyboard */
+.term-pane.kb .term-cur { background: var(--text); color: var(--well); box-shadow: none; animation: term-blink 1.1s steps(1) infinite; }
+@keyframes term-blink { 50% { background: none; color: inherit; box-shadow: inset 0 0 0 1px var(--muted); } }
+.term-g { color: var(--run); } .term-r { color: var(--fail); } .term-y { color: var(--wait); } .term-b { color: var(--accent); } .term-m { color: var(--merged); } .term-d { color: var(--faint); } .term-s { color: var(--strong); font-weight: 600; }

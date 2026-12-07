@@ -1,0 +1,36 @@
+/* ---------- action palette: every command with its key, and the config banner about bad bindings ---------- */
+.modal.pal { width: 620px; }
+.pal .plist { max-height: min(56vh, 520px); }
+.pal .prow { height: 32px; gap: 10px; }
+.pal .prow .pt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.pal .prow .pt b { font-weight: 600; color: var(--strong); }
+.pal .prow .pg { flex: none; color: var(--faint); font-size: 11.5px; }
+.pal .prow .pk { flex: none; display: flex; align-items: center; gap: 8px; } .pal .prow .pk.info { font: 11px var(--mono); color: var(--faint); }
+.pal .prow .pk .seq { display: flex; align-items: center; gap: 3px; }
+.pal .prow .pk kbd { display: flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--edge); background: var(--panel2); color: var(--muted); font: 500 10.5px/1 var(--ui); }
+.pal .prow .pk .seq.mine kbd { border-color: color-mix(in srgb, var(--accent) 55%, var(--edge)); color: var(--text); }
+.pal .prow .pk .pre { color: var(--faint); font: 11px var(--ui); margin-right: 2px; }
+.pal .prow .nokey { color: var(--faint); font-size: 11.5px; }
+.pal .prow.dis .pt { color: var(--faint); }
+.pal .prow.dis .why { flex: none; max-width: 52%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11.5px; }
+.pal .prow.nudge { animation: palNudge .28s; }
+@keyframes palNudge { 25% { transform: translateX(-3px); } 75% { transform: translateX(3px); } }
+@media (prefers-reduced-motion: reduce) { .pal .prow.nudge { animation: none; box-shadow: inset 0 0 0 1px var(--wait); } }
+/* the chosen command's name in the config file and where each of its keys comes from */
+.paldet { flex: none; display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 6px 16px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11.5px; }
+.paldet .nm { font: 11.5px var(--mono); color: var(--text2); }
+.paldet .src { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.paldet .src .y { color: var(--accent); }
+.paldet .src .off { text-decoration: line-through; color: var(--faint); }
+.cfgban { display: none; flex: none; gap: 10px; align-items: flex-start; padding: 8px 14px 9px; border-bottom: 1px solid var(--border); background: var(--panel2); }
+.cfgban.on { display: flex; }
+.cfgban .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; background: var(--wait); }
+.cfgban.err .dot { background: var(--fail); }
+.cfgban .bd { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.cfgban .msg { color: var(--text); }
+.cfgban .dl { max-height: 160px; overflow-y: auto; font: 11.5px/1.55 var(--mono); color: var(--muted); }
+.cfgban .dl div { padding-left: 2ch; text-indent: -2ch; overflow-wrap: anywhere; cursor: pointer; }
+.cfgban .dl div:hover { color: var(--text); }
+.cfgban .dl .e { color: color-mix(in srgb, var(--fail) 70%, var(--muted)); }
+.cfgban .acts { flex: none; display: flex; gap: 6px; }
+.cfgban .btn { height: 24px; font-size: 12px; }

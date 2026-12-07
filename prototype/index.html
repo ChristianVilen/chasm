@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chasm — prototype</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/layout.css">
+<link rel="stylesheet" href="css/pickers.css">
+<link rel="stylesheet" href="css/panes.css">
+<link rel="stylesheet" href="css/chat.css">
+<link rel="stylesheet" href="css/status-overlays.css">
+<link rel="stylesheet" href="css/sidebar.css">
+<link rel="stylesheet" href="css/menus.css">
+<link rel="stylesheet" href="css/changes.css">
+<link rel="stylesheet" href="css/palette.css">
+<link rel="stylesheet" href="css/composer.css">
+<link rel="stylesheet" href="css/session-ui.css">
+</head>
+<body class="work">
+<!-- Antigravity's colour mark (lobe-icons, MIT), drawn once and reused by every agy icon -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="agy-mark" viewBox="0 0 24 24"><mask height="23" id="agy-0" maskUnits="userSpaceOnUse" width="24" x="0" y="1"><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="#fff"></path></mask><g mask="url(#agy-0)"><g filter="url(#agy-1)"><path d="M-1.018-3.992c-.408 3.591 2.686 6.89 6.91 7.37 4.225.48 7.98-2.043 8.387-5.633.408-3.59-2.686-6.89-6.91-7.37-4.225-.479-7.98 2.043-8.387 5.633z" fill="#FFE432"></path></g><g filter="url(#agy-2)"><path d="M15.269 7.747c1.058 4.557 5.691 7.374 10.348 6.293 4.657-1.082 7.575-5.653 6.516-10.21-1.058-4.556-5.691-7.374-10.348-6.292-4.657 1.082-7.575 5.653-6.516 10.21z" fill="#FC413D"></path></g><g filter="url(#agy-3)"><path d="M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z" fill="#00B95C"></path></g><g filter="url(#agy-4)"><path d="M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z" fill="#00B95C"></path></g><g filter="url(#agy-5)"><path d="M-7.608 14.703c3.352 3.424 9.126 3.208 12.896-.483 3.77-3.69 4.108-9.459.756-12.883C2.69-2.087-3.083-1.871-6.853 1.82c-3.77 3.69-4.108 9.458-.755 12.883z" fill="#00B95C"></path></g><g filter="url(#agy-6)"><path d="M9.932 27.617c1.04 4.482 5.384 7.303 9.7 6.3 4.316-1.002 6.971-5.448 5.93-9.93-1.04-4.483-5.384-7.304-9.7-6.301-4.316 1.002-6.971 5.448-5.93 9.93z" fill="#3186FF"></path></g><g filter="url(#agy-7)"><path d="M2.572-8.185C.392-3.329 2.778 2.472 7.9 4.771c5.122 2.3 11.042.227 13.222-4.63 2.18-4.855-.205-10.656-5.327-12.955-5.122-2.3-11.042-.227-13.222 4.63z" fill="#FBBC04"></path></g><g filter="url(#agy-8)"><path d="M-3.267 38.686c-5.277-2.072 3.742-19.117 5.984-24.83 2.243-5.712 8.34-8.664 13.616-6.592 5.278 2.071 11.533 13.482 9.29 19.195-2.242 5.713-23.613 14.298-28.89 12.227z" fill="#3186FF"></path></g><g filter="url(#agy-9)"><path d="M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878-3.135-2.687-4.531-6.201-3.118-7.85 1.412-1.649 5.1-.808 8.235 1.878s4.532 6.2 3.119 7.85z" fill="#749BFF"></path></g><g filter="url(#agy-10)"><path d="M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z" fill="#FC413D"></path></g><g filter="url(#agy-11)"><path d="M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z" fill="#FFEE48"></path></g></g><defs><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="17.587" id="agy-1" width="19.838" x="-3.288" y="-11.917"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="1.117"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="38.565" id="agy-2" width="38.9" x="4.251" y="-13.493"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="5.4"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="36.517" id="agy-3" width="40.955" x="-21.889" y="-10.592"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="4.591"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="36.517" id="agy-4" width="40.955" x="-21.889" y="-10.592"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="4.591"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="36.595" id="agy-5" width="36.632" x="-19.099" y="-10.278"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="4.591"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="34.087" id="agy-6" width="33.533" x=".981" y="8.758"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="4.363"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="35.276" id="agy-7" width="35.978" x="-6.143" y="-21.659"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="3.954"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="46.523" id="agy-8" width="45.114" x="-11.96" y="-.46"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="3.531"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="24.054" id="agy-9" width="25.094" x="10.485" y=".58"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="3.159"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="30.007" id="agy-10" width="33.508" x="5.833" y="-12.467"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="2.669"></feGaussianBlur></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="26.151" id="agy-11" width="22.194" x="-8.355" y="-8.876"><feFlood flood-opacity="0" result="BackgroundImageFix"></feFlood><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"></feBlend><feGaussianBlur result="effect1_foregroundBlur_977_115" stdDeviation="3.303"></feGaussianBlur></filter></defs></symbol></svg>
+<div class="winwrap">
+<div class="win">
+  <div class="body">
+    <div class="rail" id="rail"></div>
+    <div class="side">
+      <!-- the sidebar runs to the top of the window, so its first row holds the window controls, the profile and New agent -->
+      <div class="sidetop">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div id="profArea"></div>
+        <div class="wtitle" id="wtitle"></div>
+        <button class="focbtn" id="focBtn" data-act="focus" title="Focus on this project (⌃F F)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg></button>
+        <button class="newag" data-act="adhoc" title="New agent (⌃T)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg></button>
+      </div>
+      <div class="phead" id="projHead" data-act="pick"></div>
+      <div class="search">
+        <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2 12.5 12.5"/></svg>
+        <input id="q" placeholder="Jump to a project or search sessions" autocomplete="off" spellcheck="false">
+        <kbd>⌘K</kbd>
+      </div>
+      <div class="filters" id="filters"></div>
+      <div class="list" id="list"></div>
+      <div class="undo" id="undo"></div>
+      <div class="sidefoot"><button class="newbtn" id="histBtn" data-act="hist" title="Past sessions: transcripts with no running agent"></button></div>
+    </div>
+    <!-- the worktree's windows as tabs, over the current window's split tree; an agent's chat is a pane in its own window -->
+    <div class="pane-col">
+    <div class="wtabs" id="wtabs"></div>
+    <div class="offbar">Daemon disconnected. Showing the last state received; nothing can be sent until it reconnects.</div>
+    <div class="cfgban" id="cfgban"></div>
+    <div class="pane-area" id="paneArea">
+    <div class="main" id="chatPane">
+      <div id="mhead"></div>
+      <div class="conv" id="conv"></div>
+      <div class="mmap" id="mmap"></div>
+      <div class="findbar" id="findbar"><svg class="mi" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input id="findQ" placeholder="Find in session" autocomplete="off" spellcheck="false"><span class="fc" id="fcount"></span><button data-act="findPrev" title="Previous match (⇧↵)"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg></button><button data-act="findNext" title="Next match (↵)"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg></button><button data-act="findClose" title="Close (esc)"><svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+      <div class="composer" id="composer">
+        <button class="jumpl" id="jumpl" data-act="latest"></button>
+        <div class="btw" id="btw"></div>
+        <div class="cdock" id="cdock"></div>
+        <div class="stashw" id="stashw"></div>
+        <div class="cbox" id="cbox">
+          <div class="cattach" id="cattach"></div>
+          <div class="cin"><div class="chl" id="chl" aria-hidden="true"></div><textarea id="input"></textarea></div>
+          <div class="acm" id="acm"></div>
+          <div class="cfoot"><span class="cmeta" id="cmeta"></span><span class="ctxr" id="ctxr"></span><span class="cact" id="cact"></span></div>
+        </div>
+      </div>
+    </div>
+    </div>
+    </div>
+    <div class="chg" id="chg"></div>
+  </div>
+  <div class="status" id="status"></div>
+  <div class="popup" id="popup"><div class="popup-box" id="popupBox"></div></div>
+  <div class="prefix" id="prefix"><b>⌃F</b><span><kbd>v</kbd>split right</span><span><kbd>s</kbd>split down</span><span><kbd>c</kbd>new window</span><span><kbd>t</kbd>new agent</span><span><kbd>V</kbd><kbd>S</kbd>agent split</span><span><kbd>⌃O</kbd>window in…</span><span><kbd>n</kbd><kbd>N</kbd><kbd>1</kbd>–<kbd>9</kbd><kbd>⇥</kbd>windows</span><span><kbd>w</kbd>choose</span><span><kbd>:</kbd>commands</span><span><kbd>Space</kbd>needs you</span><span><kbd>F</kbd>focus project</span><span><kbd>d</kbd>changes</span><span><kbd>D</kbd>maximise changes</span><span><kbd>,</kbd>rename</span><span><kbd>&amp;</kbd>close window</span><span><kbd>(</kbd><kbd>)</kbd>worktree</span><span><kbd>p</kbd>popup</span><span><kbd>f</kbd>files</span><span><kbd>h</kbd><kbd>j</kbd><kbd>k</kbd><kbd>l</kbd>move</span><span><kbd>z</kbd>zoom</span><span><kbd>x</kbd>close</span><span><kbd>o</kbd>next</span><span><kbd>&lt;</kbd><kbd>&gt;</kbd><kbd>+</kbd><kbd>-</kbd>resize</span><span class="sp"></span><span><kbd>a</kbd>send ⌃F</span><span><kbd>esc</kbd>cancel</span></div>
+</div>
+<div class="recon" id="recon"><div class="st running" style="width:14px;height:14px"></div><div id="reconText"></div></div>
+</div>
+
+<div class="scrim" id="launch">
+  <div class="modal picker">
+    <div class="lchips" id="lChips"></div>
+    <div class="lnote" id="lNote"></div>
+    <div class="pin"><span class="pic" id="lIcon"></span><input id="lQ" autocomplete="off" spellcheck="false"></div>
+    <div class="plist" id="lList"></div>
+    <div class="pfoot" id="lFoot"></div>
+  </div>
+</div>
+<div class="scrim" id="pick">
+  <div class="modal picker">
+    <div class="pin"><span class="pic"><svg class="mi" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg></span><input id="pickQ" placeholder="Jump to an agent or project" autocomplete="off" spellcheck="false"></div>
+    <div class="plist" id="pickList"></div>
+    <div class="pfoot"><span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span><span class="kh"><kbd>↵</kbd>jump</span><span class="kh end"><kbd>esc</kbd>close</span></div>
+  </div>
+</div>
+<div class="scrim" id="pal">
+  <div class="modal picker pal">
+    <div class="pin"><span class="pic"><svg class="mi" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 8l-3 3.5M8 11.5h5"/></svg></span><input id="palQ" placeholder="Run a command" autocomplete="off" spellcheck="false"></div>
+    <div class="plist" id="palList"></div>
+    <div class="paldet" id="palDet"></div>
+    <div class="pfoot"><span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span><span class="kh"><kbd>↵</kbd>run</span><span class="kh end"><kbd>esc</kbd>close</span></div>
+  </div>
+</div>
+<div class="scrim" id="apdlg"><div class="modal rmd" id="apBody"></div></div>
+<div class="scrim" id="rmdlg"><div class="modal rmd" id="rmBody"></div></div>
+<div class="scrim" id="autodlg"><div class="modal autos" id="autoBody"></div></div>
+<div class="toast" id="toast"></div>
+<div class="osnote" id="osnote"></div>
+<div class="menu" id="menu"></div>
+<div class="mlist" id="mlist"></div>
+<div class="peek" id="peek"></div>
+<div class="peek pop" id="procs"></div>
+<div class="utip" id="utip"></div>
+<button class="quotebtn" id="quotebtn" data-act="quote" title="Quote in your reply (&gt;)"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5c0-2.5 1-4 3-4.8M9 9.5c0-2.5 1-4 3-4.8"/><circle cx="4.6" cy="10.6" r="1.6"/><circle cx="10.6" cy="10.6" r="1.6"/></svg>Quote<kbd>&gt;</kbd></button>
+<script src="js/data.js"></script>
+<script src="js/schedules.js"></script>
+<script src="js/state.js"></script>
+<script src="js/markdown.js"></script>
+<script src="js/sidebar.js"></script>
+<script src="js/processes.js"></script>
+<script src="js/automations.js"></script>
+<script src="js/chat.js"></script>
+<script src="js/subagents.js"></script>
+<script src="js/worktree-setup.js"></script>
+<script src="js/find.js"></script>
+<script src="js/minimap.js"></script>
+<script src="js/menus.js"></script>
+<script src="js/snooze-settle.js"></script>
+<script src="js/peek.js"></script>
+<script src="js/fork.js"></script>
+<script src="js/side-questions.js"></script>
+<script src="js/remove-worktree.js"></script>
+<script src="js/resources.js"></script>
+<script src="js/plan-usage.js"></script>
+<script src="js/actions.js"></script>
+<script src="js/agy.js"></script>
+<script src="js/launcher.js"></script>
+<script src="js/panes.js"></script>
+<script src="js/popups.js"></script>
+<script src="js/shell.js"></script>
+<script src="js/events.js"></script>
+<script src="js/autocomplete.js"></script>
+<script src="js/changes.js"></script>
+<script src="js/palette.js"></script>
+<script src="js/quote.js"></script>
+<script src="js/sidebar-events.js"></script>
+<script src="js/keyboard.js"></script>
+<script src="js/boot.js"></script>
+<script src="js/session-restore.js"></script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+// ---------- events ----------
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-settle],[data-dclose],[data-wake],[data-sub],[data-sel],[data-layout],[data-model],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
+  if (S.profMenu && !e.target.closest('#profArea')) { S.profMenu = false; renderChrome(); }
+  if (S.menu && !e.target.closest('#menu')) { closeMenu(); if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'subMenu' || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'permMenu')) return; }
+  if (!t) { if (['pick', 'launch', 'rmdlg', 'autodlg'].includes(e.target.id)) { e.target.classList.remove('on'); if (e.target.id === 'rmdlg') S.rm = null; if (e.target.id === 'autodlg') S.autoOpen = null; } return; }
+  const d = t.dataset;
+  if (d.mact) return menuAct(d.mact, d.v);
+  if (d.needs) return openMenu('needs', d.needs, t);
+  if (d.snz) { e.stopPropagation(); return openMenu('snooze', d.snz, t); }
+  if (d.settle) return settle(SESSIONS.find(x => x.id === d.settle));
+  if (d.wake) { SESSIONS.find(x => x.id === d.wake).snooze = null; return renderList(); }
+  if (d.dclose) return closeDraft(SESSIONS.find(x => x.id === d.dclose));
+  if (d.sub) { hidePeek(); S.sub = { sid: current().id, i: +d.sub }; S.subKey = null; return renderMain(); }
+  if (d.term) { const w = WORKTREES.find(x => x.id === d.term); return toast('Opening terminal', `cd ${pathOf(w)}  # ${S.profile} profile environment`); }
+  if (d.rm) return openRemove(d.rm);
+  if (d.ftoggle) { S.fopen[d.ftoggle] = !fOpen(d.ftoggle); return renderList(); }
+  if (d.elsewhere) return openMenu('elsewhere', null, t);
+  if (d.copen) { S.open[d.copen] = !S.open[d.copen]; return renderMain(true); }
+  if (d.full) { S.open['full:' + d.full] = true; return renderMain(true); }
+  if (d.jump) return jump(d.jump);
+  if (d.adhoc) return openLauncher(d.adhoc);
+  if (d.lpick) return pickItem(+d.lpick);
+  if (d.dprof) return answerProfile(d.dprof);
+  if (d.lmode) { L.newWt = d.lmode === 'new'; renderLauncher(); return $('lQ').focus(); }
+  if (d.lharn) { L.harness = d.lharn; L.picked = true; renderLauncher(); return $('lQ').focus(); }
+  if (d.harness) { if (d.harness === 'agy' && !agyOk()) return toast('agy is unavailable', agyTip()); setDraftHarness(current(), d.harness); return $('input').focus(); }
+  if (d.ans) { const s = current(), m = lastMsg(s); return m.ask && answer(s, m.opts[d.ans].l); }
+  if (d.fopt) { const s = current(), m = lastMsg(s); return m.form && formPick(s, +d.fopt); }
+  if (d.fgo) { const s = current(), m = lastMsg(s); if (m.form) { m.fi = +d.fgo; renderMain(true); } return; }
+  if (d.gone) { S.gone = d.gone; return render(); }
+  if (d.wclose) { e.stopPropagation(); return dropWin(curWt(), +d.wclose); }
+  if (d.win) return winGo(+d.win);
+  if (d.gowin) { const [wid, i] = d.gowin.split(':'); return goWin(WORKTREES.find(x => x.id === wid), i === '' ? undefined : +i); }
+  if (d.sel) { select(d.sel); if (wtSel(d.sel)) paneFocus(curLayout().focus); return; }
+  if (d.layout) { S.layout = d.layout; return render(); }
+  if (d.model) { S.model = d.model; return render(); }
+  if (d.profile) return setProfile(d.profile);
+  if (d.filter) { S.filter = d.filter; return renderList(); }
+  if (d.open) { S.open[d.open] = !S.open[d.open]; return renderList(); }
+  if (d.group) { S.closedGroups[d.group] = !S.closedGroups[d.group]; return renderList(); }
+  if ('tool' in d) { S.open['tool:' + d.tool] = t.parentElement.classList.toggle('open'); return; }
+  const s = current();
+  ({
+    hist: () => { S.hist = !S.hist; renderList(); },
+    focus: () => setFocus(!focused()),
+    unfocus: () => setFocus(false),
+    profmenu: () => S.profMenu ? (S.profMenu = false, renderChrome()) : openProfMenu(),
+    pick: openPicker, adhoc: () => openLauncher(), restart, simMenu: () => openMenu('sim', null, $('status').querySelector('[data-act=simMenu]')),
+    termhere: () => openTerm(wtOf(s)),
+    newwin: () => openMenu('new', null, t), popup: popShell,
+    allow: () => decide(true), deny: () => decide(false),
+    allowAlways: () => { s.allow = [...new Set([...(s.allow || []), lastMsg(s).cmd.split(' ').slice(0, 2).join(' ')])]; decide(true); },
+    agyLogin: () => { openTerm(wtOf(s)); toast('Sign in to agy', 'Run agy in this terminal, then try the turn again'); },
+    agyRetry: () => { if (!agyOk()) return toast('agy is unavailable', agyTip()); s.msgs = s.msgs.filter(x => !x.signin); s.end = null; reply(s, "Two buckets in staging have no `owner` tag: `stg-exports-tmp` and `stg-athena-results`.\n\nThe Terraform adds `owner = \"data-platform\"` to both through the shared `tags` local, so the next plan shows two in-place updates."); render(); },
+    send: () => send(), steer: () => send(true), fsubmit: () => formSubmit(s), fother: () => $('input').focus(), stop: () => stop(s), force: () => finishStop(s, true),
+    latest: () => { $('conv').scrollTop = $('conv').scrollHeight; },
+    tasks: () => { S.tasksOpen = !S.tasksOpen; renderComposer(); },
+    unpaste: () => { S.paste = null; renderComposer(); $('input').focus(); },
+    copydiff: () => toast('Copied the diff', 'Unified diff for every file this turn changed'),
+    rewind: () => { S.rewind = { sid: s.id, i: +d.i }; renderMain(true); },
+    rewindOk: doRewind, rewindNo: () => { S.rewind = null; renderMain(true); },
+    qedit: () => { const q = s.queue.splice(+d.i, 1)[0]; $('input').value = q.user; renderMain(true); $('input').focus(); },
+    qrm: () => { s.queue.splice(+d.i, 1); renderMain(true); },
+    qsend: () => { const q = s.queue.splice(+d.i, 1)[0]; if (busy(s)) { closeTurn(s); s.msgs.push({ ...q, steer: true }); s.t0 = Date.now(); } else { s.msgs.push(q); reply(s, FOLLOW, genericSteps()); } render(); },
+    qresume: () => { s.qpaused = false; if (!busy(s) && s.queue.length) { s.msgs.push(s.queue.shift()); reply(s, FOLLOW, genericSteps()); } render(); },
+    term: () => paneSplit('row', 'chat'),
+    undo, apCancel: () => answerProfile(null), rmCancel: () => { S.rm = null; $('rmdlg').classList.remove('on'); },
+    rmOk: () => { const r = S.rm, br = $('rmBr').checked; S.rm = null; $('rmdlg').classList.remove('on'); removeWt(r.wid, br); },
+    hbMenu: () => openMenu('hbeats', s.id, t),
+    wakeCancel: () => wakeCancel(s, t.dataset.v),
+    takeover: () => { s.unatt.taken = true; render(); toast(`You took over ${s.auto.name}`, `chasm leaves requests to you ${busy(s) || s.state === 'approval' ? 'until this turn ends' : 'through your next turn'}`); },
+    autosOpen: openAutos, autoClose: closeAutos,
+    autoSel: () => { if (e.target.closest('button')) return; Object.assign(S.autoOpen, { sel: d.v, all: false, prompt: false }); renderAutos(); },
+    autoBack: () => { Object.assign(S.autoOpen, { sel: null, all: false }); renderAutos(); },
+    autoAll: () => { S.autoOpen.all = !S.autoOpen.all; renderAutos(); },
+    autoPrompt: () => { S.autoOpen.prompt = !S.autoOpen.prompt; renderAutos(); },
+    autoPause: () => { const a = autoNamed(d.v); a.paused = !a.paused; renderAutos(); renderChrome(); toast(`${a.paused ? 'Paused' : 'Resumed'} ${a.name}`, a.paused ? 'Slots while paused are not recorded or caught up' : `Next run ${whenAt(a.next)}`); },
+    autoRun: () => autoRunNow(autoNamed(d.v)),
+    autoGo: () => { const x = SESSIONS.find(y => y.id === d.v); closeAutos(); goSession(x); },
+    subBack: closeSub, subMenu: () => openMenu('subs', s.id, t), modelMenu: () => openMenu('model', s.id, t), permMenu: () => openMenu('perm', s.id, t),
+    findPrev: () => runFind(-1), findNext: () => runFind(1), findClose: () => closeFind(),
+    quote: () => quoteSel(),
+    copymsg: () => toast('Copied the reply', 'As Markdown'),
+    btwClose: () => btwClose(s),
+    btwQuote: () => { const el = $('input'), v = el.value.replace(/\s+$/, ''), q = s.btw.qa[+d.i].a.split('\n').map(l => l ? '> ' + l : '>').join('\n'); el.value = (v ? v + '\n\n' : '') + q + '\n\n'; el.focus(); el.setSelectionRange(el.value.length, el.value.length); el.dispatchEvent(new Event('input')); },
+    fork: () => { const f = fork(s, +d.i); select(f.id); toast('Forked into a new session', `Up to this reply · “${s.title}” is unchanged`); $('input').focus(); },
+    bgdetails: () => { S.bgOpen = !S.bgOpen; renderComposer(); },
+    bgstop: () => { const c = s.bg.cmd; s.bg = null; s.msgs.push({ note: `Stopped ${c}` }); S.bgOpen = false; render(); },
+    stash: () => { S.stashOpen = !S.stashOpen; renderComposer(); },
+    unstash: () => { const x = s.stash.splice(+d.i, 1)[0], cur = $('input').value; if (cur.trim()) s.stash.unshift({ t: cur, at: Date.now() }); $('input').value = x.t; S.stashOpen = false; composing(); renderComposer(); $('input').focus(); },
+    stashrm: () => { s.stash.splice(+d.i, 1); if (!s.stash.length) S.stashOpen = false; renderComposer(); },
+    setupCancel: () => { const w = wtOf(s); WORKTREES.splice(WORKTREES.indexOf(w), 1); SESSIONS = SESSIONS.filter(x => x !== s); toast('Setup canceled', `Removed ${w.name}`); jump(w.project); },
+    tui: () => toast('Resuming in the CLI', s.harness === 'claude' ? `${envPrefix()}claude --resume ${s.id}` : `PI_CODING_AGENT_DIR=${PROFILES[S.profile].env.PI_CODING_AGENT_DIR} pi --session ${s.id}`),
+  })[d.act]?.();
+});
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); document.querySelector('#list [data-adhoc], #list [data-sel]')?.click(); } });
+document.addEventListener('change', e => { if (e.target.id === 'rmBr' && S.rm) { S.rm.br = e.target.checked; return renderRemove(); } if ('draftwt' in e.target.dataset) { current().wt = e.target.value; renderList(); renderMain(); $('input').focus(); } });
+$('lQ').addEventListener('input', () => { L.i = 0; renderLauncher(); });
+$('pickQ').addEventListener('input', () => { S.pickI = 0; renderPicker(); });
+$('q').addEventListener('input', e => { S.q = e.target.value.trim(); renderList(); });

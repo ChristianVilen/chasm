@@ -1,0 +1,296 @@
+// ---------- action palette ----------
+// ⌘⇧P, or ⌃F : as tmux's command prompt, lists every command with the keys that run it now, so a command without a
+// key is still one search away and every row teaches its key. Each command is named as the config file names it.
+const PAL_GROUPS = ['Windows', 'Panes', 'Agents', 'Worktrees', 'Processes', 'View', 'Popups', 'App'];
+// why a command can't run where you are now; '' when it can. The palette lists it anyway, with this reason.
+const whyWt = () => { const w = curWt(); return !w ? 'No worktree is selected' : w.deleted ? 'This worktree was removed' : ''; };
+const whyWin = () => whyWt() || (curLayout() ? '' : 'This worktree has no window open');
+const whyWins = () => whyWin() || (winsOf(curWt()).list.length < 2 ? 'This worktree has one window' : '');
+const whyPanes = () => whyWin() || (leavesOf(curLayout().root).length < 2 ? 'This window has one pane' : '');
+const whyTerm = () => whyWin() || (TERMS[curLayout().focus] ? '' : 'The selected pane is the chat, not a terminal');
+const tabStep = d => () => { const W = winsOf(curWt()); winGo((W.cur + d + W.list.length) % W.list.length); };
+const CMDS = [
+  { id: 'new-shell-tab', t: 'New shell window', g: 'Windows', kw: 'terminal tab create', run: newWindow, why: whyWt },
+  { id: 'new-agent-tab', t: 'New agent window', g: 'Windows', kw: 'session tab create claude', run: () => newAgent(), why: whyWt },
+  { id: 'new-shell-in', t: 'New shell window in…', g: 'Windows', kw: 'terminal tab worktree project', run: () => openLauncher(null, false, 'term') },
+  { id: 'choose-window', t: 'Choose a window', g: 'Windows', kw: 'tree switch tab jump', run: () => openPicker(true) },
+  { id: 'next-tab', t: 'Next window', g: 'Windows', kw: 'tab', run: tabStep(1), why: whyWins },
+  { id: 'prev-tab', t: 'Previous window', g: 'Windows', kw: 'tab', run: tabStep(-1), why: whyWins },
+  { id: 'last-tab', t: 'Last window', g: 'Windows', kw: 'tab recent toggle back', run: () => winGo(winsOf(curWt()).prev), why: whyWins },
+  { id: 'rename-tab', t: 'Rename window', g: 'Windows', kw: 'tab title', run: renameWin, why: whyWin },
+  { id: 'close-tab', t: 'Close window', g: 'Windows', kw: 'tab kill', run: () => dropWin(curWt(), winsOf(curWt()).cur), why: whyWin },
+  { id: 'split-right', t: 'Split right', g: 'Panes', kw: 'shell vertical beside', run: () => paneSplit('row'), why: whyWin },
+  { id: 'split-down', t: 'Split down', g: 'Panes', kw: 'shell horizontal below', run: () => paneSplit('col'), why: whyWin },
+  { id: 'split-agent-right', t: 'Split right with an agent', g: 'Panes', kw: 'vertical beside', run: () => newAgent('row'), why: whyWin },
+  { id: 'split-agent-down', t: 'Split down with an agent', g: 'Panes', kw: 'horizontal below', run: () => newAgent('col'), why: whyWin },
+  { id: 'next-pane', t: 'Next pane', g: 'Panes', kw: 'cycle focus', run: () => paneCycle(1), why: whyPanes },
+  { id: 'prev-pane', t: 'Previous pane', g: 'Panes', kw: 'cycle focus', run: () => paneCycle(-1), why: whyPanes },
+  ...[['left', -1, 0], ['down', 0, 1], ['up', 0, -1], ['right', 1, 0]].flatMap(([d, x, y]) => [
+    { id: 'focus-' + d, t: `Focus the pane ${d === 'down' ? 'below' : d === 'up' ? 'above' : 'to the ' + d}`, g: 'Panes', kw: 'move select ' + d, run: () => paneDir(x, y), why: whyPanes },
+    { id: 'resize-' + d, t: `Move the divider ${d}`, g: 'Panes', kw: 'resize grow shrink ' + d, run: () => paneGrow(x, y), why: whyPanes }]),
+  { id: 'toggle-zoom', t: () => curLayout()?.zoom ? 'Unzoom pane' : 'Zoom pane', g: 'Panes', kw: 'maximise fullscreen', run: () => paneAct('zoom', curLayout().focus), why: whyPanes },
+  { id: 'close-pane', t: 'Close pane', g: 'Panes', kw: 'kill', run: () => paneClose(curLayout().focus), why: () => whyWin() || (curLayout().focus === 'chat' ? 'The chat pane closes with its window' : '') },
+  { id: 'close-terminal', t: 'Close terminal', g: 'Panes', kw: 'shell kill', run: () => paneClose(curLayout().focus), why: whyTerm },
+  { id: 'toggle-popup', t: 'Popup shell', g: 'Panes', kw: 'scratch floating terminal', run: popShell, why: whyWt },
+  { id: 'next-attention', t: 'Next agent that needs you', g: 'Agents', kw: 'attention waiting approval finished', run: nextAttention, why: () => SESSIONS.some(s => live(s) && !s.draft && !s.snooze && attnRank(s) < 2) ? '' : 'No agent is waiting or finished unread' },
+  { id: 'search', t: 'Search past sessions', g: 'Agents', kw: 'history resume continue transcript', run: () => document.querySelector('[data-act="hist"]').click() },
+  { id: 'stop-process', t: 'Stop process…', g: 'Processes', kw: 'kill job server port memory cpu', run: () => palSub('stop'), keep: true, why: () => palJobs().length ? '' : 'Nothing is running' },
+  { id: 'open-port', t: 'Open port…', g: 'Processes', kw: 'browser localhost server url', run: () => palSub('open'), keep: true, why: () => palJobs().some(j => j.ports.length) ? '' : 'No port is open' },
+  { id: 'show-processes', t: 'Show processes', g: 'Processes', kw: 'memory cpu resources', run: () => openProcs() },
+  { id: 'find', t: 'Find in session', g: 'Agents', kw: 'search transcript text', run: openFind, why: () => current() ? '' : 'No session is open' },
+  { id: 'next-line', t: 'Next sidebar line', g: 'Worktrees', kw: 'down agent worktree', run: () => stepRow(1) },
+  { id: 'prev-line', t: 'Previous sidebar line', g: 'Worktrees', kw: 'up agent worktree', run: () => stepRow(-1) },
+  { id: 'new-worktree', t: 'New worktree', g: 'Worktrees', kw: 'branch create', run: () => openLauncher(null, true) },
+  { id: 'open-in-editor', t: 'Open worktree in editor', g: 'Worktrees', kw: 'zed code vscode', run: () => toast('Opens in your editor', pathOf(curWt())), why: whyWt },
+  { id: 'toggle-changes', t: () => CH.open ? 'Hide changes' : 'Show changes', g: 'View', kw: 'diff review files', run: () => chgToggle(), why: whyWt },
+  { id: 'maximise-changes', t: () => CH.max ? 'Put changes beside the tabs' : 'Maximise changes', g: 'View', kw: 'diff review full', run: () => chgMax(), why: whyWt },
+  { id: 'toggle-focus', t: () => focused() ? 'Show all projects' : 'Focus on this project', g: 'View', kw: 'sidebar filter', run: () => setFocus(!focused()) },
+  { id: 'popup files', t: 'Files', g: 'Popups', kw: 'picker tmux-file-picker fzf', run: popPick, why: whyWt },
+  { id: 'automations', t: 'Automations', g: 'App', kw: 'schedule scheduled cron runs jobs unattended', run: openAutos },
+  { id: 'switch-profile', t: 'Switch profile', g: 'App', kw: 'work hobby account', run: openProfMenu },
+  { id: 'open-config', t: 'Open config file', g: 'App', kw: 'settings keys keybindings rebind yaml preferences', run: () => toast('Opens config.yaml in your editor', '~/.config/chasm/config.yaml') },
+];
+const palTitle = c => typeof c.t === 'function' ? c.t() : c.t;
+// Stop process… and Open port… open a second list in the palette: the profile's jobs, or their ports
+const palJobs = () => jobs().filter(j => !['runtime', 'shell'].includes(j.role) && projOf(WORKTREES.find(w => w.id === j.wt)).profile === S.profile);
+function palSubRows() {
+  const where = j => { const w = WORKTREES.find(x => x.id === j.wt); return projOf(w).name + ' › ' + w.name; };
+  if (PAL.sub === 'stop') return palJobs().sort((a, b) => !!b.runaway - !!a.runaway || b.mb - a.mb).map(j => ({ id: 'stop-process', sub: true, g: 'Processes', t: 'Stop ' + j.cmd, kw: where(j), info: `${fmtCpu(j.cpu)} · ${fmtMem(j.mb)}`, det: `${where(j)} · ${j.tree.length > 1 ? `${j.tree.length} processes, group ${j.pid}` : 'pid ' + j.pid}`, run: () => { stopJob(j.pid); render(); } }));
+  return palJobs().flatMap(j => j.ports.map(x => ({ id: 'open-port', sub: true, g: 'Processes', t: (x.http ? 'Open localhost:' : 'Copy localhost:') + x.port, kw: j.cmd + ' ' + where(j), info: j.cmd, det: `${where(j)} · ${x.http ? 'opens in the default browser' : 'not a web page, so this copies its address'}`,
+    run: () => { if (x.http) return toast(`Opened http://localhost:${x.port}`, 'in the default browser'); navigator.clipboard?.writeText(`localhost:${x.port}`).catch(() => {}); toast('Copied', `localhost:${x.port}`); } })));
+}
+function palSub(k) { PAL.sub = k; PAL.i = 0; $('palQ').value = ''; renderPal(); $('palQ').focus(); }
+
+// The built-in keys, as chasm-config's tables have them: after the prefix, and without it. The prototype runs these
+// keys through its own handlers; a key the config file sets runs through runCmd.
+const KEYS_PREFIX = [['c', 'new-shell-tab'], ['ctrl-o', 'new-shell-in'], ['shift-c', 'new-shell-in'], ['t', 'new-agent-tab'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['shift-v', 'split-agent-right'], ['shift-s', 'split-agent-down'], ['n', 'next-tab'], ['shift-n', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['(', 'prev-line'], [')', 'next-line'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['<', 'resize-left'], ['>', 'resize-right'], ['-', 'resize-up'], ['+', 'resize-down'], ['p', 'toggle-popup'], ['f', 'popup files'], ['space', 'next-attention'], ['shift-f', 'toggle-focus'], ['e', 'open-in-editor'], ['shift-a', 'automations'], ['d', 'toggle-changes'], ['shift-d', 'maximise-changes'], [':', 'command-palette']];
+const KEYS_DIRECT = [['shift-cmd-p', 'command-palette'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'next-pane'], ['cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['shift-ctrl-cmd-h', 'resize-left'], ['shift-ctrl-cmd-j', 'resize-down'], ['shift-ctrl-cmd-k', 'resize-up'], ['shift-ctrl-cmd-l', 'resize-right'], ['cmd-w', 'close-terminal'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['cmd-p', 'switch-profile'], ['alt-cmd-a', 'automations'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
+const PANE_KEYS = ['cmd-v', 'cmd-c', 'cmd-x', 'cmd-a', 'cmd-z', 'shift-cmd-z'];
+
+// chasm-config's key syntax: modifiers joined by '-', then one key. Returns its one spelling, or throws the message.
+function keyParse(k) {
+  const bad = `expected a key like ctrl-f or cmd-shift-e, not ${JSON.stringify(k)}`;
+  if (!k || k.trim() !== k || /\s/.test(k)) throw bad;
+  let mods = '', last = k;
+  if (k.endsWith('-')) { mods = k.slice(0, -1).replace(/-+$/, ''); last = '-'; } else if (k.includes('-')) { const i = k.lastIndexOf('-'); mods = k.slice(0, i); last = k.slice(i + 1); }
+  const m = { ctrl: 0, alt: 0, shift: 0, cmd: 0 };
+  for (const x of mods ? mods.split('-') : []) {
+    const n = { ctrl: 'ctrl', control: 'ctrl', alt: 'alt', option: 'alt', shift: 'shift', cmd: 'cmd', super: 'cmd' }[x];
+    if (!n) throw bad; m[n] = 1;
+  }
+  if (!last || ([...last].length > 1 && !/^[a-z0-9]+$/i.test(last))) throw bad;
+  return ['ctrl', 'alt', 'shift', 'cmd'].filter(x => m[x]).map(x => x + '-').join('') + ([...last].length > 1 ? last.toLowerCase() : last);
+}
+const keyCanon = k => { try { return keyParse(k); } catch { return k; } };
+// how chasm draws a key: ⌃⌥⇧⌘ then the key; a bare letter as typed, with a modifier as a capital
+function keyShow(k) {
+  const c = keyCanon(k), parts = c.split('-'), last = c.endsWith('-') ? '-' : parts.pop(), has = m => parts.includes(m);
+  const letter = [...last].length === 1, bare = has('shift') && letter && !has('ctrl') && !has('alt') && !has('cmd');
+  const name = { space: 'Space', tab: '⇥', enter: '↩', escape: 'Esc', left: '←', right: '→', up: '↑', down: '↓' }[last] || (letter && (parts.length) ? last.toUpperCase() : last);
+  return (has('ctrl') ? '⌃' : '') + (has('alt') ? '⌥' : '') + (has('shift') && !bare ? '⇧' : '') + (has('cmd') ? '⌘' : '') + name;
+}
+// a key event in that spelling: a shifted symbol is the symbol, a shifted letter is shift- and the letter
+function keyOf(e) {
+  let k = e.key;
+  if ((e.altKey || e.ctrlKey) && /^Key[A-Z]$/.test(e.code)) k = e.code[3].toLowerCase();
+  else if ((e.altKey || e.ctrlKey) && /^Digit\d$/.test(e.code)) k = e.code[5];
+  k = { ' ': 'space', Tab: 'tab', Enter: 'enter', Escape: 'escape', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[k] || k;
+  const letter = /^[a-z]$/i.test(k), shift = e.shiftKey && (letter || k.length > 1);
+  return (e.ctrlKey ? 'ctrl-' : '') + (e.altKey ? 'alt-' : '') + (shift ? 'shift-' : '') + (e.metaKey ? 'cmd-' : '') + (letter ? k.toLowerCase() : k);
+}
+
+// The config file, as chasmd reads it: `keys` over the built-in tables, each problem a diagnostic with its line.
+// ?keys loads this one, which rebinds some keys and gets some wrong.
+const KEYS_DEMO = `editor: zed
+popups:
+  files:
+    command: tmux-file-picker
+keys:
+  prefix:
+    y: choose-window
+    w: none
+    b: toggle-chnages
+    g: popup lazygit
+  direct:
+    cmd-e: toggle-changes
+    cmd-shift-e: maximise-changes
+    cmd-o: none
+    ctrl-l: next-attention
+    ctrl-f: search
+    cmd-j k: focus-up
+    shift-cmd-e: open-in-editor
+`;
+const NAMES = [...new Set([...KEYS_PREFIX, ...KEYS_DIRECT].map(([, n]) => n).concat(CMDS.map(c => c.id)))].filter(n => !n.startsWith('popup '));
+// edit distance, to suggest the command a misspelt name meant
+function lev(a, b) { const d = [...Array(b.length + 1).keys()]; for (let i = 1; i <= a.length; i++) { let p = d[0]; d[0] = i; for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, p + (a[i - 1] !== b[j - 1])); p = t; } } return d[b.length]; }
+function keysRead(text) {
+  const K = { prefixKey: 'ctrl-f', prefix: {}, direct: {}, src: {}, diags: [] }, popups = new Set();
+  const diag = (sev, line, key, msg) => K.diags.push({ sev, line, key, msg });
+  let top = '', sec = '', seen = {};
+  text.split('\n').forEach((raw, n) => {
+    const line = n + 1, s = raw.replace(/\s+#.*$/, ''), ind = s.search(/\S/); if (ind < 0) return;
+    const m = s.trim().match(/^("[^"]*"|[^:]+):\s*(.*)$/); if (!m) return;
+    const key = m[1].replace(/^"|"$/g, ''), val = m[2];
+    if (ind === 0) { top = key; sec = ''; return; }
+    if (top === 'popups' && ind === 2) return popups.add(key);
+    if (top !== 'keys') return;
+    if (ind === 2) { sec = key; if (key === 'prefix_key') K.prefixKey = val; else if (key !== 'prefix' && key !== 'direct') diag('warn', line, `keys.${key}`, 'unknown key'); return; }
+    if (ind !== 4 || !sec || !val) return;
+    const shown = `keys.${sec}.${key}`, direct = sec === 'direct';
+    let c; try { c = keyParse(key); } catch (e) { return diag('err', line, shown, e); }
+    let b = val.trim();
+    if (b.startsWith('popup ')) { if (!popups.has(b.slice(6).trim())) return diag('err', line, shown, `no popup named ${JSON.stringify(b.slice(6).trim())}`); }
+    else if (b !== 'none' && !NAMES.includes(b)) {
+      const near = NAMES.map(x => [lev(b, x), x]).sort((p, q) => p[0] - q[0])[0];
+      return diag('err', line, shown, `expected a command, \`popup <name>\` or \`none\`, not ${JSON.stringify(b)}` + (near[0] <= 3 ? `; did you mean ${near[1]}?` : ''));
+    }
+    if (direct && c === keyCanon(K.prefixKey)) return diag('err', line, shown, `is the prefix key; bind it under keys.prefix, or change keys.prefix_key`);
+    if (direct && b !== 'none' && PANE_KEYS.includes(c)) diag('warn', line, shown, 'hides the key a terminal or the composer uses itself');
+    else if (direct && b !== 'none' && !c.includes('cmd-') && c.includes('alt-')) diag('warn', line, shown, `doesn't work while a terminal has focus, which keeps ⌥ keys; a key with cmd does`);
+    else if (direct && b !== 'none' && !c.includes('cmd-') && c.includes('ctrl-')) diag('warn', line, shown, `takes ${keyShow(c)} from terminals and the composer; a key with cmd doesn't`);
+    const was = seen[sec + ' ' + c];
+    if (was) diag('warn', line, shown, `is the same key as ${was.shown} (line ${was.line}); this line wins`);
+    seen[sec + ' ' + c] = { shown, line };
+    K[sec][c] = b; K.src[sec + ' ' + c] = line;
+  });
+  return K;
+}
+let KEYS = keysRead('');
+if (new URLSearchParams(location.search).has('keys')) KEYS = keysRead(KEYS_DEMO);
+// the bindings in force: the built-ins the file didn't name, then the file's, `none` left out
+function keysBound(sec) {
+  const user = KEYS[sec], base = (sec === 'prefix' ? KEYS_PREFIX : KEYS_DIRECT).filter(([k]) => !(keyCanon(k) in user)).map(([k, n]) => ({ k, n }));
+  return base.concat(Object.entries(user).filter(([, n]) => n !== 'none').map(([k, n]) => ({ k, n, line: KEYS.src[sec + ' ' + k] })));
+}
+// a command's keys, direct ones first: each { show: [caps], line } where line is set when the config file bound it
+function keysFor(id) {
+  const pre = keyShow(KEYS.prefixKey);
+  return [...keysBound('direct').filter(b => b.n === id).map(b => ({ show: [keyShow(b.k)], line: b.line })),
+    ...keysBound('prefix').filter(b => b.n === id).map(b => ({ show: [pre, keyShow(b.k)], line: b.line }))];
+}
+// the built-in keys of a command that the file unbound or gave to another command
+function keysLost(id) {
+  const pre = keyShow(KEYS.prefixKey), out = [];
+  for (const [sec, tab] of [['direct', KEYS_DIRECT], ['prefix', KEYS_PREFIX]])
+    for (const [k, n] of tab) { const c = keyCanon(k); if (n === id && c in KEYS[sec] && KEYS[sec][c] !== id) out.push({ show: sec === 'prefix' ? pre + ' ' + keyShow(k) : keyShow(k), line: KEYS.src[sec + ' ' + c], to: KEYS[sec][c] }); }
+  return out;
+}
+// runs what a key the file bound names; the built-in keys keep their own handlers
+function runCmd(name) {
+  if (name === 'command-palette') return palOpen();
+  const c = CMDS.find(x => x.id === name); if (!c) return;
+  const why = c.why && c.why(); if (why) return toast(palTitle(c), why);
+  c.run();
+}
+// a key the file bound (or unbound), or a built-in key with no handler of its own; true when it was taken
+const KEYS_UNHANDLED = ['command-palette', 'open-in-editor', 'automations'];
+function keysTake(e, sec) {
+  const c = keyOf(e); let b = KEYS[sec][c];
+  if (b == null) b = keysBound(sec).find(x => keyCanon(x.k) === c && KEYS_UNHANDLED.includes(x.n))?.n;
+  if (!b) return false;
+  e.preventDefault(); if (b !== 'none') runCmd(b);
+  return true;
+}
+
+// The banner under the tab strip, as chasm's: one line on how bad it is, then each problem as file:line: key: message
+function renderCfgBan() {
+  const D = [...KEYS.diags].sort((a, b) => (a.sev === 'err' ? 0 : 1) - (b.sev === 'err' ? 0 : 1) || a.line - b.line), el = $('cfgban');
+  const on = D.length && !S.cfgDismissed; el.classList.toggle('on', !!on); if (!on) return;
+  const err = D.some(d => d.sev === 'err'); el.classList.toggle('err', err);
+  el.innerHTML = `<span class="dot"></span><div class="bd"><div class="msg">${err ? 'Some settings in config.yaml are wrong and keep their previous values.' : 'Some settings in config.yaml may not apply as meant.'}</div>`
+    + `<div class="dl">${D.map(d => `<div class="${d.sev === 'err' ? 'e' : ''}" data-cfgline="${d.line}">config.yaml:${d.line}: ${d.sev === 'warn' ? 'warning: ' : ''}${esc(d.key)}: ${esc(d.msg)}</div>`).join('')}</div></div>`
+    + `<div class="acts"><button class="btn" data-act="cfgOpen">Open config.yaml</button><button class="btn" data-act="cfgDismiss">Dismiss</button></div>`;
+}
+document.addEventListener('click', e => {
+  const l = e.target.closest('[data-cfgline]'); if (l) return toast('Opens config.yaml in your editor', `~/.config/chasm/config.yaml:${l.dataset.cfgline}`);
+  if (e.target.closest('[data-act="cfgOpen"]')) return toast('Opens config.yaml in your editor', '~/.config/chasm/config.yaml');
+  if (e.target.closest('[data-act="cfgDismiss"]')) { S.cfgDismissed = true; renderCfgBan(); }
+});
+
+// Recents are the commands last run from the palette, not by key: a command run by its key is one you already know.
+const PAL = { i: 0, rows: [], recent: (() => { try { return JSON.parse(localStorage.getItem('proto-pal-recent')) || []; } catch { return []; } })() };
+// word-prefix matching, left edge only, so rows don't swap places as you type: every query word starts a word of the
+// title, or else of the config name or the keywords. A title match outranks a hidden one.
+function palMatch(c, q) {
+  if (!q) return { score: 0, hl: [] };
+  const title = palTitle(c), tl = title.toLowerCase(), words = [...tl.matchAll(/[a-z0-9]+/g)], hidden = (c.id + ' ' + (c.kw || '')).toLowerCase().split(/[\s-]+/);
+  let score = 0; const hl = [];
+  for (const t of q.toLowerCase().split(/\s+/).filter(Boolean)) {
+    if (c.id.startsWith(t) && t.length > 2 && t.includes('-')) { score += 3; continue; }
+    const w = words.find(w => w[0].startsWith(t) && !hl.some(h => h[0] === w.index));
+    if (w) { score += w.index === 0 ? 4 : 3; hl.push([w.index, t.length]); continue; }
+    if (hidden.some(h => h.startsWith(t))) { score += 1; continue; }
+    return null;
+  }
+  return { score, hl };
+}
+function palKeys(c) {
+  const ks = keysFor(c.id);
+  if (!ks.length) return '<span class="nokey">no key</span>';
+  return ks.slice(0, 2).map(k => `<span class="seq ${k.line ? 'mine' : ''}">${k.show.length > 1 ? `<span class="pre">${esc(k.show[0])}</span>` : ''}<kbd>${esc(k.show[k.show.length - 1])}</kbd></span>`).join('');
+}
+function palRow(c, j, m, grouped) {
+  const why = c.why ? c.why() : '', title = palTitle(c);
+  let t = esc(title);
+  if (m && m.hl.length) { let out = '', at = 0; for (const [i, n] of [...m.hl].sort((a, b) => a[0] - b[0])) { out += esc(title.slice(at, i)) + `<b>${esc(title.slice(i, i + n))}</b>`; at = i + n; } t = out + esc(title.slice(at)); }
+  return `<div class="prow ${j === PAL.i ? 'sel' : ''} ${why ? 'dis' : ''}" data-pal="${j}"><span class="pt">${t}</span>${grouped ? '' : `<span class="pg">${c.g}</span>`}${why ? `<span class="why">${esc(why)}</span>` : c.info ? `<span class="pk info">${esc(c.info)}</span>` : `<span class="pk">${palKeys(c)}</span>`}</div>`;
+}
+function renderPal() {
+  const q = $('palQ').value.trim(), why = c => !!(c.why && c.why());
+  let h = '';
+  if (PAL.sub) {
+    const hits = palSubRows().map((c, n) => ({ c, n, m: palMatch(c, q) })).filter(x => x.m).sort((a, b) => b.m.score - a.m.score || a.n - b.n);
+    PAL.rows = hits.map(x => x.c);
+    h = hits.length ? `<div class="sec">${PAL.sub === 'stop' ? 'Stop which process?' : 'Open which port?'}</div>` + hits.map((x, j) => palRow(x.c, j, x.m, true)).join('') : '';
+  } else if (!q) {
+    const rec = PAL.recent.map(id => CMDS.find(c => c.id === id)).filter(Boolean);
+    PAL.rows = [...rec, ...PAL_GROUPS.flatMap(g => CMDS.filter(c => c.g === g && !rec.includes(c)).sort((a, b) => why(a) - why(b)))];
+    let j = 0;
+    if (rec.length) h += '<div class="sec">Recent</div>' + rec.map(c => palRow(c, j++, null, false)).join('');
+    for (const g of PAL_GROUPS) { const cs = PAL.rows.slice(j).filter(c => c.g === g); if (!cs.length) continue; h += `<div class="sec">${g}</div>` + cs.map(c => palRow(c, j++, null, true)).join(''); }
+  } else {
+    const hits = CMDS.map((c, n) => ({ c, n, m: palMatch(c, q) })).filter(x => x.m).sort((a, b) => why(a.c) - why(b.c) || b.m.score - a.m.score || a.n - b.n);
+    PAL.rows = hits.map(x => x.c); h = hits.map((x, j) => palRow(x.c, j, x.m, false)).join('');
+  }
+  PAL.i = Math.max(0, Math.min(PAL.i, PAL.rows.length - 1));
+  $('palList').innerHTML = h || `<div class="empty">No command matches. Commands are named as in config.yaml's keys, like split-right.</div>`;
+  if (h) $('palList').querySelectorAll('.prow').forEach(r => r.classList.toggle('sel', +r.dataset.pal === PAL.i));
+  $('palList').querySelector('.prow.sel')?.scrollIntoView({ block: 'nearest' });
+  renderPalDet();
+}
+// under the list: the chosen command's config name and every key it has, the file's marked with their line
+function renderPalDet() {
+  const c = PAL.rows[PAL.i]; if (!c) return $('palDet').innerHTML = '';
+  if (c.sub) return $('palDet').innerHTML = `<span class="nm">${c.id}</span><span class="src">${esc(c.det)} · esc goes back</span>`;
+  const ks = keysFor(c.id), lost = keysLost(c.id);
+  const parts = ks.map(k => k.line ? `<span class="y">${esc(k.show.join(' '))}</span> set at config.yaml:${k.line}` : esc(k.show.join(' ')));
+  for (const l of lost) parts.push(`<span class="off">${esc(l.show)}</span> ${l.to === 'none' ? 'unbound' : 'runs ' + esc(l.to)} at config.yaml:${l.line}`);
+  const why = c.why && c.why();
+  $('palDet').innerHTML = `<span class="nm">${c.id}</span><span class="src">${why ? esc(why) + '. ' : ''}${parts.length ? parts.join(' · ') : `No key; bind one under keys in config.yaml`}</span>`;
+}
+function palOpen() {
+  if (S.prefix) setPrefix(false);
+  PAL.from = document.activeElement; PAL.i = 0; PAL.sub = null; $('palQ').value = ''; $('pal').classList.add('on'); renderPal(); $('palQ').focus();
+}
+function palClose(back = true) { $('pal').classList.remove('on'); if (back && PAL.from && PAL.from.isConnected && PAL.from !== document.body) PAL.from.focus(); }
+function palRun(j) {
+  const c = PAL.rows[j]; if (!c) return;
+  if (c.why && c.why()) { const r = $('palList').querySelector(`[data-pal="${j}"]`); r.classList.remove('nudge'); void r.offsetWidth; r.classList.add('nudge'); return; }
+  if (!c.sub) { PAL.recent = [c.id, ...PAL.recent.filter(x => x !== c.id)].slice(0, 5); localStorage.setItem('proto-pal-recent', JSON.stringify(PAL.recent)); }
+  if (c.keep) return c.run();
+  palClose(); c.run();
+}
+$('palQ').addEventListener('input', () => { PAL.i = 0; renderPal(); });
+$('palQ').addEventListener('keydown', e => {
+  e.stopPropagation();
+  const down = e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n'), up = e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p');
+  if (e.key === 'Escape') { e.preventDefault(); if (PAL.sub) { PAL.sub = null; PAL.i = 0; $('palQ').value = ''; return renderPal(); } return palClose(); }
+  if (down || up) { e.preventDefault(); PAL.i = (PAL.i + (down ? 1 : -1) + PAL.rows.length) % Math.max(1, PAL.rows.length); return renderPal(); }
+  if (e.key === 'Enter') { e.preventDefault(); return palRun(PAL.i); }
+});
+$('palList').addEventListener('mousemove', e => { const r = e.target.closest('[data-pal]'); if (r && +r.dataset.pal !== PAL.i) { PAL.i = +r.dataset.pal; renderPal(); } });
+$('palList').addEventListener('click', e => { const r = e.target.closest('[data-pal]'); if (r) palRun(+r.dataset.pal); });
+$('pal').addEventListener('mousedown', e => { if (e.target === $('pal')) { e.preventDefault(); palClose(); } });
+
+renderCfgBan();
+if (new URLSearchParams(location.search).has('palette')) addEventListener('load', palOpen);

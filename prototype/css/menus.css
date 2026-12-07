@@ -1,0 +1,82 @@
+/* menus: row menu, snooze, "needs you", subagent switcher */
+.menu { position: fixed; z-index: 30; min-width: 220px; max-width: 360px; padding: 4px; display: none; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 14px 36px rgba(0,0,0,.5); font-size: 12.5px; }
+.menu.on { display: flex; }
+.menu .mh { padding: 5px 8px 4px; color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.menu .mrow { display: flex; align-items: center; gap: 9px; min-height: 28px; padding: 0 8px; border-radius: 5px; text-align: left; color: var(--text); }
+.menu .mrow:hover { background: var(--sel); }
+.menu .mrow.tall { min-height: 40px; padding: 5px 9px 6px; }
+.menu .mrow .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu .mrow .t small { display: block; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11.5px; }
+.menu .mrow .t small .mono { font-size: 11px; color: var(--wait); }
+.menu .mrow .r { flex: none; margin-left: auto; padding-left: 14px; color: var(--faint); font-size: 11.5px; }
+.menu .mrow.dis { color: var(--faint); cursor: default; } .menu .mrow.dis:hover { background: none; }
+.menu .mmh { display: flex; align-items: center; gap: 6px; padding: 6px 8px 5px; color: var(--muted); font-size: 11.5px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.menu .mrow.mm { gap: 12px; }
+.menu .mrow.mm .mn { flex: none; width: 96px; }
+.menu .mrow.mm .md { flex: 1; min-width: 0; color: var(--faint); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu .mrow.mm.on .md, .menu .mrow.mm:hover .md { color: var(--muted); }
+.menu .mrow.mm .r { padding-left: 8px; width: 26px; }
+.menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 2px; }
+
+/* hover peek */
+.peek { position: fixed; z-index: 25; width: 330px; display: none; flex-direction: column; gap: 9px; padding: 10px 12px 11px; background: var(--panel2); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 16px 40px rgba(0,0,0,.55); font-size: 12.5px; line-height: 1.5; pointer-events: none; }
+.peek.on { display: flex; }
+.peek .who { display: block; margin-bottom: 1px; color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+.peek .you, .peek .re { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.peek .you { -webkit-line-clamp: 2; color: var(--text); }
+.peek .re { -webkit-line-clamp: 3; color: var(--text2); }
+.peek .call { padding: 5px 8px; border-radius: 6px; background: color-mix(in srgb, var(--wait) 10%, transparent); color: var(--wait); font-size: 12px; overflow-wrap: anywhere; }
+.peek .call.cmd { font: 11.5px/1.5 var(--mono); }
+.peek .call.ask { background: color-mix(in srgb, var(--ask) 10%, transparent); color: var(--ask); }
+.peek .call.m { background: var(--panel); color: var(--muted); }
+.peek .meta { display: flex; gap: 12px; color: var(--faint); font-size: 11px; }
+.peek .meta .mono { font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* search: say where the match is */
+.snip .who { font-weight: 600; } .snip .who.u { color: var(--accent); } .snip .who.a { color: var(--run); } .snip .who.k { color: var(--faint); font-weight: 500; }
+.snip .mono { font-size: 11px; }
+
+/* transcript minimap */
+.mmap { position: absolute; right: 10px; width: 26px; display: none; flex-direction: column; z-index: 3; }
+.mmap.on { display: flex; }
+/* padding, not gaps, so the pointer never falls between two ticks */
+.mmap .tb { height: 11px; flex: none; display: flex; align-items: center; justify-content: flex-end; padding-right: 3px; cursor: pointer; }
+.mmap .tb i { display: block; width: 10px; height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--text) 22%, transparent); transition: width 150ms ease-out, background-color 150ms; pointer-events: none; }
+.mmap .tb.vis i { background: color-mix(in srgb, var(--text) 50%, transparent); }
+.mmap:hover .tb i, .mmap.open .tb i { width: 20px; } .mmap:hover .tb.vis i, .mmap.open .tb.vis i { background: var(--strong); }
+.mmap .tb.hov i { background: var(--accent) !important; }
+.mlist { position: fixed; width: 340px; max-height: 420px; display: none; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.5); z-index: 28; font-size: 12px; }
+.mlist.on { display: flex; }
+.mlist .mf { flex: none; display: flex; align-items: center; gap: 7px; margin: 8px 8px 4px; padding: 0 8px; height: 28px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--faint); }
+.mlist .mf:focus-within { border-color: var(--edge); }
+.mlist .mf input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
+.mlist .mf input::placeholder { color: var(--faint); }
+.mlist .mf .mc { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; }
+.mlist .ms { min-height: 0; overflow-y: auto; padding: 0 4px 4px; }
+.mlist .mi2 { position: relative; display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 8px; border-radius: 5px; cursor: pointer; color: var(--text2); }
+.mlist .mi2:hover, .mlist .mi2.kb { background: var(--sel); color: var(--text); }
+.mlist .mi2 .n { flex: none; min-width: 2.5ch; text-align: right; color: var(--faint); font-variant-numeric: tabular-nums; }
+.mlist .mi2 .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mlist .mi2 .t mark { background: none; color: var(--accent); font-weight: 600; }
+.mlist .mi2 .d { flex: none; color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+/* the reader's place: an accent bar and bold text, kept apart from the hover fill */
+.mlist .mi2.cur .t { color: var(--accent); font-weight: 600; }
+.mlist .mi2.cur::before { content: ''; position: absolute; left: 1px; top: 6px; bottom: 6px; width: 2px; border-radius: 1px; background: var(--accent); }
+.mlist .mnone { padding: 6px 8px 8px; color: var(--faint); }
+.mmap .mpop { position: absolute; right: 34px; top: 0; width: 290px; display: none; flex-direction: column; gap: 5px; padding: 9px 11px 10px; transform: translateY(-16px); background: var(--panel2); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 12px 32px rgba(0,0,0,.5); font-size: 12px; line-height: 1.5; pointer-events: none; }
+.mmap .mpop.on { display: flex; }
+.mpop .p { color: var(--strong); font-weight: 600; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mpop .r { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.mpop .m { color: var(--faint); font-size: 11px; }
+
+/* find in session */
+.findbar { position: absolute; right: 42px; z-index: 6; display: none; align-items: center; gap: 2px; height: 32px; padding: 0 4px 0 10px; background: var(--panel2); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.45); color: var(--faint); }
+.findbar.on { display: flex; }
+.findbar:focus-within { border-color: var(--accent); }
+.findbar input { width: 190px; margin-left: 6px; background: none; border: 0; outline: 0; color: var(--text); font: 12.5px var(--ui); }
+.findbar .fc { min-width: 52px; margin-right: 4px; text-align: right; color: var(--faint); font: 11px var(--mono); }
+.findbar .fc.none { color: var(--fail); font-family: var(--ui); }
+.findbar button { width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; border-radius: 5px; color: var(--muted); }
+.findbar button:hover { background: var(--hover); color: var(--text); }
+mark.fm { background: color-mix(in srgb, var(--wait) 30%, transparent); color: inherit; border-radius: 2px; }
+mark.fm.cur { background: var(--wait); color: #1a1408; }

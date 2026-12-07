@@ -1,0 +1,134 @@
+/* ---------- changes panel: the worktree's changed files and their diff, reviewed with comments ---------- */
+.chg { flex: none; position: relative; display: none; flex-direction: column; min-width: 320px; border-left: 1px solid var(--border); background: var(--panel); font-size: 12.5px; }
+.chg.on { display: flex; }
+.chgrip { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 5; }
+.chgrip:hover, .chg.drag .chgrip { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.chh { flex: none; display: flex; align-items: center; gap: 2px; height: 44px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--border); }
+.chh .ttl { font-weight: 600; color: var(--text); margin-right: 10px; font-size: 13px; }
+.chh .tab { height: 24px; padding: 0 8px; border-radius: 6px; color: var(--muted); }
+.chh .tab:hover { color: var(--text); background: var(--hover); }
+.chh .tab.on { color: var(--text); background: var(--sel); }
+.chh .sp { flex: 1; }
+.chh .ib, .chbar .ctl { width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
+.chh .ib:hover, .chbar .ctl:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.chturn { flex: none; display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-bottom: 1px solid var(--border); color: var(--muted); }
+.chturn .stp { width: 22px; height: 22px; border-radius: 5px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.chturn .stp:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.chturn .stp:disabled { opacity: .35; }
+.chturn .n { color: var(--text2); font-variant-numeric: tabular-nums; }
+.chturn .q { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); }
+/* the review controls: what's shown, then how */
+.chbar { flex: none; display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--border); }
+.chbar .sum { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: center; height: 26px; margin-left: -6px; padding: 0 6px; border-radius: 6px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.chbar .sum:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.chbar .sum .chv, .chcm .tog .chv { display: flex; color: var(--faint); transition: transform .12s; }
+.chbar .sum .chv.shut, .chcm .tog .chv.shut { transform: rotate(-90deg); }
+.chg.narrow .chh .ttl, .chg.narrow .chbar .sum .dstat { display: none; }
+.chg.narrow .chh { padding-left: 8px; }
+/* maximised: the panel takes the panes' place */
+.body.chmax > .pane-col { display: none; }
+.body.chmax > .chg { flex: 1; border-left: 0; }
+.body.chmax > .chg .chgrip { display: none; }
+.chbar .sum .dstat { font-size: 11.5px; }
+.wth .dstat { cursor: pointer; border-radius: 4px; padding: 0 3px; margin: 0 -3px; }
+.wth .dstat:hover { background: var(--sel); }
+.chbar .seg { display: flex; padding: 2px; gap: 2px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); margin-right: 4px; }
+.chbar .seg .ctl { width: 24px; height: 20px; border-radius: 5px; }
+.chbar .ctl.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.chbar .seg .ctl.on { color: var(--text); background: var(--sel); }
+.chbar .ctl:disabled { opacity: .35; cursor: default; }
+.chbar .ctl .bd { font: 600 9.5px var(--mono); margin-left: 1px; }
+.chbar .ctl.wide { width: auto; padding: 0 6px; gap: 3px; }
+.chtree { flex: none; max-height: 32%; overflow-y: auto; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.chtree .tr { display: flex; align-items: center; gap: 6px; height: 22px; padding-right: 12px; cursor: pointer; color: var(--text2); white-space: nowrap; }
+.chtree .tr:hover { background: var(--hover); }
+.chtree .tr.on { background: var(--sel); color: var(--text); }
+.chtree .tr.dir { cursor: default; color: var(--faint); font-family: var(--mono); font-size: 11.5px; }
+.chtree .tr.dir:hover { background: none; }
+.chtree .stl { width: 1.2ch; font: 600 11px var(--mono); flex: none; }
+.chtree .stl.M { color: var(--wait); } .chtree .stl.A { color: var(--run); } .chtree .stl.D { color: var(--fail); }
+.chtree .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chtree .tr.wso .nm { color: var(--faint); }
+.chtree .wsl { color: var(--faint); font-size: 11px; }
+.chtree .cc { display: flex; align-items: center; gap: 3px; color: var(--accent); font: 11px var(--mono); }
+.chtree .cc::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.chtree .hid { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 12px; color: var(--faint); font-size: 11.5px; }
+.chtree .hid button { color: var(--accent); }
+.chtree .hid button:hover { text-decoration: underline; }
+.chdiff { flex: 1; min-height: 0; overflow: auto; position: relative; font: 12px/1.6 var(--mono); }
+.chdiff .msg { padding: 18px 14px; color: var(--muted); font: 12.5px var(--sans, inherit); }
+/* a file's header: sticky in the all-files scroll, so you always know whose lines you're reading */
+.fsec { border-bottom: 1px solid var(--border); }
+.fh { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px 0 8px; background: var(--panel2); border-bottom: 1px solid var(--border); font: 12px var(--mono); white-space: nowrap; }
+.fh[data-chfold] { cursor: pointer; }
+.fh[data-chfold]:hover { background: color-mix(in srgb, var(--panel2) 70%, var(--hover)); }
+.fh .chv { color: var(--faint); display: flex; transition: transform .12s; }
+.fsec.closed .fh .chv { transform: rotate(-90deg); }
+.fh .pth { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.fh .pth .dir { color: var(--faint); } .fh .pth .base { color: var(--text); }
+.fh .cc { color: var(--accent); font-size: 11px; display: flex; align-items: center; gap: 4px; }
+.fh .cc::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.fsec.closed .fbd { display: none; }
+.fnote { padding: 10px 14px; color: var(--muted); font: 12px var(--sans, inherit); }
+.fnote button { color: var(--accent); margin-left: 4px; }
+/* rows: a gutter with the number (press and drag on it to pick lines), the sign, the code */
+.crw { display: flex; height: 19px; line-height: 19px; overflow: hidden; min-width: max-content; border-left: 2px solid transparent; white-space: pre; color: var(--text2); }
+.crw .g { position: sticky; left: 0; z-index: 1; flex: none; display: flex; background: var(--panel); cursor: pointer; user-select: none; }
+.crw .ln { width: 5ch; padding-right: 1ch; text-align: right; color: var(--faint); }
+.crw .sg { width: 2ch; color: var(--faint); }
+.crw .tx { padding-right: 16px; cursor: text; }
+.crw.add { background: rgba(111,207,151,.11); border-left-color: rgba(111,207,151,.55); }
+.crw.add .g { background: color-mix(in srgb, var(--panel) 87%, #6fcf97); } .crw.add .ln, .crw.add .sg { color: #8fd8ae; }
+.crw.del { background: rgba(239,107,115,.10); border-left-color: rgba(239,107,115,.55); }
+.crw.del .g { background: color-mix(in srgb, var(--panel) 88%, #ef6b73); } .crw.del .ln, .crw.del .sg { color: #f0a3a8; }
+.crw.gap { color: var(--faint); } .crw.gap .tx { font-style: italic; }
+/* the number turns into a + under the pointer: press there to comment */
+.crw[data-cr] .g:hover .ln { color: transparent !important; position: relative; }
+.crw[data-cr] .g:hover .ln::after { content: '+'; position: absolute; right: 1ch; color: var(--accent); font-weight: 700; }
+/* wrapped: rows grow with their line, the gutter stays beside its first line */
+.chdiff.wrap .crw { height: auto; min-width: 0; overflow: visible; }
+.chdiff.wrap .crw .tx { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 4ch; text-indent: -4ch; }
+/* a picked range, and the lines a saved comment covers */
+.crw.rs { background: color-mix(in srgb, var(--accent) 20%, transparent) !important; border-left-color: var(--accent) !important; }
+.crw.rs .g { background: color-mix(in srgb, var(--panel) 72%, var(--accent)) !important; }
+.crw.rs .ln { color: var(--text) !important; }
+.crw.cm { box-shadow: inset 2px 0 var(--accent); }
+.crw .tk-k { color: #c3a1f2; } .crw .tk-s { color: #a8d48e; } .crw .tk-n { color: #f0a774; } .crw .tk-t { color: #7fcdd8; } .crw .tk-f { color: #8fb1f9; } .crw .tk-c { color: var(--faint); font-style: italic; }
+/* side by side: old on the left, new on the right, each its own number gutter */
+.sbs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.sbs { position: relative; }
+.sbs::after { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--border); }
+.sbs .crw { min-width: 0; }
+.sbs .crw.pad { background: repeating-linear-gradient(135deg, transparent 0 5px, rgba(255,255,255,.025) 5px 6px); }
+/* a comment, being written or kept, under the last line it covers */
+.cbub { margin: 4px 12px 8px 10px; padding: 8px 10px; border: 1px solid var(--edge); border-left: 2px solid var(--accent); border-radius: 6px; background: var(--panel2); font: 12.5px/1.45 var(--sans, -apple-system, BlinkMacSystemFont, sans-serif); white-space: normal; position: sticky; left: 10px; max-width: min(560px, calc(100% - 24px)); }
+.cbub.right { margin-left: calc(50% + 10px); max-width: calc(50% - 22px); }
+.cbub .at { font: 11px var(--mono); color: var(--accent); margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+.cbub .at .x { margin-left: auto; color: var(--faint); }
+.cbub .at .x:hover { color: var(--text); }
+.cbub .bd { color: var(--text2); white-space: pre-wrap; }
+.cbub textarea { width: 100%; min-height: 54px; resize: none; border: 1px solid var(--border); border-radius: 5px; background: var(--bg); color: var(--text); font: inherit; padding: 6px 8px; outline: none; }
+.cbub textarea:focus { border-color: var(--edge); }
+.cbub .ft { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--faint); font-size: 11px; }
+.cbub .ft .sp { flex: 1; }
+.cbub .ft .btn { height: 24px; font-size: 12px; }
+.chcm { flex: none; border-top: 1px solid var(--border); display: flex; flex-direction: column; }
+.chcm .cms { max-height: 34vh; overflow-y: auto; padding: 6px 12px 0; border-bottom: 1px solid var(--border); }
+.chcm .bar { display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 10px 0 6px; }
+.chcm .bar .sp { flex: 1; }
+.chcm .tog { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px; border-radius: 6px; color: var(--text2); white-space: nowrap; }
+.chcm .tog:hover { background: var(--hover); color: var(--text); }
+.chcm .tog .aw { color: var(--wait); font-size: 11.5px; }
+.chcm .cl .tag { flex: none; color: var(--wait); font-size: 11px; }
+.chcm .cl.drf .t { font-style: italic; color: var(--muted); }
+.cbub .bd[data-chedit] { cursor: text; border-radius: 4px; margin: 0 -4px; padding: 0 4px; }
+.cbub .bd[data-chedit]:hover { background: var(--hover); }
+.cbub.nudge { animation: chnudge .5s; }
+@keyframes chnudge { 0%, 100% { transform: none; } 20%, 60% { transform: translateX(-4px); } 40%, 80% { transform: translateX(4px); } }
+@media (prefers-reduced-motion: reduce) { .cbub.nudge { animation: none; outline: 1px solid var(--accent); } }
+.chcm .cl { display: flex; align-items: center; gap: 8px; height: 24px; }
+.chcm .cl .w { font: 11.5px var(--mono); color: var(--accent); flex: none; cursor: pointer; }
+.chcm .cl .w:hover { text-decoration: underline; }
+.chcm .cl .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); }
+.chcm .cl .x { color: var(--faint); } .chcm .cl .x:hover { color: var(--text); }
+.chcm .send { min-width: 0; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }

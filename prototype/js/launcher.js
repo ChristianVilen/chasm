@@ -1,0 +1,319 @@
+// ---------- new-agent launcher ----------
+const L = { stage: 1, i: 0, wt: null, here: null, newWt: false, harness: 'claude', items: [] };
+const slug = t => t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 4).join('-');
+const DIRS = ['~/work/billing-api', '~/work/web-console', '~/work/infra', '~/work/data-pipeline', '~/work/design-system', '~/code/workmux', '~/code/aven', '~/code/blog', '~/code/consult-llm', '~/code/claude-history', '~/code/dotfiles'].map(path => ({ path, git: true }))
+  .concat(['~/notes', '~/Downloads', '~/tmp/scratch'].map(path => ({ path, git: false })));
+// A directory belongs to the profile whose project it already is, else the profile whose root it's under, else the
+// one you are in. The current profile wins when the same path is a project in more than one.
+const dirProject = path => PROJECTS.find(p => p.path === path && p.profile === S.profile) || PROJECTS.find(p => p.path === path && !p.temp && p.profile);
+// a directory's profile: its project's, else the profile whose root it is under, else the one you chose for it
+const DIRPROF = {};
+const rootProfile = path => Object.keys(PROFILES).find(k => PROFILES[k].roots.some(r => path === r || path.startsWith(r + '/')));
+const dirProfile = path => { const p = dirProject(path); return p ? p.profile : rootProfile(path) || DIRPROF[path] || S.profile; };
+function askProfile(i, bg) {
+  const it = L.items[i]; S.askProf = { i, bg, path: it.dir.path }; $('launch').classList.remove('on');
+  $('apBody').innerHTML = `<h2>Which profile is <span class="mono">${esc(it.dir.path)}</span> in?</h2><div class="d">It's outside ${Object.values(PROFILES).map(P => `<span class="mono">${P.roots.join(', ')}</span>`).join(' and ')}. Agents and shells there use the profile's accounts. chasm remembers your choice.</div>`
+    + `<div class="apopts">${Object.keys(PROFILES).map((k, j) => `<button class="btn" data-dprof="${k}"><span class="pdot" style="background:${PROFILES[k].color}"></span>${PROFILES[k].label}<kbd>${j + 1}</kbd></button>`).join('')}</div>`
+    + '<div class="mfoot"><button class="btn quiet" data-act="apCancel">Cancel<kbd>esc</kbd></button></div>';
+  $('apdlg').classList.add('on');
+}
+function answerProfile(k) {
+  const a = S.askProf; S.askProf = null; $('apdlg').classList.remove('on'); if (!a) return;
+  if (k) { DIRPROF[a.path] = k; $('launch').classList.add('on'); pickItem(a.i, a.bg); }
+}
+function pickItem(i, bg) {
+  const it = L.items[i]; if (!it) return;
+  const known = it.dir && dirProject(it.dir.path);
+  if (it.dir && !known && !rootProfile(it.dir.path) && !DIRPROF[it.dir.path]) return askProfile(i, bg);
+  if (known) { L.wt = WORKTREES.find(w => w.project === known.id && w.main).id; L.dir = null; } else if (it.dir) { L.dir = it.dir; L.wt = null; } else { L.wt = it.w.id; L.dir = null; }
+  if (L.dir && !L.dir.git) L.newWt = false;
+  if (L.harness === 'term') { $('lQ').value = ''; return launch(bg); }
+  L.stage = 2; $('lQ').value = ''; renderLauncher(); $('lQ').focus();
+}
+function openLauncher(wtId, newWt, harness) {
+  const cur = current();
+  L.here = cur && !wtOf(cur).deleted ? cur.wt : null;
+  L.stage = wtId ? 2 : 1; L.dir = null; L.wt = wtId || null; L.i = 0; L.newWt = !!newWt; L.harness = harness || 'claude'; L.picked = !!harness;
+  $('lQ').value = ''; $('launch').classList.add('on'); renderLauncher(); $('lQ').focus();
+}
+function renderLauncher() {
+  const q = $('lQ').value.trim().toLowerCase(), one = L.stage === 1, all = profSessions();
+  $('lList').style.display = one ? '' : 'none'; $('lChips').style.display = one ? 'none' : '';
+  if (one) {
+    const isPath = /^[~\/.]/.test(q), toks = q.split(/\s+/), mine = w => !w.deleted && projOf(w).profile === S.profile;
+    L.items = isPath ? [] : WORKTREES.filter(w => mine(w) && w.main && (fz(projOf(w).name, q) || fz(projOf(w).name + ' ' + w.name, q)))
+      .sort((a, b) => (b.project === curProj()) - (a.project === curProj())).map(w => ({ w, proj: true }));
+    if (q && !isPath) L.items.push(...WORKTREES.filter(w => mine(w) && !w.main && fz(projOf(w).name + ' ' + w.name, q)).map(w => ({ w })));
+    // directories that are not projects yet: matched by name, or by path prefix when the query looks like a path
+    if (q) {
+      const dirs = DIRS.filter(d => isPath ? d.path.toLowerCase().startsWith(q.replace(/\/$/, '')) : fz(d.path, q) && !PROJECTS.some(p => p.path === d.path && p.profile === S.profile));
+      L.items.push(...dirs.map(d => ({ dir: d })));
+      if (isPath && !dirs.some(d => d.path.toLowerCase() === q.replace(/\/$/, ''))) L.items.push({ dir: { path: $('lQ').value.trim().replace(/\/$/, ''), git: false, typed: true } });
+    }
+    L.i = Math.max(0, Math.min(L.i, L.items.length - 1));
+    $('lQ').placeholder = L.harness === 'term' ? 'Terminal in…  project, branch, or ~/path' : 'New agent in…  project, branch, or ~/path';
+    $('lList').innerHTML = L.items.map((it, i) => {
+      if (it.dir) { const known = dirProject(it.dir.path); return `<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(MI.folder)}</span><div class="sbody"><div class="stitle"><span class="mono">${esc(it.dir.path)}</span></div></div><span class="tag c">${known && known.profile !== S.profile ? `${PROFILES[known.profile].label} project` : it.dir.typed ? 'use this path' : known ? 'project' : it.dir.git ? 'git repo' : 'directory'}</span></div>`; }
+      const w = it.w, n = all.filter(s => (it.proj ? wtOf(s).project === w.project : s.wt === w.id) && live(s)).length; return `<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(it.proj ? MI.repo : MI.branch)}</span>
+      <div class="sbody"><div class="stitle"><b>${esc(projOf(w).name)}</b>${it.proj ? `${mi(MI.chev, 10)}<span class="mono">${esc(w.name)}</span><span class="pp">${esc(projOf(w).path)}</span>` : `${mi(MI.chev, 10)}<span class="mono">${esc(w.name)}</span>`}</div></div>
+      ${it.proj ? '' : prBadge(w)}${n ? `<span class="tag c">${n} live</span>` : ''}${it.proj && w.project === curProj() ? '<span class="tag cur">current</span>' : ''}</div>`; }).join('') || '<div class="empty">Nothing matches. Type a path such as ~/code/thing.</div>';
+    $('lIcon').innerHTML = mi(MI.search, 15); $('lNote').innerHTML = '';
+    $('lFoot').innerHTML = '<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span>' + (L.harness === 'term' ? '<span class="kh"><kbd>↵</kbd>open terminal</span><span class="kh"><kbd>⌃↵</kbd>in background</span>' : '<span class="kh"><kbd>↵</kbd>next</span>') + '<span class="kh"><kbd>⇥</kbd>complete path</span><span class="kh end"><kbd>esc</kbd>close</span>';
+  } else {
+    const w = L.dir ? { name: L.dir.git ? 'main' : 'no git' } : WORKTREES.find(x => x.id === L.wt), p = L.dir ? { name: L.dir.path } : projOf(w);
+    $('lQ').placeholder = L.newWt ? 'Prompt (required, it names the branch)' : 'Prompt, or leave empty for a blank session';
+    const canWt = !L.dir || L.dir.git, br = slug($('lQ').value);
+    if (!L.picked) L.harness = L.dir ? 'claude' : defHarness(w);
+    $('lChips').innerHTML = `<span class="lproj">${mi(L.dir ? MI.folder : MI.repo)}<span${L.dir ? ' class="mono"' : ''}>${esc(p.name)}</span></span><div class="seg"><button class="${L.newWt ? '' : 'on'}" data-lmode="here">${w.main || L.dir ? 'main worktree' : `<span class="mono">${esc(w.name)}</span>`}</button>${canWt ? `<button class="${L.newWt ? 'on' : ''}" data-lmode="new">new worktree</button>` : ''}</div>
+      ${L.newWt ? `<span class="lbr ${br ? '' : 'ph'}">${mi(MI.branch, 13)}<span class="${br ? 'mono' : ''}">${esc(br || 'branch from prompt')}</span></span>` : ''}<span class="lsp"></span>${harnSeg(w)}`;
+    $('lNote').innerHTML = !L.picked && L.harness === 'claude' && w && !L.dir && projOf(w).lastHarness === 'agy' && !agyOk() ? `${mi(MI.warn, 13)}<span>agy was last used here, but ${agyWhy().replace(/^agy /, 'it ')}, so this starts Claude Code. ${agyFix()} to use agy.</span>` : '';
+    $('lIcon').innerHTML = mi(MI.chev, 15);
+    $('lFoot').innerHTML = `<span class="kh"><kbd>↵</kbd>start and open</span><span class="kh"><kbd>⌃↵</kbd>start in background</span>${canWt ? '<span class="kh"><kbd>⇥</kbd>main / new worktree</span>' : ''}<span class="kh"><kbd>⇧⇥</kbd>agent</span><span class="kh end"><kbd>⌫</kbd>back</span>`;
+  }
+}
+// The agent picker in the launcher: every harness named, so cycling with ⇧⇥ moves only the highlight. The default is
+// what it starts on; its tooltip says why.
+function harnSeg(w) {
+  const def = L.dir ? 'claude' : defHarness(w), p = !L.dir && w && projOf(w), used = h => p && p.lastHarness === h;
+  const b = h => { const off = h === 'agy' && !agyOk(); return `<button class="${h === L.harness ? 'on' : ''} ${off ? 'off' : ''}" ${off ? '' : `data-lharn="${h}"`} title="${off ? esc(agyTip()) : hname(h) + (h === def ? (used(h) ? ` · last used in ${esc(p.name)}` : ' · the default') : '')}">${hbHtml(h)}<span>${hname(h)}</span></button>`; };
+  return `<div class="lharn">${HARN.map(b).join('')}</div>`;
+}
+// A blank session's agent, from its form's buttons or ⇧⇥ in the composer; it becomes the project's default.
+function setDraftHarness(s, h) { s.harness = projOf(wtOf(s)).lastHarness = h; s.model = DEFMODEL[h]; renderList(); renderMain(); }
+const cycleHarn = () => { const ok = HARN.filter(h => h !== 'agy' || agyOk()); L.harness = ok[(ok.indexOf(L.harness) + 1) % ok.length]; L.picked = true; };
+function launch(bg) {
+  const text = $('lQ').value.trim();
+  const term = L.harness === 'term';
+  const gone = L.dir && PROJECTS.find(p => p.path === L.dir.path && !p.profile && !p.temp);
+  if (gone) { gone.profile = dirProfile(L.dir.path); L.wt = WORKTREES.find(w => w.project === gone.id && w.main).id; L.dir = null; }
+  if (L.dir) { // a directory becomes a project when the first message is sent in it; until then it is temporary
+    const pid = 'p' + Date.now(); PROJECTS.push({ id: pid, profile: dirProfile(L.dir.path), name: L.dir.path.split('/').pop(), path: L.dir.path, temp: true });
+    WORKTREES.push({ id: pid + '-main', project: pid, name: L.dir.git ? 'main' : 'no git', main: true }); L.wt = pid + '-main'; L.dir = null;
+  }
+  let w = WORKTREES.find(x => x.id === L.wt);
+  $('launch').classList.remove('on');
+  if (L.newWt) { w = { id: 'n' + Date.now(), project: w.project, name: slug(text) || 'untitled' }; WORKTREES.push(w); }
+  const pf = projOf(w).profile;
+  if (pf !== S.profile) { if (bg) toast(`Opened in ${PROFILES[pf].label}`, `${projOf(w).name} › ${w.name}`); else setProfile(pf); }
+  if (term) return openTerm(w, bg);
+  projOf(w).lastHarness = L.harness; if (text) projOf(w).temp = false;
+  if (!text && !L.newWt) return newAdhoc(w.id);
+  const id = Math.random().toString(16).slice(2, 10);
+  const s = sess({ id, wt: w.id, harness: L.harness, model: DEFMODEL[L.harness], title: text.slice(0, 60) || 'New session', state: 'idle', ago: 0, msgs: [] });
+  SESSIONS.push(s);
+  if (L.newWt) { s.msgs.push({ user: text, held: true }); startSetup(s); }
+  else if (text) { s.msgs.push({ user: text }); reply(s, "I'll start by reading the relevant code and recent commits, then come back with a short plan before changing anything.\n\n- Locating the files this touches\n- Checking how similar changes were made before\n- Running the existing tests to get a baseline\n\nThe baseline is green, so I'm starting on the change."); }
+  if (bg) { toast('Started in the background', `${projOf(w).name} › ${w.name}`); return render(); }
+  S.q = $('q').value = ''; select(id); $('input').focus();
+}
+// the agent runs its tool steps one after another, then streams its answer
+function reply(s, text, steps = []) { s.pending = text; s.steps = steps.map(x => ({ ...x })); s.state = 'running'; s.ago = 0; s.t0 = Date.now(); s.stopping = null; s.esc = false; s.end = null;
+  // an agent with no process starts again first; the conversation comes from its recorded runs
+  if (s.off) { s.off = null; s.starting = true; setTimeout(() => { s.starting = false; if (current() === s) renderMain(true); }, 1600); }
+}
+// a steer is read the next time the agent is between steps
+const readSteer = s => s.msgs.forEach(m => { if (m.steer && !m.read) m.read = true; });
+const genericSteps = () => [{ tool: 'Bash', arg: 'git status --short', ms: 900, exit: 0, out: ' M src/lib.rs', think: 'Re-reading what changed earlier in this session' }, { tool: 'Bash', arg: 'git diff --stat', ms: 1400, exit: 0, out: ' src/lib.rs | 12 ++++++++----\n 1 file changed, 8 insertions(+), 4 deletions(-)' }, { tool: 'Bash', arg: 'cargo check --all-targets', ms: 7000, exit: 0, out: BUILDLOG, think: 'Checking the workspace still builds' }];
+const FOLLOW = "Understood. I'll pick this up from the current state of the worktree.\n\n- Re-reading the files touched earlier in this session\n- Applying the change\n- Running the relevant tests before reporting back";
+function closeTurn(s) { const u = [...s.msgs].reverse().find(m => m.user !== undefined); if (u && !u.secs && s.t0) u.secs = (Date.now() - s.t0) / 1000; }
+function finishTurn(s, vis) {
+  closeTurn(s); readSteer(s); s.state = 'idle';
+  if (s.auto) autoTurnEnd(s);
+  if (s.nextModel) { s.model = s.nextModel; s.nextModel = null; s.msgs.push({ note: `Model changed to ${mname(s.harness, s.model)}` }); }
+  if (s.nextAsk !== undefined && s.nextAsk !== null) { s.askAppr = s.nextAsk; s.nextAsk = null; s.msgs.push({ note: s.askAppr ? 'Asks for approvals from here' : 'Skips approvals from here' }); } s.t0 = null; s.stopping = null; s.esc = false;
+  if (s.queue.length && !s.qpaused) { s.msgs.push(s.queue.shift()); reply(s, FOLLOW, genericSteps()); }
+  else s.done = !vis;
+  renderList(); renderChrome(); if (vis) renderMain();
+}
+function stop(s = current()) {
+  if (!s || !busy(s) || s.stopping) return;
+  if (s.harness === 'agy') return cancelAgy(s);
+  s.stopping = Date.now(); renderChrome(); renderMain();
+}
+// agy's cancel lands at once: the running command is killed and fails, then the turn ends
+function cancelAgy(s) {
+  const st = s.steps[0];
+  if (st && st.t0) s.msgs.push({ tool: st.tool, arg: st.arg, exit: -1, cancelled: true, ms: Date.now() - st.t0, out: st.tool === 'Bash' ? 'Command was terminated by signal or canceled.\n\nNo output from the command.' : 'Canceled before it finished.' });
+  finishStop(s); render();
+}
+function finishStop(s, force) { s.pending = ''; s.steps = []; s.msgs.push({ note: force ? 'Force stopped' : 'Stopped' }); if (s.queue.length) s.qpaused = true; s.end = 'stopped'; finishTurn(s, current() === s); }
+function completeStep(s) {
+  const st = s.steps.shift();
+  s.msgs.push({ tool: st.tool, arg: st.arg, res: st.res, exit: st.exit, ms: st.ms, out: st.out || '' });
+  if (st.todo) { s.msgs.push({ todo: st.todo }); for (const [t, x] of st.todo) x === 'now' ? stepT0(s, t, true) : x === 'done' && stepDur(s, t); }
+  s.ctx += 1800; readSteer(s);
+  // the harness compacts near the limit; the transcript marks where and by how much
+  if (s.ctx > CTXMAX[s.harness] * .92) { s.msgs.push({ compact: [s.ctx, 38000] }); s.ctx = 38000; }
+}
+function answer(s, text) {
+  const m = s.msgs.pop();
+  s.msgs.push({ answered: m.ask, a: text }); S.qpick = null;
+  reply(s, "Understood, going with that.\n\n1. Add `GET /v1/usage/export` reusing `UsageFilter` and the keyset query.\n2. Implement delivery as chosen, with the row-count estimate taken from the existing index statistics.\n3. Cover it with an endpoint test using a 10k-row fixture.\n\nStarting with the handler.", [{ tool: 'Read', arg: 'crates/billing/src/api/router.rs', res: '88 lines', ms: 1200, out: '…', think: 'Finding where the usage routes are registered' }]);
+  render();
+}
+// A question form holds several questions; each is one choice, any number of choices, or text of your own. Answers
+// stay editable until the form is submitted.
+const fAns = (m, k) => (m.fa[k] = m.fa[k] || { pick: [], other: '' });
+const fDone = (m, k) => { const a = m.fa[k]; return !!a && (a.pick.length > 0 || !!a.other); };
+const fText = (m, k) => { const a = m.fa[k], q = m.form[k]; return [...a.pick.map(j => q.opts[j].l), ...(a.other ? [a.other] : [])].join(', '); };
+const formSummary = m => m.form.length === 1 ? esc(m.form[0].q) : `${m.form.length} questions · ${esc(m.form[0].q)}`;
+const formPlaceholder = m => m.form.length === 1 ? 'Type your own answer' : `Type your own answer to question ${m.fi + 1}`;
+function formHtml(m) {
+  const n = m.form.length, all = m.form.every((_, k) => fDone(m, k)), q = m.form[m.fi], a = fAns(m, m.fi);
+  const opt = (o, j) => `<button class="opt ${a.pick.includes(j) ? 'on' : ''}" data-fopt="${j}"><kbd>${j + 1}</kbd>${q.multi ? `<span class="box">${a.pick.includes(j) ? mi(MI.check, 10) : ''}</span>` : ''}<div><div class="ol">${esc(o.l)}</div>${o.d ? `<div class="od">${esc(o.d)}</div>` : ''}</div></button>`;
+  const other = `<button class="opt other ${a.other ? 'on' : ''}" data-act="fother"><kbd>${q.opts.length + 1}</kbd><div class="ol">${a.other ? esc(a.other) : 'Something else'}<span class="oh">${a.other ? 'your own answer' : 'type it in the composer'}</span></div></button>`;
+  const open = `<div class="qs on">${n > 1 ? `<div class="qq"><span class="qn">${m.fi + 1}</span><span>${esc(q.q)}${q.multi ? '<span class="qm">Pick any</span>' : ''}</span></div>` : q.multi ? '<div class="qq"><span class="qm">Pick any</span></div>' : ''}<div class="opts">${q.opts.map(opt).join('')}${other}</div></div>`;
+  const line = (x, k) => k === m.fi ? open : fDone(m, k) ? `<div class="qs done" data-fgo="${k}" title="Change this answer">${mi(MI.check, 12)}<span class="qt">${esc(x.q)}</span><span class="qa">${esc(fText(m, k))}</span></div>` : `<div class="qs later" data-fgo="${k}"><span class="qn">${k + 1}</span><span class="qt">${esc(x.q)}</span></div>`;
+  const keys = `Press<kbd>1</kbd>–<kbd>${q.opts.length + 1}</kbd>to ${q.multi ? 'toggle' : 'pick'}${n > 1 || q.multi ? `,<kbd>↵</kbd>${all ? 'to submit' : 'for the next question'}` : ''}, or type your own answer below`;
+  return `<div class="appr k-ask qf"><div class="q"><span class="st approval"></span>${n === 1 ? esc(q.q) : `The agent has ${n} questions`}</div>${m.form.map(line).join('')}
+    <div class="alt">${keys}</div>${n > 1 || q.multi ? `<div class="btns"><button class="btn pri" data-act="fsubmit" ${all ? '' : 'disabled'}>Submit answers<kbd>↵</kbd></button><span class="fcount">${m.form.filter((_, k) => fDone(m, k)).length} of ${n} answered</span></div>` : ''}</div>`;
+}
+// the next question still open after this one, wrapping round; -1 when every question has an answer
+const fNextOpen = m => { for (let d = 1; d <= m.form.length; d++) { const k = (m.fi + d) % m.form.length; if (!fDone(m, k)) return k; } return -1; };
+function formPick(s, j) {
+  const m = lastMsg(s), q = m.form[m.fi], a = fAns(m, m.fi);
+  if (q.multi) { a.pick = a.pick.includes(j) ? a.pick.filter(x => x !== j) : [...a.pick, j].sort(); return renderMain(true); }
+  a.pick = [j]; a.other = '';
+  renderMain(true);
+  // a single choice moves on; a lone single-choice question is answered outright, as a question card is
+  setTimeout(() => { if (lastMsg(s) !== m) return; if (m.form.length === 1) return formSubmit(s); const k = fNextOpen(m); if (k >= 0) { m.fi = k; renderMain(true); } }, 180);
+}
+function formNext(s) {
+  const m = lastMsg(s), k = fNextOpen(m);
+  if (k < 0) return formSubmit(s);
+  if (fDone(m, m.fi) || m.form[m.fi].multi) { m.fi = k; renderMain(true); }
+}
+function formOther(s, v) {
+  const m = lastMsg(s), q = m.form[m.fi], a = fAns(m, m.fi);
+  if (!v) return formNext(s);
+  a.other = v; if (!q.multi) a.pick = [];
+  if (m.form.length === 1 && !q.multi) return formSubmit(s);
+  const k = fNextOpen(m); if (k >= 0) m.fi = k;
+  renderMain(true);
+}
+function formSubmit(s) {
+  const m = lastMsg(s);
+  if (!m.form.every((_, k) => fDone(m, k))) return;
+  s.msgs.pop(); m.form.forEach((q, k) => s.msgs.push({ answered: q.q, a: fText(m, k) }));
+  reply(s, m.reply || "Thanks, that settles it. Going ahead with those choices.", m.then || []);
+  render();
+}
+function send(steer) {
+  if (S.offline) return toast('Daemon disconnected', 'Sending waits until it reconnects');
+  const s = current(), v = $('input').value.trim();
+  if (!s || (!v && !S.paste) || wtOf(s).deleted) return;
+  if (s.harness === 'agy' && !agyOk()) return toast('agy is unavailable', agyTip());
+  projOf(wtOf(s)).temp = false;
+  const um = { user: v || 'The text is attached.' }, m = lastMsg(s);
+  if (S.paste) um.paste = { lines: S.paste.lines, kb: S.paste.kb };
+  S.paste = null; S.hidx = -1; $('input').value = ''; S.drafts[s.id] = ''; document.body.classList.remove('composing', 'cmdheld');
+  // /btw asks aside: it never queues, steers or answers what the agent is waiting on
+  if (/^\/btw\s+\S/.test(v) && !s.draft) { btwAsk(s, v.replace(/^\/btw\s+/, '')); renderComposer(); return; }
+  if (s.setup) { // the first prompt waits for the worktree; anything after it queues
+    if (!s.msgs.some(x => x.user !== undefined)) { s.msgs.push({ ...um, held: true }); if (s.title === 'New session') s.title = v.slice(0, 60); }
+    else s.queue.push(um);
+    return render();
+  }
+  if (m.ask) return answer(s, v);
+  if (m.form) return formOther(s, v);
+  if (m.approval) { // sending while an approval waits denies it and gives the agent your message instead
+    s.msgs.pop(); s.msgs.push({ receipt: 'denied', cmd: m.cmd }); closeTurn(s); s.msgs.push(um);
+    reply(s, "Understood, I won't run that. Picking up from your note instead.", genericSteps()); return render();
+  }
+  if (busy(s)) {
+    if (steer) { closeTurn(s); s.msgs.push({ ...um, steer: true, read: false }); s.t0 = s.steerAt = Date.now(); }
+    else s.queue.push(um);
+    return renderMain();
+  }
+  if (s.draft) { s.draft = false; s.title = v.slice(0, 60); }
+  if (!live(s)) s.msgs.push({ note: 'Resumed' });
+  else if (s.off) s.msgs.push(restartNote(s));
+  s.msgs.push(um); reply(s, FOLLOW, genericSteps());
+  render();
+}
+// An agent is on screen when its live chat, or its preview, is in a visible pane; that, not being selected, is what
+// marks its news as seen. Answering an approval or a question needs the live chat itself in view.
+const onScreen = s => !$('recon').classList.contains('on') && (current() === s ? PV.vis.includes('chat') : PV.vis.includes('a:' + s.id));
+const chatInView = s => s && current() === s && PV.vis.includes('chat') && !$('recon').classList.contains('on');
+function notInView(s) {
+  const i = chatWin(winsOf(wtOf(s)), s.id);
+  toast('Not on screen', `“${s.title}” is waiting${i >= 0 ? ` in window ${i + 1}` : ''}. Switch to it to answer.`);
+}
+function decide(allow, s = current()) {
+  if (!s || s.state !== 'approval' || !lastMsg(s).approval) return;
+  if (!chatInView(s)) return notInView(s);
+  if (S.offline) return toast('Daemon disconnected', 'Approving waits until it reconnects');
+  const m = s.msgs.pop();
+  s.msgs.push({ receipt: allow ? 'allowed' : 'denied', cmd: m.cmd });
+  if (m.then) { allow ? reply(s, m.then.allow, [{ tool: 'Bash', arg: m.cmd, ms: 1200, exit: 0, out: '' }]) : reply(s, m.then.deny); return render(); }
+  if (allow) reply(s, "All 15 tests pass, including the new property test.\n\n## Summary\n\n- `allocate` now uses largest-remainder allocation, so shares always sum to the total.\n- The public signature is unchanged.\n- CI on #482 was failing on the old snapshot for the 3-way split; the snapshot is updated in this change.",
+    [{ tool: 'Bash', arg: m.cmd, ms: 2600, exit: 0, out: 'running 15 tests\n...............\ntest result: ok. 15 passed; 0 failed; finished in 2.31s', think: 'Running the invoice tests, including the new property test', todo: s.id === '7f3a9c21' ? ROUND_TODO(['done', 'done', 'done', 'done']) : null }]);
+  else if (!caps(s).denyMsg) { s.state = 'idle'; s.ago = 0; }
+  else reply(s, "I won't run the tests. The change is in place but unverified; you can run `cargo test -p billing invoice::` yourself.");
+  render();
+}
+function doRewind() {
+  const r = S.rewind, s = r && SESSIONS.find(x => x.id === r.sid); if (!s) return;
+  const m = s.msgs[r.i];
+  s.msgs = s.msgs.slice(0, r.i); s.pending = ''; s.steps = []; s.queue = []; s.stopping = null; if (live(s)) s.state = 'idle';
+  S.rewind = null; $('input').value = m.user; render(); $('input').focus();
+  toast('Rewound the conversation', 'The prompt is back in the composer. Files on disk are kept.');
+}
+// ↑ in an empty composer walks back through prompts you sent, this session's first
+function histStep(e) {
+  const el = $('input'), up = e.key === 'ArrowUp';
+  if (S.hidx < 0 && (!up || el.value)) return;
+  const s = current(), mine = m => m.user && !m.src, own = s ? s.msgs.filter(mine).map(m => m.user).reverse() : [];
+  const list = [...new Set([...own, ...profSessions().filter(x => x !== s).sort(byRecency).flatMap(x => x.msgs.filter(mine).map(m => m.user).reverse())])];
+  const j = S.hidx + (up ? 1 : -1);
+  if (j >= list.length) return;
+  e.preventDefault(); S.hidx = j; el.value = j < 0 ? '' : list[j]; composing(); renderComposer();
+}
+// Removing a project only stops chasm listing it, with its worktrees and history; nothing on disk changes, and
+// opening its directory again brings it back.
+function removeProject(p) {
+  const k = p.profile; p.profile = null;
+  if (S.proj[k] === p.id) S.proj[k] = (PROJECTS.find(x => x.id === S.prevProj && x.profile === k) || PROJECTS.find(x => x.profile === k)).id;
+  const sel = S.sel[k], sw = sel && (sel.startsWith('wt:') ? wtSel(sel) : wtOf(SESSIONS.find(x => x.id === sel)));
+  if (sw && sw.project === p.id) S.sel[k] = null;
+  offerUndo(`Removed ${p.name} from chasm`, () => { p.profile = k; });
+  render();
+}
+function removeWt(id, br) {
+  const w = WORKTREES.find(x => x.id === id);
+  SESSIONS.filter(s => s.wt === id).forEach(s => { s.state = 'closed'; s.pending = ''; s.steps = []; s.bg = null; });
+  termsOf(w).forEach(t => delete TERMS[t.id]); delete WINS[id];
+  w.deleted = true; toast(`Removed ${w.name}${br ? ' and its branch' : ''}`, 'Its sessions stay in History, read-only'); render();
+}
+// The daemon owns agents, terminals, window layouts, queued prompts and snoozes; the UI holds only view state, so a
+// UI restart loses nothing. While the daemon is unreachable the UI shows the last state it had, read-only.
+function goOffline() {
+  S.offline = true; $('input').disabled = true; renderChrome();
+  setTimeout(() => { S.offline = false; $('input').disabled = false; render(); toast('Daemon reconnected', 'Buffered events were replayed; nothing was lost'); }, 4000);
+}
+// After a reboot every process has ended. Windows, splits and their directories come back from the daemon's saved
+// state: each shell is a closed pane that ↵ reopens in the same directory, and agents are idle and resumable.
+function reboot() {
+  $('recon').classList.add('on'); $('reconText').textContent = 'Starting the daemon after a reboot…';
+  for (const t of Object.values(TERMS)) {
+    t.run = null; t.input = ''; t.cur = 0; t.dead = true;
+    termPrint(t, tc('y', '— The machine restarted and this shell ended. ↵ opens a new one in ' + [projOf(termWt(t)).name, ...t.dir].join('/') + ' —')); termInput(t);
+  }
+  if (POP) popHide();
+  STRAY.length = 0;
+  for (const x of SESSIONS.filter(x => live(x) && !x.draft)) {
+    // an agent already stopped keeps its first reason, and notes the restart
+    if (x.off) x.off.reboot = true; else x.off = { why: 'reboot' };
+    x.bg = null; x.kids = [];
+    const was = x.state; if (!busy(x) && was !== 'approval') continue;
+    closeTurn(x); x.pending = ''; x.steps = []; x.stopping = null; x.t0 = null; x.state = 'idle'; x.done = false; x.end = null;
+    if (was === 'approval') x.msgs.pop();
+    x.msgs.push({ note: 'Interrupted by a reboot · send a message to resume' }); if (x.queue.length) x.qpaused = 'reboot';
+  }
+  setTimeout(() => { $('recon').classList.remove('on'); render(); const L = curLayout(); if (L) paneFocus(L.focus); toast('Restored after reboot', 'Windows are back; shells reopen with ↵, agents resume when you send'); }, 1400);
+}
+function restart() {
+  $('recon').classList.add('on'); $('reconText').textContent = 'UI restarted. Reconnecting to daemon…';
+  setTimeout(() => { $('reconText').textContent = `Replaying buffered events from ${SESSIONS.filter(live).length} live sessions…`; }, 700);
+  setTimeout(() => { $('recon').classList.remove('on'); render(); }, 1500);
+}

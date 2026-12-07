@@ -1,0 +1,138 @@
+// ---------- menus ----------
+function snoozeOpts() {
+  const now = new Date(), tm = d => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }), wd = d => d.toLocaleDateString('en-US', { weekday: 'short' });
+  const h3 = new Date(+now + 3 * 3600e3), eve = new Date(now), tom = new Date(now), nw = new Date(now);
+  eve.setHours(19, 0, 0, 0); tom.setDate(tom.getDate() + 1); tom.setHours(9, 0, 0, 0); nw.setDate(nw.getDate() + ((8 - nw.getDay()) % 7 || 7)); nw.setHours(9, 0, 0, 0);
+  return [['3h', 'In 3 hours', tm(h3), tm(h3)], ...(eve - now > 3600e3 ? [['eve', 'This evening', tm(eve), tm(eve)]] : []), ['tom', 'Tomorrow', `${wd(tom)} ${tm(tom)}`, wd(tom)], ['week', 'Next week', `${wd(nw)} ${tm(nw)}`, wd(nw)]];
+}
+const waitingIn = pid => profSessions().filter(s => live(s) && !s.snooze && wtOf(s).project === pid && needsYou(s));
+// what an agent needs from you, in a line
+function attnText(x) {
+  const lm = lastMsg(x), k = waitOf(x);
+  return k === 'approve' ? `<span class="mono">$ ${esc(lm.cmd)}</span>` : k === 'ask' ? (lm.form ? formSummary(lm) : `${esc(lm.ask)} · ${lm.opts.length} options`) : k === 'failed' ? (lm.signin ? 'agy is signed out' : x.off ? 'The agent stopped unexpectedly' : 'The turn failed') : k === 'limited' ? `Usage limit${x.reset ? ' · resets ' + esc(x.reset) : ''}` : k === 'done' ? 'Finished' : '';
+}
+function menuHtml(m) {
+  const s = SESSIONS.find(x => x.id === m.arg), row = (a, t, r = '') => `<button class="mrow" data-mact="${a}"><span class="t">${t}</span>${r ? `<span class="r">${r}</span>` : ''}</button>`, dis = (t, r) => `<div class="mrow dis"><span class="t">${t}</span><span class="r">${r}</span></div>`;
+  if (m.kind === 'snooze') return `<div class="mh">Snooze until</div>${snoozeOpts().map(o => `<button class="mrow" data-mact="snooze" data-v="${o[0]}"><span class="t">${o[1]}</span><span class="r">${o[2]}</span></button>`).join('')}<hr><button class="mrow" data-mact="snooze" data-v="need"><span class="t">Until it needs me</span></button>`;
+  if (m.kind === 'selq') return row('quoteSel', 'Quote in reply', '&gt;') + row('copySel', 'Copy', '⌘C');
+  if (m.kind === 'elsewhere') return waitingElsewhere().map(([p, l]) => `<div class="mh">${esc(p.name)}</div>` + l.map(x => `<button class="mrow tall" data-mact="go" data-v="${x.id}"><span class="tic">${statusIcon(x)}</span><span class="t">${esc(x.title)}<small>${attnText(x)}</small></span><span class="r">${fmtAgo(x.ago)}</span></button>`).join('')).join('<hr>');
+  if (m.kind === 'needs') return `<div class="mh">Waiting on you in ${esc(PROJECTS.find(p => p.id === m.arg).name)}</div>` + waitingIn(m.arg).map(x => { const lm = lastMsg(x); return `<button class="mrow tall" data-mact="go" data-v="${x.id}"><span class="tic">${statusIcon(x)}</span><span class="t">${esc(x.title)}<small>${attnText(x)}</small></span><span class="r">${fmtAgo(x.ago)}</span></button>`; }).join('');
+  if (m.kind === 'model') {
+    const cur = s.nextModel || s.model;
+    return `<div class="mh mmh">${hbHtml(s.harness)}${hname(s.harness)}</div>` + MODELS[s.harness].map(([id, n, d]) => `<button class="mrow mm ${id === cur ? 'on' : ''}" data-mact="model" data-v="${id}"><span class="mn">${n}</span><span class="md">${d}</span><span class="r">${id === cur ? mi(MI.check, 12) : ''}</span></button>`).join('')
+  }
+  if (m.kind === 'perm') {
+    const want = s.nextAsk !== undefined && s.nextAsk !== null ? s.nextAsk : !!s.askAppr, r = (v, t, d) => `<button class="mrow tall ${want === v ? 'on' : ''}" data-mact="perm" data-v="${v ? 1 : ''}"><span class="t">${t}<small>${d}</small></span><span class="r">${want === v ? mi(MI.check, 12) : ''}</span></button>`;
+    return '<div class="mh">Approvals</div>' + r(false, 'Skip approvals', 'agy runs commands and edits without asking') + r(true, 'Ask for approvals', 'Allow or deny each command and edit')
+      + (busy(s) ? '<hr><div class="mrow dis"><span class="t">Applies from the next turn</span></div>' : '');
+  }
+  if (m.kind === 'new') {
+    const r = (v, t, k) => `<button class="mrow" data-mact="new" data-v="${v}"><span class="t">${t}</span><span class="r">${k}</span></button>`;
+    return '<div class="mh">New window</div>' + r('shell', 'Shell', '⌃F c') + r('agent', 'Agent', '⌃F t') + r('shellIn', 'Shell in another project…', '⌃F ⌃O') + '<hr><div class="mh">Split the active pane</div>' + r('agentR', 'Agent to the right', '⌃F V') + r('agentD', 'Agent below', '⌃F S') + r('shellR', 'Shell to the right', '⌃F v') + r('shellD', 'Shell below', '⌃F s');
+  }
+  if (m.kind === 'pane') {
+    const L = curLayout(), prow = (v, t, r) => `<button class="mrow" data-mact="pane" data-v="${v}"><span class="t">${t}</span><span class="r">${r}</span></button>`;
+    return '<div class="mh">Terminal</div>' + prow('splitR', 'Split right', '⌘D') + prow('splitD', 'Split down', '⇧⌘D') + `<button class="mrow" data-mact="new" data-v="agentR"><span class="t">Agent to the right</span><span class="r">⌃F V</span></button><button class="mrow" data-mact="new" data-v="agentD"><span class="t">Agent below</span><span class="r">⌃F S</span></button>` + (L.root.k === 'split' ? prow('zoom', L.zoom ? 'Show every pane' : 'Zoom pane', '⌃⌘Z') : '')
+      + `<div class="mrow dis"><span class="t">Move between panes</span><span class="r">⌃⌘ H J K L</span></div><div class="mrow dis"><span class="t">Resize</span><span class="r">⇧⌃⌘ H J K L</span></div><div class="mrow dis"><span class="t">Pane prefix</span><span class="r">⌃F</span></div><div class="mrow dis"><span class="t">Popup shell</span><span class="r">⌃F p</span></div><div class="mrow dis"><span class="t">Pick files</span><span class="r">⌃F f</span></div><hr>` + prow('clear', 'Clear', '⌃L') + prow('close', 'Close terminal', '⌘W');
+  }
+  if (m.kind === 'sim') return '<div class="mh">Simulate</div>' + (SESSIONS.some(y => y.unatt && !y.unatt.taken && lastMsg(y).until) ? row('simUnatt', 'Run out the unattended wait', 'chasm denies the request') : '') + (SESSIONS.some(y => wakes(y).length) ? row('simWake', 'Bring the next wake-up forward', 'it wakes its agent now') : '') + row('simRestart', 'Restart the UI', 'everything comes back') + row('simOffline', 'Lose the daemon connection', 'read-only for a few seconds') + row('simReboot', 'Reboot the machine', 'processes end, layout stays') + row('simPressure', `Memory pressure: ${S.pressure ? 'on' : 'off'}`, 'turn it ' + (S.pressure ? 'off' : 'on')) + row('simAgy', `agy: ${S.agyBin === 'ok' ? 'installed' : S.agyBin === 'old' ? 'too old' : 'not installed'}`, 'switch to ' + (S.agyBin === 'ok' ? 'not installed' : S.agyBin === 'missing' ? 'too old' : 'installed'));
+  if (m.kind === 'proj') {
+    const p = PROJECTS.find(x => x.id === m.arg), ws = WORKTREES.filter(w => w.project === p.id);
+    const nl = SESSIONS.filter(x => live(x) && !x.draft && ws.includes(wtOf(x))).length, nt = ws.reduce((n, w) => n + termsOf(w).length, 0);
+    return `<div class="mh">${esc(p.name)}</div>` + (p.prErr ? `<div class="mrow dis" title="${esc(p.prErr)}"><span class="t">No PR status</span><span class="r">gh has no access</span></div><hr>` : '') + row('projShell', 'New shell window in main') + row('projAgent', 'New agent in main') + '<hr>' + (focused() && p.id === curProj() ? row('projUnfocus', 'Show all projects', '⌃F F') : row('projFocus', 'Focus on this project', '⌃F F')) + '<hr>'
+      + (nl ? dis('Remove project…', `settle its ${nl} agent${nl === 1 ? '' : 's'} first`) : nt ? dis('Remove project…', 'close its terminals first') : row('projRemove', 'Remove project', 'from chasm, not from disk'));
+  }
+  if (m.kind === 'proc') {
+    // one block per job that isn't an agent's runtime or a bare shell: what it is, its ports, and Stop for the whole job
+    let js = jobsAt(m.arg).filter(j => j.role !== 'runtime' && j.role !== 'shell');
+    if (m.pid) js = js.filter(j => j.pid === m.pid);
+    if (m.port) js = js.filter(j => j.ports.some(x => x.port === m.port));
+    return js.map(j => {
+      const many = j.tree.length > 1, id = j.pid + ':' + j.start;
+      return `<div class="mh">${esc(j.name)}</div><div class="mrow dis pinfo"><span class="t"><span class="mono">${esc(j.cmd)}</span><small>${many ? esc(j.tree.map(x => x.cmd).join(' → ')) : 'pid ' + j.pid} · ${fmtCpu(j.cpu)} CPU · ${fmtMem(j.mb)}${many ? ' in all' : ''}${j.start ? ' · started ' + ago(j.start) + ' ago' : ''}${j.role === 'stray' ? ' · not started by chasm' : ''}</small></span></div>`
+        + j.ports.map(x => x.http ? `<button class="mrow" data-mact="openPort" data-v="${x.port}"><span class="t">Open <span class="mono">localhost:${x.port}</span></span><span class="r">click</span></button><button class="mrow" data-mact="copyPort" data-v="${x.port}"><span class="t">Copy URL</span></button>`
+          : `<button class="mrow" data-mact="copyAddr" data-v="${x.port}"><span class="t">Copy <span class="mono">localhost:${x.port}</span></span><span class="r">not a web page</span></button>`).join('')
+        + (j.runaway ? `<button class="mrow" data-mact="quietProc" data-v="${id}"><span class="t">Don't flag this process</span><span class="r">until it restarts</span></button>` : '')
+        + `<button class="mrow danger" data-mact="stopProc" data-v="${j.pid}"><span class="t">Stop ${esc(j.name)}${many ? ' and its children' : ''}</span><span class="r">${many ? 'group' : 'pid'} ${j.pid}</span></button>`;
+    }).join('<hr>') || '<div class="mrow dis"><span class="t">Nothing running</span></div>';
+  }
+  if (m.kind === 'wt') {
+    const w = WORKTREES.find(x => x.id === m.arg);
+    return `<div class="mh">${esc(noGit(w) ? projOf(w).path : w.name)}</div>` + row('wtShell', 'New shell window here', '⌃F c') + row('wtAgent', 'New agent here', '⌃F t') + '<hr>' + row('wtProcs', 'Processes…', jobsIn(w).length ? fmtMem(tot(jobsIn(w), 'mb')) : 'nothing running') + '<hr>'
+      + (w.main ? dis('Remove worktree…', 'main worktree') : row('wtRemove', 'Remove worktree…'));
+  }
+  if (m.kind === 'hbeats') return hbPopHtml(s);
+  if (m.kind === 'subs') { const c = current(); return '<div class="mh">Subagents in this turn</div>' + turnOfIdx(c, S.sub.i).filter(i => c.msgs[i].sub).map(i => `<button class="mrow" data-mact="sub" data-v="${i}"><span class="tic">${mi(MI.cdone, 13)}</span><span class="t">${esc(c.msgs[i].sub.title)}</span><span class="r">${fmtMs(c.msgs[i].ms)}</span></button>`).join(''); }
+  const w = wtOf(s), lv = live(s);
+  return (lv && s.state === 'idle' ? (s.done ? row('read', 'Mark as read') : row('unread', 'Mark as unread')) : '')
+    + (lv ? (s.snooze ? row('wake', 'Unsnooze') : row('snoozeMenu', 'Snooze…')) + (busy(s) || s.setup ? dis('Settle', 'stop it first') : row('settle', 'Settle', 'keeps it in History')) + '<hr>' : '')
+    // the agent's own process: stopping it frees its memory; the session stays and the next message starts it again
+    + (lv && !s.draft && !s.setup ? (s.off ? dis('Agent not running', 'starts when you send') : busy(s) || s.state === 'approval' ? dis('Stop the agent\'s process', 'mid-turn') : blocker(s) ? dis('Stop the agent\'s process', `${esc(blocker(s).cmd)} is running`) : row('stopAgent', 'Stop the agent\'s process', 'frees ' + fmtMem(runtimeJob(s).mb))) + '<hr>' : '')
+    + (w.main ? dis('Remove worktree…', 'main worktree') : w.deleted ? dis('Remove worktree…', 'already removed') : row('remove', 'Remove worktree…'));
+}
+// a menu anchored to a button opens under it, right-aligned; one anchored in the composer opens above it,
+// left-aligned; a context menu opens at the pointer
+function openMenu(kind, arg, el, x, y, extra) {
+  hidePeek();
+  let right = false, up = false;
+  if (el) { const r = el.getBoundingClientRect(); up = !!el.closest('#composer'); x = up ? r.left : r.right; y = up ? r.top - 4 : r.bottom + 4; right = !up; }
+  S.menu = { kind, arg, x, y, ...extra };
+  const m = $('menu'); m.innerHTML = menuHtml(S.menu); m.classList.add('on');
+  m.style.left = Math.max(8, Math.min(right ? x - m.offsetWidth : x, innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(up ? y - m.offsetHeight : y, innerHeight - m.offsetHeight - 8)) + 'px';
+}
+function closeMenu() { S.menu = null; $('menu').classList.remove('on'); }
+function menuAct(act, v) {
+  const m = S.menu, s = m && SESSIONS.find(x => x.id === m.arg); closeMenu();
+  if (act === 'go') return select(v);
+  if (act === 'hbStop') {
+    const h = s.hbeats.find(x => x.name === v);
+    if (h && h.once) { wakeCancel(s, v); if (s.hbeats.length) openMenu('hbeats', s.id, document.querySelector('#mhead [data-act=hbMenu]')); return; }
+    s.hbeats = s.hbeats.filter(h => h.name !== v); renderMain(true);
+    toast(`Stopped heartbeat ${v}`, 'It won\'t wake this agent again');
+    if (s.hbeats.length) openMenu('hbeats', s.id, document.querySelector('#mhead [data-act=hbMenu]'));
+    return;
+  }
+  if (act === 'simWake') { const h = SESSIONS.flatMap(wakes).sort((a, b) => a.next - b.next)[0]; if (h) h.next = Date.now(); return; }
+  if (act === 'simUnatt') { const x = SESSIONS.find(y => y.unatt && !y.unatt.taken && lastMsg(y).until); if (x) lastMsg(x).until = Date.now(); return; }
+  if (act === 'quoteSel') return quoteSel();
+  if (act === 'copySel') { navigator.clipboard?.writeText(getSelection().toString()).catch(() => {}); return toast('Copied', getSelection().toString().slice(0, 60)); }
+  if (act === 'pane') return paneAct(v, m.arg);
+  if (act === 'new') return { shell: newWindow, shellIn: () => openLauncher(null, false, 'term'), agent: () => newAgent(), agentR: () => newAgent('row'), agentD: () => newAgent('col'), shellR: () => paneSplit('row'), shellD: () => paneSplit('col') }[v]();
+  if (act === 'model') return setModel(s, v);
+  if (act === 'perm') return setAsk(s, !!v);
+  if (act === 'sub') { S.sub.i = +v; S.subKey = null; return renderMain(); }
+  if (act === 'snoozeMenu') return openMenu('snooze', m.arg, null, m.x, m.y);
+  if (act === 'snooze') return snooze(s, v);
+  if (act === 'wake') { s.snooze = null; return renderList(); }
+  if (act === 'settle') return settle(s);
+  if (act === 'openPort') return toast(`Opened http://localhost:${v}`, 'in the default browser');
+  if (act === 'copyPort') { navigator.clipboard?.writeText(`http://localhost:${v}`).catch(() => {}); return toast('Copied', `http://localhost:${v}`); }
+  if (act === 'copyAddr') { navigator.clipboard?.writeText(`localhost:${v}`).catch(() => {}); return toast('Copied', `localhost:${v}`); }
+  if (act === 'stopProc') { stopJob(+v); return render(); }
+  if (act === 'quietProc') { S.quiet[v] = true; return render(); }
+  if (act === 'stopAgent') return stopAgent(s);
+  // under pressure macOS kills an idle process or two; an agent that lost nothing stays quiet, with the reason on hover
+  if (act === 'simPressure') {
+    S.pressure = !S.pressure;
+    const v = S.pressure && idleAgents().filter(x => x.id !== S.sel[S.profile] && !x.done).sort((a, b) => (projOf(wtOf(b)).profile === S.profile) - (projOf(wtOf(a)).profile === S.profile))[0];
+    if (v) v.off = { why: 'crash', at: hhmm(), sig: 'killed by macOS under memory pressure' };
+    return render();
+  }
+  if (act === 'unread' || act === 'read') { s.done = act === 'unread'; return renderList(); }
+  if (act === 'remove') return openRemove(s.wt);
+  if (act === 'projFocus' || act === 'projUnfocus') { closeMenu(); return setFocus(act === 'projFocus', m.arg); }
+  if (act === 'projShell' || act === 'projAgent') { const w = WORKTREES.find(x => x.project === m.arg && x.main); if (act === 'projShell') return openTerm(w); select('wt:' + w.id); return newAgent(); }
+  if (act === 'projRemove') return removeProject(PROJECTS.find(x => x.id === m.arg));
+  if (act === 'simRestart') return restart();
+  if (act === 'simOffline') return goOffline();
+  if (act === 'simReboot') return reboot();
+  if (act === 'simAgy') { S.agyBin = S.agyBin === 'ok' ? 'missing' : S.agyBin === 'missing' ? 'old' : 'ok'; return render(); }
+  if (act === 'wtProcs') return openProcs(m.arg);
+  if (act === 'wtShell' || act === 'wtAgent' || act === 'wtRemove') {
+    const w = WORKTREES.find(x => x.id === m.arg);
+    if (act === 'wtRemove') return openRemove(w.id);
+    if (act === 'wtShell') return openTerm(w);
+    select('wt:' + w.id); return newAgent();
+  }
+}
