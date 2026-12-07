@@ -314,6 +314,8 @@ pub struct Shell {
     /// `RunPopup`s of popups closed before chasmd answered: the terminal each
     /// started is closed when it is named.
     orphaned_popups: Vec<ActionId>,
+    /// A popup's result for a composer that isn't taking input yet.
+    pending_insert: Option<command_popup::PendingInsert>,
     /// The sidebar's folds, kept in the `Workspace`'s `ui_state`.
     folds: Folds,
     /// The text size: `ui.text_size` from chasmd's config, and the offset
@@ -502,6 +504,7 @@ impl Shell {
             peek,
             ensuring: HashMap::new(),
             orphaned_popups: Vec::new(),
+            pending_insert: None,
             folds: Folds::default(),
             text_size: TextSize::default(),
             ui_dirty: false,
@@ -587,6 +590,7 @@ impl Shell {
                 .model
                 .shells()
                 .chain(self.model.popups.iter().filter(|p| p.is_live()))
+                .chain(self.model.command_popups.iter())
                 .map(|s| (s.id, s.run))
                 .collect();
             self.terminals
@@ -3056,6 +3060,7 @@ impl Shell {
         self.reconcile_popup(window, cx);
         self.settle_preview(cx.has_active_drag());
         self.reconcile_panes(window, cx);
+        self.flush_insert(window, cx);
         self.park_hidden(cx);
         // What shows now is seen, once the overlays and panes settled.
         self.mark_seen();

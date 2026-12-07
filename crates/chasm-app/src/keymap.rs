@@ -217,7 +217,13 @@ pub fn display_key(key: &str) -> String {
         "right" => "→".to_owned(),
         "up" => "↑".to_owned(),
         "down" => "↓".to_owned(),
-        other if other.chars().count() == 1 => other.to_uppercase(),
+        // A bare letter is shown as typed; with a modifier it's a capital.
+        other
+            if other.chars().count() == 1
+                && (parsed.shift || parsed.ctrl || parsed.alt || parsed.cmd) =>
+        {
+            other.to_uppercase()
+        }
         other => other.to_owned(),
     });
     out
@@ -363,6 +369,9 @@ mod tests {
         assert_eq!(display_key("cmd-shift-e"), "⇧⌘E");
         assert_eq!(display_key("ctrl-space"), "⌃Space");
         assert_eq!(display_key("&"), "&");
+        assert_eq!(display_key("f"), "f");
+        assert_eq!(display_key("shift-f"), "F");
+        assert_eq!(display_key("ctrl-o"), "⌃O");
     }
 
     #[test]

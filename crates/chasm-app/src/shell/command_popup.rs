@@ -65,6 +65,16 @@ pub(super) struct CommandRun {
     pub size: (u16, u16),
 }
 
+/// A result waiting for its composer to take input again.
+pub(super) struct PendingInsert {
+    chat: WeakEntity<ChatView>,
+    text: String,
+    frames: u8,
+}
+
+/// Frames a result waits for its composer before going to the clipboard.
+const INSERT_FRAMES: u8 = 8;
+
 /// What a cell of the popup's terminal is, in pixels, as far as sizing its
 /// card goes.
 pub(super) const CELL: (f32, f32) = (8., 17.);
@@ -306,11 +316,17 @@ impl Shell {
         let row = self.model.command_popup(id).cloned();
         let index = self.index_current(cx);
         let ended: Option<(Option<i32>, Option<i32>)> = match (popup.shown, &row) {
-            (Some((_, run)), _) => {
+            // The view hears the exit before the Index does.
+            (Some((_, run)), row) => {
                 let mounted = self.terminals.get(&id).filter(|m| m.run == run);
                 match mounted.map(|m| m.pane.read(cx).status().clone()) {
                     Some(Status::Exited { status, signal }) => Some((status, signal)),
-                    _ => None,
+                    _ => match row.as_ref().map(|r| &r.lifecycle) {
+                        Some(TerminalLifecycle::Exited { status, signal }) => {
+                            Some((*status, *signal))
+                        }
+                        _ => None,
+                    },
                 }
             }
             (None, Some(row)) => match &row.lifecycle {
@@ -371,7 +387,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if status == Some(0) && signal.is_none() {
-            return self.finish_command(window, cx);
+            return self.finish_command(cx);
         }
         let Some(popup) = &mut self.popup else {
             return;
@@ -392,7 +408,7 @@ impl Shell {
     }
 
     /// Closes the popup and gives what the command wrote to the target.
-    fn finish_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_command(&mut self, cx: &mut Context<Self>) {
         let Some(command) = self.popup.as_ref().and_then(|p| p.command.as_ref()) else {
             return;
         };
@@ -406,25 +422,46 @@ impl Shell {
         };
         self.hide_popup(cx);
         if !text.is_empty() {
-            self.deliver(target, paste, text, window, cx);
+            self.deliver(target, paste, text, cx);
         }
     }
 
+    /// Inserts a result into its composer once that is active, which it
+    /// is again a frame after the popup closed; if it doesn't come back
+    /// (the chat closed or moved on), the text goes to the clipboard.
+    pub(super) fn flush_insert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut pending) = self.pending_insert.take() else {
+            return;
+        };
+        let chat = pending.chat.upgrade();
+        if let Some(chat) = chat.filter(|c| c.read(cx).composer_focus(cx).is_some()) {
+            chat.update(cx, |chat, cx| chat.insert_text(&pending.text, window, cx));
+            return;
+        }
+        pending.frames += 1;
+        if pending.frames < INSERT_FRAMES && pending.chat.upgrade().is_some() {
+            self.pending_insert = Some(pending);
+            cx.notify();
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(pending.text));
+        self.notice = Some("Copied the popup's result to the clipboard.".to_owned());
+        cx.notify();
+    }
+
     /// Puts `text` where the popup was opened from, or on the clipboard.
-    fn deliver(
-        &mut self,
-        target: Target,
-        paste: Paste,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn deliver(&mut self, target: Target, paste: Paste, text: String, cx: &mut Context<Self>) {
         match target {
+            // The composer takes input again once the window has settled
+            // without the popup, as `flush_insert` finds.
             Target::Composer(chat) => {
-                if let Some(chat) = chat.upgrade() {
-                    chat.update(cx, |chat, cx| chat.insert_text(&text, window, cx));
-                    return;
-                }
+                self.pending_insert = Some(PendingInsert {
+                    chat,
+                    text,
+                    frames: 0,
+                });
+                cx.notify();
+                return;
             }
             Target::Terminal(id) => {
                 let live = self
@@ -477,4 +514,23 @@ fn create_output() -> std::io::Result<PathBuf> {
         }
     }
     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn output_files_are_private_empty_and_distinct() {
+        let a = create_output().unwrap();
+        let b = create_output().unwrap();
+        assert_ne!(a, b);
+        for path in [&a, &b] {
+            let meta = fs::metadata(path).unwrap();
+            assert_eq!(meta.len(), 0);
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+            fs::remove_file(path).unwrap();
+        }
+    }
 }
