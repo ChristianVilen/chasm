@@ -381,6 +381,7 @@ fn start(scenario: &str, tmp: &Path) -> (Shim, UnixStream) {
         env: BTreeMap::from([(CHILD_ENV.to_owned(), spec)]),
         size: Some(SIZE),
         sync_markers: Vec::new(),
+        redact: Vec::new(),
         scrollback: None,
     };
     session_dir::write_json_atomic(&dir, session_dir::INTENT, &intent).unwrap();

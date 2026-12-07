@@ -875,6 +875,7 @@ fn start(
             .collect(),
         size: Some(SIZE),
         sync_markers: Vec::new(),
+        redact: Vec::new(),
         scrollback: config.terminal.scrollback,
     };
     let dir = run_dir(&shared.paths, terminal, run);

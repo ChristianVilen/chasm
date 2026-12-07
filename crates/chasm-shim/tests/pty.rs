@@ -67,6 +67,7 @@ impl Session {
             env,
             size: Some(size),
             sync_markers: Vec::new(),
+            redact: Vec::new(),
             scrollback,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();

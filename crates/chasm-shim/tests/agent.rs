@@ -66,6 +66,16 @@ impl Session {
         setup: Option<fn() -> std::io::Result<()>>,
         hold: Option<&Path>,
     ) -> Self {
+        Self::launch_redacting(argv, env, setup, hold, Vec::new())
+    }
+
+    fn launch_redacting(
+        argv: Vec<String>,
+        env: BTreeMap<String, String>,
+        setup: Option<fn() -> std::io::Result<()>>,
+        hold: Option<&Path>,
+        redact: Vec<session_dir::Redaction>,
+    ) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let channel = format!("test-shim-{}-{n}", std::process::id());
@@ -84,6 +94,7 @@ impl Session {
             env,
             size: None,
             sync_markers: vec![r#""type":"result""#.to_owned()],
+            redact,
             scrollback: None,
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
@@ -1038,4 +1049,32 @@ head -c {SIZE} /dev/zero | tr '\0' x; echo; read line; echo "got $line""#
     let more = c.data_until((SIZE + 1) as u64, &mut events, |b| has_line(b, b"got hi"));
     assert_eq!(more, b"got hi\n");
     assert_eq!(s.wait_exit().status, Some(0));
+}
+
+/// What a rule cuts out never reaches `out.bin`, however the child's
+/// output is split into reads.
+#[test]
+fn redacted_output_never_reaches_the_spool() {
+    let rule = session_dir::Redaction {
+        when: "/result/config".into(),
+        keep: vec!["/result/config/developer_instructions".into()],
+    };
+    let argv = [
+        "/bin/sh",
+        "-c",
+        r#"printf '{"id":"c","result":{"config":{"developer_instructions":"Be brief.","mcp_servers":{"x":{"env":{"TOKEN":"sk-SECRET"}}}}'; sleep 0.2; printf ',"origins":{}}}\n{"method":"ok"}\n'"#,
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut s = Session::launch_redacting(argv, BTreeMap::new(), None, None, vec![rule]);
+    s.wait_exit();
+    let out = String::from_utf8(s.out()).unwrap();
+    assert!(
+        !out.contains("sk-SECRET") && !out.contains("mcp_servers"),
+        "{out}"
+    );
+    assert_eq!(
+        out,
+        "{\"id\":\"c\",\"result\":{\"config\":{\"developer_instructions\":\"Be brief.\"}}}\n{\"method\":\"ok\"}\n"
+    );
 }

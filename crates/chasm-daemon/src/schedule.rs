@@ -505,16 +505,40 @@ pub(crate) fn list(db: &Connection, session: &str) -> rusqlite::Result<Vec<Heart
     stmt.query_map([session], from_row)?.collect()
 }
 
+/// The most live heartbeats a live snapshot carries.
+const SNAPSHOT_LIVE: usize = 50;
 /// The most ended heartbeats a live snapshot carries.
-const RECENT_ENDED: usize = 100;
+const SNAPSHOT_ENDED: usize = 20;
+/// The longest prompt a live snapshot carries, in characters; a longer one
+/// is cut and ends in [`CUT`], and its whole is in `FetchReq::Heartbeats`.
+const SNAPSHOT_PROMPT: usize = 400;
+const CUT: char = '\u{2026}';
 
-/// What a live snapshot shows of `session`'s heartbeats: the live ones, and
-/// the latest [`RECENT_ENDED`] that ended.
+/// What a live snapshot shows of `session`'s heartbeats: the first
+/// [`SNAPSHOT_LIVE`] live ones and the latest [`SNAPSHOT_ENDED`] that ended,
+/// their prompts cut to [`SNAPSHOT_PROMPT`] characters, so that however many
+/// a session has, the snapshot stays far from the frame limit.
 pub(crate) fn recent(db: &Connection, session: &str) -> rusqlite::Result<Vec<Heartbeat>> {
-    let mut beats = list(db, session)?;
+    Ok(capped(list(db, session)?))
+}
+
+fn capped(mut beats: Vec<Heartbeat>) -> Vec<Heartbeat> {
     let live = beats.iter().take_while(|b| b.ended.is_none()).count();
-    beats.truncate(live + RECENT_ENDED);
-    Ok(beats)
+    let ended = (beats.len() - live).min(SNAPSHOT_ENDED);
+    let mut kept: Vec<Heartbeat> = beats.drain(..live.min(SNAPSHOT_LIVE)).collect();
+    kept.extend(
+        beats
+            .into_iter()
+            .skip(live.saturating_sub(SNAPSHOT_LIVE))
+            .take(ended),
+    );
+    for beat in &mut kept {
+        if let Some((at, _)) = beat.prompt.char_indices().nth(SNAPSHOT_PROMPT) {
+            beat.prompt.truncate(at);
+            beat.prompt.push(CUT);
+        }
+    }
+    kept
 }
 
 /// Adds a heartbeat to `session` in `tx`: its ID, or why it can't be.
@@ -693,6 +717,40 @@ fn wake_text(beat: &Heartbeat, run: u32, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shown(id: usize, prompt: &str, ended: bool) -> Heartbeat {
+        Heartbeat {
+            id: format!("b{id}"),
+            prompt: prompt.to_owned(),
+            ended: ended.then_some((HeartbeatEnd::Removed {}, 1)),
+            ..beat(HeartbeatCadence::Every { every_ms: 60_000 })
+        }
+    }
+
+    #[test]
+    fn a_snapshot_caps_how_many_schedules_and_how_long_their_prompts() {
+        let long = "é".repeat(MAX_PROMPT / 2);
+        let beats: Vec<_> = (0..SNAPSHOT_LIVE + 30)
+            .map(|n| shown(n, &long, false))
+            .chain((0..SNAPSHOT_ENDED + 30).map(|n| shown(1000 + n, "short", true)))
+            .collect();
+        let kept = capped(beats);
+        assert_eq!(kept.len(), SNAPSHOT_LIVE + SNAPSHOT_ENDED);
+        assert_eq!(
+            kept[SNAPSHOT_LIVE - 1].id,
+            format!("b{}", SNAPSHOT_LIVE - 1)
+        );
+        // The ended ones are the first of those that are listed, the latest.
+        assert_eq!(kept[SNAPSHOT_LIVE].id, "b1000");
+        assert_eq!(kept[0].prompt.chars().count(), SNAPSHOT_PROMPT + 1);
+        assert!(kept[0].prompt.ends_with(CUT));
+        assert_eq!(kept.last().unwrap().prompt, "short");
+        // A prompt that fits is left alone.
+        assert_eq!(
+            capped(vec![shown(1, "check CI", false)])[0].prompt,
+            "check CI"
+        );
+    }
 
     #[test]
     fn slots_stay_on_the_anchor_and_skip_what_is_past() {

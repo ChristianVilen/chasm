@@ -27,10 +27,10 @@ order and shape of every line:
 - The opening exchange is in the order Chasm writes it: `initialize`, then
   `initialized`, `skills/extraRoots/set`, `model/list`, `config/read` and
   the thread. Where a recording didn't set the skills root or read the
-  configuration, its request and answer were added; a real `config/read`
-  answer holds the whole configuration, so the added ones keep only
-  `developer_instructions` and `model`, which Chasm reads. The model list
-  is cut to three models.
+  configuration, its request and answer were added. Chasm spools only the
+  `developer_instructions` of a `config/read` answer, as the rest holds
+  the user's credentials, so the answers are what it spools: an empty
+  `config`. The model list is cut to three models.
 - Account, rate-limit, remote-control and hook notifications are dropped,
   and all but the first MCP server's startup. A `skills/list` that checked
   the skills root's skill was found is dropped from `settings`.

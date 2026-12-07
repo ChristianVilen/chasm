@@ -65,6 +65,12 @@ pub(crate) trait HarnessDriver: Sync {
     /// [`Intent::sync_markers`](chasm_run::session_dir::Intent::sync_markers)).
     fn sync_markers(&self) -> Vec<String>;
 
+    /// Stdout lines the shim cuts down before it spools them (see
+    /// [`Intent::redact`](chasm_run::session_dir::Intent::redact)).
+    fn redactions(&self) -> Vec<chasm_run::session_dir::Redaction> {
+        Vec::new()
+    }
+
     /// A mapper for run `run`'s evidence.
     fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper>;
 

@@ -12,4 +12,5 @@ pub mod find;
 pub mod frames;
 pub mod pty;
 mod pty_writer;
+mod redact;
 pub mod vt;

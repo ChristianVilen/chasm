@@ -684,6 +684,7 @@ fn failed_starts_are_visible_and_survive_restarts() {
         env: Default::default(),
         size: Some((80, 24)),
         sync_markers: Vec::new(),
+        redact: Vec::new(),
         scrollback: None,
     };
     session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();

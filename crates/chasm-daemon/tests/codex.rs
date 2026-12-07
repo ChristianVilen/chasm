@@ -398,6 +398,22 @@ fn a_steer_joins_the_turn_codex_runs() {
     );
     assert_eq!(said.last().unwrap().1, "Teal it is.");
 
+    // The configuration Codex answered with held a credential: only the
+    // instructions are spooled, and the thread carries them with chasm's.
+    let spooled = fs::read_to_string(live.dir(&session_id, "1").join(session_dir::OUT)).unwrap();
+    assert!(
+        !spooled.contains("sk-test-SECRET") && !spooled.contains("mcp_servers"),
+        "{spooled}"
+    );
+    let start = writes
+        .iter()
+        .find(|w| w["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(
+        start["params"]["developerInstructions"],
+        format!("Be brief.\n\n{}", chasm_daemon::skill::HINT)
+    );
+
     // Nor can a rewind go back into Codex's turn, to before the steer.
     let refused = app.act(Action::Rewind {
         session,

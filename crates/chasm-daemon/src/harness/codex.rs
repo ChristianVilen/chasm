@@ -112,6 +112,15 @@ impl HarnessDriver for Codex {
         vec![SYNC_MARKER.to_owned()]
     }
 
+    /// The answer to `config/read` holds the whole configuration, with the
+    /// credentials of its MCP servers; only the instructions are spooled.
+    fn redactions(&self) -> Vec<chasm_run::session_dir::Redaction> {
+        vec![chasm_run::session_dir::Redaction {
+            when: "/result/config".to_owned(),
+            keep: vec!["/result/config/developer_instructions".to_owned()],
+        }]
+    }
+
     fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper> {
         Box::new(chasm_codex::mapper(run))
     }

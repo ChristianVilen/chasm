@@ -413,6 +413,9 @@ impl ChatView {
                 self.session
             )))
             .w(style::r(352.))
+            // A long list scrolls, its last Stop within reach.
+            .max_h(style::r(360.))
+            .overflow_y_scroll()
             // A press on a mark toggles the popover instead.
             .on_mouse_down_out(move |_, _, cx| {
                 dismiss

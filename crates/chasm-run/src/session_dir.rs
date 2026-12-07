@@ -54,6 +54,16 @@ pub const SPOOL_BROKEN: &str = "spool_broken.json";
 /// so leftover descendants of the run can be found after the child is gone.
 pub use chasm_core::daemon::RUN_TOKEN_ENV;
 
+/// A stdout line that is a JSON object with a value at the pointer `when`
+/// (RFC 6901) is spooled as only its `id` and the values at `keep`, with
+/// the objects on the way to each, so that what the reader looks for still
+/// has its place when the value is absent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Redaction {
+    pub when: String,
+    pub keep: Vec<String>,
+}
+
 /// What the shim runs. chasmd writes it before starting the shim.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Intent {
@@ -83,6 +93,10 @@ pub struct Intent {
     /// costs an extra sync.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sync_markers: Vec<String>,
+    /// Agent: stdout lines the shim cuts down before it spools them, for
+    /// output that holds what must never reach the disk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redact: Vec<Redaction>,
     /// PTY: the terminal's `(cols, rows)` until a client resizes it; 80x24
     /// if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]

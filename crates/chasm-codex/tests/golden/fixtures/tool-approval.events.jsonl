@@ -2,41 +2,41 @@
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
 {"at":"out:279","event":{"Models":{"models":[{"efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol"},{"efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra"},{"efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra"}]}}}
 {"at":"out:4055","event":{"Handshake":{"stage":{"Configured":{}}}}}
-{"at":"out:4154","event":{"RunStarted":{"provider_session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","run":1}}}
-{"at":"out:4154","event":{"Handshake":{"stage":{"Ready":{"session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}}}
-{"at":"out:4154","event":{"Context":{"model":"gpt-6-astra"}}}
-{"at":"out:4154","event":{"Effort":{"effort":"xhigh"}}}
+{"at":"out:4099","event":{"RunStarted":{"provider_session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","run":1}}}
+{"at":"out:4099","event":{"Handshake":{"stage":{"Ready":{"session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}}}
+{"at":"out:4099","event":{"Context":{"model":"gpt-6-astra"}}}
+{"at":"out:4099","event":{"Effort":{"effort":"xhigh"}}}
 {"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-333"}},"turn":{"n":1,"run":1}}}}
-{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5504,"body":{"UserMessage":{"text":"Run the shell command `touch b.txt` in the current directory, then reply with one word: done."}},"id":"user:1-chasm-turn-333","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:6726","event":{"TurnNamed":{"native":"01a24def-bd68-7f82-aff2-697e51e869af","turn":{"n":1,"run":1}}}}
-{"at":"out:8942","event":{"ItemStarted":{"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:8942","event":{"ItemDelta":{"delta":{"Text":{"text":"I"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:9194","event":{"ItemDelta":{"delta":{"Text":{"text":"’ll"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:9450","event":{"ItemDelta":{"delta":{"Text":{"text":" run"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:9705","event":{"ItemDelta":{"delta":{"Text":{"text":" `"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:9958","event":{"ItemDelta":{"delta":{"Text":{"text":"touch"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:10214","event":{"ItemDelta":{"delta":{"Text":{"text":" b"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:10467","event":{"ItemDelta":{"delta":{"Text":{"text":".txt"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:10722","event":{"ItemDelta":{"delta":{"Text":{"text":"`"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:10974","event":{"ItemDelta":{"delta":{"Text":{"text":" in"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:11228","event":{"ItemDelta":{"delta":{"Text":{"text":" the"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:11483","event":{"ItemDelta":{"delta":{"Text":{"text":" current"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:11742","event":{"ItemDelta":{"delta":{"Text":{"text":" directory"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:12003","event":{"ItemDelta":{"delta":{"Text":{"text":".\n"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
-{"at":"out:13675","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":13568,"context_window":258400,"input_tokens":9569,"output_tokens":62}}}}
-{"at":"out:13675","event":{"Context":{"tokens":23199,"window":258400}}}
-{"at":"out:15249","event":{"ItemCompleted":{"item":{"at_ms":8942,"body":{"AssistantText":{"text":"I’ll run `touch b.txt` in the current directory.\n"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:15249","event":{"ItemStarted":{"id":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
-{"at":"out:15249","event":{"ItemCompleted":{"item":{"at_ms":15249,"body":{"ToolCall":{"input":{"command":"touch b.txt","cwd":"/w"},"name":"Bash","tool":"Bash"}},"id":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:15833","event":{"RequestOpened":{"id":{"provider":"0","run":1},"req":{"Approval":{"input":{"command":"touch b.txt","cwd":"/w","reason":"The read-only sandbox blocked touch b.txt. Allow this command to create b.txt in the current directory?"},"item":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","tool":"Bash"}}}}}
+{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5449,"body":{"UserMessage":{"text":"Run the shell command `touch b.txt` in the current directory, then reply with one word: done."}},"id":"user:1-chasm-turn-333","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6671","event":{"TurnNamed":{"native":"01a24def-bd68-7f82-aff2-697e51e869af","turn":{"n":1,"run":1}}}}
+{"at":"out:8887","event":{"ItemStarted":{"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:8887","event":{"ItemDelta":{"delta":{"Text":{"text":"I"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:9139","event":{"ItemDelta":{"delta":{"Text":{"text":"’ll"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:9395","event":{"ItemDelta":{"delta":{"Text":{"text":" run"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:9650","event":{"ItemDelta":{"delta":{"Text":{"text":" `"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:9903","event":{"ItemDelta":{"delta":{"Text":{"text":"touch"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:10159","event":{"ItemDelta":{"delta":{"Text":{"text":" b"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:10412","event":{"ItemDelta":{"delta":{"Text":{"text":".txt"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:10667","event":{"ItemDelta":{"delta":{"Text":{"text":"`"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:10919","event":{"ItemDelta":{"delta":{"Text":{"text":" in"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:11173","event":{"ItemDelta":{"delta":{"Text":{"text":" the"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:11428","event":{"ItemDelta":{"delta":{"Text":{"text":" current"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:11687","event":{"ItemDelta":{"delta":{"Text":{"text":" directory"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:11948","event":{"ItemDelta":{"delta":{"Text":{"text":".\n"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0"}}}
+{"at":"out:13620","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":13568,"context_window":258400,"input_tokens":9569,"output_tokens":62}}}}
+{"at":"out:13620","event":{"Context":{"tokens":23199,"window":258400}}}
+{"at":"out:15194","event":{"ItemCompleted":{"item":{"at_ms":8887,"body":{"AssistantText":{"text":"I’ll run `touch b.txt` in the current directory.\n"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff2582c87d29eda188e6d17e9e7:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:15194","event":{"ItemStarted":{"id":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:15194","event":{"ItemCompleted":{"item":{"at_ms":15194,"body":{"ToolCall":{"input":{"command":"touch b.txt","cwd":"/w"},"name":"Bash","tool":"Bash"}},"id":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:15778","event":{"RequestOpened":{"id":{"provider":"0","run":1},"req":{"Approval":{"input":{"command":"touch b.txt","cwd":"/w","reason":"The read-only sandbox blocked touch b.txt. Allow this command to create b.txt in the current directory?"},"item":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","tool":"Bash"}}}}}
 {"at":"in:8","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"0","run":1}}}}
-{"at":"out:16822","event":{"ItemResult":{"id":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","result":{"outcome":"Success","preview":""}}}}
-{"at":"out:17453","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":36608,"context_window":258400,"input_tokens":9789,"output_tokens":135}}}}
-{"at":"out:17453","event":{"Context":{"tokens":23333,"window":258400}}}
-{"at":"out:18403","event":{"ItemStarted":{"id":"msg:1:msg_007830fb916f5cc4016b15fff870ec87d2922fb968e520e311:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:18403","event":{"ItemDelta":{"delta":{"Text":{"text":"done"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff870ec87d2922fb968e520e311:0"}}}
-{"at":"out:20013","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":59776,"context_window":258400,"input_tokens":10011,"output_tokens":140}}}}
-{"at":"out:20013","event":{"Context":{"tokens":23395,"window":258400}}}
-{"at":"out:20941","event":{"ItemCompleted":{"item":{"at_ms":18403,"body":{"AssistantText":{"resume_at":"01a24def-bd68-7f82-aff2-697e51e869af","text":"done"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff870ec87d2922fb968e520e311:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:20941","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:16767","event":{"ItemResult":{"id":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","result":{"outcome":"Success","preview":""}}}}
+{"at":"out:17398","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":36608,"context_window":258400,"input_tokens":9789,"output_tokens":135}}}}
+{"at":"out:17398","event":{"Context":{"tokens":23333,"window":258400}}}
+{"at":"out:18348","event":{"ItemStarted":{"id":"msg:1:msg_007830fb916f5cc4016b15fff870ec87d2922fb968e520e311:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:18348","event":{"ItemDelta":{"delta":{"Text":{"text":"done"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff870ec87d2922fb968e520e311:0"}}}
+{"at":"out:19958","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":59776,"context_window":258400,"input_tokens":10011,"output_tokens":140}}}}
+{"at":"out:19958","event":{"Context":{"tokens":23395,"window":258400}}}
+{"at":"out:20886","event":{"ItemCompleted":{"item":{"at_ms":18348,"body":{"AssistantText":{"resume_at":"01a24def-bd68-7f82-aff2-697e51e869af","text":"done"}},"id":"msg:1:msg_007830fb916f5cc4016b15fff870ec87d2922fb968e520e311:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:20886","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

@@ -468,6 +468,7 @@ pub(crate) fn launch_run(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         sync_markers: driver.sync_markers(),
+        redact: driver.redactions(),
         size: None,
         scrollback: None,
     };

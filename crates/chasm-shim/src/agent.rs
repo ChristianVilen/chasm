@@ -454,7 +454,7 @@ struct Conn {
     socket: Option<UnixStream>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Stream {
     Out,
     Err,
@@ -498,24 +498,41 @@ impl Shim {
 
     fn drain(&self, mut pipe: impl Read, stream: Stream) {
         let mut buf = vec![0; CHUNK];
+        let mut redactor = crate::redact::Redactor::new(&self.intent.redact);
+        let redacting = stream == Stream::Out && redactor.active();
         loop {
-            let n = match pipe.read(&mut buf) {
-                Ok(0) => return,
-                Ok(n) => n,
+            let (n, ended) = match pipe.read(&mut buf) {
+                Ok(0) => (0, true),
+                Ok(n) => (n, false),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => {
                     log!("cannot read the child's output: {e}");
-                    return;
+                    (0, true)
                 }
             };
+            let mut data = std::borrow::Cow::Borrowed(&buf[..n]);
+            if redacting {
+                // Lines are spooled once whole, cut down by their rule.
+                let mut out = redactor.feed(&buf[..n]);
+                if ended {
+                    out.extend(redactor.finish());
+                }
+                data = std::borrow::Cow::Owned(out);
+            }
+            if data.is_empty() {
+                if ended {
+                    return;
+                }
+                continue;
+            }
             let mut spool = self.spool.lock().unwrap();
             if spool.closed {
                 return;
             }
             match stream {
-                Stream::Err => spool.append_err(&buf[..n]),
+                Stream::Err => spool.append_err(&data),
                 Stream::Out => {
-                    let result = spool.append_out(&buf[..n]);
+                    let result = spool.append_out(&data);
                     let end = spool.out_end;
                     if result {
                         spool.dirty = false;
@@ -528,6 +545,9 @@ impl Shim {
                     self.state().out_end = end;
                     self.changed.notify_all();
                 }
+            }
+            if ended {
+                return;
             }
         }
     }
