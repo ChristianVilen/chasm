@@ -331,11 +331,21 @@ fn picture(a: &Attachment, w: f32, h: f32, radius: Pixels, cx: &mut App) -> AnyE
         Attachment::Text { .. } => None,
     };
     match source {
-        Some(source) => img(source)
+        // The box clips the picture: an image's own aspect ratio must not
+        // size it, so it fills a box of the given size and is cropped to it.
+        Some(source) => div()
             .w(style::r(w))
             .h(style::r(h))
+            .flex_none()
+            .overflow_hidden()
             .rounded(radius)
-            .object_fit(ObjectFit::Cover)
+            .child(
+                img(source)
+                    .size_full()
+                    .aspect_ratio(w / h)
+                    .rounded(radius)
+                    .object_fit(ObjectFit::Cover),
+            )
             .into_any_element(),
         None => div()
             .w(style::r(w))
