@@ -1008,6 +1008,102 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
+/// A turn's changes run from its checkpoint to the next turn's, and the
+/// latest turn's to the files now; the turns are listed latest first.
+#[test]
+fn a_turns_changes_run_between_its_checkpoints() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    git(&cwd, &["init", "-q"]);
+    let file = cwd.join("notes.txt");
+    fs::write(&file, "before\n").unwrap();
+    let script = rewind_turns(SID, &["first", "second"], 1, &file, "");
+    let live = Live::new(&[&script]);
+    let mut app = App::new(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let id = session.to_string();
+    for (n, text) in [(1, "first"), (2, "second")] {
+        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+        wait_until("the turn to end", || {
+            let state = live.live_state(&id);
+            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+        });
+    }
+    // An edit made since the latest turn ended counts in it.
+    fs::write(cwd.join("later.txt"), "later\n").unwrap();
+    let mut project = None;
+    wait_until("the project to register", || {
+        project = live
+            .env
+            .db()
+            .query_row("SELECT project_id FROM projects", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok();
+        project.is_some()
+    });
+    let worktree = chasm_protocol::WorktreeRef {
+        project: chasm_protocol::ProjectId(project.unwrap()),
+        path: cwd.to_str().unwrap().to_owned(),
+    };
+    let changes = |app: &mut App, scope| {
+        let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+            worktree: worktree.clone(),
+            scope,
+            turns_of: Some(session),
+        }) else {
+            panic!("no changes");
+        };
+        changes
+    };
+    let all = changes(&mut app, chasm_protocol::ChangeScope::Uncommitted {});
+    let titles: Vec<_> = all.turns.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["second", "first"]);
+    let paths = |c: &chasm_protocol::Changes| -> Vec<String> {
+        c.files.iter().map(|f| f.path.clone()).collect()
+    };
+    assert_eq!(paths(&all), ["later.txt", "notes.txt"]);
+
+    let turn = |n: usize| chasm_protocol::ChangeScope::Turn {
+        session,
+        prompt: all.turns[n].prompt,
+    };
+    let first = changes(&mut app, turn(1));
+    assert_eq!(paths(&first), ["notes.txt"]);
+    assert!(!first.live);
+    let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
+        worktree: worktree.clone(),
+        scope: turn(1),
+        path: "notes.txt".into(),
+        old_path: None,
+    }) else {
+        panic!("no patch");
+    };
+    let chasm_protocol::FilePatch::Hunks { hunks, .. } = patch else {
+        panic!("{patch:?}");
+    };
+    assert_eq!(hunks[0].lines, ["-before", "+first"]);
+
+    let latest = changes(&mut app, turn(0));
+    assert_eq!(paths(&latest), ["later.txt", "notes.txt"]);
+    assert!(latest.live);
+}
+
 /// A session rewound to its second prompt shows the conversation before
 /// it, its files as they were then and the prompt in the draft; its next
 /// run forks Claude's session at the entry before the prompt. A rewind

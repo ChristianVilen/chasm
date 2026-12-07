@@ -22,6 +22,7 @@
 
 pub mod attach;
 pub mod cache;
+mod changes;
 pub(crate) mod checkpoints;
 pub mod claude_jsonl;
 pub mod command;

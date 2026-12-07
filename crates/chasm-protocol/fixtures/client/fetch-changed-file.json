@@ -1,0 +1,21 @@
+{
+  "Fetch": {
+    "req": 15,
+    "what": {
+      "ChangedFile": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "scope": {
+          "Turn": {
+            "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "prompt": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9"
+          }
+        },
+        "path": "src/round.rs",
+        "old_path": "src/rounding.rs"
+      }
+    }
+  }
+}

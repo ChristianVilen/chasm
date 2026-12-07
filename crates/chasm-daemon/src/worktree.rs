@@ -830,7 +830,7 @@ fn kind_of(name: &str) -> Option<WorktreeOpKind> {
 }
 
 /// The project `id` names, as git finds it at its root now.
-fn project_of(shared: &Shared, id: &ProjectId) -> Result<Option<Project>, String> {
+pub(crate) fn project_of(shared: &Shared, id: &ProjectId) -> Result<Option<Project>, String> {
     let row: Option<(String, String)> = shared
         .with_db(|db| {
             db.query_row(

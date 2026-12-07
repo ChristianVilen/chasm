@@ -1,0 +1,15 @@
+{
+  "FetchResult": {
+    "req": 14,
+    "body": {
+      "Ok": {
+        "Changes": {
+          "changes": {
+            "files": [],
+            "unavailable": "taking the checkpoint after this turn took too long"
+          }
+        }
+      }
+    }
+  }
+}

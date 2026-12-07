@@ -1,0 +1,434 @@
+//! A worktree's changes file by file, and one file's patch: what a review
+//! of an agent's work reads.
+//!
+//! A comparison runs from a commit or tree to another tree, or to the
+//! worktree's files now ([`End::Live`]), read through a private copy of
+//! its index with its untracked files that aren't ignored added as
+//! intent-to-add, as [`crate::DiffStat`]s are. Neither touches the
+//! worktree's own index, so neither takes its lock.
+//!
+//! Both are bounded: a list stops at [`FILES_CAP`] files, and a patch is
+//! [`Patch::TooLarge`] past [`PATCH_CAP`] bytes of git's output, keeps
+//! [`PATCH_LINES`] lines and cuts each at [`LINE_CHARS`] characters.
+//! Paths that aren't UTF-8 are read lossily, so such a file is listed but
+//! its patch can't be asked for.
+
+use std::path::Path;
+use std::time::Instant;
+
+use crate::diff::{Live, commit, git, git_capped, trim_newline};
+use crate::{Catalog, Tools};
+
+/// Files a list holds; the rest are counted.
+pub const FILES_CAP: usize = 5000;
+/// git's output for a list; past it the list fails.
+const LIST_CAP: usize = 8 * 1024 * 1024;
+/// git's output for one file's patch; past it the file is too large.
+pub const PATCH_CAP: usize = 2 * 1024 * 1024;
+/// Lines of a patch kept; the rest are cut off.
+pub const PATCH_LINES: usize = 20_000;
+/// Characters of a line kept; a longer one ends in "…".
+pub const LINE_CHARS: usize = 1000;
+
+/// Where a comparison ends.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// A commit or tree.
+    Tree(String),
+    /// The worktree's files now, untracked ones git doesn't ignore
+    /// included.
+    Live,
+}
+
+/// A file a comparison changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    /// Its path at the end, or for a deleted file at the start.
+    pub path: String,
+    /// Its path at the start, for a rename or copy.
+    pub old_path: Option<String>,
+    /// git's status letter: `A`, `C`, `D`, `M`, `R`, `T`.
+    pub status: char,
+    /// Lines added and deleted; `None` for a binary file.
+    pub lines: Option<(u64, u64)>,
+}
+
+/// The files a comparison changes, in git's order (by path).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileList {
+    pub files: Vec<ChangedFile>,
+    /// Files past [`FILES_CAP`], not listed.
+    pub omitted: usize,
+}
+
+/// One file's changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Patch {
+    Hunks {
+        hunks: Vec<Hunk>,
+        /// Lines past [`PATCH_LINES`] were cut off.
+        truncated: bool,
+    },
+    Binary,
+    /// git's output passed [`PATCH_CAP`].
+    TooLarge,
+    /// The content is the same: only the mode or the path changed, or
+    /// nothing did.
+    Unchanged,
+}
+
+/// Part of a patch: where it starts in the old and the new file, from 1
+/// (the line before for a side with no lines), and its lines, each led by
+/// ` `, `-` or `+`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hunk {
+    pub old_start: u32,
+    pub new_start: u32,
+    pub lines: Vec<String>,
+}
+
+/// The commit the worktree at `dir` is compared from: with `uncommitted`
+/// its HEAD, otherwise the base [`crate::DiffStat`]s count from (HEAD for
+/// the main checkout, the merge base with the main checkout's HEAD for a
+/// linked worktree). An unborn branch starts from the empty tree.
+pub fn base(
+    tools: &Tools,
+    dir: &Path,
+    uncommitted: bool,
+    deadline: Instant,
+) -> Result<String, String> {
+    let catalog = Catalog::load(tools, dir).map_err(|e| e.to_string())?;
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let at = (catalog.worktrees.iter())
+        .position(|w| w.path == dir)
+        .ok_or_else(|| format!("{} is not a worktree of its repository", dir.display()))?;
+    let worktree = &catalog.worktrees[at];
+    if commit(worktree).is_none() {
+        return empty_tree(tools, &dir, deadline);
+    }
+    let main = (!uncommitted && at > 0).then(|| &catalog.worktrees[0]);
+    crate::diff::base(tools, worktree, main, deadline)
+}
+
+/// The id of the tree with nothing in it, in the repository's hash.
+fn empty_tree(tools: &Tools, dir: &Path, deadline: Instant) -> Result<String, String> {
+    let out = git(
+        tools,
+        dir,
+        &["hash-object", "-t", "tree", "/dev/null"],
+        &[],
+        deadline,
+    )?;
+    Ok(String::from_utf8_lossy(trim_newline(&out)).into_owned())
+}
+
+/// The arguments every comparison's `git diff` takes, before its ends.
+const DIFF: &[&str] = &[
+    "-c",
+    "core.splitIndex=false",
+    "-c",
+    "core.quotePath=false",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--no-relative",
+    "--find-renames",
+    "--ignore-submodules=dirty",
+];
+
+/// The files changed from `from` to `to` in the worktree at `dir`.
+pub fn files(
+    tools: &Tools,
+    dir: &Path,
+    from: &str,
+    to: &End,
+    deadline: Instant,
+) -> Result<FileList, String> {
+    let live = match to {
+        End::Live => Some(Live::new(tools, dir, &[], deadline)?),
+        End::Tree(_) => None,
+    };
+    let mut args: Vec<&str> = DIFF.to_vec();
+    args.extend(["--raw", "--numstat", "-z", from]);
+    if let End::Tree(to) = to {
+        args.push(to);
+    }
+    args.push("--");
+    let env = live.as_ref().map(|l| l.env());
+    let out = git_capped(
+        tools,
+        dir,
+        &args,
+        env.as_ref().map_or(&[][..], |e| &e[..]),
+        deadline,
+        LIST_CAP,
+    )?
+    .ok_or("too many files changed to list")?;
+    parse_files(&out)
+}
+
+/// The patch of the file at `path`, at `old_path` before a rename or
+/// copy, from `from` to `to` in the worktree at `dir`.
+pub fn patch(
+    tools: &Tools,
+    dir: &Path,
+    from: &str,
+    to: &End,
+    path: &str,
+    old_path: Option<&str>,
+    deadline: Instant,
+) -> Result<Patch, String> {
+    let paths: Vec<&str> = old_path.into_iter().chain([path]).collect();
+    let live = match to {
+        End::Live => Some(Live::new(tools, dir, &paths, deadline)?),
+        End::Tree(_) => None,
+    };
+    let mut args = vec!["--literal-pathspecs"];
+    args.extend(DIFF);
+    args.extend(["--unified=3", from]);
+    if let End::Tree(to) = to {
+        args.push(to);
+    }
+    args.push("--");
+    args.extend(&paths);
+    let env = live.as_ref().map(|l| l.env());
+    let out = git_capped(
+        tools,
+        dir,
+        &args,
+        env.as_ref().map_or(&[][..], |e| &e[..]),
+        deadline,
+        PATCH_CAP,
+    )?;
+    Ok(match out {
+        None => Patch::TooLarge,
+        Some(out) => parse_patch(&out),
+    })
+}
+
+/// Reads `git diff --raw --numstat -z`: every raw record
+/// (`:modes oids status\0path\0`, or `\0old\0new\0` for a rename or
+/// copy), then a numstat record for each in the same order
+/// (`added\tdeleted\tpath\0`, or `added\tdeleted\t\0old\0new\0`; `-`
+/// counts for a binary file).
+fn parse_files(bytes: &[u8]) -> Result<FileList, String> {
+    let mut list = FileList::default();
+    if bytes.is_empty() {
+        return Ok(list);
+    }
+    let body = bytes
+        .strip_suffix(b"\0")
+        .ok_or("diff output is not NUL-terminated")?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let mut fields = body.split(|&b| b == 0).peekable();
+    let mut raw = Vec::new();
+    while let Some(record) = fields.next_if(|f| f.starts_with(b":")) {
+        let status = (record.rsplit(|&b| b == b' ').next())
+            .and_then(|s| s.first())
+            .map(|&b| b as char)
+            .ok_or_else(|| format!("malformed raw record {:?}", text(record)))?;
+        let first = fields.next().ok_or("diff output ends inside a record")?;
+        let (path, old_path) = if matches!(status, 'R' | 'C') {
+            let new = fields.next().ok_or("diff output ends inside a rename")?;
+            (text(new), Some(text(first)))
+        } else {
+            (text(first), None)
+        };
+        raw.push((status, path, old_path));
+    }
+    for (i, (status, path, old_path)) in raw.into_iter().enumerate() {
+        let record = fields.next().ok_or("diff output lacks a numstat record")?;
+        let mut columns = record.splitn(3, |&b| b == b'\t');
+        let (Some(added), Some(deleted), Some(named)) =
+            (columns.next(), columns.next(), columns.next())
+        else {
+            return Err(format!("malformed numstat record {:?}", text(record)));
+        };
+        if named.is_empty() && (fields.next().is_none() || fields.next().is_none()) {
+            return Err("diff output ends inside a rename".into());
+        }
+        let count = |field: &[u8]| std::str::from_utf8(field).ok()?.parse::<u64>().ok();
+        let lines = match (added, deleted) {
+            (b"-", b"-") => None,
+            _ => Some(
+                count(added)
+                    .zip(count(deleted))
+                    .ok_or_else(|| format!("bad numstat counts {:?}", text(record)))?,
+            ),
+        };
+        if i >= FILES_CAP {
+            list.omitted += 1;
+            continue;
+        }
+        list.files.push(ChangedFile {
+            path,
+            old_path,
+            status,
+            lines,
+        });
+    }
+    if fields.next().is_some() {
+        return Err("diff output has more numstat records than files".into());
+    }
+    Ok(list)
+}
+
+/// Reads one file's `git diff`: its headers, then hunks led by
+/// `@@ -old[,n] +new[,n] @@`.
+fn parse_patch(bytes: &[u8]) -> Patch {
+    let text = String::from_utf8_lossy(bytes);
+    let mut hunks: Vec<Hunk> = Vec::new();
+    let mut kept = 0;
+    let mut truncated = false;
+    for line in text.lines() {
+        if hunks.is_empty() && !line.starts_with("@@") {
+            if line.starts_with("Binary files ") || line == "GIT binary patch" {
+                return Patch::Binary;
+            }
+            continue;
+        }
+        if let Some((old_start, new_start)) = hunk_header(line) {
+            if kept >= PATCH_LINES {
+                truncated = true;
+                break;
+            }
+            hunks.push(Hunk {
+                old_start,
+                new_start,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        // `\ No newline at end of file` is no line.
+        if !matches!(line.as_bytes().first(), Some(b' ' | b'+' | b'-')) {
+            continue;
+        }
+        if kept >= PATCH_LINES {
+            truncated = true;
+            break;
+        }
+        kept += 1;
+        let hunk = hunks.last_mut().expect("a hunk was started");
+        hunk.lines
+            .push(match line.char_indices().nth(LINE_CHARS + 1) {
+                Some((at, _)) => format!("{}…", &line[..at]),
+                None => line.to_owned(),
+            });
+    }
+    if hunks.is_empty() {
+        return Patch::Unchanged;
+    }
+    Patch::Hunks { hunks, truncated }
+}
+
+/// The old and new starts of `@@ -a[,b] +c[,d] @@`.
+fn hunk_header(line: &str) -> Option<(u32, u32)> {
+    let rest = line.strip_prefix("@@ -")?;
+    let (ranges, _) = rest.split_once(" @@")?;
+    let (old, new) = ranges.split_once(" +")?;
+    let start = |range: &str| range.split(',').next()?.parse().ok();
+    Some((start(old)?, start(new)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(status: char, path: &str, old: Option<&str>, lines: Option<(u64, u64)>) -> ChangedFile {
+        ChangedFile {
+            path: path.into(),
+            old_path: old.map(Into::into),
+            status,
+            lines,
+        }
+    }
+
+    #[test]
+    fn pairs_raw_records_with_their_counts() {
+        let out = b":100644 100644 aaaaaaa bbbbbbb M\0b.bin\0\
+:100644 100755 ccccccc ccccccc M\0m.sh\0\
+:000000 100644 0000000 ddddddd A\0u.txt\0\
+:100644 100644 eeeeeee fffffff R085\0x.txt\0y.txt\0\
+-\t-\tb.bin\x000\t0\tm.sh\x001\t0\tu.txt\x001\t0\t\0x.txt\0y.txt\0";
+        let list = parse_files(out).unwrap();
+        assert_eq!(
+            list.files,
+            [
+                file('M', "b.bin", None, None),
+                file('M', "m.sh", None, Some((0, 0))),
+                file('A', "u.txt", None, Some((1, 0))),
+                file('R', "y.txt", Some("x.txt"), Some((1, 0))),
+            ]
+        );
+        assert_eq!(list.omitted, 0);
+    }
+
+    #[test]
+    fn rejects_mismatched_or_cut_output() {
+        for out in [
+            &b":100644 100644 a b M\0p\0"[..],
+            b":100644 100644 a b M\0p\x001\t1\tp",
+            b":100644 100644 a b R100\0old\0",
+            b"1\t1\tp\0",
+        ] {
+            assert!(parse_files(out).is_err(), "{out:?}");
+        }
+        assert_eq!(parse_files(b""), Ok(FileList::default()));
+    }
+
+    #[test]
+    fn reads_hunks_and_skips_headers_and_no_newline_markers() {
+        let out = b"diff --git a/f b/f\nindex 1..2 100644\n--- a/f\n+++ b/f\n\
+@@ -1,2 +1,2 @@ fn main\n-old\n+new\n same\n\\ No newline at end of file\n\
+@@ -10 +10,0 @@\n-gone\n";
+        assert_eq!(
+            parse_patch(out),
+            Patch::Hunks {
+                hunks: vec![
+                    Hunk {
+                        old_start: 1,
+                        new_start: 1,
+                        lines: vec!["-old".into(), "+new".into(), " same".into()],
+                    },
+                    Hunk {
+                        old_start: 10,
+                        new_start: 10,
+                        lines: vec!["-gone".into()],
+                    },
+                ],
+                truncated: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_patch_without_hunks_is_binary_or_unchanged() {
+        let binary = b"diff --git a/b b/b\nindex 1..2 100644\nBinary files a/b and b/b differ\n";
+        assert_eq!(parse_patch(binary), Patch::Binary);
+        let mode = b"diff --git a/m b/m\nold mode 100644\nnew mode 100755\n";
+        assert_eq!(parse_patch(mode), Patch::Unchanged);
+        assert_eq!(parse_patch(b""), Patch::Unchanged);
+    }
+
+    #[test]
+    fn long_patches_and_lines_are_cut() {
+        let mut out = String::from("@@ -1,0 +1,30000 @@\n");
+        for _ in 0..PATCH_LINES + 5 {
+            out.push_str("+x\n");
+        }
+        let Patch::Hunks { hunks, truncated } = parse_patch(out.as_bytes()) else {
+            panic!("hunks expected");
+        };
+        assert!(truncated);
+        assert_eq!(hunks[0].lines.len(), PATCH_LINES);
+
+        let long = format!("@@ -1 +1 @@\n+{}\n", "é".repeat(LINE_CHARS * 2));
+        let Patch::Hunks { hunks, .. } = parse_patch(long.as_bytes()) else {
+            panic!("hunks expected");
+        };
+        let line = &hunks[0].lines[0];
+        assert_eq!(line.chars().count(), LINE_CHARS + 2);
+        assert!(line.ends_with('…'));
+    }
+}

@@ -1,0 +1,303 @@
+//! A worktree's changes and patches against disposable repositories.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use chasm_catalog::changes::{self, ChangedFile, End, Hunk, PATCH_CAP, Patch};
+use support::Sandbox;
+
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(10)
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+}
+
+/// `repo` with `a.txt` on main, a linked worktree `feature` branched
+/// from it, and a commit main makes after.
+fn diverged(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
+    let repo = sandbox.repo();
+    write(&repo.join("a.txt"), "one\ntwo\nthree\n");
+    sandbox.git(&repo, &["add", "a.txt"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "a"]);
+    sandbox.git(
+        &repo,
+        &["worktree", "add", "-q", "../feature", "-b", "feature"],
+    );
+    write(&repo.join("README"), "fixture\nmain only\n");
+    sandbox.git(&repo, &["commit", "-q", "-am", "main moves on"]);
+    (repo, sandbox.path("feature"))
+}
+
+/// Every file of `dir` git doesn't ignore, as a tree, as a checkpoint
+/// keeps them.
+fn tree(sandbox: &Sandbox, dir: &Path) -> String {
+    let scratch = tempfile::tempdir().unwrap();
+    let index = scratch.path().join("index");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .env_clear()
+            .envs(sandbox.tools.env.iter().cloned())
+            .env("GIT_INDEX_FILE", &index)
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["add", "-A", "--", "."]);
+    git(&["write-tree"])
+}
+
+fn names(files: &[ChangedFile]) -> Vec<(char, &str)> {
+    files.iter().map(|f| (f.status, f.path.as_str())).collect()
+}
+
+fn hunks(patch: Patch) -> Vec<Hunk> {
+    match patch {
+        Patch::Hunks { hunks, truncated } => {
+            assert!(!truncated);
+            hunks
+        }
+        other => panic!("hunks expected, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_base_scope_holds_commits_since_the_merge_base_and_every_uncommitted_change() {
+    let sandbox = Sandbox::new();
+    let (_, feature) = diverged(&sandbox);
+    write(&feature.join("b.txt"), "b1\nb2\n");
+    sandbox.git(&feature, &["add", "b.txt"]);
+    sandbox.git(&feature, &["commit", "-q", "-m", "b"]);
+    write(&feature.join("a.txt"), "one\nTWO\nthree\n");
+    sandbox.git(&feature, &["add", "a.txt"]);
+    write(&feature.join("a.txt"), "one\nTWO\nthree\nfour\n");
+    write(&feature.join("untracked.txt"), "u\n");
+    write(&feature.join(".gitignore"), "ignored.txt\n");
+    write(&feature.join("ignored.txt"), "i\n");
+    let index = std::fs::read(sandbox.path("repo/.git/worktrees/feature/index")).unwrap();
+
+    let base = changes::base(&sandbox.tools, &feature, false, deadline()).unwrap();
+    let list = changes::files(&sandbox.tools, &feature, &base, &End::Live, deadline()).unwrap();
+    // main's README commit is not in it.
+    assert_eq!(
+        names(&list.files),
+        [
+            ('A', ".gitignore"),
+            ('M', "a.txt"),
+            ('A', "b.txt"),
+            ('A', "untracked.txt")
+        ]
+    );
+    assert_eq!(list.files[1].lines, Some((2, 1)));
+
+    let patch = changes::patch(
+        &sandbox.tools,
+        &feature,
+        &base,
+        &End::Live,
+        "untracked.txt",
+        None,
+        deadline(),
+    )
+    .unwrap();
+    assert_eq!(
+        hunks(patch),
+        [Hunk {
+            old_start: 0,
+            new_start: 1,
+            lines: vec!["+u".into()],
+        }]
+    );
+    let index_after = std::fs::read(sandbox.path("repo/.git/worktrees/feature/index")).unwrap();
+    assert_eq!(index, index_after, "the worktree's index is untouched");
+}
+
+#[test]
+fn the_uncommitted_scope_starts_at_head() {
+    let sandbox = Sandbox::new();
+    let (_, feature) = diverged(&sandbox);
+    write(&feature.join("b.txt"), "b\n");
+    sandbox.git(&feature, &["add", "b.txt"]);
+    sandbox.git(&feature, &["commit", "-q", "-m", "b"]);
+    write(&feature.join("a.txt"), "one\ntwo\nthree\nfour\n");
+
+    let head = changes::base(&sandbox.tools, &feature, true, deadline()).unwrap();
+    let list = changes::files(&sandbox.tools, &feature, &head, &End::Live, deadline()).unwrap();
+    assert_eq!(names(&list.files), [('M', "a.txt")]);
+    let patch = changes::patch(
+        &sandbox.tools,
+        &feature,
+        &head,
+        &End::Live,
+        "a.txt",
+        None,
+        deadline(),
+    )
+    .unwrap();
+    assert_eq!(
+        hunks(patch),
+        [Hunk {
+            old_start: 1,
+            new_start: 1,
+            lines: vec![
+                " one".into(),
+                " two".into(),
+                " three".into(),
+                "+four".into()
+            ],
+        }]
+    );
+}
+
+#[test]
+fn an_unborn_branch_starts_from_the_empty_tree() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.path("fresh");
+    std::fs::create_dir(&repo).unwrap();
+    sandbox.git(&repo, &["init", "-q", "-b", "main"]);
+    write(&repo.join("new.txt"), "n\n");
+    let base = changes::base(&sandbox.tools, &repo, false, deadline()).unwrap();
+    let list = changes::files(&sandbox.tools, &repo, &base, &End::Live, deadline()).unwrap();
+    assert_eq!(names(&list.files), [('A', "new.txt")]);
+}
+
+/// A turn runs from the tree taken before it to the tree taken before the
+/// next, whatever the files are now.
+#[test]
+fn a_turn_compares_the_trees_at_its_two_boundaries() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    write(&repo.join("a.txt"), "1\n2\n3\n");
+    let before = tree(&sandbox, &repo);
+    write(&repo.join("a.txt"), "1\n2\n3\n4\n");
+    write(&repo.join("new.txt"), "n\n");
+    let after = tree(&sandbox, &repo);
+    // A later turn's edit isn't this turn's.
+    write(&repo.join("later.txt"), "l\n");
+
+    let to = End::Tree(after);
+    let list = changes::files(&sandbox.tools, &repo, &before, &to, deadline()).unwrap();
+    assert_eq!(names(&list.files), [('M', "a.txt"), ('A', "new.txt")]);
+    let patch = changes::patch(
+        &sandbox.tools,
+        &repo,
+        &before,
+        &to,
+        "a.txt",
+        None,
+        deadline(),
+    )
+    .unwrap();
+    assert_eq!(hunks(patch)[0].lines.last().unwrap(), "+4");
+
+    // The latest turn ends at the files now.
+    let list = changes::files(&sandbox.tools, &repo, &before, &End::Live, deadline()).unwrap();
+    assert_eq!(
+        names(&list.files),
+        [('M', "a.txt"), ('A', "later.txt"), ('A', "new.txt")]
+    );
+}
+
+#[test]
+fn a_rename_is_one_file_whose_patch_holds_only_the_edit() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let body: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    write(&repo.join("old.txt"), &body);
+    sandbox.git(&repo, &["add", "old.txt"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "old"]);
+    sandbox.git(&repo, &["mv", "old.txt", "new.txt"]);
+    write(&repo.join("new.txt"), &format!("{body}line 21\n"));
+
+    let head = changes::base(&sandbox.tools, &repo, true, deadline()).unwrap();
+    let list = changes::files(&sandbox.tools, &repo, &head, &End::Live, deadline()).unwrap();
+    assert_eq!(list.files.len(), 1);
+    let file = &list.files[0];
+    assert_eq!(
+        (file.status, &*file.path, file.old_path.as_deref()),
+        ('R', "new.txt", Some("old.txt"))
+    );
+    assert_eq!(file.lines, Some((1, 0)));
+    let patch = changes::patch(
+        &sandbox.tools,
+        &repo,
+        &head,
+        &End::Live,
+        "new.txt",
+        Some("old.txt"),
+        deadline(),
+    )
+    .unwrap();
+    let hunks = hunks(patch);
+    assert_eq!(hunks.len(), 1);
+    assert_eq!(hunks[0].new_start, 18);
+    assert_eq!(hunks[0].lines.last().unwrap(), "+line 21");
+}
+
+#[test]
+fn binary_and_mode_only_files_have_no_lines() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    std::fs::write(repo.join("b.bin"), b"\0\x01bin").unwrap();
+    write(&repo.join("run.sh"), "echo\n");
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "files"]);
+    std::fs::write(repo.join("b.bin"), b"\0\x02bin").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(repo.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let head = changes::base(&sandbox.tools, &repo, true, deadline()).unwrap();
+    let list = changes::files(&sandbox.tools, &repo, &head, &End::Live, deadline()).unwrap();
+    assert_eq!(names(&list.files), [('M', "b.bin"), ('M', "run.sh")]);
+    assert_eq!(list.files[0].lines, None);
+    let patch = |path| {
+        changes::patch(
+            &sandbox.tools,
+            &repo,
+            &head,
+            &End::Live,
+            path,
+            None,
+            deadline(),
+        )
+        .unwrap()
+    };
+    assert_eq!(patch("b.bin"), Patch::Binary);
+    assert_eq!(patch("run.sh"), Patch::Unchanged);
+}
+
+#[test]
+fn a_file_past_the_patch_cap_is_too_large_and_the_rest_still_list() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let line = "x".repeat(99);
+    let big: String = (0..PATCH_CAP / 100 + 1000)
+        .map(|_| format!("{line}\n"))
+        .collect();
+    write(&repo.join("big.txt"), &big);
+    write(&repo.join("small.txt"), "s\n");
+
+    let head = changes::base(&sandbox.tools, &repo, true, deadline()).unwrap();
+    let list = changes::files(&sandbox.tools, &repo, &head, &End::Live, deadline()).unwrap();
+    assert_eq!(names(&list.files), [('A', "big.txt"), ('A', "small.txt")]);
+    let patch = |path| {
+        changes::patch(
+            &sandbox.tools,
+            &repo,
+            &head,
+            &End::Live,
+            path,
+            None,
+            deadline(),
+        )
+        .unwrap()
+    };
+    assert_eq!(patch("big.txt"), Patch::TooLarge);
+    assert!(matches!(patch("small.txt"), Patch::Hunks { .. }));
+}

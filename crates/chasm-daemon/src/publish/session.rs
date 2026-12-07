@@ -760,6 +760,8 @@ impl SessionPub {
             | FetchReq::RemovedWorktrees { .. }
             | FetchReq::PullRequests { .. }
             | FetchReq::RewindPreview { .. }
+            | FetchReq::Changes { .. }
+            | FetchReq::ChangedFile { .. }
             | FetchReq::Repos {} => Err(FetchError::NotFound {}),
         };
         conn.push_global(ServerMsg::FetchResult { req, body });

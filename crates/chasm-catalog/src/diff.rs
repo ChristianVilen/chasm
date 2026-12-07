@@ -82,85 +82,8 @@ fn diff_stat(
     main: Option<&Worktree>,
     deadline: Instant,
 ) -> Result<DiffStat, String> {
-    if worktree.bare || worktree.prunable.is_some() {
-        return Err("no checkout".into());
-    }
-    let head = commit(worktree).ok_or("unborn HEAD")?;
-    let base = match main {
-        None => head.to_owned(),
-        Some(main) => {
-            let main_head = commit(main).ok_or("unborn main HEAD")?;
-            if main_head == head {
-                head.to_owned()
-            } else {
-                let out = git(
-                    tools,
-                    &worktree.path,
-                    &["merge-base", main_head, head],
-                    &[],
-                    deadline,
-                )?;
-                let base = String::from_utf8_lossy(trim_newline(&out)).into_owned();
-                if !is_oid(&base) {
-                    return Err(format!("merge-base printed {base:?}"));
-                }
-                base
-            }
-        }
-    };
-    let index = git(
-        tools,
-        &worktree.path,
-        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-        &[],
-        deadline,
-    )?;
-    let scratch = tempfile::Builder::new()
-        .prefix("chasm-diff-")
-        .tempdir()
-        .map_err(|e| e.to_string())?;
-    let private = scratch.path().join("index");
-    copy_index(Path::new(OsStr::from_bytes(trim_newline(&index))), &private)?;
-    // `git diff` and `git add` take the index lock, `git diff` to refresh
-    // stat-only changes even with optional locks off. On a private copy, a
-    // killed git can't leave the worktree's index locked. A full index, so
-    // writes go nowhere beside the copy.
-    let env = [("GIT_INDEX_FILE", private.as_os_str())];
-    let untracked = git(
-        tools,
-        &worktree.path,
-        &["ls-files", "-z", "--others", "--exclude-standard"],
-        &env,
-        deadline,
-    )?;
-    // A nested repository is listed as a directory; adding it would make a
-    // gitlink that `git diff` can't hash without a commit.
-    let files: Vec<&[u8]> = untracked
-        .split(|&b| b == 0)
-        .filter(|path| !path.is_empty() && !path.ends_with(b"/"))
-        .collect();
-    if !files.is_empty() {
-        let list = scratch.path().join("untracked");
-        let mut bytes = files.join(&0u8);
-        bytes.push(0);
-        std::fs::write(&list, bytes).map_err(|e| e.to_string())?;
-        let from_file = format!("--pathspec-from-file={}", list.display());
-        git(
-            tools,
-            &worktree.path,
-            &[
-                "--literal-pathspecs",
-                "-c",
-                "core.splitIndex=false",
-                "add",
-                "--intent-to-add",
-                "--pathspec-file-nul",
-                &from_file,
-            ],
-            &env,
-            deadline,
-        )?;
-    }
+    let base = base(tools, worktree, main, deadline)?;
+    let live = Live::new(tools, &worktree.path, &[], deadline)?;
     let numstat = git(
         tools,
         &worktree.path,
@@ -179,14 +102,134 @@ fn diff_stat(
             &base,
             "--",
         ],
-        &env,
+        &live.env(),
         deadline,
     )?;
     parse_numstat(&numstat)
 }
 
+/// The commit `worktree`'s changes are counted from: HEAD for the main
+/// checkout, the merge base with `main`'s HEAD for a linked worktree.
+pub(crate) fn base(
+    tools: &Tools,
+    worktree: &Worktree,
+    main: Option<&Worktree>,
+    deadline: Instant,
+) -> Result<String, String> {
+    if worktree.bare || worktree.prunable.is_some() {
+        return Err("no checkout".into());
+    }
+    let head = commit(worktree).ok_or("unborn HEAD")?;
+    let Some(main) = main else {
+        return Ok(head.to_owned());
+    };
+    let main_head = commit(main).ok_or("unborn main HEAD")?;
+    if main_head == head {
+        return Ok(head.to_owned());
+    }
+    let out = git(
+        tools,
+        &worktree.path,
+        &["merge-base", main_head, head],
+        &[],
+        deadline,
+    )?;
+    let base = String::from_utf8_lossy(trim_newline(&out)).into_owned();
+    if !is_oid(&base) {
+        return Err(format!("merge-base printed {base:?}"));
+    }
+    Ok(base)
+}
+
+/// A private copy of a worktree's index with its untracked files that
+/// aren't ignored added as intent-to-add, so a `git diff` through it
+/// compares a commit or tree with every file of the worktree. Given
+/// `paths`, only untracked files at those paths are added.
+pub(crate) struct Live {
+    scratch: tempfile::TempDir,
+    index: std::path::PathBuf,
+}
+
+impl Live {
+    pub(crate) fn new(
+        tools: &Tools,
+        dir: &Path,
+        paths: &[&str],
+        deadline: Instant,
+    ) -> Result<Self, String> {
+        let index = git(
+            tools,
+            dir,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+            &[],
+            deadline,
+        )?;
+        let scratch = tempfile::Builder::new()
+            .prefix("chasm-diff-")
+            .tempdir()
+            .map_err(|e| e.to_string())?;
+        let live = Self {
+            index: scratch.path().join("index"),
+            scratch,
+        };
+        copy_index(
+            Path::new(OsStr::from_bytes(trim_newline(&index))),
+            &live.index,
+        )?;
+        // `git diff` and `git add` take the index lock, `git diff` to refresh
+        // stat-only changes even with optional locks off. On a private copy, a
+        // killed git can't leave the worktree's index locked. A full index, so
+        // writes go nowhere beside the copy.
+        let env = live.env();
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+            "--",
+        ];
+        args.extend(paths);
+        let untracked = git(tools, dir, &args, &env, deadline)?;
+        // A nested repository is listed as a directory; adding it would make a
+        // gitlink that `git diff` can't hash without a commit.
+        let files: Vec<&[u8]> = untracked
+            .split(|&b| b == 0)
+            .filter(|path| !path.is_empty() && !path.ends_with(b"/"))
+            .collect();
+        if !files.is_empty() {
+            let list = live.scratch.path().join("untracked");
+            let mut bytes = files.join(&0u8);
+            bytes.push(0);
+            std::fs::write(&list, bytes).map_err(|e| e.to_string())?;
+            let from_file = format!("--pathspec-from-file={}", list.display());
+            git(
+                tools,
+                dir,
+                &[
+                    "--literal-pathspecs",
+                    "-c",
+                    "core.splitIndex=false",
+                    "add",
+                    "--intent-to-add",
+                    "--pathspec-file-nul",
+                    &from_file,
+                ],
+                &env,
+                deadline,
+            )?;
+        }
+        Ok(live)
+    }
+
+    /// What git runs with to use the copy.
+    pub(crate) fn env(&self) -> [(&'static str, &OsStr); 1] {
+        [("GIT_INDEX_FILE", self.index.as_os_str())]
+    }
+}
+
 /// HEAD's commit id, or `None` when unborn or unknown.
-fn commit(worktree: &Worktree) -> Option<&str> {
+pub(crate) fn commit(worktree: &Worktree) -> Option<&str> {
     worktree
         .head
         .as_deref()
@@ -204,7 +247,11 @@ fn copy_index(from: &Path, to: &Path) -> Result<(), String> {
     let copy = || -> std::io::Result<Result<(), String>> {
         // git replaces the index by renaming, so the open file's time is
         // its contents' time.
-        let mut source = std::fs::File::open(from)?;
+        // A repository with nothing added yet has no index.
+        let mut source = match std::fs::File::open(from) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ok(())),
+            source => source?,
+        };
         let meta = source.metadata()?;
         if meta.len() > INDEX_CAP {
             return Ok(Err("the index is too large to copy".into()));
@@ -217,7 +264,7 @@ fn copy_index(from: &Path, to: &Path) -> Result<(), String> {
     copy().map_err(|e| format!("copy {}: {e}", from.display()))?
 }
 
-fn trim_newline(bytes: &[u8]) -> &[u8] {
+pub(crate) fn trim_newline(bytes: &[u8]) -> &[u8] {
     bytes.strip_suffix(b"\n").unwrap_or(bytes)
 }
 
@@ -229,6 +276,20 @@ pub(crate) fn git(
     env: &[(&str, &OsStr)],
     deadline: Instant,
 ) -> Result<Vec<u8>, String> {
+    git_capped(tools, dir, args, env, deadline, STDOUT_CAP)?
+        .ok_or_else(|| format!("git {} output is incomplete", args.join(" ")))
+}
+
+/// Runs git in `dir` until `deadline` and returns all of its stdout, or
+/// `None` once that passes `cap` bytes, when git is stopped.
+pub(crate) fn git_capped(
+    tools: &Tools,
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &OsStr)],
+    deadline: Instant,
+    cap: usize,
+) -> Result<Option<Vec<u8>>, String> {
     let timeout = deadline.saturating_duration_since(Instant::now());
     if timeout.is_zero() {
         return Err("out of time".into());
@@ -242,8 +303,12 @@ pub(crate) fn git(
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("LC_ALL", "C")
         .envs(env.iter().copied());
-    let mut run = Run::spawn(&mut cmd, STDOUT_CAP).map_err(|e| e.to_string())?;
+    let mut run = Run::spawn(&mut cmd, cap).map_err(|e| e.to_string())?;
+    run.stop_at_cap();
     let status = run.wait(timeout).map_err(|e| e.to_string())?;
+    if run.stdout_truncated {
+        return Ok(None);
+    }
     let Some(status) = status else {
         return Err(format!("git {} timed out", args.join(" ")));
     };
@@ -254,10 +319,10 @@ pub(crate) fn git(
             run.log().text
         ));
     }
-    if run.stdout_truncated || !run.stdout_eof {
+    if !run.stdout_eof {
         return Err(format!("git {} output is incomplete", args.join(" ")));
     }
-    Ok(std::mem::take(&mut run.stdout))
+    Ok(Some(std::mem::take(&mut run.stdout)))
 }
 
 /// Sums `git diff --numstat -z`: records of `added\tdeleted\tpath\0`, or

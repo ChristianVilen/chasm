@@ -1,0 +1,17 @@
+{
+  "Fetch": {
+    "req": 13,
+    "what": {
+      "Changes": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "scope": {
+          "Branch": {}
+        },
+        "turns_of": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW"
+      }
+    }
+  }
+}

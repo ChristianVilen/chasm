@@ -6,6 +6,7 @@
 //! -z` on each call. Worktrees' diff stats and their branches' pull requests are read
 //! on request. Nothing is cached or persisted here.
 
+pub mod changes;
 mod diff;
 mod git;
 pub mod github;

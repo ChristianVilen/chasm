@@ -100,5 +100,6 @@ pub use topic::*;
 /// blocked terminal runs, version 19 a session's prompts on unloaded pages
 /// and a new worktree's harness, version 20 the configured text size,
 /// version 21 rewinding a session to before one of its prompts, version
-/// 22 browsing past sessions and forking one.
-pub const PROTOCOL: u16 = 22;
+/// 22 browsing past sessions and forking one, version 23 reviewing a
+/// worktree's changes.
+pub const PROTOCOL: u16 = 23;

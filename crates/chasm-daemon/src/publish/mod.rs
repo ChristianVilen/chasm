@@ -661,6 +661,22 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
+            what: what @ (FetchReq::Changes { .. } | FetchReq::ChangedFile { .. }),
+        } => {
+            // Reads git: off the connection's thread.
+            let (shared, conn) = (shared.clone(), conn.clone());
+            let spawned = std::thread::Builder::new()
+                .name("chasmd-changes".into())
+                .spawn(move || {
+                    let body = crate::changes::fetch(&shared, &what);
+                    conn.push_global(ServerMsg::FetchResult { req, body });
+                });
+            if let Err(e) = spawned {
+                eprintln!("chasmd: cannot answer a changes fetch: {e}");
+            }
+        }
+        ClientMsg::Fetch {
+            req,
             what: FetchReq::Repos {},
         } => {
             // Reads the disk and the history: off the connection's thread.
@@ -686,6 +702,8 @@ fn handle(
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
                 | FetchReq::RewindPreview { .. }
+                | FetchReq::Changes { .. }
+                | FetchReq::ChangedFile { .. }
                 | FetchReq::Repos {} => unreachable!("answered above"),
             };
             if !shared.engine().fetch(&session, conn.clone(), req, what) {

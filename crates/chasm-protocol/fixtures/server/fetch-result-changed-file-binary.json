@@ -1,0 +1,14 @@
+{
+  "FetchResult": {
+    "req": 16,
+    "body": {
+      "Ok": {
+        "ChangedFile": {
+          "patch": {
+            "Binary": {}
+          }
+        }
+      }
+    }
+  }
+}

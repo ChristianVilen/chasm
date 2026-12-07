@@ -63,6 +63,8 @@ pub struct Run {
     pub stdout_truncated: bool,
     /// Whether stdout reached end of file, so `stdout` is all of it.
     pub stdout_eof: bool,
+    /// [`Run::wait`] stops the child once stdout passes its cap.
+    stop_at_cap: bool,
     stderr: Vec<u8>,
     stderr_truncated: bool,
     /// When reading lines: each stream's unfinished line, and the lines
@@ -149,6 +151,7 @@ impl Run {
             stdout_cap,
             stdout: Vec::new(),
             stdout_truncated: false,
+            stop_at_cap: false,
             stdout_eof: false,
             stderr: Vec::new(),
             stderr_truncated: false,
@@ -215,14 +218,25 @@ impl Run {
         }
     }
 
+    /// Makes [`Run::wait`] stop the child once stdout passes its cap,
+    /// rather than read on to its end.
+    pub fn stop_at_cap(&mut self) {
+        self.stop_at_cap = true;
+    }
+
     /// Waits for the child to exit, stopping its process group after
-    /// `timeout` (see [`Run::terminate`]). Returns `None` on timeout.
+    /// `timeout` (see [`Run::terminate`]), or once stdout passes its cap
+    /// if [`Run::stop_at_cap`] was called. Returns `None` when stopped.
     pub fn wait(&mut self, timeout: Duration) -> io::Result<Option<ExitStatus>> {
         let deadline = Instant::now().checked_add(timeout);
         let status = loop {
             if let Some(status) = self.child.try_wait()? {
                 self.reaped = true;
                 break Some(status);
+            }
+            if self.stop_at_cap && self.stdout_truncated {
+                self.terminate()?;
+                break None;
             }
             let remaining =
                 deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));

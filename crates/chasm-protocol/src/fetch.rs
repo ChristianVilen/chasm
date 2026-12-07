@@ -1,6 +1,6 @@
 //! One-shot requests, outside any subscription.
 
-use chasm_model::{Harness, ItemId, SessionId, TerminalId};
+use chasm_model::{ActionId, Harness, Hunk, ItemId, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::index::{ProjectId, WorktreeRef};
@@ -92,6 +92,24 @@ pub enum FetchReq {
     /// What rewinding `session` to its prompt `to` would do, for the
     /// dialog that asks; see [`Action::Rewind`](crate::Action::Rewind).
     RewindPreview { session: SessionId, to: ItemId },
+    /// The files `scope` changes in `worktree`, and with `turns_of` the
+    /// turns of that session there, to review. git is read off chasmd's
+    /// locks, within a deadline.
+    Changes {
+        worktree: WorktreeRef,
+        scope: ChangeScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns_of: Option<SessionId>,
+    },
+    /// The patch of one file [`FetchReq::Changes`] listed: `path`, at
+    /// `old_path` before a rename or copy.
+    ChangedFile {
+        worktree: WorktreeRef,
+        scope: ChangeScope,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_path: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -153,6 +171,96 @@ pub enum FetchBody {
     RewindPreview {
         preview: RewindPreview,
     },
+    Changes {
+        changes: Changes,
+    },
+    ChangedFile {
+        patch: FilePatch,
+    },
+}
+
+/// Which changes of a worktree a review shows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChangeScope {
+    /// Everything since the worktree's base: the commits since it (the
+    /// merge base with the main checkout for a linked worktree) and every
+    /// uncommitted change, untracked files git doesn't ignore included.
+    Branch {},
+    /// Every change since HEAD.
+    Uncommitted {},
+    /// One turn of `session`: from its files before `prompt` started the
+    /// turn to before the next turn started, or to now for the latest.
+    /// Anything that changed the files meanwhile counts, not only the
+    /// agent.
+    Turn {
+        session: SessionId,
+        prompt: ActionId,
+    },
+}
+
+/// The files a [`ChangeScope`] changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Changes {
+    /// By path, at most [`MAX_CHANGED_FILES`].
+    pub files: Vec<ChangedFile>,
+    /// Files past [`MAX_CHANGED_FILES`], not listed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: u32,
+    /// The comparison ends at the files now, so it moves as they change.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub live: bool,
+    /// Why the scope can't be compared, if it can't: `files` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+    /// The turns of the session asked for that started in the worktree
+    /// with their files kept, the latest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<TurnSummary>,
+}
+
+/// The files a [`Changes`] lists at most.
+pub const MAX_CHANGED_FILES: usize = 5000;
+
+/// A file a [`ChangeScope`] changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFile {
+    /// Its path at the end, or for a deleted file at the start, relative
+    /// to the worktree.
+    pub path: String,
+    /// Its path at the start, for a rename or copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    /// git's status letter: `A`, `C`, `D`, `M`, `R`, `T`.
+    pub status: char,
+    /// Lines added and deleted; `None` for a binary file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<(u64, u64)>,
+}
+
+/// A turn a [`ChangeScope::Turn`] can show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnSummary {
+    /// The prompt that started it.
+    pub prompt: ActionId,
+    /// The prompt's title.
+    pub title: String,
+    pub at_ms: i64,
+}
+
+/// One file's changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FilePatch {
+    Hunks {
+        hunks: Vec<Hunk>,
+        /// Lines past what a patch keeps were cut off.
+        #[serde(default, skip_serializing_if = "is_false")]
+        truncated: bool,
+    },
+    Binary {},
+    /// Too large to show.
+    TooLarge {},
+    /// The content is the same: only the mode or the path changed.
+    Unchanged {},
 }
 
 /// What a rewind to a prompt would do.
@@ -512,6 +620,10 @@ pub struct Excerpt {
     pub truncated: bool,
     /// When the message was first observed, in Unix milliseconds.
     pub at_ms: i64,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 fn is_false(b: &bool) -> bool {

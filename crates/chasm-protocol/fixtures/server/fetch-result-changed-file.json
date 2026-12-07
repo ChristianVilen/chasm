@@ -1,0 +1,23 @@
+{
+  "FetchResult": {
+    "req": 15,
+    "body": {
+      "Ok": {
+        "ChangedFile": {
+          "patch": {
+            "Hunks": {
+              "hunks": [
+                {
+                  "old_start": 4,
+                  "new_start": 4,
+                  "lines": [" fn round(x: f64) -> i64 {", "-    x as i64", "+    x.round() as i64", " }"]
+                }
+              ],
+              "truncated": true
+            }
+          }
+        }
+      }
+    }
+  }
+}
