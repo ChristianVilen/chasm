@@ -55,6 +55,32 @@ pub(super) struct Open {
     _events: Subscription,
 }
 
+/// What a command does while History shows.
+#[derive(Debug, PartialEq)]
+enum OverHistory {
+    /// It shows a new tab in History's place.
+    Closes,
+    /// It runs as usual: it doesn't act on the tabs.
+    Runs,
+    /// It acts on the tabs History covers, so it waits until it is closed.
+    Waits,
+}
+
+fn over_history(cmd: Cmd) -> OverHistory {
+    match cmd {
+        Cmd::NewShellTab | Cmd::NewAgentTab => OverHistory::Closes,
+        Cmd::ToggleFocus
+        | Cmd::OpenInEditor
+        | Cmd::NewShellIn
+        | Cmd::ChooseWindow
+        | Cmd::Search
+        | Cmd::StepLine { .. }
+        | Cmd::Line(_)
+        | Cmd::NextAttention => OverHistory::Runs,
+        _ => OverHistory::Waits,
+    }
+}
+
 impl Shell {
     /// Runs `cmd`. While the popup is up only its own commands run; while
     /// a sheet, a chooser or a rename has the keys, none do.
@@ -74,19 +100,13 @@ impl Shell {
         if let Cmd::Reserved(why) = cmd {
             return self.hint(why, cx);
         }
-        // History covers the tabs: what acts on them waits until it is
-        // closed, and a new tab shows in its place.
         if self.history.is_some() {
-            match cmd {
-                Cmd::NewShellTab | Cmd::NewAgentTab => self.close_history(cx),
-                Cmd::ToggleFocus
-                | Cmd::OpenInEditor
-                | Cmd::NewShellIn
-                | Cmd::ChooseWindow
-                | Cmd::Search
-                | Cmd::StepLine { .. }
-                | Cmd::NextAttention => {}
-                _ => return self.hint("History covers the tabs; Esc closes it.", cx),
+            match over_history(cmd) {
+                OverHistory::Closes => self.close_history(cx),
+                OverHistory::Runs => {}
+                OverHistory::Waits => {
+                    return self.hint("History covers the tabs; Esc closes it.", cx);
+                }
             }
         }
         // The app's own: it doesn't wait for chasmd.
@@ -707,5 +727,24 @@ impl Shell {
         });
         self.hint = Some((text.into(), task));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A numbered sidebar line is selected over History as a click on it
+    /// or stepping to it would, closing History; what acts on the tabs
+    /// waits.
+    #[test]
+    fn sidebar_lines_are_selected_over_history() {
+        assert_eq!(over_history(Cmd::Line(1)), OverHistory::Runs);
+        assert_eq!(
+            over_history(Cmd::StepLine { forward: true }),
+            OverHistory::Runs
+        );
+        assert_eq!(over_history(Cmd::NewAgentTab), OverHistory::Closes);
+        assert_eq!(over_history(Cmd::ClosePane), OverHistory::Waits);
     }
 }
