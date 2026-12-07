@@ -27,6 +27,7 @@ mod mentions;
 mod meta;
 pub mod minimap;
 pub mod model;
+mod quote;
 mod recall;
 mod rows;
 mod settings;
@@ -150,6 +151,8 @@ pub struct ChatView {
     reveal: Rc<Cell<(u64, u8)>>,
     /// The rows in view as last painted.
     shown: Rc<Shown>,
+    /// The button and menu that quote the selection into the draft.
+    quote: quote::QuoteUi,
 }
 
 /// A read-only chat was clicked: its host may make it the active one.
@@ -290,6 +293,7 @@ impl ChatView {
         // Its highlight is painted from the selection, which changes
         // without the chat otherwise drawing again.
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        Self::watch_quotes(&selection, cx);
         // What find found (`mark.fm`), and the match it is at (`.cur`).
         selection.update(cx, |s, _| {
             s.set_found_colors(
@@ -340,6 +344,7 @@ impl ChatView {
             minimap: minimap::Minimap::default(),
             reveal: Rc::default(),
             shown: Rc::default(),
+            quote: quote::QuoteUi::default(),
         };
         // A topic another view holds or that lingers already has its view.
         view.live_changed(cx);
@@ -427,6 +432,7 @@ impl ChatView {
         self.mode = mode;
         // A key's pick answers only in the chat it was made in.
         self.pick_timer = None;
+        self.quote.close();
         self.editor.update(cx, |editor, cx| {
             editor.set_read_only(mode != Mode::Active, cx)
         });
@@ -544,6 +550,11 @@ impl ChatView {
     fn toggle(&mut self, key: RowKey, cx: &mut Context<Self>) {
         // A card opened again starts where a new one does.
         self.wells.retain(|(k, _), _| *k != key);
+        // A row drawn shorter leaves no paragraphs behind to select.
+        if let Some(ix) = self.rows.iter().position(|row| row.key == key) {
+            self.selection
+                .update(cx, |s, _| s.forget_body(ix * 2..ix * 2 + 2));
+        }
         self.model.toggle(key);
         self.invalidate(cx);
     }
@@ -942,6 +953,8 @@ impl Render for ChatView {
             .bottom_0()
             .h(FADE)
             .bg(fade_background);
+        let (quote_canvas, quote_button) = self.render_quote(cx);
+        let quote_menu = self.render_quote_menu(cx);
         // An inactive chat recedes (`.apv .conv`).
         let opacity = if self.mode == Mode::ReadOnly { 0.7 } else { 1. };
         // A session that never ran shows what it will start instead.
@@ -955,12 +968,16 @@ impl Render for ChatView {
                         opacity,
                         selectable::area(&self.selection, cx)
                             .size_full()
+                            .on_mouse_down(MouseButton::Right, cx.listener(Self::quote_menu_at))
                             .child(transcript)
-                            .child(self.reveal_canvas(cx)),
+                            .child(self.reveal_canvas(cx))
+                            .child(quote_canvas),
                     )
                     .fade_bottom(FADE, fade_background),
                 )
                 .child(fade)
+                .children(quote_button)
+                .children(quote_menu)
                 .children(self.render_minimap(window, cx))
                 .children(self.render_find(window, cx)),
         };
@@ -977,6 +994,7 @@ impl Render for ChatView {
         let pane = match self.mode {
             Mode::Active => pane
                 .capture_key_down(cx.listener(Self::pick_key))
+                .capture_key_down(cx.listener(Self::quote_key))
                 .children(self.dock(cx))
                 .child(self.composer(window, cx)),
             // Shown as it was, but nothing under the overlay takes a click.

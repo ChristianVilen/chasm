@@ -117,6 +117,12 @@ pub struct TrackedClicked(pub u64);
 /// The paragraphs published with [`TextSelection::set_texts`] changed.
 pub struct TextsChanged;
 
+/// The button was released on a selection made with a press of `clicks`
+/// clicks: 2 for a word, 3 for a paragraph.
+pub struct SelectionFinished {
+    pub clicks: usize,
+}
+
 /// A press started a new selection. `adding` is set when the secondary
 /// modifier was held, to keep the earlier selection besides the new one.
 pub struct SelectionStarted {
@@ -131,8 +137,8 @@ pub struct TextSelection {
     /// Paragraphs painted in the current frame, in paint order.
     painted: Vec<Painted>,
     /// Where the current frame painted the selection, one rectangle per
-    /// line fragment.
-    rects: Vec<Bounds<Pixels>>,
+    /// line fragment, with its paragraph.
+    rects: Vec<(Key, Bounds<Pixels>)>,
     anchor: Option<Pos>,
     head: Option<Pos>,
     /// Ranges painted like the selection besides it, start and end in
@@ -161,6 +167,8 @@ pub struct TextSelection {
     sticky: bool,
     /// Where a plain single press landed, until the button is released.
     pressed: Option<Pos>,
+    /// The clicks of the press that started the selection being made.
+    clicks: usize,
 }
 
 /// What a search found in the surface's text.
@@ -193,6 +201,7 @@ enum Unit {
 
 impl EventEmitter<SelectionChanged> for TextSelection {}
 impl EventEmitter<SelectionStarted> for TextSelection {}
+impl EventEmitter<SelectionFinished> for TextSelection {}
 impl EventEmitter<TrackedClicked> for TextSelection {}
 impl EventEmitter<TextsChanged> for TextSelection {}
 
@@ -223,6 +232,7 @@ impl TextSelection {
             autoscrolling: false,
             sticky: false,
             pressed: None,
+            clicks: 0,
         }
     }
 
@@ -412,7 +422,12 @@ impl TextSelection {
     /// Ends a drag; a plain click that selected nothing on a tracked range
     /// reports it.
     fn mouse_up(&mut self, cx: &mut Context<Self>) {
-        self.dragging = None;
+        let made = self.dragging.take().is_some();
+        if made && self.range().is_some() {
+            cx.emit(SelectionFinished {
+                clicks: self.clicks,
+            });
+        }
         let Some(pos) = self.pressed.take() else {
             return;
         };
@@ -444,6 +459,12 @@ impl TextSelection {
         }
     }
 
+    /// Drops the paragraphs of `bodies`, for a body drawn again with fewer;
+    /// those it draws register again as they prepaint.
+    pub fn forget_body(&mut self, bodies: Range<usize>) {
+        self.texts.retain(|key, _| !bodies.contains(&key.0));
+    }
+
     /// Called by a selectable paragraph as it prepaints.
     pub(crate) fn register(
         &mut self,
@@ -456,13 +477,13 @@ impl TextSelection {
         self.painted.push(Painted { key, bounds, hit });
     }
 
-    pub(crate) fn painted_selection(&mut self, rect: Bounds<Pixels>) {
-        self.rects.push(rect);
+    pub(crate) fn painted_selection(&mut self, key: Key, rect: Bounds<Pixels>) {
+        self.rects.push((key, rect));
     }
 
     /// Window-space rectangles of the selection as last painted, in
-    /// reading order, for anchoring popovers.
-    pub fn selection_rects(&self) -> &[Bounds<Pixels>] {
+    /// reading order, each with its paragraph, for anchoring popovers.
+    pub fn selection_rects(&self) -> &[(Key, Bounds<Pixels>)] {
         &self.rects
     }
 
@@ -556,6 +577,7 @@ impl TextSelection {
             adding: event.modifiers.secondary(cx),
         });
         let plain = event.click_count == 1 && !event.modifiers.modified();
+        self.clicks = event.click_count;
         self.pressed = plain.then_some(pos);
         let unit = match event.click_count {
             1 => Unit::Char,
@@ -716,6 +738,12 @@ pub fn area(state: &Entity<TextSelection>, cx: &App) -> Div {
         .on_mouse_down(MouseButton::Left, {
             let state = state.clone();
             move |event, window, cx| state.update(cx, |this, cx| this.mouse_down(event, window, cx))
+        })
+        // A release before the press was drawn, which the listener the
+        // drawing adds can't see, ends the drag too.
+        .on_mouse_up(MouseButton::Left, {
+            let state = state.clone();
+            move |_, _, cx| state.update(cx, |this, cx| this.mouse_up(cx))
         })
         .on_mouse_down_out({
             let state = state.clone();

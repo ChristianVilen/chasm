@@ -601,7 +601,7 @@ impl Element for InlineText {
                         if *live {
                             select
                                 .state
-                                .update(cx, |state, _| state.painted_selection(rect));
+                                .update(cx, |state, _| state.painted_selection(select.key, rect));
                         }
                     }
                 }

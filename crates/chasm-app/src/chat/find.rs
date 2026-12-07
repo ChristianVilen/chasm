@@ -80,8 +80,9 @@ pub(super) struct Hit {
     pub para: Key,
     /// Bytes of the paragraph's text.
     pub range: Range<usize>,
-    /// In a folded prompt, how much of its text shows.
-    pub folded: Option<usize>,
+    /// In a folded prompt, how much of its text shows: up to its
+    /// paragraph `.0`, of which the first `.1` bytes.
+    pub folded: Option<(usize, usize)>,
 }
 
 impl Hit {
@@ -104,8 +105,8 @@ type ParaMatch = (usize, usize, Range<usize>);
 #[derive(Default)]
 struct RowText {
     paras: Vec<(usize, usize, String)>,
-    /// For a folded prompt, how much of its text shows.
-    folded: Option<usize>,
+    /// For a folded prompt, how much of its text shows, as in [`Hit`].
+    folded: Option<(usize, usize)>,
     /// Whether it is a prompt's.
     prompt: bool,
     /// The last query's matches in `paras`: slot, number and range.
@@ -440,17 +441,31 @@ impl ChatView {
                 let joined = |segments: Vec<chasm_ui::inline_text::Segment>| {
                     segments.iter().map(|s| s.text.as_ref()).collect::<String>()
                 };
-                let full = joined(self.prompt_segments(text, cx));
+                // Each run of quoted lines or text between them is a
+                // paragraph, as the bubble draws it.
+                let mut runs = |text: &str| -> Vec<String> {
+                    (markup::quote::prompt_runs(text).into_iter())
+                        .map(|run| joined(self.prompt_segments(&run.text, cx)))
+                        .collect()
+                };
+                let full = runs(text);
+                // Where the folded text ends: its last paragraph and that
+                // paragraph's length.
                 let folded = (!self.model.is_open(&row.key))
                     .then(|| super::rows::folded_prompt(text))
                     .flatten()
-                    .map(|shown| joined(self.prompt_segments(&shown, cx)).len());
+                    .map(|shown| {
+                        let shown = runs(&shown);
+                        (
+                            shown.len().saturating_sub(1),
+                            shown.last().map_or(0, String::len),
+                        )
+                    });
                 RowText {
-                    paras: if full.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![(0, 0, full)]
-                    },
+                    paras: (full.into_iter().enumerate())
+                        .filter(|(_, t)| !t.is_empty())
+                        .map(|(n, t)| (0, n, t))
+                        .collect(),
                     folded,
                     prompt: true,
                     ..RowText::default()
@@ -519,7 +534,10 @@ impl ChatView {
         else {
             return;
         };
-        if hit.folded.is_some_and(|shown| hit.range.end > shown) {
+        let hidden = |(para, len): (usize, usize)| {
+            hit.para.1 > para || (hit.para.1 == para && hit.range.end > len)
+        };
+        if hit.folded.is_some_and(hidden) {
             self.toggle(hit.key.clone(), cx);
         }
         // The canvas after the rows scrolls once it sees where they put

@@ -67,6 +67,7 @@ icons! {
     Pi => "pi.svg",
     Plus => "plus.svg",
     Pr => "pr.svg",
+    Quote => "quote.svg",
     Repo => "repo.svg",
     Search => "search.svg",
     Shield => "shield.svg",

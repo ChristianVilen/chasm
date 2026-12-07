@@ -14,6 +14,8 @@ use gpui::{
     Window, div, prelude::*, px, relative, rgba, svg,
 };
 use markup::highlight::Token;
+use markup::quote::leaves;
+pub use markup::quote::{Part, parts};
 use markup::{AlertKind, Alignment, Block, Document, List, Span, Table};
 
 use chasm_ui::assets::{
@@ -426,25 +428,6 @@ pub fn render(
     root(style).id(id).children(blocks).into_any_element()
 }
 
-/// A part of a document: a top-level block, or one item of a top-level
-/// list. Parts rendered one under another by [`render_part`] look as the
-/// whole document does by [`render`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Part {
-    Block,
-    Item(usize),
-}
-
-/// The parts `block` is cut into: itself, or each item of a list.
-pub fn parts(block: &Block) -> Vec<Part> {
-    match block {
-        Block::List(list) if !list.items.is_empty() => {
-            (0..list.items.len()).map(Part::Item).collect()
-        }
-        _ => vec![Part::Block],
-    }
-}
-
 /// Part `part` of `block`, block `index` of its document, which follows
 /// `prev`, as [`render`] would show it there, with `trailing` after its
 /// last text if [`ends_in_text`] says it ends in text.
@@ -491,49 +474,17 @@ pub fn render_part(
 /// paragraphs and table cells as their spans read, code and HTML as their
 /// source.
 pub fn part_texts(block: &Block, part: Part) -> Vec<String> {
-    let mut out = Vec::new();
-    match (part, block) {
-        (Part::Item(ix), Block::List(list)) => {
-            for block in list.items.get(ix).into_iter().flat_map(|i| &i.blocks) {
-                block_texts(block, &mut out);
-            }
-        }
-        _ => block_texts(block, &mut out),
-    }
-    out
+    leaves(block, part)
+        .into_iter()
+        .map(|leaf| leaf.text)
+        .collect()
 }
 
 /// [`part_texts`] of every block of `doc`, as [`render`] numbers them.
 pub fn doc_texts(doc: &Document) -> Vec<String> {
-    let mut out = Vec::new();
-    for block in &doc.blocks {
-        block_texts(block, &mut out);
-    }
-    out
-}
-
-fn block_texts(block: &Block, out: &mut Vec<String>) {
-    let spans_text = |spans: &[Span]| spans.iter().map(|s| s.text.as_str()).collect();
-    match block {
-        Block::Paragraph(spans) | Block::Heading { spans, .. } => out.push(spans_text(spans)),
-        Block::Code { text, .. } | Block::Html(text) => out.push(text.clone()),
-        Block::Quote(blocks) | Block::Alert { blocks, .. } => {
-            for block in blocks {
-                block_texts(block, out);
-            }
-        }
-        Block::List(list) => {
-            for block in list.items.iter().flat_map(|i| &i.blocks) {
-                block_texts(block, out);
-            }
-        }
-        Block::Table(table) => {
-            for row in std::iter::once(&table.header).chain(&table.rows) {
-                out.extend(row.iter().map(|cell| spans_text(cell)));
-            }
-        }
-        Block::Rule => {}
-    }
+    (doc.blocks.iter())
+        .flat_map(|block| part_texts(block, Part::Block))
+        .collect()
 }
 
 /// Whether part `part` of `block` ends in text, which a trailing box can

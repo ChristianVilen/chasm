@@ -577,18 +577,35 @@ impl ChatView {
             Some(shown) => shown,
             None => text.to_owned(),
         };
+        // Runs of `> ` lines draw as quotes (`.user .uq`), each run a
+        // paragraph of the selection.
+        let mut after_quote = false;
+        let mut runs = Vec::new();
+        for (n, run) in markup::quote::prompt_runs(&shown).into_iter().enumerate() {
+            let body = self.select_body(ix, 0);
+            let text =
+                InlineText::new(self.prompt_segments(&run.text, cx)).selectable(Some(Select {
+                    state: body.state,
+                    key: (body.body, n),
+                    color: body.color,
+                    registry: None,
+                }));
+            runs.push(match run.quote {
+                true => div()
+                    .mt(style::r(if after_quote { 8. - 6. } else { 1. }))
+                    .mb(style::space::S6)
+                    .pl(style::space::S10)
+                    .border_l(style::border::RULE)
+                    .border_color(style::edge())
+                    .text_color(style::muted())
+                    .child(text)
+                    .into_any_element(),
+                false => text.into_any_element(),
+            });
+            after_quote = run.quote;
+        }
         let bubble = prompt_bubble(from.is_some())
-            .child(
-                InlineText::new(self.prompt_segments(&shown, cx)).selectable({
-                    let body = self.select_body(ix, 0);
-                    Some(Select {
-                        state: body.state,
-                        key: (body.body, 0),
-                        color: body.color,
-                        registry: None,
-                    })
-                }),
-            )
+            .children(runs)
             .children(long.then(|| {
                 div()
                     .id("more")
