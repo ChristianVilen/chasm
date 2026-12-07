@@ -50,11 +50,19 @@ struct Fake {
 
 impl Fake {
     fn start(dir: &Path, args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_fake-claude"))
-            .args(args)
-            .env("FAKE_CLAUDE_DIR", dir)
-            // Respond mode writes a transcript into a set config dir.
-            .env_remove("CLAUDE_CONFIG_DIR")
+        Self::start_with(dir, args, None)
+    }
+
+    /// Starts the fake with `config` as its `CLAUDE_CONFIG_DIR`, where
+    /// respond mode writes the transcript; none without.
+    fn start_with(dir: &Path, args: &[&str], config: Option<&Path>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fake-claude"));
+        command.args(args).env("FAKE_CLAUDE_DIR", dir);
+        match config {
+            Some(config) => command.env("CLAUDE_CONFIG_DIR", config),
+            None => command.env_remove("CLAUDE_CONFIG_DIR"),
+        };
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -517,4 +525,99 @@ fn respond_raises_each_cause_on_demand_and_again() {
     let (rest, status) = fake.finish();
     assert!(rest.is_empty());
     assert!(status.success());
+}
+
+/// Respond mode chains its transcript by `parentUuid`, a fork continues a
+/// new session from a copy of it through the entry named, and every prompt
+/// read is logged.
+#[test]
+fn respond_forks_its_transcript_and_logs_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("script-default"), "### respond\n").unwrap();
+    let mut fake = Fake::start_with(dir.path(), &[], Some(config.path()));
+    let (a, b) = (
+        "00000000-0000-4000-8000-00000000000a",
+        "00000000-0000-4000-8000-00000000000b",
+    );
+    fake.send(&prompt("done one", a));
+    let first = until(&fake, is_result);
+    fake.send(&prompt("done two", b));
+    until(&fake, is_result);
+    let (_, status) = fake.finish();
+    assert!(status.success());
+    let sid = first[0]["session_id"].as_str().unwrap().to_owned();
+    let reply = first.iter().find(|f| f["type"] == "assistant").unwrap()["uuid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cwd = std::env::current_dir().unwrap();
+    let project = config
+        .path()
+        .join("projects")
+        .join(cwd.to_str().unwrap().replace(['/', '.'], "-"));
+    let entries = |sid: &str| -> Vec<(Value, Value)> {
+        std::fs::read_to_string(project.join(format!("{sid}.jsonl")))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .map(|e| (e["uuid"].clone(), e["parentUuid"].clone()))
+            .collect()
+    };
+    let source = entries(&sid);
+    assert_eq!(source.len(), 4);
+    assert_eq!(source[0], (json!(a), Value::Null));
+    assert_eq!(source[1], (json!(reply), json!(a)));
+    assert_eq!(source[2], (json!(b), json!(reply)));
+    assert_eq!(source[3].1, json!(b));
+    let received = std::fs::read_to_string(dir.path().join("received-0")).unwrap();
+    let uuids: Vec<Value> = received
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["uuid"].clone())
+        .collect();
+    assert_eq!(uuids, [json!(a), json!(b)]);
+
+    let c = "00000000-0000-4000-8000-00000000000c";
+    let args = [
+        "--resume",
+        &sid,
+        "--fork-session",
+        "--resume-session-at",
+        &reply,
+    ];
+    let mut fork = Fake::start_with(dir.path(), &args, Some(config.path()));
+    fork.send(&prompt("done three", c));
+    let frames = until(&fork, is_result);
+    fork.finish();
+    let child = frames[0]["session_id"].as_str().unwrap().to_owned();
+    assert_ne!(child, sid);
+    let forked = entries(&child);
+    assert_eq!(forked[..2], source[..2]);
+    assert_eq!(forked[2], (json!(c), json!(reply)));
+    assert_eq!(forked.len(), 4);
+    // The source is left as it was.
+    assert_eq!(entries(&sid), source);
+
+    // A fork at a message the source lacks, or of a source it can't
+    // read, fails to start.
+    let unknown = "00000000-0000-4000-8000-0000000000ff";
+    for args in [
+        [
+            "--resume",
+            &sid,
+            "--fork-session",
+            "--resume-session-at",
+            unknown,
+        ],
+        [
+            "--resume",
+            unknown,
+            "--fork-session",
+            "--resume-session-at",
+            &reply,
+        ],
+    ] {
+        let (_, status) = Fake::start_with(dir.path(), &args, Some(config.path())).finish();
+        assert!(!status.success(), "{args:?}");
+    }
 }

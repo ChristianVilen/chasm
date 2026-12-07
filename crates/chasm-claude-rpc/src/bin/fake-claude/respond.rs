@@ -37,7 +37,12 @@
 //! are unique across the processes of a directory, so a resumed session's
 //! are new. Each assistant message reports its call's usage, the context
 //! growing with every message, and each result the model's context
-//! window. Open turns wait for what ends them: a request for its
+//! window. The transcript chains prompts and assistant messages by
+//! `parentUuid`; a process started with `--fork-session` continues a new
+//! session id, whose transcript starts as a copy of the resumed one's
+//! through the `--resume-session-at` entry (all of it without one). Each
+//! prompt read is appended, as received, to `received-<n>` in
+//! `FAKE_CLAUDE_DIR`, so a test can count what reached the agent. Open turns wait for what ends them: a request for its
 //! `control_response`, a `work` turn for an `interrupt`. An `interrupt`
 //! control request ends any open turn as interrupted; a
 //! `get_context_usage` one is answered with a breakdown of the context;
@@ -71,6 +76,10 @@ struct Agent<'a, W: Write> {
     cwd: String,
     /// The session's transcript, if `CLAUDE_CONFIG_DIR` is set.
     transcript: Option<std::path::PathBuf>,
+    /// The uuid of the transcript's last entry.
+    last: Option<String>,
+    /// Where prompts read are logged.
+    received: Option<std::path::PathBuf>,
     /// Numbers ids, so each turn's are new.
     n: u64,
     open: Option<Open>,
@@ -92,29 +101,81 @@ const WINDOW: u64 = 200_000;
 /// Runs the loop for process `n` of its directory.
 pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
     let args: Vec<String> = std::env::args().collect();
-    let sid = args
-        .iter()
-        .position(|a| a == "--resume")
-        .and_then(|i| args.get(i + 1).cloned())
-        .unwrap_or_else(|| format!("fa4e0000-0000-4000-8000-{:012x}", n));
+    let arg = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1).cloned())
+    };
+    let fresh = format!("fa4e0000-0000-4000-8000-{:012x}", n);
+    let resumed = arg("--resume");
+    let fork = args.iter().any(|a| a == "--fork-session");
+    let sid = match &resumed {
+        Some(id) if !fork => id.clone(),
+        _ => fresh,
+    };
     let cwd = std::env::current_dir()
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    let plain = !sid.is_empty() && sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    let transcript = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|dir| plain && !dir.is_empty())
-        .map(|dir| {
-            std::path::Path::new(&dir)
-                .join("projects")
-                .join(cwd.replace(['/', '.'], "-"))
-                .join(format!("{sid}.jsonl"))
-        });
+    let plain =
+        |id: &str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let file_of = |id: &str| {
+        std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|dir| plain(id) && !dir.is_empty())
+            .map(|dir| {
+                std::path::Path::new(&dir)
+                    .join("projects")
+                    .join(cwd.replace(['/', '.'], "-"))
+                    .join(format!("{id}.jsonl"))
+            })
+    };
+    let transcript = file_of(&sid);
+    // The entries the session continues from: its own, or for a fork the
+    // resumed session's through the entry named. A fork of a transcript
+    // it can't read, or at an entry the transcript lacks, fails as
+    // Claude Code does.
+    let mut kept = Vec::new();
+    if let Some(from) = resumed.as_deref().and_then(file_of) {
+        let at = arg("--resume-session-at");
+        let text = match std::fs::read_to_string(&from) {
+            Ok(text) => text,
+            Err(e) if fork => fail(&format!("cannot fork {}: {e}", from.display())),
+            Err(_) => String::new(),
+        };
+        let mut found = false;
+        for line in text.lines() {
+            kept.push(line.to_owned());
+            let entry: Value = serde_json::from_str(line).unwrap_or_default();
+            if fork && at.is_some() && entry["uuid"].as_str() == at.as_deref() {
+                found = true;
+                break;
+            }
+        }
+        if fork
+            && let Some(at) = &at
+            && !found
+        {
+            fail(&format!("no message {at} in {}", from.display()));
+        }
+        if fork && let Some(path) = &transcript {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let body: String = kept.iter().map(|l| format!("{l}\n")).collect();
+            std::fs::write(path, body).unwrap();
+        }
+    }
+    let last = kept.iter().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        entry["uuid"].as_str().map(str::to_owned)
+    });
+    let received = std::env::var_os("FAKE_CLAUDE_DIR")
+        .map(|dir| std::path::Path::new(&dir).join(format!("received-{n}")));
     let mut agent = Agent {
         out: stdout,
         sid,
         cwd,
         transcript,
+        last,
+        received,
         n: n as u64 * 1_000_000,
         open: None,
         prompt: None,
@@ -133,7 +194,10 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
             continue;
         };
         match frame["type"].as_str() {
-            Some("user") => agent.prompt(&frame),
+            Some("user") => {
+                agent.log(&line);
+                agent.prompt(&frame);
+            }
             Some("control_request") => agent.control_request(&frame),
             Some("control_response") => agent.control_response(&frame),
             _ => {}
@@ -152,8 +216,26 @@ impl<W: Write> Agent<'_, W> {
         self.n
     }
 
-    /// Appends `frame` to the session's transcript.
-    fn record(&self, frame: &Value) {
+    /// Appends a prompt as read to `received-<n>`.
+    fn log(&self, line: &str) {
+        let Some(path) = &self.received else {
+            return;
+        };
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{}", line.trim_end()).unwrap();
+    }
+
+    /// Appends `frame` to the session's transcript, after its last entry.
+    fn record(&mut self, frame: &Value) {
+        let mut frame = frame.clone();
+        frame["parentUuid"] = self.last.clone().map_or(Value::Null, Value::String);
+        if let Some(uuid) = frame["uuid"].as_str() {
+            self.last = Some(uuid.to_owned());
+        }
         let Some(path) = &self.transcript else {
             return;
         };
@@ -514,20 +596,24 @@ impl<W: Write> Agent<'_, W> {
         }
         self.emit(event(json!({"type": "content_block_stop", "index": 0})));
         let usage = self.usage();
-        self.emit(json!({"type": "assistant", "message": {
+        let message = json!({"type": "assistant", "message": {
             "model": self.model, "id": id, "type": "message",
             "role": "assistant", "content": [{"type": "text", "text": text}], "usage": usage,
-        }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("{id}-u")}));
+        }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("{id}-u")});
+        self.record(&message);
+        self.emit(message);
         self.emit(event(json!({"type": "message_stop"})));
     }
 
     fn assistant(&mut self, content: Value) {
         let n = self.next();
         let usage = self.usage();
-        self.emit(json!({"type": "assistant", "message": {
+        let message = json!({"type": "assistant", "message": {
             "model": self.model, "id": format!("msg_{n}"), "type": "message",
             "role": "assistant", "content": content, "usage": usage,
-        }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("msg_{n}-u")}));
+        }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("msg_{n}-u")});
+        self.record(&message);
+        self.emit(message);
     }
 
     /// A model call's usage, mostly read from the cache; the next call's
@@ -684,4 +770,10 @@ fn commands() -> Value {
             {"name": "general-purpose", "description": "General-purpose agent for multi-step tasks"},
         ],
     })
+}
+
+/// Exits as a Claude Code that can't start does.
+fn fail(message: &str) -> ! {
+    eprintln!("fake-claude: {message}");
+    std::process::exit(1)
 }

@@ -4,7 +4,8 @@
 //! (see `chasm_codex::scenario`, which documents the format and installs the
 //! checked-in scenarios), or `script-default` for every process without
 //! its own. The pid, arguments, cwd and environment are written to
-//! `record-<n>` first. A step the client doesn't match prints to stderr and
+//! `record-<n>` first, and each line read is appended to `received-<n>`,
+//! so a test can count what reached the agent. A step the client doesn't match prints to stderr and
 //! exits 99.
 
 use std::collections::HashMap;
@@ -36,7 +37,10 @@ fn main() {
         .unwrap_or_else(|e| fail(&format!("reading {}: {e}", path.display())));
     let steps = scenario::parse(&script).unwrap_or_else(|e| fail(&e));
 
-    let mut stdin = std::io::stdin().lock();
+    let mut stdin = Logged {
+        inner: std::io::stdin().lock(),
+        log: dir.join(format!("received-{n}")),
+    };
     let mut stdout = std::io::stdout().lock();
     // The client's IDs of its requests, by the script's.
     let mut ids = HashMap::<String, Value>::new();
@@ -100,6 +104,27 @@ fn main() {
     let mut rest = String::new();
     if stdin.read_line(&mut rest).unwrap() > 0 {
         fail(&format!("expected stdin to close, received {rest}"));
+    }
+}
+
+/// Stdin, each line read appended to `log`.
+struct Logged<R> {
+    inner: R,
+    log: PathBuf,
+}
+
+impl<R: BufRead> Logged<R> {
+    fn read_line(&mut self, line: &mut String) -> std::io::Result<usize> {
+        let start = line.len();
+        let n = self.inner.read_line(line)?;
+        if n > 0 {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.log)?;
+            writeln!(file, "{}", line[start..].trim_end())?;
+        }
+        Ok(n)
     }
 }
 
