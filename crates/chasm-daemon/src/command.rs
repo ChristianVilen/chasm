@@ -996,6 +996,16 @@ fn decide(
                     draft_rev: None,
                 }
             }
+            // The session it forks from is putting files back for a
+            // rewind not recorded yet: what it would copy is about to go.
+            Ok(_)
+                if fork_tip.is_some()
+                    && let Some(native) = resume
+                    && let Some(owner) = fork_owner(tx, *harness, native)?
+                    && crate::rewind::stepping(tx, &owner.to_string())? =>
+            {
+                rejected(Rejection::WorktreeBusy {})
+            }
             // A removal that ended since it was prepared took its
             // directory; one still running is fenced above.
             Ok((_, cwd)) if !Path::new(&cwd).is_dir() => rejected(match fork_tip {
@@ -1039,6 +1049,11 @@ fn decide(
                 rejected(Rejection::CannotFork {
                     reason: format!("{cwd} is gone"),
                 })
+            }
+            // Putting files back for a rewind not recorded yet: what it
+            // would copy is about to go.
+            (Ok(_), Some(_)) if crate::rewind::stepping(tx, &source.to_string())? => {
+                rejected(Rejection::WorktreeBusy {})
             }
             (Ok((session, cwd)), Some(fork)) => {
                 insert_session(tx, session, &cwd, fork.harness, fork.ask_approvals, now)?;
@@ -1820,6 +1835,10 @@ fn settle(
     let session = id.to_string();
     if disposition::is_settled(tx, &session)? {
         return Ok(rejected(Rejection::Settled {}));
+    }
+    // A rewind putting its files back records itself once they are.
+    if crate::rewind::stepping(tx, &session)? {
+        return Ok(rejected(Rejection::WorktreeBusy {}));
     }
     let (current, running) = match quiet(tx, st, &session, live, resuming)? {
         Ok(found) => found,

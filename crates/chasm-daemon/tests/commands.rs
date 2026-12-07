@@ -2092,6 +2092,72 @@ fn files_dont_go_back_while_a_worktree_operation_runs_there() {
     setup(&r, false);
 }
 
+/// A session putting files back for a rewind isn't settled or forked
+/// until the rewind is recorded: what a fork would copy is about to go.
+#[test]
+fn a_session_putting_files_back_is_neither_settled_nor_forked() {
+    let mut r = Rewinding::new(three_turns, &[]);
+    let elsewhere = r.cwd.parent().unwrap().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    // A rewind's file step, as one under way records it, in another
+    // worktree than the forks go to.
+    r.live
+        .env
+        .db()
+        .execute(
+            "INSERT INTO rewind_files (action_id, kind, session_id, rewind, top, target, keep, \
+             started_at) VALUES ('a', 'rewind', ?1, 'r', '/nowhere', 't', 'k', 0)",
+            [&r.id],
+        )
+        .unwrap();
+    let reply = r
+        .live
+        .timeline(&r.id)
+        .into_iter()
+        .find(|(_, i)| {
+            matches!(
+                &i.body,
+                ItemBody::AssistantText {
+                    resume_at: Some(_),
+                    ..
+                }
+            )
+        })
+        .map(|(_, i)| i.id)
+        .unwrap();
+    let busy = rejected(Rejection::WorktreeBusy {});
+    for action in [
+        Action::Settle { session: r.session },
+        Action::ForkSession {
+            session: r.session,
+            at: reply,
+        },
+        Action::NewSession {
+            harness: chasm_model::Harness::Claude,
+            cwd: elsewhere.to_str().unwrap().to_owned(),
+            project: None,
+            resume: Some(SID.to_owned()),
+            fork: true,
+            ask_approvals: false,
+        },
+    ] {
+        assert_eq!(r.app.act(action.clone()), busy, "{action:?}");
+    }
+    let sessions: i64 = r
+        .live
+        .env
+        .db()
+        .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sessions, 1);
+    r.live
+        .env
+        .db()
+        .execute("DELETE FROM rewind_files", [])
+        .unwrap();
+    assert_eq!(r.app.act(Action::Settle { session: r.session }), done(None));
+}
+
 /// An undo whose files can't be put back is refused, and leaves the
 /// rewind, the draft and the files as they were.
 #[test]
