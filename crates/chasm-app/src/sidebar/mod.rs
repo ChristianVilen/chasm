@@ -1571,6 +1571,10 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             cx,
         )
     });
+    // While hovered, the row makes room for the strip: its inset and
+    // buttons, then the row's own gap, so the name truncates sooner and
+    // the diff stats stay clear of it.
+    let strip_room = 4. + if can_act { 20. + 1. + 20. } else { 20. } + 7.;
     let strip = div()
         .absolute()
         .top(style::r(3.))
@@ -1591,6 +1595,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .h(style::r(24.))
         .pl(style::r(7.))
         .pr(style::r(8.))
+        .hover(|s| s.pr(style::r(strip_room)))
         .rounded(style::radius::R6)
         .cursor_pointer()
         .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
