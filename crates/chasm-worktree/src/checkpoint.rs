@@ -192,8 +192,8 @@ fn conflicted(tools: &Tools, top: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Checkpoints the worktree `dir` is in as `reference`, a ref under
-/// [`PREFIX`]. A reference that names a checkpoint already keeps it: a
-/// retry gets the first.
+/// [`PREFIX`], in place of any checkpoint it named: the files are as they
+/// are now.
 pub fn capture(
     tools: &Tools,
     dir: &Path,
@@ -201,21 +201,18 @@ pub fn capture(
     now_ms: i64,
 ) -> Result<Checkpoint, Unavailable> {
     let top = top(tools, dir)?.ok_or(Unavailable::NotGit)?;
-    if let Some(found) = load(tools, &top, reference)? {
-        return Ok(found);
-    }
     let paths = conflicted(tools, &top)?;
     if !paths.is_empty() {
         return Err(Unavailable::Conflicted { paths });
     }
     let scratch = Scratch::new(tools, &top)?;
     let (index_tree, work_tree) = scratch.trees(tools)?;
-    let checkpoint = commit(tools, &top, reference, index_tree, work_tree, now_ms)?;
+    let checkpoint = commit(tools, &top, reference, index_tree, work_tree, now_ms, true)?;
     Ok(checkpoint)
 }
 
-/// Commits the trees and points `reference` at them, unless it names
-/// something already.
+/// Commits the trees and points `reference` at them: in place of what it
+/// names if `replace`, else only if it names nothing yet.
 fn commit(
     tools: &Tools,
     top: &Path,
@@ -223,6 +220,7 @@ fn commit(
     index_tree: String,
     work_tree: String,
     now_ms: i64,
+    replace: bool,
 ) -> Result<Checkpoint, String> {
     let head = git::commit(tools, top, "HEAD")?;
     let commit = |tree: &str, parents: &[&str], message: &str| -> Result<String, String> {
@@ -250,8 +248,10 @@ fn commit(
     let message =
         format!("chasm: checkpoint\n\nChasm-Checkpoint: {FORMAT}\nChasm-Index-Tree: {index_tree}\n");
     let oid = commit(&work_tree, &parents, &message)?;
-    // The empty old value makes it create-only.
-    if let Err(e) = git::run(tools, top, ["update-ref", reference, &oid, ""]) {
+    if replace {
+        git::run(tools, top, ["update-ref", reference, &oid])?;
+    } else if let Err(e) = git::run(tools, top, ["update-ref", reference, &oid, ""]) {
+        // The empty old value made it create-only:
         // Another capture of the same reference won.
         return load(tools, top, reference)?.ok_or(e);
     }
@@ -417,7 +417,7 @@ pub fn restore(
     let (index_tree, work_tree) = scratch.trees(tools)?;
     let kept = match load(tools, &top, undo)? {
         Some(kept) => kept,
-        None => commit(tools, &top, undo, index_tree, work_tree, now_ms)?,
+        None => commit(tools, &top, undo, index_tree, work_tree, now_ms, false)?,
     };
     if let Err(e) = put(tools, &top, &scratch, checkpoint) {
         // The copy may hold the half-written state; start from a fresh one.
@@ -474,6 +474,17 @@ pub fn list(tools: &Tools, dir: &Path, prefix: &str) -> Result<Vec<(String, i64)
             Some((name.to_owned(), secs.parse::<i64>().ok()? * 1000))
         })
         .collect())
+}
+
+/// Deletes `reference` in the repository `dir` is in if it still names
+/// commit `oid`: a later capture of it stays.
+pub fn delete_own(tools: &Tools, dir: &Path, reference: &str, oid: &str) -> Result<(), String> {
+    match git::commit(tools, dir, reference)? {
+        Some(now) if now == oid => {
+            git::run(tools, dir, ["update-ref", "-d", reference, oid]).map(drop)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Deletes `refs` in the repository `dir` is in, in one transaction; a

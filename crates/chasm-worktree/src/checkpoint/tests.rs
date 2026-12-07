@@ -133,15 +133,22 @@ fn restore_puts_files_and_index_back_and_leaves_ignored_files() {
     assert_eq!(read(dir, "b.txt"), None);
 }
 
+/// A capture taken again, as for a prompt whose dispatch was retried
+/// after other turns ran, holds the files as they are then.
 #[test]
-fn a_second_capture_keeps_the_first() {
+fn a_second_capture_replaces_the_first() {
     let tmp = repo();
     let dir = tmp.path();
     let first = capture(&tools(), dir, REF, 1_000).unwrap();
     write(dir, "a.txt", "later\n");
     let again = capture(&tools(), dir, REF, 2_000).unwrap();
-    assert_eq!(first, again);
-    assert_eq!(load(&tools(), dir, REF).unwrap(), Some(first));
+    assert_ne!(first.work_tree, again.work_tree);
+    assert_eq!(load(&tools(), dir, REF).unwrap(), Some(again.clone()));
+    // The first one's taker, late, leaves the second alone.
+    delete_own(&tools(), dir, REF, &first.oid).unwrap();
+    assert_eq!(load(&tools(), dir, REF).unwrap(), Some(again.clone()));
+    delete_own(&tools(), dir, REF, &again.oid).unwrap();
+    assert_eq!(load(&tools(), dir, REF).unwrap(), None);
 }
 
 #[test]

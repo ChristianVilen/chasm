@@ -83,17 +83,10 @@ pub(crate) fn recorded(
 }
 
 /// Checkpoints `session`'s worktree, at `cwd`, before prompt `action`
-/// starts a turn, unless that was done. Never fails the prompt: what
-/// went wrong is recorded instead.
+/// starts a turn. Never fails the prompt: what went wrong is recorded
+/// instead. A dispatch tried again, as other turns may have run since,
+/// takes it again in place of the first.
 pub(crate) fn before_turn(shared: &Shared, session: &str, action: &str, cwd: &Path) {
-    match recorded(&shared.db(), session, action) {
-        Ok(Some(_)) => return,
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("chasmd: session {session}: cannot read its checkpoints: {e}");
-            return;
-        }
-    }
     let tools = match crate::worktree::tools() {
         Ok(tools) => tools,
         Err(e) => {
@@ -141,8 +134,10 @@ fn capture(
                         Ok((top, taken))
                     });
                 if abandoned.load(Ordering::SeqCst) {
-                    if let Ok((top, _)) = &outcome
-                        && let Err(e) = checkpoint::delete(&tools, top, &[reference])
+                    // A later capture of the same prompt may have taken
+                    // the ref since.
+                    if let Ok((top, taken)) = &outcome
+                        && let Err(e) = checkpoint::delete_own(&tools, top, &reference, &taken.oid)
                     {
                         eprintln!("chasmd: cannot delete a late checkpoint: {e}");
                     }
@@ -363,7 +358,7 @@ fn record(
         eprintln!("chasmd: session {session}: no checkpoint before {action}: {detail}");
     }
     let done = shared.db().execute(
-        "INSERT OR IGNORE INTO turn_checkpoints \
+        "INSERT OR REPLACE INTO turn_checkpoints \
          (session_id, action_id, status, detail, top, created_at) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![session, action, status, detail, top, now_ms()],
@@ -419,6 +414,29 @@ mod tests {
             }
             Err(e) => panic!("{e}"),
         }
+    }
+
+    /// A prompt whose dispatch is tried again after another turn changed
+    /// the files gets a checkpoint of them as they are then.
+    #[test]
+    fn a_checkpoint_taken_again_holds_the_files_as_they_are_then() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        std::fs::write(dir.join("a"), "before").unwrap();
+        let tools = Tools::inherit();
+        let (_, first) = capture(&tools, "s", "p", dir, DEADLINE).unwrap();
+        // Another prompt's turn, between the two attempts.
+        std::fs::write(dir.join("a"), "after another turn").unwrap();
+        let (top, again) = capture(&tools, "s", "p", dir, DEADLINE).unwrap();
+        assert_ne!(first.work_tree, again.work_tree);
+        let undo = format!("{}undo-x", prefix("s"));
+        std::fs::write(dir.join("a"), "this turn").unwrap();
+        checkpoint::restore(&tools, &top, &again, &undo, 0).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a")).unwrap(),
+            "after another turn"
+        );
     }
 
     #[test]
