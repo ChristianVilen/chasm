@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Usage: scripts/changed-packages [BASE]
+#
+# Prints the workspace packages this checkout changes relative to its
+# merge-base with BASE (default: main, or CHASM_CHECK_BASE), one per line.
+# Committed, staged, unstaged and untracked files all count. Prints `all`
+# instead when a change affects how every package builds or tests.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+base=$(git merge-base HEAD "${1:-${CHASM_CHECK_BASE:-main}}")
+
+{
+  git diff --name-only "$base"
+  git ls-files --others --exclude-standard
+} | while IFS= read -r path; do
+  case $path in
+    Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/* | .config/* | \
+      vendor/* | scripts/build-test-fixture)
+      echo all
+      ;;
+    crates/*/*)
+      package=${path#crates/}
+      package=${package%%/*}
+      if [[ -f crates/$package/Cargo.toml ]]; then
+        echo "$package"
+      fi
+      ;;
+  esac
+done | sort -u | {
+  packages=$(cat)
+  if grep -qx all <<<"$packages"; then
+    echo all
+  elif [[ -n $packages ]]; then
+    echo "$packages"
+  fi
+}

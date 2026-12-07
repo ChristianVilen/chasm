@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Usage: scripts/test-changed [NEXTEST_ARG]...
+#
+# Runs the tests of the default members this checkout changes (see
+# scripts/changed-packages), or of every default member after a
+# workspace-wide change. Packages that only depend on a changed one are not
+# tested; `just check-all` runs every test. Extra arguments go to
+# scripts/nextest, which runs the tests in one of the machine's test slots.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+changed=$(scripts/changed-packages)
+if [[ -z $changed ]]; then
+  echo "test-changed: no package changed; no tests to run"
+  exit 0
+fi
+
+args=()
+if [[ $changed != all ]]; then
+  default_members=$(grep '^default-members' Cargo.toml)
+  while IFS= read -r package; do
+    if [[ $default_members == *"\"crates/$package\""* ]]; then
+      args+=(-p "$package")
+    fi
+  done <<<"$changed"
+  if ((${#args[@]} == 0)); then
+    echo "test-changed: only GPUI crates changed; \`just check-app\` tests them"
+    exit 0
+  fi
+fi
+
+echo "test-changed: testing ${changed//$'\n'/ }" >&2
+exec env CHASM_TEST_BIN_DIR=target/test/debug scripts/nextest --build-jobs 2 \
+  --target-dir target/test --all-targets --locked --no-fail-fast \
+  --status-level fail "${args[@]}" "$@"

@@ -5,11 +5,16 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Formatting is left to the pre-commit hook.
-# Run dependency, clippy and test checks on the default members, cheap ones first
+# Formatting is left to the pre-commit hook; cheap checks run first.
+# Lint the default members and test the packages this checkout changes
 check:
     @checkle run readonly
     @checkle run build
+
+# Lint the default members and run all of their tests
+check-all:
+    @checkle run readonly
+    @checkle run build-all
 
 # Lint and test only the given packages, reusing `just check`'s builds
 check-pkg +packages:

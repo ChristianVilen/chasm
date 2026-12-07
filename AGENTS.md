@@ -28,11 +28,16 @@ explicitly asked:
 - `just check` is the phase gate: run it before committing and after a
   rebase or merge that changed code. It runs the cheap read-only checks
   first, and builds clippy and tests only once those pass. It doesn't
-  check formatting. It covers the
-  default members only and never builds gpui; it also fails if a default
-  member gains a gpui dependency or a non-GPUI crate is missing from
-  `default-members` (`scripts/check-no-gpui`). Keep GPUI code in crates
-  outside `default-members` and list them in that script.
+  check formatting. It lints every default member but runs only the tests
+  of the packages this checkout changes against `main`
+  (`scripts/changed-packages`); a change to Cargo.toml, Cargo.lock,
+  `.config/` or `vendor/` runs them all. Packages that merely depend on a
+  changed one aren't tested, so a break there can surface later; that's an
+  accepted trade. `just check-all` runs every test. `just check` never
+  builds gpui; it also fails if a default member gains a gpui dependency or
+  a non-GPUI crate is missing from `default-members`
+  (`scripts/check-no-gpui`). Keep GPUI code in crates outside
+  `default-members` and list them in that script.
 - While iterating, use `just check-pkg <package>...` (clippy and all tests of
   those packages), or narrower, one test target:
   `scripts/nextest --build-jobs 2 --target-dir target/test -p chasm-core --lib`
