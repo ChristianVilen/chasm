@@ -194,14 +194,35 @@ impl CommandKind {
     }
 }
 
+/// What a session without a title is called: one that hasn't had its
+/// first prompt. Sessions alike are told apart by where they are and
+/// their harness, never by their IDs.
+pub const UNTITLED: &str = "New session";
+
+/// How the header [`agent_message_header`] puts ahead of a prompt starts.
+const AGENT_MESSAGE: &str = "[Message from agent ";
+
+/// The header an agent's prompt to another starts with, so the receiver
+/// knows who wrote it and how to answer.
+pub fn agent_message_header(sender: &str) -> String {
+    format!(
+        "{AGENT_MESSAGE}{sender}, sent through chasm. Reply with: \
+         chasm agent send {sender} \"<reply>\"]\n\n"
+    )
+}
+
 /// The longest title [`prompt_title`] makes, in characters before its
 /// ellipsis.
 const PROMPT_TITLE: usize = 120;
 
 /// A prompt as a title: its first non-blank line, trimmed, cut to 120
-/// characters with an ellipsis. `None` for a blank prompt.
+/// characters with an ellipsis, past an [`agent_message_header`]. `None`
+/// for a blank prompt.
 pub fn prompt_title(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !(l.starts_with(AGENT_MESSAGE) && l.ends_with(']')))?;
     let mut out: String = line.chars().take(PROMPT_TITLE).collect();
     if line.chars().count() > PROMPT_TITLE {
         out.push('…');

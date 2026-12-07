@@ -312,7 +312,7 @@ fn list_here_and_remove_follow_the_worktree() {
     assert!(out.status.success(), "{}", text(&out));
     let rows: Vec<&str> = listed.lines().filter(|l| l.starts_with("  ")).collect();
     assert!(
-        rows.len() == 1 && rows[0].starts_with("  other "),
+        rows.len() == 1 && rows[0].ends_with(" ago  other"),
         "{listed}"
     );
 
@@ -425,7 +425,9 @@ fn a_new_worktree_s_prompt_waits_out_a_failed_setup() {
         read.contains(&format!("prompt (from agent {sender}):")),
         "{read}"
     );
-    assert_eq!(read.matches("done first").count(), 1, "{read}");
+    // Sent once, and titled by the message rather than its header.
+    assert_eq!(read.matches("\n  done first").count(), 1, "{read}");
+    assert!(read.contains("title: done first\n"), "{read}");
     assert_eq!(chasm.sessions().lines().count(), 2);
 }
 

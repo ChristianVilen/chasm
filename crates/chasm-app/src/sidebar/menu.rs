@@ -270,6 +270,25 @@ pub fn session_menu<Tz: TimeZone>(
     items
 }
 
+/// A menu's line for `row`: its title, and for sessions of one title its
+/// directory and harness too, never its ID.
+fn label(rows: &[&AgentRow], row: &AgentRow) -> String {
+    let twins = || rows.iter().filter(|r| r.title == row.title);
+    if twins().count() < 2 {
+        return row.title.clone();
+    }
+    let dir = super::model::basename(&row.cwd);
+    if twins().all(|r| r.harness == row.harness) {
+        format!("{} · {dir}", row.title)
+    } else {
+        format!(
+            "{} · {} · {dir}",
+            row.title,
+            crate::harness::short_name(row.harness)
+        )
+    }
+}
+
 /// The settled sessions, to restore one, the latest settled first.
 pub fn settled_menu(
     rows: &[&AgentRow],
@@ -279,12 +298,7 @@ pub fn settled_menu(
     let mut items = vec![heading("Restore a settled session")];
     items.extend(rows.iter().map(|row| {
         let pick = Pick::Act(row.id, FocusOp::Restore);
-        // Sessions named alike are told apart by their IDs.
-        let label = if rows.iter().filter(|r| r.title == row.title).count() > 1 {
-            format!("{} · {}", row.title, super::model::short_id(row.id))
-        } else {
-            row.title.clone()
-        };
+        let label = label(rows, row);
         let why = cx(row.id)
             .unavailable()
             .or_else(|| row.stop.as_ref().map(|s| stop_tag(s).0));
@@ -329,11 +343,7 @@ fn waiting_items<'a>(
     now_ms: i64,
 ) -> impl Iterator<Item = MenuItem<Pick>> + 'a {
     rows.iter().map(move |row| {
-        let label = if rows.iter().filter(|r| r.title == row.title).count() > 1 {
-            format!("{} · {}", row.title, super::model::short_id(row.id))
-        } else {
-            row.title.clone()
-        };
+        let label = label(rows, row);
         let (glyph, color) = super::agent_glyph(Some(row));
         let age = row
             .effective
@@ -697,6 +707,7 @@ mod tests {
                 cause_id: format!("c{n}"),
                 cause_ms: 0,
             }),
+            cwd: format!("/src/acme-{n}"),
             ..row(SessionStatus::Blocked {})
         };
         let rows = [
@@ -721,7 +732,7 @@ mod tests {
         let items = needs_menu("acme", &refs, 3 * 3_600_000);
         assert_eq!(
             shown(&items),
-            ["a · s9t001 (3h)", "a · s9t002 (3h)", "b (3h)"]
+            ["a · acme-1 (3h)", "a · acme-2 (3h)", "b (3h)"]
         );
         let subtitles: Vec<_> = items[1..]
             .iter()
@@ -759,7 +770,7 @@ mod tests {
             .collect();
         assert_eq!(
             outline,
-            ["# zeta", "a · s9t001", "a · s9t002", "--", "# omega", "b"]
+            ["# zeta", "a · acme-1", "a · acme-2", "--", "# omega", "b"]
         );
         assert_eq!(items[5].action, Some(Pick::Show(rows[2].id)));
     }
@@ -1009,12 +1020,19 @@ mod tests {
             items[1].action,
             Some(Pick::Act(rows[0].id, FocusOp::Restore))
         );
-        // Sessions named alike show their IDs.
-        let twin = AgentRow {
-            id: "01JEB6Q8Z3M4N5P6Q7R8S9T002".parse().unwrap(),
+        // Sessions named alike are told apart by where they run and their
+        // harness, never by their IDs.
+        let twin = |n: u8, harness| AgentRow {
+            id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T00{n}").parse().unwrap(),
+            cwd: format!("/src/acme-{n}"),
+            harness,
             ..settled("a", None)
         };
-        let items = settled_menu(&[&rows[0], &twin], |_| ctx(), 5 * 60_000);
-        assert_eq!(shown(&items), ["a · s9t001 (5m)", "a · s9t002 (5m)"]);
+        let (a, b) = (twin(2, Harness::Claude), twin(3, Harness::Codex));
+        let items = settled_menu(&[&a, &b], |_| ctx(), 5 * 60_000);
+        assert_eq!(
+            shown(&items),
+            ["a · Claude · acme-2 (5m)", "a · Codex · acme-3 (5m)"]
+        );
     }
 }

@@ -52,7 +52,7 @@ struct Wait {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List agents: address, status, last activity and title, by
+    /// List agents: title, status, last activity and address, by
     /// project, those that need you first
     List {
         /// Only this project's agents, by name
@@ -722,41 +722,71 @@ fn list(
         .iter()
         .map(|a| digest::status(a, now, since.get(&a.id()).copied()))
         .collect();
-    let address_w = shown
+    let lines: Vec<Line> = shown
         .iter()
-        .map(|a| a.address.chars().count())
-        .max()
-        .unwrap_or(0);
-    let status_w = statuses
-        .iter()
-        .map(|s| s.chars().count())
-        .max()
-        .unwrap_or(0);
+        .zip(statuses)
+        .map(|(agent, status)| Line {
+            title: agent.summary.title.clone(),
+            status,
+            age: digest::age(now - agent.summary.last_activity_ms),
+            address: agent.address.clone(),
+            you: me == Some(agent.id()),
+        })
+        .collect();
     let mut group = None;
-    for (agent, status) in shown.iter().zip(&statuses) {
+    for (agent, line) in shown.iter().zip(table(&lines)) {
         if group != Some(&agent.project) {
             group = Some(&agent.project);
             println!("{}", agent.project.as_deref().unwrap_or("(no project)"));
         }
-        let title = agent
-            .summary
-            .title
-            .as_deref()
-            .map(|t| digest::one_line(t, 80))
-            .unwrap_or_default();
-        let you = match me == Some(agent.id()) {
-            true => "  (you)",
-            false => "",
-        };
-        println!(
-            "  {:address_w$}  {:status_w$}  {:>4} ago  {}{you}",
-            agent.address,
-            status,
-            digest::age(now - agent.summary.last_activity_ms),
-            printable(&title),
-        );
+        println!("{line}");
     }
     Ok(())
+}
+
+/// An agent's line in `list`'s table.
+struct Line {
+    title: Option<String>,
+    status: String,
+    age: String,
+    address: String,
+    you: bool,
+}
+
+/// The longest title `list` shows, in characters.
+const TITLE_MAX: usize = 60;
+
+/// `list`'s table: each agent's title first, a session without one as a
+/// new session, then its status, last activity and the address to name
+/// it by in other commands; columns aligned.
+fn table(lines: &[Line]) -> Vec<String> {
+    let titles: Vec<String> = lines
+        .iter()
+        .map(
+            |l| match l.title.as_deref().filter(|t| !t.trim().is_empty()) {
+                Some(t) => printable(&digest::one_line(t, TITLE_MAX)),
+                None => chasm_model::UNTITLED.to_owned(),
+            },
+        )
+        .collect();
+    let cells = |s: &str| unicode_width::UnicodeWidthStr::width(s);
+    let pad = |s: &str, w: usize| format!("{s}{}", " ".repeat(w.saturating_sub(cells(s))));
+    let title_w = titles.iter().map(|t| cells(t)).max().unwrap_or(0);
+    let status_w = lines.iter().map(|l| cells(&l.status)).max().unwrap_or(0);
+    lines
+        .iter()
+        .zip(&titles)
+        .map(|(l, title)| {
+            let you = if l.you { "  (you)" } else { "" };
+            format!(
+                "  {}  {}  {:>4} ago  {}{you}",
+                pad(title, title_w),
+                pad(&l.status, status_w),
+                l.age,
+                l.address
+            )
+        })
+        .collect()
 }
 
 /// `s` with its control characters escaped.
@@ -767,15 +797,6 @@ fn printable(s: &str) -> String {
             false => c.to_string(),
         })
         .collect()
-}
-
-/// The header an agent's prompt to another starts with, so the receiver
-/// knows who wrote it and how to answer.
-fn header(sender: &str) -> String {
-    format!(
-        "[Message from agent {sender}, sent through chasm. Reply with: \
-         chasm agent send {sender} \"<reply>\"]\n\n"
-    )
 }
 
 /// Sends `text` to `agent`, then with `--wait` waits for the turn it
@@ -793,7 +814,7 @@ fn send(
         bail!("{} is you", agent.address);
     }
     let text = match from {
-        Some(from) => header(&ctx.agents.name(from)) + text,
+        Some(from) => chasm_model::agent_message_header(&ctx.agents.name(from)) + text,
         None => text.to_owned(),
     };
     let live = ctx.live(agent.id())?;
@@ -1377,7 +1398,7 @@ fn new_worktree(
 ) -> Result<ExitCode> {
     let from = me();
     let text = match from {
-        Some(from) => header(&ctx.agents.name(from)) + text,
+        Some(from) => chasm_model::agent_message_header(&ctx.agents.name(from)) + text,
         None => text.to_owned(),
     };
     let id = chasm_client::new_action_id();
@@ -1488,5 +1509,31 @@ mod tests {
         assert_eq!(parse_duration("0"), Ok(Duration::ZERO));
         assert!(parse_duration("1d").is_err());
         assert!(parse_duration("m").is_err());
+    }
+
+    #[test]
+    fn the_list_leads_with_titles_and_names_no_session_by_its_id() {
+        let line = |title: Option<&str>, address: &str, you| Line {
+            title: title.map(Into::into),
+            status: "idle".into(),
+            age: "2m".into(),
+            address: address.into(),
+            you,
+        };
+        let table = table(&[
+            line(Some("fix the\nthing"), "acme/main", false),
+            line(None, "01kc22ddhy", true),
+            line(Some("  "), "acme/x", false),
+            line(Some("修复"), "acme/y", false),
+        ]);
+        assert_eq!(
+            table,
+            [
+                "  fix the…     idle    2m ago  acme/main",
+                "  New session  idle    2m ago  01kc22ddhy  (you)",
+                "  New session  idle    2m ago  acme/x",
+                "  修复         idle    2m ago  acme/y",
+            ]
+        );
     }
 }

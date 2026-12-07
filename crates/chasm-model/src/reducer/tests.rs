@@ -1514,3 +1514,15 @@ fn a_prompt_title_is_its_first_line_cut_short() {
         "y".repeat(120)
     );
 }
+
+#[test]
+fn a_prompt_from_another_agent_is_titled_by_its_message_not_its_header() {
+    let sender = "01JEB6Q8Z3";
+    let text = crate::agent_message_header(sender) + "fix the parser\nthen test";
+    let title = crate::prompt_title(&text).unwrap();
+    assert_eq!(title, "fix the parser");
+    assert_eq!(
+        crate::prompt_title(&crate::agent_message_header(sender)),
+        None
+    );
+}

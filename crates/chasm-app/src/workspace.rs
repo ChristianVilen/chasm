@@ -225,10 +225,7 @@ pub fn tab_name(window: &Window, model: &SidebarModel) -> String {
     }
     let leaves = window.root.leaves();
     if let Some(session) = leaves.iter().find_map(|(_, b)| Selection::from(*b).agent()) {
-        return model.agent(session).map_or_else(
-            || format!("Claude {}", crate::sidebar::model::short_id(session)),
-            |a| a.title.clone(),
-        );
+        return crate::sidebar::model::agent_name(model.agent(session));
     }
     let terminal = window
         .root
@@ -758,7 +755,7 @@ mod tests {
         // The Index hasn't named it yet.
         assert_eq!(
             tab_name(&a.windows[0], &model),
-            format!("Claude {}", crate::sidebar::model::short_id(session(1)))
+            crate::sidebar::model::UNTITLED
         );
         a.windows[0].name = Some("mine".into());
         let tabs = tabs(&a, &model, |_| Mark::None);

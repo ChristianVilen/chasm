@@ -166,14 +166,7 @@ pub fn is_live(status: &SessionStatus) -> bool {
 
 impl AgentRow {
     fn new(s: &SessionSummary) -> Self {
-        let title = match &s.title {
-            Some(t) if !t.trim().is_empty() => t.clone(),
-            _ => format!(
-                "{} {}",
-                crate::harness::short_name(s.harness),
-                short_id(s.id)
-            ),
-        };
+        let title = session_name(s.title.as_deref());
         Self {
             id: s.id,
             harness: s.harness,
@@ -220,14 +213,22 @@ impl AgentRow {
     }
 }
 
-/// The last characters of a session ID, which differ between sessions
-/// started close together (the first ones are its time).
-pub fn short_id(id: SessionId) -> String {
-    let s = id.to_string();
-    s[s.len() - 6..].to_lowercase()
+pub use chasm_model::UNTITLED;
+
+/// A session's name: its title, else [`UNTITLED`].
+pub fn session_name(title: Option<&str>) -> String {
+    match title {
+        Some(t) if !t.trim().is_empty() => t.to_owned(),
+        _ => UNTITLED.to_owned(),
+    }
 }
 
-fn basename(path: &str) -> String {
+/// The name of an agent, `None` while its row hasn't arrived.
+pub fn agent_name(row: Option<&AgentRow>) -> String {
+    row.map_or_else(|| UNTITLED.to_owned(), |a| a.title.clone())
+}
+
+pub fn basename(path: &str) -> String {
     Path::new(path)
         .file_name()
         .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
@@ -851,6 +852,38 @@ pub(crate) mod tests {
         let rows = vec![session(1, "/x", Some("gone"), SessionStatus::Idle {})];
         let model = SidebarModel::build(&rows, canonical);
         assert_eq!(titles(&model.other), [id(1)]);
-        assert_eq!(model.other[0].title, format!("Claude {}", short_id(id(1))));
+        assert_eq!(model.other[0].title, UNTITLED);
+    }
+
+    /// Whether `name` shows any run of `id`'s characters long enough to
+    /// read as an ID.
+    fn shows_id(name: &str, id: SessionId) -> bool {
+        let id = id.to_string().to_lowercase();
+        let name = name.to_lowercase();
+        (0..=id.len() - 4).any(|i| name.contains(&id[i..i + 4]))
+    }
+
+    #[test]
+    fn an_untitled_session_is_never_named_by_its_id() {
+        for n in [1, 7, 42, 99] {
+            for (harness, title) in chasm_protocol::Harness::ALL
+                .into_iter()
+                .flat_map(|h| [None, Some(""), Some("  \n ")].map(|t| (h, t)))
+            {
+                let mut row = session(n, "/x", None, SessionStatus::Idle {});
+                if let Row::Session(s) = &mut row {
+                    s.harness = harness;
+                    s.title = title.map(Into::into);
+                }
+                let model = SidebarModel::build([&row], canonical);
+                let agent = model.agent(id(n)).unwrap();
+                assert_eq!(agent.title, UNTITLED);
+                assert!(!agent.titled);
+                assert!(!shows_id(&agent.title, id(n)));
+            }
+            // Before its row arrives.
+            assert!(!shows_id(&agent_name(None), id(n)));
+        }
+        assert_eq!(session_name(Some("fix the thing")), "fix the thing");
     }
 }

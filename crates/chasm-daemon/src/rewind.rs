@@ -520,7 +520,7 @@ fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, S
                 .title
                 .clone()
                 .or_else(|| live.first_prompt.clone())
-                .unwrap_or(id),
+                .unwrap_or_else(|| chasm_model::UNTITLED.to_owned()),
             busy,
         });
     }

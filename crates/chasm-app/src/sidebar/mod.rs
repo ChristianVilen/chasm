@@ -1729,7 +1729,7 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
         };
     }
     let lifecycle = || match row.status {
-        SessionStatus::New {} => ("New session", style::soft()),
+        SessionStatus::New {} => ("Idle", style::soft()),
         SessionStatus::Idle {} => ("Idle", style::soft()),
         SessionStatus::Working {} => ("Running", style::run()),
         SessionStatus::Blocked {} => ("Waiting", style::soft()),
@@ -1911,10 +1911,7 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
     let cause = row.and_then(|r| r.effective.as_ref().filter(|_| r.needs_attention()));
     // Lines that need nothing from the user recede.
     let recede = cause.is_none() && !selected;
-    let title_text = row.map_or_else(
-        || format!("Claude {}", model::short_id(a.id)),
-        |r| r.title.clone(),
-    );
+    let title_text = model::agent_name(row);
     let group_name = SharedString::from(format!("ag-{}", a.id));
     let can_act = cx.props.can_act && row.is_some();
     // The hover strip covers the line's end; what it covers hides, so

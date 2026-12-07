@@ -1358,10 +1358,7 @@ impl Shell {
 
     /// Snoozes, wakes, settles or restores the session.
     fn focus_act(&mut self, session: SessionId, op: FocusOp, cx: &mut Context<Self>) {
-        let title = self.model.agent(session).map_or_else(
-            || format!("Claude {}", sidebar::model::short_id(session)),
-            |a| a.title.clone(),
-        );
+        let title = sidebar::model::agent_name(self.model.agent(session));
         if op == FocusOp::Restore {
             self.restoring.insert(session);
         }

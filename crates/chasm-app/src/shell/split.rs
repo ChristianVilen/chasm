@@ -1021,10 +1021,7 @@ impl Shell {
     ) -> Div {
         let can_act = self.hub.read(cx).state().can_act();
         let agent = self.model.agent(id);
-        let title = agent.map_or_else(
-            || format!("Session {}", sidebar::model::short_id(id)),
-            |a| a.title.clone(),
-        );
+        let title = sidebar::model::agent_name(agent);
         let (glyph, glyph_color, label, label_color) = sidebar::status_label(agent, self.loaded);
         let sep = || {
             div()

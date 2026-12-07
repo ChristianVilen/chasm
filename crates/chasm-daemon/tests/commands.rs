@@ -1291,11 +1291,44 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     assert!(
         matches!(
             &preview.files,
-            chasm_protocol::RewindFiles::Available { paths, .. }
-                if paths == &[('M', "notes.txt".to_owned())]
+            chasm_protocol::RewindFiles::Available { paths, sharing, .. }
+                if paths == &[('M', "notes.txt".to_owned())] && sharing.is_empty()
         ),
         "{preview:?}"
     );
+
+    // A session there without a prompt yet is named, not shown by its ID.
+    let ActResult::Done {
+        created: Some(Created::Session { session: twin }),
+        ..
+    } = app.act(Action::NewSession {
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        project: None,
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no second session\n{}", live.log());
+    };
+    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
+        session,
+        to: second.clone(),
+    }) else {
+        panic!("no preview");
+    };
+    assert!(
+        matches!(
+            &preview.files,
+            chasm_protocol::RewindFiles::Available { sharing, .. }
+                if sharing == &[chasm_model::UNTITLED.to_owned()]
+        ),
+        "{preview:?}"
+    );
+    // Settled and quiet, it isn't in the way of the rest.
+    let settled = app.act(Action::Settle { session: twin });
+    assert!(matches!(settled, ActResult::Done { .. }), "{settled:?}");
 
     let rewind = chasm_client::new_action_id();
     assert_eq!(
