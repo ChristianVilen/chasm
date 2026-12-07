@@ -144,7 +144,7 @@ pub(crate) fn base(
 /// A private copy of a worktree's index with its untracked files that
 /// aren't ignored added as intent-to-add, so a `git diff` through it
 /// compares a commit or tree with every file of the worktree. Given
-/// `paths`, only untracked files at those paths are added.
+/// `pathspecs`, only untracked files they match are added.
 pub(crate) struct Live {
     scratch: tempfile::TempDir,
     index: std::path::PathBuf,
@@ -154,7 +154,7 @@ impl Live {
     pub(crate) fn new(
         tools: &Tools,
         dir: &Path,
-        paths: &[&str],
+        pathspecs: &[&str],
         deadline: Instant,
     ) -> Result<Self, String> {
         let index = git(
@@ -181,15 +181,8 @@ impl Live {
         // killed git can't leave the worktree's index locked. A full index, so
         // writes go nowhere beside the copy.
         let env = live.env();
-        let mut args = vec![
-            "--literal-pathspecs",
-            "ls-files",
-            "-z",
-            "--others",
-            "--exclude-standard",
-            "--",
-        ];
-        args.extend(paths);
+        let mut args = vec!["ls-files", "-z", "--others", "--exclude-standard", "--"];
+        args.extend(pathspecs);
         let untracked = git(tools, dir, &args, &env, deadline)?;
         // A nested repository is listed as a directory; adding it would make a
         // gitlink that `git diff` can't hash without a commit.

@@ -47,7 +47,9 @@ pub struct ChangedFile {
     pub path: String,
     /// Its path at the start, for a rename or copy.
     pub old_path: Option<String>,
-    /// git's status letter: `A`, `C`, `D`, `M`, `R`, `T`.
+    /// git's status letter: `A`, `C`, `D`, `M`, `R`, `T`. A file that
+    /// became a directory, or the reverse, is `T`, its directory's files
+    /// listed apart.
     pub status: char,
     /// Lines added and deleted; `None` for a binary file.
     pub lines: Option<(u64, u64)>,
@@ -135,6 +137,8 @@ const DIFF: &[&str] = &[
     "--no-textconv",
     "--no-color",
     "--no-relative",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
     "--find-renames",
     "--ignore-submodules=dirty",
     "--submodule=short",
@@ -183,18 +187,19 @@ pub fn patch(
     deadline: Instant,
 ) -> Result<Patch, String> {
     let paths: Vec<&str> = old_path.into_iter().chain([path]).collect();
+    let pathspecs = exact(&paths);
+    let pathspecs: Vec<&str> = pathspecs.iter().map(String::as_str).collect();
     let live = match to {
-        End::Live => Some(Live::new(tools, dir, &paths, deadline)?),
+        End::Live => Some(Live::new(tools, dir, &pathspecs, deadline)?),
         End::Tree(_) => None,
     };
-    let mut args = vec!["--literal-pathspecs"];
-    args.extend(DIFF);
+    let mut args = DIFF.to_vec();
     args.extend(["--unified=3", from]);
     if let End::Tree(to) = to {
         args.push(to);
     }
     args.push("--");
-    args.extend(&paths);
+    args.extend(&pathspecs);
     let env = live.as_ref().map(|l| l.env());
     let out = git_capped(
         tools,
@@ -206,8 +211,25 @@ pub fn patch(
     )?;
     Ok(match out {
         None => Patch::TooLarge,
-        Some(out) => parse_patch(&out),
+        Some(out) => parse_patch(&out, &sections(path, old_path)),
     })
+}
+
+/// Pathspecs matching the files at `paths` and nothing under them: a
+/// pathspec naming a file that is a directory on the other side would
+/// match the directory's files too. A path with another of `paths` under
+/// it keeps its directory, as excluding it would exclude that one; the
+/// sections [`parse_patch`] keeps leave the directory's other files out.
+fn exact(paths: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for path in paths {
+        out.push(format!(":(top,literal){path}"));
+        let under = format!("{path}/");
+        if !paths.iter().any(|p| p.starts_with(&under)) {
+            out.push(format!(":(top,literal,exclude){under}"));
+        }
+    }
+    out
 }
 
 /// Reads `git diff --raw --numstat -z`: every raw record
@@ -274,21 +296,67 @@ fn parse_files(bytes: &[u8]) -> Result<FileList, String> {
     if fields.next().is_some() {
         return Err("diff output has more numstat records than files".into());
     }
+    swapped(&mut list.files);
     Ok(list)
+}
+
+/// Marks `T` a file added or deleted where a directory of the same name
+/// was deleted or added, as git lists the file and the directory's files
+/// apart.
+fn swapped(files: &mut [ChangedFile]) {
+    let mut paths: Vec<&str> = (files.iter())
+        .flat_map(|f| [Some(f.path.as_str()), f.old_path.as_deref()])
+        .flatten()
+        .collect();
+    paths.sort_unstable();
+    let swaps: Vec<bool> = (files.iter())
+        .map(|f| {
+            let under = format!("{}/", f.path);
+            let at = paths.partition_point(|p| *p < under.as_str());
+            matches!(f.status, 'A' | 'D') && paths.get(at).is_some_and(|p| p.starts_with(&under))
+        })
+        .collect();
+    for (file, swap) in files.iter_mut().zip(swaps) {
+        if swap {
+            file.status = 'T';
+        }
+    }
+}
+
+/// The `diff --git` lines of the sections of the file at `path`, at
+/// `old_path` before a rename or copy: the rename's, or the file's on its
+/// own, and a type change's second section.
+fn sections(path: &str, old_path: Option<&str>) -> Vec<String> {
+    let mut out = vec![format!("diff --git a/{path} b/{path}")];
+    if let Some(old) = old_path {
+        out.push(format!("diff --git a/{old} b/{path}"));
+    }
+    out
 }
 
 /// Reads one file's `git diff`: each section's headers, then hunks led by
 /// `@@ -old[,n] +new[,n] @@` and holding as many lines as those counts
-/// say. A file whose type changed has two sections; their hunks follow
-/// each other.
-fn parse_patch(bytes: &[u8]) -> Patch {
+/// say. Only sections whose `diff --git` line is one of `sections` count,
+/// as the pathspecs of a file renamed into or out of a directory of its
+/// name match the directory's other files too; a header git quoted counts.
+/// A file whose type changed has two sections; their hunks follow each
+/// other.
+fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
     let text = String::from_utf8_lossy(bytes);
     let mut hunks: Vec<Hunk> = Vec::new();
     let mut kept = 0;
     // The old and the new lines the open hunk has still to hold.
     let mut left = (0u32, 0u32);
+    let mut wanted = true;
     for line in text.lines() {
         if left == (0, 0) {
+            if line.starts_with("diff --git ") {
+                wanted = line.starts_with("diff --git \"") || sections.iter().any(|s| s == line);
+                continue;
+            }
+            if !wanted {
+                continue;
+            }
             if let Some((old_start, old_lines, new_start, new_lines)) = hunk_header(line) {
                 if kept >= PATCH_LINES {
                     return Patch::Hunks {
@@ -412,7 +480,7 @@ mod tests {
 @@ -1,2 +1,2 @@ fn main\n-old\n+new\n same\n\\ No newline at end of file\n\
 @@ -10 +10,0 @@\n-gone\n";
         assert_eq!(
-            parse_patch(out),
+            parse_patch(out, &sections("f", None)),
             Patch::Hunks {
                 hunks: vec![
                     Hunk {
@@ -435,7 +503,7 @@ mod tests {
     fn an_empty_line_in_a_hunk_is_an_empty_context_line() {
         // As git writes it with `diff.suppressBlankEmpty`.
         let out = b"@@ -1,3 +1,3 @@\n a\n\n-b\n+c\n";
-        let Patch::Hunks { hunks, .. } = parse_patch(out) else {
+        let Patch::Hunks { hunks, .. } = parse_patch(out, &[]) else {
             panic!("hunks expected");
         };
         assert_eq!(hunks[0].lines, [" a", " ", "-b", "+c"]);
@@ -448,7 +516,7 @@ mod tests {
 @@ -1 +0,0 @@\n-target\n\\ No newline at end of file\n\
 diff --git a/l b/l\nnew file mode 100644\n--- /dev/null\n+++ b/l\n\
 @@ -0,0 +1 @@\n+text\n";
-        let Patch::Hunks { hunks, .. } = parse_patch(out) else {
+        let Patch::Hunks { hunks, .. } = parse_patch(out, &sections("l", None)) else {
             panic!("hunks expected");
         };
         let lines: Vec<&str> = hunks
@@ -459,13 +527,31 @@ diff --git a/l b/l\nnew file mode 100644\n--- /dev/null\n+++ b/l\n\
         assert_eq!(lines, ["-target", "+text"]);
     }
 
+    /// Of a file renamed into a directory of its name, its own section
+    /// counts, not those of the directory's other files.
+    #[test]
+    fn only_the_file_s_own_sections_count() {
+        let out = b"diff --git a/config b/config/main\nsimilarity index 90%\n\
+rename from config\nrename to config/main\n--- a/config\n+++ b/config/main\n\
+@@ -1 +1 @@\n-a\n+b\n\
+diff --git a/config/extra b/config/extra\nnew file mode 100644\n--- /dev/null\n\
++++ b/config/extra\n@@ -0,0 +1 @@\n+other\n\
+diff --git a/config/bin b/config/bin\nBinary files /dev/null and b/config/bin differ\n";
+        let Patch::Hunks { hunks, .. } = parse_patch(out, &sections("config/main", Some("config")))
+        else {
+            panic!("hunks expected");
+        };
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].lines, ["-a", "+b"]);
+    }
+
     #[test]
     fn a_patch_without_hunks_is_binary_or_unchanged() {
         let binary = b"diff --git a/b b/b\nindex 1..2 100644\nBinary files a/b and b/b differ\n";
-        assert_eq!(parse_patch(binary), Patch::Binary);
+        assert_eq!(parse_patch(binary, &sections("b", None)), Patch::Binary);
         let mode = b"diff --git a/m b/m\nold mode 100644\nnew mode 100755\n";
-        assert_eq!(parse_patch(mode), Patch::Unchanged);
-        assert_eq!(parse_patch(b""), Patch::Unchanged);
+        assert_eq!(parse_patch(mode, &sections("m", None)), Patch::Unchanged);
+        assert_eq!(parse_patch(b"", &[]), Patch::Unchanged);
     }
 
     #[test]
@@ -474,14 +560,14 @@ diff --git a/l b/l\nnew file mode 100644\n--- /dev/null\n+++ b/l\n\
         for _ in 0..PATCH_LINES + 5 {
             out.push_str("+x\n");
         }
-        let Patch::Hunks { hunks, truncated } = parse_patch(out.as_bytes()) else {
+        let Patch::Hunks { hunks, truncated } = parse_patch(out.as_bytes(), &[]) else {
             panic!("hunks expected");
         };
         assert!(truncated);
         assert_eq!(hunks[0].lines.len(), PATCH_LINES);
 
         let long = format!("@@ -1 +1 @@\n+{}\n", "é".repeat(LINE_CHARS * 2));
-        let Patch::Hunks { hunks, .. } = parse_patch(long.as_bytes()) else {
+        let Patch::Hunks { hunks, .. } = parse_patch(long.as_bytes(), &[]) else {
             panic!("hunks expected");
         };
         let line = &hunks[0].lines[0];

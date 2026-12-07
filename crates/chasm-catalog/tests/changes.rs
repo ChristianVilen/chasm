@@ -301,3 +301,92 @@ fn a_file_past_the_patch_cap_is_too_large_and_the_rest_still_list() {
     assert_eq!(patch("big.txt"), Patch::TooLarge);
     assert!(matches!(patch("small.txt"), Patch::Hunks { .. }));
 }
+
+/// A file that became a directory, or a directory that became a file, is
+/// one type change whose patch holds only the file, live or between
+/// trees; the directory's files list and read apart.
+#[test]
+fn a_file_swapped_with_a_directory_is_a_type_change_of_the_file_alone() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    write(&repo.join("config"), "setting\n");
+    std::fs::create_dir(repo.join("dir")).unwrap();
+    write(&repo.join("dir/inner"), "inner\n");
+    let before = tree(&sandbox, &repo);
+    std::fs::remove_file(repo.join("config")).unwrap();
+    std::fs::create_dir(repo.join("config")).unwrap();
+    write(&repo.join("config/a"), "child\n");
+    std::fs::remove_dir_all(repo.join("dir")).unwrap();
+    write(&repo.join("dir"), "now a file\n");
+    // A sibling sorting between the file and its directory's files.
+    write(&repo.join("config.txt"), "sibling\n");
+    let after = tree(&sandbox, &repo);
+
+    for to in [End::Live, End::Tree(after)] {
+        let list = changes::files(&sandbox.tools, &repo, &before, &to, deadline()).unwrap();
+        assert_eq!(
+            names(&list.files),
+            [
+                ('T', "config"),
+                ('A', "config.txt"),
+                ('A', "config/a"),
+                ('T', "dir"),
+                ('D', "dir/inner"),
+            ],
+            "{to:?}"
+        );
+        let lines = |path: &str| -> Vec<String> {
+            let patch = changes::patch(&sandbox.tools, &repo, &before, &to, path, None, deadline());
+            hunks(patch.unwrap())
+                .into_iter()
+                .flat_map(|h| h.lines)
+                .collect()
+        };
+        assert_eq!(lines("config"), ["-setting"], "{to:?}");
+        assert_eq!(lines("dir"), ["+now a file"], "{to:?}");
+        assert_eq!(lines("config/a"), ["+child"], "{to:?}");
+    }
+}
+
+/// A file renamed into a directory of its own name shows its own patch,
+/// not those of the directory's other files.
+#[test]
+fn a_file_renamed_into_a_directory_of_its_name_has_its_own_patch() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let text: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    write(&repo.join("config"), &text);
+    let before = tree(&sandbox, &repo);
+    std::fs::remove_file(repo.join("config")).unwrap();
+    std::fs::create_dir(repo.join("config")).unwrap();
+    write(
+        &repo.join("config/main"),
+        &text.replace("line 1\n", "first\n"),
+    );
+    write(&repo.join("config/extra"), "other\n");
+    let after = tree(&sandbox, &repo);
+
+    for to in [End::Live, End::Tree(after)] {
+        let list = changes::files(&sandbox.tools, &repo, &before, &to, deadline()).unwrap();
+        let renamed = (list.files.iter())
+            .find(|f| f.path == "config/main")
+            .expect("listed");
+        assert_eq!(renamed.old_path.as_deref(), Some("config"), "{to:?}");
+        let patch = changes::patch(
+            &sandbox.tools,
+            &repo,
+            &before,
+            &to,
+            "config/main",
+            Some("config"),
+            deadline(),
+        );
+        let lines: Vec<String> = hunks(patch.unwrap())
+            .into_iter()
+            .flat_map(|h| h.lines)
+            .filter(|l| !l.starts_with(' '))
+            .collect();
+        assert_eq!(lines, ["-line 1", "+first"], "{to:?}");
+    }
+}
+
