@@ -1477,11 +1477,8 @@ impl Shell {
                                 this.pending_sheet = Some(PendingSheet::Remove(worktree));
                             }
                         }
-                        menu::Pick::RecentlyRemoved => {
-                            if let Some(MenuTarget::Worktree(worktree)) = target {
-                                this.pending_sheet =
-                                    Some(PendingSheet::RecentlyRemoved(worktree.project));
-                            }
+                        menu::Pick::RecentlyRemoved(project) => {
+                            this.pending_sheet = Some(PendingSheet::RecentlyRemoved(project));
                         }
                         menu::Pick::NewAgent(project) => {
                             if let Some(worktree) = this.main_worktree(&project) {
@@ -1807,11 +1804,11 @@ impl Shell {
                 RemoveEvent::Removed { name, kept } => {
                     this.notice = Some(match kept {
                         Some(kept) => format!(
-                            "Removed {name}, but {kept}. Restore it from Recently removed in a \
-                             worktree's menu."
+                            "Removed {name}, but {kept}. Restore it from Recently removed in its \
+                             project's menu."
                         ),
                         None => format!(
-                            "Removed {name}. Restore it from Recently removed in a worktree's menu."
+                            "Removed {name}. Restore it from Recently removed in its project's menu."
                         ),
                     });
                 }

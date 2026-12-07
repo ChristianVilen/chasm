@@ -37,8 +37,8 @@ pub enum Pick {
     OpenIn(OpenIn),
     /// Asks to remove the menu's worktree.
     RemoveWorktree,
-    /// Lists the removed worktrees of the menu's worktree's project.
-    RecentlyRemoved,
+    /// Lists the project's removed worktrees.
+    RecentlyRemoved(ProjectId),
     /// Starts an agent in the project's main worktree.
     NewAgent(ProjectId),
     /// Opens a shell in the project's main worktree.
@@ -375,7 +375,6 @@ pub fn worktree_menu(path: &str, main: bool) -> Vec<MenuItem<Pick>> {
         } else {
             item("Remove worktree…", None, Some(Pick::RemoveWorktree))
         },
-        item("Recently removed…", None, Some(Pick::RecentlyRemoved)),
     ]
 }
 
@@ -433,7 +432,8 @@ pub enum FocusItem {
 }
 
 /// A project's menu: start an agent or a shell in its main worktree,
-/// focus on it or show every project, and close it.
+/// list its removed worktrees, focus on it or show every project, and
+/// close it.
 pub fn project_menu(
     id: &ProjectId,
     name: &str,
@@ -450,6 +450,12 @@ pub fn project_menu(
         heading(name.to_owned()),
         entry("New agent", None, Pick::NewAgent(id.clone())),
         entry("New shell", None, Pick::NewShell(id.clone())),
+        // The sheet fetches the list itself and says when it can't.
+        item(
+            "Recently removed…",
+            None,
+            Some(Pick::RecentlyRemoved(id.clone())),
+        ),
         separator(),
         match focus {
             FocusItem::Unfocus => item(
@@ -799,6 +805,37 @@ mod tests {
             Some(("Show all projects".into(), true, Some(Pick::Focus(None))))
         );
         assert_eq!(focus(FocusItem::Unavailable).map(|f| f.1), Some(false));
+    }
+
+    #[test]
+    fn recently_removed_is_on_the_project_not_its_worktrees() {
+        let id = ProjectId("p".into());
+        let closing = super::super::close::Closing::default();
+        let project = |can_act| project_menu(&id, "acme", &closing, can_act, FocusItem::Focus);
+        assert_eq!(
+            shown(&project(true)),
+            [
+                "New agent",
+                "New shell",
+                "Recently removed…",
+                "Focus on this project (⌃F F)",
+                "-Close project (nothing to close)",
+            ]
+        );
+        let removed = |items: Vec<MenuItem<Pick>>| {
+            (items.into_iter())
+                .find(|i| i.label.as_ref() == "Recently removed…")
+                .map(|i| (i.enabled, i.action))
+        };
+        assert_eq!(
+            removed(project(true)),
+            Some((true, Some(Pick::RecentlyRemoved(id.clone()))))
+        );
+        assert_eq!(removed(project(false)).map(|r| r.0), Some(true));
+        assert_eq!(
+            shown(&worktree_menu("/src/acme__worktrees/fix", false)),
+            ["Open in editor", "Reveal in Finder", "Remove worktree…"]
+        );
     }
 
     #[test]
