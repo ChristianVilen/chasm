@@ -431,6 +431,7 @@ mod tests {
                 row: 0,
                 shape: CursorShape::Block,
                 visible: true,
+                blinking: false,
             },
             alt_screen: false,
             history_len: 0,

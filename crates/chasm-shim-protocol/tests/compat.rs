@@ -119,6 +119,7 @@ fn older_peer_ignores_added_field_nested_in_frame() {
             row: 0,
             shape: CursorShape::Block,
             visible: true,
+            blinking: false,
         },
         alt_screen: false,
         history_len: 0,

@@ -95,6 +95,10 @@ pub struct AppConfig {
     pub editor: Option<String>,
     /// `ui.text_size`, the app's text size before ⌘= and ⌘- change it.
     pub text_size: u8,
+    /// `terminal.cursor_blink`, whether a focused terminal's cursor blinks
+    /// when its program hasn't asked for a blinking one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cursor_blink: bool,
     /// `keys`, `popups` and `popup_sizes`.
     pub interaction: Box<Interaction>,
     /// The file's problems as of its last reading, for the app to show.

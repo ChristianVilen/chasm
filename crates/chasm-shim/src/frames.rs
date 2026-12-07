@@ -18,11 +18,11 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell as TermCell, Flags, Hyperlink as TermHyperlink};
 use alacritty_terminal::vte::ansi::{self, CursorShape as TermCursorShape};
-use compact_str::CompactString;
 use chasm_shim_protocol::{
     Cell, Color, Cursor, CursorShape, DefaultColors, Event, Features, Frame, Hyperlink, MAX_CELLS,
     Modes, NamedColor, Rgb, Row, RowShift, Width, packed,
 };
+use compact_str::CompactString;
 
 use crate::vt::Core;
 
@@ -359,6 +359,7 @@ impl Snapshot {
             },
             visible: term.mode().contains(TermMode::SHOW_CURSOR)
                 && style.shape != TermCursorShape::Hidden,
+            blinking: style.blinking,
         };
         let colors = term.colors();
         let rgb = |c: ansi::Rgb| Rgb {
@@ -1416,6 +1417,23 @@ mod tests {
         assert_eq!(screen.row_text(2), "   X");
         // Leaving the alternate screen restores the main screen's flags.
         assert_eq!(probe(&core)[0], b"\x1b");
+    }
+
+    #[test]
+    fn a_blinking_cursor_asked_for_reaches_viewers() {
+        let mut core = Core::new(10, 2);
+        let mut frames = ClientFrames::new(Features::EMPTY);
+        let full = frames.frame(&Snapshot::of(&mut core), || 1).unwrap();
+        assert!(!full.cursor.blinking);
+        // DECSCUSR 5, a blinking bar, alone sends a frame.
+        core.feed(b"\x1b[5 q", &mut Vec::new());
+        let delta = frames.frame(&Snapshot::of(&mut core), || 1).unwrap();
+        assert_eq!(delta.cursor.shape, CursorShape::Beam);
+        assert!(delta.cursor.blinking);
+        // DECSCUSR 6, a steady bar.
+        core.feed(b"\x1b[6 q", &mut Vec::new());
+        let delta = frames.frame(&Snapshot::of(&mut core), || 1).unwrap();
+        assert!(!delta.cursor.blinking);
     }
 
     #[test]

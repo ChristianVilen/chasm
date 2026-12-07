@@ -676,6 +676,9 @@ pub struct Cursor {
     pub row: u16,
     pub shape: CursorShape,
     pub visible: bool,
+    /// The program asked for a blinking cursor (DECSCUSR or DEC mode 12).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blinking: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

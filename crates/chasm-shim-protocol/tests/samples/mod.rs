@@ -180,6 +180,7 @@ pub fn events() -> Vec<Event> {
             row: 23,
             shape: CursorShape::Beam,
             visible: true,
+            blinking: false,
         },
         alt_screen: true,
         history_len: 10_000,
@@ -258,6 +259,7 @@ pub fn events() -> Vec<Event> {
             cursor: Cursor {
                 shape: CursorShape::HollowBlock,
                 visible: false,
+                blinking: false,
                 ..frame.cursor
             },
             modes: Some(Modes::default()),

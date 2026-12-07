@@ -69,6 +69,13 @@ pub enum TerminalPaneEvent {
 /// device pixels.
 type Size = (u16, u16, u16, u16);
 
+/// Whether a focused terminal's cursor blinks when its program hasn't
+/// asked for a blinking one; it doesn't, without this global.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CursorBlink(pub bool);
+
+impl gpui::Global for CursorBlink {}
+
 /// A live view of one terminal run.
 pub struct TerminalPane {
     paths: ChannelPaths,
@@ -84,7 +91,8 @@ pub struct TerminalPane {
     /// Whether the pane has focus in an active window, as last told to
     /// the viewer.
     focused: bool,
-    /// A focused block cursor's blink is in its off phase: drawn hollow.
+    /// A focused cursor's blink is in its off phase: a block drawn
+    /// hollow, another shape not drawn.
     blink_off: bool,
     _blink: Option<Task<()>>,
     keyboard: Keyboard,
@@ -299,8 +307,16 @@ impl TerminalPane {
         }
     }
 
-    /// Shows the cursor solid, then blinks it while the pane has the
-    /// keyboard: half of `TERMINAL_BLINK` solid, half hollow.
+    /// Whether the cursor blinks: when [`CursorBlink`] says so, or its
+    /// program asked for a blinking one.
+    fn blinks(&self, cx: &gpui::App) -> bool {
+        cx.try_global::<CursorBlink>().is_some_and(|b| b.0)
+            || (self.view.read(cx).screen()).is_some_and(|s| s.cursor.blinking)
+    }
+
+    /// Shows the cursor solid, then, while the pane has the keyboard,
+    /// blinks it if it [blinks](Self::blinks): half of `TERMINAL_BLINK`
+    /// on, half off.
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_off = false;
         if !self.focused || self.parked || cx.reduce_motion() {
@@ -312,11 +328,13 @@ impl TerminalPane {
             loop {
                 cx.background_executor().timer(half).await;
                 // It stops, solid, while no program is attached; typing
-                // starts it again.
+                // starts it again. Asked for or not as it runs, it keeps
+                // time to blink once it is.
                 let blinking = this.update(cx, |pane, cx| {
                     let ready = matches!(pane.status, Status::Ready(_));
-                    if ready || pane.blink_off {
-                        pane.blink_off = ready && !pane.blink_off;
+                    let blinks = ready && pane.blinks(cx);
+                    if blinks || pane.blink_off {
+                        pane.blink_off = blinks && !pane.blink_off;
                         cx.notify();
                     }
                     ready

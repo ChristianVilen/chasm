@@ -814,6 +814,8 @@ impl Shell {
         if let Some(config) = &view.config {
             self.config_dismissed.read(&config.diagnostics);
         }
+        let blink =
+            chasm_terminal_view::CursorBlink(view.config.as_ref().is_some_and(|c| c.cursor_blink));
         let interaction = (view.config.as_ref())
             .map(|c| (*c.interaction).clone())
             .unwrap_or_default();
@@ -873,6 +875,9 @@ impl Shell {
         self.workspace_loaded = true;
         self.save_ui_state(cx);
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
+        if cx.try_global::<chasm_terminal_view::CursorBlink>() != Some(&blink) {
+            cx.set_global(blink);
+        }
         if let Some(interaction) = new_keys {
             self.keymap = Keymap::new(&interaction);
             self.interaction = interaction;

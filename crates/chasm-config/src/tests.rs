@@ -35,7 +35,7 @@ fn every_key_is_read() {
         "editor: zed --new-window\n\
          project_roots: [/a]\n\
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
-         terminal:\n  shell: /bin/sh\n  scrollback: 500\n\
+         terminal:\n  shell: /bin/sh\n  scrollback: 500\n  cursor_blink: true\n\
          worktree:\n  hook_timeout: 2m\n\
          ui:\n  text_size: 17\n",
     );
@@ -45,6 +45,7 @@ fn every_key_is_read() {
     assert_eq!(c.retention.prune_every, Duration::from_secs(45));
     assert_eq!(c.terminal.shell.as_deref(), Some(Path::new("/bin/sh")));
     assert_eq!(c.terminal.scrollback, Some(500));
+    assert!(c.terminal.cursor_blink);
     assert_eq!(c.worktree.hook_timeout, Duration::from_secs(120));
     assert_eq!(c.ui.text_size, 17);
 }
@@ -84,6 +85,10 @@ fn wrong_values_of_each_kind_are_errors() {
         (
             "terminal: { scrollback: -1 }",
             "terminal.scrollback: expected a number of lines, not \"-1\"",
+        ),
+        (
+            "terminal: { cursor_blink: yes }",
+            "terminal.cursor_blink: expected true or false, not \"yes\"",
         ),
         (
             "terminal: { shell: sh }",

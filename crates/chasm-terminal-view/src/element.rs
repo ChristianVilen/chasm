@@ -45,7 +45,8 @@ impl TerminalElement {
         }
     }
 
-    /// Draws a focused block cursor hollow, as in a blink's off phase.
+    /// Draws a focused cursor in a blink's off phase: a block hollow,
+    /// another shape not at all.
     pub fn blink_off(mut self, off: bool) -> Self {
         self.blink_off = off;
         self
@@ -335,7 +336,8 @@ struct PaintedCursor {
 
 /// The cursor, if it's shown. It's the theme's cursor colour, unless the
 /// cell under it already has that background: then the cell's colours
-/// swap. Unfocused, or a block in its blink's off phase, it's hollow.
+/// swap. Unfocused, or a block in its blink's off phase, it's hollow;
+/// another shape in its off phase isn't shown.
 fn cursor(view: &TerminalView, focused: bool, blink_off: bool) -> Option<PaintedCursor> {
     let screen = view.screen()?;
     let cursor = screen.cursor;
@@ -355,6 +357,7 @@ fn cursor(view: &TerminalView, focused: bool, blink_off: bool) -> Option<Painted
     let shape = match cursor.shape {
         _ if !focused => CursorShape::HollowBlock,
         CursorShape::Block if blink_off => CursorShape::HollowBlock,
+        _ if blink_off => return None,
         shape => shape,
     };
     let theme = &view.effective_theme();

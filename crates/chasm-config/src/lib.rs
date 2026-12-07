@@ -92,7 +92,8 @@ pub struct Retention {
     pub prune_every: Duration,
 }
 
-/// `terminal`: terminals started from then on.
+/// `terminal`: terminals started from then on, and how every terminal
+/// draws its cursor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Terminal {
     /// `terminal.shell`: the shell terminals run, an absolute path to an
@@ -102,6 +103,10 @@ pub struct Terminal {
     /// keeps, 0 for none, up to the terminal's limit. Default: the
     /// terminal's own.
     pub scrollback: Option<usize>,
+    /// `terminal.cursor_blink`: whether a focused terminal's cursor blinks.
+    /// A program can still ask for a blinking cursor when it is off, as
+    /// shells and editors do through DECSCUSR. Default false.
+    pub cursor_blink: bool,
 }
 
 /// `worktree`: chasm's own worktree settings. How worktrees are made is
@@ -142,6 +147,7 @@ impl Default for Config {
             terminal: Terminal {
                 shell: None,
                 scrollback: None,
+                cursor_blink: false,
             },
             worktree: Worktree {
                 hook_timeout: Duration::from_secs(10 * 60),
@@ -399,6 +405,15 @@ const KEYS: &[Key] = &[
         default: "the terminal's own",
     },
     Key {
+        path: "terminal.cursor_blink",
+        set: |c, n, _| {
+            c.terminal.cursor_blink = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.terminal.cursor_blink.to_string()),
+        default: "",
+    },
+    Key {
         path: "worktree.hook_timeout",
         set: |c, n, _| {
             c.worktree.hook_timeout = duration(n)?;
@@ -564,6 +579,15 @@ fn duration(node: &Node) -> Result<Duration, String> {
         return Err("must be longer than 0".to_owned());
     }
     Ok(duration)
+}
+
+fn boolean(node: &Node) -> Result<bool, String> {
+    let text = scalar(node, "true or false")?;
+    match text.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("expected true or false, not {text:?}")),
+    }
 }
 
 fn lines(node: &Node) -> Result<usize, String> {
