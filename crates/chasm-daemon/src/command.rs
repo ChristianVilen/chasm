@@ -996,6 +996,14 @@ fn decide(
                     draft_rev: None,
                 }
             }
+            // A removal that ended since it was prepared took its
+            // directory; one still running is fenced above.
+            Ok((_, cwd)) if !Path::new(&cwd).is_dir() => rejected(match fork_tip {
+                Some(_) => Rejection::CannotFork {
+                    reason: format!("{cwd} is gone"),
+                },
+                None => Rejection::NotFound {},
+            }),
             Ok((session, cwd)) => {
                 insert_session(tx, session, &cwd, *harness, *ask_approvals, now)?;
                 if let (Some(native), Some(tip)) = (resume, &fork_tip) {
@@ -2448,44 +2456,69 @@ mod tests {
     fn a_fork_prepared_before_its_directory_was_removed_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
-        let (source, fork) = (
-            SessionId(ulid::Ulid::generate()),
-            SessionId(ulid::Ulid::generate()),
-        );
+        let source = SessionId(ulid::Ulid::generate());
         // A removal that finished after the fork was prepared took its
         // directory, and its row: no fence is up.
         let gone = dir.path().join("worktree").to_string_lossy().into_owned();
-        let prepared = Prepared {
-            allocated: Some(Ok((fork, gone.clone()))),
-            fork: Some(crate::fork::Fork {
-                cwd: gone.clone(),
-                harness: Harness::Claude,
-                ask_approvals: false,
-                provider: "p".into(),
-                resume_at: "m".into(),
-                items: Vec::new(),
-            }),
-            ..Prepared::default()
-        };
-        let result = decide(
-            &db,
-            &State::default(),
-            ActionId(ulid::Ulid::generate()),
-            &Action::ForkSession {
+        let chat = (
+            Action::ForkSession {
                 session: source,
                 at: chasm_model::ItemId::message_block(chasm_model::RunSeq(1), "m", 0),
             },
-            None,
-            prepared,
-            &mut Effects::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            result,
-            rejected(Rejection::CannotFork {
-                reason: format!("{gone} is gone")
-            })
+            Prepared {
+                fork: Some(crate::fork::Fork {
+                    cwd: gone.clone(),
+                    harness: Harness::Claude,
+                    ask_approvals: false,
+                    provider: "p".into(),
+                    resume_at: "m".into(),
+                    items: Vec::new(),
+                }),
+                ..Prepared::default()
+            },
         );
+        // History's Fork.
+        let history = (
+            Action::NewSession {
+                harness: Harness::Claude,
+                cwd: gone.clone(),
+                project: None,
+                resume: Some("p".into()),
+                fork: true,
+                ask_approvals: false,
+            },
+            Prepared {
+                fork_tip: Some(crate::fork::Past {
+                    resume_at: "m".into(),
+                    model: None,
+                    mode: None,
+                }),
+                ..Prepared::default()
+            },
+        );
+        for (action, prepared) in [chat, history] {
+            let prepared = Prepared {
+                allocated: Some(Ok((SessionId(ulid::Ulid::generate()), gone.clone()))),
+                ..prepared
+            };
+            let result = decide(
+                &db,
+                &State::default(),
+                ActionId(ulid::Ulid::generate()),
+                &action,
+                None,
+                prepared,
+                &mut Effects::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                result,
+                rejected(Rejection::CannotFork {
+                    reason: format!("{gone} is gone")
+                }),
+                "{action:?}"
+            );
+        }
         let sessions: i64 = db
             .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
             .unwrap();
