@@ -900,13 +900,19 @@ fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unres
     };
     // A copy kept by an attempt cut short holds the only files found
     // first, which may be changed already: a failure keeps it, and the
-    // step. A worktree gone has nothing to put back.
-    let (tools, found) = match crate::worktree::tools() {
-        Ok(tools) if step.top.exists() => {
+    // step, so whether there is one is known before anything else. A
+    // worktree gone has nothing to put back.
+    let there = step
+        .top
+        .try_exists()
+        .map_err(|e| unfinished(e.to_string()))?;
+    let (tools, found) = match there {
+        true => {
+            let tools = crate::worktree::tools().map_err(unfinished)?;
             let found = checkpoint::load(&tools, &step.top, &step.keep).map_err(unfinished)?;
             (Ok(tools), found)
         }
-        other => (other, None),
+        false => (crate::worktree::tools(), None),
     };
     let had_copy = found.is_some();
     let as_were = |e: String| match had_copy {
@@ -919,9 +925,19 @@ fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unres
     }
     crate::kill_point("rewind-files");
     let tools = tools.map_err(as_were)?;
-    let target = checkpoint::load(&tools, &step.top, &step.target)
-        .map_err(as_were)?
-        .ok_or_else(|| as_were("the checkpoint before that prompt was deleted".into()))?;
+    let Some(target) = checkpoint::load(&tools, &step.top, &step.target).map_err(as_were)? else {
+        let gone = "the checkpoint before that prompt was deleted";
+        // An attempt cut short may have changed the files: they go back
+        // to the copy, or the step would wait on a checkpoint that won't
+        // come back.
+        return Err(match &found {
+            Some(found) => match checkpoint::put_back(&tools, &step.top, found) {
+                Ok(()) => Unrestored::AsWere(format!("{gone}; the files are as they were")),
+                Err(e) => unfinished(format!("{gone}, and the files found can't go back: {e}")),
+            },
+            None => as_were(gone.into()),
+        });
+    };
     // Counted before anything changes: from the copy, which holds the
     // files found first, or else from the files.
     let paths = match &found {

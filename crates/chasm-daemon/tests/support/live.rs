@@ -24,6 +24,8 @@ pub struct Live {
     pub chasmd: Option<Child>,
     /// Set in chasmd's environment besides the harness's own.
     pub vars: Vec<(&'static str, &'static str)>,
+    /// Variables whose values aren't UTF-8.
+    pub os_vars: Vec<(&'static str, std::ffi::OsString)>,
     /// The wrapper chasmd starts as agy, running fake-agy on the scripts in
     /// `fake/agy`, if [`Live::agy`] made one.
     pub agy: Option<PathBuf>,
@@ -103,6 +105,7 @@ impl Live {
             claude,
             chasmd: None,
             vars: vars.to_vec(),
+            os_vars: Vec::new(),
             agy: None,
             pi: None,
             codex: None,
@@ -254,6 +257,7 @@ impl Live {
             ("CLAUDE_CONFIG_DIR", self.fake.path().as_os_str()),
         ];
         vars.extend(self.vars.iter().map(|(k, v)| (*k, OsStr::new(v))));
+        vars.extend(self.os_vars.iter().map(|(k, v)| (*k, v.as_os_str())));
         if let Some(agy) = &self.agy {
             vars.push((chasm_agy::launch::BIN_ENV, agy.as_os_str()));
         }

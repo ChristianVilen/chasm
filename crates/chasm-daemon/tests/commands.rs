@@ -2049,6 +2049,93 @@ fn a_rewind_cut_short_keeps_the_files_it_found_while_it_cannot_finish() {
     assert_eq!(r.notes(), "third");
 }
 
+/// A chasmd that can't run git doesn't take a rewind cut short for one
+/// that never changed the files: the copy of the files it found stays,
+/// and the next start finishes it.
+#[test]
+fn a_rewind_cut_short_stays_while_git_cant_run() {
+    use std::os::unix::ffi::OsStringExt;
+    let mut r = Rewinding::new(three_turns, &[("CHASM_TEST_KILL_AT", "rewind-restored")]);
+    let rewind = chasm_client::new_action_id();
+    let action = Action::Rewind {
+        session: r.session,
+        to: r.prompt("second"),
+        files: true,
+    };
+    r.app.client.act_with_id(rewind, action);
+    // A variable git's environment can't carry.
+    r.live
+        .os_vars
+        .push(("LC_CHASM_TEST", std::ffi::OsString::from_vec(vec![0xff])));
+    r.restart();
+    wait_until("the rewind to be tried", || {
+        r.live.log().contains("tried again when chasmd starts again")
+    });
+    assert_eq!(r.steps(), 1);
+    let kept = format!("refs/chasm/checkpoints/{}/undo-{rewind}", r.id);
+    git(&r.cwd, &["rev-parse", "--verify", "-q", &kept]);
+    r.live.os_vars.clear();
+    r.live.kill9();
+    r.live.start();
+    wait_until("the rewind to finish", || r.steps() == 0);
+    assert_eq!(
+        r.rewound(),
+        [(
+            "second".to_owned(),
+            chasm_model::RewoundFiles::Restored { paths: 1 }
+        )]
+    );
+    assert_eq!(r.notes(), "first");
+}
+
+/// A rewind cut short whose checkpoint was deleted since puts the files
+/// it found back and ends, rather than holding the worktree for a
+/// checkpoint that won't come back.
+#[test]
+fn a_rewind_cut_short_without_its_checkpoint_puts_the_files_back() {
+    let mut r = Rewinding::new(three_turns, &[("CHASM_TEST_KILL_AT", "rewind-restored")]);
+    let rewind = chasm_client::new_action_id();
+    let action = Action::Rewind {
+        session: r.session,
+        to: r.prompt("second"),
+        files: true,
+    };
+    r.app.client.act_with_id(rewind, action);
+    r.restart_with(|r| {
+        assert_eq!(r.notes(), "first");
+        let out = std::process::Command::new("git")
+            .current_dir(&r.cwd)
+            .args(["for-each-ref", "--format=%(refname)"])
+            .arg(format!("refs/chasm/checkpoints/{}/", r.id))
+            .output()
+            .unwrap();
+        for name in String::from_utf8(out.stdout).unwrap().lines() {
+            if !name.contains("/undo-") {
+                git(&r.cwd, &["update-ref", "-d", name]);
+            }
+        }
+    });
+    wait_until("the rewind to end", || r.steps() == 0);
+    assert!(
+        matches!(
+            &r.rewound()[..],
+            [(_, chasm_model::RewoundFiles::Failed { .. })]
+        ),
+        "{:?}",
+        r.rewound()
+    );
+    assert_eq!(r.notes(), "third");
+    let kept = format!("refs/chasm/checkpoints/{}/undo-{rewind}", r.id);
+    wait_until("the copy to go", || {
+        !std::process::Command::new("git")
+            .current_dir(&r.cwd)
+            .args(["rev-parse", "--verify", "-q", &kept])
+            .status()
+            .unwrap()
+            .success()
+    });
+}
+
 /// A rewind or an undo doesn't put files back in a worktree a setup runs
 /// in: its hook would write between the copy of the files and their
 /// restore.
