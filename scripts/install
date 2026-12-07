@@ -11,8 +11,9 @@ Usage: scripts/install [--channel CHANNEL] [--dest DIR] [--bin-dir DIR]
                        [--bin-dir DIR]
 
 Builds the release bundle with scripts/package straight into DIR, which
-replaces an installed one in one rename, so running sessions keep going.
-Then, with the installed bundle's chasm, it installs or refreshes the
+replaces an installed one in one rename, so running sessions keep going,
+and registers it with LaunchServices, so Finder and the Dock see its
+current Info.plist and icon. Then, with the installed bundle's chasm, it installs or refreshes the
 channel's LaunchAgent, which restarts chasmd as this build (shims keep
 running), and waits until chasmd has recovered; a chasmd serving the
 channel outside the LaunchAgent is replaced by one under it. Running it
@@ -141,6 +142,10 @@ fi
 package=(--channel "$channel" --out "$dest")
 $build || package+=(--no-build)
 "$root/scripts/package" "${package[@]}" >/dev/null
+# LaunchServices caches a bundle's Info.plist, including its icon; a bundle
+# swapped in at the same path keeps the old entry until it is registered.
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+  -f "$bundle"
 echo "installed $bundle"
 
 # The pid= of `chasm ctl` output on stdin.

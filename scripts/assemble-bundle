@@ -9,8 +9,9 @@ Usage: scripts/assemble-bundle --out PATH.app --id ID --name NAME
                                [--channel CHANNEL] [--version X.Y.Z]
                                [--build N] EXECUTABLE [HELPER...]
 
-Copies EXECUTABLE and the HELPERs into Contents/MacOS of a new bundle next
-to PATH.app, writes its Info.plist, signs it ad hoc (helpers first, then the
+Copies EXECUTABLE and the HELPERs into Contents/MacOS and the chasm icon
+(assets/icon/chasm.icns) into Contents/Resources of a new bundle next to
+PATH.app, writes its Info.plist, signs it ad hoc (helpers first, then the
 bundle, which seals Info.plist and the main executable) and verifies the
 signature. Then it takes PATH.app's place: if PATH.app is a bundle with
 the same ID (anything else there is an error), the two directories are
@@ -83,7 +84,8 @@ staging="$(mktemp -d "$parent/.assemble.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 bundle="$staging/$(basename "$out")"
 contents="$bundle/Contents"
-mkdir -p "$contents/MacOS"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+cp "$(dirname "${BASH_SOURCE[0]}")/../assets/icon/chasm.icns" "$contents/Resources/"
 for file in "${files[@]}"; do
   # A clone on APFS, a copy elsewhere.
   cp -c "$file" "$contents/MacOS/" 2>/dev/null || cp "$file" "$contents/MacOS/"
@@ -104,6 +106,8 @@ cat >"$contents/Info.plist" <<PLIST
   <string>en</string>
   <key>CFBundleExecutable</key>
   <string>$(basename "${files[0]}")</string>
+  <key>CFBundleIconFile</key>
+  <string>chasm</string>
   <key>CFBundleIdentifier</key>
   <string>$id</string>
   <key>CFBundleInfoDictionaryVersion</key>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- chasm app icon: three session rows, each a status dot and a title bar,
+       on the app's dark background. The 824px tile inside the 1024 grid
+       follows the macOS icon template's margin, which leaves room for the
+       drop shadow. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#25272d"/>
+      <stop offset="1" stop-color="#131417"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" filter="url(#shadow)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#3a3d46" stroke-width="3"/>
+  <g stroke-linecap="round" stroke-width="88">
+    <circle cx="272" cy="352" r="56" fill="#6fcf97"/>
+    <line x1="424" y1="352" x2="764" y2="352" stroke="#eceef2"/>
+    <circle cx="272" cy="512" r="56" fill="#f2b155"/>
+    <line x1="424" y1="512" x2="656" y2="512" stroke="#b4b7bf"/>
+    <circle cx="272" cy="672" r="56" fill="#7aa2f7"/>
+    <line x1="424" y1="672" x2="716" y2="672" stroke="#b4b7bf"/>
+  </g>
+</svg>

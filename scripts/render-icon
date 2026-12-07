@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Regenerates assets/icon/chasm.icns from assets/icon/chasm.svg; see usage.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/render-icon
+
+Renders assets/icon/chasm.svg at every size iconutil takes (16 to 512 px at
+1x and 2x) and writes assets/icon/chasm.icns, which is checked in and which
+scripts/assemble-bundle puts in every bundle. Run it after editing the SVG.
+Needs rsvg-convert (`brew install librsvg`); bundling doesn't.
+USAGE
+}
+
+case "${1:-}" in
+  "") ;;
+  -h | --help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+command -v rsvg-convert >/dev/null || {
+  echo "render-icon: needs rsvg-convert (brew install librsvg)" >&2
+  exit 1
+}
+
+icon="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/assets/icon"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+iconset="$work/chasm.iconset"
+mkdir "$iconset"
+for size in 16 32 128 256 512; do
+  rsvg-convert -w "$size" -h "$size" "$icon/chasm.svg" \
+    -o "$iconset/icon_${size}x${size}.png"
+  rsvg-convert -w $((size * 2)) -h $((size * 2)) "$icon/chasm.svg" \
+    -o "$iconset/icon_${size}x${size}@2x.png"
+done
+iconutil -c icns -o "$work/chasm.icns" "$iconset"
+mv "$work/chasm.icns" "$icon/chasm.icns"
+echo "$icon/chasm.icns"
