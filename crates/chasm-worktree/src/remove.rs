@@ -355,7 +355,7 @@ impl RemovePlan {
                     // Everything git would refuse to delete is in the
                     // snapshot, hence --force; a locked worktree still
                     // needs unlocking.
-                    let removed = git::run(
+                    let removed = git::run_leased(
                         tools,
                         &self.main_root,
                         [

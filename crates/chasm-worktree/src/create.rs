@@ -520,7 +520,7 @@ impl CreatePlan {
         match &self.source {
             Source::NewBranch { base, commit } => {
                 (ctx.on_line)(&format!("git worktree add -b {} from {base}", self.branch));
-                git::run(
+                git::run_leased(
                     tools,
                     root,
                     [
@@ -536,7 +536,7 @@ impl CreatePlan {
             }
             Source::Existing => {
                 (ctx.on_line)(&format!("git worktree add {}", self.branch));
-                git::run(
+                git::run_leased(
                     tools,
                     root,
                     [
@@ -551,7 +551,7 @@ impl CreatePlan {
                 reference, head, ..
             } => {
                 (ctx.on_line)(&format!("restoring {reference} as branch {}", self.branch));
-                git::run(
+                git::run_leased(
                     tools,
                     root,
                     [
@@ -588,7 +588,7 @@ impl CreatePlan {
                         ));
                     }
                     (ctx.on_line)(&format!("git worktree add {}", self.branch));
-                    git::run(
+                    git::run_leased(
                         tools,
                         root,
                         [
@@ -599,7 +599,7 @@ impl CreatePlan {
                         ],
                     )?;
                     if behind {
-                        git::run(tools, &self.path, ["merge", "--ff-only", &tracking])?;
+                        git::run_leased(tools, &self.path, ["merge", "--ff-only", &tracking])?;
                         (ctx.on_line)(&format!("up to date with {remote}/{head_ref}"));
                     } else {
                         (ctx.on_line)(&format!(
@@ -612,7 +612,7 @@ impl CreatePlan {
                         "git worktree add -b {} from {remote}/{head_ref}",
                         self.branch
                     ));
-                    git::run(
+                    git::run_leased(
                         tools,
                         root,
                         [
@@ -742,12 +742,12 @@ impl CreatePlan {
         else {
             return Err("only a snapshot is restored".into());
         };
-        git::run(
+        git::run_leased(
             ctx.tools,
             &self.path,
             ["read-tree", "--reset", "-u", work_tree],
         )?;
-        git::run(ctx.tools, &self.path, ["read-tree", index_tree])?;
+        git::run_leased(ctx.tools, &self.path, ["read-tree", index_tree])?;
         (ctx.on_line)("restored the working files and index");
         Ok(())
     }

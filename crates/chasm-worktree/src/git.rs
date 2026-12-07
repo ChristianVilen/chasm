@@ -35,8 +35,9 @@ pub fn lend(fd: RawFd) {
 /// which whoever takes the lock next waits for.
 pub fn leased(tools: &Tools, dir: &Path) -> Command {
     let mut cmd = command(tools, dir);
-    // A daemon git started would hold the lease for good.
-    cmd.args(["-c", "core.fsmonitor=false"]);
+    // A daemon or a detached gc git started would hold the lease long
+    // after the command.
+    cmd.args(["-c", "core.fsmonitor=false", "-c", "gc.auto=0"]);
     if let Some(&fd) = LEASE.get() {
         // SAFETY: fcntl is async-signal-safe, and only clears the
         // close-on-exec flag of the child's copy of `fd`.
@@ -60,6 +61,15 @@ where
     S: AsRef<OsStr>,
 {
     run_with(command(tools, dir), args)
+}
+
+/// [`run`], holding the lease as [`leased`] git does.
+pub fn run_leased<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Vec<u8>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    run_with(leased(tools, dir), args)
 }
 
 /// Runs `cmd` with `args`, as [`run`] does.
@@ -238,8 +248,15 @@ mod tests {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        // chasmd is gone; its git isn't.
-        drop(lent);
+        // chasmd is gone; its git isn't. The lent number stays open, on
+        // /dev/null, as `lend` requires of it for the rest of the process.
+        let null = File::open("/dev/null").unwrap();
+        // SAFETY: replaces the lent descriptor, which `lent` stops owning.
+        assert_ne!(
+            unsafe { libc::dup2(null.as_raw_fd(), lent.as_raw_fd()) },
+            -1
+        );
+        std::mem::forget(lent);
         let taker = File::open(&path).unwrap();
         assert!(matches!(
             taker.try_lock(),
