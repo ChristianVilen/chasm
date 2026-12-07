@@ -175,13 +175,17 @@ impl Rewind {
             Stage::Rewinding(..) => checking("Rewinding…"),
             Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
             Stage::Review { preview, error } => {
-                let mut c = col();
+                // Refused, what it would do doesn't apply: only why.
                 if let Some(refused) = &preview.refused {
-                    c = c.child(note(
-                        &format!("It can't be rewound: {refused}"),
-                        style::fail(),
-                    ));
+                    return div()
+                        .debug_selector(|| "rewind-refused".into())
+                        .child(note(
+                            &format!("It can't be rewound: {refused}"),
+                            style::fail(),
+                        ))
+                        .into_any_element();
                 }
+                let mut c = col();
                 if !preview.tasks.is_empty() {
                     let rows = (preview.tasks.iter())
                         .map(|t| line("•", style::muted(), t.clone(), String::new()))
@@ -202,7 +206,11 @@ impl Rewind {
 
     /// Whether the files can be restored too, and what that changes.
     fn files_part(&self, preview: &RewindPreview, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let col = div().flex().flex_col().gap(px(8.));
+        let col = div()
+            .debug_selector(|| "rewind-files".into())
+            .flex()
+            .flex_col()
+            .gap(px(8.));
         match &preview.files {
             RewindFiles::Unavailable { reason } => col
                 .child(note(
@@ -366,6 +374,12 @@ impl Render for Rewind {
                   goes on from before it. The prompt goes back to the composer."
                 .to_owned(),
         };
+        // What a rewind does shows only for one that can go ahead.
+        let can_go = match &self.stage {
+            Stage::Review { preview, .. } => preview.refused.is_none(),
+            Stage::Rewinding(..) => true,
+            Stage::Checking(_) | Stage::Unavailable(_) => false,
+        };
         let body = self.body(cx);
         sheet(
             "RewindSheet",
@@ -386,14 +400,110 @@ impl Render for Rewind {
                         .border_color(style::border())
                         .child(note(&quoted(&self.prompt), style::text2())),
                 )
-                .child(note(&removed, style::muted()))
+                .when(can_go, |c| {
+                    c.child(
+                        div()
+                            .debug_selector(|| "rewind-removed".into())
+                            .child(note(&removed, style::muted())),
+                    )
+                })
                 .child(body)
-                .child(note(
-                    "You can undo it until you send the next prompt.",
-                    style::faint(),
-                ))
+                .when(can_go, |c| {
+                    c.child(
+                        div()
+                            .debug_selector(|| "rewind-undo-note".into())
+                            .child(note(
+                                "You can undo it until you send the next prompt.",
+                                style::faint(),
+                            )),
+                    )
+                })
                 .child(buttons),
         )
         .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(RewindEvent::Dismissed)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    fn preview(refused: Option<&str>) -> RewindPreview {
+        RewindPreview {
+            prompts: 2,
+            refused: refused.map(str::to_owned),
+            files: RewindFiles::Unavailable {
+                reason: String::new(),
+            },
+            tasks: Vec::new(),
+        }
+    }
+
+    fn frames(cx: &mut VisualTestContext) {
+        for _ in 0..8 {
+            cx.run_until_parked();
+            if cx.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+                break;
+            }
+        }
+    }
+
+    fn shows(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+        cx.debug_bounds(selector).is_some()
+    }
+
+    /// A refused rewind says only why: not what it would do to the files
+    /// or that it could be undone.
+    #[gpui::test]
+    fn a_refused_rewind_says_only_why(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let (sheet, cx) = cx.add_window_view(|window, cx| {
+            Rewind::new(
+                format!("{:026}", 1).parse().unwrap(),
+                ItemId::message_block(chasm_model::RunSeq(1), "m", 0),
+                "fix it".into(),
+                window,
+                cx,
+            )
+        });
+        let review = |refused: Option<&str>, sheet: &Entity<Rewind>, cx: &mut VisualTestContext| {
+            sheet.update(cx, |sheet, cx| {
+                sheet.stage = Stage::Review {
+                    preview: Box::new(preview(refused)),
+                    error: None,
+                };
+                cx.notify();
+            });
+            frames(cx);
+        };
+        review(
+            Some("the agent can't go back to an earlier prompt"),
+            &sheet,
+            cx,
+        );
+        assert!(shows(cx, "rewind-refused"));
+        for part in ["rewind-files", "rewind-removed", "rewind-undo-note"] {
+            assert!(!shows(cx, part), "{part}");
+        }
+
+        review(None, &sheet, cx);
+        assert!(!shows(cx, "rewind-refused"));
+        for part in ["rewind-files", "rewind-removed", "rewind-undo-note"] {
+            assert!(shows(cx, part), "{part}");
+        }
+
+        // Nor with no preview at all.
+        sheet.update(cx, |sheet, cx| {
+            sheet.stage = Stage::Unavailable("It can't be rewound: gone".into());
+            cx.notify();
+        });
+        frames(cx);
+        assert!(!shows(cx, "rewind-removed"));
+        assert!(!shows(cx, "rewind-undo-note"));
     }
 }
