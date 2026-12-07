@@ -7,7 +7,8 @@ usage() {
 Usage: scripts/package [--channel CHANNEL] [--out DIR] [--no-build]
 
 Builds chasm-app, chasmd, chasm-shim and the chasm CLI in release mode and puts
-them in an ad hoc signed bundle with scripts/assemble-bundle, which
+them, with their debug symbols (BINARY.dSYM, for file:line in panic
+backtraces), in an ad hoc signed bundle with scripts/assemble-bundle, which
 replaces an existing bundle at the same path in one rename, so sessions
 started from it keep running. Prints the bundle's path. Nothing is
 installed, registered or opened.
@@ -68,6 +69,10 @@ if $build; then
   cargo_build -p chasm -p chasm-daemon -p chasm-shim
   cargo_build -p chasm-app
 fi
+
+for bin in chasm-app chasmd chasm-shim chasm; do
+  [[ -d "$release/$bin.dSYM" ]] || die "no debug symbols: $release/$bin.dSYM"
+done
 
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/crates/chasm-app/Cargo.toml" | head -1)"
 if [[ "$channel" == stable ]]; then

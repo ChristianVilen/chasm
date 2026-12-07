@@ -59,6 +59,11 @@ enum Commands {
 enum Ctl {
     /// Print the resolved channel and its directories
     Channel,
+    /// List the channel's panic reports, newest first: time, binary, the
+    /// report's first line and its path. macOS's own reports of chasm
+    /// crashes that aren't panics (abort, SIGSEGV), from
+    /// ~/Library/Logs/DiagnosticReports for every channel, follow
+    Crashes,
     /// Start the channel's chasmd detached and wait until it has recovered
     Start,
     /// Print the running chasmd's recovery state
@@ -176,6 +181,7 @@ enum Session {
 const TAIL_POLL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<ExitCode> {
+    chasm_core::crash::install("chasm", chasm_build::BUILD_ID);
     let command = Cli::parse().command;
     if let Commands::Skill = command {
         print!("{}", chasm_daemon::skill::BODY);
@@ -215,6 +221,7 @@ fn main() -> Result<ExitCode> {
             println!("data_dir={}", paths.data_dir.display());
             println!("runtime_dir={}", paths.runtime_dir.display());
         }
+        Ctl::Crashes => crashes(&paths)?,
         Ctl::Start => start(&paths)?,
         Ctl::Status => match status(&paths)? {
             Some(status) => print!("{}", status.to_lines()),
@@ -673,6 +680,36 @@ fn shutdown_epoch(paths: &ChannelPaths, epoch: u64) -> Result<()> {
 
 fn lock_free(paths: &ChannelPaths) -> Result<bool> {
     daemon::lock_free(paths).context("cannot check chasmd.lock")
+}
+
+/// Prints `chasm ctl crashes`.
+fn crashes(paths: &ChannelPaths) -> Result<()> {
+    let dir = paths.crashes_dir();
+    let reports = chasm_core::crash::reports(&dir);
+    if reports.is_empty() {
+        println!("no panic reports in {}", dir.display());
+    }
+    for report in &reports {
+        println!(
+            "{}  {}  {}\n    {}",
+            report.time,
+            report.binary,
+            report.first_line(),
+            report.path.display()
+        );
+    }
+    let home = std::env::home_dir().context("no home directory")?;
+    let macos = chasm_core::crash::macos_reports(&home);
+    if !macos.is_empty() {
+        println!(
+            "\nmacOS crash reports, all channels ({}):",
+            home.join(chasm_core::crash::MACOS_REPORTS_DIR).display()
+        );
+    }
+    for path in macos {
+        println!("    {}", path.display());
+    }
+    Ok(())
 }
 
 /// Waits until a chasmd serving the channel has finished recovery, starting

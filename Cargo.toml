@@ -67,18 +67,21 @@ zerofrom-derive.opt-level = 0
 # Cross-crate inlining of the terminal emulator (alacritty_terminal and vte)
 # into the PTY shim's parse loop: thin LTO parses escape-heavy output about a
 # fifth faster. Alacritty ships with the same setting.
+#
+# Line tables give panic backtraces `file:line` frames (chasm_core::crash).
+# Packed, they go to a `<binary>.dSYM` next to each binary, which
+# scripts/assemble-bundle ships beside it in the bundle, where the
+# symbolizer looks for it.
 [profile.release]
 lto = "thin"
+debug = "line-tables-only"
+split-debuginfo = "packed"
 
-# Optimized with line tables, for `scripts/bench` and profiling with
+# Release, line tables included, for `scripts/bench` and profiling with
 # `sample` or samply. Without `CHASM_CHANNEL`, binaries built with it run on
 # the stable channel, as a release build does.
 [profile.perf]
 inherits = "release"
-debug = "line-tables-only"
-
-[profile.perf.package."*"]
-debug = "line-tables-only"
 
 # The property tests in these crates' unit tests spend seconds in their own
 # code; at opt-level 1 they run 3x faster for little extra compile time.

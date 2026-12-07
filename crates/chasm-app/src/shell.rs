@@ -8,6 +8,7 @@
 
 mod banners;
 mod config_banner;
+mod crash_banner;
 mod keys;
 mod marks;
 mod sidebar_view;
@@ -288,6 +289,8 @@ pub struct Shell {
     notice: Option<String>,
     /// The config file's problems whose banner was dismissed.
     config_dismissed: config_banner::Dismissed,
+    /// Crash reports not seen yet, as of startup.
+    crash: Option<crash_banner::CrashNotice>,
     sheet: Option<(gpui::AnyView, Subscription)>,
     /// A sheet a menu asked for, opened at the next render, which has the
     /// window.
@@ -439,6 +442,7 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        let crash = crash_banner::CrashNotice::scan(paths.crashes_dir());
         let mut shell = Self {
             hub,
             paths,
@@ -478,6 +482,7 @@ impl Shell {
             opening: None,
             notice: None,
             config_dismissed: config_banner::Dismissed::default(),
+            crash,
             sheet: None,
             pending_sheet: None,
             chooser: None,
@@ -2659,12 +2664,14 @@ impl Shell {
             .bg(style::bg());
         if let Some(open) = &self.history {
             return area
+                .children(self.crash_banner(cx))
                 .children(self.banner(cx))
                 .child(div().flex_1().min_h_0().child(open.view.clone()));
         }
         let worktree = self.worktree.clone().filter(|_| self.loose.is_none());
         let area = area
             .children(worktree.as_ref().map(|w| self.tab_strip(w, window, cx)))
+            .children(self.crash_banner(cx))
             .children(self.banner(cx));
         if let Some(loose) = self.loose {
             return area.child(self.loose_leaf(loose, cx));

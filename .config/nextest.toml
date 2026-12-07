@@ -31,3 +31,7 @@ setup = "chasm-shim"
 [[profile.default.scripts]]
 filter = "package(chasm) & binary(ctl)"
 setup = "chasmd"
+
+[[profile.default.scripts]]
+filter = "package(chasm) & binary(crashes)"
+setup = ["chasmd", "chasm-shim"]

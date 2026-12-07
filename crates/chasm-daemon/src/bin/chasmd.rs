@@ -21,6 +21,7 @@ const ALREADY_RUNNING: u8 = 3;
 const DEMO_IDLE_ENV: &str = "CHASM_DEMO_IDLE_SECS";
 
 fn main() -> ExitCode {
+    chasm_core::crash::install("chasmd", chasm_build::BUILD_ID);
     // Block the stop signals in every thread, so the waiter below is the
     // only one to receive them and shutdown runs `Daemon`'s cleanup.
     // SAFETY: `set` is initialized by sigemptyset before use.

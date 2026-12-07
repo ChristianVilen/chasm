@@ -2,4 +2,5 @@
 
 pub mod attachments;
 pub mod channel;
+pub mod crash;
 pub mod daemon;

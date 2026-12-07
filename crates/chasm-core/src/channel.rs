@@ -244,6 +244,11 @@ impl ChannelPaths {
         }
     }
 
+    /// Panic reports of the channel's binaries: `<data>/crashes`.
+    pub fn crashes_dir(&self) -> PathBuf {
+        self.data_dir.join("crashes")
+    }
+
     /// The uid the paths belong to.
     pub fn uid(&self) -> u32 {
         self.uid

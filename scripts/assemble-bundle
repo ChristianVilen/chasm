@@ -9,7 +9,9 @@ Usage: scripts/assemble-bundle --out PATH.app --id ID --name NAME
                                [--channel CHANNEL] [--version X.Y.Z]
                                [--build N] EXECUTABLE [HELPER...]
 
-Copies EXECUTABLE and the HELPERs into Contents/MacOS and the chasm icon
+Copies EXECUTABLE and the HELPERs into Contents/MacOS, each with the
+debug symbols of a packed build (FILE.dSYM) if there are any, where panic
+backtraces find their file:line, and the chasm icon
 (assets/icon/chasm.icns) into Contents/Resources of a new bundle next to
 PATH.app, writes its Info.plist, signs it ad hoc (helpers first, then the
 bundle, which seals Info.plist and the main executable) and verifies the
@@ -89,6 +91,13 @@ cp "$(dirname "${BASH_SOURCE[0]}")/../assets/icon/chasm.icns" "$contents/Resourc
 for file in "${files[@]}"; do
   # A clone on APFS, a copy elsewhere.
   cp -c "$file" "$contents/MacOS/" 2>/dev/null || cp "$file" "$contents/MacOS/"
+  if [[ -d "$file.dSYM" ]]; then
+    dsym="$contents/MacOS/$(basename "$file").dSYM"
+    cp -cRL "$file.dSYM" "$dsym" 2>/dev/null || {
+      rm -rf "$dsym"
+      cp -RL "$file.dSYM" "$dsym"
+    }
+  fi
 done
 
 channel_entry=""

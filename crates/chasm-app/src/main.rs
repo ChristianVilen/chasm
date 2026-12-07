@@ -32,6 +32,7 @@ use chasm_core::channel::ChannelPaths;
 use gpui::{App, Bounds, SharedString, WindowBounds, WindowOptions, prelude::*, px, size};
 
 fn main() -> Result<()> {
+    chasm_core::crash::install("chasm-app", chasm_build::BUILD_ID);
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next(), args.next()) {
         (None, _, _) => run_shell(),

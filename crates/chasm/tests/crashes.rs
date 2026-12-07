@@ -1,0 +1,98 @@
+//! Each binary's panic hook writes a crash report with a symbolized
+//! backtrace, whatever `RUST_BACKTRACE` says, and `chasm ctl crashes` lists
+//! the reports.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use chasm_claude_rpc::scenario::cargo_bin;
+
+const CHANNEL: &str = "test-crash";
+
+fn run(exe: &Path, binary: &str, home: &Path) -> String {
+    // Debug builds leave line tables in the object files, whose paths a
+    // build may record relative to the profile's target directory.
+    let target = Path::new(env!("CARGO_BIN_EXE_chasm")).parent().unwrap();
+    let out = Command::new(exe)
+        .current_dir(target)
+        .env("HOME", home)
+        .env("CHASM_CHANNEL", CHANNEL)
+        .env("CHASM_TEST_PANIC", binary)
+        .env("RUST_BACKTRACE", "0")
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{binary} exited cleanly");
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn crashes_dir(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/chasm")
+        .join(CHANNEL)
+        .join("crashes")
+}
+
+#[test]
+fn panics_leave_a_report_with_source_lines() {
+    let home = tempfile::tempdir().unwrap();
+    let binaries = [
+        ("chasm", PathBuf::from(env!("CARGO_BIN_EXE_chasm"))),
+        (
+            "chasmd",
+            cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN"),
+        ),
+        (
+            "chasm-shim",
+            cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN"),
+        ),
+    ];
+    for (binary, exe) in &binaries {
+        let stderr = run(exe, binary, home.path());
+        assert!(stderr.contains("crash log written to"), "{stderr}");
+        let report = std::fs::read_dir(crashes_dir(home.path()))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .contains(&format!("Z-{binary}-"))
+            })
+            .unwrap_or_else(|| panic!("no report for {binary}"));
+        let text = std::fs::read_to_string(&report).unwrap();
+        assert!(
+            text.starts_with(&format!("{binary} panicked at ")),
+            "{text}"
+        );
+        for field in [
+            "build: ",
+            "pid: ",
+            "thread: main\n",
+            "channel: test-crash\n",
+        ] {
+            assert!(text.contains(field), "{field} missing: {text}");
+        }
+        let (_, backtrace) = text.split_once("\nbacktrace:\n").unwrap();
+        assert!(
+            backtrace
+                .lines()
+                .any(|l| l.trim_start().starts_with("at ") && l.contains("src/crash.rs:")),
+            "no file:line frame for {binary}: {backtrace}"
+        );
+    }
+
+    let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
+        .args(["ctl", "crashes"])
+        .env("HOME", home.path())
+        .env_remove("CHASM_TEST_PANIC")
+        .env("CHASM_CHANNEL", CHANNEL)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    for (binary, _) in &binaries {
+        assert!(
+            stdout.contains(&format!("  {binary}  {binary} panicked at ")),
+            "{stdout}"
+        );
+    }
+}
