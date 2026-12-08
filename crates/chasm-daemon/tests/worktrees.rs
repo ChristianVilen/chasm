@@ -803,7 +803,10 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
     let shown = inspect(&mut app, fx.worktree("topic"));
     assert_eq!(shown.changed, ["README"]);
     assert_eq!(shown.untracked, ["notes.md"]);
-    assert_eq!(shown.unpushed_count, 2, "no remote has either commit");
+    assert_eq!(
+        shown.unpushed_count, 1,
+        "main keeps the first commit, which no remote has either"
+    );
     assert_eq!(shown.branch.as_deref(), Some("topic"));
 
     // A file written after the inspection stops the removal.

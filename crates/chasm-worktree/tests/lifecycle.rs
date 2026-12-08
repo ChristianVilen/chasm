@@ -423,6 +423,94 @@ fn inspection_finds_what_removal_would_lose() {
 }
 
 #[test]
+fn commits_another_branch_has_are_not_lost() {
+    let sb = Sandbox::new("");
+    // No remote at all: main alone keeps its commits.
+    let wt = sb.created("polish");
+    let project = sb.project();
+    let at_main = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(at_main.unpushed_count, 0, "main has every commit");
+    assert!(at_main.unpushed.is_empty());
+
+    sb.git(&wt, &["commit", "-q", "--allow-empty", "-m", "only here"]);
+    let ahead = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(ahead.unpushed_count, 1);
+    assert_eq!(ahead.unpushed[0].subject, "only here");
+
+    // Another branch at it keeps it too, and so does a tag.
+    sb.git(&wt, &["branch", "keeper"]);
+    let kept = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(kept.unpushed_count, 0);
+    sb.git(&wt, &["tag", "v1"]);
+    sb.git(&wt, &["branch", "-D", "keeper"]);
+    let tagged = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(tagged.unpushed_count, 0);
+    // Losing what kept it stops a removal checked against the token.
+    sb.git(&wt, &["tag", "-d", "v1"]);
+    let alone = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(
+        kept.token.changes(&alone.token),
+        ["a commit is no longer on another branch, a tag or a remote"]
+    );
+    assert!(alone.token.changes(&kept.token).is_empty(), "fewer is fine");
+
+    // Detached, only the branches count.
+    sb.git(&wt, &["checkout", "-q", "--detach"]);
+    sb.git(
+        &wt,
+        &["commit", "-q", "--allow-empty", "-m", "on no branch"],
+    );
+    let detached = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(detached.branch, None);
+    assert_eq!(detached.unpushed_count, 1);
+}
+
+#[test]
+fn links_and_workmux_prompts_are_not_lost() {
+    let sb = Sandbox::new("");
+    let wt = sb.created("linked");
+    let project = sb.project();
+    let shared = sb.base().join("shared-history");
+    fs::create_dir(&shared).unwrap();
+    fs::write(
+        shared.join("plan.md"),
+        "plan
+",
+    )
+    .unwrap();
+    // As workmux links its shared directory.
+    std::os::unix::fs::symlink(&shared, wt.join("history")).unwrap();
+    fs::create_dir(wt.join(".workmux")).unwrap();
+    fs::write(
+        wt.join(".workmux/PROMPT-linked.md"),
+        "do it
+",
+    )
+    .unwrap();
+    // A link isn't a directory to git, so `history/` doesn't cover it.
+    fs::write(sb.root.join(".git/info/exclude"), ".workmux/\nhistory\n").unwrap();
+
+    let found = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert!(found.ignored.is_empty(), "{:?}", found.ignored);
+
+    // Anything else under .workmux/ is kept in the list.
+    fs::write(
+        wt.join(".workmux/PROMPT-notes.txt"),
+        "mine
+",
+    )
+    .unwrap();
+    fs::write(
+        wt.join("debug.log"),
+        "log
+",
+    )
+    .unwrap();
+    let found = inspect::inspect(&sb.tools, &project, &wt).unwrap();
+    assert_eq!(found.ignored, [".workmux/", "debug.log"]);
+}
+
+#[test]
 fn a_process_working_inside_is_found_and_changes_the_token() {
     let sb = Sandbox::new("");
     let wt = sb.created("busy");

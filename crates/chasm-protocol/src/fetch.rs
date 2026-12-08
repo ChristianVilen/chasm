@@ -430,8 +430,9 @@ pub struct WorktreeInspection {
     /// `/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
-    /// Commits on HEAD no remote-tracking branch has, newest first; at
-    /// most a few, of `unpushed_count`.
+    /// Commits on HEAD that no remote-tracking branch, tag or other local
+    /// branch has, newest first; at most a few, of `unpushed_count`. With
+    /// a branch, only deleting it loses them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unpushed: Vec<UnpushedCommit>,
     #[serde(default)]
@@ -446,7 +447,8 @@ pub struct WorktreeInspection {
     pub terminals: Vec<WorktreeTerminal>,
     /// Processes of this user working inside it that aren't of its agents
     /// or terminals, which removing it leaves running: a removal with any
-    /// needs `allow_processes`.
+    /// needs `allow_processes`. One per tree: a process whose ancestor is
+    /// listed counts in that ancestor's `children`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<WorktreeProcess>,
     /// Some process couldn't be read.
@@ -454,6 +456,27 @@ pub struct WorktreeInspection {
     pub processes_incomplete: bool,
     /// Opaque; passed back in `RemoveWorktree`.
     pub token: String,
+}
+
+impl WorktreeInspection {
+    /// How many commits only this worktree keeps that removing it, and
+    /// with `delete_branch` its branch, loses: none while its branch is
+    /// kept.
+    pub fn commits_lost(&self, delete_branch: bool) -> u64 {
+        match self.branch.is_none() || delete_branch {
+            true => self.unpushed_count,
+            false => 0,
+        }
+    }
+
+    /// Why no commit is lost, given none is: said after "no local
+    /// changes, and".
+    pub fn commits_kept(&self) -> String {
+        match &self.branch {
+            Some(branch) if self.unpushed_count > 0 => format!("{branch} keeps its commits"),
+            _ => "every commit is on another branch, a tag or a remote".into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,8 +503,12 @@ pub enum WorktreeUpstream {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeProcess {
     pub pid: i32,
+    /// The name it was run by.
     pub name: String,
     pub cwd: String,
+    /// How many of the processes working inside it descend from it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub children: u32,
 }
 
 /// A chasm agent whose directory is in a worktree being inspected.

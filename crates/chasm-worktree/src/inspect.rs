@@ -41,8 +41,9 @@ pub struct Inspection {
     pub ignored: Vec<String>,
     /// Paths with merge conflicts, which a snapshot can't keep.
     pub conflicted: Vec<String>,
-    /// Commits on HEAD that no remote-tracking branch has, newest first,
-    /// at most [`LISTED_COMMITS`].
+    /// Commits on HEAD that no remote-tracking branch, tag or other local
+    /// branch has, newest first, at most [`LISTED_COMMITS`]: those only
+    /// its branch keeps, or on a detached HEAD those no branch keeps.
     pub unpushed: Vec<Commit>,
     pub unpushed_count: u64,
     pub upstream: Upstream,
@@ -88,6 +89,9 @@ pub struct Token {
     pub ignored: Vec<String>,
     /// `(pid, start_us)` of each process working inside it.
     pub processes: Vec<(i32, u64)>,
+    /// How many commits on HEAD no other branch, tag or remote has.
+    #[serde(default)]
+    pub unpushed_count: u64,
 }
 
 impl Token {
@@ -125,6 +129,9 @@ impl Token {
                 changes.push(format!("ignored {path} appeared"));
             }
         }
+        if now.unpushed_count > self.unpushed_count {
+            changes.push("a commit is no longer on another branch, a tag or a remote".into());
+        }
         for process in &now.processes {
             if !self.processes.contains(process) {
                 changes.push(format!("process {} started in it", process.0));
@@ -144,10 +151,11 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         .ok_or_else(|| format!("{} isn't a worktree of {}", path.display(), project.name()))?;
     let branch = worktree.branch_name().map(str::to_owned);
     let head = git::maybe(tools, &path, ["rev-parse", "--verify", "--quiet", "HEAD"])?;
-    let status = status(tools, &path)?;
+    let mut status = status(tools, &path)?;
+    status.ignored.retain(|p| !leaves_nothing(&path, p));
     let (index_tree, work_tree) = trees(tools, &path, &status.conflicted)?;
     let (unpushed, unpushed_count) = match &head {
-        Some(_) => unpushed(tools, &path)?,
+        Some(_) => unpushed(tools, &path, branch.as_deref())?,
         None => (Vec::new(), 0),
     };
     let upstream = match &branch {
@@ -163,6 +171,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         work_tree,
         ignored: status.ignored.clone(),
         processes: processes.iter().map(|p| (p.pid, p.start_us)).collect(),
+        unpushed_count,
     };
     Ok(Inspection {
         handle: path
@@ -246,27 +255,66 @@ fn trees(tools: &Tools, path: &Path, conflicted: &[String]) -> Result<(String, S
     crate::checkpoint::Scratch::new(tools, path)?.trees(tools)
 }
 
-fn unpushed(tools: &Tools, path: &Path) -> Result<(Vec<Commit>, u64), String> {
-    let count = git::text(
-        tools,
-        path,
-        ["rev-list", "--count", "HEAD", "--not", "--remotes"],
-    )?
-    .parse()
-    .map_err(|e| format!("bad commit count: {e}"))?;
-    let log = git::run(
-        tools,
-        path,
-        [
-            "log",
-            "-z",
-            "--format=%H%x00%s",
-            &format!("--max-count={LISTED_COMMITS}"),
-            "HEAD",
-            "--not",
-            "--remotes",
-        ],
-    )?;
+/// Whether the ignored `entry` of the worktree at `root` holds nothing
+/// removing it loses: a symbolic link, whose target stays, or workmux's
+/// own directory of agent prompts.
+fn leaves_nothing(root: &Path, entry: &str) -> bool {
+    let at = root.join(entry.trim_end_matches('/'));
+    if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+        return true;
+    }
+    entry == ".workmux/"
+        && fs::read_dir(&at).is_ok_and(|mut files| {
+            files.all(|f| {
+                f.is_ok_and(|f| {
+                    let name = f.file_name().to_string_lossy().into_owned();
+                    f.file_type().is_ok_and(|t| t.is_file())
+                        && name.starts_with("PROMPT-")
+                        && name.ends_with(".md")
+                })
+            })
+        })
+}
+
+/// The commits on HEAD that no remote or tag has, nor a local branch
+/// but `branch`, HEAD's.
+fn unpushed(
+    tools: &Tools,
+    path: &Path,
+    branch: Option<&str>,
+) -> Result<(Vec<Commit>, u64), String> {
+    let mut not = vec![
+        "--not".to_owned(),
+        "--remotes".to_owned(),
+        "--tags".to_owned(),
+    ];
+    if let Some(branch) = branch {
+        // A pattern for --branches leaves out refs/heads/; a branch name
+        // has no glob characters.
+        not.push(format!("--exclude={branch}"));
+    }
+    not.push("--branches".to_owned());
+    let mut count = vec![
+        "rev-list".to_owned(),
+        "--count".to_owned(),
+        "HEAD".to_owned(),
+    ];
+    count.extend(not.iter().cloned());
+    let count = git::text(tools, path, &count)?
+        .parse()
+        .map_err(|e| format!("bad commit count: {e}"))?;
+    if count == 0 {
+        return Ok((Vec::new(), 0));
+    }
+    let mut log = vec![
+        "log".to_owned(),
+        "-z".to_owned(),
+        "--format=%H%x00%s".to_owned(),
+        format!("--max-count={LISTED_COMMITS}"),
+        "HEAD".to_owned(),
+    ];
+    log.extend(not);
+    let log = git::run(tools, path, &log)?;
     let fields: Vec<String> = log
         .split(|&b| b == 0)
         .map(|f| String::from_utf8_lossy(f).trim().to_owned())

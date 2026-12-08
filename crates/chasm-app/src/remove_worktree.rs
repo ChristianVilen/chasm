@@ -9,7 +9,7 @@ use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, Key, ProjectId,
     Rejection, RemovedBranch, RemovedWorktree, Row, Topic, WorktreeAgentState, WorktreeFailure,
-    WorktreeInspection, WorktreeOpRow, WorktreeRef, WorktreeStage, WorktreeUpstream,
+    WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef, WorktreeStage,
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -367,7 +367,7 @@ impl RemoveWorktree {
                         style::fail(),
                     ));
                 }
-                c = c.child(loss(inspection));
+                c = c.child(loss(inspection, self.delete_branch));
                 if !running.is_empty() {
                     c = c.child(block(
                         Icon::Warn,
@@ -392,13 +392,7 @@ impl RemoveWorktree {
                                 .strip_prefix(&inspection.path)
                                 .unwrap_or(&p.cwd)
                                 .trim_start_matches('/');
-                            let at = if rel.is_empty() { "." } else { rel };
-                            line(
-                                "▶",
-                                style::ask(),
-                                p.name.clone(),
-                                format!("pid {} · {at}", p.pid),
-                            )
+                            line("▶", style::ask(), p.name.clone(), process_detail(p, rel))
                         })
                         .collect();
                     c = c.child(block(
@@ -465,20 +459,41 @@ impl RemoveWorktree {
     }
 }
 
-/// Whether removing it loses something only it has.
-fn risky(i: &WorktreeInspection) -> bool {
+/// What a row of a process says after its name: its pid, the rest of its
+/// tree, and where below the worktree it works, `rel`, if not at its root.
+fn process_detail(p: &WorktreeProcess, rel: &str) -> String {
+    let mut detail = format!("pid {}", p.pid);
+    if p.children > 0 {
+        detail.push_str(&format!(
+            " +{}",
+            plural(p.children as usize, "child", "children")
+        ));
+    }
+    if !rel.is_empty() {
+        detail.push_str(&format!(" · {rel}"));
+    }
+    detail
+}
+
+/// Whether removing it, and with `delete_branch` its branch, loses
+/// something only it has.
+fn risky(i: &WorktreeInspection, delete_branch: bool) -> bool {
     !i.changed.is_empty()
         || !i.untracked.is_empty()
         || !i.ignored.is_empty()
-        || i.unpushed_count > 0
+        || i.commits_lost(delete_branch) > 0
 }
 
 /// What exists only in the worktree, or that nothing does.
-fn loss(i: &WorktreeInspection) -> gpui::AnyElement {
-    if !risky(i) {
+fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
+    let commits = i.commits_lost(delete_branch);
+    if !risky(i, delete_branch) {
         return block(
             Icon::Check,
-            "Nothing to lose: no local changes, and every commit is pushed.".into(),
+            format!(
+                "Nothing to lose: no local changes, and {}.",
+                i.commits_kept()
+            ),
             style::text2(),
             Vec::new(),
         );
@@ -493,9 +508,9 @@ fn loss(i: &WorktreeInspection) -> gpui::AnyElement {
     if !i.ignored.is_empty() {
         parts.push(plural(i.ignored.len(), "ignored file", "ignored files"));
     }
-    if i.unpushed_count > 0 {
+    if commits > 0 {
         parts.push(plural(
-            i.unpushed_count as usize,
+            commits as usize,
             "unpushed commit",
             "unpushed commits",
         ));
@@ -518,10 +533,10 @@ fn loss(i: &WorktreeInspection) -> gpui::AnyElement {
             ));
         }
     }
-    if i.unpushed_count > 0 {
-        let to = match &i.upstream {
-            WorktreeUpstream::Tracking { name, .. } => format!("not on {name}"),
-            _ => "on no remote".into(),
+    if commits > 0 {
+        let to = match &i.branch {
+            Some(branch) => format!("only on {branch}"),
+            None => "on no branch".into(),
         };
         let oids = i
             .unpushed
@@ -532,10 +547,7 @@ fn loss(i: &WorktreeInspection) -> gpui::AnyElement {
         rows.push(line(
             "↑",
             style::muted(),
-            format!(
-                "{} {to}",
-                plural(i.unpushed_count as usize, "commit", "commits")
-            ),
+            format!("{} {to}", plural(commits as usize, "commit", "commits")),
             oids,
         ));
     }
@@ -797,7 +809,7 @@ impl Render for RemoveWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = match &self.stage {
             Stage::Review { inspection, .. } => Some((
-                risky(inspection),
+                risky(inspection, self.delete_branch),
                 self.running(inspection).len(),
                 !inspection.processes.is_empty(),
                 inspection.locked.is_some(),
@@ -1127,5 +1139,45 @@ fn ago(ms: i64) -> String {
         1..60 => format!("{minutes}m ago"),
         60..1440 => format!("{}h ago", minutes / 60),
         _ => format!("{}d ago", minutes / 1440),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inspection(branch: Option<&str>, unpushed_count: u64) -> WorktreeInspection {
+        serde_json::from_value(serde_json::json!({
+            "path": "/w",
+            "branch": branch,
+            "unpushed_count": unpushed_count,
+            "upstream": {"None": {}},
+            "token": "t",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn commits_only_its_branch_keeps_are_at_risk_only_when_it_is_deleted() {
+        let kept = inspection(Some("polish"), 3);
+        assert!(!risky(&kept, false), "the branch keeps them");
+        assert!(risky(&kept, true));
+        let none = inspection(Some("polish"), 0);
+        assert!(!risky(&none, true));
+        let detached = inspection(None, 1);
+        assert!(risky(&detached, false), "no branch keeps them");
+    }
+
+    #[test]
+    fn a_process_row_says_its_tree_and_where_below_the_root() {
+        let p = |children| WorktreeProcess {
+            pid: 42,
+            name: "claude".into(),
+            cwd: "/w".into(),
+            children,
+        };
+        assert_eq!(process_detail(&p(0), ""), "pid 42");
+        assert_eq!(process_detail(&p(2), ""), "pid 42 +2 children");
+        assert_eq!(process_detail(&p(1), "web"), "pid 42 +1 child · web");
     }
 }

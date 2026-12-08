@@ -381,12 +381,14 @@ pub(crate) fn inspection(shared: &Shared, found: Inspection) -> Result<WorktreeI
         },
         agents,
         terminals,
-        processes: others
+        // A process tree is one row: an agent's tool servers go with it.
+        processes: chasm_worktree::procs::trees(&others, chasm_worktree::procs::parent)
             .into_iter()
-            .map(|p| WorktreeProcess {
+            .map(|(p, children)| WorktreeProcess {
                 pid: p.pid,
-                name: p.name,
+                name: p.name.clone(),
                 cwd: p.cwd.to_string_lossy().into_owned(),
+                children: children as u32,
             })
             .collect(),
         processes_incomplete: !found.processes_complete,

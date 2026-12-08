@@ -1136,7 +1136,7 @@ fn remove(
         (None, _) => "HEAD is detached".to_owned(),
     };
     println!("worktree {name} ({}); {branch}", worktree.path);
-    let found = review(&ctx.agents, &inspection);
+    let found = review(&ctx.agents, &inspection, delete_branch);
     print!("{}", found.text);
     if found.outside && !allow_processes {
         println!(
@@ -1193,7 +1193,7 @@ fn remove(
                 changes.join(", ")
             );
             if let Some(inspection) = inspection {
-                print!("{}", review(&ctx.agents, &inspection).text);
+                print!("{}", review(&ctx.agents, &inspection, delete_branch).text);
             }
             println!("run it again to remove it as it is now");
             Ok(false)
@@ -1214,8 +1214,9 @@ struct Review {
     outside: bool,
 }
 
-fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection) -> Review {
+fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection, delete_branch: bool) -> Review {
     use std::fmt::Write as _;
+    let commits = i.commits_lost(delete_branch);
     let mut text = String::new();
     let mut parts = Vec::new();
     if !i.changed.is_empty() {
@@ -1227,16 +1228,22 @@ fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection) -> Review {
     if !i.ignored.is_empty() {
         parts.push(plural(i.ignored.len(), "ignored file", "ignored files"));
     }
-    if i.unpushed_count > 0 {
+    if commits > 0 {
         parts.push(plural(
-            i.unpushed_count as usize,
+            commits as usize,
             "unpushed commit",
             "unpushed commits",
         ));
     }
     let risky = !parts.is_empty();
     match risky {
-        false => text.push_str("nothing to lose: no local changes, and every commit is pushed\n"),
+        false => {
+            let _ = writeln!(
+                text,
+                "nothing to lose: no local changes, and {}",
+                i.commits_kept()
+            );
+        }
         true => {
             let _ = writeln!(text, "only here: {}", parts.join(" · "));
         }
@@ -1253,15 +1260,12 @@ fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection) -> Review {
             let _ = writeln!(text, "  {key} and {} more", paths.len() - PATHS_SHOWN);
         }
     }
-    if i.unpushed_count > 0 {
-        let to = match &i.upstream {
-            chasm_protocol::WorktreeUpstream::Tracking { name, .. } => format!("not on {name}"),
-            _ => "on no remote".into(),
-        };
+    if commits > 0 {
         let _ = writeln!(
             text,
-            "  ↑ {} {to}",
-            plural(i.unpushed_count as usize, "commit", "commits")
+            "  ↑ {} {}",
+            plural(commits as usize, "commit", "commits"),
+            commits_where(i)
         );
         for c in &i.unpushed {
             let _ = writeln!(
@@ -1311,7 +1315,11 @@ fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection) -> Review {
             "processes chasm didn't start, which removing it leaves running:"
         );
         for p in &i.processes {
-            let _ = writeln!(text, "  {} {}  ({})", p.pid, p.name, p.cwd);
+            let children = match p.children {
+                0 => String::new(),
+                n => format!(" +{}", plural(n as usize, "child", "children")),
+            };
+            let _ = writeln!(text, "  {} {}{children}  ({})", p.pid, p.name, p.cwd);
         }
     }
     if i.processes_incomplete {
@@ -1322,6 +1330,15 @@ fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection) -> Review {
         risky,
         running: running.len(),
         outside: !i.processes.is_empty(),
+    }
+}
+
+/// Where the commits only a worktree keeps are: on its branch alone, or
+/// on no branch.
+fn commits_where(i: &chasm_protocol::WorktreeInspection) -> String {
+    match &i.branch {
+        Some(branch) => format!("only on {branch}, on no remote"),
+        None => "on no branch or remote".to_owned(),
     }
 }
 
