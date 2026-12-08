@@ -54,6 +54,8 @@ function holdOf(w, unattended) {
   const ch = L0.files.filter(f => f[0] !== '!').length; if (ch) return plural(ch, 'changed file');
   if (L0.ahead.length && !L0.in) return plural(L0.ahead.length, 'commit') + ' on no other branch or remote';
   if (!unattended) return '';
+  // a worktree goes on its own only once you've left it, so nothing vanishes while you read its last reply
+  if (curWt() && curWt().id === w.id) return 'you have it open';
   if (termsOf(w).length) return 'a terminal is open in it';
   const soft = softOf(w); return soft.length ? soft[0] : '';
 }
@@ -300,8 +302,8 @@ function clEsc() { if (S.rr) closeRemoved(); else closeClean(); }
 // ---------- remove on merge ----------
 // worktree.remove_on_merge, per project. Arming happens when chasmd sees a worktree's PR open; a PR first seen already
 // merged never arms. When the pinned PR merges, chasmd waits 2 minutes, then removes the worktree if nothing holds
-// it, with the stricter unattended rules. A held removal is checked again on its own schedule and early when the hold
-// may have cleared (output seen, a terminal closed), and gives up after 24 hours, leaving the row to the sheet.
+// it, with the stricter unattended rules, which include not removing the worktree you have open. A held removal is checked again on its own schedule and early when the hold
+// may have cleared (output seen, you leave it, a terminal closed), and gives up after 24 hours, leaving the row to the sheet.
 function setRom(pids, on) {
   pids = [].concat(pids); pids.forEach(p => S.rom[p] = on);
   const names = pids.length > 1 ? 'all projects' : PROJECTS.find(p => p.id === pids[0]).name;
