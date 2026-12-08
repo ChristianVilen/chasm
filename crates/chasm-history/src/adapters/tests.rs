@@ -478,3 +478,70 @@ fn claude_sessions_are_found_under_each_config_dir() {
     assert!(claude.gone(&own));
     assert!(!claude.gone(&r.join("work/projects/-x/bbb.jsonl")));
 }
+
+/// Claude Code's own session files, parsed line by line.
+fn parse_file(adapter: &dyn Adapter, text: &str) -> Parsed {
+    parse(adapter, &text.lines().collect::<Vec<_>>())
+}
+
+#[test]
+fn claude_reads_a_real_session_file() {
+    let p = parse_file(
+        &Claude::at(PathBuf::new()),
+        include_str!("../../fixtures/claude/single.jsonl"),
+    );
+    assert_eq!(
+        p.native_id.as_deref(),
+        Some("7e6f8cba-bf57-40ca-980a-a25c7cedcf52")
+    );
+    assert!(p.cwd.as_deref().unwrap().contains("/tmp."));
+    // Claude Code names a session only with an `ai-title` or
+    // `custom-title` line, which this one has none of.
+    assert_eq!(p.title, None);
+    assert_eq!(
+        texts(&p),
+        [
+            (Role::User, "say hi"),
+            (
+                Role::Assistant,
+                "Hi! What can I help you with today? I can work on code in this directory, \
+                 answer questions, or help with whatever you have in mind."
+            ),
+        ]
+    );
+}
+
+#[test]
+fn claude_reads_a_real_forked_session_file() {
+    let p = parse_file(
+        &Claude::at(PathBuf::new()),
+        include_str!("../../fixtures/claude/fork.jsonl"),
+    );
+    assert_eq!(
+        p.native_id.as_deref(),
+        Some("fedeaf18-f0c2-4c14-8aaa-5ce3f88da327")
+    );
+    assert_eq!(p.title, None);
+    assert_eq!(
+        texts(&p),
+        [
+            (
+                Role::User,
+                "Run the Bash command `sleep 60 && echo done` and report its output."
+            ),
+            (
+                Role::Tool,
+                r#"{"tool":"Bash","name":"Bash","input":{"command":"sleep 60 && echo done","description":"Sleep 60 seconds then print done"}}"#
+            ),
+            (
+                Role::User,
+                "Did your last Bash call finish? one short sentence, do not run anything"
+            ),
+            (
+                Role::Assistant,
+                "I don't have a result from that call: it returned \"[Tool result missing due to \
+                 internal error]\", so I can't tell whether the sleep finished or what it printed."
+            ),
+        ]
+    );
+}
