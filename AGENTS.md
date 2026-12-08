@@ -6,7 +6,9 @@ CLI flags and config freely, without additive-only constraints,
 negotiation, fallbacks for older peers or migrations that preserve old
 data. Prefer the simpler design over keeping old behaviour working.
 Sessions surviving a chasmd restart (shims outliving chasmd) is a product
-feature, not compatibility; keep it working.
+feature, not compatibility; keep it working. So is the user's own
+`chasm.sqlite` on the `stable` channel: a schema change must open it with
+its data, never require deleting it.
 
 # Reference repos
 
