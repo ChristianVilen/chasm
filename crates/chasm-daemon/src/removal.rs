@@ -1170,6 +1170,15 @@ mod tests {
             "/bin/sh -c 'sleep 60'",
         ]);
         assert!(made.status.success(), "{made:?}");
+        // The server goes with the test, passed or not.
+        struct Server<F: Fn(&[&str]) -> std::process::Output>(F);
+        impl<F: Fn(&[&str]) -> std::process::Output> Drop for Server<F> {
+            fn drop(&mut self) {
+                (self.0)(&["kill-server"]);
+            }
+        }
+        let server_guard = Server(run);
+        let run = &server_guard.0;
         let field = |format: &str| -> i32 {
             let out = run(&["display-message", "-p", "-t", "t", format]);
             String::from_utf8_lossy(&out.stdout)
@@ -1178,10 +1187,17 @@ mod tests {
                 .unwrap_or(0)
         };
         let (pane, server) = (field("#{pane_pid}"), field("#{pid}"));
+        // Until the pane's process runs its command it is tmux's, whose
+        // environment names the socket; macOS withholds the shell's.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !procs::exe_path(pane).is_some_and(|exe| exe.starts_with("/bin")) {
+            assert!(Instant::now() < deadline, "the pane's command never ran");
+            thread::sleep(Duration::from_millis(10));
+        }
         let named = TmuxPanes::default().window_in(pane, std::slice::from_ref(&sockets));
         let elsewhere = TmuxPanes::default().window_in(pane, &[dir.path().join("none")]);
         let (as_server, as_pane) = (tmux(server), tmux(pane));
-        run(&["kill-server"]);
+        drop(server_guard);
         assert_eq!(named.as_deref(), Some("builds"));
         assert_eq!(elsewhere, None, "no socket of its server to ask");
         assert_eq!((as_server, as_pane), (Some(true), None));
