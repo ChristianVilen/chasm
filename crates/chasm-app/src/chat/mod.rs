@@ -2482,6 +2482,47 @@ pub(crate) mod tests {
         })
     }
 
+    /// A chat's rows are as tall when it takes input as when another
+    /// pane does, so focus moving between panes moves nothing in it.
+    #[gpui::test]
+    fn rows_are_as_tall_whichever_pane_has_focus(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = chats[0].clone();
+        // Taller than the viewport, which the rows below it end.
+        let filler = (1..=120)
+            .map(|n| format!("line {n}\n\n"))
+            .collect::<String>();
+        let earlier = reply(1, &filler, ItemStatus::Complete);
+        let action: chasm_model::ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let mut prompt = reply(2, "", ItemStatus::Complete);
+        prompt.item.body = ItemBody::UserMessage {
+            text: "change it".into(),
+            attachments: Vec::new(),
+            action: Some(action),
+            source: None,
+        };
+        let mut answer = reply(3, "", ItemStatus::Complete);
+        answer.item.body = ItemBody::AssistantText {
+            text: "Done.".into(),
+            resume_at: Some("u3".into()),
+        };
+        serve_timeline(cx, 1, vec![earlier, prompt, answer]);
+        // How far the list scrolls: the rows' heights less the viewport's.
+        let height = |cx: &mut VisualTestContext| {
+            chat.update(cx, |_, cx| cx.notify());
+            cx.update(|window, _| window.refresh());
+            find::tests::frames(cx);
+            chat.read_with(cx, |chat, _| chat.list.max_offset_for_scrollbar().y)
+        };
+        let active = height(cx);
+        assert!(active > px(0.), "the transcript fits its viewport");
+        for mode in [Mode::ReadOnly, Mode::Suspended, Mode::Active] {
+            chat.update(cx, |chat, cx| chat.set_mode(mode, cx));
+            assert_eq!(height(cx), active, "{mode:?}");
+        }
+    }
+
     /// Enter on an idle session shows the prompt in the transcript at once,
     /// as the user message it becomes, and keeps that row at that place
     /// through chasmd's queue, the write, the turn's start and the echo,

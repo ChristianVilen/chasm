@@ -28,6 +28,8 @@ use chasm_ui::selectable::Select;
 
 /// The tallest a tool's well grows before it scrolls (`.tool pre`).
 const WELL_MAX: f32 = 280.;
+/// The height of a reply's actions.
+const REPLY_ACTIONS_H: f32 = 20.;
 /// Lines of a user message shown before it folds.
 const USER_LINES: usize = 12;
 
@@ -103,8 +105,7 @@ impl ChatView {
                         .cloned()
                 {
                     let open = self.model.is_open(&row.key);
-                    let rewind = if self.harness().caps().rewind && self.mode == super::Mode::Active
-                    {
+                    let rewind = if self.harness().caps().rewind {
                         Rewind::Room
                     } else {
                         Rewind::None
@@ -176,16 +177,17 @@ impl ChatView {
                 action,
             } => {
                 // A prompt Chasm sent to the main conversation can be
-                // rewound to, by a harness that rewinds.
-                let rewind = if action.is_some()
+                // rewound to, by a harness that rewinds, from the chat that
+                // takes input. Elsewhere it keeps the action's room, so a
+                // chat's rows are as tall whichever pane has focus.
+                let rewindable = action.is_some()
                     && self.harness().caps().rewind
-                    && self.mode == super::Mode::Active
                     && item.status == ItemStatus::Complete
-                    && item.scope == (ScopeId::Main {})
-                {
-                    Rewind::To(item.id.clone())
-                } else {
-                    Rewind::None
+                    && item.scope == (ScopeId::Main {});
+                let rewind = match (rewindable, self.mode) {
+                    (false, _) => Rewind::None,
+                    (true, super::Mode::Active) => Rewind::To(item.id.clone()),
+                    (true, _) => Rewind::Room,
                 };
                 let sender = source.as_ref().map(|source| match source {
                     chasm_model::PromptSource::Agent { session } => Sender::Agent(*session),
@@ -398,9 +400,17 @@ impl ChatView {
             ItemBody::Notice {
                 notice: notice @ Notice::Rewound { rewind, .. },
             } => {
+                // Only the chat that takes input undoes; another keeps the
+                // button's room, so its rows are as tall whichever pane has
+                // focus.
+                let active = self.mode == super::Mode::Active;
                 let undo = self.undoable(&item.id, cx).then(|| {
                     let (session, rewind) = (self.session, *rewind);
-                    ui::text_button("undo-rewind", "Undo", true)
+                    let button = ui::text_button("undo-rewind", "Undo", true);
+                    if !active {
+                        return button.invisible().into_any_element();
+                    }
+                    button
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.actions.update(cx, |a, cx| {
                                 a.act(
@@ -511,20 +521,24 @@ impl ChatView {
             .as_ref()
             .and_then(|f| f.worktree.clone().map(|(w, _)| (w, f.cwd.clone())));
         let retry = self.retry_prompt(notice, cx).filter(|_| can_act);
-        let open = where_.filter(|_| can_act).map(|(worktree, cwd)| {
+        // Shown, as Try again is, in a chat that can't act on it too: the
+        // notice is as tall whichever pane has focus.
+        let open = where_.map(|(worktree, cwd)| {
             ui::button(
                 "open-agy",
                 format!("Open a terminal running {name}"),
                 ui::Tone::Secondary,
-                true,
+                can_act,
             )
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(super::OpenCommand {
-                    worktree: worktree.clone(),
-                    cwd: cwd.clone(),
-                    command: Some(harness.as_str().to_owned()),
-                })
-            }))
+            .when(can_act, |b| {
+                b.on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(super::OpenCommand {
+                        worktree: worktree.clone(),
+                        cwd: cwd.clone(),
+                        command: Some(harness.as_str().to_owned()),
+                    })
+                }))
+            })
         });
         let again = ui::text_button("retry", "Try again", retry.is_some()).when_some(
             retry,
@@ -892,9 +906,6 @@ impl ChatView {
     /// Whether the rewind `notice` shows can be undone: nothing was sent
     /// since and no later rewind followed it.
     fn undoable(&self, notice: &chasm_model::ItemId, cx: &App) -> bool {
-        if self.mode != super::Mode::Active {
-            return false;
-        }
         let hub = self.hub.read(cx);
         let Some(view) = self.view(hub, &ScopeId::Main {}) else {
             return false;
@@ -1139,9 +1150,17 @@ impl ChatView {
         if last {
             body = text_end(body, item, !caret_inline);
             if let Some(actions) = self.reply_actions(item, me) {
+                let active = self.mode == super::Mode::Active;
                 if self.latest_reply.as_ref() == Some(&item.id) {
+                    // A chat that doesn't take input keeps the actions'
+                    // room, so its rows are as tall whichever pane has
+                    // focus.
+                    let actions = match active {
+                        true => actions,
+                        false => div().h(style::r(REPLY_ACTIONS_H)),
+                    };
                     body = body.child(actions.mt(style::space::S4).ml(style::r(-7.)));
-                } else {
+                } else if active {
                     return self.hover_actions(body, item, actions, me);
                 }
             }
@@ -1216,10 +1235,7 @@ impl ChatView {
         else {
             return None;
         };
-        if self.mode != super::Mode::Active
-            || item.status != ItemStatus::Complete
-            || item.scope != (ScopeId::Main {})
-        {
+        if item.status != ItemStatus::Complete || item.scope != (ScopeId::Main {}) {
             return None;
         }
         let id = item.id.clone();
@@ -1230,7 +1246,7 @@ impl ChatView {
             .flex()
             .items_center()
             .gap(style::space::S5)
-            .h(style::r(20.))
+            .h(style::r(REPLY_ACTIONS_H))
             .px(style::r(7.))
             .rounded(style::radius::R5)
             .ty(style::ty::CAPTION)
