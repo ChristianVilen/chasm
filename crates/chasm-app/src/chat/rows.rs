@@ -953,12 +953,7 @@ impl ChatView {
     /// a chip naming it, and a command the agent has in its color.
     /// Without `command`, the text isn't the prompt's start, where a
     /// command would be.
-    pub(super) fn prompt_segments(
-        &self,
-        text: &str,
-        command: bool,
-        cx: &mut Context<Self>,
-    ) -> Vec<Segment> {
+    fn prompt_segments(&self, text: &str, command: bool, cx: &mut Context<Self>) -> Vec<Segment> {
         use super::mentions::{self, Token};
         let mut found = mentions::tokens(text);
         found.retain(|t| command || !matches!(t.kind, Token::Command(_)));

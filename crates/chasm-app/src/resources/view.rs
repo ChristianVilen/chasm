@@ -502,7 +502,7 @@ impl Table<'_> {
     }
 
     /// Whether an agent, a window or a process is in the worktree.
-    pub fn runs_anything(&self) -> bool {
+    fn runs_anything(&self) -> bool {
         !self.rows().0.is_empty()
     }
 

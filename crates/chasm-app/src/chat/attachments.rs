@@ -149,7 +149,7 @@ pub fn pasted(item: &gpui::ClipboardItem) -> Option<Vec<Intake>> {
 }
 
 /// Whether `path` names an image by its extension.
-pub fn is_image_path(path: &Path) -> bool {
+fn is_image_path(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
         matches!(
             e.to_ascii_lowercase().as_str(),
@@ -413,7 +413,7 @@ fn shown(mut text: String) -> Shown {
 }
 
 /// Copies the whole of pasted text `blob`.
-pub fn copy_pasted(blob: &BlobId, cx: &mut App) {
+fn copy_pasted(blob: &BlobId, cx: &mut App) {
     if let Some(text) = pasted_text(blob, cx) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
@@ -527,7 +527,7 @@ pub fn pasted_body(shown: Option<&Shown>, select: Option<Select>) -> Div {
 }
 
 /// A sent pasted text's chip, which opens its contents below on a click.
-pub fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div> {
+fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div> {
     let (lead, title, detail) = text_parts(bytes, lines);
     div()
         .id(id)

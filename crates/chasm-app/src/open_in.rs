@@ -105,7 +105,7 @@ pub struct EditorEnv {
 
 impl EditorEnv {
     /// `configured` and this process's `VISUAL` and `EDITOR`.
-    pub fn from_process(configured: Option<String>) -> Self {
+    fn from_process(configured: Option<String>) -> Self {
         let var = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         Self {
             configured,
