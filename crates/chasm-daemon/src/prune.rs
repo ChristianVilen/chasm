@@ -27,12 +27,17 @@
 //!   row: a transcript rebuilt from the runs' files finds its attachments
 //!   and its sender through them. So is one that carried a rewind's
 //!   earlier conversation: the transcript shows only what was typed, and
-//!   the rewind isn't owed it again. Rows still
-//!   offering Resend or Discard (uncertain, failed or unsent, not retired)
-//!   are kept, as are a current run's answers: one to a request the agent
+//!   the rewind isn't owed it again. A prompt row that is uncertain,
+//!   failed or unsent and not retired is kept: it still offers Resend or
+//!   Discard. Only prompts offer them, so a settled row of any other kind
+//!   goes whatever its status, once its run ended. A current run's answers
+//!   are kept: one to a request the agent
 //!   hasn't closed tells a second answer it was answered. A written row's
 //!   payload is dropped when it is written
 //!   ([`crate::outbox::resolve`]).
+//! - **rate-limit continuation records** of runs that aren't their
+//!   session's current run, and **stopped-command notes** a written prompt
+//!   carried: neither is read again.
 //! - **resume attempts**, except the one that started a session's current
 //!   run, which names the provider session it continues, and the latest
 //!   from its current run, which says why a resume is blocked.
@@ -178,6 +183,8 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     pruned.prompts = prompts;
     pruned.resume_attempts = db(&mut |tx| resume_attempts(tx, cutoff))?;
     db(&mut |tx| crate::schedule::prune(tx, cutoff))?;
+    db(&mut |tx| auto_continues(tx, cutoff))?;
+    db(&mut |tx| stopped_jobs(tx, cutoff))?;
     db(&mut |tx| blank_wake_prompts(tx, cutoff))?;
     let (copies, bytes) = transcript_copies(shared).map_err(|e| e.to_string())?;
     pruned.transcript_copies = copies;
@@ -256,7 +263,8 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
     let mut stmt = tx.prepare_cached(&format!(
         "SELECT o.intent_id FROM outbox o \
          WHERE o.created_at < ?1 AND o.status <> 'pending' \
-         AND (o.status = 'written' OR o.retired_by IS NOT NULL) \
+         AND (o.status = 'written' OR o.retired_by IS NOT NULL \
+           OR NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id)) \
          AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id \
            AND (p.attachments <> '[]' OR p.source IS NOT NULL \
              OR p.catch_up IS NOT NULL OR p.notes <> 0 OR EXISTS (SELECT 1 FROM turn_checkpoints c \
@@ -290,6 +298,40 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
         tx.execute("DELETE FROM outbox WHERE intent_id = ?1", [intent])?;
     }
     Ok((intents.len(), prompts))
+}
+
+/// Deletes the records of rate-limit continuations made before `cutoff`,
+/// except those of a session's current run, whose episode may still be
+/// seen again: a record only stops an episode being continued twice, and
+/// an episode of a run other than the current one is never offered.
+fn auto_continues(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        &format!(
+            "DELETE FROM auto_continues WHERE rowid IN (SELECT a.rowid FROM auto_continues a \
+             WHERE a.at_ms < ?1 AND NOT EXISTS (SELECT 1 FROM sessions s \
+               WHERE s.session_id = a.session_id \
+               AND a.cause_id LIKE 'limit:' || s.session_id || ':' || s.current_run || ':%') \
+             LIMIT {BATCH})"
+        ),
+        [cutoff],
+    )
+}
+
+/// Deletes the notes of stopped commands stopped before `cutoff` that no
+/// prompt owes the agent again: those carried by a prompt written to it. A
+/// note not yet carried, or whose prompt is not written, stays: the next
+/// prompt tells it.
+fn stopped_jobs(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        &format!(
+            "DELETE FROM stopped_jobs WHERE id IN (SELECT n.id FROM stopped_jobs n \
+             WHERE n.stopped_at < ?1 AND n.carried_by IS NOT NULL \
+             AND NOT EXISTS (SELECT 1 FROM prompts p JOIN outbox o ON o.intent_id = p.intent_id \
+               WHERE p.session_id = n.session_id AND p.action_id = n.carried_by \
+               AND o.status <> 'written') LIMIT {BATCH})"
+        ),
+        [cutoff],
+    )
 }
 
 /// Blanks the text of the prompts chasm sent on its own, written to the
@@ -733,6 +775,76 @@ mod tests {
         }
         assert_eq!(count(&db, "prompts"), 5);
         assert_eq!(blank_wake_prompts(&db, 500).unwrap(), 0);
+    }
+
+    #[test]
+    fn settled_rows_that_are_not_prompts_go_with_their_dead_run() {
+        let (_dir, db) = db();
+        db.execute_batch(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+             VALUES ('s', 'p', '/', '2', 0); \
+             INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES ('s', '1', 'exited', 0);",
+        )
+        .unwrap();
+        for (intent, run, status) in [
+            ("approve:s:1:a", "1", "uncertain"),
+            ("raw:s:1:b", "1", "failed"),
+            ("model:s:1:c", "1", "unsent"),
+            ("approve:s:1:d", "1", "pending"),
+            ("approve:s:2:e", "2", "uncertain"),
+        ] {
+            crate::outbox::enqueue(&db, intent, "s", run, "control", b"x", 10).unwrap();
+            db.execute(
+                "UPDATE outbox SET status = ?1 WHERE intent_id = ?2",
+                [status, intent],
+            )
+            .unwrap();
+        }
+        // A prompt that offers Resend stays.
+        prompt(&db, "1", "p", "uncertain", false, 10);
+        assert_eq!(outbox(&db, 500).unwrap(), (3, 0));
+        assert_eq!(
+            ids(&db, "SELECT intent_id FROM outbox ORDER BY intent_id"),
+            ["approve:s:1:d", "approve:s:2:e", "dispatch:s:1:p"]
+        );
+    }
+
+    #[test]
+    fn old_continuation_records_of_past_runs_and_carried_notes_go() {
+        let (_dir, db) = db();
+        db.execute_batch(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at) \
+             VALUES ('s', 'p', '/', '2', 0); \
+             INSERT INTO auto_continues (cause_id, session_id, action_id, at_ms) VALUES \
+               ('limit:s:1:5', 's', 'a', 10), ('limit:s:2:5', 's', 'b', 10), \
+               ('limit:s:1:6', 's', 'c', 1000);",
+        )
+        .unwrap();
+        assert_eq!(auto_continues(&db, 500).unwrap(), 1);
+        assert_eq!(
+            ids(&db, "SELECT cause_id FROM auto_continues ORDER BY cause_id"),
+            ["limit:s:1:6", "limit:s:2:5"]
+        );
+
+        prompt(&db, "2", "w", "written", false, 10);
+        prompt(&db, "2", "u", "uncertain", false, 10);
+        for (pid, by) in [(1, Some("w")), (2, Some("u")), (3, None), (4, Some("w"))] {
+            db.execute(
+                "INSERT INTO stopped_jobs (session_id, pid, start_us, command, stopped_at, \
+                 carried_by) VALUES ('s', ?1, 0, 'c', ?2, ?3)",
+                rusqlite::params![pid, if pid == 4 { 1000 } else { 10 }, by],
+            )
+            .unwrap();
+        }
+        assert_eq!(stopped_jobs(&db, 500).unwrap(), 1);
+        assert_eq!(
+            ids(
+                &db,
+                "SELECT CAST(pid AS TEXT) FROM stopped_jobs ORDER BY pid"
+            ),
+            ["2", "3", "4"]
+        );
     }
 
     #[test]
