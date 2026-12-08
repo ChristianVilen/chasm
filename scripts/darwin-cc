@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Usage: scripts/darwin-cc [CC_ARG]...
+#
+# A type-check-only stand-in for a macOS C compiler on another OS, for
+# scripts/clippy-darwin: writes an empty object to the requested output,
+# since clippy never links the C code of -sys crates. Preprocessing goes to
+# clang for cc-rs's compiler-family probe. cc-rs may pass MSVC-style
+# `-Fo<path>` as well as `-o <path>`.
+for a; do [[ $a == -E ]] && exec clang --target=arm64-apple-macos11 "$@"; done
+out=
+while (($#)); do
+  case $1 in
+    -o)
+      out=$2
+      shift
+      ;;
+    -Fo*) out=${1#-Fo} ;;
+  esac
+  shift
+done
+[[ -n $out ]] || exit 0
+exec clang --target=arm64-apple-macos11 -x c -c /dev/null -o "$out"

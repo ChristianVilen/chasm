@@ -32,6 +32,18 @@ name = "clippy"
 mode = "cargo"
 command = ["scripts/clippy", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
+# Lints for the macOS target from another OS; scripts/check-route runs it
+# on the Linux machine checks are routed to.
+[[check]]
+name = "clippy-darwin"
+mode = "cargo"
+command = ["scripts/clippy-darwin", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+
+# scripts/check-route against a fake ssh.
+[[check]]
+name = "check-route"
+command = ["scripts/test-check-route"]
+
 # Tests only the packages this checkout changes; see scripts/test-changed.
 [[check]]
 name = "test"
@@ -64,11 +76,21 @@ command = ["scripts/clippy", "--message-format=json", "-p", "chasm-app", "-p", "
 # Formatting is left to the pre-commit hook.
 [[group]]
 name = "check"
-checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "cargo-machete", "clippy", "test"]
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "check-route", "cargo-machete", "clippy", "test"]
 
 [[group]]
 name = "check-all"
-checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "cargo-machete", "clippy", "test-all"]
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "check-route", "cargo-machete", "clippy", "test-all"]
+
+# `check` and `check-all` as scripts/check-route runs them on a Linux
+# machine, linting for the macOS target too.
+[[group]]
+name = "remote-check"
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "check-route", "cargo-machete", "clippy", "clippy-darwin", "test"]
+
+[[group]]
+name = "remote-check-all"
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "check-route", "cargo-machete", "clippy", "clippy-darwin", "test-all"]
 
 [[group]]
 name = "fast-readonly"

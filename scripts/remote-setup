@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Usage: scripts/remote-setup [--fingerprint]
+#
+# Prepares a Linux machine to run this repository's checks for
+# scripts/check-route; `just remote-setup` runs it there over ssh. Safe to
+# run again. Installs the pinned Rust toolchain with the macOS target,
+# checkle, cargo-nextest, cargo-machete and mbx, and checks for the system
+# commands the checks use. Then records the fingerprint, which
+# scripts/check-route compares with its own before routing a check there.
+#
+# --fingerprint prints the fingerprint of this checkout's setup: a hash of
+# what this script installs. A checkout whose fingerprint differs from the
+# machine's recorded one runs its checks locally until setup runs again.
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+CHECKLE_VERSION=0.1.2
+MBX_VERSION=2.0.1
+MBX_RELEASES=https://github.com/jdx/mr-boxington/releases/download
+# Keeps every checkout's build state on the machine within this, besides
+# mbx's own free-disk floor; mbx removes a target whose checkout is gone.
+MBX_MAX_TOTAL=60GiB
+
+fingerprint() {
+  cat "$root/rust-toolchain.toml" "$root/scripts/remote-setup" |
+    python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+}
+
+if [[ ${1-} == --fingerprint ]]; then
+  fingerprint
+  exit 0
+fi
+
+state=${CHASM_REMOTE_STATE:-$HOME/.cache/chasm/remote}
+[[ $(uname -s) == Linux ]] || {
+  echo "remote-setup: runs on the Linux machine checks are routed to" >&2
+  exit 1
+}
+
+missing=()
+for tool in rustup clang llvm-ar python3 perl jq fd fzf git rsync flock setsid sha256sum curl tar; do
+  command -v "$tool" >/dev/null || missing+=("$tool")
+done
+if ((${#missing[@]})); then
+  echo "remote-setup: install these first: ${missing[*]}" >&2
+  exit 1
+fi
+
+cd "$root"
+toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+rustup toolchain install "$toolchain" --profile minimal -c rustfmt -c clippy -t aarch64-apple-darwin
+cargo=(cargo "+$toolchain")
+installed() { "${cargo[@]}" install --list | grep -q "^$1 v$2:"; }
+installed checkle "$CHECKLE_VERSION" ||
+  "${cargo[@]}" install --locked checkle --version "$CHECKLE_VERSION"
+for tool in cargo-nextest cargo-machete; do
+  "${cargo[@]}" install --list | grep -q "^$tool v" ||
+    "${cargo[@]}" install --locked "$tool"
+done
+
+mkdir -p "$HOME/.local/bin"
+if [[ $("$HOME/.local/bin/mbx" --version 2>/dev/null) != "mbx $MBX_VERSION" ]]; then
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  asset=mbx-$(uname -m)-unknown-linux-gnu.tar.gz
+  curl -fsSL -o "$tmp/$asset" "$MBX_RELEASES/v$MBX_VERSION/$asset"
+  curl -fsSL -o "$tmp/SHA256SUMS" "$MBX_RELEASES/v$MBX_VERSION/SHA256SUMS"
+  (cd "$tmp" && grep " $asset\$" SHA256SUMS | sha256sum -c --quiet -)
+  tar -xzf "$tmp/$asset" -C "$tmp"
+  install -m 755 "$(find "$tmp" -type f -name mbx | head -1)" "$HOME/.local/bin/mbx"
+fi
+mbx=$HOME/.local/bin/mbx
+"$mbx" settings set gc.max_total_size "$MBX_MAX_TOTAL" >/dev/null
+# Without a mise config, setup only installs the Cargo shim; check-route's
+# remote commands put its directory first on PATH.
+shim=$("$mbx" setup 2>&1 | grep -o '/[^ ]*/bin/cargo' | head -1 || true)
+[[ -x $shim ]] || {
+  echo "remote-setup: mbx setup named no Cargo shim" >&2
+  exit 1
+}
+
+mkdir -p "$state"
+printf '%s\n' "$(dirname "$shim")" >|"$state/path"
+fingerprint >|"$state/fingerprint"
+echo "remote-setup: ready ($(uname -n), $(nproc) CPUs)"

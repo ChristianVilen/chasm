@@ -5,8 +5,15 @@
 # merge-base with BASE (default: main, or CHASM_CHECK_BASE), one per line.
 # Committed, staged, unstaged and untracked files all count. Prints `all`
 # instead when a change affects how every package builds or tests.
+# CHASM_CHANGED_PACKAGES, when set, is printed instead: scripts/check-route
+# works the packages out where the git history is and passes them on.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+if [[ -n ${CHASM_CHANGED_PACKAGES+set} ]]; then
+  [[ -z $CHASM_CHANGED_PACKAGES ]] || printf '%s\n' "$CHASM_CHANGED_PACKAGES"
+  exit 0
+fi
 
 base=$(git merge-base HEAD "${1:-${CHASM_CHECK_BASE:-main}}")
 

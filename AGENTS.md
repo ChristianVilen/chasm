@@ -64,6 +64,11 @@ explicitly asked:
   every source edit and rebuilds chasm-shim, chasmd, Chasm and their tests.
 - Builds aren't given `-j`: mbx's scheduler already shares the machine's
   cores between every checkout's builds.
+- `just check`, `check-all` and `check-pkg` may run on a Linux machine
+  (`scripts/check-route`, when `CHASM_REMOTE_HOST` is set); the first line
+  says where. A failure there is real: fix Linux-only failures too, gating
+  macOS-only code and tests with `cfg(target_os = "macos")`. There they
+  also lint for the macOS target (`scripts/clippy-darwin`).
 - After changing scripts or hooks, run `just shellcheck`.
 - Skip tests for trivial edits with no logic change.
 - Don't rerun after commit, rebase or merge unless relevant code changed; read

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Usage: scripts/check-pkg PACKAGE...
+#
+# Lints and tests only the given packages, reusing `just check`'s builds.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+packages=()
+for package in "$@"; do packages+=(-p "$package"); done
+scripts/clippy --all-targets --locked "${packages[@]}" \
+  -- -D warnings -D clippy::all
+exec scripts/nextest --target-dir target/test --all-targets \
+  --locked --no-fail-fast --status-level fail "${packages[@]}"

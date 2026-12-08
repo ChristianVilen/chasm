@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Usage: scripts/check-route check|check-all|check-pkg [PACKAGE]...
+#        scripts/check-route setup
+#
+# Runs `just check`, `check-all` or `check-pkg` on the Linux machine that
+# CHASM_REMOTE_HOST names (an ssh host), or else here. Off by default: with
+# CHASM_REMOTE_HOST unset, or CHASM_REMOTE=0, the check runs here as it is.
+# CHASM_REMOTE=1 fails instead of running here.
+#
+# The machine runs the check on a mirror of this checkout at the same path,
+# kept by rsync, so paths in its output are this checkout's. There, `check`
+# and `check-all` also lint for the macOS target (scripts/clippy-darwin).
+# Packages changed since main are worked out here, since the mirror has no
+# git history.
+#
+# The check runs here instead, saying why, when the machine is unreachable,
+# needs `just remote-setup`, has all its check slots taken, already runs a
+# check of this checkout, or the connection is lost before the check ends.
+# A check that fails there is reported as it is, never run again here, and
+# its logs in target/check-logs are copied back.
+#
+# `setup` syncs this checkout to the machine and runs scripts/remote-setup
+# there.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+
+kind=${1-}
+shift || true
+case $kind in
+  check | check-all)
+    here=(checkle run "$kind")
+    there=(checkle run "remote-$kind")
+    ;;
+  check-pkg)
+    (($#)) || {
+      echo "usage: scripts/check-route check-pkg PACKAGE..." >&2
+      exit 2
+    }
+    here=(scripts/check-pkg "$@")
+    there=(scripts/check-pkg "$@")
+    ;;
+  setup)
+    [[ -n ${CHASM_REMOTE_HOST-} ]] || {
+      echo "check-route: set CHASM_REMOTE_HOST to the machine's ssh host" >&2
+      exit 2
+    }
+    CHASM_REMOTE=1
+    here=(false)
+    ;;
+  *)
+    echo "usage: scripts/check-route check|check-all|check-pkg [PACKAGE]...|setup" >&2
+    exit 2
+    ;;
+esac
+
+host=${CHASM_REMOTE_HOST-}
+say() { echo "check-route: $*" >&2; }
+
+# Runs the check here, after saying why if it was meant for the machine.
+run_here() {
+  exec 8>&-
+  if [[ ${CHASM_REMOTE-} == 1 ]]; then
+    say "$1; CHASM_REMOTE=1 forbids running here"
+    exit 1
+  fi
+  say "$1; running here"
+  exec "${here[@]}"
+}
+
+if [[ ${CHASM_REMOTE-} == 0 ]]; then
+  exec "${here[@]}"
+fi
+if [[ -z $host ]]; then
+  [[ ${CHASM_REMOTE-} != 1 ]] || run_here "CHASM_REMOTE_HOST is unset"
+  exec "${here[@]}"
+fi
+
+state=${CHASM_REMOTE_LOCAL_STATE:-$HOME/.cache/chasm/remote}
+mkdir -p "$state"
+# One connection serves every check; it stays open a while after the last.
+ssh_opts=(
+  -o BatchMode=yes -o ConnectTimeout=3
+  -o ControlMaster=auto -o "ControlPath=$state/cm-%C" -o ControlPersist=10m
+  -o ServerAliveInterval=5 -o ServerAliveCountMax=3
+)
+# Runs a command there, quoted for its shell.
+# shellcheck disable=SC2029 # Quoted here on purpose.
+remote() { ssh "${ssh_opts[@]}" "$host" "$(printf '%q ' "$@")" 8>&-; }
+
+# One routed check of a checkout at a time: two would sync into one mirror
+# at once. The lock is on fd 8's open file, held until this process exits;
+# what it starts doesn't get fd 8, since ssh's shared connection outlives
+# the check.
+key=$(printf '%s' "$root" | cksum | cut -d' ' -f1)
+exec 8>>"$state/lock-$key"
+perl -MFcntl=:flock -e 'open(my $f, ">>&=", 8) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1' ||
+  run_here "a check of this checkout already runs on $host"
+
+# This checkout's repository, and the checkouts it has now: the mirrors of
+# its other checkouts are removed.
+repo=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+checkouts=()
+while IFS= read -r line; do
+  [[ $line == "worktree "* ]] && checkouts+=("${line#worktree }")
+done < <(git worktree list --porcelain)
+
+# Makes the mirror's directory, removes the mirrors of checkouts that are
+# gone, and prints the machine's setup fingerprint.
+read -r -d '' probe <<'PROBE' || true
+root=$1 repo=$2
+shift 2
+state=${CHASM_REMOTE_STATE:-$HOME/.cache/chasm/remote}
+mkdir -p "$root"
+for entry in "$state"/mirrors/*; do
+  [[ -f $entry ]] || continue
+  IFS=$'\t' read -r path from <"$entry" || continue
+  [[ $from == "$repo" && $path == /?* ]] || continue
+  for live; do [[ $live == "$path" ]] && continue 2; done
+  if [[ -x $path/scripts/remote-run ]]; then
+    "$HOME/.local/bin/mbx" clean "$path" >/dev/null 2>&1 || true
+    rm -rf "$path"
+  fi
+  rm -f "$entry"
+done
+cat "$state/fingerprint" 2>/dev/null || true
+PROBE
+fingerprint=$(remote bash -c "$probe" probe "$root" "$repo" "${checkouts[@]}" </dev/null) ||
+  run_here "$host is unreachable"
+[[ $kind == setup || $fingerprint == "$(scripts/remote-setup --fingerprint)" ]] ||
+  run_here "$host needs \`just remote-setup\`"
+
+rsync -a --delete --filter=':- .gitignore' \
+  --exclude=/.git --exclude=/target --exclude=/history \
+  -e "ssh ${ssh_opts[*]}" ./ "$host:$root/" 8>&- ||
+  run_here "cannot sync to $host"
+
+if [[ $kind == setup ]]; then
+  exec 8>&-
+  remote "$root/scripts/remote-setup" </dev/null
+  exit
+fi
+
+changed=
+[[ $kind != check ]] || changed=$(scripts/changed-packages)
+
+say "running on $host"
+# The machine ends the check if this heartbeat stops: see scripts/remote-run.
+heartbeat() { while printf .; do sleep 5; done 2>/dev/null; }
+status=0
+remote env "CHASM_REMOTE_REPO=$repo" "CHASM_CHANGED_PACKAGES=$changed" \
+  "$root/scripts/remote-run" "${there[@]}" < <(heartbeat 8>&-) || status=$?
+kill "$!" 2>/dev/null || true
+case $status in
+  255) run_here "lost the connection to $host" ;;
+  75) run_here "$host has no free check slot" ;;
+  76) run_here "$host needs \`just remote-setup\`" ;;
+esac
+# checkle's logs, read after a failure, come back to where they are read.
+if [[ $kind != check-pkg ]]; then
+  mkdir -p target/check-logs
+  rsync -a -e "ssh ${ssh_opts[*]}" "$host:$root/target/check-logs/" target/check-logs/ 8>&- ||
+    say "cannot copy the check logs from $host"
+fi
+exit "$status"

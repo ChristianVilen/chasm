@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# Tests scripts/check-route in a scratch repository, against a fake ssh and
+# rsync that act as the remote machine does in each case, and a fake
+# checkle that records the checks run here.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+work="$(cd "$work" && pwd -P)"
+repo=$work/repo bin=$work/bin
+mkdir -p "$repo/scripts" "$bin"
+cp "$here/check-route" "$here/remote-setup" "$repo/scripts/"
+cp "$here/../rust-toolchain.toml" "$repo/"
+printf '#!/bin/sh\necho chasm-core\n' >"$repo/scripts/changed-packages"
+git -C "$repo" init -q
+fingerprint=$("$repo/scripts/remote-setup" --fingerprint)
+
+# The fake machine: MODE says how it answers, and every call is logged.
+cat >"$bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+while [[ $1 == -o ]]; do shift 2; done
+command=$2
+case $command in
+  *probe*)
+    [[ $MODE == offline ]] && exit 255
+    [[ $MODE == stale ]] && echo old || echo "$FINGERPRINT"
+    ;;
+  *remote-run*)
+    echo "remote: $command" >>"$LOG"
+    case $MODE in
+      lost) exit 255 ;;
+      fail) exit 1 ;;
+      busy) exit 75 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+esac
+EOF
+cat >"$bin/rsync" <<'EOF'
+#!/bin/sh
+echo "rsync" >>"$LOG"
+EOF
+cat >"$bin/checkle" <<'EOF'
+#!/bin/sh
+echo "here: checkle $*" >>"$LOG"
+exit "${LOCAL_STATUS:-0}"
+EOF
+chmod +x "$repo/scripts/changed-packages" "$bin"/*
+
+fails=0
+# route NAME MODE EXPECTED_STATUS EXPECTED_LOG [ENV=VALUE]... -- ARGS...
+route() {
+  local name=$1 mode=$2 want_status=$3 want_log=$4 status=0 env=()
+  shift 4
+  while [[ $1 != -- ]]; do
+    env+=("$1")
+    shift
+  done
+  shift
+  : >|"$work/log"
+  env PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" FINGERPRINT="$fingerprint" \
+    CHASM_REMOTE_HOST=pc CHASM_REMOTE_LOCAL_STATE="$work/state" "${env[@]}" \
+    "$repo/scripts/check-route" "$@" >"$work/out" 2>&1 || status=$?
+  local got
+  got=$(grep -v '^rsync$' "$work/log" | sed 's/CHASM_REMOTE_REPO=[^ ]* //; s/ *$//' || true)
+  if [[ $status != "$want_status" || $got != "$want_log" ]]; then
+    echo "FAIL $name: status $status (want $want_status)"
+    echo "  log:  ${got//$'\n'/ | }"
+    echo "  want: ${want_log//$'\n'/ | }"
+    sed 's/^/  out: /' "$work/out"
+    fails=$((fails + 1))
+  fi
+}
+
+route "unset host runs here" ok 0 "here: checkle run check" CHASM_REMOTE_HOST= -- check
+route "CHASM_REMOTE=0 runs here" ok 0 "here: checkle run check" CHASM_REMOTE=0 -- check
+route "routed" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" -- check
+route "check-all passes no packages" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run checkle run remote-check-all" -- check-all
+route "a failure there isn't rerun" fail 1 \
+  "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run checkle run remote-check-all" -- check-all
+route "offline runs here" offline 3 "here: checkle run check-all" LOCAL_STATUS=3 -- check-all
+route "stale setup runs here" stale 0 "here: checkle run check" -- check
+route "a lost connection runs here" lost 0 \
+  "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run checkle run remote-check-all
+here: checkle run check-all" -- check-all
+route "no free slot runs here" busy 0 \
+  "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run checkle run remote-check-all
+here: checkle run check-all" -- check-all
+route "CHASM_REMOTE=1 doesn't run here" offline 1 "" CHASM_REMOTE=1 -- check-all
+grep -q "pc is unreachable; CHASM_REMOTE=1" "$work/out" || {
+  echo "FAIL CHASM_REMOTE=1 says why"
+  fails=$((fails + 1))
+}
+
+# A check of the checkout already routed: this one runs here.
+mkdir -p "$work/state"
+key=$(printf '%s' "$repo" | cksum | cut -d' ' -f1)
+perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die;
+  print "held\n"; $| = 1; sleep 30' "$work/state/lock-$key" >"$work/held" &
+holder=$!
+until [[ -s $work/held ]]; do sleep 0.05; done
+route "a second check of a checkout runs here" ok 0 "here: checkle run check" -- check
+kill "$holder"
+
+# scripts/remote-run, where it runs: it needs flock and setsid.
+if command -v flock >/dev/null && command -v setsid >/dev/null; then
+  cp "$here/remote-run" "$repo/scripts/"
+  state=$work/remote
+  mkdir -p "$state"
+  : >"$state/path"
+  # run NAME EXPECTED_STATUS COMMAND...: with a heartbeat on stdin.
+  run() {
+    local name=$1 want=$2 status=0
+    shift 2
+    CHASM_REMOTE_STATE=$state CHASM_REMOTE_SLOTS=1 "$repo/scripts/remote-run" "$@" \
+      < <(while printf .; do sleep 1; done 2>/dev/null) >/dev/null 2>&1 || status=$?
+    if [[ $status != "$want" ]]; then
+      echo "FAIL remote-run $name: status $status (want $want)"
+      fails=$((fails + 1))
+    fi
+  }
+  run "needs setup" 76 true
+  printf '%s\n' "$fingerprint" >"$state/fingerprint"
+  run "passes the status on" 3 sh -c 'exit 3'
+  run "keeps 255 for ssh" 254 sh -c 'exit 255'
+  mkdir -p "$state/slots"
+  flock "$state/slots/1" sleep 30 &
+  slot_holder=$!
+  until ! flock -n "$state/slots/1" true; do sleep 0.05; done
+  run "has no free slot" 75 true
+  kill "$slot_holder"
+  wait "$slot_holder" 2>/dev/null || true
+
+  # The heartbeat stops: the command's whole process group is ended.
+  mkfifo "$work/beat"
+  # shellcheck disable=SC2016 # Expanded by the inner shell.
+  CHASM_REMOTE_STATE=$state "$repo/scripts/remote-run" \
+    sh -c 'sleep 60 & echo $! >"$1"; wait' sh "$work/child" <"$work/beat" >/dev/null 2>&1 &
+  runner=$!
+  exec 7>"$work/beat"
+  until [[ -s $work/child ]]; do sleep 0.05; done
+  exec 7>&-
+  wait "$runner" || true
+  if kill -0 "$(<"$work/child")" 2>/dev/null; then
+    echo "FAIL remote-run: the command outlived its heartbeat"
+    fails=$((fails + 1))
+  fi
+  grep -q "$repo" "$state"/mirrors/* || {
+    echo "FAIL remote-run: the mirror isn't remembered"
+    fails=$((fails + 1))
+  }
+fi
+
+if ((fails)); then
+  echo "check-route: $fails failed"
+  exit 1
+fi
+echo "check-route: all passed"

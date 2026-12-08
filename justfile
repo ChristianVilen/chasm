@@ -6,24 +6,23 @@ default:
     @just --list
 
 # Formatting is left to the pre-commit hook.
+# `check`, `check-all` and `check-pkg` run on the Linux machine
+# CHASM_REMOTE_HOST names when it can take them; see scripts/check-route.
 # Lint the default members and test the packages this checkout changes
 check:
-    @checkle run check
+    @scripts/check-route check
 
 # Lint the default members and run all of their tests
 check-all:
-    @checkle run check-all
+    @scripts/check-route check-all
 
 # Lint and test only the given packages, reusing `just check`'s builds
 check-pkg +packages:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    packages=()
-    for package in "$@"; do packages+=(-p "$package"); done
-    scripts/clippy --all-targets --locked "${packages[@]}" \
-      -- -D warnings -D clippy::all
-    scripts/nextest --target-dir target/test --all-targets \
-      --locked --no-fail-fast --status-level fail "${packages[@]}"
+    @scripts/check-route check-pkg "$@"
+
+# Install what checks need on the Linux machine CHASM_REMOTE_HOST names
+remote-setup:
+    @scripts/check-route setup
 
 # Run cheap read-only checks in parallel
 check-fast-readonly:

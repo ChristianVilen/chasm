@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Usage: scripts/clippy-darwin [CARGO_CLIPPY_ARG]... [-- CLIPPY_ARG...]
+#
+# scripts/clippy for the macOS target, from another OS, so that code behind
+# `cfg(target_os = "macos")` is still compiled and linted there. It
+# type-checks only: the C code of -sys crates goes through
+# scripts/darwin-cc, which needs clang and llvm-ar but no macOS SDK. Its own
+# target directory keeps it from waiting on scripts/clippy's.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+export CC_aarch64_apple_darwin="$root/scripts/darwin-cc"
+export AR_aarch64_apple_darwin=llvm-ar
+exec "$root/scripts/clippy" --target aarch64-apple-darwin \
+  --target-dir "$root/target/clippy-darwin" "$@"

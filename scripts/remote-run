@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Usage: [CHASM_REMOTE_REPO=ID] scripts/remote-run COMMAND [ARG]...
+#
+# The remote side of scripts/check-route, run on the remote machine in the
+# mirror of a checkout. Takes one of the machine's CHASM_REMOTE_SLOTS check
+# slots (default 2) without waiting, then runs COMMAND in its own process
+# group and exits with its status.
+#
+# Exit status:
+#   75   every slot is taken; COMMAND didn't run
+#   76   the machine needs `just remote-setup`; COMMAND didn't run
+#   254  COMMAND exited 255, which ssh keeps for a lost connection
+#   else COMMAND's status
+#
+# The caller writes a byte to stdin at least every HEARTBEAT seconds. When
+# stdin ends or stays quiet longer, as when the ssh connection is closed or
+# lost, COMMAND's process group is ended, so nothing is left running.
+set -euo pipefail
+
+HEARTBEAT=30
+state=${CHASM_REMOTE_STATE:-$HOME/.cache/chasm/remote}
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+if [[ ! -f $state/fingerprint ]] ||
+  [[ $(<"$state/fingerprint") != "$("$root/scripts/remote-setup" --fingerprint)" ]]; then
+  exit 76
+fi
+
+PATH="$(<"$state/path"):$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+# A slot is an flock on a file, freed when this process exits however it
+# exits. fd 9 stays open, and so locked, until then.
+mkdir -p "$state/slots"
+taken=
+for ((slot = 1; slot <= ${CHASM_REMOTE_SLOTS:-2}; slot++)); do
+  exec 9>>"$state/slots/$slot"
+  if flock -n 9; then
+    taken=$slot
+    break
+  fi
+  exec 9>&-
+done
+[[ -n $taken ]] || exit 75
+
+# Remembered with its repository (CHASM_REMOTE_REPO), so scripts/check-route
+# can remove this mirror once its checkout is gone.
+mkdir -p "$state/mirrors"
+printf '%s\t%s\n' "$root" "${CHASM_REMOTE_REPO-}" \
+  >|"$state/mirrors/$(printf '%s' "$root" | sha256sum | cut -c1-16)"
+
+cd "$root"
+# A background job's stdin is /dev/null unless redirected, so the watchdog
+# reads the heartbeat through a copy.
+exec 3<&0
+setsid "$@" 3<&- </dev/null &
+pid=$!
+(
+  while IFS= read -r -n 1 -t "$HEARTBEAT" _; do :; done
+  kill -TERM -- "-$pid" 2>/dev/null || exit 0
+  sleep 5
+  kill -KILL -- "-$pid" 2>/dev/null || true
+) <&3 9>&- &
+watchdog=$!
+status=0
+wait "$pid" || status=$?
+kill "$watchdog" 2>/dev/null || true
+((status == 255)) && status=254
+exit "$status"
