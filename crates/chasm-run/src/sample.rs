@@ -68,6 +68,12 @@ fn read(pid: i32) -> Option<Proc> {
     })
 }
 
+/// When `pid` started, in microseconds since the Unix epoch, or `None` if
+/// it is gone: with the pid, which process it is.
+pub fn start_us(pid: i32) -> Option<u64> {
+    read(pid).map(|p| p.start_us)
+}
+
 /// The bytes of a C string in a fixed array, up to its NUL or the array's
 /// end.
 fn text(array: &[libc::c_char]) -> &[u8] {

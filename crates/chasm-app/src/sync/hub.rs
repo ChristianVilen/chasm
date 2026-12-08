@@ -39,7 +39,7 @@ pub struct SyncHub {
     repos: Option<Vec<Repo>>,
     /// What each window's open resource views have chasmd sample often:
     /// worktrees, and whether every one.
-    watches: HashMap<EntityId, (Vec<WorktreeRef>, bool)>,
+    watches: HashMap<EntityId, (Vec<WorktreeRef>, bool, bool)>,
     /// Every fetch asked, for tests to read.
     #[cfg(test)]
     asked: Vec<(FetchId, FetchReq)>,
@@ -429,20 +429,28 @@ impl SyncHub {
     /// Tells chasmd a window became active, so it can refresh what it
     /// reads from elsewhere.
     /// Has chasmd sample `worktrees`, or every worktree if `all`, often
-    /// while `owner`'s views show them; what every owner asks is merged.
-    pub fn watch_jobs(&mut self, owner: EntityId, worktrees: Vec<WorktreeRef>, all: bool) {
-        if worktrees.is_empty() && !all {
+    /// while `owner`'s views show them, and the ports of Chasm's jobs if
+    /// they show `ports`; what every owner asks is merged.
+    pub fn watch_jobs(
+        &mut self,
+        owner: EntityId,
+        worktrees: Vec<WorktreeRef>,
+        all: bool,
+        ports: bool,
+    ) {
+        if worktrees.is_empty() && !all && !ports {
             self.watches.remove(&owner);
         } else {
-            self.watches.insert(owner, (worktrees, all));
+            self.watches.insert(owner, (worktrees, all, ports));
         }
-        let all = self.watches.values().any(|(_, all)| *all);
+        let all = self.watches.values().any(|(_, all, _)| *all);
+        let ports = self.watches.values().any(|(_, _, ports)| *ports);
         let mut worktrees: Vec<WorktreeRef> = (self.watches.values())
-            .flat_map(|(w, _)| w.iter().cloned())
+            .flat_map(|(w, _, _)| w.iter().cloned())
             .collect();
         worktrees.sort_by(|a, b| (&a.project, &a.path).cmp(&(&b.project, &b.path)));
         worktrees.dedup();
-        self.client.watch_jobs(worktrees, all);
+        self.client.watch_jobs(worktrees, all, ports);
     }
 
     pub fn focused(&mut self) {

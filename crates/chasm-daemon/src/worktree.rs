@@ -2207,6 +2207,27 @@ fn stop_orphan(pid: i32, start_us: u64) {
     }
 }
 
+/// The paths of project `id`'s removed worktrees, each once as it was
+/// last removed, with the branch it had. Runs git.
+pub(crate) fn removed_snapshots(
+    shared: &Shared,
+    id: &ProjectId,
+) -> Result<Vec<(String, Option<String>)>, String> {
+    let Some(project) = project_of(shared, id)? else {
+        return Ok(Vec::new());
+    };
+    let listed = chasm_worktree::snapshot::list(&tools()?, &project.root)?;
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    // Newest first: the first of a path is its last removal.
+    for s in listed {
+        let path = s.path.to_string_lossy().into_owned();
+        if !out.iter().any(|(p, _)| *p == path) {
+            out.push((path, s.branch));
+        }
+    }
+    Ok(out)
+}
+
 /// Answers `InspectWorktree`, `RemovedWorktrees` and `PullRequests`. Runs
 /// git and `gh`, so on a thread of the caller's.
 pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> {

@@ -101,6 +101,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::OpenConfig
         | Cmd::CommandPalette
         | Cmd::ShowProcesses
+        | Cmd::OpenPort
         | Cmd::NextAttention => OverHistory::Runs,
         _ => OverHistory::Waits,
     }
@@ -144,7 +145,8 @@ impl Shell {
             Cmd::ToggleChanges => return self.toggle_changes(window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
-            Cmd::CommandPalette => return self.open_palette(window, cx),
+            Cmd::CommandPalette => return self.open_palette(false, window, cx),
+            Cmd::OpenPort => return self.open_palette(true, window, cx),
             Cmd::OpenConfig => return self.open_config(None, cx),
             Cmd::OpenInEditor => {
                 if let Some(worktree) = self.selected_worktree() {

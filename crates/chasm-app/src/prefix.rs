@@ -109,6 +109,8 @@ pub enum Cmd {
     ToggleChanges,
     /// Opens the Processes popover for every worktree, or closes it.
     ShowProcesses,
+    /// Lists the ports Chasm's processes listen on, to open or copy one.
+    OpenPort,
     /// Shows the changes panel over the tabs, or back beside them.
     MaximiseChanges,
     /// Asks for the name of a project's new worktree.

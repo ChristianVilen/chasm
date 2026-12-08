@@ -87,7 +87,17 @@
                 },
                 "since_ms": 1796732760000,
                 "over": 1.32
-              }
+              },
+              "ports": [
+                {
+                  "port": 6006,
+                  "web": true
+                },
+                {
+                  "port": 9229,
+                  "web": false
+                }
+              ]
             },
             {
               "owner": {
@@ -138,7 +148,52 @@
               ],
               "cpu": 0.0,
               "cpu5": 0.0,
-              "footprint": 18000000
+              "footprint": 18000000,
+              "ports": [
+                {
+                  "port": 8000
+                }
+              ]
+            },
+            {
+              "owner": {
+                "Stray": {}
+              },
+              "worktree": {
+                "project": "/Users/me/code/billing",
+                "path": "/Users/me/code/billing__worktrees/old-api"
+              },
+              "role": {
+                "Stray": {}
+              },
+              "pid": 50400,
+              "start_us": 1796710000000000,
+              "pgid": 50400,
+              "command": "node server.js",
+              "procs": [
+                {
+                  "pid": 50400,
+                  "name": "node",
+                  "footprint": 64000000
+                }
+              ],
+              "cpu": 0.0,
+              "footprint": 64000000,
+              "ports": [
+                {
+                  "port": 3001,
+                  "web": false
+                }
+              ]
+            }
+          ],
+          "removed": [
+            {
+              "worktree": {
+                "project": "/Users/me/code/billing",
+                "path": "/Users/me/code/billing__worktrees/old-api"
+              },
+              "branch": "old-api"
             }
           ]
         }

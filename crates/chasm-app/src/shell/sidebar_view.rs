@@ -64,6 +64,10 @@ pub(super) struct SidebarInputs {
     pub width: f32,
     /// The runaways it shows.
     pub chips: crate::resources::Chips,
+    /// The ports its lines show.
+    pub ports: crate::resources::Ports,
+    /// The lines of processes Chasm didn't start it shows.
+    pub strays: crate::resources::Strays,
     /// What the agent whose hover card shows uses, while it runs.
     pub peek_memory: Option<String>,
 }
@@ -133,6 +137,7 @@ struct Sources {
     view: Option<WorkspaceView>,
     folds: Folds,
     worktree: Option<WorktreeRef>,
+    strays: crate::resources::StrayShape,
 }
 
 self_cell::self_cell!(
@@ -145,9 +150,15 @@ self_cell::self_cell!(
     }
 );
 
-/// The `Index` and `Workspace` revision, folds and worktree in view that
-/// what the sidebar lists is found from.
-type ListKey = (u64, Folds, Option<WorktreeRef>);
+/// The `Index` and `Workspace` revision, folds, worktree in view and
+/// worktrees with processes Chasm didn't start that what the sidebar lists
+/// is found from.
+type ListKey = (
+    u64,
+    Folds,
+    Option<WorktreeRef>,
+    crate::resources::StrayShape,
+);
 
 /// What the sidebar lists, and the list's rows for it.
 struct Listed {
@@ -265,11 +276,14 @@ impl SidebarView {
             view,
             folds: key.1.clone(),
             worktree: key.2.clone(),
+            strays: key.3.clone(),
         };
         let listing = Listing::new(sources, |s| {
             let shown = Presentation {
                 folds: Some(&s.folds),
                 selected: s.worktree.as_ref(),
+                strays: &s.strays.0,
+                removed: &s.strays.1,
             };
             FocusModel::build(&s.model, s.view.as_ref(), shown)
         });
@@ -325,6 +339,8 @@ impl Shell {
         let shown = Presentation {
             folds: Some(&self.folds),
             selected: self.shown_worktree(),
+            strays: &self.stray_shape.0,
+            removed: &self.stray_shape.1,
         };
         FocusModel::build(&self.model, view, shown)
     }
@@ -337,7 +353,12 @@ impl Shell {
             Some((View::Workspace(view), _)) => Some(view),
             _ => None,
         };
-        FocusModel::build(&self.model, view, Presentation::default())
+        let shown = Presentation {
+            strays: &self.stray_shape.0,
+            removed: &self.stray_shape.1,
+            ..Presentation::default()
+        };
+        FocusModel::build(&self.model, view, shown)
     }
 
     /// The worktree whose cards show as selected.
@@ -401,6 +422,8 @@ impl Shell {
             text_size: self.text_size,
             width: self.sidebar_width,
             chips: self.chips.clone(),
+            ports: self.ports.clone(),
+            strays: self.strays.clone(),
             peek_memory,
         }
     }
@@ -447,7 +470,12 @@ impl Render for SidebarView {
         };
         let shell = shell.read(cx);
         let inputs = shell.sidebar_inputs(cx);
-        let key = (inputs.rev, inputs.folds.clone(), inputs.worktree.clone());
+        let key = (
+            inputs.rev,
+            inputs.folds.clone(),
+            inputs.worktree.clone(),
+            shell.stray_shape.clone(),
+        );
         if self.listed.as_ref().is_none_or(|l| l.key != key) {
             self.relist(key, shell, cx);
         }
@@ -549,6 +577,8 @@ impl Rows {
             width: inputs.width,
             idle_stop: self.idle_stop,
             chips: &inputs.chips,
+            ports: &inputs.ports,
+            strays: &inputs.strays,
         };
         let focus = self.listing.borrow_dependent();
         sidebar::item(

@@ -43,6 +43,10 @@ impl Shell {
         match cmd {
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
+            Cmd::OpenPort => {
+                return (self.port_items(cx).is_empty())
+                    .then(|| "Nothing listens on a port.".into());
+            }
             Cmd::OpenInEditor => {
                 return self
                     .selected_worktree()
@@ -185,9 +189,40 @@ impl Shell {
             .then_some("chasmd isn't connected; the popup can't start now.")
     }
 
+    /// The ports "Open port…" lists, web pages first.
+    pub(super) fn port_items(&self, cx: &App) -> Vec<palette::PortItem> {
+        use chasm_protocol::JobOwner;
+        let Some(jobs) = crate::resources::Latest::get(cx) else {
+            return Vec::new();
+        };
+        (crate::resources::Ports::every(&jobs).into_iter())
+            .map(|(port, job)| palette::PortItem {
+                port: port.port,
+                web: port.web,
+                command: job.command.clone(),
+                owner: match &job.owner {
+                    JobOwner::Agent { session } => {
+                        crate::sidebar::model::agent_name(self.model.agent(*session))
+                    }
+                    // A shell's title is its command's; its worktree tells
+                    // it apart.
+                    JobOwner::Terminal { .. } => (job.worktree.as_ref())
+                        .and_then(|w| super::processes::find(&self.model, w))
+                        .map_or_else(|| "shell".to_owned(), |(_, g)| g.label.clone()),
+                    JobOwner::Stray {} => "outside Chasm".to_owned(),
+                },
+            })
+            .collect()
+    }
+
     /// Opens the palette over the window, listing every command with the
-    /// keys that run it now.
-    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// keys that run it now, or, as `ports`, the ports to open.
+    pub(super) fn open_palette(
+        &mut self,
+        ports: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let restore = window.focused(cx);
         let state = State {
             zoomed: self.tab.as_ref().is_some_and(|t| t.window.zoomed),
@@ -211,7 +246,14 @@ impl Shell {
         );
         let recent = self.palette_recent.clone();
         let keymap = self.keymap.clone();
-        let entity = cx.new(|cx| Palette::new(items, recent, &keymap, &file, window, cx));
+        let port_items = self.port_items(cx);
+        let entity = cx.new(|cx| {
+            let mut palette = Palette::new(items, port_items, recent, &keymap, &file, window, cx);
+            if ports {
+                palette.open_on_ports(cx);
+            }
+            palette
+        });
         let events = cx.subscribe_in(
             &entity,
             window,
@@ -219,7 +261,9 @@ impl Shell {
                 let Some(open) = this.chooser.take() else {
                     return;
                 };
-                let (PaletteEvent::Chose(_, key) | PaletteEvent::Dismissed(key)) = event;
+                let (PaletteEvent::Chose(_, key)
+                | PaletteEvent::Port(_, key, _)
+                | PaletteEvent::Dismissed(key)) = event;
                 // The key that ended it is still down: its repeats aren't
                 // for what gets focus next.
                 if let Some(key) = key {
@@ -231,12 +275,27 @@ impl Shell {
                 // defers the return to the next frame.
                 let back = open.restore.filter(|_| open.over == this.selected());
                 match (back, event) {
-                    (Some(handle), PaletteEvent::Chose(..)) => window.focus(&handle, cx),
+                    (Some(handle), PaletteEvent::Chose(..) | PaletteEvent::Port(..)) => {
+                        window.focus(&handle, cx)
+                    }
                     (Some(handle), PaletteEvent::Dismissed(_)) => this.refocus = Some(handle),
                     (None, _) => this.focus_selected = true,
                 }
-                if let PaletteEvent::Chose(item, _) = event {
-                    this.run_item(item, window, cx);
+                // "Open port…" chosen from the commands counts as run there.
+                if let PaletteEvent::Port(_, _, true) = event {
+                    palette::remember(&mut this.palette_recent, "open-port");
+                }
+                match event {
+                    PaletteEvent::Chose(item, _) => this.run_item(item, window, cx),
+                    PaletteEvent::Port(port, ..) if port.opens() => {
+                        cx.open_url(&format!("http://localhost:{}", port.port))
+                    }
+                    PaletteEvent::Port(port, ..) => {
+                        let text = format!("localhost:{}", port.port);
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        this.hint(format!("Copied localhost:{}", port.port), cx);
+                    }
+                    PaletteEvent::Dismissed(_) => {}
                 }
                 this.mark_seen();
                 cx.notify();

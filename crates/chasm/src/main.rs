@@ -458,7 +458,8 @@ fn main() -> Result<ExitCode> {
 }
 
 /// Sends one request to the running chasmd, failing on its `Error`.
-/// A jobs snapshot as `key=value` lines: the host, then one per job.
+/// A jobs snapshot as `key=value` lines: the host, one per job, then one
+/// per removed worktree a stray works in.
 fn jobs_lines(s: &chasm_protocol::JobsSnapshot) -> String {
     use std::fmt::Write as _;
     let opt = |v: Option<String>| v.unwrap_or_else(|| "-".into());
@@ -516,7 +517,28 @@ fn jobs_lines(s: &chasm_protocol::JobsSnapshot) -> String {
         if j.dismissed {
             let _ = write!(out, " dismissed=true");
         }
+        if !j.ports.is_empty() {
+            let ports: Vec<String> = (j.ports.iter())
+                .map(|p| {
+                    let kind = match p.web {
+                        Some(true) => "web",
+                        Some(false) => "other",
+                        None => "unknown",
+                    };
+                    format!("{}:{kind}", p.port)
+                })
+                .collect();
+            let _ = write!(out, " ports={}", ports.join(","));
+        }
         let _ = writeln!(out, " command={:?}", j.command);
+    }
+    for g in &s.removed {
+        let _ = writeln!(
+            out,
+            "removed worktree={:?} branch={}",
+            g.worktree.path,
+            opt(g.branch.clone())
+        );
     }
     out
 }

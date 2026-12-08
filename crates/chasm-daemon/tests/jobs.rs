@@ -1,6 +1,7 @@
 //! The jobs chasmd samples: an agent's runtime and the commands its tool
 //! calls run, processes chasm didn't start working in a worktree, the
-//! `Jobs` topic and how often it samples a watched worktree.
+//! `Jobs` topic, how often it samples a watched worktree, and the ports
+//! jobs listen on.
 
 mod support;
 
@@ -51,10 +52,8 @@ impl Drop for Stray {
     }
 }
 
-#[test]
-fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
-    let live = Live::new(&["### respond"]);
-    let mut app = App::new(&live);
+/// A project of a new repository, and an agent working in it.
+fn project_and_agent(live: &Live, app: &mut App) -> (WorktreeRef, chasm_model::SessionId) {
     let repo = live.env.home.path().join("code").join("web");
     fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -66,10 +65,6 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
             ..
         } => project,
         other => panic!("{other:?}"),
-    };
-    let worktree = WorktreeRef {
-        project,
-        path: path.clone(),
     };
     let session = match app.act(Action::NewSession {
         harness: Harness::Claude,
@@ -85,6 +80,15 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
         } => session,
         other => panic!("{other:?}\n{}", live.log()),
     };
+    (WorktreeRef { project, path }, session)
+}
+
+#[test]
+fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let (worktree, session) = project_and_agent(&live, &mut app);
+    let repo = Path::new(&worktree.path).to_owned();
     let stray = Stray(
         Command::new("sleep")
             .arg("61")
@@ -146,7 +150,7 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
     app.wait("the jobs snapshot", |app| at(app).is_some());
     let first = at(&app).unwrap();
     let watched = Instant::now();
-    app.client.watch_jobs(vec![worktree.clone()], false);
+    app.client.watch_jobs(vec![worktree.clone()], false, false);
     app.wait("two more samples", |app| {
         at(app).is_some_and(|t| t >= first + 2 * 1500)
     });
@@ -176,5 +180,77 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
         _ => false,
     };
     app.wait("the job dismissed", dismissed);
+    drop(stray);
+}
+
+#[test]
+fn ports_of_an_agent_s_command_and_a_stray_are_listed_and_probed() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let (worktree, session) = project_and_agent(&live, &mut app);
+    let serve = "python3 -m http.server 0 --bind 127.0.0.1";
+    let stray = Stray(
+        Command::new("python3")
+            .args(["-c", "import socket,time\ns=socket.socket()\ns.bind(('127.0.0.1',0))\ns.listen()\ntime.sleep(61)"])
+            .current_dir(&worktree.path)
+            .spawn()
+            .unwrap(),
+    );
+    let jobs = app.subscribe(Topic::Jobs {});
+    app.client.watch_jobs(Vec::new(), false, true);
+    assert!(matches!(
+        app.act(Action::Send {
+            attachments: Vec::new(),
+            session,
+            text: format!("run {serve}"),
+            mode: SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+        }),
+        ActResult::Done { .. }
+    ));
+    let snapshot = |app: &App| match &app.store.get(jobs).map(|t| &t.view) {
+        Some(View::Jobs(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let agent = JobOwner::Agent { session };
+    // A page, read and probed every 3 s while ports show: well before
+    // the next full sample.
+    let asked = Instant::now();
+    app.wait("the command's web port", |app| {
+        snapshot(app).is_some_and(|s| {
+            s.jobs.iter().any(|j| {
+                j.owner == agent
+                    && j.role == JobRole::Command {}
+                    && j.ports.len() == 1
+                    && j.ports[0].web == Some(true)
+            })
+        })
+    });
+    assert!(
+        asked.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        asked.elapsed()
+    );
+    let s = snapshot(&app).unwrap();
+    let runtime = (s.jobs.iter())
+        .find(|j| j.owner == agent && j.role == JobRole::Runtime {})
+        .unwrap();
+    assert!(runtime.ports.is_empty(), "{runtime:?}");
+
+    // A stray's, found at a full sample: it answers nothing, so the
+    // probe is unsure.
+    let pid = stray.0.id() as i32;
+    let mut found = None;
+    wait_until("the stray's port", || {
+        found = sampled(&live)
+            .and_then(|s| s.jobs.into_iter().find(|j| j.pid == pid))
+            .filter(|j| !j.ports.is_empty());
+        found.is_some()
+    });
+    let found = found.unwrap();
+    assert_eq!(found.role, JobRole::Stray {});
+    assert_eq!(found.ports.len(), 1);
+    assert_ne!(found.ports[0].web, Some(true));
     drop(stray);
 }

@@ -361,12 +361,18 @@ pub struct Shell {
     jobs: Lease,
     /// The runaways the sidebar shows, as of the latest jobs.
     chips: crate::resources::Chips,
+    /// The ports the sidebar's lines show, as of the latest jobs.
+    ports: crate::resources::Ports,
+    /// The lines of processes Chasm didn't start, as of the latest jobs.
+    strays: crate::resources::Strays,
+    /// What of [`Self::strays`] decides the sidebar's cards.
+    stray_shape: crate::resources::StrayShape,
     /// The hover over worktree headings, whose card the shell draws.
     worktree_hover: Entity<WorktreeHover>,
     /// The Processes popover, while open.
     processes: Option<processes::Open>,
     /// What this window last asked chasmd to sample often.
-    jobs_watch: (Vec<WorktreeRef>, bool),
+    jobs_watch: (Vec<WorktreeRef>, bool, bool),
     ensuring: HashMap<WorktreeRef, Ensuring>,
     /// `RunPopup`s of popups closed before chasmd answered: the terminal each
     /// started is closed when it is named.
@@ -477,7 +483,7 @@ impl Shell {
         let owner = cx.entity_id();
         cx.on_release(move |this: &mut Self, cx| {
             this.hub
-                .update(cx, |hub, _| hub.watch_jobs(owner, Vec::new(), false))
+                .update(cx, |hub, _| hub.watch_jobs(owner, Vec::new(), false, false))
         })
         .detach();
         // A key the prefix took doesn't repeat into what has focus now,
@@ -599,9 +605,12 @@ impl Shell {
             peek,
             jobs,
             chips: crate::resources::Chips::default(),
+            ports: crate::resources::Ports::default(),
+            strays: crate::resources::Strays::default(),
+            stray_shape: Default::default(),
             worktree_hover,
             processes: None,
-            jobs_watch: (Vec::new(), false),
+            jobs_watch: (Vec::new(), false, false),
             ensuring: HashMap::new(),
             orphaned_popups: Vec::new(),
             pending_insert: None,
@@ -631,6 +640,7 @@ impl Shell {
         shell.index_changed(cx);
         shell.workspace_changed(cx);
         shell.jobs_changed(cx);
+        shell.sync_jobs_watch(cx);
         shell
     }
 
@@ -1648,7 +1658,25 @@ impl Shell {
                     .jobs
                     .iter()
                     .find(|j| j.pid == *pid && j.start_us == *start_us)?;
-                Some(menu::process_menu(job, can_act, sidebar::now_ms()))
+                let scope = live_scope(&jobs, job.worktree.as_ref());
+                Some(menu::process_menu(job, scope, can_act, sidebar::now_ms()))
+            }
+            MenuTarget::Jobs(keys) => {
+                let jobs = crate::resources::Latest::get(cx)?;
+                let listed: Vec<&chasm_protocol::Job> = (keys.iter())
+                    .filter_map(|&(pid, start_us)| {
+                        jobs.jobs
+                            .iter()
+                            .find(|j| j.pid == pid && j.start_us == start_us)
+                    })
+                    .collect();
+                let first = listed.first()?.worktree.as_ref();
+                let same = listed.iter().all(|j| j.worktree.as_ref() == first);
+                let scope = live_scope(&jobs, first.filter(|_| same));
+                Some(match listed.as_slice() {
+                    [one] => menu::process_menu(one, scope, can_act, sidebar::now_ms()),
+                    _ => menu::jobs_menu(&listed, scope),
+                })
             }
             MenuTarget::NeedsYou(project) => {
                 // The list belongs to the folded project's pill, and goes
@@ -1764,6 +1792,10 @@ impl Shell {
                         menu::Pick::Focus(Some(project)) => this.focus_on(project, cx),
                         menu::Pick::Focus(None) => this.set_focused(false, cx),
                         menu::Pick::Processes(scope) => this.open_processes(scope, window, cx),
+                        menu::Pick::OpenUrl(url) => cx.open_url(&url),
+                        menu::Pick::Copy(text) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text))
+                        }
                         menu::Pick::DismissRunaway { pid, start_us } => {
                             this.hub.update(cx, |hub, _| {
                                 hub.act(chasm_protocol::Action::DismissRunaway { pid, start_us })
@@ -3687,4 +3719,15 @@ pub(crate) mod tests {
     pub fn panes() -> usize {
         PANES.with(Cell::get)
     }
+}
+
+/// The Processes popover's scope for a job's worktree: none, every
+/// worktree, for a removed one, which the popover doesn't list.
+fn live_scope(
+    jobs: &chasm_protocol::JobsSnapshot,
+    worktree: Option<&WorktreeRef>,
+) -> Option<WorktreeRef> {
+    worktree
+        .filter(|w| !jobs.removed.iter().any(|g| g.worktree == **w))
+        .cloned()
 }

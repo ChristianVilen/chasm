@@ -172,6 +172,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "toggle-focus",
     "toggle-changes",
     "show-processes",
+    "open-port",
     "maximise-changes",
     "new-worktree",
     "open-config",

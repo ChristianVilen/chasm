@@ -303,6 +303,7 @@ impl Cmd {
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
             "show-processes" => ShowProcesses,
+            "open-port" => OpenPort,
             "maximise-changes" => MaximiseChanges,
             "new-worktree" => NewWorktree,
             "open-config" => OpenConfig,

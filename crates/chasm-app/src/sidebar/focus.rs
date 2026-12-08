@@ -27,7 +27,9 @@ use std::collections::{HashMap, HashSet};
 use chasm_client::WorkspaceView;
 use chasm_model::{SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{Binding, Window, WorktreeLayout};
-use chasm_protocol::{AttentionRank, Disposition, ProjectId, TerminalLifecycle, WorktreeRef};
+use chasm_protocol::{
+    AttentionRank, Disposition, GoneWorktree, ProjectId, TerminalLifecycle, WorktreeRef,
+};
 
 use super::folds::Folds;
 use super::model::{AgentRow, ProjectGroup, ShellRow, SidebarModel, WorktreeGroup};
@@ -46,6 +48,11 @@ pub struct Presentation<'a> {
     pub folds: Option<&'a Folds>,
     /// The worktree in view: shown even when quiet past the first few.
     pub selected: Option<&'a WorktreeRef>,
+    /// The worktrees processes Chasm didn't start run in, whose lines
+    /// show them: never quiet.
+    pub strays: &'a [WorktreeRef],
+    /// The removed worktrees such processes still run in, a card each.
+    pub removed: &'a [GoneWorktree],
 }
 
 #[derive(Debug, Default)]
@@ -100,6 +107,8 @@ pub struct FocusProject<'a> {
     pub quiet_open: bool,
     /// Lines of the project outside its listed worktrees.
     pub elsewhere: Vec<Line<'a>>,
+    /// Its removed worktrees processes Chasm didn't start still run in.
+    pub removed: Vec<GoneWorktree>,
     pub attention: Summary,
 }
 
@@ -132,10 +141,13 @@ impl<'a> FocusProject<'a> {
     }
 
     /// Whether it has live work, which is what shows it: an agent that is
-    /// neither snoozed nor settled, a shell, or a tab of terminals. Each
-    /// of those has a line; a tab of snoozed agents alone has none.
+    /// neither snoozed nor settled, a shell, or a tab of terminals, each
+    /// with a line, or a process Chasm didn't start. A tab of snoozed
+    /// agents alone has none.
     fn live(&self) -> bool {
-        self.cards.iter().any(|c| !c.lines.is_empty()) || !self.elsewhere.is_empty()
+        self.cards.iter().any(|c| !c.lines.is_empty() || c.strays)
+            || !self.elsewhere.is_empty()
+            || !self.removed.is_empty()
     }
 
     /// When its live work began: the earliest creation of the agents and
@@ -174,12 +186,14 @@ pub struct Card<'a> {
     pub lines: Vec<Line<'a>>,
     /// It has a tab, even one whose agents are all snoozed.
     pub tabs: bool,
+    /// Processes Chasm didn't start run in it.
+    pub strays: bool,
 }
 
 impl Card<'_> {
-    /// Nothing to show: no tab and no line.
+    /// Nothing to show: no tab, no line and no process Chasm didn't start.
     pub fn quiet(&self) -> bool {
-        !self.tabs && self.lines.is_empty()
+        !self.tabs && self.lines.is_empty() && !self.strays
     }
 }
 
@@ -502,6 +516,7 @@ impl<'a> FocusModel<'a> {
                         );
                         Card {
                             tabs: layout.is_some_and(|l| !l.windows.is_empty()),
+                            strays: shown.strays.contains(&worktree),
                             worktree,
                             group: w,
                             lines,
@@ -518,6 +533,10 @@ impl<'a> FocusModel<'a> {
                 let elsewhere = unbound
                     .remove(&Bucket::Elsewhere(group.id.clone()))
                     .unwrap_or_default();
+                let removed = (shown.removed.iter())
+                    .filter(|g| g.worktree.project == group.id)
+                    .cloned()
+                    .collect();
                 let attention = summary(
                     cards
                         .iter()
@@ -532,6 +551,7 @@ impl<'a> FocusModel<'a> {
                     quiet_hidden,
                     quiet_open: quiet_open && quiet_total > QUIET_SHOWN,
                     elsewhere,
+                    removed,
                     attention,
                 }
             })
@@ -1128,6 +1148,37 @@ mod tests {
     }
 
     #[test]
+    fn processes_chasm_didn_t_start_list_their_worktree_and_removed_ones() {
+        let rows = project();
+        let m = model(&rows);
+        let gone = chasm_protocol::GoneWorktree {
+            worktree: wt("/old"),
+            branch: Some("old".into()),
+        };
+        // Nothing live: the project isn't listed.
+        let f = FocusModel::build(&m, None, Presentation::default());
+        assert!(f.projects.is_empty());
+        let strays = [wt("/b")];
+        let removed = [gone.clone()];
+        let shown = Presentation {
+            strays: &strays,
+            removed: &removed,
+            ..Presentation::default()
+        };
+        let f = FocusModel::build(&m, None, shown);
+        let p = &f.projects[0];
+        // /b isn't quiet: it shows first, its strays at its end.
+        assert_eq!(paths(p)[0], "/b");
+        assert!(p.cards[0].strays && !p.cards[0].quiet());
+        assert_eq!(p.removed, [gone]);
+        let keys: Vec<_> = crate::sidebar::items(&f)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert!(keys.contains(&crate::sidebar::ItemKey::Removed(wt("/old"))));
+    }
+
+    #[test]
     fn shows_three_quiet_worktrees_pinning_the_selected_one() {
         let mut rows = project();
         rows.extend(
@@ -1151,6 +1202,7 @@ mod tests {
                 Presentation {
                     folds: Some(folds),
                     selected: selected.as_ref(),
+                    ..Presentation::default()
                 },
             )
             .projects
@@ -1436,6 +1488,7 @@ mod tests {
         let shown = Presentation {
             folds: Some(&folds),
             selected: None,
+            ..Presentation::default()
         };
         let m = model(&with_attention(&rows, approval(5)));
         let f = FocusModel::build(&m, None, shown);
@@ -1548,6 +1601,7 @@ mod tests {
             let shown = Presentation {
                 folds: Some(folds),
                 selected,
+                ..Presentation::default()
             };
             let f = FocusModel::build(&m, None, shown);
             let names: Vec<String> = names(&f).into_iter().map(str::to_owned).collect();
@@ -1593,6 +1647,7 @@ mod tests {
         let shown = Presentation {
             folds: Some(&folds),
             selected: Some(&selected),
+            ..Presentation::default()
         };
         let f = FocusModel::build(&m, None, shown);
         // Not acme's own, nor zeta's finished or snoozed ones; the most
@@ -1633,6 +1688,7 @@ mod tests {
             Presentation {
                 folds: Some(&folds),
                 selected: Some(&in_zeta),
+                ..Presentation::default()
             },
         );
         // Unfocused: acme's three lines, zeta's three, omega's one, and
@@ -1646,6 +1702,7 @@ mod tests {
             Presentation {
                 folds: Some(&folds),
                 selected: Some(&in_zeta),
+                ..Presentation::default()
             },
         );
         assert!(f.other.is_empty());
@@ -1660,6 +1717,7 @@ mod tests {
             Presentation {
                 folds: Some(&folds),
                 selected: Some(&selected),
+                ..Presentation::default()
             },
         );
         assert_eq!(names(&f), ["acme"]);

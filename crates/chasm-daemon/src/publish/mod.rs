@@ -927,10 +927,15 @@ fn handle(
             ctl::spawn(shared.clone(), conn.clone(), req, request, shutdown.clone());
         }
         ClientMsg::Focused {} => shared.focused(),
-        ClientMsg::WatchJobs { worktrees, all } => shared.jobs(JobsMsg::Watch {
+        ClientMsg::WatchJobs {
+            worktrees,
+            all,
+            ports,
+        } => shared.jobs(JobsMsg::Watch {
             conn: conn.id,
             worktrees,
             all,
+            ports,
         }),
     }
     true

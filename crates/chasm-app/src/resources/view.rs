@@ -149,6 +149,46 @@ fn lead(glyph: impl IntoElement) -> Div {
         .child(glyph)
 }
 
+/// The ports `jobs` listen on, web pages first, in mono: a web page's in
+/// the accent, opening on a click as `links`.
+fn ports<'a>(jobs: impl IntoIterator<Item = &'a Job>, links: bool) -> Option<Div> {
+    let mut all: Vec<(&Job, &chasm_protocol::Port)> = jobs
+        .into_iter()
+        .flat_map(|j| j.ports.iter().map(move |p| (j, p)))
+        .collect();
+    // Each port once, a page if any of its jobs serves one.
+    all.sort_by_key(|(_, p)| (p.port, p.web != Some(true)));
+    all.dedup_by_key(|(_, p)| p.port);
+    all.sort_by_key(|(_, p)| (p.web != Some(true), p.port));
+    if all.is_empty() {
+        return None;
+    }
+    let tags = all.into_iter().map(|(j, p)| {
+        let web = p.web == Some(true);
+        let label = div()
+            .id(SharedString::from(format!("res-port-{}-{}", j.pid, p.port)))
+            .text_color(if web { style::accent() } else { style::muted() })
+            .child(SharedString::from(format!(":{}", p.port)));
+        let url = format!("http://localhost:{}", p.port);
+        label.when(web && links, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.underline())
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&url);
+                })
+        })
+    });
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .gap(style::r(5.))
+            .ty(style::ty::MICRO.mono())
+            .children(tags),
+    )
+}
+
 fn note(text: impl Into<SharedString>) -> Div {
     div()
         .ty(style::ty::CAPTION)
@@ -167,6 +207,8 @@ pub struct Table<'a> {
     pub model: &'a SidebarModel,
     /// Stop on each agent that could be stopped now, in the popover.
     pub stop: Option<StopAgent>,
+    /// Its web pages open on a click, in the popover.
+    pub links: bool,
 }
 
 impl Table<'_> {
@@ -304,6 +346,7 @@ impl Table<'_> {
                             d.child(tag("keeps the agent running", style::accent()))
                         })
                         .child(div().flex_1())
+                        .children(ports([j], self.links))
                         .children(numbers(s, Some(j), j.cpu, j.footprint))
                         .into_any_element(),
                 );
@@ -342,6 +385,7 @@ impl Table<'_> {
                         icon(Icon::Terminal, style::icon::I12).text_color(style::muted()),
                     ))
                     .child(name(label, true).flex_1())
+                    .children(ports(mine.iter().copied(), self.links))
                     .children(numbers(s, super::worst(mine.iter().copied()), share, bytes))
                     .into_any_element(),
             );
@@ -366,6 +410,7 @@ impl Table<'_> {
                         icon(Icon::Process, style::icon::I12).text_color(style::muted()),
                     ))
                     .child(name(label, j.role != JobRole::Runtime {}).flex_1())
+                    .children(ports([*j], self.links))
                     .children(numbers(s, Some(j), j.cpu, j.footprint))
                     .into_any_element(),
             );
@@ -379,6 +424,7 @@ impl Table<'_> {
                     .child(name(j.command.clone(), true))
                     .child(tag("outside Chasm", style::faint()))
                     .child(div().flex_1())
+                    .children(ports([*j], self.links))
                     .children(numbers(s, Some(j), j.cpu, j.footprint))
                     .into_any_element(),
             );
@@ -553,6 +599,7 @@ struct JobKey {
     /// What it runs away by, and whether that shows red.
     heat: Option<(RunawayKind, bool)>,
     procs: Vec<(i32, String, String)>,
+    ports: Vec<chasm_protocol::Port>,
 }
 
 impl TableKey {
@@ -608,6 +655,7 @@ impl TableKey {
                     procs: (j.procs.iter())
                         .map(|p| (p.pid, p.name.clone(), mem(p.footprint)))
                         .collect(),
+                    ports: j.ports.clone(),
                 })
                 .collect(),
             sums,
@@ -678,6 +726,7 @@ impl Render for TableView {
             group,
             model: &w.model,
             stop: w.stop.clone(),
+            links: true,
         };
         let (height, parent) = (self.height.clone(), self.parent);
         let content = div()
@@ -1084,7 +1133,9 @@ mod tests {
                 growing: false,
                 runaway: None,
                 dismissed: false,
+                ports: Vec::new(),
             }],
+            removed: Vec::new(),
         })
     }
 

@@ -15,7 +15,7 @@ use gpui::{
 use super::Shell;
 use crate::actions::focus::FocusOp;
 use crate::resources::view::{self as res, Table, TableView};
-use crate::resources::{self, Chips, Latest};
+use crate::resources::{self, Chips, Latest, Ports, Strays};
 use crate::sidebar::menu::AgentProcess;
 use crate::sidebar::model::{AgentRow, ProjectGroup, SidebarModel, WorktreeGroup};
 use crate::sidebar::{self};
@@ -54,7 +54,7 @@ struct HeadKey {
 }
 
 /// `worktree`'s project and group in `model`.
-fn find<'a>(
+pub(super) fn find<'a>(
     model: &'a SidebarModel,
     worktree: &WorktreeRef,
 ) -> Option<(&'a ProjectGroup, &'a WorktreeGroup)> {
@@ -71,9 +71,11 @@ impl Shell {
             Some((View::Jobs(s), _)) => Some(Rc::new(JobsSnapshot::clone(s))),
             _ => None,
         };
-        let chips = jobs
-            .as_ref()
-            .map(|s| Chips::of(s, sidebar::now_ms()))
+        let now = sidebar::now_ms();
+        let chips = jobs.as_ref().map(|s| Chips::of(s, now)).unwrap_or_default();
+        let ports = jobs.as_deref().map(Ports::of).unwrap_or_default();
+        let strays = (jobs.as_ref())
+            .map(|s| Strays::of(s, now))
             .unwrap_or_default();
         cx.set_global(Latest {
             jobs: jobs.clone(),
@@ -81,7 +83,11 @@ impl Shell {
         });
         let peeking = self.peek.read(cx).shown().is_some();
         let carded = self.worktree_hover.read(cx).shown().is_some();
-        let mut redraw = chips != self.chips || peeking || carded;
+        let mut redraw = chips != self.chips
+            || ports != self.ports
+            || strays != self.strays
+            || peeking
+            || carded;
         // The popover's tables draw themselves as they change; the shell
         // only for its head or which tables it lists.
         if self.processes.is_some() {
@@ -101,6 +107,9 @@ impl Shell {
         }
         if redraw {
             self.chips = chips;
+            self.ports = ports;
+            self.stray_shape = strays.shape();
+            self.strays = strays;
             cx.notify();
         }
         self.refresh_status(cx);
@@ -116,11 +125,12 @@ impl Shell {
     }
 
     /// Asks chasmd to sample often what this window shows the numbers
-    /// of: the hovered worktree, the popover's, or every one; nothing
-    /// while the window is hidden.
+    /// of: the hovered worktree, the popover's, or every one, and the
+    /// ports its sidebar shows; nothing while the window is hidden.
     pub(super) fn sync_jobs_watch(&mut self, cx: &mut Context<Self>) {
-        let mut want = (Vec::new(), false);
+        let mut want = (Vec::new(), false, false);
         if self.window_visible {
+            want.2 = true;
             if let Some(open) = &self.processes {
                 match &open.scope {
                     Some(w) => want.0.push(w.clone()),
@@ -137,7 +147,7 @@ impl Shell {
             self.jobs_watch = want.clone();
             let owner = cx.entity_id();
             self.hub
-                .update(cx, |hub, _| hub.watch_jobs(owner, want.0, want.1));
+                .update(cx, |hub, _| hub.watch_jobs(owner, want.0, want.1, want.2));
         }
     }
 
@@ -428,6 +438,7 @@ impl Shell {
                 group,
                 model: &self.model,
                 stop: None,
+                links: false,
             };
             out.push(
                 deferred(

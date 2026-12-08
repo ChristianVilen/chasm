@@ -1,9 +1,11 @@
 //! What Chasm's processes use, from chasmd's `Jobs` topic: the formats its
 //! numbers show in, what the views ask of a snapshot, and the runaway
-//! chips the sidebar draws.
+//! chips, ports and lines of processes Chasm didn't start the sidebar
+//! draws.
 //!
-//! The sidebar takes only its chips ([`Chips`]) and the hovered agent's
-//! memory, so a sample that changes neither draws nothing there. The
+//! The sidebar takes only its chips ([`Chips`]), ports ([`Ports`]),
+//! strays ([`Strays`]) and the hovered agent's memory, so a sample that
+//! changes none of them draws nothing there. The
 //! status bar takes its item ([`StatusItem`]); the hover cards and the
 //! Processes popover, which show every number, draw from the snapshot.
 
@@ -13,7 +15,8 @@ use std::rc::Rc;
 
 use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
-    Job, JobOwner, JobRole, JobsSnapshot, MemoryPressure, ProjectId, RunawayKind, WorktreeRef,
+    GoneWorktree, Job, JobOwner, JobRole, JobsSnapshot, MemoryPressure, ProjectId, RunawayKind,
+    WorktreeRef,
 };
 use gpui::{App, Global};
 
@@ -303,6 +306,200 @@ impl Chips {
     }
 }
 
+/// A port as a line shows it, with the job listening on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinePort {
+    pub port: u16,
+    /// Whether it serves a web page; `None` while unknown.
+    pub web: Option<bool>,
+    /// The job's naming process: its pid and start.
+    pub job: (i32, u64),
+}
+
+impl LinePort {
+    /// What a browser opens it as.
+    pub fn url(&self) -> String {
+        format!("http://localhost:{}", self.port)
+    }
+
+    /// Clicking it opens it rather than its menu.
+    pub fn opens(&self) -> bool {
+        self.web == Some(true)
+    }
+}
+
+/// `job`'s ports as lines show them.
+fn line_ports(job: &Job) -> impl Iterator<Item = LinePort> + '_ {
+    job.ports.iter().map(|p| LinePort {
+        port: p.port,
+        web: p.web,
+        job: (job.pid, job.start_us),
+    })
+}
+
+/// Ports as a line lists them: web pages first, then by number, each
+/// once.
+fn ordered(mut ports: Vec<LinePort>) -> Vec<LinePort> {
+    // Each port once, a page if any of its jobs serves one.
+    ports.sort_by_key(|p| (p.port, !p.opens(), p.job));
+    ports.dedup_by_key(|p| p.port);
+    ports.sort_by_key(|p| (!p.opens(), p.port, p.job));
+    ports
+}
+
+/// The ports the sidebar's lines show: those of agents' commands, on the
+/// agent's line, and of terminals' jobs, on the terminal's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ports {
+    agents: Vec<(SessionId, Vec<LinePort>)>,
+    terminals: Vec<(TerminalId, Vec<LinePort>)>,
+}
+
+impl Ports {
+    pub fn of(s: &JobsSnapshot) -> Self {
+        let mut ports = Self::default();
+        fn add<K: PartialEq>(list: &mut Vec<(K, Vec<LinePort>)>, key: K, job: &Job) {
+            match list.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, p)) => p.extend(line_ports(job)),
+                None => list.push((key, line_ports(job).collect())),
+            }
+        }
+        for job in s.jobs.iter().filter(|j| !j.ports.is_empty()) {
+            match &job.owner {
+                JobOwner::Agent { session } => add(&mut ports.agents, *session, job),
+                JobOwner::Terminal { terminal } => add(&mut ports.terminals, *terminal, job),
+                JobOwner::Stray {} => {}
+            }
+        }
+        let agents = ports.agents.iter_mut().map(|(_, p)| p);
+        for p in agents.chain(ports.terminals.iter_mut().map(|(_, p)| p)) {
+            *p = ordered(std::mem::take(p));
+        }
+        ports.agents.sort_by_key(|(k, _)| *k);
+        ports.terminals.sort_by_key(|(k, _)| *k);
+        ports
+    }
+
+    /// An agent's line: its commands' ports and its tab's terminals'.
+    pub fn agent(&self, session: SessionId, beside: &[TerminalId]) -> Vec<LinePort> {
+        let own = (self.agents.iter())
+            .filter(|(k, _)| *k == session)
+            .flat_map(|(_, p)| p);
+        ordered(own.chain(self.near(beside)).copied().collect())
+    }
+
+    /// A line of terminals.
+    pub fn window(&self, terminals: &[TerminalId]) -> Vec<LinePort> {
+        ordered(self.near(terminals).copied().collect())
+    }
+
+    fn near<'a>(&'a self, terminals: &'a [TerminalId]) -> impl Iterator<Item = &'a LinePort> {
+        (self.terminals.iter())
+            .filter(|(k, _)| terminals.contains(k))
+            .flat_map(|(_, p)| p)
+    }
+
+    /// Every port listed, with the job listening on it, for the palette.
+    pub fn every(s: &JobsSnapshot) -> Vec<(LinePort, &Job)> {
+        let mut out: Vec<(LinePort, &Job)> = (s.jobs.iter())
+            .flat_map(|j| line_ports(j).map(move |p| (p, j)))
+            .collect();
+        out.sort_by_key(|(p, _)| (!p.opens(), p.port, p.job));
+        out.dedup_by_key(|(p, _)| (p.port, p.job));
+        out
+    }
+}
+
+/// The live worktrees processes Chasm didn't start run in, and the removed
+/// ones: what of them decides which cards the sidebar lists.
+pub type StrayShape = (Vec<WorktreeRef>, Vec<GoneWorktree>);
+
+/// A process Chasm didn't start, as its line in a card shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrayLine {
+    pub pid: i32,
+    pub start_us: u64,
+    pub command: String,
+    pub ports: Vec<LinePort>,
+    /// Its runaway, which takes its ports' place.
+    pub chip: Option<Chip>,
+}
+
+/// The lines of processes Chasm didn't start: at the end of their live
+/// worktree's card, or in a card of their removed one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Strays {
+    live: Vec<(WorktreeRef, Vec<StrayLine>)>,
+    removed: Vec<(GoneWorktree, Vec<StrayLine>)>,
+}
+
+impl Strays {
+    pub fn of(s: &JobsSnapshot, now_ms: i64) -> Self {
+        let mut strays = Self::default();
+        for job in &s.jobs {
+            let (JobOwner::Stray {}, Some(w)) = (&job.owner, &job.worktree) else {
+                continue;
+            };
+            let line = StrayLine {
+                pid: job.pid,
+                start_us: job.start_us,
+                command: job.command.clone(),
+                ports: ordered(line_ports(job).collect()),
+                chip: Chip::of(s, job, now_ms),
+            };
+            let lines = match s.removed.iter().find(|g| g.worktree == *w) {
+                Some(gone) => match strays.removed.iter_mut().find(|(g, _)| g == gone) {
+                    Some((_, lines)) => lines,
+                    None => &mut strays.removed.push_mut((gone.clone(), Vec::new())).1,
+                },
+                None => match strays.live.iter_mut().find(|(k, _)| k == w) {
+                    Some((_, lines)) => lines,
+                    None => &mut strays.live.push_mut((w.clone(), Vec::new())).1,
+                },
+            };
+            lines.push(line);
+        }
+        let by_start = |l: &StrayLine| (l.start_us, l.pid);
+        for (_, lines) in &mut strays.live {
+            lines.sort_by_key(by_start);
+        }
+        for (_, lines) in &mut strays.removed {
+            lines.sort_by_key(by_start);
+        }
+        strays
+            .live
+            .sort_by(|a, b| (&a.0.project, &a.0.path).cmp(&(&b.0.project, &b.0.path)));
+        strays.removed.sort_by(|a, b| {
+            (&a.0.worktree.project, &a.0.worktree.path)
+                .cmp(&(&b.0.worktree.project, &b.0.worktree.path))
+        });
+        strays
+    }
+
+    /// The stray lines of a live worktree.
+    pub fn of_worktree(&self, worktree: &WorktreeRef) -> &[StrayLine] {
+        (self.live.iter())
+            .find(|(w, _)| w == worktree)
+            .map_or(&[], |(_, l)| l)
+    }
+
+    /// The stray lines of a removed worktree.
+    pub fn of_removed(&self, gone: &GoneWorktree) -> &[StrayLine] {
+        (self.removed.iter())
+            .find(|(g, _)| g == gone)
+            .map_or(&[], |(_, l)| l)
+    }
+
+    /// What decides which cards the sidebar lists: the live worktrees
+    /// with strays, and the removed ones.
+    pub fn shape(&self) -> StrayShape {
+        (
+            self.live.iter().map(|(w, _)| w.clone()).collect(),
+            self.removed.iter().map(|(g, _)| g.clone()).collect(),
+        )
+    }
+}
+
 /// What the status bar shows of the jobs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusItem {
@@ -408,6 +605,7 @@ mod tests {
             growing: false,
             runaway: None,
             dismissed: false,
+            ports: Vec::new(),
         }
     }
 
@@ -430,6 +628,7 @@ mod tests {
                 pressure,
             },
             jobs,
+            removed: Vec::new(),
         }
     }
 
@@ -455,6 +654,64 @@ mod tests {
         };
         assert_eq!(at(1.5, 6 * 1024 * MB), at(1.51, 6 * 1024 * MB + MB));
         assert_ne!(at(1.5, 6 * 1024 * MB), at(2.5, 10 * 1024 * MB));
+    }
+
+    #[test]
+    fn ports_go_to_their_lines_pages_first_and_strays_to_their_cards() {
+        use chasm_protocol::{GoneWorktree, Port};
+        let session = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {}).id;
+        let terminal: TerminalId = "01JEB6Q8Z3M4N5P6Q7R8S9T004".parse().unwrap();
+        let port = |port, web| Port { port, web };
+        let wt = |path: &str| WorktreeRef {
+            project: ProjectId("p".into()),
+            path: path.into(),
+        };
+        let mut cmd = job(JobOwner::Agent { session }, JobRole::Command {}, 2, MB);
+        cmd.ports = vec![port(9229, Some(false)), port(6006, Some(true))];
+        let mut fg = job(
+            JobOwner::Terminal { terminal },
+            JobRole::Foreground {},
+            3,
+            MB,
+        );
+        // The same port as the command's page, not one itself: listed
+        // once, as a page.
+        fg.ports = vec![port(3000, None), port(6006, Some(false))];
+        let mut stray = job(JobOwner::Stray {}, JobRole::Command {}, 4, MB);
+        stray.worktree = Some(wt("/a"));
+        stray.ports = vec![port(8000, None)];
+        let mut gone = job(JobOwner::Stray {}, JobRole::Command {}, 5, MB);
+        gone.worktree = Some(wt("/old"));
+        let mut s = snapshot(vec![cmd, fg, stray, gone], None);
+        s.removed = vec![GoneWorktree {
+            worktree: wt("/old"),
+            branch: Some("old".into()),
+        }];
+        let ports = Ports::of(&s);
+        let numbers = |p: Vec<LinePort>| p.iter().map(|p| p.port).collect::<Vec<_>>();
+        // A web page first, then the agent's tab's terminal's.
+        assert_eq!(
+            numbers(ports.agent(session, &[terminal])),
+            [6006, 3000, 9229]
+        );
+        assert_eq!(numbers(ports.agent(session, &[])), [6006, 9229]);
+        assert_eq!(numbers(ports.window(&[terminal])), [3000, 6006]);
+        assert!(ports.agent(session, &[terminal])[0].opens());
+        let strays = Strays::of(&s, 0);
+        assert_eq!(strays.of_worktree(&wt("/a"))[0].pid, 4);
+        assert_eq!(
+            numbers(strays.of_worktree(&wt("/a"))[0].ports.clone()),
+            [8000]
+        );
+        // The removed worktree's process is in its card, not a live one's.
+        assert!(strays.of_worktree(&wt("/old")).is_empty());
+        let (live, removed) = strays.shape();
+        assert_eq!(live, [wt("/a")]);
+        assert_eq!(removed[0].worktree, wt("/old"));
+        assert_eq!(strays.of_removed(&removed[0])[0].pid, 5);
+        // Every port once per job, for the palette.
+        let every: Vec<u16> = Ports::every(&s).iter().map(|(p, _)| p.port).collect();
+        assert_eq!(every, [6006, 3000, 6006, 8000, 9229]);
     }
 
     #[test]

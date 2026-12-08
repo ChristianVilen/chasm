@@ -15,6 +15,18 @@ pub struct JobsSnapshot {
     /// strays.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<Job>,
+    /// The removed worktrees some stray still works in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<GoneWorktree>,
+}
+
+/// A worktree chasm removed, as its snapshot names it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GoneWorktree {
+    pub worktree: WorktreeRef,
+    /// The branch it had checked out, if it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// The Mac's capacity and how much of its memory is in use.
@@ -48,8 +60,8 @@ pub enum MemoryPressure {
 pub struct Job {
     pub owner: JobOwner,
     /// The worktree it belongs to: its owner's, or for a stray the one it
-    /// works in. `None` for an agent or terminal outside every worktree
-    /// chasm knows.
+    /// works in, which may be one of the snapshot's `removed`. `None` for
+    /// an agent or terminal outside every worktree chasm knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeRef>,
     pub role: JobRole,
@@ -88,6 +100,21 @@ pub struct Job {
     /// The user asked not to flag it while it runs.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismissed: bool,
+    /// The TCP ports its processes listen on, bound to a loopback or
+    /// wildcard address, each once: web pages first, then by number. An
+    /// agent's runtime has none listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<Port>,
+}
+
+/// A port a job listens on, which a browser reaches as `localhost`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Port {
+    pub port: u16,
+    /// What a `GET /` to it found: a web page, or not; `None` until it
+    /// answered or if it never did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<bool>,
 }
 
 /// Who started a job.

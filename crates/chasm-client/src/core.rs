@@ -187,7 +187,7 @@ pub struct ClientCore {
     fetches: HashSet<FetchId>,
     /// The worktrees whose jobs chasmd is to sample often, and whether all
     /// are; sent again on every connection.
-    watch: (Vec<WorktreeRef>, bool),
+    watch: (Vec<WorktreeRef>, bool, bool),
 }
 
 impl ClientCore {
@@ -203,7 +203,7 @@ impl ClientCore {
             by_sub: HashMap::new(),
             pending: Vec::new(),
             fetches: HashSet::new(),
-            watch: (Vec::new(), false),
+            watch: (Vec::new(), false, false),
         }
     }
 
@@ -319,10 +319,11 @@ impl ClientCore {
                 for handle in handles {
                     self.subscribe_handle(handle, &mut fx);
                 }
-                if self.watch != (Vec::new(), false) {
+                if self.watch != (Vec::new(), false, false) {
                     fx.send.push(ClientMsg::WatchJobs {
                         worktrees: self.watch.0.clone(),
                         all: self.watch.1,
+                        ports: self.watch.2,
                     });
                 }
                 self.send_pending(&mut fx);
@@ -635,15 +636,20 @@ impl ClientCore {
     }
 
     /// Has chasmd sample the jobs of `worktrees`, or of all if `all`, often,
-    /// on this connection and those after it, until the next call.
-    pub fn watch_jobs(&mut self, worktrees: Vec<WorktreeRef>, all: bool) -> Effects {
+    /// and with `ports` read the ports of chasm's jobs often, on this
+    /// connection and those after it, until the next call.
+    pub fn watch_jobs(&mut self, worktrees: Vec<WorktreeRef>, all: bool, ports: bool) -> Effects {
         let mut fx = Effects::default();
-        if self.watch == (worktrees.clone(), all) {
+        if self.watch == (worktrees.clone(), all, ports) {
             return fx;
         }
-        self.watch = (worktrees.clone(), all);
+        self.watch = (worktrees.clone(), all, ports);
         if self.is_welcomed() {
-            fx.send.push(ClientMsg::WatchJobs { worktrees, all });
+            fx.send.push(ClientMsg::WatchJobs {
+                worktrees,
+                all,
+                ports,
+            });
         }
         fx
     }
@@ -778,25 +784,30 @@ mod tests {
             path: "/code/web".into(),
         };
         // Kept while disconnected, sent once welcomed.
-        assert!(c.watch_jobs(vec![wt.clone()], false).send.is_empty());
+        assert!(c.watch_jobs(vec![wt.clone()], false, true).send.is_empty());
         c.connected();
         let watch = ClientMsg::WatchJobs {
             worktrees: vec![wt.clone()],
             all: false,
+            ports: true,
         };
         assert_eq!(
             c.on_msg(welcome(1, DaemonPhase::Ready {})).send,
             std::slice::from_ref(&watch)
         );
-        assert!(c.watch_jobs(vec![wt], false).send.is_empty(), "unchanged");
+        assert!(
+            c.watch_jobs(vec![wt], false, true).send.is_empty(),
+            "unchanged"
+        );
         c.disconnected();
         c.connected();
         assert_eq!(c.on_msg(welcome(1, DaemonPhase::Ready {})).send, [watch]);
         let none = ClientMsg::WatchJobs {
             worktrees: vec![],
             all: false,
+            ports: false,
         };
-        assert_eq!(c.watch_jobs(vec![], false).send, [none]);
+        assert_eq!(c.watch_jobs(vec![], false, false).send, [none]);
         c.disconnected();
         c.connected();
         assert!(c.on_msg(welcome(1, DaemonPhase::Ready {})).send.is_empty());

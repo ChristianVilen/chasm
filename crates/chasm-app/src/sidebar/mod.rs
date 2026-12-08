@@ -112,6 +112,10 @@ pub struct Props<'a> {
     pub idle_stop: IdleStop,
     /// The runaways to show.
     pub chips: &'a crate::resources::Chips,
+    /// The ports lines show.
+    pub ports: &'a crate::resources::Ports,
+    /// The lines of processes Chasm didn't start.
+    pub strays: &'a crate::resources::Strays,
 }
 
 /// The window's top left, which the sidebar's first row holds.
@@ -165,6 +169,8 @@ pub enum Item {
 pub enum Part {
     Card(usize),
     Quiet,
+    /// A removed worktree processes Chasm didn't start still run in.
+    Removed(usize),
     Elsewhere,
 }
 
@@ -183,6 +189,7 @@ pub enum ItemKey {
     Heading(ProjectId),
     Card(WorktreeRef),
     Quiet(ProjectId),
+    Removed(WorktreeRef),
     Elsewhere(ProjectId),
     OtherHeading,
     Other,
@@ -211,6 +218,9 @@ pub fn items(focus: &FocusModel) -> Vec<(ItemKey, Item)> {
             .collect();
         if project.quiet_open || project.quiet_hidden > 0 {
             parts.push((ItemKey::Quiet(id.clone()), Part::Quiet));
+        }
+        for (k, gone) in project.removed.iter().enumerate() {
+            parts.push((ItemKey::Removed(gone.worktree.clone()), Part::Removed(k)));
         }
         if !project.elsewhere.is_empty() {
             parts.push((ItemKey::Elsewhere(id.clone()), Part::Elsewhere));
@@ -387,6 +397,7 @@ pub fn item(
                     Some(toggle) => toggle.into_any_element(),
                     None => div().into_any_element(),
                 },
+                Part::Removed(k) => removed_card(&project.removed[k], cx).into_any_element(),
                 Part::Elsewhere => {
                     loose_card("elsewhere", &project.elsewhere, cx).into_any_element()
                 }
@@ -1680,6 +1691,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             worktree,
         ))
         .children(card.lines.iter().map(|l| line(l, cx)))
+        .children((cx.props.strays.of_worktree(worktree).iter()).map(|s| stray_line(s, cx)))
 }
 
 /// Lines outside every listed worktree, under `label`.
@@ -2067,6 +2079,7 @@ fn line(line: &Line, cx: &Ctx) -> AnyElement {
                 w.terminals.len(),
                 close,
                 cx.props.chips.window(&w.terminals),
+                &cx.props.ports.window(&w.terminals),
                 cx,
             )
             .on_click(click)
@@ -2084,6 +2097,7 @@ fn line(line: &Line, cx: &Ctx) -> AnyElement {
                 1,
                 Some(s.id),
                 cx.props.chips.window(&[s.id]),
+                &cx.props.ports.window(&[s.id]),
                 cx,
             )
             .on_click(click)
@@ -2199,6 +2213,17 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
     // Before the tail, which keeps it clear of the hover strip.
     let chip = (cx.props.chips.agent(a.id, &a.beside))
         .map(|c| runaway(format!("heat-{}", a.id), c, false, cx));
+    // A chip takes the ports' place: their job's menu still lists them.
+    let ports = chip
+        .is_none()
+        .then(|| {
+            ports_badge(
+                &format!("ag-{}", a.id),
+                &cx.props.ports.agent(a.id, &a.beside),
+                cx,
+            )
+        })
+        .flatten();
     let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected);
     let frame = match row {
         Some(_) => on_right_click(frame, a.id, cx),
@@ -2225,6 +2250,7 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
                 )
                 .children(markers)
                 .children(chip)
+                .children(ports)
                 .child(tail)
                 .children(actions),
         )
@@ -2301,6 +2327,7 @@ fn terminal_line(
     panes: usize,
     close: Option<TerminalId>,
     chip: Option<&crate::resources::Chip>,
+    ports: &[crate::resources::LinePort],
     cx: &Ctx,
 ) -> Stateful<Div> {
     let live = lifecycle.as_ref().is_none_or(|l| {
@@ -2337,6 +2364,10 @@ fn terminal_line(
         )
     });
     let chip = chip.map(|c| runaway(format!("heat-{id}"), c, false, cx));
+    let ports = chip
+        .is_none()
+        .then(|| ports_badge(&id, ports, cx))
+        .flatten();
     // What the close button covers: as wide as it, so the chip before it
     // stays in view under the pointer.
     let tail = div()
@@ -2364,9 +2395,188 @@ fn terminal_line(
                     }),
             )
             .children(chip)
+            .children(ports)
             .child(tail)
             .children(close),
     )
+}
+
+/// A line's ports: the first, a web page's in the accent, and how many
+/// more, which its tooltip lists. A click opens a web page; any other,
+/// or a right-click, opens the menu of the job listening, which offers
+/// to open or copy each of its ports.
+fn ports_badge(id: &str, ports: &[crate::resources::LinePort], cx: &Ctx) -> Option<Stateful<Div>> {
+    let first = *ports.first()?;
+    let mut jobs: Vec<(i32, u64)> = ports.iter().map(|p| p.job).collect();
+    jobs.sort_unstable();
+    jobs.dedup();
+    let target = match jobs.as_slice() {
+        [(pid, start_us)] => menu::MenuTarget::Process {
+            pid: *pid,
+            start_us: *start_us,
+        },
+        _ => menu::MenuTarget::Jobs(jobs),
+    };
+    let mut tip: Vec<String> = ports
+        .iter()
+        .map(|p| match p.web {
+            Some(true) => format!("localhost:{} · a web page", p.port),
+            Some(false) => format!("localhost:{} · not a web page", p.port),
+            None => format!("localhost:{}", p.port),
+        })
+        .collect();
+    tip.push(if first.opens() {
+        format!("Click to open {}", first.url())
+    } else {
+        "Click to open or copy".to_owned()
+    });
+    let tip = SharedString::from(tip.join("\n"));
+    let color = if first.opens() {
+        style::accent()
+    } else {
+        style::muted()
+    };
+    let (on_click, on_right) = (cx.on_event.clone(), cx.on_event.clone());
+    let (click_target, right_target) = (target.clone(), target);
+    let badge = div()
+        .id(SharedString::from(format!("ports-{id}")))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::r(3.))
+        .ty(style::ty::CAPTION.mono())
+        .cursor_pointer()
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .on_click(move |event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            if first.opens() {
+                cx.open_url(&first.url());
+            } else {
+                on_click(
+                    SidebarEvent::OpenMenu(click_target.clone(), event.position()),
+                    window,
+                    cx,
+                )
+            }
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                on_right(
+                    SidebarEvent::OpenMenu(right_target.clone(), event.position),
+                    window,
+                    cx,
+                )
+            },
+        )
+        .child(
+            div()
+                .text_color(color)
+                .hover(|s| s.underline())
+                .child(SharedString::from(format!(":{}", first.port))),
+        )
+        .when(ports.len() > 1, |d| {
+            d.child(
+                div()
+                    .text_color(style::faint())
+                    .child(SharedString::from(format!("+{}", ports.len() - 1))),
+            )
+        });
+    Some(peek::quiets(badge, cx.props.peek))
+}
+
+/// A process Chasm didn't start, at the end of its worktree's card: its
+/// command, faint, and its ports or runaway chip. A click opens its menu.
+fn stray_line(stray: &crate::resources::StrayLine, cx: &Ctx) -> Stateful<Div> {
+    let id = format!("stray-{}-{}", stray.pid, stray.start_us);
+    let target = menu::MenuTarget::Process {
+        pid: stray.pid,
+        start_us: stray.start_us,
+    };
+    let chip = (stray.chip.as_ref()).map(|c| runaway(format!("heat-{id}"), c, false, cx));
+    let ports = chip
+        .is_none()
+        .then(|| ports_badge(&id, &stray.ports, cx))
+        .flatten();
+    let (on_click, on_right) = (cx.on_event.clone(), cx.on_event.clone());
+    let (click_target, right_target) = (target.clone(), target);
+    line_frame(SharedString::from(id), false)
+        .on_click(move |event: &ClickEvent, window, cx| {
+            on_click(
+                SidebarEvent::OpenMenu(click_target.clone(), event.position()),
+                window,
+                cx,
+            )
+        })
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                on_right(
+                    SidebarEvent::OpenMenu(right_target.clone(), event.position),
+                    window,
+                    cx,
+                )
+            },
+        )
+        .child(
+            l1().child(shortcut(None, false))
+                .child(tic(
+                    icon(Icon::TerminalDashed, style::icon::I13).text_color(style::faint())
+                ))
+                .child(div().flex_none().w(style::r(14.)))
+                .child(
+                    title(stray.command.clone())
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(style::faint()),
+                )
+                .children(chip)
+                .children(ports)
+                .child(time_label("outside Chasm".to_owned(), style::faint())),
+        )
+}
+
+/// A removed worktree processes Chasm didn't start still run in: its
+/// branch struck through, and their lines.
+fn removed_card(gone: &chasm_protocol::GoneWorktree, cx: &Ctx) -> Div {
+    let label = gone.branch.clone().unwrap_or_else(|| {
+        std::path::Path::new(&gone.worktree.path)
+            .file_name()
+            .map_or_else(
+                || gone.worktree.path.clone(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+    });
+    card_frame(false, false)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(style::r(7.))
+                .h(style::r(24.))
+                .pl(style::r(7.))
+                .pr(style::r(8.))
+                .child(
+                    icon(Icon::Branch, style::icon::I13)
+                        .flex_none()
+                        .text_color(style::alpha(style::faint(), 0.7)),
+                )
+                .child(
+                    div()
+                        .flex_initial()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(style::muted())
+                        .line_through()
+                        .child(SharedString::from(label)),
+                )
+                .child(time_label("removed".to_owned(), style::faint())),
+        )
+        .children((cx.props.strays.of_removed(gone).iter()).map(|s| stray_line(s, cx)))
 }
 
 /// The strip of buttons over the end of a line's first row, shown while

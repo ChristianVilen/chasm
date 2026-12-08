@@ -57,6 +57,10 @@ pub enum Pick {
         pid: i32,
         start_us: u64,
     },
+    /// Opens the URL in the browser.
+    OpenUrl(String),
+    /// Puts the text on the clipboard.
+    Copy(String),
 }
 
 /// Where a worktree opens outside Chasm.
@@ -83,8 +87,12 @@ pub enum MenuTarget {
     Project(ProjectId),
     /// The agents waiting on the user outside the focused project.
     Elsewhere(ProjectId),
-    /// A job, by the process that names it: a runaway's chip.
+    /// A job, by the process that names it: a runaway's chip, or a
+    /// line's ports of one job.
     Process { pid: i32, start_us: u64 },
+    /// The jobs listening on a line's ports, by the processes that name
+    /// them.
+    Jobs(Vec<(i32, u64)>),
 }
 
 /// What besides its row decides a session's items.
@@ -497,7 +505,14 @@ pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> V
 
 /// A job's menu, from its runaway chip: what it is and uses, its
 /// worktree's processes, and not flagging it.
-pub fn process_menu(job: &chasm_protocol::Job, can_act: bool, now_ms: i64) -> Vec<MenuItem<Pick>> {
+/// A job's menu: what it uses, the Processes popover for `scope`, the
+/// worktree it lists, opening or copying its ports, and not flagging it.
+pub fn process_menu(
+    job: &chasm_protocol::Job,
+    scope: Option<WorktreeRef>,
+    can_act: bool,
+    now_ms: i64,
+) -> Vec<MenuItem<Pick>> {
     use crate::resources::{cpu, mem, processes};
     let started = (job.start_us / 1000) as i64;
     let mut items = vec![
@@ -515,12 +530,9 @@ pub fn process_menu(job: &chasm_protocol::Job, can_act: bool, now_ms: i64) -> Ve
             Pick::Processes(None),
         ),
         separator(),
-        item(
-            "Processes…",
-            None,
-            Some(Pick::Processes(job.worktree.clone())),
-        ),
+        item("Processes…", None, Some(Pick::Processes(scope))),
     ];
+    items.extend(port_items(job));
     let pick = Pick::DismissRunaway {
         pid: job.pid,
         start_us: job.start_us,
@@ -534,6 +546,51 @@ pub fn process_menu(job: &chasm_protocol::Job, can_act: bool, now_ms: i64) -> Ve
             ),
             false => disabled("Don't flag it", Some("chasmd isn't available".into()), pick),
         });
+    }
+    items
+}
+
+/// The menu of a line's ports that several jobs listen on: each job's
+/// command and its ports, then the Processes popover for `scope`.
+pub fn jobs_menu(jobs: &[&chasm_protocol::Job], scope: Option<WorktreeRef>) -> Vec<MenuItem<Pick>> {
+    let mut items = Vec::new();
+    for job in jobs {
+        items.push(heading(job.command.clone()));
+        // Without the separator that leads them in a job's own menu.
+        items.extend(port_items(job).into_iter().skip(1));
+    }
+    items.push(separator());
+    items.push(item("Processes…", None, Some(Pick::Processes(scope))));
+    items
+}
+
+/// What a job's menu offers for each port it listens on: a web page
+/// opens or its URL copies, anything else copies as `localhost:PORT`, and
+/// one not yet probed offers both.
+fn port_items(job: &chasm_protocol::Job) -> Vec<MenuItem<Pick>> {
+    let mut items = Vec::new();
+    for p in &job.ports {
+        let (host, url) = (
+            format!("localhost:{}", p.port),
+            format!("http://localhost:{}", p.port),
+        );
+        if p.web == Some(false) {
+            items.push(item(
+                format!("Copy {host}"),
+                Some("not a web page".into()),
+                Some(Pick::Copy(host)),
+            ));
+        } else {
+            items.push(item(
+                format!("Open {host}"),
+                None,
+                Some(Pick::OpenUrl(url.clone())),
+            ));
+            items.push(item("Copy URL", None, Some(Pick::Copy(url))));
+        }
+    }
+    if !items.is_empty() {
+        items.insert(0, separator());
     }
     items
 }
@@ -795,6 +852,45 @@ pub(crate) mod tests {
                 format!("{mark}{}{detail}", i.label)
             })
             .collect()
+    }
+
+    #[test]
+    fn a_job_s_menu_opens_web_pages_and_copies_other_ports() {
+        let mut job: chasm_protocol::Job = serde_json::from_value(serde_json::json!({
+            "owner": {"Stray": {}}, "role": {"Command": {}}, "pid": 7, "start_us": 1,
+            "pgid": 7, "command": "node server.js", "footprint": 0, "procs": [],
+            "cpu": null, "cpu5": null, "growing": false, "runaway": null, "dismissed": false,
+            "worktree": null, "run": null,
+        }))
+        .unwrap();
+        let labels = |job: &chasm_protocol::Job| {
+            process_menu(job, None, true, 0)
+                .iter()
+                .map(|i| i.label.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(!labels(&job).iter().any(|l| l.contains("localhost")));
+        let port = |port, web| chasm_protocol::Port { port, web };
+        job.ports = vec![
+            port(5173, Some(true)),
+            port(9229, Some(false)),
+            port(8000, None),
+        ];
+        let items = process_menu(&job, None, true, 0);
+        let picks: Vec<_> = items.iter().filter_map(|i| i.action.clone()).collect();
+        let labels = labels(&job);
+        let at = |l: &str| labels.iter().position(|x| x == l).unwrap();
+        assert_eq!(
+            items[at("Open localhost:5173")].action,
+            Some(Pick::OpenUrl("http://localhost:5173".into()))
+        );
+        assert_eq!(
+            items[at("Copy localhost:9229")].action,
+            Some(Pick::Copy("localhost:9229".into()))
+        );
+        // Not probed yet: both.
+        assert!(labels.contains(&"Open localhost:8000".to_owned()));
+        assert!(picks.contains(&Pick::Copy("http://localhost:8000".into())));
     }
 
     #[test]

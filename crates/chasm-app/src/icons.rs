@@ -101,6 +101,7 @@ icons! {
     StepRunning => "step-running.svg",
     Target => "target.svg",
     Terminal => "terminal.svg",
+    TerminalDashed => "terminal-dashed.svg",
     Undo => "undo.svg",
     Unzoom => "unzoom.svg",
     Warn => "warn.svg",

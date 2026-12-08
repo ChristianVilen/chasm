@@ -63,14 +63,18 @@ pub enum ClientMsg {
     /// answered.
     Focused {},
     /// Has chasmd sample the jobs of these worktrees, or all of them, every
-    /// 2 s instead of every 15 s, for as long as this connection is open
-    /// or until its next `WatchJobs`; empty and not `all` watches none.
-    /// Not answered.
+    /// 2 s instead of every 15 s, and with `ports`, read the ports chasm's
+    /// own jobs listen on every 3 s, for as long as this connection is
+    /// open or until its next `WatchJobs`; empty and not `all` watches no
+    /// worktree. Not answered.
     WatchJobs {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         worktrees: Vec<WorktreeRef>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
+        /// Something showing ports is in view.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ports: bool,
     },
 }
 

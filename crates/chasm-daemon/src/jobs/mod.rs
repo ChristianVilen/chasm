@@ -10,6 +10,18 @@
 //! [`FAST`] it samples theirs again, and the others keep their numbers.
 //! Each sample goes out to every subscriber as a whole snapshot.
 //!
+//! A job's ports are read from its processes' descriptors whenever it is
+//! sampled, an agent's runtime's never. While a connection shows ports,
+//! every [`PORTS`] the jobs chasm started are found again and their ports
+//! read, a new one with ports sampled at once, and those gone dropped; a
+//! snapshot goes out only if that changed something. Each port found is
+//! asked once whether it serves a web page ([`probe`]), a few at a time,
+//! off this thread, and asked again a little later while unsure.
+//!
+//! A stray may work in a worktree chasm removed: those are known from the
+//! projects' snapshots, listed off this thread when a project is first
+//! seen and when one of its worktrees goes.
+//!
 //! Nothing is sampled until recovery has finished. Who owns a run, and
 //! where sessions and worktrees are, comes from the global actor's
 //! published state, never the database.
@@ -21,9 +33,11 @@
 //! forgets dismissals when it exits.
 
 mod classify;
+mod probe;
 mod usage;
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
@@ -32,9 +46,10 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
-    Host, Job, JobOwner, JobProc, JobRole, JobsSnapshot, MemoryPressure, SubId, TopicSnapshot,
-    WorktreeRef,
+    GoneWorktree, Host, Job, JobOwner, JobProc, JobRole, JobsSnapshot, MemoryPressure, Port,
+    ProjectId, SubId, TopicSnapshot, WorktreeRef,
 };
+use chasm_run::listen::ListenReader;
 use chasm_run::sample::{self, ArgsReader, Pressure, Proc};
 use chasm_shim_protocol::ShimKind;
 
@@ -49,6 +64,12 @@ use crate::publish::out::{Conn, ConnId};
 pub const FULL: Duration = Duration::from_secs(15);
 /// How often a watched worktree's jobs are.
 pub const FAST: Duration = Duration::from_secs(2);
+/// How often the ports of chasm's jobs are read while shown.
+pub const PORTS: Duration = Duration::from_secs(3);
+/// How many ports are probed at once.
+const PROBES_AT_ONCE: usize = 4;
+/// When a port a probe was unsure of is probed again, after each try.
+const PROBE_AGAIN: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(6)];
 /// How long a shell's foreground job isn't flagged.
 const FOREGROUND_GRACE_MS: i64 = 15 * 60_000;
 /// How long before a turn started a command may have started and still be
@@ -70,11 +91,13 @@ pub enum JobsMsg {
         sub: SubId,
     },
     Closed(ConnId),
-    /// A connection's watched worktrees, replacing its earlier ones.
+    /// A connection's watched worktrees, and whether it shows ports,
+    /// replacing what it said before.
     Watch {
         conn: ConnId,
         worktrees: Vec<WorktreeRef>,
         all: bool,
+        ports: bool,
     },
     /// Stop flagging the job the process `pid` started at `start_us`
     /// names, and tell subscribers.
@@ -88,6 +111,45 @@ pub enum JobsMsg {
         fresh: bool,
         reply: Sender<Option<JobsSnapshot>>,
     },
+    /// What a probe of a port found.
+    Probed {
+        listener: ListenerKey,
+        answer: probe::Answer,
+    },
+    /// A project's removed worktrees, as its snapshots name them; `None`
+    /// if they couldn't be listed.
+    Gone {
+        project: ProjectId,
+        worktrees: Option<Vec<Gone>>,
+    },
+}
+
+/// A port a process listens on: the process's pid and start, and the
+/// port.
+type ListenerKey = (i32, u64, u16);
+
+/// A worktree chasm removed.
+#[derive(Clone, Debug)]
+pub struct Gone {
+    /// Its path as a process working in it reports it: symlinks in what
+    /// is left of it resolved.
+    real: PathBuf,
+    worktree: GoneWorktree,
+}
+
+/// Where a probe of a port stands.
+#[derive(Clone, Copy, Debug)]
+enum Probe {
+    /// To be probed from `due`; `tries` were unsure.
+    Waiting {
+        due: Instant,
+        tries: usize,
+    },
+    Running {
+        tries: usize,
+    },
+    /// Whether it serves a web page; `None` if no probe could tell.
+    Done(Option<bool>),
 }
 
 /// Who owns which process, as the global actor publishes it.
@@ -115,10 +177,47 @@ impl Owners {
 /// Starts the jobs thread.
 pub fn spawn(shared: Weak<Shared>, global: Sender<GlobalMsg>) -> Sender<JobsMsg> {
     let (tx, rx) = mpsc::channel();
+    let me = tx.clone();
     let _ = thread::Builder::new()
         .name("chasmd-jobs".into())
-        .spawn(move || Worker::new(shared, global).run(&rx));
+        .spawn(move || Worker::new(shared, global, me).run(&rx));
     tx
+}
+
+/// This user's processes.
+fn read_table() -> Option<Table> {
+    match sample::processes() {
+        Ok(procs) => {
+            // SAFETY: no preconditions.
+            let uid = unsafe { libc::geteuid() };
+            Some(Table::new(
+                procs.into_iter().filter(|p| p.uid == uid).collect(),
+            ))
+        }
+        Err(e) => {
+            eprintln!("chasmd: cannot list processes: {e}");
+            None
+        }
+    }
+}
+
+/// `path` with symlinks resolved in the part of it that still exists, as
+/// the kernel names a directory a process works in.
+fn real_path(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return rest.iter().rev().fold(real, |p, c| p.join(c));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                at = parent;
+            }
+            _ => return path.to_owned(),
+        }
+    }
 }
 
 /// A job's identity across samples: its naming process's pid and start,
@@ -128,8 +227,12 @@ type JobKey = (i32, u64);
 struct Worker {
     shared: Weak<Shared>,
     global: Sender<GlobalMsg>,
+    /// This thread's own channel, which probes and listings answer on.
+    me: Sender<JobsMsg>,
     subs: Vec<(Arc<Conn>, SubId)>,
-    watches: HashMap<ConnId, (Vec<WorktreeRef>, bool)>,
+    /// Each connection's watched worktrees, whether it watches all, and
+    /// whether it shows ports.
+    watches: HashMap<ConnId, (Vec<WorktreeRef>, bool, bool)>,
     dismissed: HashSet<(i32, u64)>,
     counters: Counters,
     tracks: HashMap<JobKey, Track>,
@@ -142,22 +245,45 @@ struct Worker {
     owners: Owners,
     /// Each agent's attached run, as the last sample read them.
     runs: HashMap<SessionId, RunSeq>,
+    listen: ListenReader,
+    /// The listeners each job's processes had when last read, with the
+    /// address each is bound to.
+    listeners: HashMap<JobKey, Vec<(ListenerKey, IpAddr)>>,
+    probes: HashMap<ListenerKey, Probe>,
+    /// Probes running.
+    probing: usize,
+    /// Each project's removed worktrees, once listed.
+    gone: HashMap<ProjectId, Vec<Gone>>,
+    /// Projects whose removed worktrees are being listed.
+    listing: HashSet<ProjectId>,
+    /// Each project's worktrees at the last full sample.
+    live: HashMap<ProjectId, HashSet<String>>,
+    /// Projects that lost a worktree since their removed ones were
+    /// listed.
+    stale: HashSet<ProjectId>,
+    /// Projects beside whose worktrees a process's working directory was
+    /// deleted, at the last full sample: only theirs are listed.
+    orphaned: HashSet<ProjectId>,
+    /// The directories that held worktrees each project lost.
+    lost_dirs: HashMap<ProjectId, HashSet<PathBuf>>,
     latest: Option<JobsSnapshot>,
     cpus: u32,
     memory: u64,
     limits: Thresholds,
     next_full: Instant,
     next_fast: Instant,
+    next_ports: Instant,
 }
 
 impl Worker {
-    fn new(shared: Weak<Shared>, global: Sender<GlobalMsg>) -> Self {
+    fn new(shared: Weak<Shared>, global: Sender<GlobalMsg>, me: Sender<JobsMsg>) -> Self {
         let cpus = sample::logical_cpus().unwrap_or(0);
         let memory = sample::memory_size().unwrap_or(0);
         let now = Instant::now();
         Self {
             shared,
             global,
+            me,
             subs: Vec::new(),
             watches: HashMap::new(),
             dismissed: HashSet::new(),
@@ -168,22 +294,39 @@ impl Worker {
             strays: Vec::new(),
             owners: Owners::default(),
             runs: HashMap::new(),
+            listen: ListenReader::default(),
+            listeners: HashMap::new(),
+            probes: HashMap::new(),
+            probing: 0,
+            gone: HashMap::new(),
+            listing: HashSet::new(),
+            stale: HashSet::new(),
+            orphaned: HashSet::new(),
+            lost_dirs: HashMap::new(),
+            live: HashMap::new(),
             latest: None,
             cpus,
             memory,
             limits: Thresholds::for_host(cpus, memory),
             next_full: now,
             next_fast: now + FAST,
+            next_ports: now + PORTS,
         }
     }
 
     fn run(mut self, rx: &Receiver<JobsMsg>) {
-        loop {
-            let wake = if self.watching() {
-                self.next_full.min(self.next_fast)
-            } else {
-                self.next_full
-            };
+        // Its own sender keeps the channel open: it ends with chasmd.
+        while self.shared.strong_count() > 0 {
+            let mut wake = self.next_full;
+            if self.watching() {
+                wake = wake.min(self.next_fast);
+            }
+            if self.showing_ports() {
+                wake = wake.min(self.next_ports);
+            }
+            if let Some(due) = self.next_probe() {
+                wake = wake.min(due);
+            }
             match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
                 Ok(msg) => self.handle(msg),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -195,11 +338,36 @@ impl Worker {
             } else if self.watching() && now >= self.next_fast {
                 self.tick(false);
             }
+            if self.showing_ports() && Instant::now() >= self.next_ports {
+                self.read_ports();
+            }
+            if self.next_probe().is_some_and(|due| due <= Instant::now()) {
+                self.start_probes();
+            }
         }
     }
 
+    /// When the next waiting probe is due, while one more can run.
+    fn next_probe(&self) -> Option<Instant> {
+        if self.probing >= PROBES_AT_ONCE {
+            return None;
+        }
+        (self.probes.values())
+            .filter_map(|p| match p {
+                Probe::Waiting { due, .. } => Some(*due),
+                _ => None,
+            })
+            .min()
+    }
+
     fn watching(&self) -> bool {
-        self.watches.values().any(|(w, all)| *all || !w.is_empty())
+        self.watches
+            .values()
+            .any(|(w, all, _)| *all || !w.is_empty())
+    }
+
+    fn showing_ports(&self) -> bool {
+        self.watches.values().any(|(_, _, ports)| *ports)
     }
 
     fn handle(&mut self, msg: JobsMsg) {
@@ -233,18 +401,23 @@ impl Worker {
                 conn,
                 worktrees,
                 all,
+                ports,
             } => {
                 let covered = |w: &WorktreeRef| {
                     self.watches
                         .values()
-                        .any(|(ws, all)| *all || ws.contains(w))
+                        .any(|(ws, all, _)| *all || ws.contains(w))
                 };
-                let all_before = self.watches.values().any(|(_, all)| *all);
+                let all_before = self.watches.values().any(|(_, all, _)| *all);
                 let new = (all && !all_before) || worktrees.iter().any(|w| !covered(w));
-                self.watches.insert(conn, (worktrees, all));
+                let ports_new = ports && !self.showing_ports();
+                self.watches.insert(conn, (worktrees, all, ports));
+                // What a watcher just asked for shows fresh at once.
                 if new {
-                    // What a watcher just asked for shows fresh at once.
                     self.next_fast = Instant::now();
+                }
+                if ports_new {
+                    self.next_ports = Instant::now();
                 }
             }
             JobsMsg::Dismiss { pid, start_us } => {
@@ -265,6 +438,47 @@ impl Worker {
                 }
                 let _ = reply.send(self.latest.clone());
             }
+            JobsMsg::Probed { listener, answer } => {
+                self.probing = self.probing.saturating_sub(1);
+                if let Some(probe) = self.probes.get_mut(&listener) {
+                    let tries = match *probe {
+                        Probe::Running { tries } | Probe::Waiting { tries, .. } => tries,
+                        Probe::Done(_) => 0,
+                    };
+                    *probe = match answer {
+                        probe::Answer::Web => Probe::Done(Some(true)),
+                        probe::Answer::Other => Probe::Done(Some(false)),
+                        probe::Answer::Unsure => match PROBE_AGAIN.get(tries) {
+                            Some(after) => Probe::Waiting {
+                                due: Instant::now() + *after,
+                                tries: tries + 1,
+                            },
+                            None => Probe::Done(None),
+                        },
+                    };
+                    if matches!(probe, Probe::Done(_)) && self.reapply_ports() {
+                        self.publish();
+                    }
+                }
+                self.start_probes();
+            }
+            JobsMsg::Gone { project, worktrees } => {
+                self.listing.remove(&project);
+                // One that can't be listed is asked again once it loses a
+                // worktree.
+                let list = worktrees.unwrap_or_default();
+                let same = (self.gone.get(&project)).is_some_and(|before| {
+                    before
+                        .iter()
+                        .map(|g| &g.worktree)
+                        .eq(list.iter().map(|g| &g.worktree))
+                });
+                // Its processes find their worktree at a full sample.
+                if !list.is_empty() && !same {
+                    self.next_full = Instant::now();
+                }
+                self.gone.insert(project, list);
+            }
         }
     }
 
@@ -278,6 +492,7 @@ impl Worker {
             // Watched or not, nothing is sampled before then.
             self.next_full = started + BLOCKED_RETRY;
             self.next_fast = self.next_full;
+            self.next_ports = self.next_full;
             return;
         }
         // Everything, until there is a first snapshot to keep numbers of.
@@ -285,6 +500,7 @@ impl Worker {
         self.next_fast = started + FAST;
         if full {
             self.next_full = started + FULL;
+            self.next_ports = started + PORTS;
         }
         let roots = self.roots(&shared);
         drop(shared);
@@ -293,20 +509,11 @@ impl Worker {
             steady_ms: sample::monotonic_ms(),
             wall_ms: crate::now_ms(),
         };
-        let table = match sample::processes() {
-            Ok(procs) => {
-                // SAFETY: no preconditions.
-                let uid = unsafe { libc::geteuid() };
-                Table::new(procs.into_iter().filter(|p| p.uid == uid).collect())
-            }
-            Err(e) => {
-                eprintln!("chasmd: cannot list processes: {e}");
-                return;
-            }
-        };
+        let Some(table) = read_table() else { return };
         let (mut grouped, claimed) = classify::group(&table, &roots, sample::sid);
         if full {
             self.find_strays(&table, &claimed);
+            self.list_gone();
         }
         let (seeds, stray_worktrees) = classify::stray_seeds(&self.strays, &table);
         grouped.extend(classify::strays(&table, &claimed, &seeds, &stray_worktrees));
@@ -316,13 +523,19 @@ impl Worker {
         self.dismissed.retain(|&(pid, start)| alive(pid, start));
         if full {
             self.commands.retain(|&(pid, start), _| alive(pid, start));
+            self.probes.retain(|&(pid, start, _), _| alive(pid, start));
+            self.listeners.retain(|&(pid, start), _| alive(pid, start));
         }
 
-        let all = full || self.watches.values().any(|(_, all)| *all);
+        let all = full || self.watches.values().any(|(_, all, _)| *all);
+        // Measuring every job reads its ports too.
+        if all {
+            self.next_ports = started + PORTS;
+        }
         let watched: HashSet<WorktreeRef> = self
             .watches
             .values()
-            .flat_map(|(w, _)| w.iter().cloned())
+            .flat_map(|(w, _, _)| w.iter().cloned())
             .collect();
         let in_sample =
             |w: &Option<WorktreeRef>| all || w.as_ref().is_some_and(|w| watched.contains(w));
@@ -337,6 +550,7 @@ impl Worker {
         let keys: HashSet<JobKey> = jobs.iter().map(|j| (j.pid, j.start_us)).collect();
         if full {
             self.tracks.retain(|k, _| keys.contains(k));
+            self.listeners.retain(|k, _| keys.contains(k));
         } else if let Some(latest) = &self.latest {
             // The rest keep the numbers of their last sample.
             jobs.extend(
@@ -360,9 +574,11 @@ impl Worker {
                     Pressure::Critical => MemoryPressure::Critical {},
                 }),
             },
+            removed: self.removed(&jobs),
             jobs,
         });
         self.publish();
+        self.start_probes();
         let took = started.elapsed();
         if took > Duration::from_millis(250) {
             eprintln!(
@@ -370,6 +586,64 @@ impl Worker {
                 self.latest.as_ref().map_or(0, |l| l.jobs.len()),
                 took.as_millis()
             );
+        }
+    }
+
+    /// Finds the jobs chasm started again and reads their ports: a new one
+    /// with ports is sampled, and jobs gone are dropped. Tells
+    /// subscribers only if that changed the snapshot.
+    fn read_ports(&mut self) {
+        let started = Instant::now();
+        self.next_ports = started + PORTS;
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        if self.latest.is_none() || !shared.state().global_blockers().is_empty() {
+            return;
+        }
+        let roots = self.roots(&shared);
+        drop(shared);
+        let Some(table) = read_table() else { return };
+        let (grouped, _) = classify::group(&table, &roots, sample::sid);
+        let mut latest = self.latest.take().expect("checked above");
+        let before = latest.jobs.len();
+        let alive = |pid: i32, start: u64| table.get(pid).is_some_and(|p| p.start_us == start);
+        latest.jobs.retain(|j| alive(j.pid, j.start_us));
+        self.listeners.retain(|&(pid, start), _| alive(pid, start));
+        self.probes.retain(|&(pid, start, _), _| alive(pid, start));
+        let mut changed = latest.jobs.len() != before;
+        for g in &grouped {
+            if g.role == (JobRole::Runtime {}) {
+                continue;
+            }
+            let Some(anchor) = table.get(g.anchor) else {
+                continue;
+            };
+            let key = (anchor.pid, anchor.start_us);
+            let ports = self.scan(&table, g, key);
+            match latest.jobs.iter_mut().find(|j| (j.pid, j.start_us) == key) {
+                Some(job) if job.ports != ports => {
+                    job.ports = ports;
+                    changed = true;
+                }
+                Some(_) => {}
+                None if ports.is_empty() => {}
+                // A job new since the last sample listens: a full sample
+                // now lists it with its numbers and the rest of its owner's.
+                None => self.next_full = started,
+            }
+        }
+        if changed {
+            latest.removed = self.removed(&latest.jobs);
+        }
+        self.latest = Some(latest);
+        if changed {
+            self.publish();
+        }
+        self.start_probes();
+        let took = started.elapsed();
+        if took > Duration::from_millis(250) {
+            eprintln!("chasmd: reading ports took {} ms", took.as_millis());
         }
     }
 
@@ -454,9 +728,11 @@ impl Worker {
     /// this user's, not chasmd's own nor its ancestors'.
     fn find_strays(&mut self, table: &Table, claimed: &HashSet<i32>) {
         self.strays.clear();
+        self.orphaned.clear();
         if self.owners.worktrees.is_empty() {
             return;
         }
+        let mut beside: Option<Vec<(PathBuf, ProjectId)>> = None;
         let me = std::process::id() as i32;
         let mut spared: HashSet<i32> = table.tree(me).into_iter().collect();
         let mut up = table.get(me).map(|p| p.ppid);
@@ -470,10 +746,66 @@ impl Worker {
             let Some(cwd) = sample::cwd(p.pid) else {
                 continue;
             };
-            if let Some(i) = self.owners.worktree_of(&cwd) {
-                self.strays
-                    .push((p.pid, p.start_us, self.owners.worktrees[i].clone()));
+            let w = self.worktree_at(&cwd);
+            let known_gone = w
+                .as_ref()
+                .is_some_and(|w| !self.owners.worktrees.contains(w));
+            // A deleted directory may be a removed worktree not yet listed.
+            if !known_gone && !cwd.exists() {
+                let beside = beside.get_or_insert_with(|| self.removal_dirs());
+                for (dir, project) in beside.iter() {
+                    if cwd.starts_with(dir) {
+                        self.orphaned.insert(project.clone());
+                    }
+                }
             }
+            if let Some(w) = w {
+                self.strays.push((p.pid, p.start_us, w));
+            }
+        }
+    }
+
+    /// Where each project's removed worktrees would be: inside its live
+    /// ones, beside its linked ones, in `<main>__worktrees`, and beside
+    /// those it lost. Never beside its main worktree, which other
+    /// repositories share.
+    fn removal_dirs(&self) -> Vec<(PathBuf, ProjectId)> {
+        let mut dirs = Vec::new();
+        for w in &self.owners.worktrees {
+            let path = Path::new(&w.path);
+            dirs.push((real_path(path), w.project.clone()));
+            if path.join(".git").is_file() {
+                if let Some(parent) = path.parent() {
+                    dirs.push((real_path(parent), w.project.clone()));
+                }
+            } else {
+                let beside = PathBuf::from(format!("{}__worktrees", w.path));
+                dirs.push((real_path(&beside), w.project.clone()));
+            }
+        }
+        for (project, lost) in &self.lost_dirs {
+            dirs.extend(lost.iter().map(|d| (d.clone(), project.clone())));
+        }
+        dirs
+    }
+
+    /// The worktree holding `dir`, live or removed: the deepest, a live
+    /// one where both are at the same path.
+    fn worktree_at(&self, dir: &Path) -> Option<WorktreeRef> {
+        let live = self
+            .owners
+            .worktree_of(dir)
+            .map(|i| &self.owners.worktrees[i]);
+        let gone = (self.gone.values().flatten())
+            .filter(|g| dir.starts_with(&g.real))
+            .max_by_key(|g| g.real.as_os_str().len());
+        match (live, gone) {
+            (Some(l), Some(g)) if g.real.as_os_str().len() > l.path.len() => {
+                Some(g.worktree.worktree.clone())
+            }
+            (Some(l), _) => Some(l.clone()),
+            (None, Some(g)) => Some(g.worktree.worktree.clone()),
+            (None, None) => None,
         }
     }
 
@@ -511,6 +843,10 @@ impl Worker {
             JobOwner::Agent { session } => self.runs.get(session).copied(),
             _ => None,
         };
+        let ports = match g.role {
+            JobRole::Runtime {} => Vec::new(),
+            _ => self.scan(table, g, key),
+        };
         Some(Job {
             owner: g.owner.clone(),
             worktree: g.worktree.clone(),
@@ -527,7 +863,213 @@ impl Worker {
             growing: figures.growing,
             runaway: figures.runaway,
             dismissed,
+            ports,
         })
+    }
+
+    /// Reads the ports a job's processes listen on, which a process
+    /// that started since doesn't, and has new ones probed.
+    fn scan(&mut self, table: &Table, g: &Grouped, key: JobKey) -> Vec<Port> {
+        let mut found: Vec<(ListenerKey, IpAddr)> = Vec::new();
+        for &pid in &g.members {
+            let Some(p) = table.get(pid) else { continue };
+            let Some(listeners) = self.listen.listeners(pid) else {
+                continue;
+            };
+            if listeners.is_empty() || sample::start_us(pid) != Some(p.start_us) {
+                continue;
+            }
+            for l in listeners {
+                found.push(((pid, p.start_us, l.port), l.addr));
+            }
+        }
+        // A port closed since is probed afresh if it opens again: what
+        // listens on it then may be another server.
+        if let Some(before) = self.listeners.get(&key) {
+            for (l, _) in before {
+                if !found.iter().any(|(f, _)| f == l) {
+                    self.probes.remove(l);
+                }
+            }
+        }
+        for (listener, _) in &found {
+            self.probes.entry(*listener).or_insert(Probe::Waiting {
+                due: Instant::now(),
+                tries: 0,
+            });
+        }
+        let ports = self.ports_of(&found);
+        if found.is_empty() {
+            self.listeners.remove(&key);
+        } else {
+            self.listeners.insert(key, found);
+        }
+        ports
+    }
+
+    /// A job's ports from its listeners, each port once: whether it
+    /// serves a page as any probe of it found.
+    fn ports_of(&self, listeners: &[(ListenerKey, IpAddr)]) -> Vec<Port> {
+        let mut ports: Vec<Port> = Vec::new();
+        for (listener, _) in listeners {
+            let web = match self.probes.get(listener) {
+                Some(Probe::Done(web)) => *web,
+                _ => None,
+            };
+            match ports.iter_mut().find(|p| p.port == listener.2) {
+                Some(p) => p.web = p.web.max(web),
+                None => ports.push(Port {
+                    port: listener.2,
+                    web,
+                }),
+            }
+        }
+        ports.sort_by_key(|p| (p.web != Some(true), p.port));
+        ports
+    }
+
+    /// Updates the latest snapshot's ports with what probes found since:
+    /// whether that changed any.
+    fn reapply_ports(&mut self) -> bool {
+        let Some(mut latest) = self.latest.take() else {
+            return false;
+        };
+        let mut changed = false;
+        for job in &mut latest.jobs {
+            let Some(found) = self.listeners.get(&(job.pid, job.start_us)) else {
+                continue;
+            };
+            let ports = self.ports_of(found);
+            if job.ports != ports {
+                job.ports = ports;
+                changed = true;
+            }
+        }
+        self.latest = Some(latest);
+        changed
+    }
+
+    /// Starts the probes that are due, up to [`PROBES_AT_ONCE`] running.
+    fn start_probes(&mut self) {
+        let now = Instant::now();
+        let mut due: Vec<(ListenerKey, usize)> = (self.probes.iter())
+            .filter_map(|(k, p)| match p {
+                Probe::Waiting { due, tries } if *due <= now => Some((*k, *tries)),
+                _ => None,
+            })
+            .collect();
+        due.sort_by_key(|(k, _)| *k);
+        let addr = |k: &ListenerKey| {
+            (self.listeners.values().flatten())
+                .find(|(l, _)| l == k)
+                .map(|(_, a)| *a)
+        };
+        for (listener, tries) in due {
+            if self.probing >= PROBES_AT_ONCE {
+                return;
+            }
+            let Some(addr) = addr(&listener) else {
+                // No job holds it now.
+                self.probes.remove(&listener);
+                continue;
+            };
+            let to = probe::target(addr, listener.2);
+            let me = self.me.clone();
+            let spawned = thread::Builder::new()
+                .name("chasmd-probe".into())
+                .spawn(move || {
+                    // Its slot is given back whatever happens.
+                    let answer = std::panic::catch_unwind(|| probe::probe(to))
+                        .unwrap_or(probe::Answer::Unsure);
+                    let _ = me.send(JobsMsg::Probed { listener, answer });
+                });
+            if spawned.is_ok() {
+                self.probing += 1;
+                self.probes.insert(listener, Probe::Running { tries });
+            }
+        }
+    }
+
+    /// The removed worktrees `jobs` work in: not those made again.
+    fn removed(&self, jobs: &[Job]) -> Vec<GoneWorktree> {
+        let mut out: Vec<GoneWorktree> = Vec::new();
+        for job in jobs {
+            let Some(w) = &job.worktree else { continue };
+            if out.iter().any(|g| g.worktree == *w) || self.owners.worktrees.contains(w) {
+                continue;
+            }
+            if let Some(g) = (self.gone.get(&w.project).into_iter().flatten())
+                .find(|g| g.worktree.worktree == *w)
+            {
+                out.push(g.worktree.clone());
+            }
+        }
+        out
+    }
+
+    /// Has the removed worktrees listed of each project a process was
+    /// orphaned beside, unless they were listed before it last lost a
+    /// worktree. A project with no such process runs no git for them.
+    fn list_gone(&mut self) {
+        let mut now: HashMap<ProjectId, HashSet<String>> = HashMap::new();
+        for w in &self.owners.worktrees {
+            now.entry(w.project.clone())
+                .or_default()
+                .insert(w.path.clone());
+        }
+        for (project, paths) in &now {
+            let Some(before) = self.live.get(project) else {
+                continue;
+            };
+            for lost in before.iter().filter(|p| !paths.contains(*p)) {
+                self.stale.insert(project.clone());
+                if let Some(parent) = Path::new(lost).parent() {
+                    (self.lost_dirs.entry(project.clone()).or_default()).insert(real_path(parent));
+                }
+            }
+        }
+        self.live = now;
+        let wanted: Vec<ProjectId> = (self.orphaned.iter())
+            .filter(|p| !self.gone.contains_key(*p) || self.stale.contains(*p))
+            .filter(|p| !self.listing.contains(*p))
+            .cloned()
+            .collect();
+        for project in wanted {
+            let (shared, me, asked) = (self.shared.clone(), self.me.clone(), project.clone());
+            let spawned = thread::Builder::new()
+                .name("chasmd-gone".into())
+                .spawn(move || {
+                    let worktrees = shared.upgrade().and_then(|shared| {
+                        crate::worktree::removed_snapshots(&shared, &asked)
+                            .inspect_err(|e| {
+                                eprintln!("chasmd: cannot list {}'s removed worktrees: {e}", asked.0)
+                            })
+                            .ok()
+                    });
+                    let worktrees = worktrees.map(|list| {
+                        list.into_iter()
+                            .map(|(path, branch)| Gone {
+                                real: real_path(Path::new(&path)),
+                                worktree: GoneWorktree {
+                                    worktree: WorktreeRef {
+                                        project: asked.clone(),
+                                        path,
+                                    },
+                                    branch,
+                                },
+                            })
+                            .collect()
+                    });
+                    let _ = me.send(JobsMsg::Gone {
+                        project: asked,
+                        worktrees,
+                    });
+                });
+            if spawned.is_ok() {
+                self.stale.remove(&project);
+                self.listing.insert(project);
+            }
+        }
     }
 
     /// Whether a job is not to be flagged, whatever it uses.
@@ -582,5 +1124,119 @@ impl Worker {
                 },
             )
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worker() -> Worker {
+        let (global, _) = mpsc::channel();
+        let (me, _) = mpsc::channel();
+        Worker::new(Weak::new(), global, me)
+    }
+
+    fn at(project: &str, path: &str) -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId(project.into()),
+            path: path.into(),
+        }
+    }
+
+    fn gone(path: &str, branch: &str) -> Gone {
+        Gone {
+            real: path.into(),
+            worktree: GoneWorktree {
+                worktree: at("/code/web", path),
+                branch: Some(branch.into()),
+            },
+        }
+    }
+
+    #[test]
+    fn a_directory_is_in_the_deepest_worktree_live_or_removed() {
+        let mut w = worker();
+        w.owners.worktrees = vec![at("/code/web", "/code/web"), at("/code/web", "/code/wt/b")];
+        w.gone.insert(
+            ProjectId("/code/web".into()),
+            vec![gone("/code/web/nested", "nested"), gone("/code/wt/b", "b")],
+        );
+        let of = |w: &Worker, dir: &str| {
+            let at = w.worktree_at(Path::new(dir))?;
+            let removed = w.removed(&[job_in(&at)]).len() == 1;
+            Some((at.path, removed))
+        };
+        let live = |p: &str| Some((p.to_owned(), false));
+        let removed = |p: &str| Some((p.to_owned(), true));
+        assert_eq!(of(&w, "/code/web/src"), live("/code/web"));
+        // Removed inside a live one.
+        assert_eq!(of(&w, "/code/web/nested/x"), removed("/code/web/nested"));
+        // A path removed and then made again is live.
+        assert_eq!(of(&w, "/code/wt/b/src"), live("/code/wt/b"));
+        assert_eq!(of(&w, "/elsewhere"), None);
+        w.owners.worktrees.pop();
+        assert_eq!(of(&w, "/code/wt/b/src"), removed("/code/wt/b"));
+    }
+
+    fn job_in(w: &WorktreeRef) -> Job {
+        Job {
+            owner: JobOwner::Stray {},
+            worktree: Some(w.clone()),
+            role: JobRole::Stray {},
+            run: None,
+            pid: 1,
+            start_us: 1,
+            pgid: 1,
+            command: "node".into(),
+            procs: Vec::new(),
+            cpu: None,
+            cpu5: None,
+            footprint: 0,
+            growing: false,
+            runaway: None,
+            dismissed: false,
+            ports: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_removed_path_resolves_what_is_left_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = fs_real(dir.path());
+        let missing = dir.path().join("gone").join("deeper");
+        assert_eq!(real_path(&missing), real.join("gone").join("deeper"));
+    }
+
+    fn fs_real(p: &Path) -> PathBuf {
+        std::fs::canonicalize(p).unwrap()
+    }
+
+    #[test]
+    fn a_job_lists_each_port_once_pages_first() {
+        let mut w = worker();
+        let v4 = IpAddr::from([127, 0, 0, 1]);
+        let v6 = IpAddr::from(std::net::Ipv6Addr::LOCALHOST);
+        w.probes.insert((10, 1, 9229), Probe::Done(Some(false)));
+        w.probes.insert((10, 1, 5173), Probe::Done(None));
+        w.probes.insert((11, 1, 5173), Probe::Done(Some(true)));
+        w.probes.insert(
+            (11, 1, 8080),
+            Probe::Waiting {
+                due: Instant::now(),
+                tries: 0,
+            },
+        );
+        let ports = w.ports_of(&[
+            ((10, 1, 9229), v4),
+            ((10, 1, 5173), v4),
+            ((11, 1, 5173), v6),
+            ((11, 1, 8080), v4),
+        ]);
+        let web = |p: &Port| (p.port, p.web);
+        assert_eq!(
+            ports.iter().map(web).collect::<Vec<_>>(),
+            [(5173, Some(true)), (8080, None), (9229, Some(false))]
+        );
     }
 }

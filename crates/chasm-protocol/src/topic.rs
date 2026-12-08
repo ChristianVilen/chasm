@@ -37,8 +37,9 @@ pub enum Topic {
     /// What the processes of chasm's agents and terminals, and those
     /// working in its worktrees, use: a whole [`JobsSnapshot`] at every
     /// sample, every 15 s, or every 2 s while a connection watches some
-    /// worktree ([`ClientMsg::WatchJobs`](crate::ClientMsg::WatchJobs)).
-    /// No `Delta` comes.
+    /// worktree ([`ClientMsg::WatchJobs`](crate::ClientMsg::WatchJobs)),
+    /// and when the ports chasm's jobs listen on change, read every 3 s
+    /// while a connection shows ports. No `Delta` comes.
     Jobs {},
 }
 

@@ -9,6 +9,10 @@
 //! typed; a command run by its key doesn't count, being one the user
 //! already knows.
 //!
+//! "Open port…" lists the ports Chasm's processes and the others in its
+//! worktrees listen on instead, to open or copy one; Esc goes back to the
+//! commands.
+//!
 //! What is listed, how a query matches and how the rows are laid out don't
 //! need GPUI; the shell says which commands can't run and acts on the one
 //! chosen.
@@ -372,6 +376,12 @@ const SPECS: &[Spec] = &[
         Group::App,
         "memory cpu resources jobs stop",
     ),
+    spec(
+        "open-port",
+        "Open port…",
+        Group::App,
+        "localhost server browser url web copy",
+    ),
     toggle(
         "toggle-focus",
         "Focus on this project",
@@ -607,15 +617,62 @@ pub fn remember(recent: &mut Vec<String>, name: &str) {
     recent.truncate(RECENT);
 }
 
+/// A port "Open port…" lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortItem {
+    pub port: u16,
+    /// Whether it serves a web page; `None` while unknown.
+    pub web: Option<bool>,
+    /// The command listening.
+    pub command: String,
+    /// Whose it is: an agent's name, a shell, or outside Chasm.
+    pub owner: String,
+}
+
+impl PortItem {
+    /// It opens in the browser rather than copying.
+    pub fn opens(&self) -> bool {
+        self.web != Some(false)
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        let text = format!(
+            "{} localhost:{} {} {}",
+            self.port, self.port, self.command, self.owner
+        )
+        .to_lowercase();
+        let split = |c: char| c.is_whitespace() || c == ':' || c == '/';
+        let words: Vec<&str> = text.split(split).collect();
+        let query = query.to_lowercase();
+        (query.split(split).filter(|t| !t.is_empty()))
+            .all(|term| words.iter().any(|w| w.starts_with(term)))
+    }
+}
+
+/// The ports listed for `query`, by index.
+pub fn port_lines(ports: &[PortItem], query: &str) -> Vec<usize> {
+    (0..ports.len())
+        .filter(|at| ports[*at].matches(query))
+        .collect()
+}
+
 /// What ended the palette, with the key that did, if one did: it is
 /// still down when the palette goes.
 pub enum PaletteEvent {
     Chose(Item, Option<&'static str>),
+    /// A port of "Open port…", and whether it was listed from the
+    /// commands rather than opened straight.
+    Port(PortItem, Option<&'static str>, bool),
     Dismissed(Option<&'static str>),
 }
 
 pub struct Palette {
     items: Vec<Item>,
+    ports: Vec<PortItem>,
+    /// It lists [`Self::ports`] rather than the commands, by index.
+    listing_ports: Option<Vec<usize>>,
+    /// It opened on the ports, so Esc closes it.
+    straight: bool,
     recent: Vec<String>,
     /// The keys' labels: the prefix's, and the config file's name.
     prefix: SharedString,
@@ -643,6 +700,7 @@ impl Focusable for Palette {
 impl Palette {
     pub fn new(
         items: Vec<Item>,
+        ports: Vec<PortItem>,
         recent: Vec<String>,
         keymap: &Keymap,
         file: &str,
@@ -663,6 +721,9 @@ impl Palette {
         window.focus(&query.read(cx).focus_handle(cx), cx);
         let mut this = Self {
             items,
+            ports,
+            listing_ports: None,
+            straight: false,
             recent,
             prefix: prefix_label(keymap),
             file: file.to_owned().into(),
@@ -689,10 +750,41 @@ impl Palette {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text().to_owned();
-        self.lines = lines(&self.items, &query, &self.recent);
-        self.selected = self.first_item();
+        if let Some(listed) = &mut self.listing_ports {
+            *listed = port_lines(&self.ports, &query);
+            self.selected = 0;
+        } else {
+            self.lines = lines(&self.items, &query, &self.recent);
+            self.selected = self.first_item();
+        }
         self.scroll_to_selected();
         cx.notify();
+    }
+
+    /// Opens on the ports, as "Open port…" run by its key does: Esc
+    /// closes it.
+    pub fn open_on_ports(&mut self, cx: &mut Context<Self>) {
+        self.straight = true;
+        self.show_ports(true, cx);
+    }
+
+    /// Lists the ports, or the commands again, with nothing typed.
+    pub fn show_ports(&mut self, ports: bool, cx: &mut Context<Self>) {
+        self.listing_ports = ports.then(Vec::new);
+        self.refused = None;
+        self.query.update(cx, |q, cx| q.set_text("", cx));
+        self.refilter(cx);
+    }
+
+    /// Opens or copies the port at `at` of those listed.
+    fn choose_port(&mut self, at: usize, key: Option<&'static str>, cx: &mut Context<Self>) {
+        let Some(port) = (self.listing_ports.as_ref())
+            .and_then(|l| l.get(at))
+            .map(|i| self.ports[*i].clone())
+        else {
+            return;
+        };
+        cx.emit(PaletteEvent::Port(port, key, !self.straight));
     }
 
     fn scroll_to_selected(&self) {
@@ -710,6 +802,15 @@ impl Palette {
     /// Moves to the next or previous item, wrapping, over a disabled one
     /// as over any other: its keys and reason are read under the list.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let Some(listed) = &self.listing_ports {
+            if !listed.is_empty() {
+                let n = listed.len() as isize;
+                self.selected = (self.selected as isize + by).rem_euclid(n) as usize;
+                self.scroll_to_selected();
+                cx.notify();
+            }
+            return;
+        }
         let at: Vec<usize> = (0..self.lines.len())
             .filter(|i| matches!(self.lines[*i], Line::Item { .. }))
             .collect();
@@ -739,6 +840,9 @@ impl Palette {
             }));
             cx.notify();
             return;
+        }
+        if item.run == Run::Cmd(Cmd::OpenPort) {
+            return self.show_ports(true, cx);
         }
         cx.emit(PaletteEvent::Chose(item, key));
     }
@@ -868,9 +972,94 @@ impl Palette {
             .child(end)
     }
 
+    /// A port's row: `:PORT`, the command listening, and whose it is.
+    fn port_row(&self, at: usize, port: &PortItem, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = at == self.selected;
+        div()
+            .id(("palette-port", at))
+            .flex_none()
+            .h(style::r(32.))
+            .px(style::r(10.))
+            .flex()
+            .items_center()
+            .gap(style::r(10.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.selected = at;
+                    this.choose_port(at, None, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(style::r(56.))
+                    .ty(style::ty::UI.mono())
+                    .text_color(if port.web == Some(true) {
+                        style::accent()
+                    } else {
+                        style::text()
+                    })
+                    .child(SharedString::from(format!(":{}", port.port))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::text2())
+                    .child(SharedString::from(port.command.clone())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(gpui::relative(0.4))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(SharedString::from(port.owner.clone())),
+            )
+    }
+
+    /// What Enter does to the highlighted row.
+    fn enter_does(&self) -> &'static str {
+        let Some(listed) = &self.listing_ports else {
+            return "run";
+        };
+        match listed.get(self.selected).map(|i| &self.ports[*i]) {
+            Some(port) if !port.opens() => "copy",
+            _ => "open",
+        }
+    }
+
+    /// The line under the ports: what choosing the highlighted one does.
+    fn port_details(&self) -> gpui::Div {
+        let Some(port) = (self.listing_ports.as_ref())
+            .and_then(|l| l.get(self.selected))
+            .map(|i| &self.ports[*i])
+        else {
+            return div();
+        };
+        let text = match port.web {
+            Some(false) => format!("Copies localhost:{} · not a web page", port.port),
+            _ => format!("Opens http://localhost:{} in the browser", port.port),
+        };
+        div().child(SharedString::from(text))
+    }
+
     /// The line under the list: the chosen command's config name, why it
     /// can't run if so, and every key with where the file set it.
-    fn details(&self) -> impl IntoElement + use<> {
+    fn details(&self) -> gpui::Div {
         let Some(item) = self.current() else {
             return div();
         };
@@ -971,11 +1160,9 @@ fn keycap(label: SharedString, mine: bool) -> impl IntoElement {
         .child(label)
 }
 
-impl Render for Palette {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let typed = !self.query.read(cx).text().is_empty();
-        let rows: Vec<gpui::AnyElement> = self
-            .lines
+impl Palette {
+    fn command_rows(&self, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
+        self.lines
             .iter()
             .enumerate()
             .map(|(at, line)| match line {
@@ -997,7 +1184,20 @@ impl Render for Palette {
                     .row(at, &self.items[*item], highlight, *group, cx)
                     .into_any_element(),
             })
-            .collect();
+            .collect()
+    }
+}
+
+impl Render for Palette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let typed = !self.query.read(cx).text().is_empty();
+        let ports = self.listing_ports.is_some();
+        let rows: Vec<gpui::AnyElement> = match &self.listing_ports {
+            Some(listed) => (listed.iter().enumerate())
+                .map(|(at, i)| self.port_row(at, &self.ports[*i], cx).into_any_element())
+                .collect(),
+            None => self.command_rows(cx),
+        };
         let none = rows.is_empty();
         let max_h = window.viewport_size().height * 0.5;
         div()
@@ -1006,16 +1206,20 @@ impl Render for Palette {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(
-                cx.listener(|this, _: &Confirm, _, cx| {
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| {
+                if this.listing_ports.is_some() {
+                    this.choose_port(this.selected, Some("enter"), cx)
+                } else {
                     this.choose(this.selected, Some("enter"), cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|_, _: &Dismiss, _, cx| {
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
+                if this.listing_ports.is_some() && !this.straight {
+                    this.show_ports(false, cx)
+                } else {
                     cx.emit(PaletteEvent::Dismissed(Some("escape")))
-                }),
-            )
+                }
+            }))
             .on_action(cx.listener(|_, _: &Complete, _, _| {}))
             .occlude()
             .absolute()
@@ -1068,7 +1272,11 @@ impl Render for Palette {
                                                 .left_0()
                                                 .ty(style::ty::TITLE)
                                                 .text_color(style::faint())
-                                                .child("Run a command"),
+                                                .child(if ports {
+                                                    "Open a port"
+                                                } else {
+                                                    "Run a command"
+                                                }),
                                         )
                                     }),
                             ),
@@ -1093,10 +1301,14 @@ impl Render for Palette {
                                         .py(style::r(18.))
                                         .ty(style::ty::LABEL)
                                         .text_color(style::faint())
-                                        .child(
-                                            "No command matches. Commands are named as in \
-                                             config.yaml's keys, like split-right.",
-                                        ),
+                                        .child(match (ports, self.ports.is_empty()) {
+                                            (true, true) => "Nothing listens on a port.",
+                                            (true, false) => "No port matches.",
+                                            _ => {
+                                                "No command matches. Commands are named as \
+                                                 in config.yaml's keys, like split-right."
+                                            }
+                                        }),
                                 )
                             })
                             .children(rows),
@@ -1111,7 +1323,11 @@ impl Render for Palette {
                             .border_color(style::border())
                             .ty(style::ty::CAPTION)
                             .text_color(style::muted())
-                            .child(self.details()),
+                            .child(if ports {
+                                self.port_details()
+                            } else {
+                                self.details()
+                            }),
                     )
                     .child(
                         div()
@@ -1127,9 +1343,16 @@ impl Render for Palette {
                             .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .child(chooser::key_hint(&["↑", "↓"], "choose"))
-                            .child(chooser::key_hint(&["↵"], "run"))
+                            .child(chooser::key_hint(&["↵"], self.enter_does()))
                             .child(div().flex_1())
-                            .child(chooser::key_hint(&["esc"], "close")),
+                            .child(chooser::key_hint(
+                                &["esc"],
+                                if ports && !self.straight {
+                                    "back"
+                                } else {
+                                    "close"
+                                },
+                            )),
                     ),
             )
     }
@@ -1384,6 +1607,26 @@ mod tests {
         assert!(list.contains(&"next-tab".to_owned()));
         let list = names(&items, &lines(&items, "tab", &[]));
         assert!(list.contains(&"next-tab".to_owned()));
+    }
+
+    #[test]
+    fn ports_are_found_by_number_command_and_owner() {
+        let port = |port, command: &str, owner: &str| PortItem {
+            port,
+            web: Some(true),
+            command: command.into(),
+            owner: owner.into(),
+        };
+        let ports = [
+            port(5173, "npm run dev", "fix login"),
+            port(8000, "python3 -m http.server", "outside Chasm"),
+        ];
+        assert_eq!(port_lines(&ports, ""), [0, 1]);
+        assert_eq!(port_lines(&ports, "51"), [0]);
+        assert_eq!(port_lines(&ports, "localhost:8"), [1]);
+        assert_eq!(port_lines(&ports, "outside"), [1]);
+        assert_eq!(port_lines(&ports, "npm login"), [0]);
+        assert!(port_lines(&ports, "vite").is_empty());
     }
 
     #[test]
