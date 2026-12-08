@@ -85,7 +85,7 @@ enum Call {
     Config,
     Open,
     Turn { turn: TurnId },
-    Steer { turn: TurnId },
+    Steer,
     SetModel { model: String },
     SetEffort { effort: String },
     Other,
@@ -299,7 +299,7 @@ impl CodexMapper {
             },
         });
         match steer {
-            true => Call::Steer { turn },
+            true => Call::Steer,
             false => Call::Turn { turn },
         }
     }
@@ -365,16 +365,11 @@ impl CodexMapper {
                     self.name_turn(result["turn"]["id"].as_str(), out);
                 }
             }
-            (Call::Steer { .. }, None) => {}
-            (Call::Steer { turn }, Some(e)) => {
-                let message = format!("Codex didn't take the prompt: {e}");
-                // A prompt that was to steer a turn which had ended has
-                // no turn of Codex's.
-                if self.turn == Some(turn) && self.chain.len() == 1 {
-                    self.end_turn(TurnOutcome::Error { message }, out);
-                } else {
-                    self.notice(message, out);
-                }
+            (Call::Steer, None) => {}
+            (Call::Steer, Some(e)) => {
+                // The steered turn is Codex's and goes on: a prompt it
+                // didn't take is only a notice.
+                self.notice(format!("Codex didn't take the prompt: {e}"), out);
             }
             (Call::Turn { turn }, Some(e)) => {
                 if self.turn == Some(turn) {
@@ -1382,6 +1377,29 @@ mod tests {
             json!({"method": "turn/completed", "params": {"threadId": "T", "turn": {"id": "t", "status": "completed"}}}),
         ));
         assert_eq!(ends(&feed(&steps)), [TurnOutcome::Completed {}]);
+    }
+
+    #[test]
+    fn a_refused_steer_is_a_notice_and_leaves_the_turn_running() {
+        let mut steps = opened().to_vec();
+        steps.extend([
+            turn_start("a"),
+            (
+                true,
+                json!({"id": "s", "method": "turn/steer", "params": {"threadId": "T", "expectedTurnId": "t", "input": [{"type": "text", "text": "more"}]}}),
+            ),
+            (
+                false,
+                json!({"id": "s", "error": {"code": -1, "message": "no active turn"}}),
+            ),
+        ]);
+        let events = feed(&steps);
+        assert!(ends(&events).is_empty());
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::AgentError { .. }))
+        );
     }
 
     #[test]
