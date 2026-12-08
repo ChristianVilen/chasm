@@ -356,6 +356,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::ContinueWorktreeOp { .. }
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. }
+        | Action::UnlockWorktree { .. }
         | Action::OpenProject { .. }
         | Action::DismissRunaway { .. }
         | Action::StopProcesses { .. }
@@ -400,6 +401,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::ContinueWorktreeOp { .. }
             | Action::StopWorktreeOp { .. }
             | Action::DismissWorktreeOp { .. }
+            | Action::UnlockWorktree { .. }
             | Action::SetUiState { .. }
             | Action::CreateShell { .. }
             | Action::EnsurePopup { .. }
@@ -1391,7 +1393,8 @@ fn decide(
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }
         | Action::StopWorktreeOp { .. }
-        | Action::DismissWorktreeOp { .. } => unreachable!("decided by crate::worktree"),
+        | Action::DismissWorktreeOp { .. }
+        | Action::UnlockWorktree { .. } => unreachable!("decided by crate::worktree"),
         Action::OpenProject { .. } => unreachable!("decided by open_project"),
         Action::DismissRunaway { .. } => unreachable!("decided by dismiss_runaway"),
         Action::StopProcesses { .. } => unreachable!("decided by removal::stop_processes"),

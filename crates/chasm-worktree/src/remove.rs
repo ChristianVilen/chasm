@@ -26,6 +26,7 @@ use crate::git;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::inspect::{self, Inspection, Token};
 use crate::snapshot::{self, Snapshot};
+use crate::trash;
 
 /// The change a removal reports when merge conflicts appeared.
 pub const CONFLICTED: &str = "it has merge conflicts";
@@ -263,6 +264,8 @@ impl RemovePlan {
         let mut snapshot: Option<Snapshot> = None;
         let mut branch = BranchOutcome::Kept;
         let mut config_error = None;
+        // Whether the last check found only the lock removal takes off.
+        let mut unlock = false;
         for (index, step) in self.steps.iter().enumerate() {
             on_step(index);
             let failed = |error: StepError, snapshot: &Option<Snapshot>| RemoveError::Failed {
@@ -289,8 +292,9 @@ impl RemovePlan {
                         });
                     }
                     // Checked before any hook runs, as git would refuse
-                    // only at the end.
-                    if let Some(reason) = &now.locked {
+                    // only at the end. The lock a checkout that never
+                    // finished left goes with it.
+                    if let Some(reason) = now.locked.as_ref().filter(|_| !now.unlocks()) {
                         let why = if reason.is_empty() {
                             String::new()
                         } else {
@@ -308,6 +312,7 @@ impl RemovePlan {
                             &None,
                         ));
                     }
+                    unlock = now.unlocks();
                     inspection = Some(now);
                 }
                 RemoveStep::Snapshot => {
@@ -342,6 +347,10 @@ impl RemovePlan {
                     if self.complete_scan && !now.processes_complete {
                         changes.push(SCAN_INCOMPLETE.to_owned());
                     }
+                    if now.locked.is_some() && !now.unlocks() {
+                        changes.push("it was locked".to_owned());
+                    }
+                    unlock = now.unlocks();
                     if now_token.head != kept.head
                         || now.branch != inspection.as_ref().and_then(|i| i.branch.clone())
                     {
@@ -354,8 +363,9 @@ impl RemovePlan {
                     }
                     // The snapshot keeps no ignored file: one a hook made
                     // would be lost unshown.
+                    let shown: std::collections::HashSet<&String> = token.ignored.iter().collect();
                     for path in &now_token.ignored {
-                        if !token.ignored.contains(path) {
+                        if !shown.contains(path) {
                             changes.push(format!("ignored {path} appeared"));
                         }
                     }
@@ -380,19 +390,30 @@ impl RemovePlan {
                     }
                 }
                 RemoveStep::Checkout => {
+                    // Everything in it is in the snapshot. Set aside for
+                    // deleting in the background, it is gone at once;
+                    // where it can't be, as on another volume, git
+                    // deletes it.
+                    let discarded =
+                        trash::discard(&self.git_dir, &self.path, &self.handle, now_ms, unlock);
+                    if let Err(e) = &discarded {
+                        (ctx.on_line)(&format!("deleting it in place: {e}"));
+                    }
                     // Everything git would refuse to delete is in the
                     // snapshot, hence --force; a locked worktree still
                     // needs unlocking.
-                    let removed = git::run_leased(
-                        tools,
-                        &self.main_root,
-                        [
-                            "worktree".as_ref(),
-                            "remove".as_ref(),
-                            "--force".as_ref(),
-                            self.path.as_os_str(),
-                        ],
-                    );
+                    let removed = if discarded.is_ok() {
+                        Ok(Vec::new())
+                    } else {
+                        // Twice for a lock removal takes off.
+                        let mut args: Vec<&std::ffi::OsStr> =
+                            vec!["worktree".as_ref(), "remove".as_ref(), "--force".as_ref()];
+                        if unlock {
+                            args.push("--force".as_ref());
+                        }
+                        args.push(self.path.as_os_str());
+                        git::run_leased(tools, &self.main_root, args)
+                    };
                     if let Err(e) = removed {
                         let gone = !self.path.exists();
                         if !gone {
@@ -495,6 +516,25 @@ impl RemovePlan {
         );
         BranchOutcome::Deleted { name }
     }
+}
+
+/// Unlocks `path`, a worktree of `project`, if git has it locked.
+pub fn unlock(tools: &Tools, project: &Project, path: &Path) -> Result<(), String> {
+    let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let listed = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
+    let found = listed
+        .iter()
+        .find(|w| w.path == path)
+        .ok_or_else(|| format!("{} isn't a worktree of {}", path.display(), project.name()))?;
+    if found.locked.is_none() {
+        return Ok(());
+    }
+    git::run_leased(
+        tools,
+        &project.root,
+        ["worktree".as_ref(), "unlock".as_ref(), path.as_os_str()],
+    )
+    .map(drop)
 }
 
 fn regex_escape(text: &str) -> String {

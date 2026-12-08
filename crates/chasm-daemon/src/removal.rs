@@ -563,7 +563,7 @@ pub(crate) fn inspection(
     let last_activity_ms = crate::cleanup::activity(shared, &found.path, committed);
     let facts = crate::cleanup::Facts {
         head: found.head.is_some(),
-        locked: found.locked.as_deref(),
+        locked: found.locked.as_deref().filter(|_| !found.unlocks()),
         changed: found.changed.len(),
         untracked: found.untracked.len(),
         conflicted: found.conflicted.len(),
@@ -588,6 +588,7 @@ pub(crate) fn inspection(
         head: found.head,
         main: found.main,
         locked: found.locked,
+        interrupted: found.interrupted,
         changed: found.changed,
         untracked: found.untracked,
         ignored: found.ignored,
@@ -881,7 +882,7 @@ pub(crate) fn changes_before_stop(
             allow_processes: true
         }
     );
-    if let Some(reason) = &now.locked {
+    if let Some(reason) = now.locked.as_ref().filter(|_| !now.unlocks()) {
         let why = if reason.is_empty() {
             String::new()
         } else {

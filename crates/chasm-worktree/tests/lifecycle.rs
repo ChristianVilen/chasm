@@ -1215,3 +1215,174 @@ fn copying_spares_the_worktrees_git_and_never_copies_into_itself() {
     assert!(err.message.contains("holds the new worktree"), "{err:?}");
     assert!(plan.path.join("up").symlink_metadata().is_err());
 }
+
+/// A worktree as a `git worktree add` leaves it when it stops partway:
+/// locked as `initializing`, its index lock old, no index, and only some
+/// of its files written.
+fn interrupted_checkout(sb: &Sandbox, name: &str) -> PathBuf {
+    for i in 0..6 {
+        fs::write(sb.root.join(format!("f{i}.txt")), format!("{i}\n")).unwrap();
+    }
+    sb.git(&sb.root, &["add", "-A"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "files"]);
+    let wt = sb.base().join(name);
+    sb.git(
+        &sb.root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--no-checkout",
+            "-b",
+            name,
+            &wt.to_string_lossy(),
+        ],
+    );
+    let admin = PathBuf::from(sb.git(&wt, &["rev-parse", "--absolute-git-dir"]));
+    let _ = fs::remove_file(admin.join("index"));
+    fs::write(admin.join("locked"), "initializing").unwrap();
+    let lock = admin.join("index.lock");
+    fs::write(&lock, "").unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(&lock)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    // As checked out, then the user's own work.
+    fs::write(wt.join("README"), "hello\n").unwrap();
+    fs::write(wt.join("f0.txt"), "0\n").unwrap();
+    fs::write(wt.join("f1.txt"), "changed\n").unwrap();
+    fs::write(wt.join("new.txt"), "mine\n").unwrap();
+    wt
+}
+
+#[test]
+fn an_interrupted_checkout_counts_only_real_work_and_is_removed_unlocked() {
+    let sb = Sandbox::new("");
+    let wt = interrupted_checkout(&sb, "half");
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert!(shown.interrupted);
+    assert_eq!(shown.locked.as_deref(), Some("initializing"));
+    assert_eq!(shown.changed, ["f1.txt"], "missing files are no change");
+    assert_eq!(shown.untracked, ["new.txt"]);
+    assert!(shown.unlocks());
+
+    let removed = sb.remove(&wt, shown.token.as_ref().unwrap(), true).unwrap();
+    assert!(!wt.exists());
+    let listed = sb.git(&sb.root, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains("half"), "{listed}");
+
+    // Restored, it is a whole checkout with the work it had.
+    let plan = snapshot::restore_plan(&sb.tools, &sb.project(), &removed.snapshot).unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    let back = &plan.path;
+    assert_eq!(
+        fs::read_to_string(back.join("f1.txt")).unwrap(),
+        "changed\n"
+    );
+    assert_eq!(fs::read_to_string(back.join("f5.txt")).unwrap(), "5\n");
+    assert_eq!(fs::read_to_string(back.join("new.txt")).unwrap(), "mine\n");
+    let status = sb.git(back, &["status", "--porcelain"]);
+    assert_eq!(status, "M f1.txt\n?? new.txt", "{status}");
+}
+
+#[test]
+fn a_lock_for_another_reason_still_refuses_an_interrupted_checkout() {
+    let sb = Sandbox::new("");
+    let wt = interrupted_checkout(&sb, "usb");
+    let admin = PathBuf::from(sb.git(&wt, &["rev-parse", "--absolute-git-dir"]));
+    fs::write(admin.join("locked"), "on a usb disk").unwrap();
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert!(shown.interrupted, "most of its files are missing");
+    assert!(!shown.unlocks());
+    assert!(
+        sb.remove(&wt, shown.token.as_ref().unwrap(), false)
+            .is_err()
+    );
+    assert!(wt.exists());
+}
+
+#[test]
+fn removal_sets_the_worktree_aside_and_git_forgets_it() {
+    let sb = Sandbox::new("");
+    let wt = sb.created("aside");
+    fs::create_dir_all(wt.join("node_modules/a")).unwrap();
+    fs::write(wt.join("node_modules/a/i.js"), "1").unwrap();
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert_eq!(shown.ignored, ["node_modules/"]);
+    sb.remove(&wt, shown.token.as_ref().unwrap(), false)
+        .unwrap();
+    assert!(!wt.exists());
+    let listed = sb.git(&sb.root, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains("aside"), "{listed}");
+    let trash = chasm_worktree::trash::dir(&sb.root.join(".git"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_dir(&trash).is_ok_and(|mut d| d.next().is_some()) {
+        assert!(Instant::now() < deadline, "the trash wasn't emptied");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_finished_checkout_missing_most_files_keeps_its_staged_work() {
+    let sb = Sandbox::new("");
+    let wt = sb.created("gutted");
+    fs::write(wt.join("README"), "staged\n").unwrap();
+    sb.git(&wt, &["add", "README"]);
+    fs::remove_file(wt.join("README")).unwrap();
+    fs::remove_file(wt.join(".gitignore")).unwrap();
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert!(!shown.interrupted, "it has an index");
+    let removed = sb
+        .remove(&wt, shown.token.as_ref().unwrap(), false)
+        .unwrap();
+    let staged = sb.git(
+        &sb.root,
+        &["show", &format!("{}:README", removed.snapshot.index_tree)],
+    );
+    assert_eq!(staged, "staged");
+}
+
+#[test]
+fn a_checkout_still_being_written_is_not_unlocked() {
+    let sb = Sandbox::new("");
+    let wt = interrupted_checkout(&sb, "busy");
+    let admin = PathBuf::from(sb.git(&wt, &["rev-parse", "--absolute-git-dir"]));
+    fs::write(admin.join("index.lock"), "").unwrap();
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert!(!shown.interrupted, "a fresh index lock is git writing");
+    assert!(!shown.unlocks());
+    assert!(
+        sb.remove(&wt, shown.token.as_ref().unwrap(), false)
+            .is_err()
+    );
+    assert!(wt.exists());
+}
+
+#[test]
+fn a_lock_a_hook_takes_stops_the_removal() {
+    let sb =
+        Sandbox::new("pre_remove:\n  - git worktree lock --reason mine \"$WM_WORKTREE_PATH\"\n");
+    let wt = sb.created("relocked");
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
+        Err(RemoveError::Changed { changes, .. }) => {
+            assert!(changes.iter().any(|c| c.contains("locked")), "{changes:?}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(wt.exists());
+}
+
+#[test]
+fn cleanup_reads_an_interrupted_checkout_over_head() {
+    let sb = Sandbox::new("");
+    let wt = interrupted_checkout(&sb, "light");
+    let found = inspect::light(&sb.tools, &wt, Some("light"), Some("initializing"), false).unwrap();
+    assert!(found.interrupted);
+    assert!(found.unlocks(Some("initializing")));
+    assert_eq!(found.changed, ["f1.txt"]);
+    assert_eq!(found.untracked, ["new.txt"]);
+}

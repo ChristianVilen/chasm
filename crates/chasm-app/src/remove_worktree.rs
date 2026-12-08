@@ -78,6 +78,10 @@ pub struct RemoveWorktree {
     stopping: Vec<(ActionId, Vec<ProcessStart>)>,
     /// Why processes weren't stopped.
     stop_errors: Vec<String>,
+    /// The unlock sent, until it is answered.
+    unlocking: Option<ActionId>,
+    /// Why the last unlock failed.
+    unlock_error: Option<String>,
     stage: Stage,
     focus: FocusHandle,
 }
@@ -122,6 +126,8 @@ impl RemoveWorktree {
             allow_processes: false,
             stopping: Vec::new(),
             stop_errors: Vec::new(),
+            unlocking: None,
+            unlock_error: None,
             stage: Stage::Unavailable(String::new()),
             focus,
         };
@@ -164,7 +170,7 @@ impl RemoveWorktree {
         let Some(token) = inspection.token.clone() else {
             return;
         };
-        if inspection.locked.is_some()
+        if (inspection.locked.is_some() && !inspection.unlocks())
             || (!inspection.processes.is_empty() && !self.allow_processes)
             || !self.stopping.is_empty()
         {
@@ -214,11 +220,41 @@ impl RemoveWorktree {
         cx.notify();
     }
 
+    /// Unlocks the worktree, then checks it again.
+    fn unlock(&mut self, cx: &mut Context<Self>) {
+        if self.unlocking.is_some() {
+            return;
+        }
+        if !self.hub.read(cx).state().can_act() {
+            self.unlock_error = Some("chasmd isn't connected.".into());
+            cx.notify();
+            return;
+        }
+        self.unlock_error = None;
+        let action = Action::UnlockWorktree {
+            worktree: self.worktree.clone(),
+        };
+        self.unlocking = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        cx.notify();
+    }
+
     fn is_stopping(&self, p: &ProcessStart) -> bool {
         self.stopping.iter().any(|(_, ps)| ps.contains(p))
     }
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        if self.unlocking == Some(acked.id) {
+            self.unlocking = None;
+            match &acked.result {
+                ActResult::Rejected { reason } => {
+                    self.unlock_error = Some(format!("Not unlocked: {}", describe(reason)))
+                }
+                _ if matches!(self.stage, Stage::Review { .. }) => self.check(cx),
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
         if let Some(at) = self.stopping.iter().position(|(id, _)| *id == acked.id) {
             self.stopping.remove(at);
             if let ActResult::Rejected { reason } = &acked.result {
@@ -417,18 +453,37 @@ impl RemoveWorktree {
                         style::wait(),
                     ));
                 }
-                if let Some(reason) = &inspection.locked {
+                if inspection.interrupted {
+                    let lock = match inspection.unlocks() {
+                        true => " Removing it also takes off the lock git left on it.",
+                        false => "",
+                    };
+                    let changed =
+                        match inspection.changed.is_empty() && inspection.untracked.is_empty() {
+                            true => "nothing in it was changed",
+                            false => "only what is listed was changed",
+                        };
+                    c = c.child(note(
+                        &format!(
+                            "This checkout never finished; {changed}. Files git \
+                             didn't write aren't counted as changes.{lock}"
+                        ),
+                        style::text2(),
+                    ));
+                }
+                if let Some(reason) = inspection.locked.as_ref().filter(|_| !inspection.unlocks()) {
                     let why = if reason.is_empty() {
                         String::new()
                     } else {
                         format!(" ({reason})")
                     };
                     c = c.child(note(
-                        &format!(
-                            "It is locked{why}. Unlock it with git worktree unlock to remove it."
-                        ),
+                        &format!("It is locked{why}, so it can't be removed until it is unlocked."),
                         style::fail(),
                     ));
+                    if let Some(e) = &self.unlock_error {
+                        c = c.child(note(e, style::fail()));
+                    }
                 }
                 if !inspection.conflicted.is_empty() {
                     let mut rows: Vec<_> = (inspection.conflicted.iter().take(PATHS_SHOWN))
@@ -723,7 +778,11 @@ pub(crate) fn checking(what: &str) -> gpui::AnyElement {
         .gap(style::r(9.))
         .ty(style::ty::LABEL)
         .text_color(style::muted())
-        .child(icon(Icon::StatusRunning, style::icon::I12).text_color(style::run()))
+        .child(crate::icons::status_icon(
+            Icon::StatusRunning,
+            style::icon::I12,
+            style::run(),
+        ))
         .child(SharedString::from(what.to_owned()))
         .into_any_element()
 }
@@ -983,7 +1042,9 @@ impl Render for RemoveWorktree {
                 risky(inspection, self.delete_branch),
                 self.running(inspection).len(),
                 !inspection.processes.is_empty(),
-                inspection.locked.is_some() || inspection.token.is_none(),
+                (inspection.locked.is_some() && !inspection.unlocks())
+                    || inspection.token.is_none(),
+                inspection.locked.is_some() && !inspection.unlocks(),
             )),
             _ => None,
         };
@@ -1003,7 +1064,7 @@ impl Render for RemoveWorktree {
             )
             .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
         );
-        if let Some((risky, running, outside, unremovable)) = review {
+        if let Some((risky, running, outside, unremovable, locked)) = review {
             if risky || outside || unremovable {
                 buttons = buttons.child(
                     button("remove-terminal", "", Look::Plain)
@@ -1023,7 +1084,19 @@ impl Render for RemoveWorktree {
             };
             let blocked =
                 unremovable || (outside && !self.allow_processes) || !self.stopping.is_empty();
-            if unremovable {
+            if locked {
+                let busy = self.unlocking.is_some();
+                buttons = buttons.child(
+                    button(
+                        "remove-unlock",
+                        if busy { "Unlocking…" } else { "Unlock" },
+                        Look::Plain,
+                    )
+                    .when(!busy, |b| {
+                        b.on_click(cx.listener(|this, _, _, cx| this.unlock(cx)))
+                    }),
+                );
+            } else if unremovable {
                 buttons = buttons.child(
                     button("remove-again", "Check again", Look::Plain)
                         .on_click(cx.listener(|this, _, _, cx| this.check(cx))),

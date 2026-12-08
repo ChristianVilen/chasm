@@ -429,9 +429,14 @@ pub struct WorktreeInspection {
     /// The project's main worktree, which can't be removed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub main: bool,
-    /// Why git has it locked, if it does: a locked worktree isn't removed.
+    /// Why git has it locked, if it does: a locked worktree isn't removed,
+    /// unless removing it [`unlocks`](Self::unlocks) it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<String>,
+    /// Its checkout never finished: the files git didn't write are no
+    /// change, and the `initializing` lock it left goes with it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub interrupted: bool,
     /// Tracked paths with staged or unstaged changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
@@ -674,6 +679,12 @@ impl CleanupCandidate {
 }
 
 impl WorktreeInspection {
+    /// Whether removing it takes off its lock: the one a checkout that
+    /// never finished left.
+    pub fn unlocks(&self) -> bool {
+        self.interrupted && self.locked.as_deref() == Some("initializing")
+    }
+
     /// How many commits only this worktree keeps that removing it, and
     /// with `delete_branch` its branch, loses: none while its branch is
     /// kept, or once they are in a merged pull request or a base branch.

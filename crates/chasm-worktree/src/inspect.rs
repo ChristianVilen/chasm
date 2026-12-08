@@ -32,6 +32,11 @@ pub struct Inspection {
     pub main: bool,
     /// Why git has it locked, if it does.
     pub locked: Option<String>,
+    /// Its checkout never finished: git stopped writing its files, so
+    /// those missing are no change, and the `initializing` lock it left
+    /// doesn't keep it from being removed.
+    #[serde(default)]
+    pub interrupted: bool,
     /// Tracked paths with staged or unstaged changes.
     pub changed: Vec<String>,
     /// Untracked paths git doesn't ignore; a directory ends in `/`.
@@ -126,8 +131,9 @@ impl Token {
         if self.work_tree != now.work_tree {
             changes.push("files changed".into());
         }
+        let shown: std::collections::HashSet<&String> = self.ignored.iter().collect();
         for path in &now.ignored {
-            if !self.ignored.contains(path) {
+            if !shown.contains(path) {
                 changes.push(format!("ignored {path} appeared"));
             }
         }
@@ -143,6 +149,14 @@ impl Token {
     }
 }
 
+impl Inspection {
+    /// Whether removing it takes off its lock: the one a checkout that
+    /// never finished left.
+    pub fn unlocks(&self) -> bool {
+        self.interrupted && self.locked.as_deref() == Some("initializing")
+    }
+}
+
 /// Inspects `path`, a worktree of `project`.
 pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspection, String> {
     let path = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -155,6 +169,8 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
     let head = git::maybe(tools, &path, ["rev-parse", "--verify", "--quiet", "HEAD"])?;
     let mut status = status(tools, &path, true)?;
     status.ignored.retain(|p| !leaves_nothing(&path, p));
+    let interrupted =
+        head.is_some() && interrupted(tools, &path, worktree.locked.as_deref(), &status)?;
     let (unpushed, unpushed_count) = match &head {
         Some(_) => unpushed(tools, &path, branch.as_deref())?,
         None => (Vec::new(), 0),
@@ -166,6 +182,13 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
     // Hashed before the process scan, so a process that starts working
     // in it meanwhile is found.
     let trees = match status.conflicted.is_empty() {
+        true if interrupted => {
+            let scratch = crate::checkpoint::Scratch::new(tools, &path)?;
+            let over = scratch.trees_over_head(tools)?;
+            status.changed = over.changed;
+            status.untracked = over.added;
+            Some(over.trees)
+        }
         true => Some(crate::checkpoint::Scratch::new(tools, &path)?.trees(tools)?),
         false => None,
     };
@@ -187,6 +210,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
             .unwrap_or_default(),
         main: path == project.root,
         locked: worktree.locked.clone(),
+        interrupted,
         path,
         branch,
         head,
@@ -214,18 +238,37 @@ pub struct Light {
     pub conflicted: Vec<String>,
     /// As [`Inspection::unpushed_count`]; 0 unless counted.
     pub unpushed_count: u64,
+    /// As [`Inspection::interrupted`].
+    pub interrupted: bool,
 }
 
-/// [`Light`] of the worktree at `path`, whose HEAD is on `branch`, with
-/// its unpushed commits counted only if `count_unpushed`.
+impl Light {
+    /// As [`Inspection::unlocks`], for a worktree git has locked for
+    /// `locked`.
+    pub fn unlocks(&self, locked: Option<&str>) -> bool {
+        self.interrupted && locked == Some("initializing")
+    }
+}
+
+/// [`Light`] of the worktree at `path`, whose HEAD is on `branch` and
+/// which git has locked for `locked`, with its unpushed commits counted
+/// only if `count_unpushed`.
 pub fn light(
     tools: &Tools,
     path: &Path,
     branch: Option<&str>,
+    locked: Option<&str>,
     count_unpushed: bool,
 ) -> Result<Light, String> {
     let mut status = status(tools, path, false)?;
     status.ignored.retain(|p| !leaves_nothing(path, p));
+    let head = git::maybe(tools, path, ["rev-parse", "--verify", "--quiet", "HEAD"])?;
+    let interrupted = head.is_some() && interrupted(tools, path, locked, &status)?;
+    if interrupted {
+        let over = crate::checkpoint::Scratch::new(tools, path)?.trees_over_head(tools)?;
+        status.changed = over.changed;
+        status.untracked = over.added;
+    }
     let unpushed_count = match count_unpushed {
         true => unpushed_count(tools, path, branch)?,
         false => 0,
@@ -236,6 +279,7 @@ pub fn light(
         ignored: status.ignored,
         conflicted: status.conflicted,
         unpushed_count,
+        interrupted,
     })
 }
 
@@ -292,13 +336,17 @@ pub fn head_committed_ms(tools: &Tools, path: &Path) -> Option<i64> {
 #[derive(Default)]
 struct Status {
     changed: Vec<String>,
+    /// How many of `changed` are only deleted, in the index or the files.
+    deleted: usize,
     untracked: Vec<String>,
     ignored: Vec<String>,
     conflicted: Vec<String>,
 }
 
 /// The worktree's files' status; with `fsmonitor`, as the repository's
-/// file system monitor, if it has one, tells it.
+/// file system monitor, if it has one, tells it. An ignored directory is
+/// one entry, which git lists without reading what is in it: a build or
+/// dependency directory can hold hundreds of thousands of files.
 fn status(tools: &Tools, path: &Path, fsmonitor: bool) -> Result<Status, String> {
     let mut cmd = git::command(tools, path);
     // Reading doesn't refresh the index, whose mtime tells of activity.
@@ -313,7 +361,7 @@ fn status(tools: &Tools, path: &Path, fsmonitor: bool) -> Result<Status, String>
             "--porcelain=v2",
             "-z",
             "--untracked-files=normal",
-            "--ignored=traditional",
+            "--ignored=matching",
         ],
     )?;
     let mut status = Status::default();
@@ -327,7 +375,12 @@ fn status(tools: &Tools, path: &Path, fsmonitor: bool) -> Result<Status, String>
                 .to_owned()
         };
         match record[0] {
-            b'1' => status.changed.push(field(8)),
+            b'1' => {
+                if matches!(text.split(' ').nth(1), Some("D." | ".D")) {
+                    status.deleted += 1;
+                }
+                status.changed.push(field(8));
+            }
             b'2' => {
                 status.changed.push(field(9));
                 // The rename's original path follows as its own record.
@@ -342,6 +395,37 @@ fn status(tools: &Tools, path: &Path, fsmonitor: bool) -> Result<Status, String>
     Ok(status)
 }
 
+/// How old an index lock is before it is taken as left by a git that
+/// stopped rather than one still writing.
+const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether the checkout of the worktree at `path` never finished: git
+/// writes a worktree's index only once its files are written, so one
+/// without an index, and no git writing it now, stopped partway. Without
+/// an index nothing was staged in it, so laying its files over HEAD loses
+/// nothing.
+fn interrupted(
+    tools: &Tools,
+    path: &Path,
+    locked: Option<&str>,
+    status: &Status,
+) -> Result<bool, String> {
+    if !status.conflicted.is_empty() || (locked != Some("initializing") && status.deleted == 0) {
+        return Ok(false);
+    }
+    let admin = PathBuf::from(git::text(tools, path, ["rev-parse", "--absolute-git-dir"])?);
+    if fs::symlink_metadata(admin.join("index")).is_ok() {
+        return Ok(false);
+    }
+    let writing = fs::metadata(admin.join("index.lock")).is_ok_and(|m| {
+        m.modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_none_or(|age| age < STALE_LOCK)
+    });
+    Ok(!writing)
+}
+
 /// Whether the ignored `entry` of the worktree at `root` holds nothing
 /// removing it loses: a symbolic link, whose target stays, or workmux's
 /// own directory of agent prompts.
@@ -349,6 +433,13 @@ fn leaves_nothing(root: &Path, entry: &str) -> bool {
     let at = root.join(entry.trim_end_matches('/'));
     if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
         return true;
+    }
+    if let Some(name) = entry.strip_prefix(".workmux/")
+        && name.starts_with("PROMPT-")
+        && name.ends_with(".md")
+        && !name.contains('/')
+    {
+        return fs::symlink_metadata(&at).is_ok_and(|m| m.is_file());
     }
     entry == ".workmux/"
         && fs::read_dir(&at).is_ok_and(|mut files| {

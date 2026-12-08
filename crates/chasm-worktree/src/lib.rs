@@ -38,6 +38,7 @@ pub mod pr;
 pub mod procs;
 pub mod remove;
 pub mod snapshot;
+pub mod trash;
 
 pub use create::{CreatePlan, CreateRequest, Source, Step};
 pub use git::lend as lend_git_lease;

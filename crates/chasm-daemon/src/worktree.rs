@@ -316,6 +316,7 @@ pub fn handles(action: &Action) -> bool {
             | Action::ContinueWorktreeOp { .. }
             | Action::StopWorktreeOp { .. }
             | Action::DismissWorktreeOp { .. }
+            | Action::UnlockWorktree { .. }
     )
 }
 
@@ -368,6 +369,31 @@ fn act_now(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
         Action::DismissWorktreeOp { op, attempt } => {
             let result = dismiss(shared, &running, action_id, &hash, *op, *attempt);
             drop(running);
+            return ack(shared, conn, action_id, result);
+        }
+        Action::UnlockWorktree { worktree } => {
+            // Not under a creation or removal running on it.
+            let busy = busy(&running, Path::new(&worktree.path));
+            drop(running);
+            if busy {
+                return ack(
+                    shared,
+                    conn,
+                    action_id,
+                    rejected(Rejection::WorktreeBusy {}),
+                );
+            }
+            let result = match unlock(shared, worktree) {
+                Ok(()) => ActResult::Done {
+                    created: None,
+                    draft_rev: None,
+                },
+                Err(e) => rejected(Rejection::WorktreeFailed(failure(
+                    WorktreeStage::Check,
+                    e,
+                    None,
+                ))),
+            };
             return ack(shared, conn, action_id, result);
         }
         Action::RetryWorktreeOp { op, attempt } => {
@@ -2203,6 +2229,30 @@ fn taken_by(running: &[(RemovePlan, i64)], snapshot: &chasm_worktree::snapshot::
     running
         .iter()
         .any(|(plan, since)| plan.took(snapshot, *since))
+}
+
+/// Unlocks `worktree`, if git has it locked.
+fn unlock(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> Result<(), String> {
+    let project = project_of(shared, &worktree.project)?.ok_or("no such project")?;
+    chasm_worktree::remove::unlock(&tools()?, &project, Path::new(&worktree.path))
+}
+
+/// Deletes, in the background, what removals left in each project's
+/// trash: a stop of chasmd cuts its deleting short.
+pub(crate) fn sweep_trash(shared: &Shared) {
+    let dirs: Result<Vec<String>, _> = shared.with_db(|db| {
+        db.prepare("SELECT common_git_dir FROM projects")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()
+    });
+    match dirs {
+        Ok(dirs) => {
+            for dir in dirs {
+                chasm_worktree::trash::sweep(Path::new(&dir));
+            }
+        }
+        Err(e) => eprintln!("chasmd: cannot list projects to empty their trash: {e}"),
+    }
 }
 
 /// Deletes the project's expired snapshots, but those of removals running

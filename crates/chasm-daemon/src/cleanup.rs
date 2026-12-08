@@ -259,7 +259,8 @@ fn reasons(
 }
 
 /// Answers `CleanupCandidates`: the worktrees of `project`, else of every
-/// project, but main and locked ones. A project that can't be read is
+/// project, but main and locked ones; the lock of a checkout that never
+/// finished, which removal takes off, doesn't count. A project that can't be read is
 /// listed as failed; the others still answer.
 pub(crate) fn candidates(shared: &Shared, project: Option<&ProjectId>) -> FetchBody {
     let ids: Vec<ProjectId> = match project {
@@ -296,7 +297,10 @@ fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCand
     let branches = chasm_worktree::inspect::branches(&tools, &project.root)?;
     let mut rows = Vec::new();
     for w in worktrees {
-        if w.path == project.root || w.bare || w.prunable.is_some() || w.locked.is_some() {
+        if w.path == project.root || w.bare || w.prunable.is_some() {
+            continue;
+        }
+        if w.locked.as_deref().is_some_and(|l| l != "initializing") {
             continue;
         }
         let branch = w.branch_name().map(str::to_owned);
@@ -343,9 +347,18 @@ fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCand
             terminals: 0,
             holds: None,
         };
-        if !row.reasons.is_empty() {
-            light(shared, &tools, &w.path, head.is_some(), &mut row, now)
-                .unwrap_or_else(|e| eprintln!("chasmd: cannot check {}: {e}", w.path.display()));
+        let locked = w.locked.as_deref();
+        if !row.reasons.is_empty() || locked.is_some() {
+            light(
+                shared,
+                &tools,
+                &w.path,
+                head.is_some(),
+                locked,
+                &mut row,
+                now,
+            )
+            .unwrap_or_else(|e| eprintln!("chasmd: cannot check {}: {e}", w.path.display()));
         }
         rows.push(row);
     }
@@ -358,17 +371,23 @@ fn light(
     tools: &chasm_catalog::Tools,
     path: &Path,
     head: bool,
+    locked: Option<&str>,
     row: &mut CleanupCandidate,
     now: i64,
 ) -> Result<(), String> {
     let published = row.merge.as_ref().is_some_and(MergeEvidence::published);
-    let found =
-        chasm_worktree::inspect::light(tools, path, row.branch.as_deref(), head && !published)?;
+    let found = chasm_worktree::inspect::light(
+        tools,
+        path,
+        row.branch.as_deref(),
+        locked,
+        head && !published,
+    )?;
     let chasm = crate::removal::chasm_in(shared, path)?;
     let config = shared.settings.config();
     let facts = Facts {
         head,
-        locked: None,
+        locked: locked.filter(|_| !found.unlocks(locked)),
         changed: found.changed.len(),
         untracked: found.untracked.len(),
         conflicted: found.conflicted.len(),

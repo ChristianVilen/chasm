@@ -136,6 +136,54 @@ impl Scratch {
         let work_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
         Ok((index_tree, work_tree))
     }
+
+    /// For a checkout that never finished: HEAD as the index, then the
+    /// files there over HEAD as a tree, so a file never written is no
+    /// change.
+    pub(crate) fn trees_over_head(&self, tools: &Tools) -> Result<OverHead, String> {
+        git::run_with(self.git(tools), ["read-tree", "HEAD"])?;
+        let index_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
+        git::run_with(self.git(tools), ["add", "--ignore-removal", "--", "."])?;
+        let work_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
+        let out = git::run_with(
+            self.git(tools),
+            [
+                "diff-index",
+                "--cached",
+                "--no-renames",
+                "--name-status",
+                "-z",
+                "HEAD",
+            ],
+        )?;
+        let fields: Vec<String> = String::from_utf8_lossy(&out)
+            .split('\0')
+            .map(str::to_owned)
+            .collect();
+        let (mut changed, mut added) = (Vec::new(), Vec::new());
+        for pair in fields.chunks(2).filter(|p| p.len() == 2) {
+            match pair[0].as_str() {
+                "A" => added.push(pair[1].clone()),
+                "" => {}
+                _ => changed.push(pair[1].clone()),
+            }
+        }
+        Ok(OverHead {
+            trees: (index_tree, work_tree),
+            changed,
+            added,
+        })
+    }
+}
+
+/// A worktree's files laid over HEAD.
+pub(crate) struct OverHead {
+    /// HEAD's tree as the index, then the files over it.
+    pub trees: (String, String),
+    /// Paths that differ from HEAD.
+    pub changed: Vec<String>,
+    /// Paths HEAD hasn't.
+    pub added: Vec<String>,
 }
 
 fn text(out: Vec<u8>) -> String {

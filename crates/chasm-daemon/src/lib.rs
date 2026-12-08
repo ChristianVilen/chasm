@@ -335,6 +335,9 @@ impl Daemon {
         git_lease::take(&self.shared.paths.data_dir);
         let mut errors = recovery::recover_all(&self.shared);
         errors.extend(worktree::reconcile(&self.shared));
+        // After reconciling: an interrupted removal's worktree is in the
+        // trash only once its snapshot is taken.
+        worktree::sweep_trash(&self.shared);
         // Which runs ended must be known first; a start that can't tell
         // leaves adoption to the next.
         if errors.is_empty() {

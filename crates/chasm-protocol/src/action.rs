@@ -355,6 +355,10 @@ pub enum Action {
         project: ProjectId,
         snapshot: String,
     },
+    /// Unlocks the worktree, as `git worktree unlock` does; done at once,
+    /// and done for one not locked. Rejected as `WorktreeFailed` for a
+    /// path that isn't a worktree of the project, or when git fails.
+    UnlockWorktree { worktree: WorktreeRef },
     /// Runs the failed or interrupted worktree operation `op` again from
     /// the step it stopped at; a removal starts again with its check. The
     /// `Ack` comes once it ends, as the operation's own would.
