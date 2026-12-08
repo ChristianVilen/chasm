@@ -17,8 +17,8 @@ use std::ops::Range;
 
 use chasm_client::TimelineView;
 use chasm_model::{
-    ItemBody, ItemId, LiveState, ScopeId, ToolKind, ToolOutcome, ToolResult, TurnId, TurnOutcome,
-    TurnState,
+    ItemBody, ItemId, ItemStatus, LiveState, ScopeId, ToolKind, ToolOutcome, ToolResult, TurnId,
+    TurnOutcome, TurnState,
 };
 use chasm_protocol::{TimelinePos, TimelineRow};
 
@@ -329,6 +329,12 @@ impl ChatModel {
             if main && is_edit(item) {
                 turn.1.push(item);
             }
+            // A finished thought with no text (a signature only, or
+            // redacted) has nothing to show, so it takes no row and the tool
+            // calls around it share one run.
+            if is_blank_thought(item) {
+                continue;
+            }
             // A wake-up the agent set has a row of its own.
             let wake_up = super::heartbeats::wake_up_set(&item.item.body).is_some();
             if let ItemBody::ToolCall { .. } = item.item.body
@@ -417,6 +423,12 @@ impl ChatModel {
         }
         run.clear();
     }
+}
+
+/// Whether `row` is a finished thought with no text to show.
+fn is_blank_thought(row: &TimelineRow) -> bool {
+    matches!(&row.item.body, ItemBody::Reasoning { text } if text.trim().is_empty())
+        && row.item.status != ItemStatus::Streaming
 }
 
 /// Whether `row` is a call that edited a file.
@@ -942,6 +954,38 @@ mod tests {
         assert_eq!(grown[1].key, run);
         let patch = diff(&open, &grown);
         replay(&open, &grown, &patch);
+    }
+
+    #[test]
+    fn a_thought_with_no_text_takes_no_row() {
+        let thought = |pos, text: &str, status| {
+            let mut row = item(pos, ItemBody::Reasoning { text: text.into() });
+            row.item.status = status;
+            row
+        };
+        let mut model = ChatModel::default();
+        let feed = Feed::new(
+            vec![
+                tool(0),
+                thought(1, " ", ItemStatus::Complete),
+                tool(2),
+                thought(3, "Next, the tests.", ItemStatus::Complete),
+                thought(4, "", ItemStatus::Streaming),
+            ],
+            5,
+            None,
+        );
+        let rows = feed.project(&mut model);
+        let key = |n: &str| ItemId::user(n);
+        assert_eq!(
+            keys(&rows),
+            vec![
+                RowKey::Run(ScopeId::Main {}, key("i0")),
+                RowKey::Item(ScopeId::Main {}, key("i3")),
+                RowKey::Item(ScopeId::Main {}, key("i4")),
+            ]
+        );
+        assert_eq!(rows[0].members.len(), 2);
     }
 
     #[test]
