@@ -917,7 +917,7 @@ impl HistoryBrowser {
             deferred(
                 anchored()
                     .position(menu.at)
-                    .snap_to_window_with_margin(px(8.))
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
                     .child(
                         div()
                             .id(("history-row-menu", menu.opened))

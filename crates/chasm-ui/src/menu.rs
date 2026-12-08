@@ -93,8 +93,9 @@ const HEADING_HEIGHT: f32 = HEADING_LINE + 5. + 4.;
 const HEADING_LINE: f32 = 16.;
 /// A separator's height: its rule and the space above and below it.
 const SEPARATOR_HEIGHT: f32 = 1. + 2. * 4.;
-/// The tallest a popup menu grows before it scrolls.
-const MAX_HEIGHT: f32 = 308.;
+/// The space a menu keeps from the window's edges, on each side, in
+/// pixels.
+pub const WINDOW_MARGIN: gpui::Pixels = px(8.);
 
 /// The height each row is drawn at, which places a popup's checked row.
 /// A described menu draws a subtitle on its item's line.
@@ -151,8 +152,11 @@ const INSET: f32 = 4. + 1.;
 /// leaving its subtitles room in a menu of the widest.
 const NAME_MAX: f32 = 180.;
 
-fn popup_geometry(checked_top: f32, window_height: f32) -> (f32, f32, f32) {
-    let height = (window_height - 16.).clamp(ROW_HEIGHT + 2. * INSET, MAX_HEIGHT);
+/// The tallest a menu grows, `room`, all the window has for it, so it
+/// scrolls only when its rows don't fit; then where its checked row shows
+/// and how far it scrolls to show it there.
+fn popup_geometry(checked_top: f32, room: f32) -> (f32, f32, f32) {
+    let height = room.max(ROW_HEIGHT + 2. * INSET);
     let visible_top = checked_top.min(height - ROW_HEIGHT - 2. * INSET);
     (height, visible_top, checked_top - visible_top)
 }
@@ -281,8 +285,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .map(|item| row_height(item, described.is_some()))
             .sum();
         // The rows' heights are the design's, scaled with the window's rem.
-        let (height, visible_top, scroll_offset) =
-            popup_geometry(checked_top, f32::from(window.viewport_size().height) / zoom);
+        let room = f32::from(window.viewport_size().height - WINDOW_MARGIN * 2.) / zoom;
+        let (height, visible_top, scroll_offset) = popup_geometry(checked_top, room);
         let initialize = |window: &mut Window, cx: &mut gpui::Context<MenuState>| {
             let previous = window.focused(cx);
             let focus = cx.focus_handle();
@@ -550,7 +554,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         if self.popup {
             anchored()
                 .offset(point(px(0.), px(-INSET - visible_top) * zoom))
-                .snap_to_window_with_margin(px(8.))
+                .snap_to_window_with_margin(WINDOW_MARGIN)
                 .child(panel)
                 .into_any_element()
         } else {
@@ -639,14 +643,16 @@ mod tests {
 
     #[test]
     fn popup_keeps_checked_row_visible_and_aligned() {
-        for (top, window_height) in [(0., 600.), (44., 600.), (880., 600.), (880., 120.)] {
-            let (height, visible_top, scroll) = popup_geometry(top, window_height);
-            assert!(height <= window_height - 16.);
+        for (top, room) in [(0., 584.), (44., 584.), (880., 584.), (880., 104.)] {
+            let (height, visible_top, scroll) = popup_geometry(top, room);
+            assert!(height <= room);
             assert!(visible_top + ROW_HEIGHT <= height - 2. * INSET);
             assert_eq!(top - scroll, visible_top);
             assert!(scroll >= 0.);
         }
-        assert_eq!(popup_geometry(44., 600.), (308., 44., 0.));
+        assert_eq!(popup_geometry(44., 584.), (584., 44., 0.));
+        // A short window still fits the checked row.
+        assert_eq!(popup_geometry(0., 10.).0, ROW_HEIGHT + 2. * INSET);
     }
 
     #[test]
@@ -674,7 +680,7 @@ mod tests {
         // A heading, an item and a separator before a checked item near
         // the end of a short window: it shows whole, where it is drawn.
         let top = HEADING_HEIGHT + ROW_HEIGHT + SEPARATOR_HEIGHT;
-        let (height, visible_top, scroll) = popup_geometry(top, 90.);
+        let (height, visible_top, scroll) = popup_geometry(top, 74.);
         assert!(visible_top + ROW_HEIGHT <= height - 2. * INSET);
         assert_eq!(top - scroll, visible_top);
     }

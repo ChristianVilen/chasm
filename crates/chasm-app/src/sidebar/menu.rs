@@ -16,7 +16,7 @@ use chasm_protocol::{
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
     AnyElement, App, ClickEvent, Pixels, Point, Rgba, SharedString, Window, anchored, deferred,
-    div, prelude::*, px,
+    div, prelude::*,
 };
 
 use super::model::AgentRow;
@@ -693,7 +693,7 @@ pub fn overlay(
     deferred(
         anchored()
             .position(at)
-            .snap_to_window_with_margin(px(8.))
+            .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
             // Each opening starts with a fresh selection and focus.
             .child(
                 div()

@@ -13,7 +13,7 @@ use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use chasm_ui::tip::Beside as _;
-use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*, px};
+use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*};
 
 use super::ChatView;
 use super::foot::{PillText, Squeeze, next_note};
@@ -523,7 +523,7 @@ impl ChatView {
             deferred(
                 anchored()
                     .anchor(gpui::Anchor::BottomLeft)
-                    .snap_to_window_with_margin(px(8.))
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
                     .child(div().id(menu_id).mb(style::r(4.)).child({
                         let panel = menu_panel(
                             &chasm_ui::theme::Palette::dark(),

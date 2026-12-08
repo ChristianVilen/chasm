@@ -21,7 +21,7 @@ use chasm_ui::selectable::{
 };
 use gpui::{
     AnyElement, Bounds, ClipboardItem, Context, Entity, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Task, Window, anchored, deferred, div, point, prelude::*, px,
+    MouseDownEvent, Pixels, Point, Task, Window, anchored, deferred, div, point, prelude::*,
 };
 
 use super::ChatView;
@@ -349,7 +349,7 @@ impl ChatView {
         deferred(
             anchored()
                 .position(at)
-                .snap_to_window_with_margin(px(8.))
+                .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
                 .child(button),
         )
         .with_priority(1)
@@ -379,7 +379,7 @@ impl ChatView {
             deferred(
                 anchored()
                     .position(menu.at)
-                    .snap_to_window_with_margin(px(8.))
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
                     .child(div().id("quote-menu").child(menu_panel(
                         &chasm_ui::theme::Palette::dark(),
                         &items,
@@ -466,7 +466,7 @@ fn place(
 mod tests {
     use chasm_model::ItemStatus;
     use chasm_ui::selectable::Pos;
-    use gpui::{TestAppContext, VisualTestContext, bounds, size};
+    use gpui::{TestAppContext, VisualTestContext, bounds, px, size};
 
     use super::super::find::tests::{frames, prompt, serve};
     use super::super::tests::{live, mount_split, reply, serve_live};
