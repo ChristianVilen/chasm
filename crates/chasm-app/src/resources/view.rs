@@ -8,9 +8,12 @@ use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     Job, JobOwner, JobRole, JobsSnapshot, RunawayKind, SessionStatus, WorktreeRef,
 };
+use std::cell::Cell;
+
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, IntoElement, ParentElement, Render,
-    Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::*,
+    AnyElement, App, ClickEvent, Context, Div, EntityId, FontWeight, IntoElement, ParentElement,
+    Pixels, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    prelude::*,
 };
 
 use super::{Chip, cpu, mem};
@@ -504,6 +507,203 @@ pub fn frame(width: f32) -> Div {
         .ty(style::ty::LABEL)
 }
 
+/// One worktree's table in the popover, as its own view: a sample that
+/// changes none of what it shows doesn't draw it again.
+pub struct TableView {
+    shown: Option<Shown>,
+    /// Its height as last drawn, the popover lays it out at: a cached
+    /// view is laid out without drawing what's in it.
+    height: Rc<Cell<Option<Pixels>>>,
+    /// The view the popover is drawn in, told when the height changes.
+    parent: EntityId,
+}
+
+struct Shown {
+    key: TableKey,
+    snapshot: Rc<JobsSnapshot>,
+    model: Rc<SidebarModel>,
+    worktree: WorktreeRef,
+    /// Its project's name heads it.
+    heading: bool,
+    stop: Option<StopAgent>,
+}
+
+/// What a table shows: its numbers as written, not as sampled.
+#[derive(PartialEq)]
+struct TableKey {
+    /// The index it names agents and shells from, by identity.
+    model: usize,
+    worktree: WorktreeRef,
+    heading: bool,
+    can_stop: bool,
+    jobs: Vec<JobKey>,
+    /// Each terminal's sums, then the worktree's.
+    sums: Vec<(String, String)>,
+}
+
+#[derive(PartialEq)]
+struct JobKey {
+    owner: JobOwner,
+    role: JobRole,
+    run: Option<RunSeq>,
+    pid: i32,
+    command: String,
+    cpu: String,
+    mem: String,
+    /// What it runs away by, and whether that shows red.
+    heat: Option<(RunawayKind, bool)>,
+    procs: Vec<(i32, String, String)>,
+}
+
+impl TableKey {
+    fn of(
+        s: &JobsSnapshot,
+        model: &Rc<SidebarModel>,
+        worktree: &WorktreeRef,
+        heading: bool,
+        can_stop: bool,
+    ) -> Self {
+        let jobs: Vec<&Job> = super::in_worktree(s, worktree).collect();
+        let sum = |jobs: &[&Job]| {
+            let share = jobs.iter().filter_map(|j| j.cpu).reduce(|a, b| a + b);
+            (
+                share.map_or_else(String::new, cpu),
+                mem(jobs.iter().map(|j| j.footprint).sum()),
+            )
+        };
+        let mut terminals: Vec<TerminalId> = Vec::new();
+        for j in &jobs {
+            if let JobOwner::Terminal { terminal } = j.owner
+                && !terminals.contains(&terminal)
+            {
+                terminals.push(terminal);
+            }
+        }
+        let mut sums: Vec<(String, String)> = terminals
+            .iter()
+            .map(|t| {
+                let mine: Vec<&Job> = (jobs.iter().copied())
+                    .filter(|j| j.owner == JobOwner::Terminal { terminal: *t })
+                    .collect();
+                sum(&mine)
+            })
+            .collect();
+        sums.push(sum(&jobs));
+        Self {
+            model: Rc::as_ptr(model) as usize,
+            worktree: worktree.clone(),
+            heading,
+            can_stop,
+            jobs: jobs
+                .iter()
+                .map(|j| JobKey {
+                    owner: j.owner.clone(),
+                    role: j.role,
+                    run: j.run,
+                    pid: j.pid,
+                    command: j.command.clone(),
+                    cpu: j.cpu.map_or_else(String::new, cpu),
+                    mem: mem(j.footprint),
+                    heat: j.runaway.as_ref().map(|r| (r.kind, super::red(s, j))),
+                    procs: (j.procs.iter())
+                        .map(|p| (p.pid, p.name.clone(), mem(p.footprint)))
+                        .collect(),
+                })
+                .collect(),
+            sums,
+        }
+    }
+}
+
+impl TableView {
+    /// A table whose spinners a [`crate::icons::Spinners`] with its
+    /// entity as a scope draws, so that they turn without drawing it.
+    pub fn new(parent: EntityId, cx: &mut Context<Self>) -> Self {
+        let scope = cx.entity_id();
+        cx.on_release(move |_, cx| crate::icons::forget_spin_scope(scope, cx))
+            .detach();
+        Self {
+            shown: None,
+            height: Rc::new(Cell::new(None)),
+            parent,
+        }
+    }
+
+    /// Its height as last drawn; `None` until it is.
+    pub fn height(&self) -> Option<Pixels> {
+        self.height.get()
+    }
+
+    /// Shows `worktree` of sample `s`, under its project's name if
+    /// `heading`, drawn again only if that changes what it shows. `stop`,
+    /// if the user can act, stops an agent.
+    pub fn set(
+        &mut self,
+        s: &Rc<JobsSnapshot>,
+        model: &Rc<SidebarModel>,
+        (worktree, heading): (&WorktreeRef, bool),
+        stop: Option<StopAgent>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = TableKey::of(s, model, worktree, heading, stop.is_some());
+        let changed = self.shown.as_ref().is_none_or(|w| w.key != key);
+        self.shown = Some(Shown {
+            key,
+            snapshot: s.clone(),
+            model: model.clone(),
+            worktree: worktree.clone(),
+            heading,
+            stop,
+        });
+        if changed {
+            cx.notify();
+        }
+    }
+}
+
+impl Render for TableView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(w) = &self.shown else {
+            return div().into_any_element();
+        };
+        let found = (w.model.projects.iter())
+            .find(|p| p.id == w.worktree.project)
+            .and_then(|p| Some((p, p.worktrees.iter().find(|g| g.path == w.worktree.path)?)));
+        let Some((project, group)) = found else {
+            return div().into_any_element();
+        };
+        let table = Table {
+            snapshot: &w.snapshot,
+            project,
+            group,
+            model: &w.model,
+            stop: w.stop.clone(),
+        };
+        let (height, parent) = (self.height.clone(), self.parent);
+        let content = div()
+            .relative()
+            .w_full()
+            .flex_none()
+            .pt(style::r(9.))
+            .border_t_1()
+            .border_color(style::border())
+            .child(table.render(w.heading))
+            .child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        if height.replace(Some(bounds.size.height)) != Some(bounds.size.height) {
+                            window.on_next_frame(move |_, cx| cx.notify(parent));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        crate::icons::spin_scope(cx.entity_id(), content).into_any_element()
+    }
+}
+
 /// A worktree's hover card: its table and what the numbers mean.
 pub fn card(table: &Table) -> Div {
     frame(CARD_WIDTH)
@@ -515,7 +715,8 @@ pub fn card(table: &Table) -> Div {
 }
 
 /// The worktrees the jobs are in, by `model`'s projects, with what they
-/// use; most first.
+/// use; most first, to the MB, so worktrees that use about the same don't
+/// trade places from one sample to the next.
 pub fn by_memory<'a>(
     model: &'a SidebarModel,
     s: &JobsSnapshot,
@@ -534,7 +735,7 @@ pub fn by_memory<'a>(
             out.push((p, w, jobs.map(|j| j.footprint).sum::<u64>()));
         }
     }
-    out.sort_by(|a, b| b.2.cmp(&a.2));
+    out.sort_by_key(|w| std::cmp::Reverse(w.2 >> 20));
     out
 }
 
@@ -844,4 +1045,78 @@ pub fn popover_head(
             .into_any_element()
     });
     [Some(head), idle]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use chasm_protocol::{Host, ProjectId};
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    const MB: u64 = 1024 * 1024;
+
+    fn sample(cpu: f32, footprint: u64) -> Rc<JobsSnapshot> {
+        let session = crate::sidebar::menu::tests::row(SessionStatus::Idle {}).id;
+        Rc::new(JobsSnapshot {
+            sampled_at_ms: 0,
+            host: Host {
+                cpus: 8,
+                memory: 16 * 1024 * MB,
+                used: None,
+                pressure: None,
+            },
+            jobs: vec![Job {
+                owner: JobOwner::Agent { session },
+                worktree: Some(worktree()),
+                role: JobRole::Runtime {},
+                run: None,
+                pid: 1,
+                start_us: 1,
+                pgid: 1,
+                command: "claude".into(),
+                procs: Vec::new(),
+                cpu: Some(cpu),
+                cpu5: None,
+                footprint,
+                growing: false,
+                runaway: None,
+                dismissed: false,
+            }],
+        })
+    }
+
+    fn worktree() -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/a".into(),
+        }
+    }
+
+    #[gpui::test]
+    fn a_table_draws_again_only_when_what_it_shows_changes(cx: &mut TestAppContext) {
+        let model = Rc::new(SidebarModel::default());
+        let view = cx.new(|cx| TableView::new(cx.entity_id(), cx));
+        let notified = Rc::new(Cell::new(0));
+        let n = notified.clone();
+        cx.update(|cx| cx.observe(&view, move |_, _| n.set(n.get() + 1)).detach());
+        let mut set = |s: Rc<JobsSnapshot>, model: &Rc<SidebarModel>, heading| {
+            view.update(cx, |t, cx| {
+                t.set(&s, model, (&worktree(), heading), None, cx)
+            });
+            cx.run_until_parked();
+            notified.get()
+        };
+        assert_eq!(set(sample(0.3, 100 * MB), &model, true), 1);
+        // The same "<1%" and "100 MB", from other numbers.
+        assert_eq!(set(sample(0.4, 100 * MB + MB / 4), &model, true), 1);
+        assert_eq!(set(sample(0.4, 120 * MB), &model, true), 2);
+        assert_eq!(set(sample(250., 120 * MB), &model, true), 3);
+        assert_eq!(set(sample(250., 120 * MB), &model, false), 4);
+        // Another index names things anew.
+        let other = Rc::new(SidebarModel::default());
+        assert_eq!(set(sample(250., 120 * MB), &other, false), 5);
+    }
 }
