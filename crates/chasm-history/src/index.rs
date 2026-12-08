@@ -44,7 +44,7 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 9;
+const VERSION: i64 = 10;
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.
@@ -68,6 +68,8 @@ CREATE TABLE sessions (
   place     TEXT NOT NULL DEFAULT '',
   path      TEXT NOT NULL,
   last_ms   INTEGER NOT NULL DEFAULT 0,
+  -- The profile whose session it is; NULL until known.
+  profile_id TEXT,
   UNIQUE (harness, native_id)
 );
 CREATE INDEX sessions_recent ON sessions (last_ms DESC, id DESC);
@@ -174,6 +176,16 @@ pub struct SyncStats {
     pub items: usize,
     /// Bytes read from transcripts.
     pub bytes: u64,
+    /// Sessions whose title or directory the harness's own records
+    /// changed.
+    pub described: usize,
+}
+
+impl SyncStats {
+    /// Whether the sync changed what the index holds.
+    pub fn changed(&self) -> bool {
+        self.appended + self.replaced + self.removed + self.described > 0
+    }
 }
 
 /// How a sync runs.
@@ -307,7 +319,7 @@ impl Index {
         }
         let total = jobs.len();
         if total == 0 {
-            self.metadata()?;
+            stats.described = self.metadata()?;
             return Ok(stats);
         }
         let cursors: HashMap<String, Cursor> =
@@ -419,7 +431,7 @@ impl Index {
             }
             Ok(())
         })?;
-        self.metadata()?;
+        stats.described = self.metadata()?;
         Ok(stats)
     }
 
@@ -456,17 +468,19 @@ impl Index {
     }
 
     /// Applies what harnesses keep outside their transcripts: names given
-    /// replace derived titles, and directories fill in missing ones.
-    fn metadata(&mut self) -> Result<()> {
+    /// replace derived titles, and directories fill in missing ones. How
+    /// many sessions changed.
+    fn metadata(&mut self) -> Result<usize> {
         let mut all = Vec::new();
         for a in &self.adapters {
             let h = a.harness();
             all.extend(a.metadata().into_iter().map(|m| (h, m)));
         }
         if all.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let tx = self.conn.transaction()?;
+        let mut described = 0;
         for (
             h,
             crate::adapters::Metadata {
@@ -492,6 +506,7 @@ impl Index {
                 )?;
             }
             if changed > 0 {
+                described += 1;
                 let session = tx.query_row(
                     "SELECT id FROM sessions WHERE harness = ?1 AND native_id = ?2",
                     params![h.as_str(), id],
@@ -500,7 +515,8 @@ impl Index {
                 refresh_text(&tx, session)?;
             }
         }
-        tx.commit()
+        tx.commit()?;
+        Ok(described)
     }
 
     /// Forgets `harness`'s session `native_id`, its files and messages;
@@ -525,6 +541,54 @@ impl Index {
         tx.commit()?;
         Ok(true)
     }
+
+    /// Gives each session the profile `owner` names for it, `None` for
+    /// none known; how many changed.
+    pub fn attribute(&mut self, owner: impl Fn(&Owned<'_>) -> Option<String>) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut changed = Vec::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, harness, native_id, path, cwd, profile_id FROM sessions")?;
+            let mut rows = stmt.query([])?;
+            while let Some(r) = rows.next()? {
+                let harness: String = r.get(1)?;
+                let Some(harness) = Harness::parse(&harness) else {
+                    continue;
+                };
+                let (native_id, path, cwd): (String, String, String) =
+                    (r.get(2)?, r.get(3)?, r.get(4)?);
+                let profile = owner(&Owned {
+                    harness,
+                    native_id: &native_id,
+                    path: Path::new(&path),
+                    cwd: &cwd,
+                });
+                if profile != r.get::<_, Option<String>>(5)? {
+                    changed.push((r.get::<_, i64>(0)?, profile));
+                }
+            }
+        }
+        {
+            let mut update = tx.prepare("UPDATE sessions SET profile_id = ?2 WHERE id = ?1")?;
+            for (id, profile) in &changed {
+                update.execute(params![id, profile])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed.len())
+    }
+}
+
+/// A session [`Index::attribute`] asks the profile of.
+#[derive(Clone, Copy, Debug)]
+pub struct Owned<'a> {
+    pub harness: Harness,
+    pub native_id: &'a str,
+    /// The transcript it continues from.
+    pub path: &'a Path,
+    /// Empty when unknown.
+    pub cwd: &'a str,
 }
 
 /// The last two components of `cwd`.
@@ -754,6 +818,8 @@ pub struct Hit {
     /// The transcript it continues from.
     pub path: PathBuf,
     pub last_ms: i64,
+    /// The profile whose session it is, when known.
+    pub profile: Option<String>,
     /// The newest message that matched, when one did rather than only the
     /// title or directory.
     pub snippet: Option<Snippet>,
@@ -804,10 +870,15 @@ impl Searcher {
     /// contain every word of it, and those whose title and directory do. The last word matches as a prefix
     /// while it is being typed. An empty query lists the latest sessions.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<Hit>> {
+        self.search_in(query, None, limit)
+    }
+
+    /// [`Self::search`] among `profile`'s sessions only, when given.
+    pub fn search_in(&self, query: &str, profile: Option<&str>, limit: usize) -> Result<Vec<Hit>> {
         let words = snippet::words(query);
         let terms: Vec<Term> = words.iter().flatten().cloned().collect();
         let Some(expr) = snippet::fts_expr(&words) else {
-            return self.recent(limit);
+            return self.recent(profile, limit);
         };
         // Every read below sees one commit of the indexer.
         let _snapshot = self.conn.unchecked_transaction()?;
@@ -816,9 +887,11 @@ impl Searcher {
         {
             let mut titles = self.conn.prepare_cached(&format!(
                 "SELECT s.id FROM sessions_fts f JOIN sessions s ON s.id = f.rowid \
-                 WHERE sessions_fts MATCH ?1 AND {VISIBLE} ORDER BY s.last_ms DESC LIMIT ?2"
+                 WHERE sessions_fts MATCH ?1 AND {VISIBLE} AND {IN_PROFILE} \
+                 ORDER BY s.last_ms DESC LIMIT ?2"
             ))?;
-            let rows = titles.query_map(params![expr, limit as i64], |r| r.get::<_, i64>(0))?;
+            let rows =
+                titles.query_map(params![expr, limit as i64, profile], |r| r.get::<_, i64>(0))?;
             for id in rows {
                 found.insert(id?, None);
             }
@@ -828,10 +901,11 @@ impl Searcher {
              WHERE items_fts MATCH ?1 AND f.rowid < ?2 ORDER BY f.rowid DESC LIMIT ?3",
         )?;
         // Checked once a session, outside the scan, so hidden sessions'
-        // messages count towards SCAN_CAP.
-        let mut visible = self
-            .conn
-            .prepare_cached(&format!("SELECT {VISIBLE} FROM sessions s WHERE s.id = ?1"))?;
+        // and other profiles' messages count towards SCAN_CAP, which
+        // bounds a query however few of its matches are shown.
+        let mut visible = self.conn.prepare_cached(&format!(
+            "SELECT {VISIBLE} AND {IN_PROFILE} FROM sessions s WHERE s.id = ?1"
+        ))?;
         let mut seen: HashMap<i64, bool> = HashMap::new();
         let mut before = i64::MAX;
         let mut scanned = 0;
@@ -846,8 +920,10 @@ impl Searcher {
                 let shown = match seen.get(&session) {
                     Some(&shown) => shown,
                     None => {
-                        let shown = (visible.query_row([session], |r| r.get(0)).optional()?)
-                            .unwrap_or(false);
+                        let shown = (visible
+                            .query_row(params![session, None::<i64>, profile], |r| r.get(0))
+                            .optional()?)
+                        .unwrap_or(false);
                         *seen.entry(session).or_insert(shown)
                     }
                 };
@@ -869,7 +945,8 @@ impl Searcher {
         drop((msgs, visible));
         let mut hits = Vec::with_capacity(found.len());
         let mut session = self.conn.prepare_cached(
-            "SELECT harness, native_id, title, cwd, path, last_ms FROM sessions WHERE id = ?1",
+            "SELECT harness, native_id, title, cwd, path, last_ms, profile_id \
+             FROM sessions WHERE id = ?1",
         )?;
         for (&id, &item) in &found {
             if let Some(hit) = session.query_row([id], row_hit).optional()? {
@@ -909,12 +986,13 @@ impl Searcher {
         Ok(out)
     }
 
-    fn recent(&self, limit: usize) -> Result<Vec<Hit>> {
+    fn recent(&self, profile: Option<&str>, limit: usize) -> Result<Vec<Hit>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT harness, native_id, title, cwd, path, last_ms FROM sessions s \
-             WHERE {VISIBLE} ORDER BY last_ms DESC LIMIT ?1"
+            "SELECT harness, native_id, title, cwd, path, last_ms, profile_id FROM sessions s \
+             WHERE {VISIBLE} AND {IN_PROFILE} ORDER BY last_ms DESC LIMIT ?1"
         ))?;
-        stmt.query_map([limit as i64], row_hit)?.collect()
+        stmt.query_map(params![limit as i64, None::<i64>, profile], row_hit)?
+            .collect()
     }
 
     /// Each directory sessions not hidden ran in, with the harness of its
@@ -943,7 +1021,7 @@ impl Searcher {
     pub fn session(&self, harness: Harness, native_id: &str) -> Result<Option<Hit>> {
         self.conn
             .query_row(
-                "SELECT harness, native_id, title, cwd, path, last_ms FROM sessions \
+                "SELECT harness, native_id, title, cwd, path, last_ms, profile_id FROM sessions \
                  WHERE harness = ?1 AND native_id = ?2",
                 params![harness.as_str(), native_id],
                 row_hit,
@@ -1010,9 +1088,13 @@ fn row_hit(r: &rusqlite::Row<'_>) -> Result<Hit> {
         cwd: r.get(3)?,
         path: PathBuf::from(r.get::<_, String>(4)?),
         last_ms: r.get(5)?,
+        profile: r.get(6)?,
         snippet: None,
     })
 }
+
+/// A condition on session `s`: it is profile `?3`'s, or `?3` is NULL.
+const IN_PROFILE: &str = "(?3 IS NULL OR s.profile_id = ?3)";
 
 mod browse;
 pub mod hidden;

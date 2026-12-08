@@ -118,9 +118,7 @@ fn a_middle_edit_then_growth_is_caught_where_files_are_rewritten_in_place() {
     // Long enough that the middle is outside both hashed windows.
     let pad: String = (0..400).map(|i| msg(&format!("pad{i:04}"))).collect();
     fs::write(&path, pad.clone() + &msg("middle") + &pad).unwrap();
-    let pi = Pi {
-        root: PathBuf::new(),
-    };
+    let pi = Pi::at(PathBuf::new());
     let s = src(path.clone(), Harness::Pi);
     let (_, _, c0) = step(&s, &pi, None);
     fs::write(&path, pad.clone() + &msg("MIDDLE") + &pad + &msg("new")).unwrap();
@@ -151,9 +149,7 @@ fn compressed_files_are_read_whole() {
     let body = r#"{"type":"session_meta","payload":{"id":"c","cwd":"/c"}}
 {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"zipped"}]}}"#;
     fs::write(&path, zstd::encode_all(body.as_bytes(), 3).unwrap()).unwrap();
-    let a = crate::adapters::Codex {
-        root: PathBuf::new(),
-    };
+    let a = crate::adapters::Codex::at(PathBuf::new());
     let s = Source {
         harness: Harness::Codex,
         path: path.clone(),

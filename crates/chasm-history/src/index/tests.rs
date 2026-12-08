@@ -26,9 +26,7 @@ impl Fixture {
         let root = tmp.path().to_owned();
         let adapters: Vec<Box<dyn Adapter>> = vec![
             Box::new(Claude::at(root.join("claude"))),
-            Box::new(Pi {
-                root: root.join("pi"),
-            }),
+            Box::new(Pi::at(root.join("pi"))),
             Box::new(Agy {
                 root: root.join("agy"),
             }),
@@ -970,4 +968,58 @@ fn hidden_sessions_dont_lead_their_directory() {
     assert_eq!(latest[0].0, "/code/a");
     let mine = searcher.session(Harness::Claude, "mine").unwrap().unwrap();
     assert_eq!(latest[0].2, mine.last_ms);
+}
+
+/// Each session takes the profile its owner names, again whenever that
+/// changes, and searches and browses of a profile list only its sessions.
+#[test]
+fn sessions_are_found_by_the_profile_they_are_attributed_to() {
+    let mut f = Fixture::new();
+    claude_session(&f, "c1", "/code/a", 1, "deploy the app", "deployed");
+    claude_session(&f, "c2", "/work/b", 2, "deploy the api", "deployed");
+    fs::write(
+        f.path("pi/sessions/--work--/2026-01-01T00-05-00-000Z_p1.jsonl"),
+        r#"{"type":"session","id":"p1","timestamp":"2026-01-01T00:05:00.000Z","cwd":"/work/b"}
+{"type":"message","timestamp":"2026-01-01T00:05:01.000Z","message":{"role":"user","content":[{"type":"text","text":"deploy from pi"}]}}
+"#,
+    )
+    .unwrap();
+    f.sync();
+    let by_cwd = |o: &Owned<'_>| match o.cwd.starts_with("/work") {
+        true => Some("work".to_owned()),
+        false => Some("personal".to_owned()),
+    };
+    assert_eq!(f.index.attribute(by_cwd).unwrap(), 3);
+    assert_eq!(f.index.attribute(by_cwd).unwrap(), 0);
+
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    let search = |q: &str, profile| {
+        let hits = searcher.search_in(q, profile, 20).unwrap();
+        hits.into_iter()
+            .map(|h| (h.native_id, h.profile.unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let pair = |id: &str, p: &str| (id.to_owned(), p.to_owned());
+    assert_eq!(
+        search("deploy", Some("work")),
+        [pair("p1", "work"), pair("c2", "work")]
+    );
+    assert_eq!(search("", Some("personal")), [pair("c1", "personal")]);
+    assert_eq!(search("deploy", None).len(), 3);
+    let browse = |f: &Fixture, profile: Option<&str>| {
+        let filter = Filter {
+            profile: profile.map(str::to_owned),
+            ..Filter::default()
+        };
+        browse_all(f, "deploy", &filter, 10).concat()
+    };
+    assert_eq!(browse(&f, Some("personal")), ["c1"]);
+    assert_eq!(browse(&f, Some("work")), ["p1", "c2"]);
+    assert_eq!(browse(&f, None), ["p1", "c2", "c1"]);
+
+    // An owner that no longer knows a session leaves it in no profile.
+    let only_pi = |o: &Owned<'_>| (o.harness == Harness::Pi).then(|| "work".to_owned());
+    assert_eq!(f.index.attribute(only_pi).unwrap(), 2);
+    assert_eq!(browse(&f, Some("work")), ["p1"]);
+    assert_eq!(browse(&f, None), ["p1", "c2", "c1"]);
 }

@@ -32,14 +32,15 @@ use std::time::{Duration, Instant};
 
 use chasm_config::HiddenSource;
 use chasm_core::channel::ChannelPaths;
-use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions};
-use chasm_history::{Adapter, ClaudeRoots, Harness, Resume, Role, SessionRef};
+use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions, SyncStats};
+use chasm_history::{Adapter, Harness, Resume, Role, SessionRef, Stores};
 use chasm_protocol::{
     FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistoryResume,
     HistorySnippet, HistoryTool,
 };
 use rusqlite::{Connection, OpenFlags};
 
+use crate::history_owners::Owners;
 use crate::profile::Profile;
 
 /// How often the indexer looks for changed transcripts.
@@ -113,8 +114,8 @@ pub(crate) struct History {
     commands: Sender<Command>,
     /// The indexer's end of `commands`, until it starts.
     inbox: Mutex<Option<Receiver<Command>>>,
-    /// The configuration directories Claude sessions are listed from.
-    claude: ClaudeRoots,
+    /// The directories Claude, Pi and Codex sessions are listed from.
+    stores: Stores,
 }
 
 impl History {
@@ -122,12 +123,12 @@ impl History {
     pub(crate) fn start(paths: &ChannelPaths) -> Self {
         let (searches, rx) = mpsc::channel();
         let flags = Arc::new(Flags::default());
-        let claude = ClaudeRoots::new(chasm_history::adapters::claude_root().into_iter().collect());
+        let stores = Stores::new(chasm_history::adapters::env_stores());
         let worker = SearchWorker {
             index: paths.data_dir.join(INDEX_FILE),
             db: paths.data_dir.join(crate::db::DB_FILE),
             flags: flags.clone(),
-            adapters: chasm_history::adapters_with(claude.clone()),
+            adapters: chasm_history::adapters_with(stores.clone()),
             searcher: None,
             chasm: None,
         };
@@ -143,21 +144,21 @@ impl History {
             indexer: Once::new(),
             commands,
             inbox: Mutex::new(Some(inbox)),
-            claude,
+            stores,
         }
     }
 
     /// Starts the indexer, once. `hidden` gives the sources of sessions to
-    /// hide in force, and `claude` the configuration directories to list
-    /// Claude sessions of, before each sync; `None` once chasmd is going
-    /// away.
+    /// hide in force, and `owners` the directories to list sessions from
+    /// and whose sessions are whose, before each sync; `None` once chasmd
+    /// is going away.
     pub(crate) fn index(
         &self,
         hidden: impl Fn() -> Option<Vec<HiddenSource>> + Send + 'static,
-        claude: impl Fn() -> Option<Vec<PathBuf>> + Send + 'static,
+        owners: impl Fn() -> Option<Owners> + Send + 'static,
     ) {
         self.indexer.call_once(|| {
-            let roots = self.claude.clone();
+            let stores = self.stores.clone();
             let path = self.paths.data_dir.join(INDEX_FILE);
             let db = self.paths.data_dir.join(crate::db::DB_FILE);
             let flags = self.flags.clone();
@@ -171,13 +172,13 @@ impl History {
                         chasm: None,
                         kept: HashSet::new(),
                     };
-                    let mut claude_roots = || {
-                        if let Some(dirs) = claude() {
-                            roots.set(dirs);
-                        }
+                    let mut owners = || {
+                        let owners = owners()?;
+                        stores.set(owners.stores.clone());
+                        Some(owners)
                     };
-                    let adapters = chasm_history::adapters_with(roots.clone());
-                    run_indexer(path, adapters, &flags, &inbox, &mut hide, &mut claude_roots)
+                    let adapters = chasm_history::adapters_with(stores.clone());
+                    run_indexer(path, adapters, &flags, &inbox, &mut hide, &mut owners)
                 })
                 .expect("spawn the history indexer");
         });
@@ -301,7 +302,7 @@ fn run_indexer(
     flags: &Flags,
     inbox: &Receiver<Command>,
     hide: &mut Hide,
-    claude_roots: &mut dyn FnMut(),
+    owners: &mut dyn FnMut() -> Option<Owners>,
 ) {
     lower_priority();
     let mut index = match Index::open(&path, adapters) {
@@ -317,18 +318,31 @@ fn run_indexer(
     };
     // Before any search: what was logged meanwhile stays hidden.
     hide.sync(&mut index);
+    // What the sessions' profiles were last told from.
+    let mut attributed: Option<Owners> = None;
     flags.opened.store(true, Ordering::Release);
     while !flags.stop.load(Ordering::Relaxed) {
         // Before the sync: a session a tool started meanwhile is hidden
         // before its transcript is listed.
         hide.sync(&mut index);
-        claude_roots();
+        let owners = owners();
         let started = Instant::now();
         let synced = index.sync(SyncOptions {
             readers: READERS,
             stop: &flags.interrupt,
             progress: &mut |_, _| {},
         });
+        // Only when what it reads or the index changed: an idle sync
+        // reads no session.
+        let changed = synced.as_ref().map_or(true, SyncStats::changed);
+        if let Some(owners) = owners
+            && (changed || attributed.as_ref() != Some(&owners))
+        {
+            match index.attribute(|s| owners.owner(s)) {
+                Ok(_) => attributed = Some(owners),
+                Err(e) => eprintln!("chasmd: cannot tell the history's sessions' profiles: {e}"),
+            }
+        }
         // Cut short for a command, the sync goes on once it has run.
         let interrupted = flags.interrupt.swap(false, Ordering::Relaxed);
         if !interrupted || flags.indexed.load(Ordering::Relaxed) {
@@ -394,6 +408,7 @@ fn browse_filter(filter: chasm_protocol::HistoryFilter) -> index::Filter {
             others: scope.others,
         }),
         hidden: filter.hidden,
+        profile: None,
     }
 }
 

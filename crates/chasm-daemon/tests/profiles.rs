@@ -205,3 +205,56 @@ fn a_place_outside_the_roots_is_chosen_for() {
         other => panic!("{other:?}"),
     }
 }
+
+/// One user line of Claude session `sid`.
+fn claude_line(sid: &str) -> String {
+    format!(
+        r#"{{"type":"user","sessionId":"{sid}","cwd":"/w","timestamp":"2026-01-01T00:00:00Z","message":{{"content":"hello"}}}}"#
+    ) + "\n"
+}
+
+/// History lists each profile's Claude sessions as its own, and none from
+/// a configuration directory no profile has.
+#[test]
+fn history_lists_each_profile_s_sessions_as_its_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let config = config(&base);
+    let live = Live::with_config(&[], &[], &config);
+    let write = |dir: PathBuf, sid: &str| {
+        let dir = dir.join("projects/-w");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("{sid}.jsonl")), claude_line(sid)).unwrap();
+    };
+    write(base.join(".claude-work"), "w1");
+    write(base.join(".claude-personal"), "p1");
+    write(live.env.home.path().join(".claude"), "own");
+    let index = live.env.paths.data_dir.join("history.sqlite");
+    let sessions = || -> Vec<(String, Option<String>)> {
+        let Ok(db) = rusqlite::Connection::open_with_flags(
+            &index,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ) else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) =
+            db.prepare("SELECT native_id, profile_id FROM sessions ORDER BY native_id")
+        else {
+            return Vec::new();
+        };
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    support::wait_until("both profiles' sessions indexed", || {
+        sessions().iter().filter(|(_, p)| p.is_some()).count() >= 2
+    });
+    assert_eq!(
+        sessions(),
+        [
+            ("p1".to_owned(), Some("personal".to_owned())),
+            ("w1".to_owned(), Some("work".to_owned()))
+        ]
+    );
+}

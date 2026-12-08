@@ -45,6 +45,7 @@ pub(crate) mod handover;
 mod harness;
 mod history;
 mod history_delete;
+mod history_owners;
 mod idle;
 pub mod idle_stop;
 mod jobs;
@@ -403,18 +404,18 @@ impl Daemon {
             )
         };
         // What runs reported since the last sync is recorded first.
-        let claude = move || {
+        let owners = move || {
             let shared = weak.upgrade()?;
             let source = shared.engine().source().clone();
             if let Err(e) = claude_jsonl::record_reports(&shared.db, source.as_ref()) {
                 eprintln!("chasmd: {e}");
             }
-            Some(claude_jsonl::history_roots(
-                &shared.db(),
-                &shared.settings.config(),
-            ))
+            let config = shared.settings.config();
+            let db = shared.db();
+            let claude = claude_jsonl::history_roots(&db, &config);
+            Some(history_owners::Owners::of(&db, &config, claude))
         };
-        self.shared.history.index(hidden, claude);
+        self.shared.history.index(hidden, owners);
         blockers
     }
 

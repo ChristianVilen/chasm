@@ -86,9 +86,7 @@ fn a_name_the_user_gave_outlasts_generated_titles() {
 
 #[test]
 fn pi_reads_its_header_name_and_text_blocks() {
-    let pi = Pi {
-        root: PathBuf::new(),
-    };
+    let pi = Pi::at(PathBuf::new());
     let p = parse(
         &pi,
         &[
@@ -147,9 +145,7 @@ fn agy_unwraps_prompts_and_reads_tool_calls_but_not_tool_steps() {
 
 #[test]
 fn codex_reads_messages_and_tool_calls_but_not_instructions_or_tool_output() {
-    let codex = Codex {
-        root: PathBuf::new(),
-    };
+    let codex = Codex::at(PathBuf::new());
     let p = parse(
         &codex,
         &[
@@ -273,13 +269,11 @@ fn discovery_finds_each_layout() {
     mk("codex/archived_sessions/rollout-x-01a1964f-b02a-79c3-8696-ec0eb323138c.jsonl");
     let adapters: Vec<Box<dyn Adapter>> = vec![
         Box::new(Claude::at(r.join("claude"))),
-        Box::new(Pi { root: r.join("pi") }),
+        Box::new(Pi::at(r.join("pi"))),
         Box::new(Agy {
             root: r.join("agy"),
         }),
-        Box::new(Codex {
-            root: r.join("codex"),
-        }),
+        Box::new(Codex::at(r.join("codex"))),
     ];
     let mut found = Vec::new();
     for a in &adapters {
@@ -367,7 +361,7 @@ fn deleting_a_session_takes_what_its_harness_keeps_of_it_alone() {
         ]
     );
 
-    let pi = Pi { root: r.join("pi") };
+    let pi = Pi::at(r.join("pi"));
     let p = mk("pi/sessions/--w--/2026-01-01T00-00-00-000Z_p1.jsonl");
     assert_eq!(pi.deleted("p1", std::slice::from_ref(&p)), [p]);
 }
@@ -379,12 +373,8 @@ fn resume_commands_name_the_session() {
         cwd: Some("/w"),
         path: Path::new("/p/f.jsonl"),
     };
-    let codex = Codex {
-        root: PathBuf::new(),
-    };
-    let pi = Pi {
-        root: PathBuf::new(),
-    };
+    let codex = Codex::at(PathBuf::new());
+    let pi = Pi::at(PathBuf::new());
     let claude = Claude::at(PathBuf::new());
     assert_eq!(
         codex.resume(&s),
@@ -443,9 +433,10 @@ fn claude_sessions_are_found_under_each_config_dir() {
     mk("own/projects/-w/both.jsonl");
     mk("work/projects/-x/bbb.jsonl");
     mk("work/projects/-x/both.jsonl");
-    let roots = ClaudeRoots::new(vec![r.join("own"), r.join("work"), r.join("own")]);
+    let store = |dir: &str| Store::new(Harness::Claude, r.join(dir), "p");
+    let stores = Stores::new(vec![store("own"), store("work"), store("own")]);
     let claude = Claude {
-        roots: roots.clone(),
+        stores: stores.clone(),
     };
     let found = |claude: &Claude| {
         let mut out = Vec::new();
@@ -470,13 +461,67 @@ fn claude_sessions_are_found_under_each_config_dir() {
     assert!(!claude.gone(&own));
     // The adapter follows a change of the directories, and what is under
     // one no longer listed is gone.
-    roots.set(vec![r.join("work")]);
+    stores.set(vec![store("work")]);
     assert_eq!(
         found(&claude),
         ["work/projects/-x/bbb.jsonl", "work/projects/-x/both.jsonl"]
     );
     assert!(claude.gone(&own));
     assert!(!claude.gone(&r.join("work/projects/-x/bbb.jsonl")));
+}
+
+/// Pi's and Codex's transcripts are listed from each of their stores, a
+/// transcript is the profile's of the store that lists it, and one no
+/// store of its harness lists is gone, though under another's directory.
+#[test]
+fn pi_and_codex_sessions_are_found_in_each_store_and_owned_by_the_one_listing_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let mk = |rel: &str| {
+        let p = r.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "").unwrap();
+        p
+    };
+    let home = mk("home/sessions/--w--/2026-01-01T00-00-00-000Z_p1.jsonl");
+    let work = mk("work/agent/sessions/--w--/2026-01-01T00-00-00-000Z_p2.jsonl");
+    let rollout = mk("codex/archived_sessions/rollout-2026-01-01T00-00-00-c1.jsonl");
+    // A store inside another's sessions, which the outer one doesn't list.
+    let nested = mk("home/sessions/inner/sessions/--w--/2026-01-01T00-00-00-000Z_p3.jsonl");
+    let stores = vec![
+        Store::new(Harness::Pi, r.join("home"), "personal"),
+        Store::new(Harness::Pi, r.join("work/agent"), "work"),
+        Store::new(Harness::Pi, r.join("home/sessions/inner"), "work"),
+        Store::new(Harness::Codex, r.join("codex"), "work"),
+        Store::new(Harness::Claude, r.join("work"), "personal"),
+    ];
+    let shared = Stores::new(stores.clone());
+    let pi = Pi {
+        stores: shared.clone(),
+    };
+    let codex = Codex {
+        stores: shared.clone(),
+    };
+    let mut found = Vec::new();
+    pi.discover(&mut found);
+    codex.discover(&mut found);
+    let mut paths: Vec<_> = found.into_iter().map(|s| s.path).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [rollout.clone(), home.clone(), nested.clone(), work.clone()]
+    );
+    let owner = |h, p: &Path| owner(&stores, h, p).map(str::to_owned);
+    assert_eq!(owner(Harness::Pi, &home).as_deref(), Some("personal"));
+    assert_eq!(owner(Harness::Pi, &work).as_deref(), Some("work"));
+    assert_eq!(owner(Harness::Codex, &rollout).as_deref(), Some("work"));
+    assert_eq!(owner(Harness::Codex, &work), None);
+    assert_eq!(owner(Harness::Pi, &nested).as_deref(), Some("work"));
+    shared.set(vec![Store::new(Harness::Pi, r.join("home"), "personal")]);
+    assert!(!pi.gone(&home));
+    assert!(pi.gone(&work));
+    assert!(pi.gone(&nested));
+    assert!(codex.gone(&rollout));
 }
 
 /// Claude Code's own session files, parsed line by line.

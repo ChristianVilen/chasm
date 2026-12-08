@@ -437,19 +437,38 @@ pub(crate) fn by_roots<'a>(
     let mut best: Option<(usize, &str, bool)> = None;
     for p in profiles {
         for root in &p.roots {
-            let root = canonical(root);
-            if !dir.starts_with(&root) {
-                continue;
-            }
-            let depth = root.components().count();
-            best = match best {
-                Some((d, _, _)) if d > depth => best,
-                Some((d, id, tie)) if d == depth => Some((d, id, tie || id != p.id)),
-                _ => Some((depth, &p.id, false)),
-            };
+            best = closer(best, &canonical(root), &p.id, dir);
         }
     }
     best.map(|(_, id, tie)| (!tie).then_some(id))
+}
+
+/// [`by_roots`] among `roots`, canonical, each with its profile.
+pub(crate) fn closest<'a>(roots: &'a [(PathBuf, String)], dir: &Path) -> Option<Option<&'a str>> {
+    let mut best = None;
+    for (root, id) in roots {
+        best = closer(best, root, id, dir);
+    }
+    best.map(|(_, id, tie)| (!tie).then_some(id))
+}
+
+/// The closest of `best` and `root`, profile `id`'s, to hold `dir`: its
+/// depth, profile and whether another profile's root is as close.
+fn closer<'a>(
+    best: Option<(usize, &'a str, bool)>,
+    root: &Path,
+    id: &'a str,
+    dir: &Path,
+) -> Option<(usize, &'a str, bool)> {
+    if !dir.starts_with(root) {
+        return best;
+    }
+    let depth = root.components().count();
+    match best {
+        Some((d, _, _)) if d > depth => best,
+        Some((d, best_id, tie)) if d == depth => Some((d, best_id, tie || best_id != id)),
+        _ => Some((depth, id, false)),
+    }
 }
 
 /// Why `dir` has no profile yet: no profile's roots decide it.

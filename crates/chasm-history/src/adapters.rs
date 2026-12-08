@@ -104,29 +104,142 @@ pub fn claude_root() -> Option<PathBuf> {
     env_dir("CLAUDE_CONFIG_DIR").or_else(|| Some(home()?.join(".claude")))
 }
 
+/// The directories Claude, Pi and Codex keep their transcripts in under
+/// the user's home or where the harness's own variables name, each the
+/// implicit profile's.
+pub fn env_stores() -> Vec<Store> {
+    let Some(home) = home() else {
+        return Vec::new();
+    };
+    let profile = chasm_config::IMPLICIT_PROFILE;
+    [
+        (Harness::Claude, claude_root()),
+        (
+            Harness::Pi,
+            Some(env_dir("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent"))),
+        ),
+        (
+            Harness::Codex,
+            Some(env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"))),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(harness, root)| Some(Store::new(harness, root?, profile)))
+    .collect()
+}
+
 /// Every harness's adapter, its files found under the user's home or the
 /// directories the harness's own variables name.
 pub fn adapters() -> Vec<Box<dyn Adapter>> {
-    adapters_with(ClaudeRoots::new(claude_root().into_iter().collect()))
+    adapters_with(Stores::new(env_stores()))
 }
 
-/// [`adapters`], Claude's transcripts found under each of `claude`.
-pub fn adapters_with(claude: ClaudeRoots) -> Vec<Box<dyn Adapter>> {
+/// [`adapters`], Claude's, Pi's and Codex's transcripts found in `stores`.
+pub fn adapters_with(stores: Stores) -> Vec<Box<dyn Adapter>> {
     let Some(home) = home() else {
         return Vec::new();
     };
     vec![
-        Box::new(Claude { roots: claude }),
+        Box::new(Claude {
+            stores: stores.clone(),
+        }),
         Box::new(Pi {
-            root: env_dir("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent")),
+            stores: stores.clone(),
         }),
         Box::new(Agy {
             root: env_dir(crate::agy::STORE_ENV).unwrap_or_else(|| home.join(crate::agy::STORE)),
         }),
-        Box::new(Codex {
-            root: env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
-        }),
+        Box::new(Codex { stores }),
     ]
+}
+
+/// A directory a harness keeps transcripts in, and the profile whose
+/// transcripts they are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Store {
+    pub harness: Harness,
+    pub root: PathBuf,
+    pub profile: String,
+}
+
+impl Store {
+    pub fn new(harness: Harness, root: PathBuf, profile: &str) -> Self {
+        Self {
+            harness,
+            root,
+            profile: profile.to_owned(),
+        }
+    }
+
+    /// Whether `path` is one of the transcripts of `harness` this store
+    /// lists: in a subdirectory its adapter lists, as deep as it looks.
+    pub fn holds(&self, harness: Harness, path: &Path) -> bool {
+        let layout: &[(&str, usize)] = match harness {
+            Harness::Claude => &[("projects", 2)],
+            Harness::Pi => &[("sessions", 2)],
+            // `sessions/<year>/<month>/<day>/<rollout>`.
+            Harness::Codex => &[("sessions", 4), ("archived_sessions", 1)],
+            Harness::Agy => &[],
+        };
+        self.harness == harness
+            && layout.iter().any(|(sub, depth)| {
+                (path.strip_prefix(self.root.join(sub)))
+                    .is_ok_and(|rest| rest.components().count() == *depth)
+            })
+    }
+}
+
+/// The directories Claude, Pi and Codex sessions are listed from. Shared,
+/// so adapters follow a change of them. A session with transcripts in two
+/// of them is one session, as one resumed in two directories is.
+#[derive(Clone, Debug, Default)]
+pub struct Stores(Arc<RwLock<Vec<Store>>>);
+
+impl Stores {
+    pub fn new(stores: Vec<Store>) -> Self {
+        let this = Self::default();
+        this.set(stores);
+        this
+    }
+
+    /// Makes `stores` the directories, each once, as first named.
+    pub fn set(&self, stores: Vec<Store>) {
+        let mut seen = HashSet::new();
+        let stores = stores
+            .into_iter()
+            .filter(|s| seen.insert((s.harness, s.root.clone())))
+            .collect();
+        *self.0.write().unwrap() = stores;
+    }
+
+    pub fn get(&self) -> Vec<Store> {
+        self.0.read().unwrap().clone()
+    }
+
+    /// `harness`'s directories.
+    pub fn roots(&self, harness: Harness) -> Vec<PathBuf> {
+        let stores = self.0.read().unwrap();
+        (stores.iter())
+            .filter(|s| s.harness == harness)
+            .map(|s| s.root.clone())
+            .collect()
+    }
+
+    /// Whether one of the directories lists `harness`'s transcript `path`
+    /// ([`Store::holds`]).
+    fn holds(&self, harness: Harness, path: &Path) -> bool {
+        let stores = self.0.read().unwrap();
+        stores.iter().any(|s| s.holds(harness, path))
+    }
+}
+
+/// The profile whose transcript `path` of `harness` is: that of the first
+/// of `stores` that lists it, as [`Stores::set`] keeps the first of a
+/// directory named twice.
+pub fn owner<'a>(stores: &'a [Store], harness: Harness, path: &Path) -> Option<&'a str> {
+    (stores.iter())
+        .find(|s| s.holds(harness, path))
+        .map(|s| s.profile.as_str())
 }
 
 /// The adapter of `harness` among [`adapters`].
@@ -329,43 +442,19 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 /// Claude Code: `<config>/projects/<cwd slug>/<session uuid>.jsonl`, under
 /// each of its configuration directories.
 pub struct Claude {
-    pub roots: ClaudeRoots,
+    pub stores: Stores,
 }
 
 impl Claude {
     /// Claude's transcripts under configuration directory `root`.
     pub fn at(root: PathBuf) -> Self {
         Self {
-            roots: ClaudeRoots::new(vec![root]),
+            stores: Stores::new(vec![Store::new(
+                Harness::Claude,
+                root,
+                chasm_config::IMPLICIT_PROFILE,
+            )]),
         }
-    }
-}
-
-/// Claude's configuration directories. Shared, so an adapter follows a
-/// change of them. A session with transcripts in two of them is one
-/// session, as one resumed in two directories is.
-#[derive(Clone, Debug, Default)]
-pub struct ClaudeRoots(Arc<RwLock<Vec<PathBuf>>>);
-
-impl ClaudeRoots {
-    pub fn new(roots: Vec<PathBuf>) -> Self {
-        let this = Self::default();
-        this.set(roots);
-        this
-    }
-
-    /// Makes `roots` the directories, each once.
-    pub fn set(&self, roots: Vec<PathBuf>) {
-        let mut seen = HashSet::new();
-        let roots = roots
-            .into_iter()
-            .filter(|r| seen.insert(r.clone()))
-            .collect();
-        *self.0.write().unwrap() = roots;
-    }
-
-    pub fn get(&self) -> Vec<PathBuf> {
-        self.0.read().unwrap().clone()
     }
 }
 
@@ -405,7 +494,7 @@ impl Adapter for Claude {
     }
 
     fn discover(&self, out: &mut Vec<Source>) {
-        for root in self.roots.get() {
+        for root in self.stores.roots(Harness::Claude) {
             for dir in entries(&root.join("projects")) {
                 for path in entries(&dir) {
                     if has_ext(&path, "jsonl") {
@@ -422,11 +511,9 @@ impl Adapter for Claude {
     }
 
     /// A transcript is gone once its file is, or once its configuration
-    /// directory is no longer one of [`Claude::roots`].
+    /// directory is no longer one of [`Claude::stores`].
     fn gone(&self, path: &Path) -> bool {
-        let roots = self.roots.get();
-        !path.exists()
-            || (!roots.is_empty() && !roots.iter().any(|r| path.starts_with(r.join("projects"))))
+        !path.exists() || !self.stores.holds(Harness::Claude, path)
     }
 
     fn line(&self, _source: &Source, line: &[u8], state: &mut LineState, out: &mut Parsed) {
@@ -533,8 +620,22 @@ impl Adapter for Claude {
 
 /// Pi: `<agent dir>/sessions/--<cwd slug>--/<time>_<session uuid>.jsonl`.
 /// Pi may rewrite a file in place rather than append to it.
+/// Pi's transcripts, under each of its agent directories.
 pub struct Pi {
-    pub root: PathBuf,
+    pub stores: Stores,
+}
+
+impl Pi {
+    /// Pi's transcripts under agent directory `root`.
+    pub fn at(root: PathBuf) -> Self {
+        Self {
+            stores: Stores::new(vec![Store::new(
+                Harness::Pi,
+                root,
+                chasm_config::IMPLICIT_PROFILE,
+            )]),
+        }
+    }
 }
 
 impl Adapter for Pi {
@@ -543,20 +644,28 @@ impl Adapter for Pi {
     }
 
     fn discover(&self, out: &mut Vec<Source>) {
-        for dir in entries(&self.root.join("sessions")) {
-            for path in entries(&dir) {
-                if has_ext(&path, "jsonl") {
-                    let native_id =
-                        stem(&path).and_then(|s| s.rsplit_once('_').map(|(_, id)| id.to_owned()));
-                    out.push(Source {
-                        harness: Harness::Pi,
-                        native_id,
-                        path,
-                        compressed: false,
-                    });
+        for root in self.stores.roots(Harness::Pi) {
+            for dir in entries(&root.join("sessions")) {
+                for path in entries(&dir) {
+                    if has_ext(&path, "jsonl") {
+                        let native_id = stem(&path)
+                            .and_then(|s| s.rsplit_once('_').map(|(_, id)| id.to_owned()));
+                        out.push(Source {
+                            harness: Harness::Pi,
+                            native_id,
+                            path,
+                            compressed: false,
+                        });
+                    }
                 }
             }
         }
+    }
+
+    /// A transcript is gone once its file is, or once its agent directory
+    /// is no longer one of [`Pi::stores`].
+    fn gone(&self, path: &Path) -> bool {
+        !path.exists() || !self.stores.holds(Harness::Pi, path)
     }
 
     fn line(&self, _source: &Source, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
@@ -775,8 +884,22 @@ impl Adapter for Agy {
 
 /// Codex: `sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl`, older ones
 /// zstd-compressed as `.jsonl.zst`, and `archived_sessions/`.
+/// Codex's rollouts, under each of its home directories.
 pub struct Codex {
-    pub root: PathBuf,
+    pub stores: Stores,
+}
+
+impl Codex {
+    /// Codex's rollouts under home directory `root`.
+    pub fn at(root: PathBuf) -> Self {
+        Self {
+            stores: Stores::new(vec![Store::new(
+                Harness::Codex,
+                root,
+                chasm_config::IMPLICIT_PROFILE,
+            )]),
+        }
+    }
 }
 
 /// The session ID at the end of a rollout file's name.
@@ -932,8 +1055,16 @@ impl Adapter for Codex {
     }
 
     fn discover(&self, out: &mut Vec<Source>) {
-        Self::rollouts(&self.root.join("sessions"), 3, out);
-        Self::rollouts(&self.root.join("archived_sessions"), 0, out);
+        for root in self.stores.roots(Harness::Codex) {
+            Self::rollouts(&root.join("sessions"), 3, out);
+            Self::rollouts(&root.join("archived_sessions"), 0, out);
+        }
+    }
+
+    /// A rollout is gone once its file is, or once its home directory is
+    /// no longer one of [`Codex::stores`].
+    fn gone(&self, path: &Path) -> bool {
+        !path.exists() || !self.stores.holds(Harness::Codex, path)
     }
 
     fn line(&self, _source: &Source, line: &[u8], _state: &mut LineState, out: &mut Parsed) {

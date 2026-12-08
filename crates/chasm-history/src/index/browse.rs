@@ -28,6 +28,9 @@ pub struct Filter {
     pub scope: Option<Scope>,
     /// Sessions other tools started are listed too ([`super::hidden`]).
     pub hidden: bool,
+    /// Only this profile's sessions; `None` lists every session, those of
+    /// no known profile among them.
+    pub profile: Option<String>,
 }
 
 /// Which directories' sessions are listed, by the directories that hold
@@ -100,7 +103,8 @@ pub struct Messages {
 /// Messages of a session read at most for its snippet, newest first.
 const SNIPPET_SCAN: i64 = 400;
 
-const COLUMNS: &str = "s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, s.id";
+const COLUMNS: &str =
+    "s.harness, s.native_id, s.title, s.cwd, s.path, s.last_ms, s.id, s.profile_id";
 
 impl Searcher {
     /// Up to `limit` sessions after `after` that match `query` and
@@ -142,6 +146,10 @@ impl Searcher {
         if let Some(harness) = &harness {
             conds.push("s.harness = :harness");
             params.push((":harness", harness));
+        }
+        if let Some(profile) = &filter.profile {
+            conds.push("s.profile_id = :profile");
+            params.push((":profile", profile));
         }
         if let Some(since) = &filter.since_ms {
             conds.push("s.last_ms >= :since");
@@ -191,6 +199,7 @@ impl Searcher {
                     cwd: r.get(3)?,
                     path: PathBuf::from(r.get::<_, String>(4)?),
                     last_ms: r.get(5)?,
+                    profile: r.get(7)?,
                     snippet: None,
                 };
                 Ok((hit, r.get(6)?))
