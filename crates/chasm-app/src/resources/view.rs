@@ -2,14 +2,14 @@
 //! (its hover card, and each worktree in the Processes popover), the
 //! status bar's resources tooltip and the popover.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     Job, JobOwner, JobRole, JobsSnapshot, RunawayKind, SessionStatus, WorktreeRef,
 };
-use std::cell::Cell;
-
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, EntityId, FontWeight, IntoElement, ParentElement,
     Pixels, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
@@ -60,7 +60,7 @@ pub fn chip(id: impl Into<SharedString>, chip: &Chip, bare: bool) -> Stateful<Di
         .bg(style::alpha(color, 0.15))
         .hover(move |s| s.bg(style::alpha(color, 0.26)))
         .cursor_pointer()
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .child(icon(glyph, style::icon::I11).text_color(color))
         .when(!bare, |d| d.child(SharedString::from(chip.label.clone())))
 }
@@ -478,7 +478,7 @@ fn stop_button(a: &AgentRow, rt: &Job, stop: StopAgent) -> Stateful<Div> {
                 .border_color(style::alpha(style::fail(), 0.45))
                 .bg(style::alpha(style::fail(), 0.12))
         })
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
             stop(id, run, window, cx)
@@ -979,7 +979,7 @@ fn head_row(what: String, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) 
                 .text_color(style::muted())
                 .cursor_pointer()
                 .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                .tooltip(|_, cx| crate::tabs::tip("Close (esc)", cx))
+                .tooltip_beside(|_, cx| crate::tabs::tip("Close (esc)", cx))
                 .on_click(on_close)
                 .child(icon(Icon::X, style::icon::I11)),
         )
