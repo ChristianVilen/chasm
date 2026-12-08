@@ -601,7 +601,7 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::RunNotEnded {} => "it is still running".into(),
         Rejection::CwdGone { path, .. } => format!("{path} no longer exists"),
         Rejection::NotARepository { path, .. } => {
-            format!("{} isn't in a git repository", crate::sidebar::tilde(path))
+            format!("{} isn't in a git repository", crate::paths::tilde(path))
         }
         Rejection::WorktreeFailed(f) => f.message.clone(),
         Rejection::WorktreeChanged { changes, .. } => {

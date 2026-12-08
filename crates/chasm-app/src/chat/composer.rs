@@ -779,7 +779,7 @@ impl ChatView {
                 Choice::File(_) => div().flex().children(self.files_root().map(|(root, _)| {
                     code_text(&format!(
                         "{}/",
-                        crate::sidebar::tilde(&root.to_string_lossy())
+                        crate::paths::tilde(&root.to_string_lossy())
                     ))
                 })),
             });

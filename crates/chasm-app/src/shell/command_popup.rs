@@ -224,10 +224,8 @@ impl Shell {
         let root = (self.model.projects.iter())
             .find(|p| p.id == worktree.project)
             .map(|p| p.root.as_str());
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        resolve_dir(dir, &worktree.path, root, pane_dir, &home)
+        let home = crate::paths::home_dir();
+        resolve_dir(dir, &worktree.path, root, pane_dir, home.as_deref())
     }
 
     /// The popup's `RunPopup` was answered. Returns whether it was one.
@@ -477,14 +475,17 @@ fn resolve_dir(
     worktree: &str,
     project_root: Option<&str>,
     pane_dir: &str,
-    home: &Path,
+    home: Option<&Path>,
 ) -> String {
     match dir {
         Dir::Pane => pane_dir.to_owned(),
         Dir::Worktree => worktree.to_owned(),
         Dir::Project => project_root.unwrap_or(worktree).to_owned(),
         Dir::Path(path) => {
-            let path = chasm_config::expand_home(path, home);
+            // `~` without a home has no meaning, so the pane's directory stands.
+            let Some(path) = crate::paths::expand_tilde(path, home) else {
+                return pane_dir.to_owned();
+            };
             if path.is_absolute() {
                 path
             } else {
@@ -543,7 +544,7 @@ mod tests {
 
     #[test]
     fn dirs_resolve_against_the_pane_worktree_project_and_home() {
-        let home = Path::new("/home/me");
+        let home = Some(Path::new("/home/me"));
         let go = |dir: Dir, root| resolve_dir(&dir, "/w/tree", root, "/w/tree/sub", home);
         assert_eq!(go(Dir::Pane, None), "/w/tree/sub");
         assert_eq!(go(Dir::Worktree, Some("/w")), "/w/tree");

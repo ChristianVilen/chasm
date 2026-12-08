@@ -29,6 +29,7 @@ pub use model::SidebarModel;
 
 use crate::actions::focus::FocusOp;
 use crate::icons::{Icon, icon, status_icon};
+use crate::paths::tilde;
 use crate::style;
 use crate::style::Typed as _;
 use crate::titlebar;
@@ -2701,18 +2702,6 @@ pub fn status_dot(color: Rgba, ring: bool) -> Div {
         .rounded_full()
         .bg(color)
         .when(ring, |d| d.border_1().border_color(style::text()))
-}
-
-/// `path` with the home directory shown as `~`.
-pub fn tilde(path: &str) -> String {
-    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
-        return path.to_owned();
-    };
-    match std::path::Path::new(path).strip_prefix(home) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.to_owned(),
-    }
 }
 
 #[cfg(test)]

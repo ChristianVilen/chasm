@@ -3190,7 +3190,7 @@ impl Shell {
                     .text_ellipsis()
                     .ty(style::ty::CAPTION.mono())
                     .text_color(style::faint())
-                    .child(SharedString::from(sidebar::tilde(&path))),
+                    .child(SharedString::from(crate::paths::tilde(&path))),
             )
             .child(split::pane_button("popup-hide".into(), Icon::X, tip, true).on_click(hide));
         let body = match mounted {
@@ -3537,7 +3537,10 @@ impl Shell {
             .iter()
             .flat_map(|p| p.worktrees.iter().map(move |w| (p, w)))
             .find(|(p, w)| p.id == worktree.project && w.path == worktree.path)
-            .map_or_else(|| sidebar::tilde(&worktree.path), |(_, w)| w.label.clone());
+            .map_or_else(
+                || crate::paths::tilde(&worktree.path),
+                |(_, w)| w.label.clone(),
+            );
         let shell = worktree.clone();
         div()
             .flex_1()

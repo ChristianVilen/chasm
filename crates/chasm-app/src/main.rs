@@ -15,6 +15,7 @@ mod new_worktree;
 mod notifications;
 mod open_in;
 mod palette;
+mod paths;
 mod prefix;
 mod remove_worktree;
 mod resources;

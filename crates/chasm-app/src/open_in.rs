@@ -26,6 +26,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::paths::{expand_tilde, home_dir};
+
 /// Editors Chasm opens when nothing names one, with their app bundles.
 const DEFAULTS: &[(&str, &str)] = &[
     ("zed", "Zed"),
@@ -297,23 +299,18 @@ pub struct System {
 
 impl System {
     pub fn new() -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = home_dir();
         let mut path: Vec<PathBuf> = std::env::var_os("PATH")
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
-        path.extend(EXTRA_DIRS.iter().filter_map(|d| expand(d, home.as_deref())));
+        path.extend(
+            EXTRA_DIRS
+                .iter()
+                .filter_map(|d| expand_tilde(d, home.as_deref())),
+        );
         // A relative entry would depend on the app's working directory.
         path.retain(|d| d.is_absolute());
         Self { path, home }
-    }
-}
-
-/// `dir` with a leading `~/` taken from `home`; none without a home.
-fn expand(dir: &str, home: Option<&Path>) -> Option<PathBuf> {
-    match (dir.strip_prefix("~/"), home) {
-        (Some(rest), Some(home)) => Some(home.join(rest)),
-        (Some(_), None) => None,
-        (None, _) => Some(PathBuf::from(dir)),
     }
 }
 
@@ -326,7 +323,7 @@ fn is_executable(path: &Path) -> bool {
 impl Probe for System {
     fn executable(&self, name: &str) -> Option<PathBuf> {
         if name.contains('/') {
-            let path = expand(name, self.home.as_deref())?;
+            let path = expand_tilde(name, self.home.as_deref())?;
             return is_executable(&path).then_some(path);
         }
         self.path
@@ -338,7 +335,7 @@ impl Probe for System {
     fn app(&self, name: &str) -> Option<PathBuf> {
         APP_DIRS
             .iter()
-            .filter_map(|dir| expand(dir, self.home.as_deref()))
+            .filter_map(|dir| expand_tilde(dir, self.home.as_deref()))
             .map(|dir| dir.join(format!("{name}.app")))
             .find(|p| p.is_dir())
     }

@@ -854,7 +854,7 @@ impl Shell {
         let name = row.map_or("shell", |r| r.name()).to_owned();
         let path = row
             .and_then(|r| r.cwd.clone().or_else(|| Some(r.worktree.path.clone())))
-            .map(|p| sidebar::tilde(&p))
+            .map(|p| crate::paths::tilde(&p))
             .unwrap_or_default();
         let tag = row.and_then(|r| sidebar::shell_tag(&r.lifecycle));
         let lead = div()
@@ -909,13 +909,13 @@ impl Shell {
                 Some(g) if g.path == g.worktree => {
                     format!(
                         "{} is gone, and so is its worktree. ↵ tries again",
-                        sidebar::tilde(&g.path)
+                        crate::paths::tilde(&g.path)
                     )
                 }
                 Some(g) => format!(
                     "{} is gone. ↵ opens a shell in {}",
-                    sidebar::tilde(&g.path),
-                    sidebar::tilde(&g.worktree)
+                    crate::paths::tilde(&g.path),
+                    crate::paths::tilde(&g.worktree)
                 ),
                 // Where chasmd starts it: the run's last reported directory.
                 // Without one it starts where the run did, which the row

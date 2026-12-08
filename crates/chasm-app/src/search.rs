@@ -160,7 +160,7 @@ pub fn place(model: &SidebarModel, cwd: Option<&str>) -> String {
                 None => format!("{project} › {branch}"),
             }
         }
-        None => sidebar::tilde(cwd),
+        None => crate::paths::tilde(cwd),
     }
 }
 

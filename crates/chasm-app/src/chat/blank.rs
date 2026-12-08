@@ -23,7 +23,7 @@ impl ChatView {
         let location = match (&facts.project_name, &facts.worktree) {
             (Some(project), Some((_, Some(branch)))) => format!("{project} › {branch}"),
             (Some(project), _) => project.clone(),
-            (None, _) => crate::sidebar::tilde(&facts.cwd),
+            (None, _) => crate::paths::tilde(&facts.cwd),
         };
         let segments = CHOICES.into_iter().enumerate().map(|(i, h)| {
             let chosen = h == facts.harness;

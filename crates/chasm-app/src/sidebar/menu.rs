@@ -457,7 +457,7 @@ fn waiting_items<'a>(
 /// the app's own, so they don't wait for chasmd; its processes; remove it.
 pub fn worktree_menu(worktree: &WorktreeRef, main: bool) -> Vec<MenuItem<Pick>> {
     vec![
-        heading(super::tilde(&worktree.path)),
+        heading(crate::paths::tilde(&worktree.path)),
         item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
         item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
         item(

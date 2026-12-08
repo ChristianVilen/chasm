@@ -138,7 +138,7 @@ pub fn window_rows(
                 number: None,
                 title: group.label.clone(),
                 detail: project.name.clone(),
-                path: sidebar::tilde(&group.path),
+                path: crate::paths::tilde(&group.path),
                 current: here && tabs.is_empty(),
                 tabs: Some(tabs.len()),
                 pr: group.pr.clone(),
@@ -153,7 +153,7 @@ pub fn window_rows(
                     number: Some(tab.number),
                     title: tab.name,
                     detail: format!("{} › {}", project.name, group.label),
-                    path: sidebar::tilde(&group.path),
+                    path: crate::paths::tilde(&group.path),
                     current: here && tab.active,
                     tabs: None,
                     ..Row::default()
@@ -300,7 +300,7 @@ pub fn project_rows(
             .chain(rest.into_iter().map(|e| {
                 let section = e.root.as_deref().map_or_else(
                     || "Projects".to_owned(),
-                    |r| format!("In {}", sidebar::tilde(r)),
+                    |r| format!("In {}", crate::paths::tilde(r)),
                 );
                 (section, e)
             }));
@@ -318,7 +318,7 @@ pub fn project_rows(
             glyph: Some((Icon::Repo, style::faint())),
             title: entry.name.clone(),
             detail: entry.name.clone(),
-            path: sidebar::tilde(&entry.path),
+            path: crate::paths::tilde(&entry.path),
             tag: entry.tag(now_ms),
             live: entry.live > 0,
             ..Row::default()
@@ -337,7 +337,7 @@ pub fn project_rows(
                 glyph: Some((Icon::Branch, style::faint())),
                 title: w.label.clone(),
                 detail: entry.name.clone(),
-                path: sidebar::tilde(&w.path),
+                path: crate::paths::tilde(&w.path),
                 typed_only: true,
                 pr: w.pr.clone(),
                 ..Row::default()
@@ -352,7 +352,7 @@ pub fn project_rows(
         rows.push(Row {
             target: Target::OpenRepo(dir.clone()),
             glyph: Some((Icon::Folder, style::faint())),
-            title: sidebar::tilde(&dir),
+            title: crate::paths::tilde(&dir),
             // Matches what was typed, however it was written.
             detail: query.trim().to_owned(),
             tag: Some("use this path".into()),
@@ -362,14 +362,10 @@ pub fn project_rows(
     rows
 }
 
-/// `path` with a leading `~` for the home directory.
+/// `path` with a leading `~` for the home directory; as typed without one.
 fn expand(path: &str) -> PathBuf {
-    match (path.strip_prefix('~'), std::env::var_os("HOME")) {
-        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
-            PathBuf::from(home).join(rest.trim_start_matches('/'))
-        }
-        _ => PathBuf::from(path),
-    }
+    crate::paths::expand_tilde(path, crate::paths::home_dir().as_deref())
+        .unwrap_or_else(|| PathBuf::from(path))
 }
 
 /// The directory a query names, if it is a path to one.
@@ -468,7 +464,7 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
                 (row.detail.as_str(), both)
             });
             let total = words.iter().try_fold(0i32, |total, w| {
-                let typed = sidebar::tilde(w).to_lowercase();
+                let typed = crate::paths::tilde(w).to_lowercase();
                 let in_path = path.contains(typed.trim_end_matches('/')).then_some(PATH);
                 let by_project = project
                     .as_ref()

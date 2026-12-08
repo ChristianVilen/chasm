@@ -283,7 +283,7 @@ impl Table<'_> {
             .text_ellipsis_middle()
             .ty(style::ty::MICRO.mono())
             .text_color(style::faint())
-            .child(SharedString::from(sidebar::tilde(&g.path)));
+            .child(SharedString::from(crate::paths::tilde(&g.path)));
         [top, path]
     }
 
