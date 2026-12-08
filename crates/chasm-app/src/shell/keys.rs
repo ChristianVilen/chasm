@@ -179,6 +179,11 @@ impl Shell {
                     self.start_session_rename(session, cx);
                 }
             }
+            Cmd::CopyDebugInfo => {
+                if let Some(Selection::Agent(session)) = self.selected() {
+                    self.copy_debug_info(session, cx);
+                }
+            }
             Cmd::RemoveWorktree => {
                 if let Some(worktree) = self.selected_worktree() {
                     self.pending_sheet = Some(PendingSheet::Remove(worktree));

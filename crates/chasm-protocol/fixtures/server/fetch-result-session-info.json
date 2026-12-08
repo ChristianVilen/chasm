@@ -1,0 +1,46 @@
+{
+  "FetchResult": {
+    "req": 21,
+    "body": {
+      "Ok": {
+        "SessionInfo": {
+          "info": {
+            "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+            "title": "fix the login form",
+            "harness": "Claude",
+            "harness_version": "2.1.325",
+            "model": "claude-haiku-5-5",
+            "mode": "default",
+            "effort": null,
+            "project": "acme",
+            "worktree": "/work/acme__worktrees/login",
+            "branch": "feature/login",
+            "harness_session": "fedeaf18-f0c2-4c14-8aaa-5ce3f88da327",
+            "transcript": "/home/u/.claude/projects/-work-acme/fedeaf18-f0c2-4c14-8aaa-5ce3f88da327.jsonl",
+            "runs": [
+              {
+                "run": "2",
+                "current": true,
+                "pid": 4242,
+                "state": "running"
+              },
+              {
+                "run": "1",
+                "current": false,
+                "pid": null,
+                "state": "exited 0"
+              }
+            ],
+            "config_dir": "/home/u/.claude",
+            "channel": "dev",
+            "build": "abc1234",
+            "socket": "/tmp/chasm-501/dev/chasmd.sock",
+            "data_dir": "/home/u/.chasm/dev",
+            "daemon_log": "/home/u/.chasm/dev/chasmd.log",
+            "event_log": "/home/u/.chasm/dev/sessions/01JEB6Q8Z3M4N5P6Q7R8S9T0VW"
+          }
+        }
+      }
+    }
+  }
+}

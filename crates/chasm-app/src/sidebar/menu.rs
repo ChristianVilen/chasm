@@ -35,6 +35,8 @@ pub enum Pick {
     HandOver(SessionId, Harness),
     /// Edits the session's name in its pane's header.
     Rename(SessionId),
+    /// Copies what chasmd knows of the session for a bug report.
+    CopyDebugInfo(SessionId),
     /// Opens the menu's worktree elsewhere.
     OpenIn(OpenIn),
     /// Asks to remove the menu's worktree.
@@ -280,6 +282,15 @@ pub fn session_menu<Tz: TimeZone>(
     items.push(match unavailable {
         None => item("Rename", None, Some(Pick::Rename(id))),
         Some(why) => disabled("Rename", Some(why.into()), Pick::Rename(id)),
+    });
+    let copy = Pick::CopyDebugInfo(id);
+    items.push(match cx.can_act {
+        true => item("Copy debug info", None, Some(copy)),
+        false => disabled(
+            "Copy debug info",
+            Some("chasmd isn't available".into()),
+            copy,
+        ),
     });
     items.push(separator());
     items.push(heading(if row.snoozed() {
@@ -1215,6 +1226,7 @@ pub(crate) mod tests {
             items,
             [
                 "Rename",
+                "Copy debug info",
                 "In 3 hours (17:30)",
                 "This evening (19:00)",
                 "Tomorrow (Fri 9:00)",
@@ -1311,9 +1323,12 @@ pub(crate) mod tests {
             },
         ] {
             let items = session_menu(&idle, cx, &AgentProcess::default(), &now());
-            assert!(items.iter().all(|i| !i.enabled));
+            // Copying what chasmd knows waits for nothing but chasmd.
+            let copy = |i: &&MenuItem<Pick>| i.label == "Copy debug info";
+            assert!(items.iter().filter(|i| !copy(i)).all(|i| !i.enabled));
+            assert_eq!(items.iter().find(copy).unwrap().enabled, cx.can_act);
             // Disabled items stay items, not separators.
-            assert_eq!(shown(&items).len(), 9);
+            assert_eq!(shown(&items).len(), 10);
         }
     }
 

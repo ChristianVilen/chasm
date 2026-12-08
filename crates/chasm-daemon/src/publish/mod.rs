@@ -860,6 +860,30 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
+            what: FetchReq::SessionInfo { session },
+        } => {
+            // Reads git and the session's runs: off the connection's thread.
+            let (job_shared, job_conn) = (shared.clone(), conn.clone());
+            let spawned = std::thread::Builder::new()
+                .name("chasmd-session-info".into())
+                .spawn(move || {
+                    let body = crate::session_info::info(&job_shared, session).map(|info| {
+                        FetchBody::SessionInfo {
+                            info: Box::new(info),
+                        }
+                    });
+                    job_conn.push_global(ServerMsg::FetchResult { req, body });
+                });
+            if let Err(e) = spawned {
+                eprintln!("chasmd: cannot answer a session's info: {e}");
+                let body = Err(FetchError::Internal {
+                    message: e.to_string(),
+                });
+                conn.push_global(ServerMsg::FetchResult { req, body });
+            }
+        }
+        ClientMsg::Fetch {
+            req,
             what: what @ (FetchReq::Changes { .. } | FetchReq::ChangedFile { .. }),
         } => {
             // Reads git: on the changes pool, off the connection's thread.
@@ -931,6 +955,7 @@ fn handle(
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
                 | FetchReq::RewindPreview { .. }
+                | FetchReq::SessionInfo { .. }
                 | FetchReq::Changes { .. }
                 | FetchReq::ChangedFile { .. }
                 | FetchReq::FilesMoved { .. }
