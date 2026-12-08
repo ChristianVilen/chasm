@@ -801,7 +801,10 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
-            what: what @ (FetchReq::InspectWorktree { .. } | FetchReq::CleanupCandidates { .. }),
+            what:
+                what @ (FetchReq::InspectWorktree { .. }
+                | FetchReq::CleanupCandidates { .. }
+                | FetchReq::WorktreeSize { .. }),
         } => {
             // Hashes checkouts and walks history: on the pool every client
             // shares, unless the client left meanwhile.
@@ -813,6 +816,10 @@ fn handle(
                 let body = match &what {
                     FetchReq::CleanupCandidates { project } => {
                         Ok(crate::cleanup::candidates(&job_shared, project.as_ref()))
+                    }
+                    FetchReq::WorktreeSize { worktree, fresh } => {
+                        crate::cleanup::size(&job_shared, worktree, *fresh)
+                            .map(|size| FetchBody::WorktreeSize { size })
                     }
                     _ => crate::worktree::fetch(&job_shared, &what),
                 };
@@ -920,6 +927,7 @@ fn handle(
                 | FetchReq::Heartbeats { .. }
                 | FetchReq::InspectWorktree { .. }
                 | FetchReq::CleanupCandidates { .. }
+                | FetchReq::WorktreeSize { .. }
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
                 | FetchReq::RewindPreview { .. }

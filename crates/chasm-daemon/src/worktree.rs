@@ -1589,9 +1589,15 @@ fn steps(
 /// their rows are queued for the global actor. `None` if the catalog
 /// didn't answer in time.
 pub(crate) fn refresh(shared: &Shared, root: &Path) -> Option<Loaded> {
+    // What was measured of them may have changed too.
+    crate::cleanup::forget_sizes(shared, root);
     let (done, loaded) = mpsc::channel();
     shared.load(Load::waited(root, done));
-    loaded.recv_timeout(REFRESH_TIMEOUT).ok()
+    let loaded = loaded.recv_timeout(REFRESH_TIMEOUT).ok();
+    if let Some(Ok((row, _))) = &loaded {
+        crate::cleanup::forget_sizes(shared, Path::new(&row.root));
+    }
+    loaded
 }
 
 /// What concluding a run stored, for publishing.

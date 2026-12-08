@@ -798,6 +798,7 @@ impl SessionPub {
             | FetchReq::Heartbeats { .. }
             | FetchReq::InspectWorktree { .. }
             | FetchReq::CleanupCandidates { .. }
+            | FetchReq::WorktreeSize { .. }
             | FetchReq::RemovedWorktrees { .. }
             | FetchReq::PullRequests { .. }
             | FetchReq::RewindPreview { .. }

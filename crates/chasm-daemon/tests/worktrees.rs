@@ -1792,3 +1792,48 @@ fn a_command_that_replaced_its_shell_counts() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+fn size(app: &mut App, worktree: WorktreeRef, fresh: bool) -> chasm_protocol::WorktreeSize {
+    match app.fetch(FetchReq::WorktreeSize { worktree, fresh }) {
+        Ok(FetchBody::WorktreeSize { size }) => size,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A checkout's size counts its files and not what a link out of it
+/// points to, which is measured apart; it is kept until asked fresh.
+#[test]
+fn a_worktree_is_measured_apart_from_its_linked_folders() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("big", false)));
+    let (wt, worktree) = (fx.path("big"), fx.worktree("big"));
+    std::fs::write(wt.join("blob"), vec![1u8; 1 << 20]).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    std::fs::write(cache.path().join("artifact"), vec![2u8; 2 << 20]).unwrap();
+    std::os::unix::fs::symlink(cache.path(), wt.join("target")).unwrap();
+
+    let first = size(&mut app, worktree.clone(), false);
+    assert!(!first.partial);
+    assert!(first.bytes >= 1 << 20 && first.bytes < 2 << 20, "{first:?}");
+    assert_eq!(first.linked.len(), 1, "{first:?}");
+    assert_eq!(first.linked[0].links, ["target"]);
+    assert!(first.linked[0].bytes >= 2 << 20, "{first:?}");
+
+    std::fs::write(wt.join("blob2"), vec![1u8; 1 << 20]).unwrap();
+    assert_eq!(size(&mut app, worktree.clone(), false), first, "kept");
+    let fresh = size(&mut app, worktree.clone(), true);
+    assert!(fresh.bytes >= first.bytes + (1 << 20), "{fresh:?}");
+
+    let elsewhere = WorktreeRef {
+        project: worktree.project.clone(),
+        path: cache.path().to_str().unwrap().into(),
+    };
+    assert_eq!(
+        app.fetch(FetchReq::WorktreeSize {
+            worktree: elsewhere,
+            fresh: false
+        }),
+        Err(chasm_protocol::FetchError::NotFound {})
+    );
+}

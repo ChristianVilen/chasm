@@ -37,6 +37,7 @@ pub mod panes;
 pub mod pr;
 pub mod procs;
 pub mod remove;
+pub mod size;
 pub mod snapshot;
 pub mod trash;
 

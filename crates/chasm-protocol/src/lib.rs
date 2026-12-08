@@ -117,5 +117,5 @@ pub use topic::*;
 /// ports jobs listen on and the removed worktrees strays work in, version
 /// 37 stopping a job, version 38 the policy a worktree's removal is
 /// checked by and cleanup's candidates, version 39 which processes
-/// outside chasm the sidebar lists.
-pub const PROTOCOL: u16 = 39;
+/// outside chasm the sidebar lists, version 40 a worktree's size.
+pub const PROTOCOL: u16 = 40;

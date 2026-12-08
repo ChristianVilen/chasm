@@ -166,6 +166,8 @@ pub struct Shared {
     /// Where worktree inspections run, for every client: two at a time,
     /// as each hashes a checkout's files.
     pub(crate) inspections: Arc<changes::Pool>,
+    /// Checkout sizes measured lately, by checkout.
+    pub(crate) sizes: Mutex<cleanup::Sizes>,
     /// The worktrees clients wait on for their files to change.
     pub(crate) watches: Arc<watch::Watches>,
 }
@@ -298,6 +300,7 @@ impl Daemon {
             continue_pace: auto_continue::Pace::default(),
             changes: Arc::default(),
             inspections: Arc::new(changes::Pool::new(2, "chasmd-inspect")),
+            sizes: Mutex::default(),
             watches: Arc::default(),
         });
         let publisher =

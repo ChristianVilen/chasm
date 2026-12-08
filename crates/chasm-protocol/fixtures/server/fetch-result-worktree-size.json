@@ -1,0 +1,28 @@
+{
+  "FetchResult": {
+    "req": 13,
+    "body": {
+      "Ok": {
+        "WorktreeSize": {
+          "size": {
+            "bytes": 3221225472,
+            "partial": true,
+            "linked": [
+              {
+                "links": ["target"],
+                "target": "/Users/me/Library/Caches/mbx/targets/feature",
+                "bytes": 9900000000
+              },
+              {
+                "links": ["history", "notes"],
+                "target": "/Users/me/code/chasm/history",
+                "bytes": 81920,
+                "partial": true
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "Fetch": {
+    "req": 13,
+    "what": {
+      "WorktreeSize": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/feature"
+        },
+        "fresh": true
+      }
+    }
+  }
+}

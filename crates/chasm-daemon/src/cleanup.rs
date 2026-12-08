@@ -3,13 +3,14 @@
 //! candidates cleanup lists, read by a light pass that hashes nothing and
 //! scans no process.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chasm_model::ActionId;
 use chasm_protocol::{
-    CleanupCandidate, CleanupReason, FetchBody, Hold, MergeEvidence, ProjectId, WorktreeAgent,
-    WorktreeAgentState, WorktreeRef, WorktreeTerminal,
+    CleanupCandidate, CleanupReason, FetchBody, FetchError, Hold, LinkedFolder, MergeEvidence,
+    ProjectId, WorktreeAgent, WorktreeAgentState, WorktreeRef, WorktreeSize, WorktreeTerminal,
 };
 use chasm_run::run_dir;
 
@@ -406,6 +407,91 @@ fn light(
     row.agents = chasm.agents.len() as u32;
     row.terminals = chasm.terminals.len() as u32;
     Ok(())
+}
+
+/// How long a measured size is answered again without a walk.
+const SIZE_KEPT: Duration = Duration::from_secs(5 * 60);
+
+/// Checkout sizes measured lately.
+#[derive(Default)]
+pub(crate) struct Sizes {
+    /// By project and checkout: the project's root, and when.
+    kept: HashMap<(ProjectId, PathBuf), (PathBuf, Instant, WorktreeSize)>,
+    /// Bumped as a project's worktrees are read again, by its root: a
+    /// walk that saw an older one isn't kept.
+    generations: HashMap<PathBuf, u64>,
+}
+
+/// Forgets the sizes of the worktrees of the project at `root`, which
+/// changed or may have.
+pub(crate) fn forget_sizes(shared: &Shared, root: &Path) {
+    let mut sizes = shared.sizes.lock().unwrap();
+    sizes.kept.retain(|_, (r, _, _)| r != root);
+    *sizes.generations.entry(root.to_path_buf()).or_default() += 1;
+}
+
+/// What `worktree`'s checkout takes on disk, measured unless measured in
+/// the last five minutes and not `fresh`. Only a checkout git lists is
+/// measured, never the repository's own directory.
+pub(crate) fn size(
+    shared: &Shared,
+    worktree: &WorktreeRef,
+    fresh: bool,
+) -> Result<WorktreeSize, FetchError> {
+    let internal = |message: String| FetchError::Internal { message };
+    let key = (worktree.project.clone(), PathBuf::from(&worktree.path));
+    if !fresh {
+        let mut sizes = shared.sizes.lock().unwrap();
+        sizes.kept.retain(|_, (_, at, _)| at.elapsed() < SIZE_KEPT);
+        let kept = sizes.kept.get(&key).map(|(_, _, size)| size.clone());
+        drop(sizes);
+        // One measured as an operation ended may be of a checkout gone.
+        if let Some(size) = kept.filter(|_| key.1.is_dir()) {
+            return Ok(size);
+        }
+    }
+    let project = crate::worktree::project_of(shared, &worktree.project)
+        .map_err(internal)?
+        .ok_or(FetchError::NotFound {})?;
+    let generation = |shared: &Shared| {
+        let sizes = shared.sizes.lock().unwrap();
+        sizes.generations.get(&project.root).copied().unwrap_or(0)
+    };
+    let before = generation(shared);
+    let tools = crate::worktree::tools().map_err(internal)?;
+    let listed =
+        chasm_catalog::list_worktrees(&tools, &project).map_err(|e| internal(e.to_string()))?;
+    let checkout = |w: &chasm_catalog::Worktree| w.path == key.1 && !w.bare && w.prunable.is_none();
+    if !listed.iter().any(checkout) {
+        return Err(FetchError::NotFound {});
+    }
+    let measured = chasm_worktree::size::measure(
+        &key.1,
+        &project.git_dir,
+        chasm_worktree::size::Budget::DEFAULT,
+    )
+    .map_err(internal)?;
+    let size = WorktreeSize {
+        bytes: measured.checkout.bytes,
+        partial: measured.checkout.partial,
+        linked: measured
+            .linked
+            .into_iter()
+            .map(|l| LinkedFolder {
+                links: l.links.iter().map(|p| p.display().to_string()).collect(),
+                target: l.target.display().to_string(),
+                bytes: l.size.bytes,
+                partial: l.size.partial,
+            })
+            .collect(),
+    };
+    let mut sizes = shared.sizes.lock().unwrap();
+    if sizes.generations.get(&project.root).copied().unwrap_or(0) == before {
+        sizes
+            .kept
+            .insert(key, (project.root, Instant::now(), size.clone()));
+    }
+    Ok(size)
 }
 
 #[cfg(test)]

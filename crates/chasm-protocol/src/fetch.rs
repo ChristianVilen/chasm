@@ -79,6 +79,14 @@ pub enum FetchReq {
     /// with why it could go and, for those with a reason, what holds it
     /// by a light pass that hashes nothing and scans no process.
     CleanupCandidates { project: Option<ProjectId> },
+    /// What `worktree`'s checkout takes on disk, and its linked folders.
+    /// An answer is kept for five minutes unless `fresh`, and until the
+    /// project's worktrees change.
+    WorktreeSize {
+        worktree: WorktreeRef,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
+    },
     /// The project's snapshots of removed worktrees, newest first. Expired
     /// ones are deleted first.
     RemovedWorktrees { project: ProjectId },
@@ -195,6 +203,9 @@ pub enum FetchBody {
         /// missing.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         failed: Vec<(ProjectId, String)>,
+    },
+    WorktreeSize {
+        size: WorktreeSize,
     },
     RemovedWorktrees {
         snapshots: Vec<RemovedWorktree>,
@@ -628,6 +639,35 @@ pub enum CleanupReason {
     RemoteGone,
     /// Nothing happened in it for `worktree.cleanup.idle_after`.
     Idle,
+}
+
+/// What a worktree's checkout takes on disk: allocated blocks on its file
+/// system, symlinks not followed. About: separate checkouts' hard links
+/// and clones of one file are each counted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeSize {
+    pub bytes: u64,
+    /// The walk stopped at its budget, or couldn't read part of the
+    /// checkout: there is more than `bytes`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// Top-level symlinks resolving outside the checkout. Removing it
+    /// deletes the links and frees none of this.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<LinkedFolder>,
+}
+
+/// Where top-level symlinks of a checkout resolve outside it, measured
+/// once; never git's own directory or the checkout again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedFolder {
+    /// The links' names in the checkout.
+    pub links: Vec<String>,
+    /// Where they resolve to.
+    pub target: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 /// A worktree cleanup lists.
