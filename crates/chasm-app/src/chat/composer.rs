@@ -153,6 +153,13 @@ impl Completing {
     }
 }
 
+/// The composer's padding above and below its text, and the rows it
+/// shows at least, in design pixels: the editor's, and the preview an
+/// inactive pane draws in its place, which takes its exact height.
+const PAD_TOP: f32 = 11.;
+const PAD_BOTTOM: f32 = 4.;
+const MIN_ROWS: usize = 2;
+
 /// The dark prototype's composer text.
 fn editor_style() -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
@@ -161,12 +168,12 @@ fn editor_style() -> EditorStyle {
         font_size: style::ty::BODY.design_size(),
         line_height: style::ty::BODY.design_line(),
         padding_x: px(14.),
-        padding_top: px(11.),
-        padding_bottom: px(4.),
+        padding_top: px(PAD_TOP),
+        padding_bottom: px(PAD_BOTTOM),
         text: style::text().into(),
         heading: style::text().into(),
         caret: style::accent().into(),
-        grow_rows: Some((2, 12)),
+        grow_rows: Some((MIN_ROWS, 12)),
         ..palette.editor_style()
     }
 }
@@ -1131,7 +1138,7 @@ impl ChatView {
         let placeholder = (empty && draft.is_none_or(|d| d.text().is_empty())).then(|| {
             div()
                 .absolute()
-                .top(style::r(11.))
+                .top(style::r(PAD_TOP))
                 .left(style::space::S14)
                 .ty(style::ty::BODY)
                 .text_color(style::faint())
@@ -1311,10 +1318,11 @@ impl ChatView {
             send_button("send", "Send", Some("↵"), false, Press::Idle)
         };
         let body = div()
-            .h(style::r(58.))
-            .pt(style::r(11.))
+            .h(style::r(
+                PAD_TOP + MIN_ROWS as f32 * (style::ty::BODY.design_line() / px(1.)) + PAD_BOTTOM,
+            ))
+            .pt(style::r(PAD_TOP))
             .px(style::space::S14)
-            .pb(style::space::S4)
             .overflow_hidden()
             .ty(style::ty::BODY)
             .text_color(if draft.is_some() {
