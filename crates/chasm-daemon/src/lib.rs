@@ -72,6 +72,7 @@ pub mod source;
 pub mod spool;
 pub mod stop;
 pub mod terminal;
+pub mod titles;
 mod watch;
 pub mod worktree;
 
@@ -301,6 +302,9 @@ impl Daemon {
             .engine
             .set_scheduler(scheduler::spawn(Arc::downgrade(&shared)));
         let _ = shared.stops.set(stop::spawn(Arc::downgrade(&shared)));
+        shared
+            .engine
+            .set_titles(titles::spawn(Arc::downgrade(&shared)));
         Ok(Self {
             shared,
             socket,

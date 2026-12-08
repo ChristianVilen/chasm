@@ -202,6 +202,8 @@ pub struct Engine {
     /// Where actors report their sessions' facts.
     global: OnceLock<Sender<GlobalMsg>>,
     scheduler: OnceLock<Sender<Poke>>,
+    /// Where sessions are offered a generated title ([`crate::titles`]).
+    titles: OnceLock<Sender<String>>,
     /// The commands listed for sessions whose agents haven't reported them.
     slash: Arc<crate::slash::Slash>,
     /// The side questions asked of sessions.
@@ -244,6 +246,7 @@ impl Engine {
             projection_epoch,
             global: OnceLock::new(),
             scheduler: OnceLock::new(),
+            titles: OnceLock::new(),
             slash: Arc::default(),
             asides: Arc::default(),
         }))
@@ -260,6 +263,17 @@ impl Engine {
 
     pub fn set_scheduler(&self, scheduler: Sender<Poke>) {
         let _ = self.scheduler.set(scheduler);
+    }
+
+    pub fn set_titles(&self, titles: Sender<String>) {
+        let _ = self.titles.set(titles);
+    }
+
+    /// Offers `session` a generated title ([`crate::titles`]).
+    pub fn offer_title(&self, session: &str) {
+        if let Some(titles) = self.titles.get() {
+            let _ = titles.send(session.to_owned());
+        }
     }
 
     /// Has the scheduler look at `session`'s prompts.
@@ -713,6 +727,8 @@ struct Actor {
     settle_until: Option<Instant>,
     /// What the session's rewinds keep of its evidence, once loaded.
     cuts: crate::rewind::Cuts,
+    /// It was offered a generated title ([`crate::titles`]).
+    title_offered: bool,
 }
 
 impl Actor {
@@ -738,6 +754,7 @@ impl Actor {
             observer: None,
             settle_until: None,
             cuts: Default::default(),
+            title_offered: false,
         }
     }
 
@@ -882,6 +899,10 @@ impl Actor {
             // the next step, a request's answer a restart.
             self.sched = Some(sched);
             self.engine.poke(&self.session);
+        }
+        if !self.title_offered && crate::titles::wanted(live, crate::now_ms()) {
+            self.title_offered = true;
+            self.engine.offer_title(&self.session);
         }
         let at_ms = self.io.as_ref().map_or(0, |io| io.last_ms);
         if let Some(facts) = self.publish.facts(live, at_ms, db)

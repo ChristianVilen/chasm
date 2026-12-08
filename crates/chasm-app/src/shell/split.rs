@@ -685,11 +685,21 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.traversal = None;
-        self.commit_rename(cx);
         let selected = self
             .tab
             .as_ref()
             .is_some_and(|t| t.window.id == window && t.window.selected == pane);
+        // A click in the selected pane leaves its session's rename to its
+        // editor, which a click in it places the caret in and losing focus
+        // commits.
+        if !(selected
+            && self
+                .renaming
+                .as_ref()
+                .is_some_and(|r| r.session().is_some()))
+        {
+            self.commit_rename(cx);
+        }
         // Picked already, or on its way: it isn't asked for again.
         let picking = self.ops.selecting_pane(worktree) == Some((window, pane));
         if selected && (picking || !self.ops.busy(worktree)) {
@@ -1197,7 +1207,12 @@ impl Shell {
                     .line_height(style::height::H26)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::strong())
-                    .child(SharedString::from(title)),
+                    .map(
+                        |d| match self.renaming.as_ref().filter(|r| r.session() == Some(id)) {
+                            Some(renaming) => d.child(self.rename_editor(renaming, cx)),
+                            None => d.child(SharedString::from(title)),
+                        },
+                    ),
             )
             .children((!can_act).then(read_only))
             .child(self.controls(at, None, cx));

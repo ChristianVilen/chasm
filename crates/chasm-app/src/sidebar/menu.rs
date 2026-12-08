@@ -33,6 +33,8 @@ pub enum Pick {
     Show(SessionId),
     /// Hands the session over to an agent of that harness.
     HandOver(SessionId, Harness),
+    /// Edits the session's name in its pane's header.
+    Rename(SessionId),
     /// Opens the menu's worktree elsewhere.
     OpenIn(OpenIn),
     /// Asks to remove the menu's worktree.
@@ -212,8 +214,8 @@ fn separator() -> MenuItem<Pick> {
     item("", None, None)
 }
 
-/// An agent's menu: mark its finished turn read or unread, snoozes,
-/// wake while snoozed, and settle.
+/// An agent's menu: mark its finished turn read or unread, rename,
+/// snoozes, wake while snoozed, and settle.
 pub fn session_menu<Tz: TimeZone>(
     row: &AgentRow,
     cx: MenuCtx,
@@ -237,6 +239,11 @@ pub fn session_menu<Tz: TimeZone>(
             items.push(separator());
         }
     }
+    items.push(match unavailable {
+        None => item("Rename", None, Some(Pick::Rename(id))),
+        Some(why) => disabled("Rename", Some(why.into()), Pick::Rename(id)),
+    });
+    items.push(separator());
     items.push(heading(if row.snoozed() {
         "Snooze again until"
     } else {
@@ -931,6 +938,7 @@ pub(crate) mod tests {
         assert_eq!(
             items,
             [
+                "Rename",
                 "In 3 hours (17:30)",
                 "This evening (19:00)",
                 "Tomorrow (Fri 9:00)",
@@ -947,7 +955,11 @@ pub(crate) mod tests {
             ..row(SessionStatus::Idle {})
         };
         let items = session_menu(&snoozed, ctx(), &now());
-        assert_eq!(items[0].label.as_ref(), "Snooze again until");
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label.as_ref() == "Snooze again until")
+        );
         assert!(shown(&items).contains(&"Wake".to_owned()));
         let wake = items.iter().find(|i| i.label.as_ref() == "Wake").unwrap();
         assert_eq!(wake.action, Some(Pick::Act(snoozed.id, FocusOp::Wake)));
@@ -1023,7 +1035,7 @@ pub(crate) mod tests {
             let items = session_menu(&idle, cx, &now());
             assert!(items.iter().all(|i| !i.enabled));
             // Disabled items stay items, not separators.
-            assert_eq!(shown(&items).len(), 7);
+            assert_eq!(shown(&items).len(), 8);
         }
     }
 

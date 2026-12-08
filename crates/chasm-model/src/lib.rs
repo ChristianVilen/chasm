@@ -69,6 +69,7 @@ mod live;
 mod model_name;
 pub mod reducer;
 mod spool;
+mod title;
 
 use serde::{Deserialize, Serialize};
 
@@ -80,6 +81,7 @@ pub use item::*;
 pub use live::*;
 pub use model_name::*;
 pub use spool::*;
+pub use title::*;
 
 /// A point in a session's history, such as where a resume or fork starts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

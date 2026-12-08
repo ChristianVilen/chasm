@@ -171,6 +171,9 @@ enum Command {
     },
     /// Mark the session's latest, completed turn unseen again
     MarkUnread { session: SessionId },
+    /// Name the session TITLE, over every other title it has; a blank
+    /// TITLE drops the name
+    RenameSession { session: SessionId, title: String },
     /// Ask a side question: answered in a read-only fork of the session,
     /// outside its transcript and context, and shown in its live state
     AskAside {
@@ -541,6 +544,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             }),
         },
         Command::MarkUnread { session } => Action::MarkUnread { session },
+        Command::RenameSession { session, title } => Action::RenameSession { session, title },
         Command::AskAside { session, question } => Action::AskAside { session, question },
         Command::CloseAside { session } => Action::CloseAside { session },
         Command::UndoAside { session } => Action::UndoAside { session },

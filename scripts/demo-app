@@ -73,6 +73,12 @@ still; live dates the sessions relative to now and lets time run.
           Setting one up takes ready; missing and old apply when a set-up
           DIR starts again.
 
+A lab session's generated title (titles.generate) comes from a fake
+`claude -p`: the first line of DIR/fake/title, written before the
+session's first turn ends. Without that file the call fails and the
+session keeps the title its first prompt gives it. The showcase
+generates none.
+
 History lists past sessions written into the fixture: Claude's, Pi's and
 Codex's, over six weeks in acme, beacon and a scratch directory outside
 them. It reads no store of the user's. Two of them consult-llm started,
@@ -1225,6 +1231,8 @@ if [[ "$scenario" == showcase ]]; then
   export CHASM_PI_BIN="$fixture/agents/pi" CHASM_DEMO_AGY=ready
   export CLAUDE_CONFIG_DIR="$HOME/.claude" CODEX_HOME="$HOME/.codex"
   export PI_CODING_AGENT_DIR="$HOME/.pi/agent" CHASM_AGY_STORE="$HOME/.agy"
+  # Its sessions keep the titles their prompts give them.
+  export CHASM_TITLE_BIN=""
   if [[ -f "$fixture/demo.env" ]]; then
     "$bin/chasm" ctl start >/dev/null
   else
@@ -1243,6 +1251,13 @@ if [[ "$scenario" == showcase ]]; then
 fi
 
 export CHASM_CLAUDE_BIN="$fixture/claude"
+# Stands for `claude -p` asked for a session's title (see usage).
+export CHASM_TITLE_BIN="$fixture/title"
+mkdir -p "$fake"
+printf '%s\n' '#!/usr/bin/env bash' 'cat >/dev/null' \
+  "[[ -s $(printf %q "$fake/title") ]] || { echo 'no demo title' >&2; exit 1; }" \
+  "head -n 1 $(printf %q "$fake/title")" >"$CHASM_TITLE_BIN"
+chmod +x "$CHASM_TITLE_BIN"
 # chasmd runs agy's agents with Claude's driver and fake claude.
 export CHASM_DEMO_AGY="${CHASM_DEMO_AGY:-ready}"
 # Where fake-claude would keep transcripts, away from the real ones.

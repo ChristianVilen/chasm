@@ -181,12 +181,41 @@ struct Ensuring {
 
 /// A tab being renamed in the strip.
 struct Renaming {
-    worktree: WorktreeRef,
-    window: WindowId,
+    target: RenameTarget,
     editor: Entity<Editor>,
     /// The name the editor opened with.
     initial: String,
     _blur: Subscription,
+}
+
+/// What a [`Renaming`] names.
+#[derive(Clone, Debug, PartialEq)]
+enum RenameTarget {
+    /// A window's tab, in the tab strip.
+    Tab {
+        worktree: WorktreeRef,
+        window: WindowId,
+    },
+    /// A session, in its pane's header.
+    Session(SessionId),
+}
+
+impl Renaming {
+    /// The tab it renames, if it renames one.
+    fn tab(&self) -> Option<(&WorktreeRef, WindowId)> {
+        match &self.target {
+            RenameTarget::Tab { worktree, window } => Some((worktree, *window)),
+            RenameTarget::Session(_) => None,
+        }
+    }
+
+    /// The session it renames, if it renames one.
+    fn session(&self) -> Option<SessionId> {
+        match self.target {
+            RenameTarget::Session(session) => Some(session),
+            RenameTarget::Tab { .. } => None,
+        }
+    }
 }
 
 /// A sheet a menu asked for.
@@ -308,6 +337,9 @@ pub struct Shell {
     /// A sheet a menu asked for, opened at the next render, which has the
     /// window.
     pending_sheet: Option<PendingSheet>,
+    /// A session to rename once its pane's header renders, which holds
+    /// the editor: focus given to an editor not yet drawn is lost.
+    pending_rename: Option<SessionId>,
     chooser: Option<keys::Open>,
     /// History, shown in the main area over what's selected.
     history: Option<keys::OpenHistory>,
@@ -513,6 +545,7 @@ impl Shell {
             interaction: Interaction::default(),
             sheet: None,
             pending_sheet: None,
+            pending_rename: None,
             chooser: None,
             history: None,
             changes: None,
@@ -868,10 +901,12 @@ impl Shell {
         }
         self.text_size = text_size;
         // A renamed tab that went away takes its editor with it.
-        let renamed_gone = self.renaming.as_ref().is_some_and(|r| {
-            view.layouts
-                .get(&r.worktree)
-                .is_none_or(|l| l.window(r.window).is_none())
+        let renamed_gone = self.renaming.as_ref().is_some_and(|r| match &r.target {
+            RenameTarget::Tab { worktree, window } => view
+                .layouts
+                .get(worktree)
+                .is_none_or(|l| l.window(*window).is_none()),
+            RenameTarget::Session(session) => self.model.agent(*session).is_none(),
         });
         // Only chasmd moving on, not a pick of the app's showing or
         // giving way, takes the main area back from a loose selection.
@@ -893,8 +928,10 @@ impl Shell {
         }
         if left {
             // A rename keeps what was typed; a popup goes with its
-            // worktree.
+            // worktree. A session's rename waiting for this move waits on.
+            let pending = self.pending_rename;
             self.commit_rename(cx);
+            self.pending_rename = pending;
             if self
                 .popup
                 .as_ref()
@@ -1142,7 +1179,7 @@ impl Shell {
         if self
             .renaming
             .as_ref()
-            .is_some_and(|r| event != TabEvent::Rename(r.window))
+            .is_some_and(|r| r.tab().is_none_or(|(_, w)| event != TabEvent::Rename(w)))
         {
             self.commit_rename(cx);
         }
@@ -1212,8 +1249,10 @@ impl Shell {
         // Clicking elsewhere keeps the name typed so far.
         let blur = cx.on_blur(&handle, window, |this, _, cx| this.commit_rename(cx));
         self.renaming = Some(Renaming {
-            worktree,
-            window: id,
+            target: RenameTarget::Tab {
+                worktree,
+                window: id,
+            },
             editor,
             initial: name,
             _blur: blur,
@@ -1223,20 +1262,36 @@ impl Shell {
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        self.pending_rename = None;
         let Some(renaming) = self.renaming.take() else {
             return;
         };
         let text = renaming.editor.read(cx).text().trim().to_owned();
+        self.focus_selected = true;
+        cx.notify();
+        let (worktree, window) = match renaming.target {
+            RenameTarget::Tab { worktree, window } => (worktree, window),
+            RenameTarget::Session(session) => {
+                // An untouched name stays as it is; clearing it gives the
+                // session its other title back.
+                if text != renaming.initial.trim() && self.hub.read(cx).state().can_act() {
+                    let action = Action::RenameSession {
+                        session,
+                        title: text,
+                    };
+                    self.hub.update(cx, |hub, _| hub.act(action));
+                }
+                return;
+            }
+        };
         let name = match self.hub.read(cx).view(&self.workspace) {
             Some((View::Workspace(view), _)) => view
                 .layouts
-                .get(&renaming.worktree)
-                .and_then(|l| l.window(renaming.window))
+                .get(&worktree)
+                .and_then(|l| l.window(window))
                 .map(|w| w.name.clone()),
             _ => None,
         };
-        self.focus_selected = true;
-        cx.notify();
         // An untouched name stays as it is, automatic or not, whatever
         // changed it meanwhile. Clearing it goes back to the automatic one.
         let Some(name) = name else {
@@ -1248,12 +1303,80 @@ impl Shell {
         }
         self.layout(
             LayoutAction::RenameTab {
-                target: workspace::target(&renaming.worktree),
-                window: renaming.window,
+                target: workspace::target(&worktree),
+                window,
                 name: next,
             },
             cx,
         );
+    }
+
+    /// Opens the editor that renames `session` in its pane's header,
+    /// showing it first.
+    fn start_session_rename(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act()
+            || self.popup.is_some()
+            || self.sheet.is_some()
+            || self.chooser.is_some()
+        {
+            return;
+        }
+        if self.model.agent(session).is_none() {
+            return;
+        }
+        self.show(Selection::Agent(session), cx);
+        self.pending_rename = Some(session);
+        cx.notify();
+    }
+
+    /// Opens the editor a rename waits with, once its session shows.
+    fn open_pending_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.pending_rename else {
+            return;
+        };
+        if self.selected() != Some(Selection::Agent(session)) || self.selected_chat().is_none() {
+            return;
+        }
+        self.pending_rename = None;
+        let Some(agent) = self.model.agent(session) else {
+            return;
+        };
+        // An untitled session's placeholder isn't a name to edit.
+        let name = if agent.titled {
+            agent.title.clone()
+        } else {
+            String::new()
+        };
+        if self.changes_maximised() {
+            // The changes panel would cover the header.
+            self.maximise_changes(Some(false), window, cx);
+        }
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(&name, cx);
+            editor.set_markdown(false, cx);
+            chasm_ui::theme::follow_zoom(&mut editor, |_| header_rename_style(), cx);
+            editor.select_range(0..name.len(), cx);
+            editor
+        });
+        let handle = editor.read(cx).focus_handle(cx);
+        let blur = cx.on_blur(&handle, window, |this, _, cx| this.commit_rename(cx));
+        self.renaming = Some(Renaming {
+            target: RenameTarget::Session(session),
+            editor,
+            initial: name,
+            _blur: blur,
+        });
+        window.focus(&handle, cx);
+    }
+
+    /// The editor of `renaming`, taking its keys.
+    fn rename_editor(&self, renaming: &Renaming, cx: &Context<Self>) -> AnyElement {
+        div()
+            .key_context(tabs::RENAME_CONTEXT)
+            .on_action(cx.listener(|this, _: &CommitRename, _, cx| this.commit_rename(cx)))
+            .on_action(cx.listener(|this, _: &CancelRename, _, cx| this.cancel_rename(cx)))
+            .child(renaming.editor.clone())
+            .into_any_element()
     }
 
     fn cancel_rename(&mut self, cx: &mut Context<Self>) {
@@ -1549,6 +1672,7 @@ impl Shell {
                         menu::Pick::Act(session, op) => this.focus_act(session, op, cx),
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),
+                        menu::Pick::Rename(session) => this.start_session_rename(session, cx),
                         menu::Pick::OpenIn(how) => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
                                 this.open_worktree(&worktree.path, how, cx);
@@ -2965,16 +3089,8 @@ impl Shell {
         let renaming = self
             .renaming
             .as_ref()
-            .filter(|r| r.worktree == *worktree)
-            .map(|r| {
-                let editor = div()
-                    .key_context(tabs::RENAME_CONTEXT)
-                    .on_action(cx.listener(|this, _: &CommitRename, _, cx| this.commit_rename(cx)))
-                    .on_action(cx.listener(|this, _: &CancelRename, _, cx| this.cancel_rename(cx)))
-                    .child(r.editor.clone())
-                    .into_any_element();
-                (r.window, editor)
-            });
+            .and_then(|r| r.tab().filter(|(w, _)| *w == worktree).map(|t| (r, t.1)))
+            .map(|(r, window)| (window, self.rename_editor(r, cx)));
         let popup = self
             .model
             .popup(worktree)
@@ -3118,11 +3234,26 @@ fn strip(
 
 /// The tab name editor's look: the tab's own text size, no padding.
 fn rename_style() -> chasm_editor::EditorStyle {
+    rename_style_of(style::ty::LABEL)
+}
+
+/// A session's name being edited in its pane's header, as the header
+/// sets its title.
+fn header_rename_style() -> chasm_editor::EditorStyle {
+    chasm_editor::EditorStyle {
+        line_height: style::design_px(style::height::H26),
+        text: style::strong().into(),
+        heading: style::strong().into(),
+        ..rename_style_of(style::ty::TITLE)
+    }
+}
+
+fn rename_style_of(ty: style::ty::Type) -> chasm_editor::EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     chasm_editor::EditorStyle {
         font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: style::ty::LABEL.design_size(),
-        line_height: style::ty::LABEL.design_line(),
+        font_size: ty.design_size(),
+        line_height: ty.design_line(),
         padding_x: px(0.),
         padding_top: px(0.),
         padding_bottom: px(0.),
@@ -3194,6 +3325,7 @@ struct PaneStamp {
     fullscreen: bool,
     history: Option<EntityId>,
     changes: Option<EntityId>,
+    renaming: Option<EntityId>,
 }
 
 impl Shell {
@@ -3219,6 +3351,7 @@ impl Shell {
             fullscreen: self.fullscreen,
             history: self.history.as_ref().map(|h| h.view.entity_id()),
             changes: self.shown_changes().map(|v| v.entity_id()),
+            renaming: self.renaming.as_ref().map(|r| r.editor.entity_id()),
         }
     }
 
@@ -3245,6 +3378,8 @@ impl Shell {
         {
             window.focus(&handle, cx);
         }
+        // After the menu's focus came back, which the rename takes over.
+        self.open_pending_rename(window, cx);
         self.focus_selection(window, cx);
         let selected = self.selected();
         let state = self.hub.read(cx).state();

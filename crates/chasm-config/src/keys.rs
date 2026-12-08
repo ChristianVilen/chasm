@@ -168,6 +168,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "search",
     "open-in-editor",
     "remove-worktree",
+    "rename-session",
     "toggle-focus",
     "toggle-changes",
     "maximise-changes",

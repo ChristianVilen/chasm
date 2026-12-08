@@ -80,6 +80,7 @@ pub struct Config {
     pub agents: Agents,
     pub power: Power,
     pub history: History,
+    pub titles: Titles,
     /// `keys`: key bindings over the built-in ones.
     pub keys: Keys,
     /// `popups`: named commands a key can run over the window.
@@ -229,6 +230,33 @@ impl Default for Agents {
     }
 }
 
+/// `titles`: how chasm names a session its agent named nothing. Such a
+/// session goes by its first prompt read as plain text, then, once its
+/// first turn has finished, by a short title a model gives it. A name the
+/// agent gives it, or one the user gives it with Rename, stands over
+/// both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Titles {
+    /// `titles.generate`: whether chasmd asks a model for a session's title
+    /// after its first turn. It runs `claude -p` once per session, in a
+    /// directory of chasmd's own, with no tools and keeping no session, so
+    /// the call shows nowhere in chasm; a call that fails leaves the
+    /// session titled by its first prompt. Default `true`.
+    pub generate: bool,
+    /// `titles.model`: the model `claude --model` is given for it, an
+    /// alias like `haiku` or a full model name. Default `haiku`.
+    pub model: String,
+}
+
+impl Default for Titles {
+    fn default() -> Self {
+        Self {
+            generate: true,
+            model: "haiku".to_owned(),
+        }
+    }
+}
+
 /// `power`: what chasmd asks of the machine's power management.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Power {
@@ -317,6 +345,7 @@ impl Default for Config {
             agents: Agents::default(),
             power: Power::default(),
             history: History::default(),
+            titles: Titles::default(),
             keys: Keys::default(),
             popups: BTreeMap::new(),
             popup_sizes: BTreeMap::new(),
@@ -704,6 +733,31 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.agents.auto_continue.to_string()),
+        default: "",
+    },
+    Key {
+        path: "titles.generate",
+        set: |c, n, _| {
+            c.titles.generate = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.titles.generate.to_string()),
+        default: "",
+    },
+    Key {
+        path: "titles.model",
+        set: |c, n, _| {
+            let model = scalar(n, "a model name")?.trim().to_owned();
+            if model.is_empty() {
+                return Err("expected a model name, not an empty string".to_owned());
+            }
+            if model.starts_with('-') || model.contains(char::is_whitespace) {
+                return Err(format!("expected a model name, not {model:?}"));
+            }
+            c.titles.model = model;
+            Ok(())
+        },
+        get: |c| Some(c.titles.model.clone()),
         default: "",
     },
     Key {

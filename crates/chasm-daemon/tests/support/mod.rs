@@ -314,6 +314,8 @@ impl Env {
             .env("HOME", self.home.path())
             .env(chasm_config::CONFIG_ENV, self.config_path())
             .env("CHASM_CHANNEL", self.paths.channel.as_str())
+            // No test asks a model for a title unless it says so.
+            .env(chasm_daemon::titles::TITLE_BIN_ENV, "")
             .envs(vars.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())

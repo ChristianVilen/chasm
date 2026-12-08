@@ -9,8 +9,8 @@
 //!
 //! A discardable session is [untouched](untouched) while it has no run
 //! and no prompt, stands for no other conversation (a resume, fork,
-//! handover or worktree setup) and its draft has no text but whitespace
-//! and no attachment. Closing its pane ([`crate::layout`]), settling it
+//! handover or worktree setup), has no name the user gave it, and its
+//! draft has no text but whitespace and no attachment. Closing its pane ([`crate::layout`]), settling it
 //! ([`crate::command`]), removing its worktree ([`crate::removal`]) or
 //! `DiscardUntouched`, which the app sends as its window closes, deletes
 //! its rows in the transaction that decides the action, so a `Send` or
@@ -46,6 +46,7 @@ pub(crate) fn untouched(tx: &Connection, session: &str) -> rusqlite::Result<bool
     let blank: Option<bool> = tx
         .query_row(
             "SELECT s.discardable = 1 AND s.current_run IS NULL AND s.resume_from IS NULL \
+             AND s.renamed IS NULL \
              AND NOT EXISTS (SELECT 1 FROM runs WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM draft_stash WHERE session_id = ?1) \

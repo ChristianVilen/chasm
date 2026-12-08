@@ -311,6 +311,12 @@ const SPECS: &[Spec] = &[
         "attention waiting approval finished",
     ),
     spec(
+        "rename-session",
+        "Rename session",
+        Group::Agents,
+        "title name agent",
+    ),
+    spec(
         "search",
         "Search past sessions",
         Group::Agents,
@@ -1338,6 +1344,21 @@ mod tests {
         assert_eq!(item.title, "Remove worktree…");
         assert_eq!(item.group, Group::Worktrees);
         assert_eq!(item.keys[0].key, "shift-x");
+    }
+
+    #[test]
+    fn rename_session_is_found_by_rename_title_and_name() {
+        let items = listed(never);
+        for query in ["rename", "title", "name", "session"] {
+            let list = names(&items, &lines(&items, query, &[]));
+            assert!(
+                list.contains(&"rename-session".to_owned()),
+                "{query}: {list:?}"
+            );
+        }
+        let item = items.iter().find(|i| i.name == "rename-session").unwrap();
+        assert_eq!(item.run, Run::Cmd(Cmd::RenameSession));
+        assert_eq!(item.group, Group::Agents);
     }
 
     #[test]

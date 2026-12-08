@@ -5042,3 +5042,119 @@ fn a_removal_by_id_never_ends_another_heartbeat() {
     assert_eq!(live_ones.len(), 1);
     assert_eq!(live_ones[0].name.as_deref(), Some(first.as_str()));
 }
+
+/// A session first titled by a pasted command, then by the title a model
+/// gave it once its turn finished, then by the user's name for it.
+#[test]
+fn a_session_is_titled_by_its_prompt_then_a_generated_title_then_its_name() {
+    let fake_dir = tempfile::tempdir().unwrap();
+    let calls = fake_dir.path().join("calls");
+    let go = fake_dir.path().join("go");
+    let title_bin = fake_dir.path().join("title");
+    fs::write(
+        &title_bin,
+        format!(
+            "#!/bin/sh\n{{ pwd; printf '%s\\n' \"$@\"; }} >> {calls}\n\
+             while [ ! -e {go} ]; do sleep 0.05; done\n\
+             printf '%s\\n' '\"Speed up just install.\"'\n",
+            calls = calls.display(),
+            go = go.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(
+        &title_bin,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let title_bin: &'static str = title_bin.to_str().unwrap().to_owned().leak();
+
+    let prompt = "```\n~/c/chasm % just install\nmain\n   Compiling chasm-config v0.1.0\n```";
+    let escaped = prompt.replace('\n', "\\n");
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script = format!(
+        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n{}\n{}\n### hang\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
+        user_line(u, &escaped),
+        system_init(),
+        replay(u, &escaped),
+        assistant("msg_1", "it builds"),
+        result()
+    );
+    let live = Live::with_vars(
+        &[&script],
+        &[(chasm_daemon::titles::TITLE_BIN_ENV, title_bin)],
+    );
+    let (session_id, _run) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    assert_eq!(app.act(send(session, prompt, SendMode::Queue)), done(None));
+    let title = |app: &App| app.summary(index, session).and_then(|s| s.title);
+
+    // Until the model answers, the prompt read as plain text.
+    app.wait("the turn to finish", |app| {
+        app.summary(index, session).is_some_and(|s| s.completed)
+    });
+    assert_eq!(title(&app).as_deref(), Some("just install"));
+    wait_until("the model to be asked", || calls.exists());
+    fs::write(&go, "").unwrap();
+    app.wait("the generated title", |app| {
+        title(app).as_deref() == Some("Speed up just install")
+    });
+    let asked = fs::read_to_string(&calls).unwrap();
+    let mut lines = asked.lines();
+    let cwd = lines.next().unwrap();
+    assert!(cwd.ends_with("/titles"), "{asked}");
+    assert!(asked.contains("--no-session-persistence"), "{asked}");
+    assert!(asked.contains("~/c/chasm % just install"), "{asked}");
+
+    // The user's name stands over it; dropping the name gives it back.
+    let rename = |title: &str| Action::RenameSession {
+        session,
+        title: title.into(),
+    };
+    assert_eq!(app.act(rename("  Try  mbx ")), done(None));
+    app.wait("the name", |app| title(app).as_deref() == Some("Try mbx"));
+    assert_eq!(app.act(rename(" ")), done(None));
+    app.wait("the generated title again", |app| {
+        title(app).as_deref() == Some("Speed up just install")
+    });
+    let unknown = Action::RenameSession {
+        session: SessionId("01JF0000000000000000000000".parse().unwrap()),
+        title: "x".into(),
+    };
+    assert_eq!(app.act(unknown), rejected(Rejection::NotFound {}));
+    // Asked once.
+    let db = live.env.db();
+    let claimed: bool = db
+        .query_row(
+            "SELECT title_claimed FROM sessions WHERE session_id = ?1",
+            [&session_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(claimed);
+    assert_eq!(fs::read_to_string(&calls).unwrap(), asked);
+}
+
+/// A session never sent anything shows the name it is given, which keeps
+/// it once it has one.
+#[test]
+fn a_session_not_yet_run_is_renamed() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    app.wait("its row", |app| app.summary(index, session).is_some());
+    assert_eq!(
+        app.act(Action::RenameSession {
+            session,
+            title: "Plan the release".into(),
+        }),
+        done(None)
+    );
+    let title = |app: &App| app.summary(index, session).and_then(|s| s.title);
+    assert_eq!(title(&app).as_deref(), Some("Plan the release"));
+}

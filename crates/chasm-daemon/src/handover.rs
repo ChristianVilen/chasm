@@ -139,7 +139,7 @@ pub(crate) fn prepare(
             notice: Notice::HandedOver {
                 from: source,
                 harness: from,
-                title: live.title.clone().or_else(|| live.first_prompt.clone()),
+                title: crate::command::shown_title(&shared.db(), &session, &live),
             },
         },
     });

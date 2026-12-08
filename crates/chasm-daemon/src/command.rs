@@ -76,6 +76,9 @@ use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
 use crate::{Shared, State, disposition, now_ms, seal, stop, terminal};
 
+/// The longest name [`Action::RenameSession`] keeps, in characters.
+const RENAMED_MAX: usize = 200;
+
 /// A session's durable state beside its evidence.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Control {
@@ -95,6 +98,74 @@ pub struct Control {
     pub heartbeats: Vec<chasm_protocol::Heartbeat>,
     /// The ended runs queued prompts ask to resume from.
     pub resuming: Vec<chasm_model::RunSeq>,
+    /// What chasm calls the session besides its agent ([`Titles`]).
+    pub titles: Titles,
+}
+
+/// The session's names chasm keeps (`sessions.renamed`,
+/// `generated_title` and `title_claimed`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Titles {
+    /// The name the user gave it, over every other.
+    pub renamed: Option<String>,
+    /// The title chasm generated for it ([`crate::titles`]).
+    pub generated: Option<String>,
+    /// A generation was started for it.
+    pub claimed: bool,
+}
+
+/// The title a session shows: the user's name for it, else its agent's
+/// (`agent`), else the one chasm generated, else its first prompt read as
+/// a title (`first`). One with no text but whitespace counts as none.
+pub fn title_over(
+    renamed: Option<&str>,
+    agent: Option<&str>,
+    generated: Option<&str>,
+    first: Option<&str>,
+) -> Option<String> {
+    [renamed, agent, generated, first]
+        .into_iter()
+        .flatten()
+        .find(|t| !t.trim().is_empty())
+        .map(str::to_owned)
+}
+
+impl Titles {
+    /// The title shown over `live`'s own (see [`title_over`]).
+    pub fn over(&self, live: &LiveState) -> Option<String> {
+        title_over(
+            self.renamed.as_deref(),
+            live.title.as_deref(),
+            self.generated.as_deref(),
+            live.first_prompt.as_deref(),
+        )
+    }
+}
+
+/// The title `session`, whose live state is `live`, shows; its own, if
+/// its stored titles can't be read.
+pub(crate) fn shown_title(db: &Connection, session: &str, live: &LiveState) -> Option<String> {
+    titles(db, session)
+        .inspect_err(|e| eprintln!("chasmd: cannot read session {session}'s titles: {e}"))
+        .unwrap_or_default()
+        .over(live)
+}
+
+/// The session's [`Titles`]; the default for a session without a row.
+pub fn titles(db: &Connection, session: &str) -> rusqlite::Result<Titles> {
+    db.query_row(
+        "SELECT renamed, generated_title, title_claimed FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| {
+            Ok(Titles {
+                renamed: r.get(0)?,
+                generated: r.get(1)?,
+                claimed: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
 }
 
 impl Control {
@@ -151,6 +222,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         resume_blocked: resume_blocked(db, session)?,
         heartbeats: crate::schedule::recent(db, session)?,
         resuming: resuming(db, session)?,
+        titles: titles(db, session)?,
     })
 }
 
@@ -251,6 +323,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::Settle { session }
         | Action::UndoSettle { session, .. }
         | Action::Restore { session }
+        | Action::RenameSession { session, .. }
         | Action::SetHarness { session, .. }
         | Action::SetApprovals { session, .. }
         | Action::SetModel { session, .. }
@@ -326,6 +399,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::UndoSnooze { .. }
             | Action::UndoSettle { .. }
             | Action::Restore { .. }
+            | Action::RenameSession { .. }
             | Action::UndoRewind { .. }
     )
 }
@@ -1796,6 +1870,18 @@ fn decide(
             fx.discarded = crate::discard::discard_all(tx)?;
             done()
         }
+        Action::RenameSession { session, title } => {
+            let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let title: String = title.chars().take(RENAMED_MAX).collect();
+            let renamed = tx.execute(
+                "UPDATE sessions SET renamed = ?2 WHERE session_id = ?1",
+                params![session.to_string(), Some(title).filter(|t| !t.is_empty())],
+            )?;
+            if renamed == 0 {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            done()
+        }
         Action::Rewind { session, .. } => match rewound.expect("prepared before deciding") {
             Ok(prepared) => rewind(
                 tx, st, action_id, *session, live, prepared, resuming, now, fx,
@@ -2844,7 +2930,8 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::UndoSnooze { session, .. }
             | Action::Settle { session }
             | Action::UndoSettle { session, .. }
-            | Action::Restore { session } => Some(*session),
+            | Action::Restore { session }
+            | Action::RenameSession { session, .. } => Some(*session),
             _ => None,
         },
     };

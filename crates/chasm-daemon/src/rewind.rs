@@ -519,10 +519,8 @@ fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, S
             continue;
         }
         out.push(Sharing {
-            title: live
-                .title
-                .clone()
-                .or_else(|| live.first_prompt.clone())
+            title: shared
+                .with_db(|db| crate::command::shown_title(db, &id, &live))
                 .unwrap_or_else(|| chasm_model::UNTITLED.to_owned()),
             busy,
         });

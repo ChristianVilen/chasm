@@ -299,6 +299,7 @@ impl Cmd {
             "search" => Search,
             "open-in-editor" => OpenInEditor,
             "remove-worktree" => RemoveWorktree,
+            "rename-session" => RenameSession,
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
             "maximise-changes" => MaximiseChanges,

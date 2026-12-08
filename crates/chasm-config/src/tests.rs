@@ -821,6 +821,21 @@ fn show_lists_the_terminal_font() {
 }
 
 #[test]
+fn titles_are_generated_with_haiku_unless_set_otherwise() {
+    let c = Config::default();
+    assert!(c.titles.generate);
+    assert_eq!(c.titles.model, "haiku");
+    let c = config("titles: { generate: false, model: claude-haiku-5-5 }\n");
+    assert!(!c.titles.generate);
+    assert_eq!(c.titles.model, "claude-haiku-5-5");
+    assert_eq!(config("titles: { model: '  ' }\n").titles.model, "haiku");
+    assert_eq!(
+        config("titles: { model: '--help' }\n").titles.model,
+        "haiku"
+    );
+}
+
+#[test]
 fn idle_stop_auto_continue_and_keep_awake_are_on_by_default() {
     let c = Config::default();
     assert_eq!(c.agents.idle_stop, Some(Duration::from_secs(3600)));

@@ -423,6 +423,12 @@ pub enum Action {
     /// again; its draft is as it was. Rejected as `AlreadyResolved` for a
     /// session that isn't settled.
     Restore { session: SessionId },
+    /// Names the session `title`, which then stands over every other
+    /// title it has, its agent's included. Whitespace runs collapse to one
+    /// space; a blank `title` drops the name, giving the session its
+    /// other title back. Rejected as `NotFound` for a session chasm didn't
+    /// start.
+    RenameSession { session: SessionId, title: String },
     /// Makes a session that never ran run `harness`'s agent instead, and
     /// the harness of its project's next new session. Rejected as `Busy`
     /// once it has a run or a queued prompt, as `HarnessUnavailable` for a

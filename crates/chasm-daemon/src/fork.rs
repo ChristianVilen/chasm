@@ -101,7 +101,7 @@ pub(crate) fn prepare(shared: &Shared, source: SessionId, at: &ItemId) -> Result
             crate::harness::ForkAt::Reply(resume_at),
         )
         .map_err(cannot)?;
-    let title = live.title.clone().or_else(|| live.first_prompt.clone());
+    let title = crate::command::shown_title(&shared.db(), &session, &live);
     let mut seed = copied(&items[..=end]);
     seed.push(Item {
         id: ItemId::fork_note(),

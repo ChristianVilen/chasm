@@ -1504,31 +1504,6 @@ fn the_first_main_prompt_titles_the_session_for_good() {
 }
 
 #[test]
-fn a_prompt_title_is_its_first_line_cut_short() {
-    assert_eq!(crate::prompt_title(" \n\t"), None);
-    let long = "x".repeat(130);
-    let title = crate::prompt_title(&format!("{long}\nmore")).unwrap();
-    assert_eq!(title.chars().count(), 121);
-    assert!(title.ends_with('…'));
-    assert_eq!(
-        crate::prompt_title(&"y".repeat(120)).unwrap(),
-        "y".repeat(120)
-    );
-}
-
-#[test]
-fn a_prompt_from_another_agent_is_titled_by_its_message_not_its_header() {
-    let sender = "01JEB6Q8Z3";
-    let text = crate::agent_message_header(sender) + "fix the parser\nthen test";
-    let title = crate::prompt_title(&text).unwrap();
-    assert_eq!(title, "fix the parser");
-    assert_eq!(
-        crate::prompt_title(&crate::agent_message_header(sender)),
-        None
-    );
-}
-
-#[test]
 fn allowed_rules_outlive_their_run_and_its_restart_names_them() {
     let rule = |content: &str| PermissionRule {
         tool: "Bash".into(),

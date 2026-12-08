@@ -99,6 +99,9 @@ pub enum Cmd {
     /// Asks to remove the selected worktree, as its menu's "Remove
     /// worktree…" does.
     RemoveWorktree,
+    /// Edits the shown session's name in its pane's header, as its menu's
+    /// "Rename" does.
+    RenameSession,
     /// Lists only the current project in the sidebar, or every project
     /// again.
     ToggleFocus,

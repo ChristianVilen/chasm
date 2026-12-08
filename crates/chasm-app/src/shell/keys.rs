@@ -160,6 +160,11 @@ impl Shell {
             }
             Cmd::NewAgentTab => self.new_agent(cx),
             Cmd::NewWorktree => self.new_worktree(window, cx),
+            Cmd::RenameSession => {
+                if let Some(Selection::Agent(session)) = self.selected() {
+                    self.start_session_rename(session, cx);
+                }
+            }
             Cmd::RemoveWorktree => {
                 if let Some(worktree) = self.selected_worktree() {
                     self.pending_sheet = Some(PendingSheet::Remove(worktree));

@@ -97,6 +97,10 @@ pub struct SessionFacts {
     pub title: Option<String>,
     /// Its first prompt, shortened ([`LiveState::first_prompt`]).
     pub first_prompt: Option<String>,
+    /// The name the user gave it in chasm.
+    pub renamed: Option<String>,
+    /// The title chasm generated for it ([`crate::titles`]).
+    pub generated_title: Option<String>,
     /// Its agent's latest report of plan usage ([`LiveState::plan_usage`]).
     pub plan_usage: Option<PlanUsage>,
     /// When its running turn started; `None` while none runs. Not
@@ -171,6 +175,8 @@ impl SessionFacts {
             background: background(live),
             title: live.title.clone(),
             first_prompt: live.first_prompt.clone(),
+            renamed: None,
+            generated_title: None,
             plan_usage: live.plan_usage.clone(),
             turn_since_ms: match live.turn {
                 TurnState::Running { since_ms, .. } => Some(since_ms),
@@ -266,6 +272,8 @@ impl SessionFacts {
                 .map(|l| l.chars().take(DRAFT_PREVIEW).collect())
         });
         self.queued = control.queued.len() as u32;
+        self.renamed.clone_from(&control.titles.renamed);
+        self.generated_title.clone_from(&control.titles.generated);
         self
     }
 
@@ -308,13 +316,19 @@ impl SessionFacts {
             && self.background == other.background
             && self.title == other.title
             && self.first_prompt == other.first_prompt
+            && self.renamed == other.renamed
+            && self.generated_title == other.generated_title
             && self.plan_usage == other.plan_usage
     }
 
-    /// The session's title: its agent's name for it, else its first
-    /// prompt.
+    /// The session's title ([`crate::command::title_over`]).
     pub fn display_title(&self) -> Option<String> {
-        self.title.clone().or_else(|| self.first_prompt.clone())
+        crate::command::title_over(
+            self.renamed.as_deref(),
+            self.title.as_deref(),
+            self.generated_title.as_deref(),
+            self.first_prompt.as_deref(),
+        )
     }
 }
 

@@ -71,6 +71,12 @@ impl Shell {
                 (in_view.is_none() && self.model.new_worktree_project(self.selected()).is_none())
                     .then(|| "No project to create a worktree in.".into())
             }
+            Cmd::RenameSession => match self.selected() {
+                Some(crate::workspace::Selection::Agent(id)) if self.model.agent(id).is_some() => {
+                    None
+                }
+                _ => why("No session is shown to rename."),
+            },
             Cmd::RemoveWorktree => {
                 let Some(w) = self.selected_worktree() else {
                     return why("No worktree is selected to remove.");

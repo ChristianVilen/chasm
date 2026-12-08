@@ -284,8 +284,8 @@ pub struct Ack {
     pub conn: Arc<Conn>,
     pub msg: ServerMsg,
     pub done: Sender<()>,
-    /// The session whose disposition the action may have changed, to be
-    /// read again first. Its session actor's facts went ahead of the
+    /// The session whose disposition or name the action may have changed,
+    /// to be read again first. Its session actor's facts went ahead of the
     /// `Ack`, so they are as new as those the action decided on.
     pub disposition: Option<SessionId>,
 }
@@ -1611,8 +1611,8 @@ impl Actor {
             .flatten()
     }
 
-    /// Reads session `id`'s disposition and stop again, after an action,
-    /// and publishes its row. The facts it has are as new as those the
+    /// Reads session `id`'s disposition, stop and titles again, after an
+    /// action, and publishes its row. The facts it has are as new as those the
     /// action decided on, so a cause in them the snooze's baseline lacks
     /// is new.
     fn reload_disposition(&mut self, id: SessionId) {
@@ -1625,7 +1625,13 @@ impl Actor {
             .inspect_err(|e| eprintln!("chasmd: cannot read session {id}'s stop: {e}"));
         let read = disposition::read(&self.setup.db, &session)
             .inspect_err(|e| eprintln!("chasmd: cannot read session {id}'s disposition: {e}"));
+        let titles = crate::command::titles(&self.setup.db, &session)
+            .inspect_err(|e| eprintln!("chasmd: cannot read session {id}'s titles: {e}"));
         let entry = self.sessions.get_mut(&id).expect("tracked");
+        if let Ok(titles) = titles {
+            entry.facts.renamed = titles.renamed;
+            entry.facts.generated_title = titles.generated;
+        }
         if let Ok(stop) = stop {
             entry.stop = stop;
         }
