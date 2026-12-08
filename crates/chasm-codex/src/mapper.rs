@@ -318,7 +318,11 @@ impl CodexMapper {
     fn answered(&mut self, id: &str, msg: &Value, out: &mut Vec<CanonicalEvent>) {
         let how = match msg["result"]["decision"].as_str() {
             _ if msg.get("error").is_some() => Resolution::Refused {},
-            Some("accept" | ACCEPT_FOR_SESSION) => Resolution::Approved { action: None },
+            Some(decision @ ("accept" | ACCEPT_FOR_SESSION)) => Resolution::Approved {
+                action: None,
+                always: decision == ACCEPT_FOR_SESSION,
+                rules: Vec::new(),
+            },
             Some(_) => Resolution::Denied {
                 action: None,
                 message: None,
@@ -1499,6 +1503,39 @@ mod tests {
                 message: "429 too many".into()
             }]
         );
+    }
+
+    /// Accepting for the session allows calls like it from then on;
+    /// accepting once doesn't.
+    #[test]
+    fn an_approval_accepted_for_the_session_is_always() {
+        let ask = |id: i64| {
+            (
+                false,
+                json!({"id": id, "method": "item/commandExecution/requestApproval", "params": {"itemId": "x", "command": "ls", "cwd": "/w"}}),
+            )
+        };
+        let events = feed(&[
+            turn_start("a"),
+            ask(0),
+            (true, json!({"id": 0, "result": {"decision": "accept"}})),
+            ask(1),
+            (
+                true,
+                json!({"id": 1, "result": {"decision": ACCEPT_FOR_SESSION}}),
+            ),
+        ]);
+        let always: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::RequestResolved {
+                    how: Resolution::Approved { always, .. },
+                    ..
+                } => Some(*always),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(always, [false, true]);
     }
 
     #[test]

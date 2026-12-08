@@ -354,10 +354,16 @@ pub struct QuestionOption {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resolution {
     /// The tool was allowed. `action` is the chasm action that answered, when
-    /// one did.
+    /// one did. `always` when the answer also allowed calls like it from
+    /// then on; `rules`, the allow rules it added, for an agent whose answer
+    /// names them.
     Approved {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ActionId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        always: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rules: Vec<PermissionRule>,
     },
     Denied {
         #[serde(default, skip_serializing_if = "Option::is_none")]

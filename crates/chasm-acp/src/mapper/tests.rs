@@ -575,11 +575,19 @@ fn permission_requests_are_approvals_resolved_by_the_written_answer() {
     for (answer, how) in [
         (
             wire::permission_selected("1".into(), "yes"),
-            Resolution::Approved { action: None },
+            Resolution::Approved {
+                action: None,
+                always: false,
+                rules: Vec::new(),
+            },
         ),
         (
             wire::permission_selected("1".into(), "always"),
-            Resolution::Approved { action: None },
+            Resolution::Approved {
+                action: None,
+                always: true,
+                rules: Vec::new(),
+            },
         ),
         (
             wire::permission_selected("1".into(), "no"),

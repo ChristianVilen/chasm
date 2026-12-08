@@ -453,7 +453,14 @@ fn each_scenario_shows_what_it_is_for() {
         ("Bash", Some("touch b.txt"))
     );
     assert!(item.as_str().starts_with("tool:"), "{item}");
-    assert_eq!(p.resolutions(), [&Resolution::Approved { action: None }]);
+    assert_eq!(
+        p.resolutions(),
+        [&Resolution::Approved {
+            action: None,
+            always: false,
+            rules: Vec::new(),
+        }]
+    );
     let [(ToolKind::Bash, "Bash", input, Some(ToolOutcome::Success))] = p.tools()[..] else {
         panic!("{:?}", p.tools());
     };

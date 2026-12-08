@@ -805,7 +805,14 @@ impl Mapper {
         } else {
             match answer["behavior"].as_str() {
                 Some("allow") if asked == Asked::Question => Resolution::Answered { action: None },
-                Some("allow") => Resolution::Approved { action: None },
+                Some("allow") => {
+                    let rules = granted_rules(&answer["updatedPermissions"]);
+                    Resolution::Approved {
+                        action: None,
+                        always: !rules.is_empty(),
+                        rules,
+                    }
+                }
                 Some("deny") => Resolution::Denied {
                     action: None,
                     message: message("message", answer),
@@ -1207,6 +1214,19 @@ fn allow_rules(suggestions: &Value) -> Vec<PermissionRule> {
         })
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default()
+}
+
+/// The allow rules an answer's `updatedPermissions` add, wherever they are
+/// kept, skipping any it doesn't read.
+fn granted_rules(updates: &Value) -> Vec<PermissionRule> {
+    updates
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|u| u["type"] == "addRules" && u["behavior"] == "allow")
+        .flat_map(|u| u["rules"].as_array().into_iter().flatten())
+        .filter_map(allow_rule)
+        .collect()
 }
 
 /// One suggested rule: a tool, and the constraint on its calls if it has

@@ -2037,6 +2037,23 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
         }
         _ => vec![what],
     };
+    // An answer that allowed calls like it from then on: what it granted,
+    // under the name its option goes by.
+    let always = match (req, resolution) {
+        (
+            Request::Approval { always: offer, .. },
+            Some(Resolution::Approved {
+                always: true,
+                rules,
+                ..
+            }),
+        ) => Some(always_receipt(offer.as_ref(), rules)),
+        _ => None,
+    };
+    let whats = match &always {
+        Some((_, granted)) => vec![granted.clone().unwrap_or_else(|| whats.concat())],
+        None => whats,
+    };
     let question = matches!(req, Request::Question { .. });
     let glyph = || -> (AnyElement, _) {
         match resolution {
@@ -2054,19 +2071,31 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
                         .justify_center()
                         .child(ui::halo_dot(tone))
                         .into_any_element(),
-                    label,
+                    SharedString::from(label),
                 )
             }
             Some(r) => {
                 let (glyph, tone, label) = match r {
-                    Resolution::Approved { .. } => (Icon::Shield, style::run(), "Allowed"),
-                    Resolution::Denied { .. } => (Icon::ShieldX, style::fail(), "Denied"),
-                    Resolution::Answered { .. } => (Icon::Check, style::run(), "Answered"),
-                    Resolution::Cancelled {} => (Icon::X, style::faint(), "Withdrawn"),
-                    Resolution::Expired {} => {
-                        (Icon::X, style::faint(), "Unanswered when the run ended")
+                    Resolution::Approved { .. } => (
+                        Icon::Shield,
+                        style::run(),
+                        always
+                            .as_ref()
+                            .map_or(SharedString::from("Allowed"), |(label, _)| {
+                                label.clone().into()
+                            }),
+                    ),
+                    Resolution::Denied { .. } => (Icon::ShieldX, style::fail(), "Denied".into()),
+                    Resolution::Answered { .. } => (Icon::Check, style::run(), "Answered".into()),
+                    Resolution::Cancelled {} => (Icon::X, style::faint(), "Withdrawn".into()),
+                    Resolution::Expired {} => (
+                        Icon::X,
+                        style::faint(),
+                        "Unanswered when the run ended".into(),
+                    ),
+                    Resolution::Refused {} => {
+                        (Icon::X, style::faint(), "Refused automatically".into())
                     }
-                    Resolution::Refused {} => (Icon::X, style::faint(), "Refused automatically"),
                 };
                 (
                     icon(glyph, style::icon::I13)
@@ -2113,6 +2142,50 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
         .ty(style::ty::LABEL)
         .text_color(style::muted())
         .children(lines)
+}
+
+/// How an answer that allowed calls like it from then on reads: "Always
+/// allow" and the rules it added, else those `offer` named; for an option
+/// labelled "Always allow …", the rest of its label; for another option,
+/// such as one allowing for the session, its own label. With no grant
+/// named, the line names the request.
+fn always_receipt(
+    offer: Option<&chasm_model::AlwaysOffer>,
+    granted: &[chasm_model::PermissionRule],
+) -> (String, Option<String>) {
+    const ALWAYS: &str = "Always allow";
+    let named = |rules: &[chasm_model::PermissionRule]| {
+        (!rules.is_empty()).then(|| rules.iter().map(rule_text).collect::<Vec<_>>().join(", "))
+    };
+    if let Some(rules) = named(granted) {
+        return (ALWAYS.to_owned(), Some(rules));
+    }
+    match offer {
+        Some(chasm_model::AlwaysOffer::Rules { rules }) => (ALWAYS.to_owned(), named(rules)),
+        Some(chasm_model::AlwaysOffer::Option { label, .. }) => {
+            match label.strip_prefix(ALWAYS).map(|rest| rest.replace('`', "")) {
+                Some(rest) => (
+                    ALWAYS.to_owned(),
+                    Some(rest.trim().to_owned()).filter(|r| !r.is_empty()),
+                ),
+                None => (label.clone(), None),
+            }
+        }
+        None => (ALWAYS.to_owned(), None),
+    }
+}
+
+/// A rule as the agent writes it: `Bash(git *)` for one over some of a
+/// tool's calls, the tool for one over all of them.
+fn rule_text(rule: &chasm_model::PermissionRule) -> String {
+    match rule.content.as_deref() {
+        None => rule.tool.clone(),
+        Some(content) => match content.strip_suffix(":*") {
+            Some("") => format!("{}(*)", rule.tool),
+            Some(prefix) => format!("{}({prefix} *)", rule.tool),
+            None => format!("{}({content})", rule.tool),
+        },
+    }
 }
 
 /// A mention of `path` in a sent prompt (`.umen`): its icon, and the path
@@ -2432,6 +2505,54 @@ mod tests {
     use chasm_protocol::{ItemRev, TimelinePos};
 
     use super::*;
+
+    #[test]
+    fn always_allow_names_what_it_granted() {
+        let rule = |tool: &str, content: Option<&str>| chasm_model::PermissionRule {
+            tool: tool.into(),
+            content: content.map(Into::into),
+        };
+        let offer = |rules| chasm_model::AlwaysOffer::Rules { rules };
+        let option = |label: &str| chasm_model::AlwaysOffer::Option {
+            option_id: "o".into(),
+            label: label.into(),
+            warning: None,
+        };
+        let receipt = |offer: Option<&chasm_model::AlwaysOffer>, granted: &[_]| {
+            let (label, granted) = always_receipt(offer, granted);
+            (label, granted.unwrap_or_default())
+        };
+        let s = |label: &str, granted: &str| (label.to_owned(), granted.to_owned());
+        // What the answer added wins over what was offered.
+        assert_eq!(
+            receipt(
+                Some(&offer(vec![rule("Bash", Some("ls"))])),
+                &[rule("Bash", Some("git:*")), rule("Read", None)]
+            ),
+            s("Always allow", "Bash(git *), Read")
+        );
+        assert_eq!(
+            receipt(Some(&offer(vec![rule("Bash", Some("cargo test"))])), &[]),
+            s("Always allow", "Bash(cargo test)")
+        );
+        assert_eq!(
+            receipt(None, &[rule("Bash", Some(":*"))]),
+            s("Always allow", "Bash(*)")
+        );
+        assert_eq!(
+            receipt(Some(&option("Always allow `git` commands")), &[]),
+            s("Always allow", "git commands")
+        );
+        assert_eq!(
+            receipt(Some(&option("Allow for this session")), &[]),
+            s("Allow for this session", "")
+        );
+        assert_eq!(
+            receipt(Some(&option("Always allow")), &[]),
+            s("Always allow", "")
+        );
+        assert_eq!(receipt(None, &[]), s("Always allow", ""));
+    }
 
     /// A subagent row tells how long the subagent took once it ended, and
     /// counts from its start while it runs, background ones included.

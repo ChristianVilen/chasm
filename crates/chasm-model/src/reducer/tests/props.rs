@@ -338,7 +338,11 @@ impl Interp {
                     return;
                 }
                 let how = match how % 4 {
-                    0 | 1 => Resolution::Approved { action: None },
+                    0 | 1 => Resolution::Approved {
+                        action: None,
+                        always: false,
+                        rules: Vec::new(),
+                    },
                     2 => Resolution::Denied {
                         action: None,
                         message: Some("no".into()),

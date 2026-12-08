@@ -277,7 +277,11 @@ impl<D: Dialect> AcpMapper<D> {
                                 let option = outcome["optionId"].as_str().unwrap_or_default();
                                 match permission_kind(options, option) {
                                     Some(kind) if kind.starts_with("allow") => {
-                                        Resolution::Approved { action: None }
+                                        Resolution::Approved {
+                                            action: None,
+                                            always: kind == "allow_always",
+                                            rules: Vec::new(),
+                                        }
                                     }
                                     _ => Resolution::Denied {
                                         action: None,

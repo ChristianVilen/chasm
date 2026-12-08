@@ -17,8 +17,8 @@ use std::ops::Range;
 
 use chasm_client::TimelineView;
 use chasm_model::{
-    ItemBody, ItemId, ItemStatus, LiveState, ScopeId, ToolKind, ToolOutcome, ToolResult, TurnId,
-    TurnOutcome, TurnState,
+    ItemBody, ItemId, ItemStatus, LiveState, Resolution, ScopeId, ToolKind, ToolOutcome,
+    ToolResult, TurnId, TurnOutcome, TurnState,
 };
 use chasm_protocol::{TimelinePos, TimelineRow};
 
@@ -332,7 +332,7 @@ impl ChatModel {
             // A finished thought with no text (a signature only, or
             // redacted) has nothing to show, so it takes no row and the tool
             // calls around it share one run.
-            if is_blank_thought(item) {
+            if is_blank_thought(item) || is_plain_approval(item) {
                 continue;
             }
             // A wake-up the agent set has a row of its own.
@@ -429,6 +429,20 @@ impl ChatModel {
 fn is_blank_thought(row: &TimelineRow) -> bool {
     matches!(&row.item.body, ItemBody::Reasoning { text } if text.trim().is_empty())
         && row.item.status != ItemStatus::Streaming
+}
+
+/// Whether `row` is a request the user allowed once: the call it let run
+/// shows that already, so it takes no row. Denials, Always allow and what
+/// Chasm answered itself keep theirs.
+fn is_plain_approval(row: &TimelineRow) -> bool {
+    matches!(
+        &row.item.body,
+        ItemBody::Request {
+            req: chasm_model::Request::Approval { .. },
+            resolution: Some(Resolution::Approved { always: false, .. }),
+            ..
+        }
+    )
 }
 
 /// Whether `row` is a call that edited a file.
@@ -983,6 +997,72 @@ mod tests {
                 RowKey::Run(ScopeId::Main {}, key("i0")),
                 RowKey::Item(ScopeId::Main {}, key("i3")),
                 RowKey::Item(ScopeId::Main {}, key("i4")),
+            ]
+        );
+        assert_eq!(rows[0].members.len(), 2);
+    }
+
+    /// An approval allowed once takes no row, and the calls around it
+    /// share one run; the others keep theirs.
+    #[test]
+    fn only_an_approval_allowed_once_takes_no_row() {
+        let request = |pos, resolution| {
+            item(
+                pos,
+                ItemBody::Request {
+                    id: chasm_model::RequestId {
+                        run: chasm_model::RunSeq(1),
+                        provider: format!("r{pos}"),
+                    },
+                    req: chasm_model::Request::Approval {
+                        tool: "Bash".into(),
+                        input: serde_json::json!({"command": "ls"}),
+                        item: None,
+                        always: None,
+                        options: None,
+                    },
+                    resolution,
+                },
+            )
+        };
+        let approved = |always| {
+            Some(Resolution::Approved {
+                action: None,
+                always,
+                rules: Vec::new(),
+            })
+        };
+        let mut model = ChatModel::default();
+        let feed = Feed::new(
+            vec![
+                request(0, approved(false)),
+                tool(1),
+                request(2, approved(false)),
+                tool(3),
+                request(4, approved(true)),
+                request(
+                    5,
+                    Some(Resolution::Denied {
+                        action: None,
+                        message: None,
+                    }),
+                ),
+                request(6, Some(Resolution::Refused {})),
+                request(7, None),
+            ],
+            8,
+            None,
+        );
+        let rows = feed.project(&mut model);
+        let key = |n: &str| ItemId::user(n);
+        assert_eq!(
+            keys(&rows),
+            vec![
+                RowKey::Run(ScopeId::Main {}, key("i1")),
+                RowKey::Item(ScopeId::Main {}, key("i4")),
+                RowKey::Item(ScopeId::Main {}, key("i5")),
+                RowKey::Item(ScopeId::Main {}, key("i6")),
+                RowKey::Item(ScopeId::Main {}, key("i7")),
             ]
         );
         assert_eq!(rows[0].members.len(), 2);

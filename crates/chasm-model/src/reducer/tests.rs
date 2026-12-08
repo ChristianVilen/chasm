@@ -901,7 +901,11 @@ fn replaying_a_closed_run_never_reopens_a_request() {
     assert_eq!(f.live().open_requests.len(), 1);
     f.ev(CanonicalEvent::RequestResolved {
         id: req2.clone(),
-        how: Resolution::Approved { action: None },
+        how: Resolution::Approved {
+            action: None,
+            always: false,
+            rules: Vec::new(),
+        },
     });
     assert!(f.ev(open).is_empty());
     assert!(f.live().open_requests.is_empty());

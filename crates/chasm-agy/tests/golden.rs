@@ -462,7 +462,14 @@ fn each_scenario_shows_what_it_is_for() {
         p.requests()[..],
         [Request::Approval { always: None, .. }]
     ));
-    assert_eq!(p.resolutions(), [&Resolution::Approved { action: None }]);
+    assert_eq!(
+        p.resolutions(),
+        [&Resolution::Approved {
+            action: None,
+            always: false,
+            rules: Vec::new(),
+        }]
+    );
 
     let p = play("approval-deny");
     assert!(matches!(p.resolutions()[..], [Resolution::Denied { .. }]));
@@ -492,7 +499,14 @@ fn each_scenario_shows_what_it_is_for() {
     };
     assert_eq!(option_id, "allow_always");
     assert_eq!(input["command"], "git status");
-    assert_eq!(p.resolutions(), [&Resolution::Approved { action: None }]);
+    assert_eq!(
+        p.resolutions(),
+        [&Resolution::Approved {
+            action: None,
+            always: true,
+            rules: Vec::new(),
+        }]
+    );
 
     let p = play("question");
     let [Request::Question { questions }] = &p.requests()[..] else {

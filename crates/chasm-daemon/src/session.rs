@@ -1935,7 +1935,7 @@ fn attribute_action(
             _ => return,
         },
         CanonicalEvent::RequestResolved { id, how } => match how {
-            Resolution::Approved { action }
+            Resolution::Approved { action, .. }
             | Resolution::Denied { action, .. }
             | Resolution::Answered { action } => match via {
                 Some(via) => (Key::Via(via), action),

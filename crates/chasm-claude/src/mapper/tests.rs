@@ -229,13 +229,31 @@ fn an_answer_that_allows_always_keeps_its_rules() {
             "request_id": "p9", "response": {"behavior": "allow",
             "updatedPermissions": rule}}}),
     ]);
-    assert!(matches!(
-        &events[events.len() - 2],
-        CanonicalEvent::RequestResolved {
-            how: Resolution::Approved { .. },
-            ..
-        }
-    ));
+    let CanonicalEvent::RequestResolved {
+        how:
+            Resolution::Approved {
+                always: true,
+                rules: granted,
+                ..
+            },
+        ..
+    } = &events[events.len() - 2]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(
+        granted,
+        &[
+            PermissionRule {
+                tool: "Bash".into(),
+                content: Some("cargo test".into()),
+            },
+            PermissionRule {
+                tool: "Read".into(),
+                content: None,
+            },
+        ]
+    );
     assert_eq!(
         events.last(),
         Some(&CanonicalEvent::RulesAllowed {
@@ -245,6 +263,26 @@ fn an_answer_that_allows_always_keeps_its_rules() {
             }],
         })
     );
+}
+
+#[test]
+fn an_answer_that_allows_once_is_not_always() {
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        json!({"type": "control_request", "request_id": "p1", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash",
+            "input": {"command": "ls"}}}),
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "p1", "response": {"behavior": "allow",
+            "updatedInput": {"command": "ls"}}}}),
+    ]);
+    assert!(matches!(
+        events.last(),
+        Some(CanonicalEvent::RequestResolved {
+            how: Resolution::Approved { always: false, .. },
+            ..
+        })
+    ));
 }
 
 #[test]
