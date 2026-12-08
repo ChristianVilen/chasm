@@ -277,6 +277,13 @@ impl Harness {
         }
     }
 
+    /// Whether a mode given while a turn runs takes effect in that turn,
+    /// as Claude Code's `set_permission_mode` does; others take it from
+    /// their next turn.
+    pub fn mode_mid_turn(self) -> bool {
+        matches!(self, Self::Claude)
+    }
+
     /// Whether the agent itself switches between its modes between turns,
     /// as Claude Code and agy do; Codex's are only its approvals.
     pub fn agent_modes(self) -> bool {

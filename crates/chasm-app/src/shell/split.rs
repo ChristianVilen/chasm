@@ -1095,15 +1095,9 @@ impl Shell {
                 .child(div().flex_none().child(a.harness.display_name()))
                 .children(model.map(|m| div().text_color(style::faint()).child(m)))
         });
-        // An agent that bypasses permissions, or will from its next turn,
-        // says so beside it.
+        // An agent that bypasses permissions, or will, says so beside it.
         let bypass = chat.and_then(|c| {
-            let chat = c.read(cx);
-            let label = match (chat.bypasses_now(cx), chat.bypasses(cx)) {
-                (true, _) => "Bypass permissions",
-                (false, true) => "Bypass permissions from the next turn",
-                (false, false) => return None,
-            };
+            let label = c.read(cx).bypass_label(cx)?;
             Some(div().flex_none().child(label))
         });
         // The next wake-up and the heartbeats that repeat, with the popover

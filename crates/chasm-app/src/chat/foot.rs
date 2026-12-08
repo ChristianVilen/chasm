@@ -42,6 +42,7 @@ const STEPS: [Squeeze; 5] = [
 
 /// A pill's text: its label, the shorter one it gives way to, and the
 /// note on what the next turn takes, if any.
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct PillText {
     pub label: String,
     pub short: String,

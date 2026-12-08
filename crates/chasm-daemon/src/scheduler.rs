@@ -52,7 +52,10 @@
 //! [`SetEffort`](chasm_protocol::Action::SetEffort)) goes to the session's
 //! run once, between turns: when no turn runs and no prompt is on its way
 //! to start one, ahead of the next prompt, so the turn running when it
-//! was chosen keeps it and the next one starts with the new one. Each run
+//! was chosen keeps it and the next one starts with the new one. A mode
+//! for a harness that applies one mid-turn
+//! ([`Harness::mode_mid_turn`](chasm_model::Harness::mode_mid_turn)) goes
+//! at once, during the turn too. Each run
 //! of the session takes them as it starts, before its first prompt, the
 //! model first, as the efforts are the model's. Each write is an outbox
 //! intent of the run and the choosing action,
@@ -653,13 +656,21 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         RunState::NotStarted {} => true,
         RunState::Ended { run: r, .. } => r < run,
     };
+    // During a turn, only a mode its harness applies there goes.
+    let mid_turn = !matches!(live.turn, TurnState::Idle {});
+    if mid_turn
+        && !crate::harness::session_harness(&db, session)
+            .map_err(|e| e.to_string())?
+            .mode_mid_turn()
+    {
+        return Ok(());
+    }
     if !current
-        || !matches!(live.turn, TurnState::Idle {})
         || live
             .open_requests
             .iter()
             .any(|r| matches!(r.req, Request::Unsupported { .. }))
-        || in_flight(&db, session, &run_id, &live).map_err(|e| e.to_string())?
+        || (!mid_turn && in_flight(&db, session, &run_id, &live).map_err(|e| e.to_string())?)
         || choice_unanswered(&db, session, &run_id, &live)?
     {
         return Ok(());
@@ -672,7 +683,7 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     if !matches!(
         writable(&tx, &st, session, run).map_err(|e| e.to_string())?,
         Writable::Yes(_)
-    ) || !enqueue_choices(&tx, session, &run_id, ready)?
+    ) || !enqueue_choices(&tx, session, &run_id, ready, mid_turn)?
     {
         return Ok(());
     }
@@ -729,15 +740,19 @@ fn pending_choices(
 }
 
 /// Writes the session's choices `run` wasn't given yet to it in `tx`,
-/// those its driver can give now, in the agent's session `ready`. Whether
-/// it wrote any.
+/// those its driver can give now, in the agent's session `ready`; only
+/// the mode `mid_turn`. Whether it wrote any.
 fn enqueue_choices(
     tx: &Connection,
     session: &str,
     run: &str,
     ready: Option<&str>,
+    mid_turn: bool,
 ) -> Result<bool, String> {
-    let pending = pending_choices(tx, session, run)?;
+    let mut pending = pending_choices(tx, session, run)?;
+    if mid_turn {
+        pending.retain(|(setting, ..)| *setting == "mode");
+    }
     if pending.is_empty() {
         return Ok(false);
     }
@@ -1276,7 +1291,8 @@ fn commit(
         return Ok(Committed::No);
     }
     // A turn starts on the latest choices, however recently made.
-    let gave = !turn.steer_only && enqueue_choices(&tx, session, run, turn.ready.as_deref())?;
+    let gave =
+        !turn.steer_only && enqueue_choices(&tx, session, run, turn.ready.as_deref(), false)?;
     // An agent that answers its choices takes the prompt once it has.
     if gave && crate::harness::session_driver(&tx, session)?.answers_choices() {
         tx.commit().map_err(|e| e.to_string())?;

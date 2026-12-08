@@ -1,7 +1,10 @@
 //! The composer foot's permission mode and reasoning effort, for a harness
 //! that has them: each pill names what the agent last reported, falling
 //! back on the choice, with a menu to choose what its next turns use. A
-//! choice the agent hasn't taken yet follows the pill. ⇧⇥ steps through
+//! choice the agent hasn't taken yet follows the pill; a mode shows in
+//! it as "Now → Next", and the menu ticks it and says when it takes
+//! over, both from [`mode_shown`]. Claude takes a mode mid-turn; other
+//! agents from their next turn. ⇧⇥ steps through
 //! the modes, as it does in Claude Code, short of bypassing permissions,
 //! which only its menu item chooses.
 //!
@@ -98,6 +101,98 @@ fn launched_view(
             None if now == ApprovalMode::Ask => own_next,
             None => None,
         },
+    }
+}
+
+/// When a mode chosen, and not in force yet, takes over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Takes {
+    /// From the agent's next turn.
+    NextTurn,
+    /// Now, as the agent applies it mid-turn; until it says so.
+    Switching,
+    /// When this turn ends, restarting the agent.
+    AfterTurn,
+    /// As the agent restarts.
+    Restart,
+}
+
+impl Takes {
+    fn when(self) -> &'static str {
+        match self {
+            Self::NextTurn => "from the next turn",
+            Self::Switching => "switching now",
+            Self::AfterTurn => "after this turn",
+            Self::Restart => "restarting",
+        }
+    }
+}
+
+/// What the mode pill and its menu show, both from one view.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ModeShown {
+    pub text: PillText,
+    /// The pill's tooltip while a mode waits to take over.
+    pub tip: Option<String>,
+    /// The menu's ticked mode: the one to come, else the one in force.
+    pub checked: Option<AgentMode>,
+    /// The mode to come, marked in the menu with when.
+    pub pending: Option<(AgentMode, Takes)>,
+}
+
+/// The first word of a mode's label: "Bypass" of "Bypass permissions".
+fn short(label: &str) -> String {
+    label.split(' ').next().unwrap_or_default().to_owned()
+}
+
+/// What the mode pill and menu show of `view`, the harness's built-in
+/// default being `fallback`, a mode to come taking over as `takes` says.
+pub(super) fn mode_shown(
+    view: &SettingView<String>,
+    fallback: Option<&str>,
+    takes: Takes,
+) -> ModeShown {
+    let now = match (&view.now, fallback) {
+        (Some(now), _) => reported_label(now),
+        (None, Some(fallback)) => format!("Default ({})", reported_label(fallback)),
+        (None, None) => mode_label(AgentMode::Default).to_owned(),
+    };
+    let checked = (view.next.as_deref().or(view.now.as_deref()))
+        .map_or(Some(AgentMode::Default), AgentMode::parse);
+    let Some(next) = view.next.as_deref() else {
+        return ModeShown {
+            text: PillText {
+                short: short(&now),
+                label: now,
+                note: None,
+            },
+            tip: None,
+            checked,
+            pending: None,
+        };
+    };
+    let next_label = reported_label(next);
+    ModeShown {
+        text: PillText {
+            label: format!("{} → {}", short(&now), short(&next_label)),
+            short: format!("→ {}", short(&next_label)),
+            note: Some(takes.when().to_owned()),
+        },
+        tip: Some(match takes {
+            Takes::Switching => format!(
+                "Switching to {}; {} until the agent confirms",
+                next_label.to_lowercase(),
+                now.to_lowercase()
+            ),
+            Takes::Restart => format!("Restarting the agent in {}", next_label.to_lowercase()),
+            Takes::NextTurn | Takes::AfterTurn => format!(
+                "{next_label} {}; {} until then",
+                takes.when(),
+                now.to_lowercase()
+            ),
+        }),
+        checked,
+        pending: AgentMode::parse(next).map(|m| (m, takes)),
     }
 }
 
@@ -252,9 +347,19 @@ impl ChatView {
         })
     }
 
-    /// Whether the agent bypasses permissions now.
-    pub(crate) fn bypasses_now(&self, cx: &gpui::App) -> bool {
-        self.mode_view(cx).now.as_deref() == Some(BYPASS)
+    /// What the session header says of bypassing permissions: that the
+    /// agent does, or will as its pending mode takes over.
+    pub(crate) fn bypass_label(&self, cx: &gpui::App) -> Option<String> {
+        let shown = self.mode_state(cx)?;
+        match shown.pending {
+            Some((AgentMode::Bypass, takes)) => {
+                Some(format!("Bypass permissions {}", takes.when()))
+            }
+            _ if self.mode_view(cx).now.as_deref() == Some(BYPASS) => {
+                Some("Bypass permissions".into())
+            }
+            _ => None,
+        }
     }
 
     /// Whether the agent bypasses permissions, or will from its next turn.
@@ -281,33 +386,26 @@ impl ChatView {
         self.or_set(view, |d| &d.effort)
     }
 
-    /// What the mode pill says, for a harness with modes.
-    pub(super) fn mode_text(&self, cx: &gpui::App) -> Option<PillText> {
+    /// What the mode pill and its menu show, for a harness with modes.
+    pub(super) fn mode_state(&self, cx: &gpui::App) -> Option<ModeShown> {
         let facts = self.facts.as_ref()?;
         if facts.harness.modes().is_empty() {
             return None;
         }
         let view = self.mode_view(cx);
-        let label = match (&view.now, self.fallback(&view, |d| &d.mode)) {
-            (Some(now), _) => reported_label(now),
-            (None, Some(fallback)) => format!("Default ({})", reported_label(fallback)),
-            (None, None) => mode_label(AgentMode::Default).to_owned(),
-        };
-        let restarts = self.mode_restarts(cx);
         let in_turn = self.in_turn(cx);
-        let note = view.next.as_deref().map(|m| {
-            let next = reported_label(m).to_lowercase();
-            match (restarts, in_turn) {
-                (true, true) => format!("→ {next} after this turn"),
-                (true, false) => format!("→ restarting in {next}"),
-                (false, _) => next_note(&next),
-            }
-        });
-        Some(PillText {
-            short: label.split(' ').next().unwrap_or_default().to_owned(),
-            label,
-            note,
-        })
+        let takes = match (self.mode_restarts(cx), in_turn) {
+            (true, true) => Takes::AfterTurn,
+            (true, false) => Takes::Restart,
+            (false, true) if facts.harness.mode_mid_turn() => Takes::Switching,
+            (false, _) => Takes::NextTurn,
+        };
+        Some(mode_shown(&view, self.fallback(&view, |d| &d.mode), takes))
+    }
+
+    /// What the mode pill says, for a harness with modes.
+    pub(super) fn mode_text(&self, cx: &gpui::App) -> Option<PillText> {
+        self.mode_state(cx).map(|m| m.text)
     }
 
     /// The mode pill, for a harness with modes.
@@ -317,26 +415,32 @@ impl ChatView {
         squeeze: Squeeze,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let text = self.mode_text(cx)?;
+        let shown = self.mode_state(cx)?;
         let modes = self.facts.as_ref()?.harness.modes();
-        let view = self.mode_view(cx);
         if squeeze >= Squeeze::NoMode && !self.bypasses(cx) {
             return None;
         }
-        let checked = view
-            .next
-            .as_deref()
-            .or(view.now.as_deref())
-            .map_or(Some(AgentMode::Default), AgentMode::parse);
+        let in_force = shown.pending.and_then(|_| {
+            let view = self.mode_view(cx);
+            view.now
+                .as_deref()
+                .map_or(Some(AgentMode::Default), AgentMode::parse)
+        });
         let items = modes
             .iter()
             .map(|m| {
-                item(
+                let mut item = item(
                     mode_label(*m).into(),
                     Some(mode_subtitle(*m)),
-                    Some(*m) == checked,
+                    Some(*m) == shown.checked,
                     Some(*m),
-                )
+                );
+                item.detail = match shown.pending {
+                    Some((p, takes)) if p == *m => Some(takes.when().into()),
+                    Some(_) if in_force == Some(*m) => Some("in force".into()),
+                    _ => None,
+                };
+                item
             })
             .chain(self.restart_notice(cx))
             .collect();
@@ -344,8 +448,9 @@ impl ChatView {
             setting: Setting::Mode,
             glyph: None,
             described: None,
-            label: text.shown(squeeze, Squeeze::Mode).to_owned(),
-            note: text.note(squeeze).map(str::to_owned),
+            label: shown.text.shown(squeeze, Squeeze::Mode).to_owned(),
+            note: shown.text.note(squeeze).map(str::to_owned),
+            tip: shown.tip.clone(),
             choices: items,
             choose: |this, mode, cx| {
                 if let Some(mode) = mode {
@@ -434,6 +539,7 @@ impl ChatView {
             described: Some(76.),
             label: text.shown(squeeze, Squeeze::Effort).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
+            tip: None,
             choices: items,
             choose: Self::set_effort,
         };
@@ -452,21 +558,22 @@ impl ChatView {
             described,
             label,
             note,
+            tip: own_tip,
             choices,
             choose,
         } = pill;
-        let (id, menu_id, heading, tip) = match setting {
+        let (id, menu_id, heading, setting_tip) = match setting {
             Setting::Mode if self.steps_modes() => (
                 "agent-mode",
                 "agent-mode-menu",
                 "Mode",
-                "How the agent works from its next turn (⇧⇥)",
+                "How the agent works (⇧⇥)",
             ),
             Setting::Mode => (
                 "agent-mode",
                 "agent-mode-menu",
                 "Mode",
-                "How the agent works from its next turn",
+                "How the agent works",
             ),
             Setting::Effort => (
                 "agent-effort",
@@ -495,6 +602,7 @@ impl ChatView {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
                     .tooltip_beside(move |_, cx| {
+                        let tip = own_tip.clone().unwrap_or_else(|| setting_tip.to_owned());
                         crate::tabs::tip(gpui::SharedString::from(tip), cx)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -672,6 +780,8 @@ struct Pill<A> {
     label: String,
     /// What the next turn takes, as the note after the pill says it.
     note: Option<String>,
+    /// The tooltip, in place of the setting's own.
+    tip: Option<String>,
     choices: Vec<MenuItem<A>>,
     choose: fn(&mut ChatView, A, &mut Context<ChatView>),
 }
@@ -774,6 +884,42 @@ mod tests {
         assert_eq!(
             launched_view(agent(s("default"), s("plan")), s("plan"), Ask, None),
             view(s("default"), s("plan"))
+        );
+    }
+
+    #[test]
+    fn the_pill_and_the_menu_show_a_pending_mode_alike() {
+        let v = |now: &str, next: Option<&str>| SettingView {
+            now: Some(now.to_owned()),
+            next: next.map(str::to_owned),
+        };
+        // Settled: the pill names the mode, which the menu ticks.
+        let shown = mode_shown(&v("default", None), None, Takes::NextTurn);
+        assert_eq!(shown.text.label, "Default mode");
+        assert_eq!(shown.text.note, None);
+        assert_eq!(
+            (shown.checked, shown.pending, shown.tip),
+            (Some(AgentMode::Default), None, None)
+        );
+        // Chosen mid-turn: the label itself says what comes, even where
+        // the note gives way, and the menu ticks and marks the same mode.
+        let shown = mode_shown(&v("default", Some(BYPASS)), None, Takes::NextTurn);
+        assert_eq!(shown.text.label, "Default → Bypass");
+        assert_eq!(shown.text.short, "→ Bypass");
+        assert_eq!(shown.text.note.as_deref(), Some("from the next turn"));
+        assert_eq!(shown.checked, Some(AgentMode::Bypass));
+        assert_eq!(shown.pending, Some((AgentMode::Bypass, Takes::NextTurn)));
+        assert_eq!(
+            shown.tip.as_deref(),
+            Some("Bypass permissions from the next turn; default mode until then")
+        );
+        // An agent that applies it at once is switching.
+        let shown = mode_shown(&v("default", Some("plan")), None, Takes::Switching);
+        assert_eq!(shown.text.note.as_deref(), Some("switching now"));
+        assert_eq!(shown.pending, Some((AgentMode::Plan, Takes::Switching)));
+        assert_eq!(
+            shown.tip.as_deref(),
+            Some("Switching to plan mode; default mode until the agent confirms")
         );
     }
 

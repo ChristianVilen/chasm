@@ -4031,6 +4031,43 @@ fn mode_and_effort_choices_reach_the_agent_before_its_next_turn() {
     assert_eq!(modes, 2);
 }
 
+/// A mode chosen while Claude's turn runs reaches it in that turn, as
+/// Claude applies one mid-turn; an effort chosen then waits for the next.
+#[test]
+fn a_mode_chosen_mid_turn_reaches_claude_at_once() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    assert_eq!(app.act(send(session, "work", SendMode::Queue)), done(None));
+    wait_until("the turn to run", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+    let effort = Action::SetEffort {
+        session,
+        effort: "high".into(),
+    };
+    assert_eq!(app.act(effort), done(None));
+    let bypass = Action::SetMode {
+        session,
+        mode: chasm_model::AgentMode::Bypass,
+    };
+    assert_eq!(app.act(bypass), done(None));
+    wait_until("the mode taken mid-turn", || {
+        let state = live.live_state(&session_id);
+        matches!(state.turn, TurnState::Running { .. })
+            && state.mode.as_deref() == Some("bypassPermissions")
+    });
+    let writes: Vec<String> = accepted(&live, &session_id, "1")
+        .into_iter()
+        .map(|(_, p)| String::from_utf8_lossy(&p).into_owned())
+        .collect();
+    assert!(
+        !writes.iter().any(|w| w.contains("effortLevel")),
+        "{writes:?}"
+    );
+}
+
 /// Approving a plan takes Claude out of plan mode, and spends the choice
 /// of it: the session shows no mode chosen, and its next run isn't put
 /// back in plan mode.
