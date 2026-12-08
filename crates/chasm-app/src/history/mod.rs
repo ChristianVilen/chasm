@@ -1578,7 +1578,7 @@ impl HistoryBrowser {
                     .border_color(style::border())
                     .ty(style::ty::CAPTION)
                     .text_color(style::faint())
-                    .child("Tool calls show what they worked on; their output isn't kept."),
+                    .child("Tool output isn't shown in the preview."),
             )
             .into_any_element()
     }
