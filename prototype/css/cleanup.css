@@ -78,3 +78,8 @@
 
 /* a group with only some rows selected */
 .cbx input:indeterminate { border-color: var(--accent); background-color: var(--accent); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%230e1014' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M2.5 5h5'/%3E%3C/svg%3E"); }
+
+/* rows and group headers toggle on a click anywhere */
+.clr.pick, .clg.pick { cursor: pointer; }
+.clr.pick:not(.on):hover { background: color-mix(in srgb, var(--text) 3%, transparent); }
+.clr.pick.on:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }

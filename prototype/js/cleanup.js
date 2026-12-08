@@ -189,7 +189,7 @@ function renderClean() {
     const gmb = ws.reduce((n, w) => n + sizeOf(w).mb, 0);
     const hint = g === 'other' ? (open ? '' : 'not checked until you unfold it') : g === 'held' ? 'remove these one at a time, after a look' : '';
     const lead = fold ? `<span class="gc">${chev(open)}</span>` : selable.length ? `<label class="cbx"><input type="checkbox" data-clg="${g}" ${allOn ? 'checked' : ''} ${nOn && !allOn ? 'data-mixed="1"' : ''}></label>` : '<span></span>';
-    list += `<div class="clg ${fold ? 'fold' : ''}" ${fold ? `data-cl="fold" data-v="${g}"` : ''}>${lead}`
+    list += `<div class="clg ${fold ? 'fold' : selable.length ? 'pick' : ''}" ${fold ? `data-cl="fold" data-v="${g}"` : selable.length ? `data-clgrow="${g}"` : ''}>${lead}`
       + `<span class="gt">${label}${ws.length > 1 ? `<span class="cn">${ws.length}</span>` : ''}${hint ? `<span class="gh">${hint}</span>` : ''}</span>`
       + `<span class="gs">${fold || ws.length < 2 ? '' : ws.every(w => C.chk[w.id]) ? gb(gmb) : '…'}</span></div>`;
     if (open) list += ws.map(w => clRow(w, g)).join('');
@@ -239,11 +239,14 @@ function clRow(w, g) {
   cb = `<label class="cbx"><input type="checkbox" data-clsel="${w.id}" ${C.sel[w.id] && canSel ? 'checked' : ''} ${canSel ? '' : 'disabled'}></label>`;
   last = held || (other && hold) ? `<div class="cb"><button class="btn sm" data-cl="review" data-v="${w.id}" title="Open the remove sheet for this worktree, with its files and processes">Review…</button></div>`
     : `<div class="cb"><label class="cbx sm" title="${w.pr?.state === 'merged' ? 'The commits stay in the snapshot for 30 days' : 'Kept by default: the branch has no merged PR'}"><input type="checkbox" data-clbr="${w.id}" ${C.br[w.id] ? 'checked' : ''} ${canSel ? '' : 'disabled'}>Delete branch</label></div>`;
-  return `<div class="clr ${held || hold ? 'held' : ''} ${C.sel[w.id] && canSel ? 'on' : ''}">${cb}<div class="cn">${name}</div><div class="cl">${notes}</div>${act}${last}<div class="cz">${sz}</div></div>`;
+  return `<div class="clr ${held || hold ? 'held' : ''} ${C.sel[w.id] && canSel ? 'on' : ''} ${canSel ? 'pick' : ''}" ${canSel ? `data-clrow="${w.id}"` : ''}>${cb}<div class="cn">${name}</div><div class="cl">${notes}</div>${act}${last}<div class="cz">${sz}</div></div>`;
 }
 
 $('cleandlg').addEventListener('click', e => {
   if (e.target.id === 'cleandlg') return closeClean();
+  // a whole row or group header toggles its checkbox; links, buttons and the branch toggle keep their own click
+  const pick = !e.target.closest('a, button, label, input') && e.target.closest('[data-clrow], [data-clgrow]');
+  if (pick) { const b = pick.querySelector('[data-clsel], [data-clg]'); if (b && !b.disabled) b.click(); return; }
   const t = e.target.closest('[data-cl]'); if (!t || t.disabled) return;
   const C = S.cl, v = t.dataset.v;
   // the scope menu opens over the sheet; stop the document's handler closing it again
