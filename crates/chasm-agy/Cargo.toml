@@ -9,6 +9,7 @@ license.workspace = true
 # handshake gate and command line, and `fake-agy` for tests.
 [dependencies]
 chasm-acp = { path = "../chasm-acp" }
+chasm-fake = { path = "../chasm-fake" }
 chasm-model = { path = "../chasm-model" }
 serde_json = "1"
 

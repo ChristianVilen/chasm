@@ -8,17 +8,17 @@
 //! exits 99.
 
 use std::collections::HashMap;
-use std::fs::OpenOptions;
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chasm_agy::scenario::{self, Step, contains};
+use chasm_fake::scenario::claim;
 use serde_json::{Value, json};
 
 fn main() {
     let dir = PathBuf::from(std::env::var_os("FAKE_AGY_DIR").expect("FAKE_AGY_DIR is set"));
-    let n = claim(&dir);
+    let n = claim(&dir, "claimed").unwrap_or_else(|e| fail(&e));
     let record = json!({
         "pid": std::process::id(),
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
@@ -145,23 +145,6 @@ fn matches(expected: &Value, received: &Value) -> Result<(), String> {
         }
         _ => Err("expected another answer".into()),
     }
-}
-
-/// The lowest process number not yet taken in `dir`.
-fn claim(dir: &Path) -> usize {
-    (0..)
-        .find(|n| {
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(dir.join(format!("claimed-{n}")))
-            {
-                Ok(_) => true,
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,
-                Err(err) => fail(&format!("claiming a script in {}: {err}", dir.display())),
-            }
-        })
-        .unwrap()
 }
 
 fn fail(message: &str) -> ! {

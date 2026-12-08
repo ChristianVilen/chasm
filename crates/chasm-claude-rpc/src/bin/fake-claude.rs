@@ -65,6 +65,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chasm_fake::scenario::claim;
 use serde_json::{Value, json};
 
 #[path = "fake-claude/respond.rs"]
@@ -82,7 +83,7 @@ fn main() {
     if std::env::var_os("CHASM_COMMAND_PROBE").is_some() {
         probe(&dir);
     }
-    let n = claim(&dir, "claimed");
+    let n = claim(&dir, "claimed").unwrap_or_else(|e| fail(&e));
     let record = json!({
         "pid": std::process::id(),
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
@@ -327,7 +328,7 @@ fn resolve(dir: &Path, path: &str) -> PathBuf {
 
 /// Answers as a process started only to list commands does.
 fn probe(dir: &Path) -> ! {
-    let k = claim(dir, "probe-claimed");
+    let k = claim(dir, "probe-claimed").unwrap_or_else(|e| fail(&e));
     let record = json!({
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
         "cwd": std::env::current_dir().unwrap(),
@@ -366,24 +367,6 @@ fn probe(dir: &Path) -> ! {
         }
     }
     std::process::exit(0)
-}
-
-/// The lowest number not yet taken in `dir` under `prefix`.
-fn claim(dir: &Path, prefix: &str) -> usize {
-    (0..)
-        .find(|n| {
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(dir.join(format!("{prefix}-{n}")))
-            {
-                Ok(_) => true,
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,
-                // The test is over and removed its directory.
-                Err(err) => fail(&format!("claiming a script in {}: {err}", dir.display())),
-            }
-        })
-        .unwrap()
 }
 
 /// Whether stdin becomes readable within `ms`.

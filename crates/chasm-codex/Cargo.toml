@@ -8,6 +8,7 @@ license.workspace = true
 # Codex's `codex app-server` as chasm-model events: its JSON-RPC, its
 # items as chasm's tools, the command line, and `fake-codex` for tests.
 [dependencies]
+chasm-fake = { path = "../chasm-fake" }
 chasm-model = { path = "../chasm-model" }
 serde_json = { version = "1", features = ["raw_value"] }
 

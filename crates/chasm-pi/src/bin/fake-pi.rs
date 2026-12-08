@@ -13,11 +13,11 @@
 //! command and a skill until stdin closes.
 
 use std::collections::HashMap;
-use std::fs::OpenOptions;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chasm_fake::scenario::claim;
 use chasm_pi::scenario::{self, Step, contains};
 use serde_json::{Value, json};
 
@@ -26,7 +26,7 @@ fn main() {
     if std::env::var_os("CHASM_COMMAND_PROBE").is_some() {
         probe(&dir);
     }
-    let n = claim(&dir, "claimed");
+    let n = claim(&dir, "claimed").unwrap_or_else(|e| fail(&e));
     let record = json!({
         "pid": std::process::id(),
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
@@ -113,7 +113,7 @@ fn main() {
 
 /// Answers as a process started only to list commands does.
 fn probe(dir: &Path) -> ! {
-    let k = claim(dir, "probe-claimed");
+    let k = claim(dir, "probe-claimed").unwrap_or_else(|e| fail(&e));
     let record = json!({
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
         "cwd": std::env::current_dir().unwrap(),
@@ -138,23 +138,6 @@ fn probe(dir: &Path) -> ! {
         stdout.flush().unwrap();
     }
     std::process::exit(0)
-}
-
-/// The lowest process number not yet taken in `dir`.
-fn claim(dir: &Path, prefix: &str) -> usize {
-    (0..)
-        .find(|n| {
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(dir.join(format!("{prefix}-{n}")))
-            {
-                Ok(_) => true,
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => false,
-                Err(err) => fail(&format!("claiming a script in {}: {err}", dir.display())),
-            }
-        })
-        .unwrap()
 }
 
 fn fail(message: &str) -> ! {

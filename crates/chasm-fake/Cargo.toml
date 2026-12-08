@@ -1,0 +1,13 @@
+[package]
+name = "chasm-fake"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# What the fake agents (`fake-codex`, `fake-pi`, `fake-agy`) and the golden
+# tests of their adapters share: the script format, claiming a script per
+# process, and the harness that decodes scripts into snapshots.
+[dependencies]
+chasm-model = { path = "../chasm-model" }
+serde_json = "1"

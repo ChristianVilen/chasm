@@ -11,9 +11,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chasm_claude::{LineSplitter, Mapper};
+use chasm_fake::golden::snapshot;
 use chasm_model::reducer::{Evidence, ItemChange, State};
 use chasm_model::{CanonicalEvent, Item, LiveState, RunOutcome, RunSeq, SpoolFile, SpoolPos};
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// Where an event came from: a stdout line, or the run's exit.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,35 +106,6 @@ fn reduce(runs: &[(RunSeq, &[u8], &Decoded)]) -> (Vec<Item>, LiveState) {
         }
     }
     (items.into_values().collect(), state.live().clone())
-}
-
-fn snapshot(path: &Path, lines: impl IntoIterator<Item = Value>) {
-    let mut actual = String::new();
-    for line in lines {
-        actual.push_str(&line.to_string());
-        actual.push('\n');
-    }
-    if std::env::var_os("CHASM_BLESS").is_some() {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, &actual).unwrap();
-        return;
-    }
-    let expected = fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("{}: {e}; run with CHASM_BLESS=1", path.display()));
-    if expected != actual {
-        let line = expected
-            .lines()
-            .zip(actual.lines())
-            .position(|(e, a)| e != a)
-            .unwrap_or(expected.lines().count().min(actual.lines().count()));
-        panic!(
-            "{} differs at line {}; run with CHASM_BLESS=1 to accept\nexpected: {}\nactual:   {}",
-            path.display(),
-            line + 1,
-            expected.lines().nth(line).unwrap_or("<end>"),
-            actual.lines().nth(line).unwrap_or("<end>"),
-        );
-    }
 }
 
 fn at_label(at: At) -> String {

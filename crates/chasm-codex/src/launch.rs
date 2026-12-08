@@ -8,7 +8,7 @@ pub const BIN_ENV: &str = "CHASM_CODEX_BIN";
 pub const DEFAULT_BIN: &str = "codex";
 
 /// The longest Codex thread ID chasm takes. Codex's own are UUIDs.
-pub const MAX_THREAD_ID: usize = 64;
+const MAX_THREAD_ID: usize = 64;
 
 /// The arguments after the binary. Codex loads the user's own config,
 /// skills and hooks as its terminal UI would; chasm only overrides, for

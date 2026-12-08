@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+chasm-fake = { path = "../chasm-fake" }
 serde_json = "1"
 
 # Scripted stand-in for claude, driven by the scenarios in `scenarios/`.

@@ -1928,6 +1928,7 @@ name = "chasm-agy"
 version = "0.1.0"
 dependencies = [
  "chasm-acp",
+ "chasm-fake",
  "chasm-model",
  "libc",
  "serde_json",
@@ -1989,6 +1990,7 @@ name = "chasm-claude"
 version = "0.1.0"
 dependencies = [
  "chasm-claude-rpc",
+ "chasm-fake",
  "chasm-model",
  "chasm-run",
  "serde_json",
@@ -1998,6 +2000,7 @@ dependencies = [
 name = "chasm-claude-rpc"
 version = "0.1.0"
 dependencies = [
+ "chasm-fake",
  "libc",
  "serde_json",
  "tempfile",
@@ -2023,6 +2026,7 @@ dependencies = [
 name = "chasm-codex"
 version = "0.1.0"
 dependencies = [
+ "chasm-fake",
  "chasm-model",
  "libc",
  "serde_json",
@@ -2097,6 +2101,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-fake"
+version = "0.1.0"
+dependencies = [
+ "chasm-model",
+ "serde_json",
+]
+
+[[package]]
 name = "chasm-history"
 version = "0.1.0"
 dependencies = [
@@ -2147,6 +2159,7 @@ dependencies = [
 name = "chasm-pi"
 version = "0.1.0"
 dependencies = [
+ "chasm-fake",
  "chasm-model",
  "libc",
  "serde_json",
