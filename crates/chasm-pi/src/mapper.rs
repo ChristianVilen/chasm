@@ -1,5 +1,6 @@
 //! One run of `pi --mode rpc` as [`CanonicalEvent`]s.
 
+use chasm_model::{preview, raw_json};
 use std::collections::HashMap;
 
 use chasm_model::{
@@ -13,9 +14,6 @@ use serde_json::value::RawValue;
 
 use crate::tools::{normalise_input, tool_kind};
 use crate::wire;
-
-/// The most of a tool's output a result's preview holds, in bytes.
-pub const PREVIEW_MAX: usize = 4096;
 
 /// Pi's thinking levels, lowest first.
 const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -1112,27 +1110,6 @@ pub(crate) fn content_text(content: &Value) -> String {
         .filter_map(|c| c["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-/// The start of `text`, at most [`PREVIEW_MAX`] bytes, and whether it was
-/// cut.
-fn preview(text: &str) -> (&str, bool) {
-    if text.len() <= PREVIEW_MAX {
-        return (text, false);
-    }
-    let end = (0..=PREVIEW_MAX)
-        .rev()
-        .find(|&i| text.is_char_boundary(i))
-        .unwrap_or(0);
-    (&text[..end], true)
-}
-
-/// The exact text of a JSON line, without its line ending.
-fn raw_json(line: &[u8]) -> RawJson {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
-    let text = String::from_utf8(line.to_vec()).expect("serde_json parsed it, so it is UTF-8");
-    RawJson(RawValue::from_string(text).expect("serde_json parsed it"))
 }
 
 #[cfg(test)]

@@ -73,4 +73,4 @@ mod tools;
 pub use commands::initialize_commands;
 pub use lines::LineSplitter;
 pub use mapper::Mapper;
-pub use tools::{PREVIEW_MAX, content_text, tool_kind};
+pub use tools::{content_text, tool_kind};

@@ -1,5 +1,6 @@
 //! One run's stream-json stdout as [`CanonicalEvent`]s.
 
+use chasm_model::raw_json;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
@@ -10,7 +11,6 @@ use chasm_model::{
     TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
-use serde_json::value::RawValue;
 
 use crate::tools;
 
@@ -1350,14 +1350,6 @@ fn command_prompt(text: &str) -> Option<String> {
         Some(args) => format!("{name} {args}"),
         None => name.to_owned(),
     })
-}
-
-/// The exact text of a JSON line, without its line ending.
-fn raw_json(line: &[u8]) -> RawJson {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
-    let text = String::from_utf8(line.to_vec()).expect("serde_json parsed it, so it is UTF-8");
-    RawJson(RawValue::from_string(text).expect("serde_json parsed it"))
 }
 
 /// The allow rules among a `can_use_tool` request's suggested permission

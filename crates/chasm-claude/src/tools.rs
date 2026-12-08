@@ -1,14 +1,11 @@
 //! What Claude Code's tools mean to the transcript.
 
+use chasm_model::preview;
 use chasm_model::{
     Hunk, ItemBody, ItemKind, Question, QuestionOption, Todo, TodoOp, TodoStatus, ToolKind,
     ToolOutcome, ToolResult,
 };
 use serde_json::Value;
-
-/// The longest tool output preview kept in an item, in bytes. Longer output
-/// is cut on a character boundary and referenced by spool position.
-pub const PREVIEW_MAX: usize = 4096;
 
 /// Bytes of an edit's reported hunks kept on its result; the lines past
 /// them are dropped, so a large rewrite's diff shows its start.
@@ -256,19 +253,6 @@ pub fn result(block: &Value) -> (ToolResult, bool) {
     )
 }
 
-/// The start of `text`, at most [`PREVIEW_MAX`] bytes, and whether it was
-/// cut.
-fn preview(text: &str) -> (&str, bool) {
-    if text.len() <= PREVIEW_MAX {
-        return (text, false);
-    }
-    let end = (0..=PREVIEW_MAX)
-        .rev()
-        .find(|&i| text.is_char_boundary(i))
-        .unwrap_or(0);
-    (&text[..end], true)
-}
-
 /// The text of message `content`: a string, or its text blocks joined by
 /// newlines, with a placeholder for each image.
 pub fn content_text(content: &Value) -> String {
@@ -359,20 +343,6 @@ mod tests {
             ItemKind::ToolCall {
                 tool: ToolKind::Mcp
             }
-        );
-    }
-
-    #[test]
-    fn previews_cut_on_a_character_boundary() {
-        let text = format!("{}é", "x".repeat(PREVIEW_MAX - 1));
-        let (preview, cut) = preview(&text);
-        assert!(cut);
-        assert_eq!(preview.len(), PREVIEW_MAX - 1);
-        let (result, cut) = result(&json!({"content": [{"type": "text", "text": "ok"}],
-            "is_error": true}));
-        assert_eq!(
-            (result.preview.as_str(), result.outcome, cut),
-            ("ok", ToolOutcome::Error, false)
         );
     }
 

@@ -18,4 +18,4 @@ mod mapper;
 pub mod wire;
 
 pub use dialect::{Dialect, PlainAcp, acp_tool_kind, permission_kind};
-pub use mapper::{AcpMapper, PREVIEW_MAX};
+pub use mapper::AcpMapper;

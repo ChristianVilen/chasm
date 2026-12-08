@@ -446,10 +446,10 @@ fn tool_calls_are_items_revised_by_updates_and_ended_by_their_result() {
     f.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c3", "kind": "read"}));
     let ev = f.update(
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "c3",
-        "status": "completed", "rawOutput": "x".repeat(PREVIEW_MAX + 1)}),
+        "status": "completed", "rawOutput": "x".repeat(chasm_model::PREVIEW_MAX + 1)}),
     );
     assert!(matches!(&ev[0], CanonicalEvent::ItemResult { result, .. }
-        if result.preview.len() == PREVIEW_MAX && result.full.is_some()));
+        if result.preview.len() == chasm_model::PREVIEW_MAX && result.full.is_some()));
 }
 
 #[test]

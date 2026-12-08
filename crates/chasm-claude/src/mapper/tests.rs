@@ -785,7 +785,7 @@ fn background_work_after_a_turn_starts_no_turn_until_claude_does() {
 
 #[test]
 fn results_point_at_output_the_preview_leaves_out() {
-    let long = "x".repeat(tools::PREVIEW_MAX + 1);
+    let long = "x".repeat(chasm_model::PREVIEW_MAX + 1);
     let mut mapper = Mapper::new(RunSeq(1));
     let mut offset = 0;
     let mut results = Vec::new();
@@ -818,7 +818,7 @@ fn results_point_at_output_the_preview_leaves_out() {
         len: results[i].1,
     };
     assert_eq!(results[0].2.full, Some(full(0)));
-    assert_eq!(results[0].2.preview.len(), tools::PREVIEW_MAX);
+    assert_eq!(results[0].2.preview.len(), chasm_model::PREVIEW_MAX);
     assert_eq!(
         (results[1].2.preview.as_str(), results[1].2.full.clone()),
         ("TodoWrite", None)

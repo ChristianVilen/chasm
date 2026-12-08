@@ -1,5 +1,6 @@
 //! One run of `codex app-server` as [`CanonicalEvent`]s.
 
+use chasm_model::{PREVIEW_MAX, preview, raw_json};
 use std::collections::{HashMap, HashSet};
 
 use chasm_model::{
@@ -13,9 +14,6 @@ use serde_json::value::RawValue;
 
 use crate::tools::{self, Call as ToolCall};
 use crate::wire;
-
-/// The most of a tool's output a result's preview holds, in bytes.
-pub const PREVIEW_MAX: usize = 4096;
 
 /// The decision that approves every call like the one asked about for
 /// the rest of the thread, and how chasm offers it.
@@ -1274,27 +1272,6 @@ fn rate_limit(report: &Value, plan: &mut Vec<PlanWindow>) -> Option<RateLimitInf
         resets_at_ms: full().filter_map(|w| w.resets_at_ms).max(),
         windows: plan.clone(),
     })
-}
-
-/// The start of `text`, at most [`PREVIEW_MAX`] bytes, and whether it was
-/// cut.
-fn preview(text: &str) -> (&str, bool) {
-    if text.len() <= PREVIEW_MAX {
-        return (text, false);
-    }
-    let end = (0..=PREVIEW_MAX)
-        .rev()
-        .find(|&i| text.is_char_boundary(i))
-        .unwrap_or(0);
-    (&text[..end], true)
-}
-
-/// The exact text of a JSON line, without its line ending.
-fn raw_json(line: &[u8]) -> RawJson {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
-    let text = String::from_utf8(line.to_vec()).expect("serde_json parsed it, so it is UTF-8");
-    RawJson(RawValue::from_string(text).expect("serde_json parsed it"))
 }
 
 /// Codex's questions for the user as chasm's, each with Codex's ID, its

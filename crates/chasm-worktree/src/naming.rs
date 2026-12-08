@@ -32,11 +32,7 @@ pub fn ask(
 ) -> Result<String, String> {
     let mut shown = prompt.trim();
     if shown.len() > MAX_PROMPT {
-        let mut end = MAX_PROMPT;
-        while !shown.is_char_boundary(end) {
-            end -= 1;
-        }
-        shown = &shown[..end];
+        shown = &shown[..shown.floor_char_boundary(MAX_PROMPT)];
     }
     let mut cmd = Command::new(program);
     cmd.env_clear()

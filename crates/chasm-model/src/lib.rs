@@ -67,6 +67,7 @@ mod id;
 mod item;
 mod live;
 mod model_name;
+mod preview;
 pub mod reducer;
 mod spool;
 mod title;
@@ -80,6 +81,7 @@ pub use id::*;
 pub use item::*;
 pub use live::*;
 pub use model_name::*;
+pub use preview::*;
 pub use spool::*;
 pub use title::*;
 

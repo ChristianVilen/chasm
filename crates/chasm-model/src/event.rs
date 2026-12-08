@@ -188,6 +188,15 @@ impl PartialEq for RawJson {
 
 impl Eq for RawJson {}
 
+/// The exact text of a JSON line, without its line ending. Panics unless
+/// `line` is UTF-8 JSON, as a line a JSON parser accepted is.
+pub fn raw_json(line: &[u8]) -> RawJson {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let text = String::from_utf8(line.to_vec()).expect("serde_json parsed it, so it is UTF-8");
+    RawJson(RawValue::from_string(text).expect("serde_json parsed it"))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnCause {
     /// A prompt, by the action that sent it when chasm did.
