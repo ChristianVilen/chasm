@@ -21,6 +21,14 @@ pub(crate) fn expand_tilde(path: &str, home: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
+/// The last component of `path`; all of it when that would leave nothing.
+pub(crate) fn basename(path: &str) -> &str {
+    match path.rsplit('/').next() {
+        Some(name) if !name.is_empty() => name,
+        _ => path,
+    }
+}
+
 /// `path` with the home directory shown as `~`.
 pub(crate) fn tilde(path: &str) -> String {
     match home_dir() {
@@ -58,6 +66,13 @@ mod tests {
         );
         assert_eq!(expand_tilde("/etc", None), Some(PathBuf::from("/etc")));
         assert_eq!(expand_tilde("~/bin", None), None);
+    }
+
+    #[test]
+    fn basename_is_the_last_component() {
+        assert_eq!(basename("/code/chasm"), "Chasm");
+        assert_eq!(basename("Chasm"), "Chasm");
+        assert_eq!(basename("/"), "/");
     }
 
     #[test]

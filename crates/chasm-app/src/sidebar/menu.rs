@@ -372,7 +372,7 @@ fn label(rows: &[&AgentRow], row: &AgentRow) -> String {
     if twins().count() < 2 {
         return row.title.clone();
     }
-    let dir = super::model::basename(&row.cwd);
+    let dir = crate::paths::basename(&row.cwd);
     if twins().all(|r| r.harness == row.harness) {
         format!("{} · {dir}", row.title)
     } else {

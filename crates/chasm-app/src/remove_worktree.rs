@@ -19,6 +19,7 @@ use gpui::{
 use crate::actions::draft::describe;
 use crate::fmt::plural;
 use crate::icons::{Icon, icon};
+use crate::paths::basename;
 use crate::sheet::{
     Look, block, button, checkbox, checking, fetch_error, line, note, sheet, title,
 };
@@ -1016,7 +1017,7 @@ impl Render for RecentlyRemoved {
                     .border_color(style::border())
                     .overflow_hidden();
                 for (n, s) in list.iter().enumerate() {
-                    let name = s.path.rsplit('/').next().unwrap_or(&s.path).to_owned();
+                    let name = basename(&s.path).to_owned();
                     let branch = s.branch.clone().unwrap_or_else(|| "detached".into());
                     let busy = self
                         .restoring

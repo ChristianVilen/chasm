@@ -397,7 +397,7 @@ impl Prepared {
 /// The language a file is highlighted in: its extension, else its name
 /// (`Dockerfile`, `Makefile`).
 fn lang(path: &str) -> &str {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = crate::paths::basename(path);
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() => ext,
         _ => name.trim_start_matches('.'),

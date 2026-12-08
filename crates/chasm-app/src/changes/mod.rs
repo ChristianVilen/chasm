@@ -50,6 +50,7 @@ use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use crate::actions::Actions;
 use crate::chat::diff::{self, Prepared};
 use crate::fmt::plural;
+use crate::paths::basename;
 use crate::sheet::fetch_error;
 use crate::style;
 use crate::style::Typed as _;
@@ -2202,8 +2203,8 @@ impl ChangesView {
                 let color = status_color(file.status);
                 let letter = file.status.to_string();
                 let name = match &file.old_path {
-                    Some(old) => format!("{} ← {}", tree::name(&file.path), old),
-                    None => tree::name(&file.path).to_owned(),
+                    Some(old) => format!("{} ← {}", basename(&file.path), old),
+                    None => basename(&file.path).to_owned(),
                 };
                 base.pl(indent(*depth))
                     .cursor_pointer()
@@ -2357,7 +2358,7 @@ impl ChangesView {
             return div().into_any_element();
         };
         let path = viewing.path.clone();
-        let dir = path.len() - tree::name(&path).len();
+        let dir = path.len() - basename(&path).len();
         let header = div()
             .w_full()
             .h(style::height::H30)
@@ -2587,7 +2588,7 @@ impl ChangesView {
     fn file_header(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let file = &self.files()[index];
         let folded = self.folded.contains(&file.path);
-        let dir = file.path.len() - tree::name(&file.path).len();
+        let dir = file.path.len() - basename(&file.path).len();
         let path = StyledText::new(SharedString::from(file.path.clone()))
             .with_highlights([(0..dir, style::faint().into())]);
         let commented = self.comments_on(&file.path).count();
@@ -3011,7 +3012,7 @@ impl ChangesView {
         if pending.is_empty() && draft_away.is_none() && self.outcome.is_none() {
             return None;
         }
-        let place = |path: &str, range: &str| format!("{}:{range}", tree::name(path));
+        let place = |path: &str, range: &str| format!("{}:{range}", basename(path));
         let row = |id: SharedString| {
             div()
                 .id(id)

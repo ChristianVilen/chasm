@@ -20,6 +20,7 @@ use crate::actions::draft::describe;
 use crate::fmt::{bytes, plural};
 use crate::icons::{Icon, icon};
 use crate::new_worktree::modal_shadow;
+use crate::paths::basename;
 use crate::sheet::{Look, button, checking, fetch_error};
 use crate::sidebar::now_ms;
 use crate::style;
@@ -930,16 +931,11 @@ impl Cleanup {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .child(SharedString::from(r.c.branch.clone().unwrap_or_else(
-                                || {
-                                    r.c.worktree
-                                        .path
-                                        .rsplit('/')
-                                        .next()
-                                        .unwrap_or("")
-                                        .to_owned()
-                                },
-                            ))),
+                            .child(SharedString::from(
+                                r.c.branch
+                                    .clone()
+                                    .unwrap_or_else(|| basename(&r.c.worktree.path).to_owned()),
+                            )),
                     ),
             )
             .child(

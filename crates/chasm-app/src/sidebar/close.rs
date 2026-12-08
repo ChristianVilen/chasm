@@ -34,7 +34,7 @@ pub struct Closing {
 /// Whether `name`, a foreground process, is a shell at its prompt.
 fn is_shell(name: &str) -> bool {
     let name = name.trim_start_matches('-');
-    let name = name.rsplit('/').next().unwrap_or(name);
+    let name = crate::paths::basename(name);
     matches!(
         name,
         "sh" | "bash"

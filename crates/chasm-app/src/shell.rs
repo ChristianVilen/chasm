@@ -2290,7 +2290,7 @@ impl Shell {
                     return;
                 }
                 let name = group.map_or_else(
-                    || worktree.path.rsplit('/').next().unwrap_or("").to_owned(),
+                    || crate::paths::basename(&worktree.path).to_owned(),
                     |w| w.label.clone(),
                 );
                 let titles = self

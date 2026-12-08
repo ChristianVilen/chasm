@@ -1281,7 +1281,7 @@ mod tests {
     fn repo(path: &str, project: Option<&str>, last: Option<i64>) -> Repo {
         Repo {
             path: path.into(),
-            name: path.rsplit('/').next().unwrap().into(),
+            name: crate::paths::basename(path).into(),
             project: project.map(|p| ProjectId(p.into())),
             root: Some("/code".into()),
             last: last.map(|at_ms| chasm_protocol::RepoUse {

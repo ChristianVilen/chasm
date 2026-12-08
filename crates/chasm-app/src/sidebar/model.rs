@@ -12,6 +12,7 @@ use chasm_protocol::{
     TerminalRow, WorktreeRef, WorktreeRow,
 };
 
+use crate::paths::basename;
 use crate::workspace::Selection;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -245,12 +246,6 @@ pub fn agent_name(row: Option<&AgentRow>) -> String {
     row.map_or_else(|| UNTITLED.to_owned(), |a| a.title.clone())
 }
 
-pub fn basename(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())
-}
-
 impl SidebarModel {
     /// Builds the model from `Index` rows. `canonical` resolves a session's
     /// cwd as chasmd does when it assigns projects (symlinks resolved), so
@@ -302,7 +297,10 @@ impl SidebarModel {
             if let Some(project) = projects.get_mut(&w.project) {
                 project.worktrees.push(WorktreeGroup {
                     path: w.path.clone(),
-                    label: w.branch.clone().unwrap_or_else(|| basename(&w.path)),
+                    label: w
+                        .branch
+                        .clone()
+                        .unwrap_or_else(|| basename(&w.path).to_owned()),
                     detached: w.branch.is_none(),
                     main: w.main,
                     diff: w.diff,
@@ -427,7 +425,10 @@ impl SidebarModel {
                 .find(|g| g.path == w.path)
                 .map(|g| g.label.clone())
         });
-        Some((&project.name, at.unwrap_or_else(|| basename(&agent.cwd))))
+        Some((
+            &project.name,
+            at.unwrap_or_else(|| basename(&agent.cwd).to_owned()),
+        ))
     }
 
     /// The pull request of the listed worktree `agent` works in.

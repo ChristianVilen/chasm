@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::paths::basename;
+
 /// A row of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TreeRow {
@@ -66,11 +68,6 @@ impl Node<'_> {
     }
 }
 
-/// The last part of `path`.
-pub fn name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,7 +78,7 @@ mod tests {
             .map(|row| match row {
                 TreeRow::Dir { name, depth } => format!("{}{name}/", "  ".repeat(depth)),
                 TreeRow::File { index, depth } => {
-                    format!("{}{}", "  ".repeat(depth), name(paths[index]))
+                    format!("{}{}", "  ".repeat(depth), basename(paths[index]))
                 }
             })
             .collect()

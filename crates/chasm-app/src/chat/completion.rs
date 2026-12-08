@@ -425,7 +425,7 @@ fn path_hits(query: &str, path: &str) -> Vec<usize> {
 /// How well `query` matches `path`: its name scores higher than the rest.
 fn path_score(query: &str, path: &str) -> Option<i32> {
     let trimmed = path.trim_end_matches('/');
-    let name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let name = crate::paths::basename(trimmed);
     let whole = score(query, path);
     if query.contains('/') {
         return whole;
