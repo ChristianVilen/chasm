@@ -44,7 +44,7 @@ pub struct PullHead {
 }
 
 /// What the user gave to name a pull request: its number, `#` and a
-/// number, or its URL on github.com.
+/// number, or its URL on GitHub.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selector {
     pub number: u64,
@@ -73,7 +73,7 @@ impl Selector {
             .or_else(|| text.strip_prefix("http://"))
             .unwrap_or(text);
         let rest = rest.strip_prefix("www.").unwrap_or(rest);
-        let rest = rest.strip_prefix("github.com/").ok_or_else(bad)?;
+        let (host, rest) = rest.split_once('/').ok_or_else(bad)?;
         // owner/name/pull/N, then perhaps /files, a query or a fragment.
         let rest = rest.split(['?', '#']).next().unwrap_or_default();
         let mut parts = rest.split('/');
@@ -82,7 +82,7 @@ impl Selector {
         else {
             return Err(bad());
         };
-        let repo = Repo::from_url(&format!("https://github.com/{owner}/{name}")).ok_or_else(bad)?;
+        let repo = Repo::from_url(&format!("https://{host}/{owner}/{name}")).ok_or_else(bad)?;
         Ok(Self {
             number: number(n).ok_or_else(bad)?,
             repo: Some(repo),
@@ -173,7 +173,7 @@ pub fn list_open(
             format!("repo:{repo} is:pr is:open review-requested:@me"),
         ),
     ];
-    let out = github::graphql(tools, gh, &query, &vars, timeout)?;
+    let out = github::graphql(tools, gh, &repo.host, &query, &vars, timeout)?;
     // An error in the search, or in a pull request's checks, leaves the
     // repository's list.
     match parse_list(&out.stdout) {
@@ -273,7 +273,7 @@ pub fn head(
         ("o".to_owned(), repo.owner.clone()),
         ("n".to_owned(), repo.name.clone()),
     ];
-    let out = github::graphql(tools, gh, &query, &vars, timeout)?;
+    let out = github::graphql(tools, gh, &repo.host, &query, &vars, timeout)?;
     match parse_head(&out.stdout, repo) {
         Err(_) if !out.status.success() => Err(out.error()),
         found => found,
@@ -307,8 +307,11 @@ fn parse_head(stdout: &[u8], repo: &Repo) -> Result<Option<PullHead>, GhError> {
     };
     let head = match node.head_repository {
         Some(h) => Some(
-            Repo::from_url(&format!("https://github.com/{}/{}", h.owner.login, h.name))
-                .ok_or_else(|| GhError::Failed("gh named an unreadable head repository".into()))?,
+            Repo::from_url(&format!(
+                "https://{}/{}/{}",
+                repo.host, h.owner.login, h.name
+            ))
+            .ok_or_else(|| GhError::Failed("gh named an unreadable head repository".into()))?,
         ),
         None => None,
     };
@@ -328,10 +331,7 @@ mod tests {
     use super::*;
 
     fn repo(owner: &str, name: &str) -> Repo {
-        Repo {
-            owner: owner.into(),
-            name: name.into(),
-        }
+        Repo::github(owner, name)
     }
 
     #[test]

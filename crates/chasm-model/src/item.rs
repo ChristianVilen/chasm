@@ -271,6 +271,37 @@ pub enum Notice {
     },
     /// The user interrupted the turn.
     Interrupted {},
+    /// The agent changed the repository at `cwd`: `kind` is what it did,
+    /// as `commit`, `push`, `merge` or `rebase`, on `branch`.
+    Vcs {
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+    },
+    /// The agent published a code change: `action`, as `created`, on pull
+    /// request `identifier` of `repo` at `url`, on `provider`, as
+    /// `github` or `gitlab`.
+    Published {
+        provider: String,
+        url: String,
+        repo: String,
+        identifier: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    /// A one-line note from the agent, a warning if `warn`, with `detail`
+    /// shown on demand.
+    Note {
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        warn: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// The session switched to `model`, as the agent reported it, from
     /// its next turn on.
     ModelChanged {

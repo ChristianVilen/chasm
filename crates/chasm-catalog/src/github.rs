@@ -9,12 +9,16 @@
 //! fork's branch of the same name never matches. It may target that
 //! repository, the one the remote fetches from, `origin`'s or `upstream`'s.
 //!
-//! One `gh api graphql` request reads the pull requests of many branches.
-//! It only reads: nothing here writes to GitHub.
+//! GitHub is github.com and every GitHub Enterprise host `gh` is signed in
+//! to, or that chasm was told of ([`learn_host`]).
+//!
+//! One `gh api graphql` request reads the pull requests of many branches
+//! on one host. It only reads: nothing here writes to GitHub.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -30,22 +34,106 @@ const PER_BRANCH: usize = 10;
 /// gh's exit status when it has no credentials.
 const GH_NO_AUTH: i32 = 4;
 
+/// github.com's host name.
+pub const GITHUB_COM: &str = "github.com";
+
 /// A GitHub repository, lowercased: GitHub names are case-insensitive.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Repo {
+    /// github.com or a GitHub Enterprise host.
+    pub host: String,
     pub owner: String,
     pub name: String,
 }
 
+/// `owner/name`, after the host unless it is github.com.
 impl fmt::Display for Repo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.host != GITHUB_COM {
+            write!(f, "{}/", self.host)?;
+        }
         write!(f, "{}/{}", self.owner, self.name)
     }
 }
 
+/// The GitHub Enterprise hosts known: those `gh` is signed in to, read
+/// once, and those learned since.
+fn hosts() -> &'static RwLock<BTreeSet<String>> {
+    static HOSTS: OnceLock<RwLock<BTreeSet<String>>> = OnceLock::new();
+    HOSTS.get_or_init(|| {
+        let mut hosts = BTreeSet::new();
+        if let Some(text) =
+            gh_config_dir().and_then(|d| std::fs::read_to_string(d.join("hosts.yml")).ok())
+        {
+            hosts.extend(config_hosts(&text));
+        }
+        if let Ok(host) = std::env::var("GH_HOST") {
+            hosts.insert(host.trim().to_ascii_lowercase());
+        }
+        hosts.retain(|h| !h.is_empty() && h != GITHUB_COM);
+        RwLock::new(hosts)
+    })
+}
+
+/// Where `gh` keeps its configuration.
+fn gh_config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("GH_CONFIG_DIR") {
+        return Some(dir.into());
+    }
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(dir).join("gh"));
+    }
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config/gh"))
+}
+
+/// The hosts of `gh`'s `hosts.yml`: its top-level keys.
+fn config_hosts(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines()
+        .filter(|l| !l.starts_with([' ', '\t', '#', '-']))
+        .filter_map(|l| l.trim_end().strip_suffix(':'))
+        .map(|h| h.trim_matches(['"', '\'']).to_ascii_lowercase())
+}
+
+/// Whether `host` is GitHub's: github.com or a known Enterprise host.
+pub fn is_github_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case(GITHUB_COM)
+        || hosts()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&host.to_ascii_lowercase())
+}
+
+/// Takes `host` as a GitHub Enterprise host from now on, as the agent
+/// published a pull request there. Whether it is new.
+pub fn learn_host(host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() || host == GITHUB_COM {
+        return false;
+    }
+    hosts()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(host)
+}
+
 impl Repo {
-    /// The github.com repository a remote URL names: HTTPS, `ssh://` or
-    /// scp-like `git@github.com:owner/name`, with or without `.git`.
+    /// The repository `owner/name` on github.com.
+    pub fn github(owner: &str, name: &str) -> Self {
+        Self::on(GITHUB_COM, owner, name)
+    }
+
+    /// The repository `owner/name` on `host`, lowercased.
+    pub fn on(host: &str, owner: &str, name: &str) -> Self {
+        Self {
+            host: host.to_ascii_lowercase(),
+            owner: owner.to_ascii_lowercase(),
+            name: name.to_ascii_lowercase(),
+        }
+    }
+
+    /// The GitHub repository a remote URL names: HTTPS, `ssh://` or
+    /// scp-like `git@github.com:owner/name`, with or without `.git`, on
+    /// github.com or a known Enterprise host ([`is_github_host`]).
     pub fn from_url(url: &str) -> Option<Self> {
         let url = url.trim();
         let rest = if let Some((scheme, rest)) = url.split_once("://") {
@@ -55,18 +143,19 @@ impl Repo {
             let (authority, path) = rest.split_once('/')?;
             let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
             let host = host.split_once(':').map_or(host, |(h, _)| h);
-            if !host.eq_ignore_ascii_case("github.com") {
+            if !is_github_host(host) {
                 return None;
             }
-            path
+            (host, path)
         } else {
             let (authority, path) = url.split_once(':')?;
             let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            if !host.eq_ignore_ascii_case("github.com") || path.starts_with('/') {
+            if !is_github_host(host) || path.starts_with('/') {
                 return None;
             }
-            path
+            (host, path)
         };
+        let (host, rest) = rest;
         let path = rest.trim_end_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
         let (owner, name) = path.split_once('/')?;
@@ -75,10 +164,7 @@ impl Repo {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         };
-        (valid(owner) && valid(name)).then(|| Self {
-            owner: owner.to_ascii_lowercase(),
-            name: name.to_ascii_lowercase(),
-        })
+        (valid(owner) && valid(name)).then(|| Self::on(host, owner, name))
     }
 }
 
@@ -397,6 +483,8 @@ impl Refs {
                 bases.push(repo.clone());
             }
         }
+        // A pull request is between repositories of one host.
+        bases.retain(|b| b.host == head.host);
         Some(Target {
             tracking: format!("refs/remotes/{remote}/{name}"),
             lookup: Lookup {
@@ -471,8 +559,8 @@ impl fmt::Display for GhError {
 /// and `None` when GitHub's answer for it is incomplete.
 pub type Answers = Vec<Option<Option<PullRequest>>>;
 
-/// Looks up `lookups` with one `gh api graphql` run, which gets SIGTERM
-/// after `timeout`.
+/// Looks up `lookups`, all on one host, with one `gh api graphql` run,
+/// which gets SIGTERM after `timeout`.
 pub fn pull_requests(
     tools: &Tools,
     gh: &Path,
@@ -483,7 +571,7 @@ pub fn pull_requests(
         return Ok(Vec::new());
     }
     let (query, vars) = query(lookups);
-    let out = graphql(tools, gh, &query, &vars, timeout)?;
+    let out = graphql(tools, gh, &lookups[0].head.host, &query, &vars, timeout)?;
     // A partial answer exits 1 too: what came back still counts.
     let parsed = parse(&out.stdout, lookups);
     if out.status.success() {
@@ -517,17 +605,18 @@ impl GhOutput {
     }
 }
 
-/// Runs `gh api graphql` with `query` and its string variables `vars`;
-/// the run gets SIGTERM after `timeout`.
+/// Runs `gh api graphql` on `host` with `query` and its string variables
+/// `vars`; the run gets SIGTERM after `timeout`.
 pub(crate) fn graphql(
     tools: &Tools,
     gh: &Path,
+    host: &str,
     query: &str,
     vars: &[(String, String)],
     timeout: Duration,
 ) -> Result<GhOutput, GhError> {
     let mut cmd = tools.command(gh);
-    cmd.args(["api", "graphql", "--hostname", "github.com", "-f"])
+    cmd.args(["api", "graphql", "--hostname", host, "-f"])
         .arg(format!("query={query}"));
     for (key, value) in vars {
         cmd.arg("-f").arg(format!("{key}={value}"));
@@ -718,14 +807,16 @@ pub fn parse(stdout: &[u8], lookups: &[Lookup]) -> Result<Answers, GhError> {
 /// The pull request from the lookup's head repository: the newest open
 /// one, else the newest. Its URL is on github.com, to be opened safely.
 fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
-    let head = lookup.head.to_string();
+    let host = lookup.head.host.as_str();
+    let head = format!("{}/{}", lookup.head.owner, lookup.head.name);
+    let site = format!("https://{host}/");
     nodes
         .into_iter()
         .filter(|n| {
             n.head_repository
                 .as_ref()
                 .is_some_and(|r| r.name_with_owner.eq_ignore_ascii_case(&head))
-                && n.url.starts_with("https://github.com/")
+                && n.url.starts_with(&site)
         })
         .filter_map(|n| {
             let state = match (n.state.as_str(), n.is_draft) {
@@ -752,10 +843,7 @@ fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
                 .base_repository
                 .and_then(|r| {
                     let (owner, name) = r.name_with_owner.split_once('/')?;
-                    Some(Repo {
-                        owner: owner.to_ascii_lowercase(),
-                        name: name.to_ascii_lowercase(),
-                    })
+                    Some(Repo::on(host, owner, name))
                 })
                 .filter(|_| !n.base_ref_name.is_empty())
                 .map(|repo| (repo, n.base_ref_name));
@@ -783,10 +871,26 @@ mod tests {
 
     fn repo(s: &str) -> Repo {
         let (owner, name) = s.split_once('/').unwrap();
-        Repo {
-            owner: owner.into(),
-            name: name.into(),
-        }
+        Repo::github(owner, name)
+    }
+
+    #[test]
+    fn enterprise_hosts_count_once_known() {
+        let url = "git@ghe.example.test:Org/Repo.git";
+        assert_eq!(Repo::from_url(url), None);
+        assert!(learn_host("GHE.example.test"));
+        let repo = Repo::from_url(url).unwrap();
+        assert_eq!(repo, Repo::on("ghe.example.test", "org", "repo"));
+        assert_eq!(repo.to_string(), "ghe.example.test/org/repo");
+        assert_eq!(Repo::github("o", "n").to_string(), "o/n");
+    }
+
+    #[test]
+    fn gh_hosts_are_the_top_level_keys_of_its_hosts_file() {
+        let text = "github.com:\n    user: me\n    git_protocol: ssh\n\
+                    ghe.example.test:\n    users:\n        me:\n";
+        let hosts: Vec<String> = config_hosts(text).collect();
+        assert_eq!(hosts, ["github.com", "ghe.example.test"]);
     }
 
     #[test]

@@ -449,6 +449,9 @@ impl State {
                 };
                 self.notice(ev, notice, self.current_turn(), &mut out);
             }
+            CanonicalEvent::Noted { notice } => {
+                self.notice(ev, notice, self.current_turn(), &mut out);
+            }
             CanonicalEvent::Handshake { stage } => {
                 self.live.handshake = Some(crate::RunHandshake { run, stage });
             }

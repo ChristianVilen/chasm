@@ -204,11 +204,16 @@ pub struct Engine {
     scheduler: OnceLock<Sender<Poke>>,
     /// Where sessions are offered a generated title ([`crate::titles`]).
     titles: OnceLock<Sender<String>>,
+    /// Told the path an agent changed the repository at.
+    repo_changed: OnceLock<RepoChanged>,
     /// The commands listed for sessions whose agents haven't reported them.
     slash: Arc<crate::slash::Slash>,
     /// The side questions asked of sessions.
     asides: Arc<crate::aside::Asides>,
 }
+
+/// What is told the path an agent changed the repository at.
+pub type RepoChanged = Box<dyn Fn(&Path) + Send + Sync>;
 
 /// The session and run a key names, if it is a chasm session's run.
 fn projected(key: &RunKey) -> Option<(SessionId, RunSeq)> {
@@ -247,6 +252,7 @@ impl Engine {
             global: OnceLock::new(),
             scheduler: OnceLock::new(),
             titles: OnceLock::new(),
+            repo_changed: OnceLock::new(),
             slash: Arc::default(),
             asides: Arc::default(),
         }))
@@ -267,6 +273,10 @@ impl Engine {
 
     pub fn set_titles(&self, titles: Sender<String>) {
         let _ = self.titles.set(titles);
+    }
+
+    pub fn set_repo_changed(&self, changed: RepoChanged) {
+        let _ = self.repo_changed.set(changed);
     }
 
     /// Offers `session` a generated title ([`crate::titles`]).
@@ -1603,6 +1613,9 @@ impl Actor {
         changes.extend(projector.line(offset, line, at_ms, obs_seq, &mut attribute));
         changes.extend(inputs(projector, &after, &mut attribute));
         self.io = Some(io);
+        if mode == Mode::Live {
+            self.repo_changes(&changes);
+        }
         self.collect(changes);
         self.record_provider();
         self.uncommitted += 1;
@@ -1705,6 +1718,50 @@ impl Actor {
 
     /// Takes the changes the projector made: final items wait for the
     /// next commit, and every change is published.
+    /// Has the worktree's git state and pull request read again where
+    /// the agent's new notices say it changed the repository.
+    fn repo_changes(&mut self, changes: &[ItemChange]) {
+        let engine = self.engine.clone();
+        let Some(changed) = engine.repo_changed.get() else {
+            return;
+        };
+        let session = self.session.clone();
+        for change in changes {
+            let ItemChange::Upsert { item, .. } = change else {
+                continue;
+            };
+            let cwd = match &item.body {
+                ItemBody::Notice {
+                    notice: chasm_model::Notice::Vcs { cwd, .. },
+                } => cwd.clone(),
+                ItemBody::Notice {
+                    notice: chasm_model::Notice::Published { provider, url, .. },
+                } => {
+                    if provider == "github-enterprise"
+                        && let Some(host) =
+                            (url.strip_prefix("https://")).and_then(|rest| rest.split('/').next())
+                    {
+                        chasm_catalog::github::learn_host(host);
+                    }
+                    None
+                }
+                _ => continue,
+            };
+            let cwd = cwd.or_else(|| {
+                let db = self.db().ok()?;
+                db.query_row(
+                    "SELECT cwd FROM sessions WHERE session_id = ?1",
+                    [&session],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+            });
+            if let Some(cwd) = cwd {
+                changed(Path::new(&cwd));
+            }
+        }
+    }
+
     fn collect(&mut self, changes: Vec<ItemChange>) {
         for change in &changes {
             if let ItemChange::Upsert { seq, item } = change {

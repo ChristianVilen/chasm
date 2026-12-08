@@ -380,10 +380,10 @@ pub(crate) fn evidence(
     let base = refs.and_then(|refs| {
         let short = match pr.as_ref().and_then(|p| p.base.as_ref()) {
             Some(base) => {
-                let repo = chasm_catalog::github::Repo {
-                    owner: base.owner.clone(),
-                    name: base.name.clone(),
-                };
+                let host = (pr.as_ref())
+                    .and_then(|p| p.url.strip_prefix("https://")?.split('/').next())
+                    .unwrap_or(chasm_catalog::github::GITHUB_COM);
+                let repo = chasm_catalog::github::Repo::on(host, &base.owner, &base.name);
                 format!("{}/{}", refs.remote_for(&repo)?, base.branch)
             }
             None => {

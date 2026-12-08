@@ -237,6 +237,9 @@ pub enum PrMsg {
     },
     /// An app window became active.
     Focused,
+    /// An agent pushed from, or published a pull request of, the worktree
+    /// holding `path`: its refs are read now and its pull request shortly.
+    Changed { path: PathBuf },
 }
 
 /// A lookup, for one project.
@@ -346,6 +349,7 @@ impl Worker {
                 entry.worktrees = worktrees;
                 self.probe(&project, true);
             }
+            PrMsg::Changed { path } => self.changed(&path),
             PrMsg::Focused => {
                 let now = Instant::now();
                 self.schedule.focused(now);
@@ -359,6 +363,25 @@ impl Worker {
                     self.probe(&id, false);
                 }
             }
+        }
+    }
+
+    /// [`PrMsg::Changed`].
+    fn changed(&mut self, path: &std::path::Path) {
+        let found = (self.projects.iter())
+            .flat_map(|(id, p)| p.worktrees.iter().map(move |(w, _)| (id, w)))
+            .filter(|(_, w)| path.starts_with(w))
+            .max_by_key(|(_, w)| w.len())
+            .map(|(id, w)| (id.clone(), w.clone()));
+        let Some((id, worktree)) = found else {
+            return;
+        };
+        self.probe(&id, false);
+        let target = (self.projects.get(&id))
+            .and_then(|p| p.targets.get(&worktree))
+            .map(|(_, t)| t.lookup.clone());
+        if let Some(lookup) = target {
+            self.schedule.pushed(&(id, lookup), Instant::now());
         }
     }
 
@@ -519,8 +542,12 @@ impl Worker {
             }
         }
         for (project, mut lookups) in by_project {
-            lookups.sort();
-            for batch in lookups.chunks(BATCH) {
+            lookups.sort_by(|a, b| a.head.host.cmp(&b.head.host).then_with(|| a.cmp(b)));
+            // One `gh` run reads one host.
+            let batches = lookups
+                .chunk_by(|a, b| a.head.host == b.head.host)
+                .flat_map(|same| same.chunks(BATCH));
+            for batch in batches {
                 let answers = github::pull_requests(&self.tools, &self.gh, batch, GH_TIMEOUT);
                 let now = Instant::now();
                 let answers = match answers {
@@ -849,10 +876,7 @@ mod tests {
         let key = (
             ProjectId("p".into()),
             Lookup {
-                head: github::Repo {
-                    owner: "acme".into(),
-                    name: "widget".into(),
-                },
+                head: github::Repo::github("acme", "widget"),
                 branch: "feat/a".into(),
                 bases: Vec::new(),
             },
@@ -868,10 +892,10 @@ mod tests {
         assert_eq!(stored(&db, &key).map(|s| (s.0, s.2)), Some((None, None)));
         // Searched in other repositories: a different lookup.
         let mut upstream = key.clone();
-        upstream.1.bases.push(github::Repo {
-            owner: "upstream".into(),
-            name: "widget".into(),
-        });
+        upstream
+            .1
+            .bases
+            .push(github::Repo::github("upstream", "widget"));
         assert_eq!(stored(&db, &upstream), None);
     }
 }

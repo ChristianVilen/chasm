@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
-    AlwaysOffer, CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus,
+    AlwaysOffer, CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus, Notice,
     PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request, RequestId, Resolution,
     RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, TaskId, TaskKind,
     TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
@@ -93,6 +93,11 @@ pub struct Mapper {
     windows: HashMap<String, u64>,
     /// The commands, skills and agents a prompt can name.
     commands: crate::commands::Catalog,
+    /// The notification keys shown in the turn: one shows once a turn.
+    notified: HashSet<String>,
+    /// What the turn's failed Stop hooks wrote, for the notification that
+    /// tells of them.
+    hook_errors: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -201,6 +206,8 @@ impl Mapper {
             measured: None,
             windows: HashMap::new(),
             commands: Default::default(),
+            notified: HashSet::new(),
+            hook_errors: Vec::new(),
         }
     }
 
@@ -379,18 +386,161 @@ impl Mapper {
                     self.woken_by = Some(TaskId(id.to_owned()));
                 }
             }
+            // A git command of the agent's changed the repository.
+            "vcs_state_changed" => {
+                let Some(kind) = frame["kind"].as_str() else {
+                    return false;
+                };
+                out.push(CanonicalEvent::Noted {
+                    notice: Notice::Vcs {
+                        kind: kind.to_owned(),
+                        branch: text(&frame["branch"]),
+                        cwd: text(&frame["cwd"]),
+                    },
+                });
+            }
+            // A command of the agent's opened, merged or otherwise acted on
+            // a pull request.
+            "code_change_published" => {
+                let (Some(url), Some(identifier)) =
+                    (text(&frame["url"]), text(&frame["identifier"]))
+                else {
+                    return false;
+                };
+                out.push(CanonicalEvent::Noted {
+                    notice: Notice::Published {
+                        provider: text(&frame["provider"]).unwrap_or_default(),
+                        url,
+                        repo: text(&frame["repo"]).unwrap_or_default(),
+                        identifier,
+                        action: text(&frame["action"]),
+                        branch: text(&frame["branch"]),
+                    },
+                });
+            }
+            "notification" => self.notification(frame, out),
+            "hook_response" => {
+                let failed = frame["outcome"] == "error"
+                    || frame["exit_code"].as_i64().is_some_and(|c| c != 0);
+                if failed && frame["hook_event"] == "Stop" {
+                    let said = [&frame["stderr"], &frame["output"], &frame["stdout"]]
+                        .into_iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::trim)
+                        .find(|s| !s.is_empty());
+                    let name = frame["hook_name"].as_str().unwrap_or("Stop hook");
+                    let said = match said {
+                        Some(said) => format!("{name}:\n{said}"),
+                        None => match frame["exit_code"].as_i64() {
+                            Some(code) => format!("{name}: exit code {code}"),
+                            None => format!("{name} failed"),
+                        },
+                    };
+                    self.hook_errors.push(said);
+                }
+            }
+            // A notice Claude shows on its own line, as a hook's feedback.
+            "informational" => {
+                let Some(content) = text(&frame["content"]) else {
+                    return false;
+                };
+                let warn = frame["level"] == "warning";
+                note(content, warn, None, out);
+            }
+            // Claude switched models for the turn, or kept one that refused.
+            "model_fallback"
+            | "model_consent_fallback"
+            | "model_refusal_fallback"
+            | "model_refusal_no_fallback" => {
+                let Some(content) = text(&frame["content"]) else {
+                    return false;
+                };
+                note(content, subtype != "model_consent_fallback", None, out);
+            }
+            "memory_recall" => {
+                let paths: Vec<&str> = (frame["memories"].as_array().into_iter().flatten())
+                    .filter_map(|m| m["path"].as_str())
+                    .collect();
+                if !paths.is_empty() {
+                    let n = paths.len();
+                    let text = format!("Recalled {n} memor{}", if n == 1 { "y" } else { "ies" });
+                    note(text, false, Some(paths.join("\n")), out);
+                }
+            }
+            "instruction_size_warning" => {
+                let (Some(total), Some(limit)) = (
+                    frame["total_chars"].as_u64(),
+                    frame["total_limit_chars"].as_u64(),
+                ) else {
+                    return false;
+                };
+                let text = format!("Instruction files are long: {total} characters, over {limit}");
+                note(text, true, None, out);
+            }
+            "file_attachments_missing" => {
+                let n = frame["missing"].as_array().map_or(0, Vec::len);
+                let text = match n {
+                    1 => "An attachment didn't reach the agent".to_owned(),
+                    n => format!("{n} attachments didn't reach the agent"),
+                };
+                note(text, true, None, out);
+            }
+            "plugin_install" => {
+                if frame["status"] == "failed" {
+                    let name = frame["name"].as_str().unwrap_or("A plugin");
+                    let error = frame["error"].as_str().map(str::to_owned);
+                    note(format!("{name} didn't install"), true, error, out);
+                }
+            }
             // Progress and the background task list repeat what the task
-            // frames say; the rest is transient state.
+            // frames say; a denied tool call's result tells of it; a retry
+            // shows as the turn running on; the rest is transient state or
+            // for other hosts.
             "task_progress"
             | "background_tasks_changed"
             | "thinking_tokens"
             | "session_state_changed"
             | "hook_started"
             | "hook_progress"
-            | "hook_response" => {}
+            | "api_retry"
+            | "permission_denied"
+            | "permission_check_status"
+            | "post_turn_summary"
+            | "task_summary"
+            | "session_metadata"
+            | "session_title_changed"
+            | "elicitation_complete"
+            | "files_persisted"
+            | "mirror_error"
+            | "feedback_draft_queued"
+            | "dev_intent"
+            | "per_turn_effort_changed"
+            | "control_request_progress"
+            | "turn_preempted"
+            | "peer_message_hold" => {}
+            _ if subtype.starts_with("ui_") => {}
             _ => return false,
         }
         true
+    }
+
+    /// A notification Claude shows in its terminal, once per key a turn:
+    /// a warning for an error, with the output of the Stop hooks that
+    /// failed when it tells of them.
+    fn notification(&mut self, frame: &Value, out: &mut Vec<CanonicalEvent>) {
+        let Some(text) = frame["text"].as_str() else {
+            return;
+        };
+        let key = frame["key"].as_str().unwrap_or_default();
+        if !key.is_empty() && !self.notified.insert(key.to_owned()) {
+            return;
+        }
+        let warn = matches!(frame["color"].as_str(), Some("error" | "warning"))
+            || key.contains("error")
+            || key.contains("failed");
+        let detail = (key == "stop-hook-error" && !self.hook_errors.is_empty())
+            .then(|| self.hook_errors.join("\n\n"));
+        note(without_key_hint(text).to_owned(), warn, detail, out);
     }
 
     fn user(&mut self, frame: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
@@ -1116,6 +1266,8 @@ impl Mapper {
             n: self.turns,
         };
         self.turn = Some(turn);
+        self.notified.clear();
+        self.hook_errors.clear();
         out.push(CanonicalEvent::TurnStarted { turn, cause });
     }
 
@@ -1325,3 +1477,35 @@ fn plan_windows(info: &Value) -> Vec<PlanWindow> {
 
 #[cfg(test)]
 mod tests;
+
+/// A string field's text, if it has any.
+fn text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// Shows `text` as a note, a warning if `warn`, with `detail` on demand.
+fn note(text: String, warn: bool, detail: Option<String>, out: &mut Vec<CanonicalEvent>) {
+    out.push(CanonicalEvent::Noted {
+        notice: Notice::Note { text, warn, detail },
+    });
+}
+
+/// `text` without a closing hint at a key of Claude's terminal, as
+/// " · ctrl+o to see", which means nothing outside it.
+fn without_key_hint(text: &str) -> &str {
+    match text.rsplit_once(" · ") {
+        Some((head, hint))
+            if hint.split_once(" to ").is_some_and(|(key, _)| {
+                !key.contains(' ')
+                    && (key.contains('+')
+                        || matches!(key, "esc" | "enter" | "return" | "tab" | "space"))
+            }) =>
+        {
+            head.trim_end()
+        }
+        _ => text,
+    }
+}

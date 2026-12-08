@@ -143,6 +143,12 @@ pub enum CanonicalEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         post_tokens: Option<u64>,
     },
+    /// The agent told of something across the transcript: one of the
+    /// notices an agent reports, as [`crate::Notice::Vcs`],
+    /// [`crate::Notice::Published`] or [`crate::Notice::Note`].
+    Noted {
+        notice: crate::Notice,
+    },
     TurnEnded {
         turn: TurnId,
         outcome: TurnOutcome,

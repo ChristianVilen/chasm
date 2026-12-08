@@ -430,6 +430,8 @@ pub(crate) fn claude_argv(
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        // Hooks' output too, as what a failed Stop hook wrote.
+        "--include-hook-events",
         "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
@@ -779,7 +781,8 @@ mod tests {
             argv.join(" "),
             format!(
                 "{} -p --input-format stream-json --output-format stream-json --verbose \
-                 --include-partial-messages --replay-user-messages --permission-prompt-tool stdio \
+                 --include-partial-messages --include-hook-events --replay-user-messages \
+                 --permission-prompt-tool stdio \
                  --allow-dangerously-skip-permissions",
                 bin.display()
             )

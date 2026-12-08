@@ -311,6 +311,12 @@ impl Daemon {
         shared
             .engine
             .set_titles(titles::spawn(Arc::downgrade(&shared)));
+        let weak = Arc::downgrade(&shared);
+        shared.engine.set_repo_changed(Box::new(move |path| {
+            if let Some(shared) = weak.upgrade() {
+                shared.repo_changed(path);
+            }
+        }));
         Ok(Self {
             shared,
             socket,
@@ -489,6 +495,17 @@ impl Shared {
     pub(crate) fn jobs(&self, msg: jobs::JobsMsg) {
         if let Some(publisher) = self.publisher.get() {
             let _ = publisher.jobs.send(msg);
+        }
+    }
+
+    /// An agent changed the repository of the worktree holding `path`, as
+    /// by a commit, a push or opening a pull request: the worktree's git
+    /// state and pull request are read again.
+    pub(crate) fn repo_changed(&self, path: &std::path::Path) {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        if let Some(publisher) = self.publisher.get() {
+            let _ = (publisher.catalog).send(publish::catalog::Load::path(path.clone()));
+            let _ = (publisher.prs).send(publish::pr::PrMsg::Changed { path });
         }
     }
 

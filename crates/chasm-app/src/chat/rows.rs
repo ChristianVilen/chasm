@@ -425,6 +425,52 @@ impl ChatView {
                     .into_any_element();
                 notice_row(notice, Some(open), self.select_at(ix, 0))
             }
+            ItemBody::Notice {
+                notice: notice @ Notice::Published { url, .. },
+            } => {
+                let url = url.clone();
+                let link = ui::text_button("published-open", "Open", true)
+                    .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
+                    .into_any_element();
+                notice_row(notice, Some(link), self.select_at(ix, 0))
+            }
+            ItemBody::Notice {
+                notice:
+                    notice @ Notice::Note {
+                        detail: Some(detail),
+                        ..
+                    },
+            } => {
+                let label = if open { "Hide" } else { "Details" };
+                let button = ui::text_button("note-details", label, true)
+                    .on_click(cx.listener(toggle(key)))
+                    .into_any_element();
+                let row = notice_row(notice, Some(button), self.select_at(ix, 0));
+                if !open {
+                    return row;
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(row)
+                    .child(
+                        div()
+                            .id("note-detail")
+                            .max_h(px(240.))
+                            .overflow_y_scroll()
+                            .px(style::space::S10)
+                            .py(style::space::S8)
+                            .rounded(style::radius::R8)
+                            .border_1()
+                            .border_color(style::border())
+                            .bg(style::panel())
+                            .ty(style::ty::CAPTION.mono())
+                            .text_color(style::muted())
+                            .child(plain(detail.clone()).selectable(Some(self.select_at(ix, 1)))),
+                    )
+                    .into_any_element()
+            }
             ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
             ItemBody::Raw { preview, .. } => div()
                 .flex()
@@ -2495,6 +2541,20 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>, select: Select) -> An
             (text, style::faint())
         }
         Notice::Interrupted {} => ("Interrupted".to_owned(), style::wait()),
+        Notice::Vcs { kind, branch, .. } => (vcs_text(kind, branch.as_deref()), style::faint()),
+        Notice::Published {
+            provider,
+            identifier,
+            action,
+            ..
+        } => (
+            published_text(provider, identifier, action.as_deref()),
+            style::faint(),
+        ),
+        Notice::Note { text, warn, .. } => (
+            text.clone(),
+            if *warn { style::wait() } else { style::faint() },
+        ),
         Notice::ModelChanged { model } => (
             format!("Model changed to {}", chasm_model::model_short_name(model)),
             style::faint(),
@@ -2580,6 +2640,48 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>, select: Select) -> An
                 .bg(style::border()),
         )
         .into_any_element()
+}
+
+/// What the agent's git command did: "Pushed main".
+fn vcs_text(kind: &str, branch: Option<&str>) -> String {
+    let on = |word: &str, joint: &str| match branch {
+        Some(b) => format!("{word}{joint}{b}"),
+        None => word.to_owned(),
+    };
+    match kind {
+        "commit" => on("Committed", " on "),
+        "push" => on("Pushed", " "),
+        "checkout" => on("Switched branch", " to "),
+        "pull" => on("Pulled", " into "),
+        "merge" => on("Merged", " into "),
+        "rebase" => on("Rebased", " "),
+        other => on(&format!("Changed the repository ({other})"), " on "),
+    }
+}
+
+/// What the agent did with a pull request: "Opened PR #12".
+fn published_text(provider: &str, identifier: &str, action: Option<&str>) -> String {
+    let change = match provider {
+        "gitlab" => format!("MR !{identifier}"),
+        "gerrit" => format!("change {identifier}"),
+        _ => format!("PR #{identifier}"),
+    };
+    match action {
+        Some("created") => format!("Opened {change}"),
+        Some("edited") => format!("Edited {change}"),
+        Some("merged") => format!("Merged {change}"),
+        Some("commented") => format!("Commented on {change}"),
+        Some("closed") => format!("Closed {change}"),
+        Some("reopened") => format!("Reopened {change}"),
+        Some("ready") => format!("Marked {change} ready for review"),
+        Some("draft") => format!("Marked {change} as a draft"),
+        Some("auto-merge-enabled") => format!("Turned on auto-merge for {change}"),
+        Some("auto-merge-disabled") => format!("Turned off auto-merge for {change}"),
+        Some("pushed") => format!("Pushed to {change}"),
+        Some("checked-out") => format!("Checked out {change}"),
+        Some("started") => format!("Working on {change}"),
+        _ => format!("Updated {change}"),
+    }
 }
 
 fn run_ended(outcome: &RunOutcome) -> String {
@@ -2729,6 +2831,22 @@ mod tests {
 
     /// A subagent row tells how long the subagent took once it ended, and
     /// counts from its start while it runs, background ones included.
+    #[test]
+    fn repository_notes_say_what_the_agent_did() {
+        assert_eq!(vcs_text("push", Some("feature-x")), "Pushed feature-x");
+        assert_eq!(vcs_text("commit", Some("main")), "Committed on main");
+        assert_eq!(vcs_text("rebase", None), "Rebased");
+        assert_eq!(
+            published_text("github", "12", Some("created")),
+            "Opened PR #12"
+        );
+        assert_eq!(
+            published_text("gitlab", "7", Some("merged")),
+            "Merged MR !7"
+        );
+        assert_eq!(published_text("github", "3", None), "Updated PR #3");
+    }
+
     #[test]
     fn a_subagent_row_shows_how_long_it_took() {
         let sub = |status, result: Option<ToolOutcome>, ended_ms| Item {

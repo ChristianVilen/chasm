@@ -1277,3 +1277,113 @@ fn a_thought_with_no_text_stays_an_empty_reasoning_item() {
         .collect();
     assert_eq!(thoughts, ["", ""]);
 }
+
+/// The notices `frames` give, in order.
+fn noted(frames: &[Value]) -> Vec<Notice> {
+    let out = decode(frames);
+    assert!(
+        !out.iter().any(|e| matches!(e, CanonicalEvent::Raw { .. })),
+        "{out:?}"
+    );
+    out.into_iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::Noted { notice } => Some(notice),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn git_and_pull_request_events_are_notes() {
+    let notes = noted(&[
+        init("claude-sonnet-4-5"),
+        prompt("u1", "ship it"),
+        json!({"type": "system", "subtype": "vcs_state_changed", "kind": "push",
+            "branch": "feature-x", "cwd": "/work/repo", "uuid": "a", "session_id": SESSION}),
+        json!({"type": "system", "subtype": "vcs_state_changed", "kind": "rebase",
+            "cwd": "/work/repo", "uuid": "b", "session_id": SESSION}),
+        json!({"type": "system", "subtype": "code_change_published",
+            "provider": "github-enterprise",
+            "url": "https://ghe.example.test/org/repo/pull/16930", "repo": "org/repo",
+            "identifier": "16930", "action": "created", "branch": "feature-x",
+            "uuid": "c", "session_id": SESSION}),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            Notice::Vcs {
+                kind: "push".into(),
+                branch: Some("feature-x".into()),
+                cwd: Some("/work/repo".into()),
+            },
+            Notice::Vcs {
+                kind: "rebase".into(),
+                branch: None,
+                cwd: Some("/work/repo".into()),
+            },
+            Notice::Published {
+                provider: "github-enterprise".into(),
+                url: "https://ghe.example.test/org/repo/pull/16930".into(),
+                repo: "org/repo".into(),
+                identifier: "16930".into(),
+                action: Some("created".into()),
+                branch: Some("feature-x".into()),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_notification_shows_once_a_turn_with_what_the_stop_hook_wrote() {
+    let notify = json!({"type": "system", "subtype": "notification", "key": "stop-hook-error",
+        "text": "Stop hook error occurred · ctrl+o to see", "priority": "immediate",
+        "uuid": "n", "session_id": SESSION});
+    let notes = noted(&[
+        init("claude-sonnet-4-5"),
+        prompt("u1", "go"),
+        json!({"type": "system", "subtype": "hook_response", "hook_id": "h",
+            "hook_name": "Stop", "hook_event": "Stop", "output": "", "stdout": "",
+            "stderr": "lint failed: 3 errors\n", "exit_code": 1, "outcome": "error",
+            "uuid": "h", "session_id": SESSION}),
+        notify.clone(),
+        notify,
+        json!({"type": "system", "subtype": "notification", "key": "lsp-server-start-failed:x",
+            "text": "x couldn't start", "priority": "high", "color": "warning",
+            "uuid": "m", "session_id": SESSION}),
+        json!({"type": "system", "subtype": "informational", "content": "Hook said hello",
+            "level": "info", "uuid": "i", "session_id": SESSION}),
+        json!({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10,
+            "retry_delay_ms": 500, "error_status": 529, "error": "overloaded",
+            "uuid": "r", "session_id": SESSION}),
+        json!({"type": "system", "subtype": "ui_toast", "text": "hi", "uuid": "t",
+            "session_id": SESSION}),
+    ]);
+    assert_eq!(
+        notes,
+        [
+            Notice::Note {
+                text: "Stop hook error occurred".into(),
+                warn: true,
+                detail: Some("Stop:\nlint failed: 3 errors".into()),
+            },
+            Notice::Note {
+                text: "x couldn't start".into(),
+                warn: true,
+                detail: None,
+            },
+            Notice::Note {
+                text: "Hook said hello".into(),
+                warn: false,
+                detail: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn only_a_key_hint_is_cut_from_a_note() {
+    assert_eq!(without_key_hint("Saved · ctrl+o to see"), "Saved");
+    assert_eq!(without_key_hint("a · b · esc to close"), "a · b");
+    assert_eq!(without_key_hint("Moved · up to date"), "Moved · up to date");
+    assert_eq!(without_key_hint("Plain"), "Plain");
+}
