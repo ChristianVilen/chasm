@@ -213,6 +213,48 @@ const SPECS: &[Spec] = &[
         "move select",
     ),
     spec(
+        "swap-prev",
+        "Swap with the previous pane",
+        Group::Panes,
+        "move reorder",
+    ),
+    spec(
+        "swap-next",
+        "Swap with the next pane",
+        Group::Panes,
+        "move reorder",
+    ),
+    spec(
+        "swap-left",
+        "Swap with the pane to the left",
+        Group::Panes,
+        "move reorder",
+    ),
+    spec(
+        "swap-down",
+        "Swap with the pane below",
+        Group::Panes,
+        "move reorder",
+    ),
+    spec(
+        "swap-up",
+        "Swap with the pane above",
+        Group::Panes,
+        "move reorder",
+    ),
+    spec(
+        "swap-right",
+        "Swap with the pane to the right",
+        Group::Panes,
+        "move reorder",
+    ),
+    spec(
+        "rotate-panes",
+        "Rotate panes",
+        Group::Panes,
+        "move reorder shift cycle",
+    ),
+    spec(
         "resize-left",
         "Move the divider left",
         Group::Panes,

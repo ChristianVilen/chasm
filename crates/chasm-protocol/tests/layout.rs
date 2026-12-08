@@ -1,7 +1,8 @@
 //! The layout model: random edit sequences keep every layout valid and
 //! leave a layout untouched when they fail; split and close undo each
 //! other; directional navigation agrees with a brute-force rectangle
-//! oracle; and pinned cases for navigation, cycling, resizing and closing.
+//! oracle; and pinned cases for navigation, cycling, resizing, swapping,
+//! rotating and closing.
 
 use chasm_protocol::layout::{
     Axis, Binding, Direction, LayoutError, LayoutRev, MAX_DEPTH, MAX_NAME, MAX_PANES, MAX_WINDOWS,
@@ -114,6 +115,17 @@ enum Edit {
         dir: u8,
         cycle: bool,
     },
+    Swap {
+        wt: usize,
+        win: usize,
+        a: usize,
+        b: usize,
+    },
+    Rotate {
+        wt: usize,
+        win: usize,
+        forward: bool,
+    },
 }
 
 fn edit() -> impl Strategy<Value = Edit> {
@@ -139,8 +151,10 @@ fn edit() -> impl Strategy<Value = Edit> {
             .prop_map(|(wt, win, div, ratio, stale)| Edit::SetRatio { wt, win, div, ratio, stale }),
         1 => (wt.clone(), ix(), prop::option::of(ix()))
             .prop_map(|(wt, win, before)| Edit::Move { wt, win, before }),
-        2 => (wt, ix(), any::<u8>(), any::<bool>())
+        2 => (wt.clone(), ix(), any::<u8>(), any::<bool>())
             .prop_map(|(wt, win, dir, cycle)| Edit::Navigate { wt, win, dir, cycle }),
+        2 => (wt.clone(), ix(), ix(), ix()).prop_map(|(wt, win, a, b)| Edit::Swap { wt, win, a, b }),
+        1 => (wt, ix(), any::<bool>()).prop_map(|(wt, win, forward)| Edit::Rotate { wt, win, forward }),
     ]
 }
 
@@ -396,6 +410,29 @@ fn apply(
                 window.root.neighbour(window.selected, direction(dir))
             };
             expect(layouts[wt].select_pane(w, to?), None)
+        }
+        Edit::Swap { wt, win, a, b } => {
+            let (w, a) = pick(&layouts[wt], win, a)?;
+            let (_, b) = pick(&layouts[wt], win, b)?;
+            let before = layouts[wt].window(w).unwrap().clone();
+            let r = expect(layouts[wt].swap_panes(w, a, b), None);
+            let after = layouts[wt].window(w).unwrap();
+            assert_eq!(dividers(&after.root), dividers(&before.root));
+            // The places, and so every split's ratio, stay as they were.
+            let places = |n: &Node| n.rects().into_iter().map(|(_, r)| r).collect::<Vec<_>>();
+            assert_eq!(places(&after.root), places(&before.root));
+            assert_eq!(after.root.binding(a), before.root.binding(a));
+            assert_eq!(after.selected, before.selected);
+            r
+        }
+        Edit::Rotate { wt, win, forward } => {
+            let (w, _) = pick(&layouts[wt], win, 0)?;
+            let before = layouts[wt].window(w).unwrap().clone();
+            let r = expect(layouts[wt].rotate_panes(w, forward), None);
+            let after = layouts[wt].window(w).unwrap();
+            assert_eq!(dividers(&after.root), dividers(&before.root));
+            assert_eq!(after.selected, before.selected);
+            r
         }
     })
 }
@@ -829,6 +866,157 @@ fn resizing_moves_the_nearest_matching_divider() {
     assert_eq!(Ratio::MAX.moved(Ratio::STEP), Ratio::MAX);
     assert_eq!(Ratio::MIN.moved(-Ratio::STEP), Ratio::MIN);
     assert_eq!(Ratio::HALF.moved(Ratio::STEP).get(), 540);
+}
+
+/// A layout of one window with `root`, `selected` selected.
+fn window_of(root: Node, selected: u128) -> (WorktreeLayout, WindowId) {
+    let mut l = WorktreeLayout::new(worktree(0), LayoutRev(1));
+    let w = WindowId(id(200));
+    l.open_window(w, pane(A), binding(1), None, true).unwrap();
+    l.windows[0].root = root;
+    l.windows[0].selected = pane(selected);
+    l.validate().unwrap();
+    (l, w)
+}
+
+#[test]
+fn swapping_moves_panes_and_leaves_the_splits() {
+    // A | (B / (C | D)), with uneven ratios that must stay put.
+    let before = split(
+        1,
+        Axis::LeftRight,
+        300,
+        leaf(A),
+        split(
+            2,
+            Axis::TopBottom,
+            700,
+            leaf(B),
+            split(3, Axis::LeftRight, 400, leaf(C), leaf(D)),
+        ),
+    );
+    let (mut l, w) = window_of(before.clone(), A);
+    l.set_zoom(w, true).unwrap();
+    l.swap_panes(w, pane(A), pane(D)).unwrap();
+    let win = l.window(w).unwrap();
+    assert_eq!(
+        win.root,
+        split(
+            1,
+            Axis::LeftRight,
+            300,
+            leaf(D),
+            split(
+                2,
+                Axis::TopBottom,
+                700,
+                leaf(B),
+                split(3, Axis::LeftRight, 400, leaf(C), leaf(A)),
+            ),
+        )
+    );
+    assert_eq!(win.selected, pane(A), "the selection follows its pane");
+    assert!(!win.zoomed, "a swap shows: it unzooms");
+    l.validate().unwrap();
+
+    // Swapping back restores the tree; a pane with itself changes nothing.
+    l.swap_panes(w, pane(D), pane(A)).unwrap();
+    assert_eq!(l.window(w).unwrap().root, before);
+    l.set_zoom(w, true).unwrap();
+    let same = l.clone();
+    l.swap_panes(w, pane(B), pane(B)).unwrap();
+    assert_eq!(l, same);
+
+    // An unknown pane or window is refused and changes nothing.
+    assert_eq!(
+        l.swap_panes(w, pane(A), pane(9)),
+        Err(LayoutError::NotFound)
+    );
+    assert_eq!(
+        l.swap_panes(WindowId(id(201)), pane(A), pane(B)),
+        Err(LayoutError::NotFound)
+    );
+    assert_eq!(l, same);
+}
+
+#[test]
+fn swapping_with_a_neighbour_or_the_next_pane() {
+    // (A / B) | C: the keys resolve their pane as focus moves do.
+    let t = split(
+        1,
+        Axis::LeftRight,
+        600,
+        split(2, Axis::TopBottom, 500, leaf(A), leaf(B)),
+        leaf(C),
+    );
+    let (mut l, w) = window_of(t, C);
+    let to = l
+        .window(w)
+        .unwrap()
+        .root
+        .neighbour(pane(C), Direction::Left);
+    assert_eq!(to, Some(pane(A)));
+    l.swap_panes(w, pane(C), to.unwrap()).unwrap();
+    assert_eq!(
+        l.window(w).unwrap().root,
+        split(
+            1,
+            Axis::LeftRight,
+            600,
+            split(2, Axis::TopBottom, 500, leaf(C), leaf(B)),
+            leaf(A),
+        )
+    );
+    // The previous pane of the first one wraps to the last.
+    let to = l.window(w).unwrap().root.cycle(pane(C), false);
+    assert_eq!(to, Some(pane(A)));
+    l.swap_panes(w, pane(C), to.unwrap()).unwrap();
+    assert_eq!(
+        (l.window(w).unwrap().root.leaves().iter())
+            .map(|(p, _)| *p)
+            .collect::<Vec<_>>(),
+        [pane(A), pane(B), pane(C)]
+    );
+}
+
+#[test]
+fn rotating_moves_every_pane_one_place() {
+    // A | (B / C)
+    let t = split(
+        1,
+        Axis::LeftRight,
+        300,
+        leaf(A),
+        split(2, Axis::TopBottom, 700, leaf(B), leaf(C)),
+    );
+    let (mut l, w) = window_of(t.clone(), B);
+    l.set_zoom(w, true).unwrap();
+    l.rotate_panes(w, true).unwrap();
+    let win = l.window(w).unwrap();
+    assert_eq!(
+        win.root,
+        split(
+            1,
+            Axis::LeftRight,
+            300,
+            leaf(C),
+            split(2, Axis::TopBottom, 700, leaf(A), leaf(B)),
+        )
+    );
+    assert_eq!(win.selected, pane(B));
+    assert!(!win.zoomed);
+    l.rotate_panes(w, false).unwrap();
+    assert_eq!(l.window(w).unwrap().root, t);
+    l.rotate_panes(w, true).unwrap();
+    l.rotate_panes(w, true).unwrap();
+    l.rotate_panes(w, true).unwrap();
+    assert_eq!(l.window(w).unwrap().root, t, "three places go round");
+
+    // A window of one pane has nothing to rotate.
+    let (mut l, w) = window_of(leaf(A), A);
+    let same = l.clone();
+    l.rotate_panes(w, true).unwrap();
+    assert_eq!(l, same);
 }
 
 fn three_tabs() -> (WorktreeLayout, [WindowId; 3]) {

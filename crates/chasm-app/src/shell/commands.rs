@@ -5,7 +5,8 @@
 //! a key shows its reason as a hint, and the palette shows it on the row.
 
 use chasm_client::View;
-use chasm_protocol::layout::{Binding, Node};
+use chasm_model::PaneId;
+use chasm_protocol::layout::{Binding, Direction, Node};
 use gpui::{App, AppContext as _, Context, Modifiers, SharedString, Window};
 
 use super::Shell;
@@ -87,6 +88,9 @@ impl Shell {
             | Cmd::Focus(_)
             | Cmd::Cycle { .. }
             | Cmd::ToggleZoom
+            | Cmd::SwapCycle { .. }
+            | Cmd::Swap(_)
+            | Cmd::RotatePanes
             | Cmd::Resize(_) => self.tab_blocked(cmd, cx),
             _ => None,
         }
@@ -112,10 +116,24 @@ impl Shell {
         match cmd {
             Cmd::StepTab { .. } if layout.windows.len() < 2 => why("This worktree has one window"),
             Cmd::LastTab if layout.previous.is_none() => why("No window was selected before this"),
-            Cmd::Focus(_) | Cmd::Cycle { .. } | Cmd::ToggleZoom | Cmd::Resize(_)
+            Cmd::Focus(_)
+            | Cmd::Cycle { .. }
+            | Cmd::ToggleZoom
+            | Cmd::SwapCycle { .. }
+            | Cmd::Swap(_)
+            | Cmd::RotatePanes
+            | Cmd::Resize(_)
                 if !matches!(root, Node::Split { .. }) =>
             {
                 why("This window has one pane")
+            }
+            Cmd::Swap(direction) if swap_with(root, tab.window.selected, cmd).is_none() => {
+                why(match direction {
+                    Direction::Left => "No pane to the left to swap with",
+                    Direction::Down => "No pane below to swap with",
+                    Direction::Up => "No pane above to swap with",
+                    Direction::Right => "No pane to the right to swap with",
+                })
             }
             Cmd::CloseTerminal
                 if !matches!(
@@ -220,5 +238,15 @@ impl Shell {
             Chosen::Cmd(cmd) => self.run(*cmd, window, cx),
             Chosen::Popup(call) => self.run_popup(call.clone(), window, cx),
         }
+    }
+}
+
+/// The pane a swap command trades places with `pane`, as focus would move
+/// there; `None` if there is none or `cmd` isn't a swap.
+pub(super) fn swap_with(root: &Node, pane: PaneId, cmd: Cmd) -> Option<PaneId> {
+    match cmd {
+        Cmd::Swap(direction) => root.neighbour(pane, direction),
+        Cmd::SwapCycle { forward } => root.cycle(pane, forward).filter(|to| *to != pane),
+        _ => None,
     }
 }

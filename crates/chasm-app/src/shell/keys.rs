@@ -296,6 +296,33 @@ impl Shell {
                     );
                 }
             }
+            Cmd::Swap(_) | Cmd::SwapCycle { .. } => {
+                if let Some(other) = super::commands::swap_with(root, pane, cmd) {
+                    // Against the revision the other pane was found in.
+                    self.ops.push_pinned(
+                        LayoutAction::SwapPanes {
+                            target,
+                            window: id,
+                            a: pane,
+                            b: other,
+                        },
+                        tab.rev,
+                    );
+                    self.send_layout(cx);
+                }
+            }
+            Cmd::RotatePanes => {
+                if matches!(root, Node::Split { .. }) {
+                    self.layout(
+                        LayoutAction::RotatePanes {
+                            target,
+                            window: id,
+                            forward: true,
+                        },
+                        cx,
+                    );
+                }
+            }
             Cmd::Resize(direction) => self.resize(&tab, direction, cx),
             _ => {}
         }

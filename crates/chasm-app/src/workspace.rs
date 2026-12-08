@@ -261,6 +261,8 @@ fn record(action: &LayoutAction) -> Record {
         | LayoutAction::SelectPane { target, .. }
         | LayoutAction::SetZoom { target, .. }
         | LayoutAction::SetRatio { target, .. }
+        | LayoutAction::SwapPanes { target, .. }
+        | LayoutAction::RotatePanes { target, .. }
         | LayoutAction::MoveTab { target, .. } => Record::Worktree(target.worktree.clone()),
     }
 }
@@ -322,6 +324,8 @@ fn set_base(action: &mut LayoutAction, rev: Option<LayoutRev>) {
         | LayoutAction::SelectPane { target, .. }
         | LayoutAction::SetZoom { target, .. }
         | LayoutAction::SetRatio { target, .. }
+        | LayoutAction::SwapPanes { target, .. }
+        | LayoutAction::RotatePanes { target, .. }
         | LayoutAction::MoveTab { target, .. } => target.base_rev = rev,
     }
 }

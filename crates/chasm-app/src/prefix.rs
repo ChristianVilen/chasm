@@ -72,6 +72,16 @@ pub enum Cmd {
         forward: bool,
     },
     ToggleZoom,
+    /// Swaps the selected pane's place with the next or previous pane's,
+    /// wrapping; the selection goes with it.
+    SwapCycle {
+        forward: bool,
+    },
+    /// Swaps the selected pane's place with that of the pane next to it
+    /// that way; the selection goes with it.
+    Swap(Direction),
+    /// Moves every pane of the tab one place on in cycle order.
+    RotatePanes,
     /// Moves the nearest divider of that direction's axis that way.
     Resize(Direction),
     /// Shows the worktree's popup shell, or hides it.
@@ -166,6 +176,18 @@ const HINTS: &[Hint] = &[
         &["focus-left", "focus-down", "focus-up", "focus-right"],
         &["h", "j", "k", "l"],
         "move",
+    ),
+    hint_of(
+        &[
+            "swap-prev",
+            "swap-next",
+            "swap-left",
+            "swap-down",
+            "swap-up",
+            "swap-right",
+        ],
+        &["{", "}", "H", "J", "K", "L"],
+        "swap",
     ),
     hint_of(&["toggle-zoom"], &["z"], "zoom"),
     hint_of(&["close-pane"], &["x"], "close"),
@@ -483,6 +505,12 @@ mod tests {
             (typed("right", none, None), Focus(Right)),
             (typed("o", none, Some("o")), Cycle { forward: true }),
             (typed("z", none, Some("z")), ToggleZoom),
+            (typed("{", none, Some("{")), SwapCycle { forward: false }),
+            (typed("}", none, Some("}")), SwapCycle { forward: true }),
+            (typed("h", shift, Some("H")), Swap(Left)),
+            (typed("j", shift, Some("J")), Swap(Down)),
+            (typed("k", shift, Some("K")), Swap(Up)),
+            (typed("l", shift, Some("L")), Swap(Right)),
             (typed("<", none, Some("<")), Resize(Left)),
             (typed(">", none, Some(">")), Resize(Right)),
             (typed("-", none, Some("-")), Resize(Up)),
@@ -497,6 +525,7 @@ mod tests {
             // A symbol typed with a modifier on another layout matches
             // by what it types.
             (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),
+            (typed("]", shift, Some("}")), SwapCycle { forward: true }),
         ];
         for (key, cmd) in cases {
             assert_eq!(keymap.command(&key), Some(cmd), "{key:?}");

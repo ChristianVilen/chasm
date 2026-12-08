@@ -1,0 +1,20 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "Layout": {
+        "RotatePanes": {
+          "target": {
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm__worktrees/with space"
+            },
+            "base_rev": 7
+          },
+          "window": "01JEB7W0000000000000000001",
+          "forward": true
+        }
+      }
+    }
+  }
+}

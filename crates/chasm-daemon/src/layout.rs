@@ -734,6 +734,25 @@ pub(crate) fn decide(
                 .map(|()| None)
                 .map_err(layout_rejection))
         }),
+        LayoutAction::SwapPanes {
+            target,
+            window,
+            a,
+            b,
+        } => edit(tx, target, |l| {
+            Ok(l.swap_panes(*window, *a, *b)
+                .map(|()| None)
+                .map_err(layout_rejection))
+        }),
+        LayoutAction::RotatePanes {
+            target,
+            window,
+            forward,
+        } => edit(tx, target, |l| {
+            Ok(l.rotate_panes(*window, *forward)
+                .map(|()| None)
+                .map_err(layout_rejection))
+        }),
         LayoutAction::MoveTab {
             target,
             window,

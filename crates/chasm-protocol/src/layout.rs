@@ -226,6 +226,36 @@ impl Node {
         }
     }
 
+    /// Rewrites the leaves, in leaf order, with `f`'s reordering of them;
+    /// the splits, their dividers and ratios stay where they are.
+    fn permute_leaves(&mut self, f: impl FnOnce(&mut Vec<Node>)) {
+        let mut leaves = Vec::new();
+        self.take_leaves(&mut leaves);
+        f(&mut leaves);
+        let mut leaves = leaves.into_iter();
+        self.put_leaves(&mut leaves);
+    }
+
+    fn take_leaves(&mut self, out: &mut Vec<Node>) {
+        match self {
+            Node::Leaf { pane, binding } => out.push(Node::leaf(*pane, binding.clone())),
+            Node::Split { first, second, .. } => {
+                first.take_leaves(out);
+                second.take_leaves(out);
+            }
+        }
+    }
+
+    fn put_leaves(&mut self, leaves: &mut impl Iterator<Item = Node>) {
+        match self {
+            Node::Leaf { .. } => *self = leaves.next().expect("one leaf for each place"),
+            Node::Split { first, second, .. } => {
+                first.put_leaves(leaves);
+                second.put_leaves(leaves);
+            }
+        }
+    }
+
     fn each_divider(&self, f: &mut impl FnMut(DividerId)) {
         if let Node::Split {
             divider,
@@ -839,6 +869,43 @@ impl WorktreeLayout {
         Ok(())
     }
 
+    /// Swaps the places of leaves `a` and `b` of `window`: each keeps its
+    /// pane and binding, the splits and their ratios stay with the places.
+    /// The selection stays on its pane, wherever it now is; a swap of two
+    /// panes unzooms the window, so the move shows.
+    pub fn swap_panes(&mut self, window: WindowId, a: PaneId, b: PaneId) -> Result<()> {
+        let w = self.window_mut(window)?;
+        let leaves = w.root.leaves();
+        let at = |pane| leaves.iter().position(|(p, _)| *p == pane);
+        let (Some(ia), Some(ib)) = (at(a), at(b)) else {
+            return Err(LayoutError::NotFound);
+        };
+        if ia != ib {
+            w.root.permute_leaves(|l| l.swap(ia, ib));
+            w.zoomed = false;
+        }
+        Ok(())
+    }
+
+    /// Moves every leaf of `window` one place on in leaf order, the last to
+    /// the first place (`forward`), or one place back. As
+    /// [`swap_panes`](Self::swap_panes), the splits stay, the selection
+    /// stays on its pane and the window unzooms.
+    pub fn rotate_panes(&mut self, window: WindowId, forward: bool) -> Result<()> {
+        let w = self.window_mut(window)?;
+        if matches!(w.root, Node::Split { .. }) {
+            w.root.permute_leaves(|l| {
+                if forward {
+                    l.rotate_right(1)
+                } else {
+                    l.rotate_left(1)
+                }
+            });
+            w.zoomed = false;
+        }
+        Ok(())
+    }
+
     pub fn set_ratio(&mut self, window: WindowId, divider: DividerId, ratio: Ratio) -> Result<()> {
         let w = self.window_mut(window)?;
         *w.root.ratio_mut(divider).ok_or(LayoutError::NotFound)? = ratio;
@@ -1002,6 +1069,21 @@ pub enum LayoutAction {
         window: WindowId,
         divider: DividerId,
         ratio: Ratio,
+    },
+    /// Swaps the places of two panes of the window; see
+    /// [`WorktreeLayout::swap_panes`].
+    SwapPanes {
+        target: LayoutTarget,
+        window: WindowId,
+        a: PaneId,
+        b: PaneId,
+    },
+    /// Moves every pane of the window one place on, or back, in leaf
+    /// order; see [`WorktreeLayout::rotate_panes`].
+    RotatePanes {
+        target: LayoutTarget,
+        window: WindowId,
+        forward: bool,
     },
     /// Moves the window in front of `before`, or to the end.
     MoveTab {

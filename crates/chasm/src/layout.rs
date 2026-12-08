@@ -175,6 +175,24 @@ enum Command {
         divider: DividerId,
         permille: u16,
     },
+    /// Swap the places of two panes of a tab; split sizes stay in place
+    Swap {
+        #[command(flatten)]
+        edit: Edit,
+        #[arg(long)]
+        window: WindowId,
+        a: PaneId,
+        b: PaneId,
+    },
+    /// Move every pane of a tab one place on in leaf order, or back
+    Rotate {
+        #[command(flatten)]
+        edit: Edit,
+        #[arg(long)]
+        window: WindowId,
+        #[arg(long)]
+        back: bool,
+    },
     /// Name a tab; without a name it goes back to its automatic one
     Rename {
         #[command(flatten)]
@@ -313,6 +331,27 @@ pub fn run(paths: &ChannelPaths, layout: Layout) -> Result<bool> {
                         target,
                         window,
                         name,
+                    })
+                }),
+            ),
+            Command::Swap { edit, window, a, b } => (
+                edit,
+                Box::new(move |target| {
+                    Ok(LayoutAction::SwapPanes {
+                        target,
+                        window,
+                        a,
+                        b,
+                    })
+                }),
+            ),
+            Command::Rotate { edit, window, back } => (
+                edit,
+                Box::new(move |target| {
+                    Ok(LayoutAction::RotatePanes {
+                        target,
+                        window,
+                        forward: !back,
                     })
                 }),
             ),
