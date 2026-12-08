@@ -3,8 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::paths::basename;
-
 /// A row of the tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TreeRow {
@@ -71,6 +69,7 @@ impl Node<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::basename;
 
     fn shown(paths: &[&str]) -> Vec<String> {
         rows(paths)

@@ -55,8 +55,6 @@ pub fn init(cx: &mut App) {
 /// message, then its order in the body. Keys order paragraphs as they read.
 pub type Key = (usize, usize);
 
-/// Ranges to tint, when their tint started fading and its colour.
-
 /// Paragraph text collected while constructing a virtualized body, including
 /// paragraphs whose elements will not be laid out or painted.
 pub type TextRegistry = Rc<RefCell<BTreeMap<Key, SharedString>>>;

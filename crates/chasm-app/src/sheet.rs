@@ -2,7 +2,7 @@
 //! rows, buttons and notes.
 
 use chasm_protocol::FetchError;
-use gpui::{FontWeight, SharedString, Window, div, prelude::*};
+use gpui::{FocusHandle, FontWeight, SharedString, Window, div, prelude::*, px};
 
 use crate::icons::{Icon, icon};
 use crate::new_worktree::modal_shadow;
@@ -44,7 +44,7 @@ pub(crate) fn block(
 }
 
 /// A [`block`] with `action` at the right of its heading.
-fn block_with(
+pub(crate) fn block_with(
     glyph: Icon,
     heading: String,
     color: gpui::Rgba,
@@ -86,7 +86,10 @@ fn block_with(
 }
 
 /// A small text button, as a block's heading or row has.
-fn small_action(id: (&'static str, usize), label: &'static str) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn small_action(
+    id: (&'static str, usize),
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()

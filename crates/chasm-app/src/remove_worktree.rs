@@ -21,7 +21,8 @@ use crate::fmt::plural;
 use crate::icons::{Icon, icon};
 use crate::paths::basename;
 use crate::sheet::{
-    Look, block, button, checkbox, checking, fetch_error, line, note, sheet, title,
+    Look, block, block_with, button, checkbox, checking, fetch_error, line, note, sheet,
+    small_action, title,
 };
 use crate::style;
 use crate::style::Typed as _;
