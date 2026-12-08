@@ -592,12 +592,14 @@ fn enqueue_control(
     }
     match outbox::enqueue_action(
         &tx,
-        intent,
-        session,
-        &run_id,
-        "control",
-        payload,
-        None,
+        outbox::Intent {
+            id: intent,
+            session,
+            run: &run_id,
+            kind: "control",
+            payload,
+            action: None,
+        },
         now_ms(),
     ) {
         Ok(_) | Err(EnqueueError::Conflict(_)) => {}
@@ -772,12 +774,14 @@ fn enqueue_choices(
         };
         match outbox::enqueue_action(
             tx,
-            &intent,
-            session,
-            run,
-            "control",
-            &payload,
-            None,
+            outbox::Intent {
+                id: &intent,
+                session,
+                run,
+                kind: "control",
+                payload: &payload,
+                action: None,
+            },
             now_ms(),
         ) {
             Ok(_) | Err(EnqueueError::Conflict(_)) => wrote = true,
@@ -1317,12 +1321,14 @@ fn commit(
     }
     match outbox::enqueue_action(
         &tx,
-        &intent,
-        session,
-        run,
-        "user",
-        &payload,
-        Some(next.action),
+        outbox::Intent {
+            id: &intent,
+            session,
+            run,
+            kind: "user",
+            payload: &payload,
+            action: Some(next.action),
+        },
         now_ms(),
     ) {
         Ok(_) | Err(EnqueueError::Conflict(_)) => {}

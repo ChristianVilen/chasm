@@ -597,9 +597,11 @@ pub(super) fn rewind(
             action_id,
             &session,
             &plan,
-            &chasm_model::RewoundFiles::Kept {},
-            None,
-            None,
+            crate::rewind::OnFiles {
+                files: &chasm_model::RewoundFiles::Kept {},
+                top: None,
+                undo_ref: None,
+            },
             now,
         )?,
         // Nothing else changes the files there meanwhile.

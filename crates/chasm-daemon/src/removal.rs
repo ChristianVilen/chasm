@@ -337,28 +337,40 @@ pub(crate) fn merge_evidence(
     evidence(
         shared,
         &tools,
-        project,
         refs.as_ref(),
-        &found.path,
-        branch,
-        head,
+        Checkout {
+            project,
+            path: &found.path,
+            branch,
+            head,
+        },
         deadline,
     )
 }
 
-/// [`merge_evidence`] of the worktree at `path` on `branch` at `head`,
-/// from the repository's `refs` as read; git stopped at `deadline`.
-#[allow(clippy::too_many_arguments)]
+/// A worktree of `project` at `path`, on `branch` at `head`.
+pub(crate) struct Checkout<'a> {
+    pub project: &'a ProjectId,
+    pub path: &'a Path,
+    pub branch: &'a str,
+    pub head: &'a str,
+}
+
+/// [`merge_evidence`] of `checkout`, from the repository's `refs` as read;
+/// git stopped at `deadline`.
 pub(crate) fn evidence(
     shared: &Shared,
     tools: &chasm_catalog::Tools,
-    project: &ProjectId,
     refs: Option<&chasm_catalog::github::Refs>,
-    path: &Path,
-    branch: &str,
-    head: &str,
+    checkout: Checkout<'_>,
     deadline: std::time::Instant,
 ) -> Option<MergeEvidence> {
+    let Checkout {
+        project,
+        path,
+        branch,
+        head,
+    } = checkout;
     let pr = refs.and_then(|refs| {
         let target = refs.target(branch)?;
         shared

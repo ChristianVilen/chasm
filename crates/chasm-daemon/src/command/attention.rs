@@ -224,12 +224,14 @@ pub(super) fn answer(
     // One answer per request: another action may have answered it first.
     match outbox::enqueue_action(
         tx,
-        &intent,
-        session,
-        &run,
-        "control",
-        &payload,
-        Some(action_id),
+        outbox::Intent {
+            id: &intent,
+            session,
+            run: &run,
+            kind: "control",
+            payload: &payload,
+            action: Some(action_id),
+        },
         now_ms(),
     ) {
         Ok(_) => {
@@ -272,12 +274,14 @@ pub(super) fn write(
 ) -> rusqlite::Result<ActResult> {
     match outbox::enqueue_action(
         tx,
-        intent,
-        session,
-        run,
-        "control",
-        payload,
-        Some(action_id),
+        outbox::Intent {
+            id: intent,
+            session,
+            run,
+            kind: "control",
+            payload,
+            action: Some(action_id),
+        },
         now_ms(),
     ) {
         Ok(_) => {

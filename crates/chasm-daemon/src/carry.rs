@@ -536,12 +536,14 @@ mod tests {
         let carrier = "01JEB6Q9X1Y2Z3A4B5C6D7E8H2";
         crate::outbox::enqueue_action(
             &db,
-            "i",
-            "s",
-            "2",
-            "user",
-            b"{}",
-            Some(carrier.parse().unwrap()),
+            crate::outbox::Intent {
+                id: "i",
+                session: "s",
+                run: "2",
+                kind: "user",
+                payload: b"{}",
+                action: Some(carrier.parse().unwrap()),
+            },
             0,
         )
         .unwrap();

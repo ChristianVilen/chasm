@@ -197,8 +197,28 @@ pub fn enqueue(
     now_ms: i64,
 ) -> Result<Row, EnqueueError> {
     enqueue_action(
-        conn, intent_id, session_id, run_id, kind, payload, None, now_ms,
+        conn,
+        Intent {
+            id: intent_id,
+            session: session_id,
+            run: run_id,
+            kind,
+            payload,
+            action: None,
+        },
+        now_ms,
     )
+}
+
+/// What [`enqueue_action`] queues for a run's shim to write.
+pub struct Intent<'a> {
+    pub id: &'a str,
+    pub session: &'a str,
+    pub run: &'a str,
+    pub kind: &'a str,
+    pub payload: &'a [u8],
+    /// The chasm action it carries out, when it has one.
+    pub action: Option<ActionId>,
 }
 
 /// [`enqueue`] for an intent that carries out the chasm action `action`:
@@ -206,17 +226,19 @@ pub fn enqueue(
 /// intent stored with another action, or none, is a [`Conflict`].
 ///
 /// [`Conflict`]: EnqueueError::Conflict
-#[allow(clippy::too_many_arguments)]
 pub fn enqueue_action(
     conn: &Connection,
-    intent_id: &str,
-    session_id: &str,
-    run_id: &str,
-    kind: &str,
-    payload: &[u8],
-    action: Option<ActionId>,
+    intent: Intent<'_>,
     now_ms: i64,
 ) -> Result<Row, EnqueueError> {
+    let Intent {
+        id: intent_id,
+        session: session_id,
+        run: run_id,
+        kind,
+        payload,
+        action,
+    } = intent;
     let action = action.map(|a| a.to_string());
     if payload.len() > MAX_WRITE {
         return Err(EnqueueError::TooLarge(payload.len()));
@@ -436,7 +458,19 @@ mod tests {
         let (_tmp, conn) = db();
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
         let id = IntentId::dispatch("s", "r", "p1");
-        let row = enqueue_action(&conn, &id, "s", "r", "user", b"x", Some(action), 1).unwrap();
+        let row = enqueue_action(
+            &conn,
+            Intent {
+                id: &id,
+                session: "s",
+                run: "r",
+                kind: "user",
+                payload: b"x",
+                action: Some(action),
+            },
+            1,
+        )
+        .unwrap();
         assert_eq!(super::action(&conn, row.req_id).unwrap(), Some(action));
         assert!(matches!(
             enqueue(&conn, &id, "s", "r", "user", b"x", 1),

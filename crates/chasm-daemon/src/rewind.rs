@@ -592,20 +592,29 @@ impl Plan {
     }
 }
 
+/// What a rewind did to the files of the worktree `top`: how they ended
+/// up, and the ref keeping what they were, to undo it by.
+pub(crate) struct OnFiles<'a> {
+    pub files: &'a RewoundFiles,
+    pub top: Option<&'a str>,
+    pub undo_ref: Option<&'a str>,
+}
+
 /// Records rewind `action` of `session` as `plan` says in `tx`, with what
-/// it did to the files of the worktree `top`, and puts the prompt into the
-/// draft.
-#[allow(clippy::too_many_arguments)]
+/// it did to the files, and puts the prompt into the draft.
 pub(crate) fn record(
     tx: &Connection,
     action: ActionId,
     session: &str,
     plan: &Plan,
-    files: &RewoundFiles,
-    top: Option<&str>,
-    undo_ref: Option<&str>,
+    on_files: OnFiles<'_>,
     now: i64,
 ) -> rusqlite::Result<()> {
+    let OnFiles {
+        files,
+        top,
+        undo_ref,
+    } = on_files;
     tx.execute(
         "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
          cut_run, cut_seq, after_run, provider, resume_at, files, top, undo_ref, created_at, \
@@ -846,9 +855,11 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
             action,
             &step.session,
             plan,
-            &files,
-            Some(&top),
-            undo,
+            OnFiles {
+                files: &files,
+                top: Some(&top),
+                undo_ref: undo,
+            },
             now_ms(),
         )?;
         // The files are as they were: nothing to keep.

@@ -610,19 +610,31 @@ fn capped(mut beats: Vec<Heartbeat>) -> Vec<Heartbeat> {
     kept
 }
 
+/// A heartbeat to add: what it sends, what it is called, how often it
+/// fires and when it ends.
+pub(crate) struct NewHeartbeat<'a> {
+    pub prompt: &'a str,
+    pub name: Option<&'a str>,
+    pub cadence: HeartbeatCadence,
+    pub expires_in_ms: Option<u64>,
+    pub max_runs: Option<u32>,
+}
+
 /// Adds a heartbeat to `session` in `tx`: its ID, or why it can't be.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn add(
     tx: &Connection,
     session: &str,
-    prompt: &str,
-    name: Option<&str>,
-    cadence: HeartbeatCadence,
-    expires_in_ms: Option<u64>,
-    max_runs: Option<u32>,
+    heartbeat: NewHeartbeat<'_>,
     created_by: Option<SessionId>,
     now: i64,
 ) -> rusqlite::Result<Result<String, String>> {
+    let NewHeartbeat {
+        prompt,
+        name,
+        cadence,
+        expires_in_ms,
+        max_runs,
+    } = heartbeat;
     if prompt.trim().is_empty() {
         return Ok(Err("the prompt is empty".into()));
     }

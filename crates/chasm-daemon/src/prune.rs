@@ -558,7 +558,19 @@ mod tests {
     /// outbox row, at `at`.
     fn prompt(db: &Connection, run: &str, action: &str, status: &str, wait: bool, at: i64) {
         let intent = format!("dispatch:s:{run}:{action}");
-        crate::outbox::enqueue_action(db, &intent, "s", run, "user", b"x", None, at).unwrap();
+        crate::outbox::enqueue_action(
+            db,
+            crate::outbox::Intent {
+                id: &intent,
+                session: "s",
+                run,
+                kind: "user",
+                payload: b"x",
+                action: None,
+            },
+            at,
+        )
+        .unwrap();
         db.execute(
             "UPDATE outbox SET status = ?1 WHERE intent_id = ?2",
             [status, &intent],

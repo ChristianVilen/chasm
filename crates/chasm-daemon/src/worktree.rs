@@ -478,10 +478,12 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
                     &running,
                     action_id,
                     &hash,
-                    &path,
-                    &working_dir,
-                    prompt.as_deref().map(|text| (text, from)),
-                    harness,
+                    Reopened {
+                        path: &path,
+                        working_dir: &working_dir,
+                        prompt: prompt.as_deref().map(|text| (text, from)),
+                        harness,
+                    },
                 )),
                 // An operation the same action started may have ended
                 // since, its receipt stored before it left the map.
@@ -1105,7 +1107,6 @@ fn skippable(plan: &Plan, step: usize) -> bool {
 /// Starts a failed or interrupted operation again: from the step it
 /// stopped at, or with `skip`, the one after. `attempt` is the run it
 /// was shown.
-#[allow(clippy::too_many_arguments)]
 fn resume(
     shared: &Shared,
     running: &HashMap<ActionId, Waiters>,
@@ -1946,18 +1947,15 @@ fn pull_request(
 
 /// [`reopen`], with `running` locked: an agent can't start in a worktree
 /// another run holds, or whose setup hasn't ended.
-#[allow(clippy::too_many_arguments)]
 fn reopen_admitted(
     shared: &Shared,
     running: &HashMap<ActionId, Waiters>,
     action_id: ActionId,
     hash: &[u8],
-    path: &Path,
-    working_dir: &Path,
-    prompt: Option<(&str, Option<SessionId>)>,
-    harness: Harness,
+    agent: Reopened<'_>,
 ) -> ActResult {
-    if prompt.is_some() {
+    let path = agent.path;
+    if agent.prompt.is_some() {
         let held = match held(&shared.db(), path) {
             Ok(held) => held,
             Err(e) => return internal(e),
@@ -1971,21 +1969,29 @@ fn reopen_admitted(
             );
         }
     }
-    reopen(shared, action_id, hash, path, working_dir, prompt, harness)
+    reopen(shared, action_id, hash, agent)
+}
+
+/// The agent a create that found its pull request's worktree starts in it:
+/// of `harness` in `working_dir`, with `prompt` and the agent that sent
+/// it, if a prompt was given.
+struct Reopened<'a> {
+    path: &'a Path,
+    working_dir: &'a Path,
+    prompt: Option<(&'a str, Option<SessionId>)>,
+    harness: Harness,
 }
 
 /// The result of a create that found its pull request's worktree at
 /// `path`: an agent of `harness` in `working_dir` with `prompt`, if one
 /// was given, and the agent that sent it, stored with the receipt.
-fn reopen(
-    shared: &Shared,
-    action_id: ActionId,
-    hash: &[u8],
-    path: &Path,
-    working_dir: &Path,
-    prompt: Option<(&str, Option<SessionId>)>,
-    harness: Harness,
-) -> ActResult {
+fn reopen(shared: &Shared, action_id: ActionId, hash: &[u8], agent: Reopened<'_>) -> ActResult {
+    let Reopened {
+        path,
+        working_dir,
+        prompt,
+        harness,
+    } = agent;
     let path_text = path.to_string_lossy().into_owned();
     let made = match prompt {
         Some(_) => match crate::profile::for_new(shared, working_dir)

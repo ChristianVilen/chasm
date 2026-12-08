@@ -28,11 +28,13 @@ pub(super) fn decide(
             match crate::schedule::add(
                 tx,
                 &id,
-                prompt,
-                name.as_deref(),
-                *cadence,
-                *expires_in_ms,
-                *max_runs,
+                crate::schedule::NewHeartbeat {
+                    prompt,
+                    name: name.as_deref(),
+                    cadence: *cadence,
+                    expires_in_ms: *expires_in_ms,
+                    max_runs: *max_runs,
+                },
                 *from,
                 now,
             )? {

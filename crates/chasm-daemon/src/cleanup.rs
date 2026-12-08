@@ -317,11 +317,13 @@ fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCand
             (Some(branch), Some(head)) => crate::removal::evidence(
                 shared,
                 &tools,
-                id,
                 refs.as_ref(),
-                &w.path,
-                branch,
-                head,
+                crate::removal::Checkout {
+                    project: id,
+                    path: &w.path,
+                    branch,
+                    head,
+                },
                 deadline,
             ),
             _ => None,
