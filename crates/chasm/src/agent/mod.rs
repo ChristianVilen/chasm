@@ -193,6 +193,10 @@ enum Command {
     /// in the same worktree whose first prompt carries the conversation so
     /// far. The agent handed over is left as it is. Prints the new agent's
     /// address
+    #[command(
+        mut_arg("wait", |a| a.requires("text")),
+        mut_arg("timeout", |a| a.requires("text"))
+    )]
     Handoff {
         agent: String,
         /// The harness to continue in: claude, agy, pi or codex
@@ -994,13 +998,14 @@ fn new(
     };
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
-    if json && !wait.wait {
+    // With --json --wait the digest is the only output.
+    if !json {
+        println!("started {}", agent.address);
+    } else if !wait.wait {
         println!(
             "{}",
             serde_json::json!({ "agent": agent.address, "session": session })
         );
-    } else {
-        println!("started {}", agent.address);
     }
     let code = send(ctx, &agent, text, SendMode::Queue, wait, json)?;
     Ok(code)
@@ -1070,13 +1075,14 @@ fn new_worktree(
     };
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
-    if json && !wait.wait {
+    // With --json --wait the digest is the only output.
+    if !json {
+        println!("started {}", agent.address);
+    } else if !wait.wait {
         println!(
             "{}",
             serde_json::json!({ "agent": agent.address, "session": session })
         );
-    } else {
-        println!("started {}", agent.address);
     }
     // The prompt may have been delivered, and its turn run, before the
     // watch starts: it reads the timeline from the start.

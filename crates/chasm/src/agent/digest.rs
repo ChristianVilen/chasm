@@ -32,7 +32,9 @@ impl State {
         }
         // A cause left from an earlier turn doesn't stop a running one.
         match s.status {
-            SessionStatus::Working {} => return Self::Working,
+            SessionStatus::Working {} | SessionStatus::Ended { starting: true, .. } => {
+                return Self::Working;
+            }
             SessionStatus::Blocked {} => return Self::NeedsYou,
             SessionStatus::Failed { .. } => return Self::Failed,
             SessionStatus::New {} | SessionStatus::Idle {} | SessionStatus::Ended { .. } => {}

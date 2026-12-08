@@ -34,7 +34,7 @@ pub(super) fn run(
     if inspection.main {
         bail!("{name} is the project's main worktree, which isn't removed");
     }
-    if let Some(why) = &inspection.locked {
+    if let Some(why) = inspection.locked.as_ref().filter(|_| !inspection.unlocks()) {
         bail!("git has {name} locked, so it isn't removed: {why}");
     }
     let Some(token) = inspection.token.clone() else {
