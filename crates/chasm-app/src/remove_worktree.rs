@@ -396,272 +396,299 @@ impl RemoveWorktree {
     }
 
     fn body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let col = || div().flex().flex_col().gap(style::r(10.));
         match &self.stage {
             Stage::Checking(_) => checking("Checking for work that exists only here…", cx),
-            Stage::Removing(id) => {
-                let step = self.op_row(*id, cx).map_or_else(
-                    || "Removing…".to_owned(),
-                    |row| match row.steps.get(row.step as usize) {
-                        Some(label) => {
-                            format!("Step {} of {}: {label}", row.step + 1, row.steps.len())
-                        }
-                        None => "Finishing…".to_owned(),
-                    },
-                );
-                checking(&step, cx)
-            }
+            Stage::Removing(id) => checking(&self.removing_step(*id, cx), cx),
             Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
-            Stage::Failed(_, failure) => {
-                let what = match failure.stage {
-                    WorktreeStage::Settle => "Its agents and terminals didn't stop",
-                    WorktreeStage::Hook | WorktreeStage::Timeout => "A pre-remove hook failed",
-                    WorktreeStage::Stopped => "The removal was stopped",
-                    WorktreeStage::Interrupted => "chasmd stopped during the removal",
-                    WorktreeStage::Snapshot => "Keeping a snapshot of it failed",
-                    _ => "Removing the worktree failed",
-                };
-                col()
-                    .child(note(what, style::fail()))
-                    .child(note(&failure.message, style::text2()))
-                    .when(!failure.output.trim().is_empty(), |d| {
-                        d.child(
-                            div()
-                                .id("remove-log")
-                                .max_h(style::r(132.))
-                                .overflow_y_scroll()
-                                .px(style::r(10.))
-                                .py(style::r(8.))
-                                .rounded(style::radius::R6)
-                                .bg(style::well())
-                                .border_1()
-                                .border_color(style::border())
-                                .ty(style::ty::CAPTION.mono())
-                                .text_color(style::muted())
-                                .child(chasm_ui::selectable::SelectableText::new(
-                                    "remove-log-text",
-                                    failure.output.clone(),
-                                )),
-                        )
-                    })
-                    .into_any_element()
-            }
+            Stage::Failed(_, failure) => failure_view(failure),
             Stage::Review {
                 inspection,
                 changed,
                 error,
-            } => {
-                let running = self.running(inspection);
-                let mut c = col();
-                if !changed.is_empty() {
-                    c = c.child(note(
-                        &format!(
-                            "It changed since you looked ({}). This is what is there now.",
-                            changed.join("; ")
-                        ),
-                        style::wait(),
-                    ));
-                }
-                if inspection.interrupted {
-                    let lock = match inspection.unlocks() {
-                        true => " Removing it also takes off the lock git left on it.",
-                        false => "",
-                    };
-                    let changed =
-                        match inspection.changed.is_empty() && inspection.untracked.is_empty() {
-                            true => "nothing in it was changed",
-                            false => "only what is listed was changed",
-                        };
-                    c = c.child(note(
-                        &format!(
-                            "This checkout never finished; {changed}. Files git \
-                             didn't write aren't counted as changes.{lock}"
-                        ),
-                        style::text2(),
-                    ));
-                }
-                if let Some(reason) = inspection.locked.as_ref().filter(|_| !inspection.unlocks()) {
-                    let why = if reason.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({reason})")
-                    };
-                    c = c.child(note(
-                        &format!("It is locked{why}, so it can't be removed until it is unlocked."),
-                        style::fail(),
-                    ));
-                    if let Some(e) = &self.unlock_error {
-                        c = c.child(note(e, style::fail()));
-                    }
-                }
-                if !inspection.conflicted.is_empty() {
-                    let mut rows: Vec<_> = (inspection.conflicted.iter().take(PATHS_SHOWN))
-                        .map(|path| line("U", style::fail(), path.clone(), "conflicted".into()))
-                        .collect();
-                    let more = inspection.conflicted.len().saturating_sub(PATHS_SHOWN);
-                    if more > 0 {
-                        let more = format!("and {more} more");
-                        rows.push(line("U", style::fail(), more, String::new()));
-                    }
-                    c = c.child(block(
-                        Icon::Warn,
-                        "Merge conflicts: resolve them first, as a snapshot can't keep them".into(),
-                        style::fail(),
-                        rows,
-                    ));
-                }
-                if let Some(merge) = inspection.merge.as_ref().filter(|m| m.merged_differs())
-                    && let Some(pr) = &merge.pr
-                {
-                    c = c.child(note(
-                        &format!("HEAD differs from merged PR #{}.", pr.number),
-                        style::wait(),
-                    ));
-                }
-                // "Nothing to lose" isn't said of a checkout with conflicts.
-                if inspection.conflicted.is_empty() || risky(inspection, self.delete_branch) {
-                    c = c.child(loss(inspection, self.delete_branch));
-                }
-                if !running.is_empty() {
-                    c = c.child(block(
-                        Icon::Warn,
-                        format!(
-                            "Running here: {} will be stopped",
-                            plural(running.len(), "process", "processes")
-                        ),
-                        style::wait(),
-                        running
-                            .into_iter()
-                            .map(|(what, how)| line("▶", style::wait(), what, how))
-                            .collect(),
-                    ));
-                }
-                if !inspection.processes.is_empty() {
-                    let start = |p: &WorktreeProcess| ProcessStart {
-                        pid: p.pid,
-                        start_us: p.start_us,
-                    };
-                    let rows = inspection
-                        .processes
-                        .iter()
-                        .enumerate()
-                        .map(|(ix, p)| {
-                            let rel = p
-                                .cwd
-                                .strip_prefix(&inspection.path)
-                                .unwrap_or(&p.cwd)
-                                .trim_start_matches('/');
-                            let group = SharedString::from(format!("remove-proc-{ix}"));
-                            let (detail, stop) = if self.is_stopping(&start(p)) {
-                                ("stopping…".to_owned(), None)
-                            } else if p.kept {
-                                (process_detail(p, rel), None)
-                            } else {
-                                let target = vec![start(p)];
-                                let stop = small_action(("remove-stop", ix), "Stop")
-                                    .invisible()
-                                    .group_hover(group.clone(), |s| s.visible())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.stop(target.clone(), cx)
-                                    }));
-                                (process_detail(p, rel), Some(stop))
-                            };
-                            line("▶", style::ask(), p.name.clone(), detail)
-                                .group(group)
-                                .children(stop)
-                        })
-                        .collect();
-                    let targets: Vec<ProcessStart> = inspection
-                        .processes
-                        .iter()
-                        .filter(|p| !p.kept && !self.is_stopping(&start(p)))
-                        .map(start)
-                        .collect();
-                    let all = match (self.stopping.is_empty(), targets.is_empty()) {
-                        (false, _) => {
-                            Some(small_action(("remove-stop-all", 0), "Stopping…").cursor_default())
-                        }
-                        (true, false) => Some(
-                            small_action(
-                                ("remove-stop-all", 0),
-                                if targets.len() == 1 {
-                                    "Stop it"
-                                } else {
-                                    "Stop these"
-                                },
-                            )
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.stop(targets.clone(), cx)),
-                            ),
-                        ),
-                        (true, true) => None,
-                    };
-                    c = c.child(block_with(
-                        Icon::Warn,
-                        "Not started by chasm: these keep running".into(),
-                        style::ask(),
-                        rows,
-                        all.map(IntoElement::into_any_element),
-                    ));
-                    for e in &self.stop_errors {
-                        c = c.child(note(e, style::fail()));
-                    }
-                    c = c.child(
-                        checkbox(
-                            "remove-allow",
-                            "Remove it with these still running",
-                            self.allow_processes,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.allow_processes = !this.allow_processes;
-                            cx.notify();
-                        })),
-                    );
-                }
-                if inspection.processes_incomplete {
-                    c = c.child(note(
-                        "Some processes couldn't be looked at, so others may run here too.",
-                        style::muted(),
-                    ));
-                }
-                let agents = inspection.agents.len();
-                if agents > 0 {
-                    c = c.child(note(
-                        &format!(
-                            "{} in this worktree will be settled. Transcripts stay in History.",
-                            plural(agents, "live agent", "live agents")
-                        ),
-                        style::muted(),
-                    ));
-                }
-                let terminals = inspection.terminals.len();
-                if terminals > 0 {
-                    c = c.child(note(
-                        &format!(
-                            "{} in this worktree will be closed.",
-                            plural(terminals, "open terminal", "open terminals")
-                        ),
-                        style::muted(),
-                    ));
-                }
-                c.when(inspection.branch.is_some(), |c| {
-                    c.child(
-                        checkbox(
-                            "remove-branch",
-                            "Also delete the branch",
-                            self.delete_branch,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.delete_branch = !this.delete_branch;
-                            cx.notify();
-                        })),
-                    )
-                })
-                .when_some(error.clone(), |c, e| c.child(note(&e, style::fail())))
-                .into_any_element()
-            }
+            } => self.review(inspection, changed, error.as_ref(), cx),
         }
     }
+
+    /// What the removal under way is doing, as the step it is at.
+    fn removing_step(&self, id: ActionId, cx: &mut Context<Self>) -> String {
+        self.op_row(id, cx).map_or_else(
+            || "Removing…".to_owned(),
+            |row| match row.steps.get(row.step as usize) {
+                Some(label) => {
+                    format!("Step {} of {}: {label}", row.step + 1, row.steps.len())
+                }
+                None => "Finishing…".to_owned(),
+            },
+        )
+    }
+
+    /// What removing the worktree would lose and stop, with the options
+    /// for how to remove it.
+    fn review(
+        &self,
+        inspection: &WorktreeInspection,
+        changed: &[String],
+        error: Option<&String>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let running = self.running(inspection);
+        let mut c = column();
+        if !changed.is_empty() {
+            c = c.child(note(
+                &format!(
+                    "It changed since you looked ({}). This is what is there now.",
+                    changed.join("; ")
+                ),
+                style::wait(),
+            ));
+        }
+        if inspection.interrupted {
+            let lock = match inspection.unlocks() {
+                true => " Removing it also takes off the lock git left on it.",
+                false => "",
+            };
+            let changed = match inspection.changed.is_empty() && inspection.untracked.is_empty() {
+                true => "nothing in it was changed",
+                false => "only what is listed was changed",
+            };
+            c = c.child(note(
+                &format!(
+                    "This checkout never finished; {changed}. Files git \
+                     didn't write aren't counted as changes.{lock}"
+                ),
+                style::text2(),
+            ));
+        }
+        if let Some(reason) = inspection.locked.as_ref().filter(|_| !inspection.unlocks()) {
+            let why = if reason.is_empty() {
+                String::new()
+            } else {
+                format!(" ({reason})")
+            };
+            c = c.child(note(
+                &format!("It is locked{why}, so it can't be removed until it is unlocked."),
+                style::fail(),
+            ));
+            if let Some(e) = &self.unlock_error {
+                c = c.child(note(e, style::fail()));
+            }
+        }
+        if !inspection.conflicted.is_empty() {
+            let mut rows: Vec<_> = (inspection.conflicted.iter().take(PATHS_SHOWN))
+                .map(|path| line("U", style::fail(), path.clone(), "conflicted".into()))
+                .collect();
+            let more = inspection.conflicted.len().saturating_sub(PATHS_SHOWN);
+            if more > 0 {
+                let more = format!("and {more} more");
+                rows.push(line("U", style::fail(), more, String::new()));
+            }
+            c = c.child(block(
+                Icon::Warn,
+                "Merge conflicts: resolve them first, as a snapshot can't keep them".into(),
+                style::fail(),
+                rows,
+            ));
+        }
+        if let Some(merge) = inspection.merge.as_ref().filter(|m| m.merged_differs())
+            && let Some(pr) = &merge.pr
+        {
+            c = c.child(note(
+                &format!("HEAD differs from merged PR #{}.", pr.number),
+                style::wait(),
+            ));
+        }
+        // "Nothing to lose" isn't said of a checkout with conflicts.
+        if inspection.conflicted.is_empty() || risky(inspection, self.delete_branch) {
+            c = c.child(loss(inspection, self.delete_branch));
+        }
+        if !running.is_empty() {
+            c = c.child(block(
+                Icon::Warn,
+                format!(
+                    "Running here: {} will be stopped",
+                    plural(running.len(), "process", "processes")
+                ),
+                style::wait(),
+                running
+                    .into_iter()
+                    .map(|(what, how)| line("▶", style::wait(), what, how))
+                    .collect(),
+            ));
+        }
+        if !inspection.processes.is_empty() {
+            c = c.children(self.foreign_processes(inspection, cx));
+        }
+        if inspection.processes_incomplete {
+            c = c.child(note(
+                "Some processes couldn't be looked at, so others may run here too.",
+                style::muted(),
+            ));
+        }
+        let agents = inspection.agents.len();
+        if agents > 0 {
+            c = c.child(note(
+                &format!(
+                    "{} in this worktree will be settled. Transcripts stay in History.",
+                    plural(agents, "live agent", "live agents")
+                ),
+                style::muted(),
+            ));
+        }
+        let terminals = inspection.terminals.len();
+        if terminals > 0 {
+            c = c.child(note(
+                &format!(
+                    "{} in this worktree will be closed.",
+                    plural(terminals, "open terminal", "open terminals")
+                ),
+                style::muted(),
+            ));
+        }
+        c.when(inspection.branch.is_some(), |c| {
+            c.child(
+                checkbox(
+                    "remove-branch",
+                    "Also delete the branch",
+                    self.delete_branch,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.delete_branch = !this.delete_branch;
+                    cx.notify();
+                })),
+            )
+        })
+        .when_some(error, |c, e| c.child(note(e, style::fail())))
+        .into_any_element()
+    }
+
+    /// The processes Chasm didn't start that keep running there, with the
+    /// means to stop them or to remove the worktree regardless.
+    fn foreign_processes(
+        &self,
+        inspection: &WorktreeInspection,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let mut out = Vec::new();
+        let start = |p: &WorktreeProcess| ProcessStart {
+            pid: p.pid,
+            start_us: p.start_us,
+        };
+        let rows = inspection
+            .processes
+            .iter()
+            .enumerate()
+            .map(|(ix, p)| {
+                let rel = p
+                    .cwd
+                    .strip_prefix(&inspection.path)
+                    .unwrap_or(&p.cwd)
+                    .trim_start_matches('/');
+                let group = SharedString::from(format!("remove-proc-{ix}"));
+                let (detail, stop) = if self.is_stopping(&start(p)) {
+                    ("stopping…".to_owned(), None)
+                } else if p.kept {
+                    (process_detail(p, rel), None)
+                } else {
+                    let target = vec![start(p)];
+                    let stop = small_action(("remove-stop", ix), "Stop")
+                        .invisible()
+                        .group_hover(group.clone(), |s| s.visible())
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop(target.clone(), cx)));
+                    (process_detail(p, rel), Some(stop))
+                };
+                line("▶", style::ask(), p.name.clone(), detail)
+                    .group(group)
+                    .children(stop)
+            })
+            .collect();
+        let targets: Vec<ProcessStart> = inspection
+            .processes
+            .iter()
+            .filter(|p| !p.kept && !self.is_stopping(&start(p)))
+            .map(start)
+            .collect();
+        let all = match (self.stopping.is_empty(), targets.is_empty()) {
+            (false, _) => Some(small_action(("remove-stop-all", 0), "Stopping…").cursor_default()),
+            (true, false) => Some(
+                small_action(
+                    ("remove-stop-all", 0),
+                    if targets.len() == 1 {
+                        "Stop it"
+                    } else {
+                        "Stop these"
+                    },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.stop(targets.clone(), cx))),
+            ),
+            (true, true) => None,
+        };
+        out.push(
+            block_with(
+                Icon::Warn,
+                "Not started by chasm: these keep running".into(),
+                style::ask(),
+                rows,
+                all.map(IntoElement::into_any_element),
+            )
+            .into_any_element(),
+        );
+        for e in &self.stop_errors {
+            out.push(note(e, style::fail()).into_any_element());
+        }
+        out.push(
+            checkbox(
+                "remove-allow",
+                "Remove it with these still running",
+                self.allow_processes,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.allow_processes = !this.allow_processes;
+                cx.notify();
+            }))
+            .into_any_element(),
+        );
+        out
+    }
+}
+
+fn column() -> gpui::Div {
+    div().flex().flex_col().gap(style::r(10.))
+}
+
+/// Why a removal failed, and the output of the step that did.
+fn failure_view(failure: &WorktreeFailure) -> gpui::AnyElement {
+    let what = match failure.stage {
+        WorktreeStage::Settle => "Its agents and terminals didn't stop",
+        WorktreeStage::Hook | WorktreeStage::Timeout => "A pre-remove hook failed",
+        WorktreeStage::Stopped => "The removal was stopped",
+        WorktreeStage::Interrupted => "chasmd stopped during the removal",
+        WorktreeStage::Snapshot => "Keeping a snapshot of it failed",
+        _ => "Removing the worktree failed",
+    };
+    column()
+        .child(note(what, style::fail()))
+        .child(note(&failure.message, style::text2()))
+        .when(!failure.output.trim().is_empty(), |d| {
+            d.child(
+                div()
+                    .id("remove-log")
+                    .max_h(style::r(132.))
+                    .overflow_y_scroll()
+                    .px(style::r(10.))
+                    .py(style::r(8.))
+                    .rounded(style::radius::R6)
+                    .bg(style::well())
+                    .border_1()
+                    .border_color(style::border())
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::muted())
+                    .child(chasm_ui::selectable::SelectableText::new(
+                        "remove-log-text",
+                        failure.output.clone(),
+                    )),
+            )
+        })
+        .into_any_element()
 }
 
 /// What a row of a process says after its name: its pid, the rest of its
