@@ -231,7 +231,10 @@ pub struct Shell {
     workspace_loaded: bool,
     /// chasmd's selected worktree.
     worktree: Option<WorktreeRef>,
-    /// Its active tab's selected pane.
+    /// Its active tab's selected pane, as chasmd has it.
+    recorded: Option<Place>,
+    /// Its active tab's selected pane as shown: a pane picked in it
+    /// shows before chasmd has the pick.
     place: Option<Place>,
     /// Its active tab.
     tab: Option<split::Tab>,
@@ -471,6 +474,7 @@ impl Shell {
             loaded: false,
             workspace_loaded: false,
             worktree: None,
+            recorded: None,
             place: None,
             tab: None,
             slots: HashMap::new(),
@@ -812,8 +816,9 @@ impl Shell {
             return;
         };
         let worktree = workspace::selected_worktree(view).cloned();
-        let place = workspace::selected_place(view);
-        let tab = worktree.as_ref().and_then(|w| {
+        let recorded = workspace::selected_place(view);
+        let mut place = recorded.clone();
+        let mut tab = worktree.as_ref().and_then(|w| {
             let layout = view.layouts.get(w)?;
             Some(split::Tab {
                 worktree: w.clone(),
@@ -821,6 +826,17 @@ impl Shell {
                 window: layout.window(layout.active?)?.clone(),
             })
         });
+        // A pane picked in the tab on screen shows picked at once, not
+        // once chasmd's record of it comes back.
+        if let (Some(tab), Some(place)) = (&mut tab, &mut place)
+            && let Some((window, pane)) = self.ops.selecting_pane(&tab.worktree)
+            && tab.window.id == window
+            && let Some(binding) = tab.window.root.binding(pane)
+        {
+            place.pane = pane;
+            place.shows = binding.into();
+            tab.window.selected = pane;
+        }
         // The stored folds and text size, first; then another's, unless
         // the app's own are on their way. An unchanged `ui_state` leaves
         // those the app couldn't store in it.
@@ -855,15 +871,22 @@ impl Shell {
                 .get(&r.worktree)
                 .is_none_or(|l| l.window(r.window).is_none())
         });
-        let moved = worktree != self.worktree || place != self.place;
+        // Only chasmd moving on, not a pick of the app's showing or
+        // giving way, takes the main area back from a loose selection.
+        let moved = worktree != self.worktree || recorded != self.recorded;
         let left = worktree != self.worktree;
-        if moved {
-            // chasmd moved on, the app's doing or not: it shows what chasmd
-            // selected, and its pane takes focus. A selection sent before
-            // the loose pick doesn't undo the pick.
-            if self.workspace_loaded && self.loose_after.is_empty() {
-                self.loose = None;
-            }
+        // chasmd moved on, the app's doing or not: it shows what chasmd
+        // selected. A selection sent before the loose pick doesn't undo
+        // the pick.
+        if moved
+            && self.workspace_loaded
+            && self.loose_after.is_empty()
+            && self.loose.take().is_some()
+        {
+            self.focus_selected = true;
+        }
+        // The pane shown selected takes focus.
+        if left || place != self.place {
             self.focus_selected = true;
         }
         if left {
@@ -886,6 +909,7 @@ impl Shell {
             self.unfold(&w.project);
         }
         self.worktree = worktree;
+        self.recorded = recorded;
         self.place = place;
         self.tab = tab;
         let shown = self.selected();
@@ -1946,11 +1970,21 @@ impl Shell {
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
         let before_loose = self.loose_after.contains(&acked.id);
+        let picking = |this: &Self| {
+            let tab = this.tab.as_ref()?;
+            this.ops.selecting_pane(&tab.worktree)
+        };
+        let picked = picking(self);
         let outcome = self.ops.acked(acked.id, &acked.result);
         if before_loose {
             self.loose_after.retain(|id| *id != acked.id);
             // Not tried again after a conflict either.
             self.ops.supersede_selections();
+        }
+        // A pick shown before chasmd had it gives way to chasmd's record,
+        // which may have moved on since, or never taken it.
+        if picking(self) != picked {
+            self.workspace_changed(cx);
         }
         if let Some(outcome) = outcome {
             // A divider let go is drawn from its record again once its

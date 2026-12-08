@@ -2,9 +2,10 @@
 //! worktree, tab and pane are selected, what a tab is called, and the
 //! layout actions on their way to chasmd.
 //!
-//! chasmd owns the selection. The app never keeps its own copy: what it
+//! chasmd owns the selection. The app keeps no copy of its own: what it
 //! shows follows the topic, so an edit from `chasm ctl layout` shows up as
-//! one from the app does.
+//! one from the app does. The one exception is a pane picked in the tab
+//! on screen, which shows picked while the pick is on its way.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -477,6 +478,22 @@ impl LayoutOps {
     pub fn busy(&self, worktree: &WorktreeRef) -> bool {
         let record = Record::Worktree(worktree.clone());
         self.queued.contains_key(&record) || self.sent.values().any(|(r, _)| *r == record)
+    }
+
+    /// The tab and pane the newest pane selection of `worktree` waiting
+    /// or on its way picks: the app shows it before chasmd's record does.
+    pub fn selecting_pane(&self, worktree: &WorktreeRef) -> Option<(WindowId, PaneId)> {
+        let record = Record::Worktree(worktree.clone());
+        let pick = |q: &Queued| match q.action {
+            LayoutAction::SelectPane { window, pane, .. } => Some((window, pane)),
+            _ => None,
+        };
+        let queued = self.queued.get(&record);
+        (queued.and_then(|q| q.iter().rev().find_map(pick))).or_else(|| {
+            (self.sent.values())
+                .filter(|(r, _)| *r == record)
+                .find_map(|(_, q)| pick(q))
+        })
     }
 
     /// Drops the selections waiting to go, a newer pick having replaced
@@ -1165,6 +1182,37 @@ mod tests {
             pane[0].1,
             Action::Layout(LayoutAction::SelectPane { .. })
         ));
+    }
+
+    #[test]
+    fn a_pane_selection_shows_until_chasmd_answers() {
+        let mut ops = LayoutOps::default();
+        let v = view(vec![layout("/a", 1, &[(1, &[(1, agent(1))])], 1)], None);
+        let pick = |pane: u8| LayoutAction::SelectPane {
+            target: target(&wt("/a")),
+            window: id::<_>(1),
+            pane: id::<_>(pane),
+        };
+        assert_eq!(ops.selecting_pane(&wt("/a")), None);
+        ops.push(pick(2));
+        let sent = ops.ready(&v, |_| Readiness::Ready);
+        assert_eq!(ops.selecting_pane(&wt("/a")), Some((id(1), id(2))));
+        assert_eq!(ops.selecting_pane(&wt("/b")), None);
+        // The newest pick, waiting behind the one on its way, shows.
+        ops.push(pick(3));
+        assert_eq!(ops.selecting_pane(&wt("/a")), Some((id(1), id(3))));
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        ops.acked(sent[0].0, &done);
+        let sent = ops.ready(&v, |_| Readiness::Ready);
+        assert_eq!(ops.selecting_pane(&wt("/a")), Some((id(1), id(3))));
+        let refused = ActResult::Rejected {
+            reason: Rejection::NotFound {},
+        };
+        ops.acked(sent[0].0, &refused);
+        assert_eq!(ops.selecting_pane(&wt("/a")), None);
     }
 
     #[test]

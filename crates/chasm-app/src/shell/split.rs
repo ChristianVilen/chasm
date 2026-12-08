@@ -690,7 +690,9 @@ impl Shell {
             .tab
             .as_ref()
             .is_some_and(|t| t.window.id == window && t.window.selected == pane);
-        if selected && !self.ops.busy(worktree) {
+        // Picked already, or on its way: it isn't asked for again.
+        let picking = self.ops.selecting_pane(worktree) == Some((window, pane));
+        if selected && (picking || !self.ops.busy(worktree)) {
             // An ended shell's pane takes the keys again.
             self.focus_selected = true;
             cx.notify();
@@ -708,6 +710,7 @@ impl Shell {
             },
             cx,
         );
+        self.workspace_changed(cx);
     }
 
     /// Opens a new shell beside `pane`, after it along `axis`.
