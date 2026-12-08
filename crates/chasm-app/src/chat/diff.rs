@@ -776,7 +776,9 @@ impl ChatView {
             .ty(style::ty::LABEL)
             .child(header);
         for (i, (path, edits)) in files.iter().enumerate() {
-            let open = self.model.is_file_open(turn, path);
+            // A file whose edits changed no line has no diff to open.
+            let opens = counts[i] != (0, 0);
+            let open = opens && self.model.is_file_open(turn, path);
             let which = file_well(path);
             let shown = self.relative(path);
             let (dir, name) = match shown.rfind('/') {
@@ -794,10 +796,11 @@ impl ChatView {
                     .px(style::space::S10)
                     .border_t_1()
                     .border_color(style::border())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(style::panel()))
+                    .when(opens, |row| {
+                        row.cursor_pointer().hover(|s| s.bg(style::panel()))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.dragged(cx) {
+                        if !opens || this.dragged(cx) {
                             return;
                         }
                         // A file opened again starts at its top.
@@ -807,7 +810,13 @@ impl ChatView {
                         this.model.toggle_file(turn, &toggle_path);
                         this.invalidate(cx);
                     }))
-                    .child(ui::chevron(open, style::icon::I12))
+                    // Without a chevron the name keeps its place.
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(style::icon::I12)
+                            .when(opens, |d| d.child(ui::chevron(open, style::icon::I12))),
+                    )
                     .child(
                         div()
                             .flex_none()

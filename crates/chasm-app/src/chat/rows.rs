@@ -199,24 +199,30 @@ impl ChatView {
             }
             ItemBody::Reasoning { text } => {
                 let streaming = item.status == ItemStatus::Streaming;
+                let text = text.trim();
                 // A thought still being had shows a shimmering label by its
-                // icon in place of the chevron; either way a click folds it.
+                // icon in place of the chevron; a click folds it once it has
+                // text to show.
                 let header = if streaming {
                     fold_row(icon(Icon::Brain, style::icon::I12).text_color(style::faint()))
                         .child(ui::shimmer("Thinking…"))
                 } else {
                     fold_row(ui::chevron(open, style::icon::I12)).child(div().child("Thought"))
                 };
-                let header = foldable(header, cx.listener(toggle(key)));
-                let mut col = div().flex().flex_col().child(header);
-                if open && !text.trim().is_empty() {
+                let mut col = div().flex().flex_col();
+                col = if text.is_empty() {
+                    col.child(header)
+                } else {
+                    col.child(foldable(header, cx.listener(toggle(key))))
+                };
+                if open && !text.is_empty() {
                     col = col.child(
                         div()
                             .pl(style::r(22.))
                             .pt(style::r(2.))
                             .ty(style::ty::LABEL)
                             .text_color(style::faint())
-                            .child(SharedString::from(text.trim().to_owned())),
+                            .child(plain(text.to_owned()).selectable(Some(self.select_at(ix, 0)))),
                     );
                 }
                 col.into_any_element()
@@ -385,7 +391,7 @@ impl ChatView {
             } => refused_row(req, self.harness()).into_any_element(),
             ItemBody::Request {
                 req, resolution, ..
-            } => request_line(req, resolution.as_ref()).into_any_element(),
+            } => request_line(req, resolution.as_ref(), self.select_at(ix, 0)).into_any_element(),
             ItemBody::Notice {
                 notice: Notice::SignedOut {},
             } => self.signed_out(&item.id, cx),
@@ -406,7 +412,7 @@ impl ChatView {
                         }))
                         .into_any_element()
                 });
-                notice_row(notice, undo)
+                notice_row(notice, undo, self.select_at(ix, 0))
             }
             ItemBody::Notice {
                 notice: notice @ Notice::HandedOver { from, .. },
@@ -417,9 +423,9 @@ impl ChatView {
                         cx.emit(super::ShowSession(from));
                     }))
                     .into_any_element();
-                notice_row(notice, Some(open))
+                notice_row(notice, Some(open), self.select_at(ix, 0))
             }
-            ItemBody::Notice { notice } => notice_row(notice, None),
+            ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
             ItemBody::Raw { preview, .. } => div()
                 .flex()
                 .flex_col()
@@ -1213,15 +1219,7 @@ impl ChatView {
             .child(ui::chevron(open, style::icon::I12))
             .child(tool_name(name))
             .child(if open {
-                // Clipped rather than ellipsized, as selectable text is.
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(style::muted())
-                    .child(plain(tool_arg(*tool, input)).selectable(Some(self.select_at(ix, 0))))
+                selectable_tool_summary(*tool, input, self.select_at(ix, 0))
             } else {
                 tool_summary(*tool, input)
             })
@@ -1302,6 +1300,23 @@ pub(crate) fn tool_summary(tool: ToolKind, input: &serde_json::Value) -> Div {
         .flex_1()
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
+}
+
+/// [`tool_summary`] selectable as `select`: clipped rather than
+/// ellipsized, as selectable text is.
+pub(crate) fn selectable_tool_summary(
+    tool: ToolKind,
+    input: &serde_json::Value,
+    select: Select,
+) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .ty(style::ty::CAPTION.mono())
+        .text_color(style::muted())
+        .child(plain(tool_arg(tool, input)).selectable(Some(select)))
 }
 
 /// Who sent a prompt the user didn't.
@@ -1751,8 +1766,14 @@ fn questions_summary<'a>(questions: impl IntoIterator<Item = &'a str>) -> String
 
 /// A question tool's questions, numbered when there are several, each
 /// with its options.
-fn questions_list(questions: &[ToolQuestion]) -> Div {
+/// Each question and each line of options is a paragraph of `select`'s
+/// body, two per question from its key on.
+fn questions_list(questions: &[ToolQuestion], select: &Select) -> Div {
     let numbered = questions.len() > 1;
+    let at = |n: usize| Select {
+        key: (select.key.0, select.key.1 + n),
+        ..select.clone()
+    };
     div()
         .flex()
         .flex_col()
@@ -1773,9 +1794,17 @@ fn questions_list(questions: &[ToolQuestion]) -> Div {
             div()
                 .flex()
                 .flex_col()
-                .child(div().text_color(style::soft()).child(text))
+                .child(
+                    div()
+                        .text_color(style::soft())
+                        .child(plain(text).selectable(Some(at(2 * i)))),
+                )
                 .when(!options.is_empty(), |d| {
-                    d.child(div().text_color(style::muted()).child(options))
+                    d.child(
+                        div()
+                            .text_color(style::muted())
+                            .child(plain(options).selectable(Some(at(2 * i + 1)))),
+                    )
                 })
         }))
 }
@@ -1830,7 +1859,11 @@ impl ChatView {
             | ToolKind::WebSearch => None,
             ToolKind::Edit | ToolKind::Write | ToolKind::Mcp | ToolKind::Other => {
                 match tool_questions(input) {
-                    Some(questions) => Some(well().child(questions_list(&questions))),
+                    Some(questions) => {
+                        let list = questions_list(&questions, &self.select_at(ix, next));
+                        next += 2 * questions.len();
+                        Some(well().child(list))
+                    }
                     None => {
                         let json = serde_json::to_string_pretty(input).unwrap_or_default();
                         let select = self.select_at(ix, next);
@@ -2137,7 +2170,9 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
 /// A request's line in the transcript: waiting, or how it was answered,
 /// a line for each question answered. The card to answer it is in the
 /// dock while it is open.
-fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
+/// A request and how it was answered; a denial's message is selectable as
+/// `select`.
+fn request_line(req: &Request, resolution: Option<&Resolution>, select: Select) -> Div {
     let what = match req {
         Request::Approval { tool, input, .. } => {
             let arg = input
@@ -2254,7 +2289,20 @@ fn request_line(req: &Request, resolution: Option<&Resolution>) -> Div {
     if let Some(m) = message
         && let Some(last) = lines.pop()
     {
-        lines.push(last.child(ellipsis(format!("· {m}")).text_color(style::faint())));
+        // Clipped rather than ellipsized, as selectable text is.
+        lines.push(
+            last.child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .gap(style::space::S4)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(style::faint())
+                    .child(div().flex_none().child("·"))
+                    .child(plain(m).selectable(Some(select))),
+            ),
+        );
     }
     div()
         .flex()
@@ -2430,7 +2478,8 @@ impl SubagentStatus {
     }
 }
 
-fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
+/// A notice across the transcript, its text selectable as `select`.
+fn notice_row(notice: &Notice, action: Option<AnyElement>, select: Select) -> AnyElement {
     let compacted = matches!(notice, Notice::Compacted { .. });
     let (text, color) = match notice {
         Notice::Compacted {
@@ -2517,7 +2566,7 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
                 .id("notice-text")
                 .flex_none()
                 .max_w(relative(0.8))
-                .child(text)
+                .child(plain(text).selectable(Some(select)))
                 .when_some(kept_rules_tip(notice), |d, tip| {
                     d.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                 }),

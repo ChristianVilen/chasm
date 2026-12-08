@@ -30,7 +30,7 @@ use chasm_protocol::{
 };
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::menu::{MenuItem, menu_panel};
-use chasm_ui::selectable::{self, Scroller, TextSelection};
+use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent,
@@ -40,8 +40,8 @@ use gpui::{
 use markup::Document;
 
 use crate::chat::{
-    Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble, tool_name,
-    tool_summary,
+    Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble,
+    selectable_tool_summary, tool_name,
 };
 use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint, query_style};
 use crate::harness;
@@ -1671,9 +1671,10 @@ impl HistoryBrowser {
             Shown::Calls(calls) => {
                 let first = preview.first_id(&Shown::Calls(calls.clone()));
                 let calls: Vec<_> = (preview.messages[calls].iter())
-                    .filter_map(|m| m.tool.clone())
+                    .filter_map(|m| Some((m.id, m.tool.clone()?)))
                     .collect();
-                let card = |t: &chasm_protocol::HistoryTool| {
+                // A call's argument is its message's body in the selection.
+                let card = |(id, t): &(i64, chasm_protocol::HistoryTool)| {
                     div()
                         .flex()
                         .items_center()
@@ -1685,17 +1686,34 @@ impl HistoryBrowser {
                         .rounded(style::radius::R8)
                         .overflow_hidden()
                         .child(tool_name(&t.name))
-                        .child(tool_summary(t.tool, &t.input))
+                        .child(selectable_tool_summary(
+                            t.tool,
+                            &t.input,
+                            Select {
+                                state: preview.selection.clone(),
+                                key: (*id as usize, 0),
+                                color,
+                                registry: None,
+                            },
+                        ))
                 };
                 let body = match calls.as_slice() {
                     [one] => card(one),
                     calls => {
                         let open = preview.open.contains(&first);
                         let sentence =
-                            calls_sentence(calls.iter().map(|t| (t.tool, &t.input, false)));
+                            calls_sentence(calls.iter().map(|(_, t)| (t.tool, &t.input, false)));
                         let header = fold_header(
                             open,
-                            cx.listener(move |this, _, _, cx| this.toggle_open(first, cx)),
+                            cx.listener(move |this, _, _, cx| {
+                                // A press that dragged out a selection
+                                // doesn't fold the run.
+                                let moved = (this.preview.as_ref())
+                                    .is_some_and(|p| p.selection.read(cx).moved());
+                                if !moved {
+                                    this.toggle_open(first, cx)
+                                }
+                            }),
                         )
                         .child(ellipsis(sentence));
                         div()

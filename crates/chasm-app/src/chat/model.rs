@@ -329,10 +329,10 @@ impl ChatModel {
             if main && is_edit(item) {
                 turn.1.push(item);
             }
-            // A finished thought with no text (a signature only, or
-            // redacted) has nothing to show, so it takes no row and the tool
-            // calls around it share one run.
-            if is_blank_thought(item) || is_plain_approval(item) {
+            // An item with nothing to show, such as a thought with only a
+            // signature, takes no row, and the tool calls around it share
+            // one run.
+            if is_blank(item) || is_plain_approval(item) {
                 continue;
             }
             // A wake-up the agent set has a row of its own.
@@ -425,10 +425,18 @@ impl ChatModel {
     }
 }
 
-/// Whether `row` is a finished thought with no text to show.
-fn is_blank_thought(row: &TimelineRow) -> bool {
-    matches!(&row.item.body, ItemBody::Reasoning { text } if text.trim().is_empty())
-        && row.item.status != ItemStatus::Streaming
+/// Whether `row` has nothing to show: finished text, a thought or a plan
+/// that is blank, or a task list with no tasks.
+pub fn is_blank(row: &TimelineRow) -> bool {
+    let finished = row.item.status != ItemStatus::Streaming;
+    match &row.item.body {
+        ItemBody::Reasoning { text } | ItemBody::AssistantText { text, .. } => {
+            finished && text.trim().is_empty()
+        }
+        ItemBody::Plan { markdown } => finished && markdown.trim().is_empty(),
+        ItemBody::TodoList { todos } => todos.is_empty(),
+        _ => false,
+    }
 }
 
 /// Whether `row` is a request the user allowed once: the call it let run
@@ -971,22 +979,39 @@ mod tests {
     }
 
     #[test]
-    fn a_thought_with_no_text_takes_no_row() {
+    fn an_item_with_nothing_to_show_takes_no_row() {
         let thought = |pos, text: &str, status| {
             let mut row = item(pos, ItemBody::Reasoning { text: text.into() });
             row.item.status = status;
             row
+        };
+        let blank_text = |pos| {
+            item(
+                pos,
+                ItemBody::AssistantText {
+                    text: "\n\n".into(),
+                    resume_at: None,
+                },
+            )
         };
         let mut model = ChatModel::default();
         let feed = Feed::new(
             vec![
                 tool(0),
                 thought(1, " ", ItemStatus::Complete),
-                tool(2),
-                thought(3, "Next, the tests.", ItemStatus::Complete),
-                thought(4, "", ItemStatus::Streaming),
+                blank_text(2),
+                item(
+                    3,
+                    ItemBody::Plan {
+                        markdown: "".into(),
+                    },
+                ),
+                item(4, ItemBody::TodoList { todos: vec![] }),
+                tool(5),
+                thought(6, "Next, the tests.", ItemStatus::Complete),
+                thought(7, "", ItemStatus::Streaming),
             ],
-            5,
+            8,
             None,
         );
         let rows = feed.project(&mut model);
@@ -995,8 +1020,8 @@ mod tests {
             keys(&rows),
             vec![
                 RowKey::Run(ScopeId::Main {}, key("i0")),
-                RowKey::Item(ScopeId::Main {}, key("i3")),
-                RowKey::Item(ScopeId::Main {}, key("i4")),
+                RowKey::Item(ScopeId::Main {}, key("i6")),
+                RowKey::Item(ScopeId::Main {}, key("i7")),
             ]
         );
         assert_eq!(rows[0].members.len(), 2);

@@ -73,8 +73,8 @@ use model::{ChatModel, Row, RowKey, Tail, diff};
 
 pub use activation::Mode;
 pub(crate) use rows::{
-    Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble, tool_name,
-    tool_summary,
+    Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble,
+    selectable_tool_summary, tool_name,
 };
 
 /// Items of a scope subscribed at first; older ones load as the list
@@ -651,7 +651,7 @@ impl ChatView {
     fn find_latest_reply(&self, cx: &App) -> Option<chasm_model::ItemId> {
         let view = self.view(self.hub.read(cx), &ScopeId::Main {})?;
         (view.rows.values().rev())
-            .find(|r| matches!(r.item.body, ItemBody::AssistantText { .. }))
+            .find(|r| matches!(r.item.body, ItemBody::AssistantText { .. }) && !model::is_blank(r))
             .map(|r| r.item.id.clone())
     }
 
