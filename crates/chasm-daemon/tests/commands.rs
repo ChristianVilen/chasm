@@ -623,9 +623,11 @@ fn outbox_rows(live: &Live, session: &str) -> Vec<outbox::Summary> {
         .collect()
 }
 
-/// The hits of a history search once there are some, waiting for the
-/// index to read what changed.
-fn search_history(app: &mut App, query: &str) -> Vec<HistoryHit> {
+/// The hits of a history search once there are at least `at_least` (one
+/// or more), waiting for the index to read what changed: chasmd may index
+/// transcripts written while it runs in separate passes.
+fn search_history(app: &mut App, query: &str, at_least: usize) -> Vec<HistoryHit> {
+    assert!((1..=10).contains(&at_least), "searches return 1 to 10 hits");
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         let body = app.fetch(FetchReq::SearchHistory {
@@ -633,7 +635,9 @@ fn search_history(app: &mut App, query: &str) -> Vec<HistoryHit> {
             limit: 10,
         });
         match body {
-            Ok(FetchBody::SearchHistory { hits, .. }) if !hits.is_empty() => return hits,
+            Ok(FetchBody::SearchHistory { hits, .. }) if hits.len() >= at_least => {
+                return hits;
+            }
             Ok(FetchBody::SearchHistory { .. }) => {}
             // Sent before the client connected.
             Err(chasm_protocol::FetchError::Internal { message }) if message == "disconnected" => {}
@@ -641,7 +645,7 @@ fn search_history(app: &mut App, query: &str) -> Vec<HistoryHit> {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "nothing found for {query:?}"
+            "fewer than {at_least} found for {query:?}"
         );
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -679,7 +683,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     )
     .unwrap();
     let mut app = App::new(&live);
-    let hits = search_history(&mut app, "zebra pars");
+    let hits = search_history(&mut app, "zebra pars", 1);
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0].title, "untangle the zebra parser");
     // Indexed with its symlinks resolved, as git names worktrees.
@@ -705,7 +709,10 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     else {
         panic!("no session\n{}", live.log());
     };
-    assert_eq!(search_history(&mut app, "zebra")[0].session, Some(session));
+    assert_eq!(
+        search_history(&mut app, "zebra", 1)[0].session,
+        Some(session)
+    );
     // Resuming it again, as a second window might, answers with the same
     // session rather than a second one on the same conversation.
     let again = app.act(Action::NewSession {
@@ -797,8 +804,8 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
     fs::create_dir_all(projects.join(A).join("subagents")).unwrap();
     fs::write(projects.join(A).join("subagents/agent-1.jsonl"), "").unwrap();
     let mut app = App::new(&live);
-    assert_eq!(search_history(&mut app, "yak").len(), 2);
-    let hit = search_history(&mut app, "untangle").remove(0);
+    assert_eq!(search_history(&mut app, "yak", 2).len(), 2);
+    let hit = search_history(&mut app, "untangle", 1).remove(0);
     assert_eq!(Path::new(&hit.path), projects.join(format!("{A}.jsonl")));
 
     let ask = |sid: &str| FetchReq::HistoryDeletion {
@@ -859,7 +866,7 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
     );
     assert!(!projects.join(format!("{A}.jsonl")).exists());
     let ids = |hits: Vec<HistoryHit>| hits.into_iter().map(|h| h.native_id).collect::<Vec<_>>();
-    assert_eq!(ids(search_history(&mut app, "yak")), [B]);
+    assert_eq!(ids(search_history(&mut app, "yak", 1)), [B]);
     assert!(matches!(
         app.fetch(FetchReq::HistoryMessages {
             harness: chasm_model::Harness::Claude,
@@ -874,7 +881,7 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
 
     // Written to just now, it may be running outside Chasm.
     past_claude_session(&live, C, &cwd, 3, "groom the yak");
-    search_history(&mut app, "groom");
+    search_history(&mut app, "groom", 1);
     let Ok(FetchBody::HistoryDeletion { deletion }) = app.fetch(ask(C)) else {
         panic!("no deletion");
     };
@@ -923,8 +930,8 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
     live.kill9();
     live.start();
     let mut app = App::new(&live);
-    search_history(&mut app, "groom");
-    let mut found = ids(search_history(&mut app, "yak"));
+    search_history(&mut app, "groom", 1);
+    let mut found = ids(search_history(&mut app, "yak", 2));
     found.sort();
     assert_eq!(found, [B, C]);
 }
@@ -940,7 +947,7 @@ fn past_sessions_browse_in_pages_and_preview_their_messages() {
     past_claude_session(&live, A, &cwd, 1, "untangle the yak parser");
     past_claude_session(&live, B, &cwd, 2, "shave the yak");
     let mut app = App::new(&live);
-    search_history(&mut app, "yak");
+    search_history(&mut app, "yak", 2);
     let browse = |after, filter| FetchReq::BrowseHistory {
         query: "yak".into(),
         filter,
@@ -1060,7 +1067,7 @@ fn a_past_claude_session_forks_at_its_last_reply() {
     let cwd = project(&live);
     past_claude_session(&live, SID, &cwd, 1, "brush the walrus");
     let mut app = App::new(&live);
-    search_history(&mut app, "walrus");
+    search_history(&mut app, "walrus", 1);
     let fork = |harness| Action::NewSession {
         harness,
         cwd: cwd.to_str().unwrap().to_owned(),
@@ -1093,7 +1100,7 @@ fn a_past_claude_session_forks_at_its_last_reply() {
         panic!("no second fork");
     };
     assert_ne!(again, session);
-    assert_eq!(search_history(&mut app, "walrus")[0].session, None);
+    assert_eq!(search_history(&mut app, "walrus", 1)[0].session, None);
     assert_eq!(
         app.act(send(session, "and then", SendMode::Queue)),
         done(None)
