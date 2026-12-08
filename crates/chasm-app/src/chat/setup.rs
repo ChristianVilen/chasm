@@ -47,116 +47,21 @@ impl ChatView {
             (WorktreeOpState::Stopping {}, _) => ("Stopping setup of", style::strong()),
             _ => ("Setting up", style::strong()),
         };
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(style::space::S8)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(title_tone)
-            .child(title)
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .font_weight(FontWeight::NORMAL)
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(style::soft())
-                    .child(SharedString::from(name)),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(FontWeight::NORMAL)
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(style::faint())
-                    .child(SharedString::from(format!(
-                        "{} of {}",
-                        (at + 1).min(total),
-                        total
-                    ))),
-            );
-        let bar = div()
-            .relative()
-            .h(style::r(3.))
-            .mt(style::space::S7)
-            .mb(style::space::S6)
-            .rounded(px(2.))
-            .bg(style::border())
-            .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .rounded(px(2.))
-                    .bg(if failure.is_some() {
-                        style::fail()
-                    } else {
-                        style::run()
-                    })
-                    .w(relative(at as f32 / total as f32)),
-            );
+        let header = setup_header(title, title_tone, name, at, total);
+        let bar = setup_bar(at as f32 / total as f32, failure.is_some());
         let lines = if stopped { FAILED_LINES } else { RUNNING_LINES };
         let skip = row.log.len().saturating_sub(lines);
         let log = &row.log[skip..];
         let mut steps: Vec<AnyElement> = Vec::new();
         for (k, label) in row.steps.iter().enumerate() {
-            let (mark, tone): (AnyElement, _) = if k < at {
-                (
-                    icon(Icon::Check, style::icon::I12)
-                        .text_color(style::run())
-                        .into_any_element(),
-                    style::text2(),
-                )
-            } else if k == at && failure.is_some() {
-                (
-                    icon(Icon::X, style::icon::I12)
-                        .text_color(style::fail())
-                        .into_any_element(),
-                    style::strong(),
-                )
-            } else if k == at && stopped {
-                (
-                    icon(Icon::Warn, style::icon::I12)
-                        .text_color(style::wait())
-                        .into_any_element(),
-                    style::strong(),
-                )
-            } else if k == at {
-                (ui::spinner(style::icon::I11, style::run()), style::strong())
-            } else {
-                (
-                    icon(Icon::Circle, style::icon::I12)
-                        .text_color(style::faint())
-                        .into_any_element(),
-                    style::faint(),
-                )
-            };
             // Rows keep their height; a long list scrolls instead.
-            steps.push(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S8)
-                    .h(style::r(24.))
-                    .text_color(tone)
-                    .child(crate::icons::beside_text(mark, style::ty::LABEL, cx).w(style::r(12.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(SharedString::from(label.clone())),
-                    )
-                    .into_any_element(),
-            );
+            steps.push(setup_step(
+                label,
+                k.cmp(&at),
+                failure.is_some(),
+                stopped,
+                cx,
+            ));
             if k == at && !log.is_empty() {
                 steps.push(log_well(log, row.log_truncated || skip > 0).into_any_element());
             }
@@ -191,6 +96,64 @@ impl ChatView {
             });
         let hook = failure
             .is_some_and(|f| matches!(f.stage, WorktreeStage::Hook | WorktreeStage::Timeout));
+        let buttons = self.setup_buttons(row, stopped, hook, can_act, cx);
+        let card = div()
+            .w_full()
+            .max_w(style::column::MAX_WIDTH)
+            .flex()
+            .flex_col()
+            .gap(style::r(2.))
+            .px(style::space::S14)
+            .pt(style::space::S12)
+            .pb(style::r(13.))
+            .border_1()
+            .border_color(if failure.is_some() {
+                style::alpha(style::fail(), 0.45)
+            } else {
+                style::border()
+            })
+            .rounded(style::radius::R10)
+            .bg(style::panel())
+            .ty(style::ty::LABEL)
+            .child(header)
+            .child(bar)
+            // A long list scrolls; its buttons stay in view.
+            .child(
+                div()
+                    .id("setup-steps")
+                    .max_h(style::r(320.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(style::r(2.))
+                    .children(steps)
+                    .children(why),
+            )
+            .child(buttons)
+            .children(refused);
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .justify_center()
+                .px(style::column::GUTTER)
+                .pb(style::space::S9)
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
+    /// The checklist's buttons: Retry and Continue anyway once it stopped,
+    /// Open terminal always and Stop while it runs.
+    fn setup_buttons(
+        &self,
+        row: &WorktreeOpRow,
+        stopped: bool,
+        hook: bool,
+        can_act: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let (op, attempt) = (row.id, row.attempt);
         let worktree = WorktreeRef {
             project: row.project.clone(),
@@ -259,51 +222,7 @@ impl ChatView {
                 },
             ));
         }
-        let card = div()
-            .w_full()
-            .max_w(style::column::MAX_WIDTH)
-            .flex()
-            .flex_col()
-            .gap(style::r(2.))
-            .px(style::space::S14)
-            .pt(style::space::S12)
-            .pb(style::r(13.))
-            .border_1()
-            .border_color(if failure.is_some() {
-                style::alpha(style::fail(), 0.45)
-            } else {
-                style::border()
-            })
-            .rounded(style::radius::R10)
-            .bg(style::panel())
-            .ty(style::ty::LABEL)
-            .child(header)
-            .child(bar)
-            // A long list scrolls; its buttons stay in view.
-            .child(
-                div()
-                    .id("setup-steps")
-                    .max_h(style::r(320.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(2.))
-                    .children(steps)
-                    .children(why),
-            )
-            .child(buttons)
-            .children(refused);
-        Some(
-            div()
-                .flex_none()
-                .w_full()
-                .flex()
-                .justify_center()
-                .px(style::column::GUTTER)
-                .pb(style::space::S9)
-                .child(card)
-                .into_any_element(),
-        )
+        buttons
     }
 
     pub(super) fn setup_act(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -378,6 +297,121 @@ fn log_well(log: &[String], cut: bool) -> Div {
         .child(div().flex_none().whitespace_nowrap().child(
             chasm_ui::selectable::SelectableText::new("setup-log", log.join("\n")),
         ))
+}
+
+/// The checklist's title line: what is happening in `name`, and the step
+/// number out of `total`.
+fn setup_header(title: &str, tone: gpui::Rgba, name: String, at: usize, total: usize) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(style::space::S8)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(tone)
+        .child(title.to_owned())
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .font_weight(FontWeight::NORMAL)
+                .ty(style::ty::CAPTION.mono())
+                .text_color(style::soft())
+                .child(SharedString::from(name)),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::NORMAL)
+                .ty(style::ty::CAPTION.mono())
+                .text_color(style::faint())
+                .child(SharedString::from(format!(
+                    "{} of {}",
+                    (at + 1).min(total),
+                    total
+                ))),
+        )
+}
+
+/// The progress bar, `done` of its width filled.
+fn setup_bar(done: f32, failed: bool) -> Div {
+    div()
+        .relative()
+        .h(style::r(3.))
+        .mt(style::space::S7)
+        .mb(style::space::S6)
+        .rounded(px(2.))
+        .bg(style::border())
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .rounded(px(2.))
+                .bg(if failed { style::fail() } else { style::run() })
+                .w(relative(done)),
+        )
+}
+
+/// One step's row, marked by where it stands against the step at `at`:
+/// done before it, failed, stopped or running at it, waiting after it.
+fn setup_step(
+    label: &str,
+    against: std::cmp::Ordering,
+    failed: bool,
+    stopped: bool,
+    cx: &gpui::App,
+) -> AnyElement {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let (mark, tone): (AnyElement, _) = match against {
+        Less => (
+            icon(Icon::Check, style::icon::I12)
+                .text_color(style::run())
+                .into_any_element(),
+            style::text2(),
+        ),
+        Equal if failed => (
+            icon(Icon::X, style::icon::I12)
+                .text_color(style::fail())
+                .into_any_element(),
+            style::strong(),
+        ),
+        Equal if stopped => (
+            icon(Icon::Warn, style::icon::I12)
+                .text_color(style::wait())
+                .into_any_element(),
+            style::strong(),
+        ),
+        Equal => (ui::spinner(style::icon::I11, style::run()), style::strong()),
+        Greater => (
+            icon(Icon::Circle, style::icon::I12)
+                .text_color(style::faint())
+                .into_any_element(),
+            style::faint(),
+        ),
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S8)
+        .h(style::r(24.))
+        .text_color(tone)
+        .child(crate::icons::beside_text(mark, style::ty::LABEL, cx).w(style::r(12.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(SharedString::from(label.to_owned())),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
