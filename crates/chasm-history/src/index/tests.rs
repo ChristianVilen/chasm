@@ -769,7 +769,7 @@ fn a_one_letter_browse_answers_within_50_ms_over_thousands_of_sessions() {
 }
 
 fn consult_log(f: &Fixture) -> chasm_config::HiddenSource {
-    let mut source = chasm_config::HiddenSource::consult_llm(|_| None, f.tmp.path());
+    let [mut source, _] = chasm_config::HiddenSource::consult_llm(|_| None, f.tmp.path());
     source.path = f.path("state/history.jsonl");
     source
 }
@@ -908,6 +908,51 @@ fn a_rotated_log_is_read_again_and_keeps_what_it_hid() {
     let s = f.index.sync_hidden(std::slice::from_ref(&log)).unwrap();
     assert_eq!((s.read, s.hidden), (1, 1));
     assert_eq!(listed(&f, "yak").0, Vec::<String>::new());
+}
+
+#[test]
+fn sessions_a_tool_has_running_are_hidden_and_stay_hidden_once_done() {
+    let mut f = Fixture::new();
+    for (i, sid) in ["c1", "c2", "c3"].into_iter().enumerate() {
+        claude_session(&f, sid, "/code/a", i as u32, "yak", "ok");
+    }
+    f.sync();
+    let [_, mut runs] = chasm_config::HiddenSource::consult_llm(|_| None, f.tmp.path());
+    runs.path = f.path("state/active/x").parent().unwrap().to_owned();
+    // Written as consult-llm does: to a temporary file, renamed over.
+    let run = |name: &str, thread: &str| {
+        let text = format!(r#"{{"v":1,"backend":"claude_cli","thread_id":{thread}}}"#);
+        let tmp = runs.path.join("next.tmp");
+        fs::write(&tmp, text).unwrap();
+        fs::rename(&tmp, runs.path.join(name)).unwrap();
+    };
+    // Not named yet, still being written, or not a run file.
+    run("r1.json", "null");
+    fs::write(runs.path.join("r2.json"), r#"{"backend":"claude_"#).unwrap();
+    run("r3.json.tmp", r#""c3""#);
+    let s = f.index.sync_hidden(std::slice::from_ref(&runs)).unwrap();
+    assert_eq!((s.read, s.hidden), (1, 0));
+    assert_eq!(
+        f.index.sync_hidden(std::slice::from_ref(&runs)).unwrap(),
+        HiddenStats::default()
+    );
+    // Named, at the same size.
+    run("r1.json", r#""c1""#);
+    let s = f.index.sync_hidden(std::slice::from_ref(&runs)).unwrap();
+    assert_eq!((s.read, s.hidden), (1, 1));
+    run("r2.json", r#""c2""#);
+    let s = f.index.sync_hidden(std::slice::from_ref(&runs)).unwrap();
+    assert_eq!((s.read, s.hidden), (1, 1));
+    assert_eq!(listed(&f, "yak").0, ["c3"]);
+    // The runs end and their files go: what they named stays hidden.
+    fs::remove_file(runs.path.join("r1.json")).unwrap();
+    fs::remove_file(runs.path.join("r2.json")).unwrap();
+    let s = f.index.sync_hidden(std::slice::from_ref(&runs)).unwrap();
+    assert_eq!((s.read, s.hidden), (1, 0));
+    assert_eq!(listed(&f, "yak").0, ["c3"]);
+    fs::remove_dir_all(&runs.path).unwrap();
+    f.index.sync_hidden(std::slice::from_ref(&runs)).unwrap();
+    assert_eq!(listed(&f, "yak").0, ["c3"]);
 }
 
 #[test]

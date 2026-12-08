@@ -1,5 +1,5 @@
-//! `history.hidden_sources`: logs that name harness sessions other tools
-//! started, which History and search leave out.
+//! `history.hidden_sources`: logs and run directories that name harness
+//! sessions other tools started, which History and search leave out.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -10,15 +10,21 @@ use chasm_model::Harness;
 use crate::yaml::{Kind, Node};
 use crate::{expand_home, scalar};
 
-/// One log of sessions to hide: a JSON Lines file, each line an object
-/// naming one session by its harness and the harness's own session ID.
-/// Lines that aren't such an object, or whose harness chasm doesn't know,
-/// are skipped. A file that doesn't exist hides nothing.
+/// One source of sessions to hide: a JSON Lines file (`path`), each line
+/// an object naming one session by its harness and the harness's own
+/// session ID, or a directory (`dir`) of `*.json` files, each one such
+/// object, as a tool keeps for the runs still going. Lines and files that
+/// aren't such an object, or whose harness chasm doesn't know, are skipped.
+/// A file or directory that doesn't exist hides nothing, and what a
+/// source named stays hidden after its line or file is gone.
 ///
 /// ```yaml
 /// history:
 ///   hidden_sources:
 ///     - path: ~/.local/state/my-tool/runs.jsonl
+///       id_field: session_id
+///       harness: claude
+///     - dir: ~/.local/state/my-tool/running
 ///       id_field: session_id
 ///       harness: claude
 ///     - path: ~/.local/state/other-tool/calls.jsonl
@@ -28,8 +34,12 @@ use crate::{expand_home, scalar};
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HiddenSource {
-    /// `path`: the log, an absolute path or one under `~/`.
+    /// `path` or `dir`: the log or directory, an absolute path or one
+    /// under `~/`.
     pub path: PathBuf,
+    /// Whether `path` is a directory of JSON files (`dir`) rather than a
+    /// JSON Lines log (`path`).
+    pub dir: bool,
     /// `id_field`: the top-level string field holding the session ID.
     pub id_field: String,
     pub harness: HarnessOf,
@@ -50,31 +60,39 @@ pub enum HarnessOf {
 }
 
 impl HiddenSource {
-    /// consult-llm's call log, `$XDG_STATE_HOME/consult-llm/sessions/history.jsonl`
+    /// consult-llm's, in `$XDG_STATE_HOME/consult-llm/sessions`
     /// (`~/.local/state` when that variable isn't an absolute path): its
-    /// `thread_id` is the session ID of the harness its `backend` ran.
-    pub fn consult_llm(var: impl Fn(&str) -> Option<OsString>, home: &Path) -> Self {
-        let state = var("XDG_STATE_HOME")
+    /// call log `history.jsonl`, a line per finished call, and `active/`,
+    /// a file per call still running. Each's `thread_id` is the session ID
+    /// of the harness its `backend` ran.
+    pub fn consult_llm(var: impl Fn(&str) -> Option<OsString>, home: &Path) -> [Self; 2] {
+        let sessions = var("XDG_STATE_HOME")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
-            .unwrap_or_else(|| home.join(".local/state"));
+            .unwrap_or_else(|| home.join(".local/state"))
+            .join("consult-llm/sessions");
         let values = [
             ("claude_cli", Harness::Claude),
             ("codex_cli", Harness::Codex),
             ("agy", Harness::Agy),
             ("pi_cli", Harness::Pi),
         ];
-        Self {
-            path: state.join("consult-llm/sessions/history.jsonl"),
+        let source = |path: PathBuf, dir| Self {
+            path,
+            dir,
             id_field: "thread_id".to_owned(),
             harness: HarnessOf::Field {
                 field: "backend".to_owned(),
                 values: values.map(|(k, h)| (k.to_owned(), h)).into(),
             },
-        }
+        };
+        [
+            source(sessions.join("history.jsonl"), false),
+            source(sessions.join("active"), true),
+        ]
     }
 
-    /// The session a line of the log names, if it names one.
+    /// The session a line of the log, or a file of the directory, names, if it names one.
     pub fn session_of(&self, line: &serde_json::Value) -> Option<(Harness, String)> {
         let text = |field: &str| line.get(field).and_then(|v| v.as_str());
         let harness = match &self.harness {
@@ -94,7 +112,8 @@ impl HiddenSource {
     /// How the file would spell it, on one line.
     pub fn render(&self) -> String {
         let mut out = format!(
-            "{{path: {}, id_field: {}",
+            "{{{}: {}, id_field: {}",
+            if self.dir { "dir" } else { "path" },
             self.path.display(),
             self.id_field
         );
@@ -147,22 +166,25 @@ pub(crate) fn hidden_sources(node: &Node, home: &Path) -> Result<Vec<HiddenSourc
 fn source(node: &Node, home: &Path) -> Result<HiddenSource, String> {
     let Kind::Map(entries) = &node.kind else {
         return Err(format!(
-            "expected a mapping with path and id_field, not {}",
+            "expected a mapping with path or dir and id_field, not {}",
             node.kind_name()
         ));
     };
     let (mut path, mut id_field, mut fixed, mut by_field, mut values) =
-        (None, None, None, None, None);
+        (None::<(PathBuf, bool)>, None, None, None, None);
     for e in entries {
         let v = &e.value;
         match e.key.as_str() {
-            "path" => {
+            key @ ("path" | "dir") => {
+                if path.is_some() {
+                    return Err("expected one path or dir".to_owned());
+                }
                 let text = field(v, "a path")?;
                 let p = expand_home(&text, home);
                 if !p.is_absolute() {
                     return Err(format!("expected an absolute path, not {text:?}"));
                 }
-                path = Some(p);
+                path = Some((p, key == "dir"));
             }
             "id_field" => id_field = Some(field(v, "a field name")?),
             "harness" => fixed = Some(harness(v)?),
@@ -186,7 +208,7 @@ fn source(node: &Node, home: &Path) -> Result<HiddenSource, String> {
             other => return Err(format!("unknown key {other:?}")),
         }
     }
-    let path = path.ok_or("path is missing")?;
+    let (path, dir) = path.ok_or("path or dir is missing")?;
     let id_field = id_field.ok_or("id_field is missing")?;
     let harness = match (fixed, by_field, values) {
         (Some(h), None, None) => HarnessOf::Fixed(h),
@@ -201,6 +223,7 @@ fn source(node: &Node, home: &Path) -> Result<HiddenSource, String> {
     };
     Ok(HiddenSource {
         path,
+        dir,
         id_field,
         harness,
     })

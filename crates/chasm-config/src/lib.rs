@@ -261,17 +261,18 @@ impl KeepAwake {
 /// `history`: which past sessions History and search list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct History {
-    /// `history.hidden_sources`: logs naming sessions other tools started
-    /// in a harness chasm reads, which History, search and recent-session
-    /// lists leave out; History's agent filter shows them again with
-    /// "Tool sessions". A session chasm runs is never left out. Each entry
-    /// is a [`HiddenSource`]; `[]` hides nothing. Default, as `None`:
-    /// consult-llm's call log ([`HiddenSource::consult_llm`]).
+    /// `history.hidden_sources`: logs and run directories naming sessions
+    /// other tools started in a harness chasm reads, which History, search
+    /// and recent-session lists leave out; History's agent filter shows
+    /// them again with "Tool sessions". A session chasm runs is never left
+    /// out. Each entry is a [`HiddenSource`]; `[]` hides nothing. Default,
+    /// as `None`: consult-llm's call log and running calls
+    /// ([`HiddenSource::consult_llm`]).
     pub hidden_sources: Option<Vec<HiddenSource>>,
 }
 
 impl History {
-    /// The logs in force: those set, else consult-llm's. `var` reads the
+    /// The sources in force: those set, else consult-llm's. `var` reads the
     /// environment.
     pub fn hidden_sources(
         &self,
@@ -280,7 +281,7 @@ impl History {
     ) -> Vec<HiddenSource> {
         match &self.hidden_sources {
             Some(sources) => sources.clone(),
-            None => vec![HiddenSource::consult_llm(var, home)],
+            None => HiddenSource::consult_llm(var, home).into(),
         }
     }
 }
@@ -730,7 +731,7 @@ const KEYS: &[Key] = &[
             let shown: Vec<_> = sources.iter().map(HiddenSource::render).collect();
             Some(format!("[{}]", shown.join(", ")))
         },
-        default: "consult-llm's call log",
+        default: "consult-llm's call log and running calls",
     },
 ];
 

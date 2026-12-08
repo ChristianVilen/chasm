@@ -57,7 +57,7 @@ enum Command {
         #[arg(long)]
         days: Option<u32>,
         /// Also list sessions other tools started, which the config's
-        /// `history.hidden_sources` logs name
+        /// `history.hidden_sources` name
         #[arg(long)]
         hidden: bool,
         /// Start after this place, the `next` a page before printed

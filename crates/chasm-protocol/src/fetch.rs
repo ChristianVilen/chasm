@@ -604,7 +604,7 @@ pub struct HistoryFilter {
     /// Where they ran; none lists sessions wherever they ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<HistoryScope>,
-    /// Sessions other tools started, which `history.hidden_sources` logs,
+    /// Sessions other tools started, which `history.hidden_sources` names,
     /// are listed too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,

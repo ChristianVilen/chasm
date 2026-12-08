@@ -1,12 +1,14 @@
 //! Sessions other tools started, kept out of lists and search.
 //!
 //! A tool that runs a harness for its own ends (consult-llm asking Codex
-//! for a review) leaves a session like any other. Such a tool's log names
-//! each session it started ([`HiddenSource`]); [`Index::sync_hidden`] reads
-//! the logs on from where it left them, as transcripts are read
-//! ([`cursor`]), into `hidden`, without touching the sessions themselves.
-//! A log rewritten or replaced is read again from its start, and what it
-//! named before stays hidden; a log no longer configured hides nothing.
+//! for a review) leaves a session like any other. Such a tool's log, or
+//! its directory of runs still going, names each session it started
+//! ([`HiddenSource`]); [`Index::sync_hidden`] reads the logs on from where
+//! it left them, as transcripts are read ([`cursor`]), and the directories
+//! again whenever a file in them changed, into `hidden`, without touching
+//! the sessions themselves. A log rewritten or replaced is read again from
+//! its start; what a source named before stays hidden, after its line or
+//! file is gone; a source no longer configured hides nothing.
 //!
 //! Sessions chasm runs are `kept` ([`Index::keep`]) and never hidden. Lists
 //! and search leave out the rest of `hidden` with [`VISIBLE`]; a lookup of
@@ -37,9 +39,9 @@ pub struct HiddenStats {
 
 impl Index {
     /// Reads what `sources` logged since the last call: the sessions they
-    /// name are hidden from then on. Forgets what logs no longer among
-    /// `sources` named. A log that is missing or can't be read is left as
-    /// it was.
+    /// name are hidden from then on. Forgets what sources no longer among
+    /// `sources` named. A source that is missing or can't be read is left
+    /// as it was.
     pub fn sync_hidden(&mut self, sources: &[HiddenSource]) -> Result<HiddenStats> {
         let mut stats = HiddenStats::default();
         // What tells one log, and how its lines read, from another.
@@ -59,23 +61,19 @@ impl Index {
             tx.commit()?;
         }
         for (source, key) in sources.iter().zip(&keys) {
-            // Only a regular file: opening a pipe would wait for a writer.
-            if !source.path.is_file() {
-                continue;
-            }
-            let Ok(stat) = Stat::of(&source.path) else {
-                continue;
-            };
-            let prev: Option<Cursor> = self
+            let prev: Option<String> = self
                 .conn
                 .query_row(
                     "SELECT cursor FROM hidden_logs WHERE log = ?1",
                     [key],
-                    |r| r.get::<_, String>(0),
+                    |r| r.get(0),
                 )
-                .optional()?
-                .and_then(|c| serde_json::from_str(&c).ok());
-            let Ok(Some((cursor, sessions))) = read_log(source, &stat, prev.as_ref()) else {
+                .optional()?;
+            let read = match source.dir {
+                true => read_dir(source, prev.as_deref()),
+                false => read_log(source, prev.as_deref()),
+            };
+            let Ok(Some((cursor, sessions))) = read else {
                 continue;
             };
             let tx = self.conn.transaction()?;
@@ -89,10 +87,7 @@ impl Index {
             }
             tx.execute(
                 "INSERT OR REPLACE INTO hidden_logs (log, cursor) VALUES (?1, ?2)",
-                params![
-                    key,
-                    serde_json::to_string(&cursor).expect("a cursor serializes")
-                ],
+                params![key, cursor],
             )?;
             tx.commit()?;
             stats.read += 1;
@@ -120,14 +115,27 @@ impl Index {
     }
 }
 
-/// The sessions newly logged in `source`, now `stat`, and the cursor after
-/// them; `None` when it is unchanged.
-#[allow(clippy::type_complexity)]
-fn read_log(
-    source: &HiddenSource,
-    stat: &Stat,
-    prev: Option<&Cursor>,
-) -> std::io::Result<Option<(Cursor, Vec<(Harness, String)>)>> {
+/// What one source newly names, and its cursor after: `None` when it is
+/// unchanged, missing or can't be read.
+type Read = std::io::Result<Option<(String, Vec<(Harness, String)>)>>;
+
+/// The session `value`, a line or file of `source`, names, if it names one.
+fn session_of(source: &HiddenSource, value: &[u8]) -> Option<(Harness, String)> {
+    let value = serde_json::from_slice::<serde_json::Value>(value).ok()?;
+    source
+        .session_of(&value)
+        .filter(|(_, id)| crate::native_id_ok(id))
+}
+
+/// The sessions newly logged in the JSON Lines log `source`, read on from
+/// `prev`, the [`Cursor`] after the last read.
+fn read_log(source: &HiddenSource, prev: Option<&str>) -> Read {
+    // Only a regular file: opening a pipe would wait for a writer.
+    if !source.path.is_file() {
+        return Ok(None);
+    }
+    let stat = Stat::of(&source.path)?;
+    let prev: Option<Cursor> = prev.and_then(|c| serde_json::from_str(c).ok());
     let lines = Lines {
         path: Path::new(&source.path),
         compressed: false,
@@ -135,20 +143,61 @@ fn read_log(
         // to the same size, is read again from its start.
         rewrites_in_place: true,
     };
-    let plan = cursor::plan_lines(&lines, stat, prev)?;
+    let plan = cursor::plan_lines(&lines, &stat, prev.as_ref())?;
     if plan == Plan::Unchanged {
         return Ok(None);
     }
     let mut sessions = Vec::new();
-    let cursor = cursor::read_lines(&lines, stat, plan, prev, &mut |line, _| {
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
-            return;
-        };
-        if let Some((harness, id)) = source.session_of(&value)
-            && crate::native_id_ok(&id)
-        {
-            sessions.push((harness, id));
-        }
+    let cursor = cursor::read_lines(&lines, &stat, plan, prev.as_ref(), &mut |line, _| {
+        sessions.extend(session_of(source, line));
     })?;
+    let cursor = serde_json::to_string(&cursor).expect("a cursor serializes");
+    Ok(Some((cursor, sessions)))
+}
+
+/// The sessions the `*.json` files in the directory `source` name, unless
+/// none of them changed since `prev`, the files' names and stats when last
+/// read. A file named once stays hidden after it is gone, and one being
+/// written that doesn't parse yet is read again once it changes.
+fn read_dir(source: &HiddenSource, prev: Option<&str>) -> Read {
+    if !source.path.is_dir() {
+        return Ok(None);
+    }
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&source.path)? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "json") || !path.is_file() {
+            continue;
+        }
+        if let Ok(stat) = Stat::of(&path) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let seen = (
+                name.into_owned(),
+                stat.dev,
+                stat.ino,
+                stat.size,
+                stat.mtime_ns,
+            );
+            files.push((seen, path));
+        }
+    }
+    files.sort();
+    let cursor = |files: &[_]| {
+        let seen: Vec<_> = files.iter().map(|(seen, _)| seen).collect();
+        serde_json::to_string(&seen).expect("file stats serialize")
+    };
+    if prev == Some(cursor(&files).as_str()) {
+        return Ok(None);
+    }
+    let mut sessions = Vec::new();
+    // A file that can't be read now is left out, so it is tried again.
+    files.retain(|(_, path)| match std::fs::read(path) {
+        Ok(bytes) => {
+            sessions.extend(session_of(source, &bytes));
+            true
+        }
+        Err(_) => false,
+    });
+    let cursor = cursor(&files);
     Ok(Some((cursor, sessions)))
 }

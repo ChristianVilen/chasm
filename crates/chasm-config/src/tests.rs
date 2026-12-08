@@ -856,11 +856,21 @@ fn hidden_sources_default_to_consult_llm_and_read_both_harness_forms() {
         defaults[0].path,
         PathBuf::from("/home/u/.local/state/consult-llm/sessions/history.jsonl")
     );
+    assert!(!defaults[0].dir);
+    assert_eq!(
+        defaults[1].path,
+        PathBuf::from("/home/u/.local/state/consult-llm/sessions/active")
+    );
+    assert!(defaults[1].dir);
     let state = |v: &str| (v == "XDG_STATE_HOME").then(|| OsString::from("/state"));
     let moved = Config::default().history.hidden_sources(state, home);
     assert_eq!(
         moved[0].path,
         PathBuf::from("/state/consult-llm/sessions/history.jsonl")
+    );
+    assert_eq!(
+        moved[1].path,
+        PathBuf::from("/state/consult-llm/sessions/active")
     );
 
     let c = config(
@@ -868,11 +878,19 @@ fn hidden_sources_default_to_consult_llm_and_read_both_harness_forms() {
          \x20   - path: ~/a.jsonl\n      id_field: sid\n      harness: claude\n\
          \x20   - path: /b.jsonl\n      id_field: tid\n      harness_field: kind\n\
          \x20     harness_values: { cx: codex }\n\
-         \x20   - path: /c.jsonl\n      id_field: tid\n      harness_field: h\n",
+         \x20   - path: /c.jsonl\n      id_field: tid\n      harness_field: h\n\
+         \x20   - dir: ~/runs\n      id_field: sid\n      harness: agy\n",
     );
     let sources = c.history.hidden_sources(none, home);
-    assert_eq!(sources.len(), 3);
+    assert_eq!(sources.len(), 4);
     assert_eq!(sources[0].path, PathBuf::from("/home/u/a.jsonl"));
+    assert!(!sources[0].dir);
+    assert_eq!(sources[3].path, PathBuf::from("/home/u/runs"));
+    assert!(sources[3].dir);
+    assert_eq!(
+        sources[3].render(),
+        "{dir: /home/u/runs, id_field: sid, harness: agy}"
+    );
     let line = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
     assert_eq!(
         sources[0].session_of(&line(r#"{"sid":"abc"}"#)),
@@ -915,6 +933,11 @@ fn a_bad_hidden_source_is_an_error_that_keeps_the_default() {
             "absolute path",
         ),
         ("- {path: /a, harness: claude}", "id_field is missing"),
+        ("- {id_field: x, harness: claude}", "path or dir is missing"),
+        (
+            "- {path: /a, dir: /b, id_field: x, harness: claude}",
+            "expected one path or dir",
+        ),
         (
             "- {path: /a, id_field: x}",
             "expected harness or harness_field",

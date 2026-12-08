@@ -137,7 +137,7 @@ impl History {
         }
     }
 
-    /// Starts the indexer, once. `hidden` gives the logs of sessions to
+    /// Starts the indexer, once. `hidden` gives the sources of sessions to
     /// hide in force, `None` once chasmd is going away.
     pub(crate) fn index(&self, hidden: impl Fn() -> Option<Vec<HiddenSource>> + Send + 'static) {
         self.indexer.call_once(|| {
@@ -221,7 +221,7 @@ struct Hide {
 }
 
 impl Hide {
-    /// Reads on in the hidden-session logs, and keeps the harness sessions
+    /// Reads on in the hidden-session sources, and keeps the harness sessions
     /// chasm took on since the last call.
     fn sync(&mut self, index: &mut Index) {
         if self.chasm.is_none() {
@@ -248,7 +248,7 @@ impl Hide {
             return;
         };
         if let Err(e) = index.sync_hidden(&sources) {
-            eprintln!("chasmd: cannot read the hidden-session logs: {e}");
+            eprintln!("chasmd: cannot read the hidden-session sources: {e}");
         }
     }
 }
@@ -289,6 +289,9 @@ fn run_indexer(path: PathBuf, flags: &Flags, inbox: &Receiver<Command>, hide: &m
     hide.sync(&mut index);
     flags.opened.store(true, Ordering::Release);
     while !flags.stop.load(Ordering::Relaxed) {
+        // Before the sync: a session a tool started meanwhile is hidden
+        // before its transcript is listed.
+        hide.sync(&mut index);
         let started = Instant::now();
         let synced = index.sync(SyncOptions {
             readers: READERS,
@@ -311,7 +314,6 @@ fn run_indexer(path: PathBuf, flags: &Flags, inbox: &Receiver<Command>, hide: &m
             }
             flags.indexed.store(true, Ordering::Release);
         }
-        hide.sync(&mut index);
         let until = if interrupted {
             Instant::now()
         } else {
