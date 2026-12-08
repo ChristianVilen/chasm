@@ -1001,3 +1001,22 @@ fn a_bad_hidden_source_is_an_error_that_keeps_the_default() {
         assert_eq!(parsed.config.unwrap().history.hidden_sources, None);
     }
 }
+
+#[test]
+fn history_lists_claude_sessions_of_the_config_dirs_named() {
+    assert!(Config::default().history.claude_config_dirs.is_empty());
+    let c = config("history:\n  claude_config_dirs: [~/.claude-work, /opt/claude]\n");
+    assert_eq!(
+        c.history.claude_config_dirs,
+        [
+            PathBuf::from("/home/u/.claude-work"),
+            PathBuf::from("/opt/claude")
+        ]
+    );
+    let parsed = parse("history:\n  claude_config_dirs: [rel]\n");
+    assert_eq!(parsed.config, Some(Config::default()));
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:2: history.claude_config_dirs: expected an absolute directory, not \"rel\""]
+    );
+}

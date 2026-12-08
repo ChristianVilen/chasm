@@ -213,15 +213,7 @@ fn scan_report(source: &dyn RunSource, session: &str, run: RunSeq) -> io::Result
                     && response["request_id"] == id.as_str()
                     && response["subtype"] == "success"
                 {
-                    found = response["response"]["user_output_styles_dir"]
-                        .as_str()
-                        .map(Path::new)
-                        .filter(|styles| {
-                            styles.is_absolute()
-                                && styles.file_name() == Some("output-styles".as_ref())
-                        })
-                        .and_then(Path::parent)
-                        .map(Path::to_owned);
+                    found = answered_config(&response["response"]);
                     return Err(io::Error::other(Stop));
                 }
             }
@@ -237,6 +229,20 @@ fn scan_report(source: &dyn RunSource, session: &str, run: RunSeq) -> io::Result
         _ => {}
     }
     Ok(found)
+}
+
+/// The configuration directory in Claude's answer to `initialize`: the
+/// parent of its `user_output_styles_dir`, the `output-styles` of the
+/// configuration directory as Claude resolves it.
+pub(crate) fn answered_config(answer: &serde_json::Value) -> Option<PathBuf> {
+    answer["user_output_styles_dir"]
+        .as_str()
+        .map(Path::new)
+        .filter(|styles| {
+            styles.is_absolute() && styles.file_name() == Some("output-styles".as_ref())
+        })
+        .and_then(Path::parent)
+        .map(Path::to_owned)
 }
 
 /// Ends a read of a run's output early.
@@ -281,6 +287,156 @@ pub(crate) fn locate(
 pub(crate) fn chasmd_config() -> Option<PathBuf> {
     let var = |key: &str| std::env::var(key).ok();
     config_dir(var("CLAUDE_CONFIG_DIR").as_ref(), var("HOME").as_ref())
+}
+
+/// Records the configuration directory of each run of a Claude session
+/// not recorded yet ([`reported_config`]): an ended run's whether it
+/// reported one or not, a running run's once it did, each at the time
+/// the run ended, or now. A run whose output can't be read is left for
+/// the next time. `db` is taken only while it is read or written, not
+/// while the runs' output is.
+pub(crate) fn record_reports(db: &Mutex<Connection>, source: &dyn RunSource) -> Result<(), String> {
+    let todo: Vec<(String, String, Option<i64>)> = {
+        let db = db.lock().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT r.session_id, r.run_id, COALESCE(r.ended_at, 0) FROM runs r \
+                   JOIN sessions s ON s.session_id = r.session_id \
+                 WHERE s.harness = 'claude' AND NOT EXISTS (SELECT 1 FROM claude_configs c \
+                   WHERE c.session_id = r.session_id AND c.run_id = r.run_id) \
+                 UNION ALL \
+                 SELECT s.session_id, s.current_run, NULL FROM sessions s \
+                 WHERE s.harness = 'claude' AND s.current_run IS NOT NULL \
+                   AND NOT EXISTS (SELECT 1 FROM runs r \
+                     WHERE r.session_id = s.session_id AND r.run_id = s.current_run) \
+                   AND NOT EXISTS (SELECT 1 FROM claude_configs c \
+                     WHERE c.session_id = s.session_id AND c.run_id = s.current_run)",
+            )
+            .map_err(|e| e.to_string())?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .and_then(|rows| rows.collect())
+            .map_err(|e| e.to_string())?
+    };
+    let mut found = Vec::new();
+    for (session, run, ended_at) in todo {
+        let Some(seq) = crate::source::parse_run(&run) else {
+            continue;
+        };
+        let config = match reported_config(source, &session, seq) {
+            Ok(config) => config,
+            Err(e) => {
+                eprintln!("chasmd: cannot read the output of run {run} of {session}: {e}");
+                continue;
+            }
+        };
+        if config.is_some() || ended_at.is_some() {
+            found.push((session, run, config, ended_at.unwrap_or_else(now_ms)));
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut db = db.lock().unwrap();
+    let tx = db.transaction().map_err(|e| e.to_string())?;
+    for (session, run, config, at) in found {
+        tx.execute(
+            "INSERT OR IGNORE INTO claude_configs (session_id, run_id, config_dir, recorded_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                session,
+                run,
+                config.map(|c| c.to_string_lossy().into_owned()),
+                at
+            ],
+        )
+        .map_err(|e| format!("cannot record the config of run {run} of {session}: {e}"))?;
+    }
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// Every configuration directory a Claude run reported, the latest
+/// reported first.
+pub(crate) fn reported_dirs(db: &Connection) -> rusqlite::Result<Vec<PathBuf>> {
+    db.prepare(
+        "SELECT config_dir FROM claude_configs WHERE config_dir IS NOT NULL \
+         GROUP BY config_dir ORDER BY MAX(recorded_at) DESC",
+    )?
+    .query_map([], |r| r.get::<_, String>(0).map(PathBuf::from))?
+    .collect()
+}
+
+/// Each directory a Claude session ran in with the configuration
+/// directory its latest run reported, the latest first: what
+/// [`reported_in`] picks from.
+pub(crate) fn reported_by_cwd(db: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    // SQLite takes the bare columns from the row of the MAX.
+    db.prepare_cached(
+        "SELECT s.cwd, c.config_dir, MAX(c.recorded_at) AS at FROM claude_configs c \
+           JOIN sessions s ON s.session_id = c.session_id \
+         WHERE c.config_dir IS NOT NULL GROUP BY s.cwd ORDER BY at DESC",
+    )?
+    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+    .collect()
+}
+
+/// The configuration directory a Claude run reported last of a session
+/// in `cwd`, else of one in the same repository as `cwd` (its main
+/// worktree or another): what Claude started there is likely to use
+/// again, as a `claude` wrapper choosing it by directory would. `rows`
+/// are [`reported_by_cwd`]'s.
+pub(crate) fn reported_in(rows: &[(String, String)], cwd: &Path) -> Option<PathBuf> {
+    let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
+    if let Some((_, config)) = rows.iter().find(|(dir, _)| Path::new(dir) == cwd) {
+        return Some(PathBuf::from(config));
+    }
+    let repo = repository(&cwd)?;
+    rows.iter()
+        .find(|(dir, _)| repository(Path::new(dir)).as_ref() == Some(&repo))
+        .map(|(_, config)| PathBuf::from(config))
+}
+
+/// [`reported_in`] `cwd`, read from `db`.
+pub(crate) fn reported_for(db: &Connection, cwd: &Path) -> rusqlite::Result<Option<PathBuf>> {
+    Ok(reported_in(&reported_by_cwd(db)?, cwd))
+}
+
+/// The git directory every worktree of the repository holding `dir`
+/// shares, read from the `.git` the nearest worktree has, without git.
+fn repository(dir: &Path) -> Option<PathBuf> {
+    let git = dir
+        .ancestors()
+        .map(|d| d.join(".git"))
+        .find(|g| g.exists())?;
+    if git.is_dir() {
+        return fs::canonicalize(git).ok();
+    }
+    // A linked worktree: `gitdir: <its own git dir>`, which names the
+    // shared one in its `commondir`.
+    let text = fs::read_to_string(&git).ok()?;
+    let own = git
+        .parent()?
+        .join(text.lines().next()?.strip_prefix("gitdir:")?.trim());
+    let common = match fs::read_to_string(own.join("commondir")) {
+        Ok(common) => own.join(common.trim()),
+        Err(_) => own,
+    };
+    fs::canonicalize(common).ok()
+}
+
+/// The configuration directories History lists Claude sessions of:
+/// chasmd's own, those runs reported, then `extra`, from the config file;
+/// each once, as first named, though named by another path too.
+pub(crate) fn history_roots(db: &Connection, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let reported = reported_dirs(db).unwrap_or_else(|e| {
+        eprintln!("chasmd: cannot read the Claude config dirs runs reported: {e}");
+        Vec::new()
+    });
+    let mut seen = HashSet::new();
+    (chasmd_config().into_iter())
+        .chain(reported)
+        .chain(extra.iter().cloned())
+        .filter(|root| seen.insert(fs::canonicalize(root).unwrap_or_else(|_| root.clone())))
+        .collect()
 }
 
 /// The transcript of `sid` under `config`. Found by its name, a UUID,
@@ -420,10 +576,21 @@ mod tests {
 
     /// Run `run` of `S`, started with `env` and writing `out`.
     fn run(source: &crate::source::LiveDirSource, run: u32, env: Value, out: &str) {
-        let dir = source.dir("S", RunSeq(run));
+        run_of(source, "S", run, env, out);
+    }
+
+    /// Run `run` of `session`, started with `env` and writing `out`.
+    fn run_of(
+        source: &crate::source::LiveDirSource,
+        session: &str,
+        run: u32,
+        env: Value,
+        out: &str,
+    ) {
+        let dir = source.dir(session, RunSeq(run));
         fs::create_dir_all(&dir).unwrap();
-        let intent = json!({"session_id": "S", "run_id": run.to_string(), "channel": "test-jsonl",
-            "argv": ["claude"], "env": env});
+        let intent = json!({"session_id": session, "run_id": run.to_string(),
+            "channel": "test-jsonl", "argv": ["claude"], "env": env});
         fs::write(dir.join(chasm_run::session_dir::INTENT), intent.to_string()).unwrap();
         fs::write(dir.join(chasm_run::session_dir::OUT), out).unwrap();
     }
@@ -437,8 +604,15 @@ mod tests {
         path
     }
 
-    /// Claude's output reporting `config` in its `initialize` answer.
+    /// Claude's output reporting `config` in its `initialize` answer, as
+    /// run 1 of `S`.
     fn initialized(config: &Path) -> String {
+        initialized_at("S", 1, config)
+    }
+
+    /// Claude's output reporting `config` in its `initialize` answer, as
+    /// run `run` of `session`.
+    fn initialized_at(session: &str, run: u32, config: &Path) -> String {
         let hook = json!({"type": "system", "subtype": "hook_started", "hook_id": "h"});
         let answer = |id: &str, config: &Path| {
             json!({"type": "control_response", "response": {"subtype": "success",
@@ -447,10 +621,106 @@ mod tests {
         };
         // Another request's answer doesn't count.
         let other = answer("chasm-other", Path::new("/elsewhere"));
-        let id = crate::harness::claude::request_id(&crate::outbox::IntentId::commands("S", "1"));
+        let id = crate::harness::claude::request_id(&crate::outbox::IntentId::commands(
+            session,
+            &run.to_string(),
+        ));
         let answer = answer(&id, config);
         let init = json!({"type": "system", "subtype": "init", "session_id": SID});
         format!("{hook}\n{other}\n{answer}\n{init}\n")
+    }
+
+    #[test]
+    fn reports_are_recorded_and_found_by_directory_and_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = source(tmp.path());
+        let db = Mutex::new(crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap());
+        // A repository with a linked worktree, and a directory apart.
+        let repo = tmp.path().join("repo");
+        let linked = tmp.path().join("repo-wt");
+        let own = repo.join(".git/worktrees/wt");
+        fs::create_dir_all(&own).unwrap();
+        fs::create_dir_all(&linked).unwrap();
+        fs::write(own.join("commondir"), "../..\n").unwrap();
+        fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+        let apart = tmp.path().join("apart");
+        fs::create_dir_all(&apart).unwrap();
+        let (work, other) = (tmp.path().join("work"), tmp.path().join("other"));
+        let session = |id: &str, cwd: &Path, current: u32| {
+            let cwd = fs::canonicalize(cwd).unwrap();
+            db.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, \
+                     harness) VALUES (?1, 'default', ?2, ?3, 0, 'claude')",
+                    params![id, cwd.to_str().unwrap(), current.to_string()],
+                )
+                .unwrap();
+        };
+        let ended = |id: &str, run: u32| {
+            db.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+                     VALUES (?1, ?2, 'exited', 0)",
+                    params![id, run.to_string()],
+                )
+                .unwrap();
+        };
+        // A: in the repository, run 1 ended reporting `work`, run 2 ended
+        // without a report, run 3 running without one yet.
+        session("A", &repo, 3);
+        run_of(&source, "A", 1, json!({}), &initialized_at("A", 1, &work));
+        ended("A", 1);
+        run_of(&source, "A", 2, json!({}), "");
+        ended("A", 2);
+        run_of(&source, "A", 3, json!({}), "");
+        // B: apart, running, reported `other`.
+        session("B", &apart, 1);
+        run_of(&source, "B", 1, json!({}), &initialized_at("B", 1, &other));
+        // C: an ended run whose output can't be read, left for later.
+        session("C", &apart, 1);
+        run_of(&source, "C", 1, json!({}), "");
+        let out = source.dir("C", RunSeq(1)).join(chasm_run::session_dir::OUT);
+        fs::remove_file(&out).unwrap();
+        fs::create_dir(&out).unwrap();
+        ended("C", 1);
+        record_reports(&db, &source).unwrap();
+        let rows = |db: &Connection| -> Vec<(String, String, Option<String>)> {
+            db.prepare("SELECT session_id, run_id, config_dir FROM claude_configs ORDER BY 1, 2")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let path = |p: &Path| Some(p.to_string_lossy().into_owned());
+        let recorded = vec![
+            ("A".to_owned(), "1".to_owned(), path(&work)),
+            ("A".to_owned(), "2".to_owned(), None),
+            ("B".to_owned(), "1".to_owned(), path(&other)),
+        ];
+        assert_eq!(rows(&db.lock().unwrap()), recorded);
+        // A running run's report is recorded once it is written.
+        run_of(&source, "A", 3, json!({}), &initialized_at("A", 3, &work));
+        record_reports(&db, &source).unwrap();
+        assert_eq!(rows(&db.lock().unwrap()).len(), 4);
+
+        let db = db.lock().unwrap();
+        let mut dirs = reported_dirs(&db).unwrap();
+        dirs.sort();
+        assert_eq!(dirs, [work.clone(), other.clone()]);
+        assert_eq!(reported_for(&db, &apart).unwrap(), Some(other.clone()));
+        assert_eq!(reported_for(&db, &repo).unwrap(), Some(work.clone()));
+        // Another worktree of the repository, never run in.
+        assert_eq!(reported_for(&db, &linked).unwrap(), Some(work.clone()));
+        assert_eq!(reported_for(&db, tmp.path()).unwrap(), None);
+
+        let extra = tmp.path().join("extra");
+        let roots = history_roots(&db, std::slice::from_ref(&extra));
+        assert_eq!(roots.first(), chasmd_config().as_ref());
+        assert_eq!(roots.last(), Some(&extra));
+        assert!(roots.contains(&work) && roots.contains(&other));
     }
 
     #[test]

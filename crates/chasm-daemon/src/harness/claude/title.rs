@@ -98,9 +98,7 @@ impl Transcript {
             return Ok(());
         }
         file.seek(SeekFrom::Start(self.offset))?;
-        let parser = Claude {
-            root: PathBuf::new(),
-        };
+        let parser = Claude::at(PathBuf::new());
         let source = chasm_history::Source {
             harness: parser.harness(),
             path: path.clone(),

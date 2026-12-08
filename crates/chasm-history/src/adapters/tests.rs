@@ -35,9 +35,7 @@ fn times_parse_as_unix_milliseconds() {
 
 #[test]
 fn claude_keeps_prompts_replies_and_tool_calls_but_no_tool_output_or_generated_prompts() {
-    let c = Claude {
-        root: PathBuf::new(),
-    };
+    let c = Claude::at(PathBuf::new());
     let p = parse(
         &c,
         &[
@@ -75,9 +73,7 @@ fn claude_keeps_prompts_replies_and_tool_calls_but_no_tool_output_or_generated_p
 
 #[test]
 fn a_name_the_user_gave_outlasts_generated_titles() {
-    let c = Claude {
-        root: PathBuf::new(),
-    };
+    let c = Claude::at(PathBuf::new());
     let p = parse(
         &c,
         &[
@@ -190,9 +186,7 @@ fn codex_reads_messages_and_tool_calls_but_not_instructions_or_tool_output() {
 
 #[test]
 fn claude_indexes_a_streamed_tool_call_once() {
-    let c = Claude {
-        root: PathBuf::new(),
-    };
+    let c = Claude::at(PathBuf::new());
     let call = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/a"}}]}}"#;
     let p = parse(&c, &[call, call]);
     assert_eq!(
@@ -278,9 +272,7 @@ fn discovery_finds_each_layout() {
     );
     mk("codex/archived_sessions/rollout-x-01a1964f-b02a-79c3-8696-ec0eb323138c.jsonl");
     let adapters: Vec<Box<dyn Adapter>> = vec![
-        Box::new(Claude {
-            root: r.join("claude"),
-        }),
+        Box::new(Claude::at(r.join("claude"))),
         Box::new(Pi { root: r.join("pi") }),
         Box::new(Agy {
             root: r.join("agy"),
@@ -341,9 +333,7 @@ fn deleting_a_session_takes_what_its_harness_keeps_of_it_alone() {
         fs::write(&p, "").unwrap();
         p
     };
-    let claude = Claude {
-        root: r.join("claude"),
-    };
+    let claude = Claude::at(r.join("claude"));
     let t = mk("claude/projects/-w/aaa.jsonl");
     mk("claude/projects/-w/aaa/subagents/agent-1.jsonl");
     mk("claude/projects/-w/bbb.jsonl");
@@ -395,9 +385,7 @@ fn resume_commands_name_the_session() {
     let pi = Pi {
         root: PathBuf::new(),
     };
-    let claude = Claude {
-        root: PathBuf::new(),
-    };
+    let claude = Claude::at(PathBuf::new());
     assert_eq!(
         codex.resume(&s),
         Resume::Command {
@@ -440,4 +428,53 @@ fn codex_context_blocks_are_not_prompts_but_markup_is() {
     ] {
         assert!(!codex_generated(typed), "{typed}");
     }
+}
+
+#[test]
+fn claude_sessions_are_found_under_each_config_dir() {
+    let tmp = tempfile::tempdir().unwrap();
+    let r = tmp.path();
+    let mk = |p: &str| {
+        let p = r.join(p);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, "").unwrap();
+    };
+    mk("own/projects/-w/aaa.jsonl");
+    mk("own/projects/-w/both.jsonl");
+    mk("work/projects/-x/bbb.jsonl");
+    mk("work/projects/-x/both.jsonl");
+    let roots = ClaudeRoots::new(vec![r.join("own"), r.join("work"), r.join("own")]);
+    let claude = Claude {
+        roots: roots.clone(),
+    };
+    let found = |claude: &Claude| {
+        let mut out = Vec::new();
+        claude.discover(&mut out);
+        let mut got: Vec<String> = (out.iter())
+            .map(|s| s.path.strip_prefix(r).unwrap().display().to_string())
+            .collect();
+        got.sort();
+        got
+    };
+    // A session in both is listed from each; the index makes them one.
+    assert_eq!(
+        found(&claude),
+        [
+            "work/projects/-x/bbb.jsonl",
+            "work/projects/-x/both.jsonl",
+            "own/projects/-w/aaa.jsonl",
+            "own/projects/-w/both.jsonl"
+        ]
+    );
+    let own = r.join("own/projects/-w/aaa.jsonl");
+    assert!(!claude.gone(&own));
+    // The adapter follows a change of the directories, and what is under
+    // one no longer listed is gone.
+    roots.set(vec![r.join("work")]);
+    assert_eq!(
+        found(&claude),
+        ["work/projects/-x/bbb.jsonl", "work/projects/-x/both.jsonl"]
+    );
+    assert!(claude.gone(&own));
+    assert!(!claude.gone(&r.join("work/projects/-x/bbb.jsonl")));
 }

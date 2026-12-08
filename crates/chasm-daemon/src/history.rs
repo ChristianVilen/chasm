@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use chasm_config::HiddenSource;
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions};
-use chasm_history::{Adapter, Harness, Resume, Role, SessionRef};
+use chasm_history::{Adapter, ClaudeRoots, Harness, Resume, Role, SessionRef};
 use chasm_protocol::{
     FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistoryResume,
     HistorySnippet, HistoryTool,
@@ -107,6 +107,8 @@ pub(crate) struct History {
     commands: Sender<Command>,
     /// The indexer's end of `commands`, until it starts.
     inbox: Mutex<Option<Receiver<Command>>>,
+    /// The configuration directories Claude sessions are listed from.
+    claude: ClaudeRoots,
 }
 
 impl History {
@@ -114,11 +116,12 @@ impl History {
     pub(crate) fn start(paths: &ChannelPaths) -> Self {
         let (searches, rx) = mpsc::channel();
         let flags = Arc::new(Flags::default());
+        let claude = ClaudeRoots::new(chasm_history::adapters::claude_root().into_iter().collect());
         let worker = SearchWorker {
             index: paths.data_dir.join(INDEX_FILE),
             db: paths.data_dir.join(crate::db::DB_FILE),
             flags: flags.clone(),
-            adapters: chasm_history::adapters(),
+            adapters: chasm_history::adapters_with(claude.clone()),
             searcher: None,
             chasm: None,
         };
@@ -134,13 +137,21 @@ impl History {
             indexer: Once::new(),
             commands,
             inbox: Mutex::new(Some(inbox)),
+            claude,
         }
     }
 
     /// Starts the indexer, once. `hidden` gives the sources of sessions to
-    /// hide in force, `None` once chasmd is going away.
-    pub(crate) fn index(&self, hidden: impl Fn() -> Option<Vec<HiddenSource>> + Send + 'static) {
+    /// hide in force, and `claude` the configuration directories to list
+    /// Claude sessions of, before each sync; `None` once chasmd is going
+    /// away.
+    pub(crate) fn index(
+        &self,
+        hidden: impl Fn() -> Option<Vec<HiddenSource>> + Send + 'static,
+        claude: impl Fn() -> Option<Vec<PathBuf>> + Send + 'static,
+    ) {
         self.indexer.call_once(|| {
+            let roots = self.claude.clone();
             let path = self.paths.data_dir.join(INDEX_FILE);
             let db = self.paths.data_dir.join(crate::db::DB_FILE);
             let flags = self.flags.clone();
@@ -154,7 +165,13 @@ impl History {
                         chasm: None,
                         kept: HashSet::new(),
                     };
-                    run_indexer(path, &flags, &inbox, &mut hide)
+                    let mut claude_roots = || {
+                        if let Some(dirs) = claude() {
+                            roots.set(dirs);
+                        }
+                    };
+                    let adapters = chasm_history::adapters_with(roots.clone());
+                    run_indexer(path, adapters, &flags, &inbox, &mut hide, &mut claude_roots)
                 })
                 .expect("spawn the history indexer");
         });
@@ -272,9 +289,16 @@ fn chasm_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>
     Ok(out)
 }
 
-fn run_indexer(path: PathBuf, flags: &Flags, inbox: &Receiver<Command>, hide: &mut Hide) {
+fn run_indexer(
+    path: PathBuf,
+    adapters: Vec<Box<dyn Adapter>>,
+    flags: &Flags,
+    inbox: &Receiver<Command>,
+    hide: &mut Hide,
+    claude_roots: &mut dyn FnMut(),
+) {
     lower_priority();
-    let mut index = match Index::open(&path, chasm_history::adapters()) {
+    let mut index = match Index::open(&path, adapters) {
         Ok(index) => index,
         Err(e) => {
             eprintln!(
@@ -292,6 +316,7 @@ fn run_indexer(path: PathBuf, flags: &Flags, inbox: &Receiver<Command>, hide: &m
         // Before the sync: a session a tool started meanwhile is hidden
         // before its transcript is listed.
         hide.sync(&mut index);
+        claude_roots();
         let started = Instant::now();
         let synced = index.sync(SyncOptions {
             readers: READERS,

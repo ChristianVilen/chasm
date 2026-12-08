@@ -196,7 +196,8 @@ impl HarnessDriver for Claude {
         use crate::slash::{Probe, Read};
         const ID: &str = "chasm-commands";
         let (cwd, config) = (cwd.to_owned(), crate::slash::disk::claude_config(env));
-        let skill_dirs = [cwd.join(".claude/skills"), config.join("skills")];
+        let project_skills = cwd.join(".claude/skills");
+        let user_skills = config.join("skills");
         Some(Probe {
             args: [
                 "--no-session-persistence",
@@ -216,11 +217,18 @@ impl HarnessDriver for Claude {
                 if frame["type"] != "control_response" || response["request_id"] != ID {
                     return Read::More;
                 }
-                match chasm_claude::initialize_commands(&response["response"]) {
+                let answer = &response["response"];
+                match chasm_claude::initialize_commands(answer) {
                     Some(mut commands) if !commands.is_empty() => {
                         // `initialize` doesn't tell a skill from a command;
-                        // the skill directories do.
-                        let skills = crate::slash::disk::claude_skills(&skill_dirs);
+                        // the skill directories do, the user's where Claude
+                        // says its configuration is.
+                        let user_skills = claude_jsonl::answered_config(answer)
+                            .map_or_else(|| user_skills.clone(), |c| c.join("skills"));
+                        let skills = crate::slash::disk::claude_skills(&[
+                            project_skills.clone(),
+                            user_skills,
+                        ]);
                         for command in &mut commands {
                             if command.kind == CommandKind::Command
                                 && skills.contains(&command.name)

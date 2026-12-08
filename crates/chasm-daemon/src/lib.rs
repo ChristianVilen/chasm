@@ -374,7 +374,8 @@ impl Daemon {
             .set(schedule::spawn(Arc::downgrade(&self.shared)));
         // Last: indexing reads gigabytes, behind everything recovery woke.
         let shared = Arc::downgrade(&self.shared);
-        self.shared.history.index(move || {
+        let weak = shared.clone();
+        let hidden = move || {
             let shared = shared.upgrade()?;
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
             let config = shared.settings.config();
@@ -383,7 +384,20 @@ impl Daemon {
                     .history
                     .hidden_sources(|v| std::env::var_os(v), &home),
             )
-        });
+        };
+        // What runs reported since the last sync is recorded first.
+        let claude = move || {
+            let shared = weak.upgrade()?;
+            let source = shared.engine().source().clone();
+            if let Err(e) = claude_jsonl::record_reports(&shared.db, source.as_ref()) {
+                eprintln!("chasmd: {e}");
+            }
+            let config = shared.settings.config();
+            let roots =
+                claude_jsonl::history_roots(&shared.db(), &config.history.claude_config_dirs);
+            Some(roots)
+        };
+        self.shared.history.index(hidden, claude);
         blockers
     }
 

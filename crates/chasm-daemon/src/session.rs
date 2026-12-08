@@ -444,6 +444,16 @@ impl Engine {
         &self.source
     }
 
+    /// The configuration directory a Claude run in `cwd`, or in its
+    /// repository, last reported ([`crate::claude_jsonl::reported_for`]).
+    pub(crate) fn claude_config_for(&self, cwd: &Path) -> Option<PathBuf> {
+        // The files are read without the lock.
+        let rows = crate::claude_jsonl::reported_by_cwd(&self.db.lock().unwrap())
+            .inspect_err(|e| eprintln!("chasmd: cannot read Claude's config dirs: {e}"))
+            .ok()?;
+        crate::claude_jsonl::reported_in(&rows, cwd)
+    }
+
     /// Sends `msg` to the session's actor, starting it if needed. A line
     /// is dropped instead if the actor is too far behind.
     fn send(&self, session: &str, msg: Msg) {

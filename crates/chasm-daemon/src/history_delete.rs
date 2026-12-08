@@ -231,6 +231,7 @@ fn trash_native(path: &Path) -> Result<(), String> {
 /// The tables holding a session's rows, beside `sessions`.
 const ROWS: &[&str] = &[
     "auto_continues",
+    "claude_configs",
     "dispositions",
     "draft_stash",
     "drafts",

@@ -41,9 +41,7 @@ fn appends_read_only_the_new_lines() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("s.jsonl");
     fs::write(&path, line("one") + &line("two")).unwrap();
-    let a = Claude {
-        root: PathBuf::new(),
-    };
+    let a = Claude::at(PathBuf::new());
     let s = src(path.clone(), Harness::Claude);
     let (plan0, t0, c0) = step(&s, &a, None);
     assert_eq!(
@@ -67,9 +65,7 @@ fn an_unfinished_line_waits_for_its_end() {
     let full = line("half done");
     let (first, rest) = full.split_at(20);
     fs::write(&path, line("one") + first).unwrap();
-    let a = Claude {
-        root: PathBuf::new(),
-    };
+    let a = Claude::at(PathBuf::new());
     let s = src(path.clone(), Harness::Claude);
     let (_, t0, c0) = step(&s, &a, None);
     assert_eq!(t0, ["one"]);
@@ -83,9 +79,7 @@ fn a_last_line_without_newline_counts_once_it_is_whole_json() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("s.jsonl");
     fs::write(&path, line("one").trim_end()).unwrap();
-    let a = Claude {
-        root: PathBuf::new(),
-    };
+    let a = Claude::at(PathBuf::new());
     let s = src(path.clone(), Harness::Claude);
     let (_, t0, c0) = step(&s, &a, None);
     assert_eq!(t0, ["one"]);
@@ -99,9 +93,7 @@ fn rewrites_and_truncations_read_the_whole_file_again() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("s.jsonl");
     fs::write(&path, line("one") + &line("two")).unwrap();
-    let a = Claude {
-        root: PathBuf::new(),
-    };
+    let a = Claude::at(PathBuf::new());
     let s = src(path.clone(), Harness::Claude);
     let (_, _, c0) = step(&s, &a, None);
 
@@ -142,9 +134,7 @@ fn a_new_inode_is_a_rewrite() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("s.jsonl");
     fs::write(&path, line("one")).unwrap();
-    let a = Claude {
-        root: PathBuf::new(),
-    };
+    let a = Claude::at(PathBuf::new());
     let s = src(path.clone(), Harness::Claude);
     let (_, _, c0) = step(&s, &a, None);
     let other = tmp.path().join("t.jsonl");

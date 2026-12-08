@@ -6,9 +6,11 @@
 //! JSON scanner without being built.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -89,21 +91,32 @@ pub trait Adapter: Send + Sync {
     }
 }
 
+/// The directory a harness's variable `var` names, if set.
+fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Claude's configuration directory in this process's environment:
+/// `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+pub fn claude_root() -> Option<PathBuf> {
+    env_dir("CLAUDE_CONFIG_DIR").or_else(|| Some(home()?.join(".claude")))
+}
+
 /// Every harness's adapter, its files found under the user's home or the
 /// directories the harness's own variables name.
 pub fn adapters() -> Vec<Box<dyn Adapter>> {
+    adapters_with(ClaudeRoots::new(claude_root().into_iter().collect()))
+}
+
+/// [`adapters`], Claude's transcripts found under each of `claude`.
+pub fn adapters_with(claude: ClaudeRoots) -> Vec<Box<dyn Adapter>> {
     let Some(home) = home() else {
         return Vec::new();
     };
-    let env_dir = |var: &str| {
-        std::env::var_os(var)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
     vec![
-        Box::new(Claude {
-            root: env_dir("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude")),
-        }),
+        Box::new(Claude { roots: claude }),
         Box::new(Pi {
             root: env_dir("PI_CODING_AGENT_DIR").unwrap_or_else(|| home.join(".pi/agent")),
         }),
@@ -313,9 +326,47 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 
 // ---------------------------------------------------------------- Claude
 
-/// Claude Code: `<config>/projects/<cwd slug>/<session uuid>.jsonl`.
+/// Claude Code: `<config>/projects/<cwd slug>/<session uuid>.jsonl`, under
+/// each of its configuration directories.
 pub struct Claude {
-    pub root: PathBuf,
+    pub roots: ClaudeRoots,
+}
+
+impl Claude {
+    /// Claude's transcripts under configuration directory `root`.
+    pub fn at(root: PathBuf) -> Self {
+        Self {
+            roots: ClaudeRoots::new(vec![root]),
+        }
+    }
+}
+
+/// Claude's configuration directories. Shared, so an adapter follows a
+/// change of them. A session with transcripts in two of them is one
+/// session, as one resumed in two directories is.
+#[derive(Clone, Debug, Default)]
+pub struct ClaudeRoots(Arc<RwLock<Vec<PathBuf>>>);
+
+impl ClaudeRoots {
+    pub fn new(roots: Vec<PathBuf>) -> Self {
+        let this = Self::default();
+        this.set(roots);
+        this
+    }
+
+    /// Makes `roots` the directories, each once.
+    pub fn set(&self, roots: Vec<PathBuf>) {
+        let mut seen = HashSet::new();
+        let roots = roots
+            .into_iter()
+            .filter(|r| seen.insert(r.clone()))
+            .collect();
+        *self.0.write().unwrap() = roots;
+    }
+
+    pub fn get(&self) -> Vec<PathBuf> {
+        self.0.read().unwrap().clone()
+    }
 }
 
 /// Prompts Claude Code writes as user lines that the user didn't type.
@@ -354,18 +405,28 @@ impl Adapter for Claude {
     }
 
     fn discover(&self, out: &mut Vec<Source>) {
-        for dir in entries(&self.root.join("projects")) {
-            for path in entries(&dir) {
-                if has_ext(&path, "jsonl") {
-                    out.push(Source {
-                        harness: Harness::Claude,
-                        native_id: stem(&path),
-                        path,
-                        compressed: false,
-                    });
+        for root in self.roots.get() {
+            for dir in entries(&root.join("projects")) {
+                for path in entries(&dir) {
+                    if has_ext(&path, "jsonl") {
+                        out.push(Source {
+                            harness: Harness::Claude,
+                            native_id: stem(&path),
+                            path,
+                            compressed: false,
+                        });
+                    }
                 }
             }
         }
+    }
+
+    /// A transcript is gone once its file is, or once its configuration
+    /// directory is no longer one of [`Claude::roots`].
+    fn gone(&self, path: &Path) -> bool {
+        let roots = self.roots.get();
+        !path.exists()
+            || (!roots.is_empty() && !roots.iter().any(|r| path.starts_with(r.join("projects"))))
     }
 
     fn line(&self, _source: &Source, line: &[u8], state: &mut LineState, out: &mut Parsed) {

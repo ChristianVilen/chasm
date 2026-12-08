@@ -136,9 +136,11 @@ impl Slash {
         };
         // Off the lock: it reads the disk.
         let stamped = match due {
-            true => Some(stamp(
-                &driver.command_sources(&crate::launch::agent_env(driver, None).ok()?, cwd),
-            )),
+            true => {
+                let env = crate::launch::agent_env(driver, None).ok()?;
+                let env = reader_env(engine, harness, env, cwd);
+                Some(stamp(&driver.command_sources(&env, cwd)))
+            }
             false => None,
         };
         let (catalog, submit) = {
@@ -217,8 +219,9 @@ impl Slash {
             .map_err(|e| e.to_string())
             .and_then(|driver| {
                 let env = crate::launch::agent_env(driver, None)?;
-                let stamp = stamp(&driver.command_sources(&env, cwd));
-                Ok((list(driver, &job.paths, env, cwd), stamp))
+                let reader = reader_env(&job.engine, *harness, env.clone(), cwd);
+                let stamp = stamp(&driver.command_sources(&reader, cwd));
+                Ok((list(driver, &job.paths, env, &reader, cwd), stamp))
             });
         let ((mut commands, ttl), stamp) = match listed {
             Ok(listed) => listed,
@@ -286,15 +289,38 @@ fn bound(commands: &mut Vec<AgentCommand>) {
     }
 }
 
+/// `env`, the environment an agent of `harness` starts with, as what
+/// reads its files in `cwd` without running it takes it: for Claude, with
+/// the configuration directory a Claude run there last reported, which a
+/// `claude` wrapper or Claude's settings may have chosen out of chasm's
+/// sight. The agent itself still starts with `env`.
+fn reader_env(
+    engine: &Weak<Engine>,
+    harness: Harness,
+    mut env: BTreeMap<String, String>,
+    cwd: &Path,
+) -> BTreeMap<String, String> {
+    if harness == Harness::Claude
+        && let Some(engine) = engine.upgrade()
+        && let Some(config) = engine.claude_config_for(cwd)
+        && let Some(config) = config.to_str()
+    {
+        env.insert("CLAUDE_CONFIG_DIR".to_owned(), config.to_owned());
+    }
+    env
+}
+
 /// `driver`'s commands in `cwd` and how long they hold: as its agent lists
-/// them, or as its files define them if it can't.
+/// them, or as its files define them if it can't. The agent starts with
+/// `env`; its files are read as `reader` says.
 fn list(
     driver: &dyn HarnessDriver,
     paths: &ChannelPaths,
     mut env: BTreeMap<String, String>,
+    reader: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> (Vec<AgentCommand>, Duration) {
-    let Some(probe) = driver.command_probe(&env, &paths.data_dir, cwd) else {
+    let Some(probe) = driver.command_probe(reader, &paths.data_dir, cwd) else {
         return (Vec::new(), RETRY);
     };
     let launch = crate::harness::Launch {

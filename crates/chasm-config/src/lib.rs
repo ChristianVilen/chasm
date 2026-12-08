@@ -367,6 +367,11 @@ pub struct History {
     /// as `None`: consult-llm's call log and running calls
     /// ([`HiddenSource::consult_llm`]).
     pub hidden_sources: Option<Vec<HiddenSource>>,
+    /// `history.claude_config_dirs`: Claude configuration directories
+    /// whose sessions History lists, besides chasm's own (`CLAUDE_CONFIG_DIR`,
+    /// else `~/.claude`) and those chasm's Claude runs reported using, e.g.
+    /// `[~/.claude-work]`. Default none, as an empty list.
+    pub claude_config_dirs: Vec<PathBuf>,
 }
 
 impl History {
@@ -892,6 +897,19 @@ const KEYS: &[Key] = &[
             Some(format!("[{}]", shown.join(", ")))
         },
         default: "consult-llm's call log and running calls",
+    },
+    Key {
+        path: "history.claude_config_dirs",
+        set: |c, n, home| {
+            c.history.claude_config_dirs = directories(n, home)?;
+            Ok(())
+        },
+        get: |c| {
+            let dirs = &c.history.claude_config_dirs;
+            let shown: Vec<_> = dirs.iter().map(|p| p.display().to_string()).collect();
+            (!dirs.is_empty()).then(|| format!("[{}]", shown.join(", ")))
+        },
+        default: "none",
     },
 ];
 

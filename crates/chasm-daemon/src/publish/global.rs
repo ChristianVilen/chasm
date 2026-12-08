@@ -1500,10 +1500,21 @@ impl Actor {
         // Until it runs and its agent reports its own; read each time
         // the row is built, so it follows edits of the harness's settings.
         let defaults = matches!(entry.facts.status, SessionStatus::New {}).then(|| {
+            let cwd = Path::new(&entry.cwd);
+            // Where Claude run there last said it keeps its settings.
+            let claude_config = (entry.harness == Harness::Claude)
+                .then(|| crate::claude_jsonl::reported_for(&self.setup.db, cwd))
+                .and_then(|found| {
+                    found
+                        .inspect_err(|e| eprintln!("chasmd: cannot read Claude's config dirs: {e}"))
+                        .ok()
+                        .flatten()
+                });
             crate::harness::defaults::of_session(
                 entry.harness,
-                Path::new(&entry.cwd),
+                cwd,
                 entry.chosen.model.as_deref(),
+                claude_config,
             )
         });
         let set_aside = entry.disposition.set_aside();
