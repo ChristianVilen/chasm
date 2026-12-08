@@ -46,7 +46,8 @@ use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
 use crate::session::Engine;
 
-/// How long a closed aside can be brought back.
+/// How long a closed aside can be brought back; `CHASM_TEST_ASIDE_UNDO_MS`
+/// shortens it for tests.
 pub(crate) const UNDO: Duration = Duration::from_secs(10);
 /// The longest line of the fork's output chasmd reads.
 const MAX_LINE: u64 = 8 << 20;
@@ -703,7 +704,7 @@ fn close(shared: &Arc<Shared>, session: chasm_model::SessionId) -> Result<(), Re
     drop(slots);
     let (engine, key) = (Arc::downgrade(engine), key);
     thread::spawn(move || {
-        thread::sleep(UNDO);
+        thread::sleep(crate::test_time::or_env("CHASM_TEST_ASIDE_UNDO_MS", UNDO));
         if let Some(engine) = engine.upgrade() {
             expire(&engine, &key, token);
         }

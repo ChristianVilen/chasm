@@ -111,7 +111,12 @@ impl Live {
     /// A chasmd whose agy runs are fake-agy playing `scripts`, one per
     /// process started, in order (see `chasm_agy::scenario`).
     pub fn agy(scripts: &[String]) -> Self {
-        let mut live = Self::unstarted(&[], &[]);
+        Self::agy_with_vars(scripts, &[])
+    }
+
+    /// [`Live::agy`] with extra environment variables for chasmd.
+    pub fn agy_with_vars(scripts: &[String], vars: &[(&'static str, &'static str)]) -> Self {
+        let mut live = Self::unstarted(&[], vars);
         let dir = live.agy_dir();
         live.agy = Some(live.fake_harness("agy", &dir, "FAKE_AGY_DIR", fake_agy(), scripts));
         live.start();

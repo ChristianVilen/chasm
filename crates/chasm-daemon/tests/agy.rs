@@ -718,7 +718,8 @@ fn agys_own_record_shows_beside_the_session() {
     const CONVERSATION: &str = "5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07";
     let mut runs = scripts("simple-turn");
     runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
-    let live = Live::agy(&runs);
+    // The title is looked up again every 200 ms rather than every 5 s.
+    let live = Live::agy_with_vars(&runs, &[("CHASM_TEST_AGY_TITLE_EVERY_MS", "200")]);
     let store = live.env.home.path().join(chasm_history::agy::STORE);
     let brain = store.join("brain").join(CONVERSATION);
     let logs = brain.join(".system_generated/logs");

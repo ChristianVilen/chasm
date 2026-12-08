@@ -211,7 +211,11 @@ fn a_side_question_is_answered_outside_the_session() {
 /// until its window ends, and is gone after.
 #[test]
 fn closing_stops_the_fork_and_undo_brings_it_back() {
-    let live = Live::new(&["### respond", "### respond"]);
+    // An undo window of 2 s rather than 10 s.
+    let live = Live::with_vars(
+        &["### respond", "### respond"],
+        &[("CHASM_TEST_ASIDE_UNDO_MS", "2000")],
+    );
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app);
     turn(&live, &mut app, session, "done first", 1);

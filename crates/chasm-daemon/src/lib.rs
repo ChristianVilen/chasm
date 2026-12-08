@@ -80,6 +80,7 @@ pub mod spool;
 pub mod stop;
 pub(crate) mod stop_job;
 pub mod terminal;
+mod test_time;
 pub mod titles;
 mod watch;
 pub mod worktree;

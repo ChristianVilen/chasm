@@ -365,6 +365,7 @@ impl HarnessDriver for Agy {
 
 /// How often a session's title is looked up again: agy rewrites its
 /// summaries database at every step, so a change to it says little.
+/// `CHASM_TEST_AGY_TITLE_EVERY_MS` shortens it for tests.
 const TITLE_EVERY: Duration = Duration::from_secs(5);
 
 /// agy's own record of a conversation: the model call its transcript
@@ -402,7 +403,9 @@ impl Observer for Transcript {
             self.call = call.cloned();
             changed = true;
         }
-        if self.title_read.is_none_or(|at| at.elapsed() >= TITLE_EVERY) {
+        if self.title_read.is_none_or(|at| {
+            at.elapsed() >= crate::test_time::or_env("CHASM_TEST_AGY_TITLE_EVERY_MS", TITLE_EVERY)
+        }) {
             self.title_read = Some(Instant::now());
             if let Some(rows) = chasm_history::agy::metadata(&self.root, Some(provider)) {
                 let title = rows.into_iter().next().and_then(|m| m.title);
