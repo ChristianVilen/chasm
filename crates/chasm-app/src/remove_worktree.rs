@@ -1339,7 +1339,7 @@ impl Render for RecentlyRemoved {
                                             .text_color(style::faint())
                                             .child(SharedString::from(format!(
                                                 "{branch} · removed {}",
-                                                ago(now - s.removed_ms)
+                                                removed_ago(s.removed_ms, now)
                                             ))),
                                     ),
                             )
@@ -1409,14 +1409,11 @@ pub(crate) fn fetch_error(e: &FetchError) -> String {
     }
 }
 
-/// `ms` as a rough age.
-fn ago(ms: i64) -> String {
-    let minutes = ms.max(0) / 60_000;
-    match minutes {
-        0 => "just now".to_owned(),
-        1..60 => format!("{minutes}m ago"),
-        60..1440 => format!("{}h ago", minutes / 60),
-        _ => format!("{}d ago", minutes / 1440),
+/// "just now" or "5m ago", for something that happened at `ms`.
+fn removed_ago(ms: i64, now_ms: i64) -> String {
+    match crate::sidebar::ago(ms, now_ms).as_str() {
+        "now" => "just now".to_owned(),
+        age => format!("{age} ago"),
     }
 }
 

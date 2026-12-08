@@ -968,10 +968,10 @@ impl Cleanup {
             .text_right()
             .ty(style::ty::LABEL)
             .text_color(style::muted())
-            .child(SharedString::from(
-                r.c.last_activity_ms
-                    .map_or_else(|| "—".to_owned(), short_ago),
-            ));
+            .child(SharedString::from(r.c.last_activity_ms.map_or_else(
+                || "—".to_owned(),
+                |at| crate::sidebar::ago(at, now_ms()),
+            )));
         let review = |label: &'static str| {
             let worktree = r.c.worktree.clone();
             button(("cleanup-review", i), label, Look::Plain)
@@ -1331,16 +1331,6 @@ pub(crate) fn bytes(n: u64) -> String {
         format!("{:.1} GB", mb / 1e3)
     } else {
         format!("{} GB", (mb / 1e3).round())
-    }
-}
-
-/// "5m", "3h", "2d" since `at_ms`.
-fn short_ago(at_ms: i64) -> String {
-    let s = ((now_ms() - at_ms) / 1000).max(0);
-    match s {
-        s if s < 3600 => format!("{}m", (s / 60).max(1)),
-        s if s < 86_400 => format!("{}h", s / 3600),
-        s => format!("{}d", s / 86_400),
     }
 }
 
