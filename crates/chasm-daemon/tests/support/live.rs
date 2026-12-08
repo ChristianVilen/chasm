@@ -436,6 +436,10 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        // What chasmd said is gone with the test's home.
+        if std::thread::panicking() {
+            eprintln!("--- chasmd's log ---\n{}", self.log());
+        }
         if let Some(mut chasmd) = self.chasmd.take() {
             let _ = chasmd.kill();
             let _ = chasmd.wait();
