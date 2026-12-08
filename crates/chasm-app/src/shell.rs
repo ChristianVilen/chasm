@@ -3842,6 +3842,17 @@ impl Render for Shell {
     }
 }
 
+/// The Processes popover's scope for a job's worktree: none, every
+/// worktree, for a removed one, which the popover doesn't list.
+fn live_scope(
+    jobs: &chasm_protocol::JobsSnapshot,
+    worktree: Option<&WorktreeRef>,
+) -> Option<WorktreeRef> {
+    worktree
+        .filter(|w| !jobs.removed.iter().any(|g| g.worktree == **w))
+        .cloned()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::Cell;
@@ -3860,15 +3871,4 @@ pub(crate) mod tests {
     pub fn panes() -> usize {
         PANES.with(Cell::get)
     }
-}
-
-/// The Processes popover's scope for a job's worktree: none, every
-/// worktree, for a removed one, which the popover doesn't list.
-fn live_scope(
-    jobs: &chasm_protocol::JobsSnapshot,
-    worktree: Option<&WorktreeRef>,
-) -> Option<WorktreeRef> {
-    worktree
-        .filter(|w| !jobs.removed.iter().any(|g| g.worktree == **w))
-        .cloned()
 }
