@@ -41,9 +41,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How long a timed-out child's process group has after SIGTERM, to clean
 /// up what it left half done, before it gets SIGKILL.
 const TERM_GRACE: Duration = Duration::from_secs(2);
-/// How long to read output already buffered in the pipes once the child has
-/// exited. A grandchild can hold the pipes open, so completion never waits
-/// for end of file.
+/// How long [`Run`] waits for the pipes' end of file once the child has
+/// exited, before closing them unfinished. A process another thread forks
+/// meanwhile holds them until it execs, and a grandchild may hold them for
+/// as long as it runs.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(100);
 /// Reads made while output is ready after the child has exited, however
 /// late this thread runs, so buffered output and its end of file are seen.
@@ -269,14 +270,20 @@ impl Run {
         Ok(status)
     }
 
-    /// Reads what the exited child left in the pipes, then closes them.
+    /// Reads what the exited child left in the pipes, up to their end of
+    /// file or for [`DRAIN_AFTER_EXIT`], then closes them.
     fn drain(&mut self) -> io::Result<()> {
         let drain_until = Instant::now() + DRAIN_AFTER_EXIT;
         let mut reads = 0;
-        while self.pump(Duration::ZERO)?
-            && (Instant::now() < drain_until || reads < DRAIN_MIN_READS)
-        {
+        while self.pipes.iter().any(Option::is_some) {
+            let left = drain_until.saturating_duration_since(Instant::now());
+            if !self.pump(left)? {
+                break;
+            }
             reads += 1;
+            if Instant::now() >= drain_until && reads >= DRAIN_MIN_READS {
+                break;
+            }
         }
         self.pipes = [None, None];
         Ok(())
@@ -327,20 +334,22 @@ impl Run {
     }
 
     /// Waits up to `timeout` for output and reads what is ready. Returns
-    /// whether anything was read.
+    /// whether a pipe was ready: had output or reached end of file.
     fn pump(&mut self, timeout: Duration) -> io::Result<bool> {
         let open: Vec<usize> = (0..2).filter(|&i| self.pipes[i].is_some()).collect();
         if open.is_empty() {
             std::thread::sleep(timeout);
             return Ok(false);
         }
-        let timeout = Timespec::try_from(timeout).map_err(io::Error::other)?;
         let mut fds: Vec<PollFd<'_>> = open
             .iter()
             .map(|&i| PollFd::new(self.pipes[i].as_ref().unwrap(), PollFlags::IN))
             .collect();
+        let until = Instant::now() + timeout;
         loop {
-            match poll(&mut fds, Some(&timeout)) {
+            let left = until.saturating_duration_since(Instant::now());
+            let left = Timespec::try_from(left).map_err(io::Error::other)?;
+            match poll(&mut fds, Some(&left)) {
                 Ok(_) => break,
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(error) => return Err(error.into()),
@@ -353,7 +362,7 @@ impl Run {
             .map(|(&i, _)| i)
             .collect();
         drop(fds);
-        let mut any = false;
+        let any = !ready.is_empty();
         let mut buf = [0u8; 64 * 1024];
         for i in ready {
             // poll reported the pipe readable, so one read does not block.
@@ -369,7 +378,6 @@ impl Run {
                 self.stdout_eof |= i == 0;
                 continue;
             }
-            any = true;
             if let Some(lines) = &mut self.lines {
                 lines.push(i, &buf[..n]);
                 self.stderr.extend_from_slice(&buf[..n]);
