@@ -1,9 +1,7 @@
 //! agy sessions end to end: a real chasmd whose agy runs are fake-agy
 //! playing `chasm_agy`'s scenarios, driven as the app drives them.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::fs;
@@ -726,7 +724,7 @@ fn agys_own_record_shows_beside_the_session() {
     fs::create_dir_all(&logs).unwrap();
     fs::create_dir_all(store.join("conversations")).unwrap();
     fs::write(store.join(format!("conversations/{CONVERSATION}.db")), "").unwrap();
-    let transcript = include_str!("../../chasm-history/fixtures/agy/transcript_full.jsonl");
+    let transcript = include_str!("../../../chasm-history/fixtures/agy/transcript_full.jsonl");
     let lines: Vec<&str> = transcript.lines().collect();
     fs::write(
         logs.join("transcript_full.jsonl"),

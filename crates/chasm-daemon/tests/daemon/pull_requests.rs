@@ -1,9 +1,7 @@
 //! Pull requests on worktree rows end to end: a real chasmd running a stub
 //! `gh` against a repository with a GitHub remote.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::fs;
 use std::path::Path;

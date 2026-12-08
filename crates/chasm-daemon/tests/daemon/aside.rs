@@ -1,9 +1,7 @@
 //! Side questions (`/btw`): a real chasmd whose parent session and whose
 //! side-question fork are fake-claude processes.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::fs;

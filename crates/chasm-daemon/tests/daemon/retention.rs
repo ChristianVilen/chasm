@@ -3,9 +3,7 @@
 //! refused, and unnamed attachment files and superseded transcript copies
 //! are deleted.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::fs;
 use std::time::{Duration, SystemTime};

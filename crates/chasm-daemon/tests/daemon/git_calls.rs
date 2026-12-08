@@ -1,9 +1,7 @@
 //! How often chasmd asks git for a project's worktrees: a real chasmd whose
 //! `git` is a wrapper logging each call.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::fs;
 use std::path::{Path, PathBuf};

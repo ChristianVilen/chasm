@@ -3,9 +3,7 @@
 //! `Jobs` topic, how often it samples a watched worktree, and the ports
 //! jobs listen on.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::fs;
 use std::path::Path;

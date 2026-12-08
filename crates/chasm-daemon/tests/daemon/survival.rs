@@ -33,9 +33,7 @@
 //! still depends on scheduling. `CHASM_SURVIVAL_ITERS` sets the number of
 //! kills.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -346,6 +344,10 @@ impl Pty {
     fn start(env: &Env, session: &str) -> Self {
         let run = env.run(session);
         let dir = env.run_dir(session, &run);
+        // `vt_program`'s name in this binary: its module path without the
+        // crate's name.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let vt_program = format!("{module}::vt_program");
         let intent = Intent {
             session_id: session.into(),
             run_id: run.clone(),
@@ -355,7 +357,7 @@ impl Pty {
             argv: [
                 std::env::current_exe().unwrap().to_str().unwrap(),
                 "--exact",
-                "vt_program",
+                vt_program.as_str(),
                 "--ignored",
                 "--nocapture",
             ]

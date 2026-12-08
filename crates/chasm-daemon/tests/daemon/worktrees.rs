@@ -2,9 +2,7 @@
 //! restoring worktrees of a disposable repository whose `.workmux.yaml`
 //! runs its hooks through a recording `hook_shell`.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::fs;
 use std::path::{Path, PathBuf};

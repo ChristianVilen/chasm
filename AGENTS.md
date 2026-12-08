@@ -44,6 +44,10 @@ explicitly asked:
   those packages), or narrower, one test target:
   `scripts/nextest --target-dir target/test -p chasm-core --lib`
   (or `--test <name>`). A bare name filter still builds every test target.
+  chasmd's integration tests are one binary, `--test daemon`, with a module
+  per area: `-p chasm-daemon --test daemon -E 'test(/^snooze::/)'`. One
+  binary links and starts once after an edit, where macOS checks every new
+  executable on its first run.
 - `scripts/nextest` is `cargo nextest run` that builds first and then runs
   the tests in one of 3 machine-wide test slots (`CHASM_TEST_SLOTS`), so
   parallel agents' test runs queue instead of slowing and flaking each

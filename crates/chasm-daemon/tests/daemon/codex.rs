@@ -2,9 +2,7 @@
 //! playing `chasm_codex`'s scenarios and recordings, driven as the app
 //! drives them.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::fs;
 use std::path::PathBuf;

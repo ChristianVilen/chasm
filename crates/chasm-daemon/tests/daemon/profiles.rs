@@ -1,9 +1,7 @@
 //! Profiles end to end: which profile a real chasmd gives a project and its
 //! sessions and shells, and moving a project between profiles.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::fs;
 use std::path::{Path, PathBuf};

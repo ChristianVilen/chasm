@@ -3,9 +3,7 @@
 //! demand. Covers every row of the run table and the outbox table, the
 //! singleton, and `kill -9` of chasmd.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::collections::HashMap;
 use std::fs;

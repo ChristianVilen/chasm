@@ -1,9 +1,7 @@
 //! The sync protocol end to end: a real chasmd, shims and fake-claude runs,
 //! followed by `chasm-client` stores.
 
-#![allow(clippy::disallowed_methods)]
-
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::fs;
