@@ -444,6 +444,14 @@ impl RemoveWorktree {
                         rows,
                     ));
                 }
+                if let Some(merge) = inspection.merge.as_ref().filter(|m| m.merged_differs())
+                    && let Some(pr) = &merge.pr
+                {
+                    c = c.child(note(
+                        &format!("HEAD differs from merged PR #{}.", pr.number),
+                        style::wait(),
+                    ));
+                }
                 // "Nothing to lose" isn't said of a checkout with conflicts.
                 if inspection.conflicted.is_empty() || risky(inspection, self.delete_branch) {
                     c = c.child(loss(inspection, self.delete_branch));
@@ -681,6 +689,9 @@ fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
             format!("{} {to}", plural(commits as usize, "commit", "commits")),
             oids,
         ));
+    }
+    if let Some(published) = i.commits_published() {
+        rows.push(line("↑", style::muted(), published, String::new()));
     }
     let mut el = block(Icon::Warn, parts.join(" · "), style::wait(), rows);
     if !i.ignored.is_empty() {

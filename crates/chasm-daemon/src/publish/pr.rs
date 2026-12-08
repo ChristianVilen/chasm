@@ -606,7 +606,18 @@ fn convert(pr: github::PullRequest) -> PullRequest {
             github::Review::ChangesRequested => Review::ChangesRequested,
             github::Review::Required => Review::Required,
         }),
+        head_sha: Some(pr.head_sha).filter(|s| !s.is_empty()),
+        base: pr.base.map(|(repo, branch)| chasm_protocol::PrBase {
+            owner: repo.owner,
+            name: repo.name,
+            branch,
+        }),
     }
+}
+
+/// The pull request last found for `lookup` of `project`, as stored.
+pub(crate) fn answer(db: &Connection, project: &ProjectId, lookup: &Lookup) -> Option<PullRequest> {
+    stored(db, &(project.clone(), lookup.clone()))?.0
 }
 
 /// `lookup`'s bases as stored.
@@ -682,6 +693,8 @@ mod tests {
             state,
             checks,
             review: None,
+            head_sha: None,
+            base: None,
         }
     }
 

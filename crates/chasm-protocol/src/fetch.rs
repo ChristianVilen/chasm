@@ -442,6 +442,9 @@ pub struct WorktreeInspection {
     #[serde(default)]
     pub unpushed_count: u64,
     pub upstream: WorktreeUpstream,
+    /// Where its branch's commits are published; none on a detached HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<MergeEvidence>,
     /// chasm's agents in it that removing it settles, and what each is
     /// doing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -467,22 +470,112 @@ pub struct WorktreeInspection {
 impl WorktreeInspection {
     /// How many commits only this worktree keeps that removing it, and
     /// with `delete_branch` its branch, loses: none while its branch is
-    /// kept.
+    /// kept, or once they are in a merged pull request or a base branch.
     pub fn commits_lost(&self, delete_branch: bool) -> u64 {
-        match self.branch.is_none() || delete_branch {
+        match (self.branch.is_none() || delete_branch) && self.published().is_none() {
             true => self.unpushed_count,
             false => 0,
+        }
+    }
+
+    /// Where its commits are, if merge evidence says they are published:
+    /// "in merged PR #482", "in origin/main".
+    pub fn published(&self) -> Option<String> {
+        let merge = self.merge.as_ref()?;
+        match (
+            merge.merged_at_head(),
+            merge.in_base,
+            &merge.pr,
+            &merge.base_ref,
+        ) {
+            (true, _, Some(pr), _) => Some(format!("in merged PR #{}", pr.number)),
+            (_, Some(true), _, Some(base)) => Some(format!("in {base}")),
+            _ => None,
         }
     }
 
     /// Why no commit is lost, given none is: said after "no local
     /// changes, and".
     pub fn commits_kept(&self) -> String {
-        match &self.branch {
-            Some(branch) if self.unpushed_count > 0 => format!("{branch} keeps its commits"),
+        match (&self.branch, self.published()) {
+            (_, Some(at)) if self.unpushed_count > 0 => format!("{} {at}", self.commits()),
+            (Some(branch), _) if self.unpushed_count > 0 => format!("{branch} keeps its commits"),
             _ => "no commit exists only here".into(),
         }
     }
+
+    /// Its commits that no other branch or remote has, counted: "its
+    /// commit is", "its 3 commits are".
+    fn commits(&self) -> String {
+        match self.unpushed_count {
+            1 => "its commit is".into(),
+            n => format!("its {n} commits are"),
+        }
+    }
+
+    /// What is said of its published commits while something else is
+    /// lost: "3 commits, in merged PR #482"; none if none are.
+    pub fn commits_published(&self) -> Option<String> {
+        let at = self.published().filter(|_| self.unpushed_count > 0)?;
+        let n = self.unpushed_count;
+        Some(format!("{n} commit{}, {at}", if n == 1 { "" } else { "s" }))
+    }
+}
+
+/// Whether a worktree's commits are published, so removing it loses
+/// none: read from its branch's pull request, as last looked up, and its
+/// remote's refs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeEvidence {
+    /// The pull request its branch's lookup last answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<crate::PullRequest>,
+    /// How HEAD stands to `pr`'s head once merged; none if unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_head: Option<PrHead>,
+    /// The remote-tracking ref `in_base` checked, short: `pr`'s base,
+    /// else the remote's default branch, such as `origin/main`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+    /// Whether HEAD is in `base_ref`; none if that is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_base: Option<bool>,
+}
+
+impl MergeEvidence {
+    fn merged(&self) -> bool {
+        self.pr
+            .as_ref()
+            .is_some_and(|pr| pr.state == crate::PrState::Merged)
+    }
+
+    /// Its pull request is merged, and its head is HEAD or contains it.
+    pub fn merged_at_head(&self) -> bool {
+        self.merged() && matches!(self.pr_head, Some(PrHead::At {} | PrHead::Below {}))
+    }
+
+    /// Its pull request is merged, but HEAD isn't in its head: not proof.
+    pub fn merged_differs(&self) -> bool {
+        self.merged() && self.pr_head == Some(PrHead::Differs {})
+    }
+
+    pub fn pr_closed(&self) -> bool {
+        self.pr
+            .as_ref()
+            .is_some_and(|pr| pr.state == crate::PrState::Closed)
+    }
+}
+
+/// How HEAD stands to a pull request's head commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrHead {
+    /// HEAD is its head.
+    At {},
+    /// Its head contains HEAD under a merge, as GitHub's "Update branch"
+    /// makes.
+    Below {},
+    /// HEAD is neither, or its head isn't here to compare with.
+    Differs {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

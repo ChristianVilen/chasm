@@ -438,6 +438,22 @@ pub struct PullRequest {
     pub checks: Option<Checks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// The commit its head branch points at, or did when it was merged or
+    /// closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    /// What it merges into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<PrBase>,
+}
+
+/// The branch a pull request merges into, and its repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrBase {
+    /// The repository's owner and name, lowercased.
+    pub owner: String,
+    pub name: String,
+    pub branch: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -16,6 +16,8 @@
 //! - [`snapshot`]: what a removal kept, under `refs/chasm/removed/`, and
 //!   restoring it as a new worktree.
 //! - [`remove`]: the checked removal.
+//! - [`merge`]: whether a worktree's commits are in a merged pull request
+//!   or a remote's base branch.
 //!
 //! Nothing here reads the process's environment or working directory:
 //! the git binary, the whole child environment (which `HOME` and
@@ -29,6 +31,7 @@ pub mod create;
 mod git;
 pub mod hooks;
 pub mod inspect;
+pub mod merge;
 pub mod naming;
 pub mod panes;
 pub mod pr;

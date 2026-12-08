@@ -1176,6 +1176,8 @@ mod tests {
                     state: chasm_protocol::PrState::Open,
                     checks: None,
                     review: None,
+                    head_sha: None,
+                    base: None,
                 }),
             })
         };

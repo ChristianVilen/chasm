@@ -1435,7 +1435,7 @@ fn steps(
             // Before stopping anything: what runs there is what was shown.
             on_step(0);
             let now = inspect::inspect(tools, &project, &plan.path)
-                .and_then(|found| crate::removal::inspection(shared, found));
+                .and_then(|found| crate::removal::inspection(shared, &op.project, found));
             let now = match now {
                 Ok(now) => now,
                 Err(e) => {
@@ -1489,7 +1489,7 @@ fn steps(
                     snapshot,
                 }) => Outcome::Changed {
                     changes,
-                    inspection: crate::removal::inspection(shared, *inspection)
+                    inspection: crate::removal::inspection(shared, &op.project, *inspection)
                         .inspect_err(|e| {
                             eprintln!("chasmd: cannot inspect {}: {e}", plan.path.display())
                         })
@@ -2246,7 +2246,9 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
             let found =
                 inspect::inspect(&tools, &project, Path::new(&worktree.path)).map_err(internal)?;
             Ok(FetchBody::InspectWorktree {
-                inspection: Box::new(crate::removal::inspection(shared, found).map_err(internal)?),
+                inspection: Box::new(
+                    crate::removal::inspection(shared, project_id, found).map_err(internal)?,
+                ),
             })
         }
         FetchReq::RemovedWorktrees { .. } => {

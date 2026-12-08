@@ -690,6 +690,8 @@ pub(crate) mod tests {
                 state: PrState::Open,
                 checks: None,
                 review: None,
+                head_sha: None,
+                base: None,
             });
         }
         let rows = [

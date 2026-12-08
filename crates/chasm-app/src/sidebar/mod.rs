@@ -2919,6 +2919,8 @@ mod tests {
             state,
             checks,
             review: None,
+            head_sha: None,
+            base: None,
         };
         let colour = |state, checks| super::pr_color(&pr(state, checks));
         assert_eq!(colour(PrState::Open, None), style::run());

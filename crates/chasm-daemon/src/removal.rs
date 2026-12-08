@@ -38,12 +38,13 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{SessionId, TerminalId, TurnState};
 use chasm_protocol::{
-    Action, UnpushedCommit, WorktreeAgent, WorktreeAgentState, WorktreeInspection, WorktreeProcess,
-    WorktreeTerminal, WorktreeUpstream,
+    Action, MergeEvidence, PrHead, PrState, ProjectId, UnpushedCommit, WorktreeAgent,
+    WorktreeAgentState, WorktreeInspection, WorktreeProcess, WorktreeTerminal, WorktreeUpstream,
 };
 use chasm_run::session_dir::{self, CHILD, ChildInfo};
 use chasm_run::{procs, run_dir};
 use chasm_worktree::inspect::{Inspection, Upstream};
+use chasm_worktree::merge;
 use chasm_worktree::{FailKind, StepError, Token};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -288,9 +289,81 @@ fn owners(shared: &Shared, inv: &Inventory) -> HashMap<i32, Owner> {
     owners
 }
 
-/// `found` as the remove dialog shows it, with its agents and terminals
-/// and the token to remove it by: none while it has merge conflicts.
-pub(crate) fn inspection(shared: &Shared, found: Inspection) -> Result<WorktreeInspection, String> {
+/// How long reading merge evidence from the repository may take.
+const EVIDENCE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Where the commits of `found`, a worktree of `project`, are published:
+/// its branch's pull request as last looked up, and the remote-tracking
+/// ref of that pull request's base, else of the base remote's default
+/// branch. None on a detached HEAD or without a commit.
+pub(crate) fn merge_evidence(
+    shared: &Shared,
+    project: &ProjectId,
+    found: &Inspection,
+) -> Option<MergeEvidence> {
+    let (branch, head) = (found.branch.as_deref()?, found.head.as_deref()?);
+    let tools = crate::worktree::tools().ok()?;
+    let deadline = std::time::Instant::now() + EVIDENCE_TIMEOUT;
+    let refs = chasm_catalog::github::Refs::read(&tools, &found.path, EVIDENCE_TIMEOUT).ok();
+    let pr = refs.as_ref().and_then(|refs| {
+        let target = refs.target(branch)?;
+        shared
+            .with_db(|db| Ok::<_, ()>(crate::publish::pr::answer(db, project, &target.lookup)))
+            .ok()?
+    });
+    // Only a merged one's head is evidence.
+    let pr_head = pr
+        .as_ref()
+        .filter(|pr| pr.state == PrState::Merged)
+        .and_then(|pr| {
+            let sha = pr.head_sha.as_deref()?;
+            Some(
+                match merge::pr_head(&tools, &found.path, head, sha, deadline)? {
+                    merge::PrHead::At => PrHead::At {},
+                    merge::PrHead::Below => PrHead::Below {},
+                    merge::PrHead::Differs => PrHead::Differs {},
+                },
+            )
+        });
+    let base = refs.as_ref().and_then(|refs| {
+        let short = match pr.as_ref().and_then(|p| p.base.as_ref()) {
+            Some(base) => {
+                let repo = chasm_catalog::github::Repo {
+                    owner: base.owner.clone(),
+                    name: base.name.clone(),
+                };
+                format!("{}/{}", refs.remote_for(&repo)?, base.branch)
+            }
+            None => {
+                let (remote, _) = refs.base()?;
+                format!("{remote}/{}", refs.default_branch(remote)?)
+            }
+        };
+        // By object ID: only a remote-tracking ref git has counts.
+        let oid = refs.oid(&format!("refs/remotes/{short}"))?.to_owned();
+        Some((short, oid))
+    });
+    let in_base = base
+        .as_ref()
+        .and_then(|(_, oid)| merge::is_ancestor(&tools, &found.path, head, oid, deadline));
+    let base_ref = base.map(|(short, _)| short);
+    Some(MergeEvidence {
+        pr,
+        pr_head,
+        base_ref,
+        in_base,
+    })
+}
+
+/// `found` as the remove dialog shows it, with its agents and terminals,
+/// its merge evidence and the token to remove it by: none while it has
+/// merge conflicts.
+pub(crate) fn inspection(
+    shared: &Shared,
+    project: &ProjectId,
+    found: Inspection,
+) -> Result<WorktreeInspection, String> {
+    let merge = merge_evidence(shared, project, &found);
     let inv = shared
         .with_db(|db| inventory(db, &found.path))
         .map_err(|e| e.to_string())?;
@@ -413,6 +486,7 @@ pub(crate) fn inspection(shared: &Shared, found: Inspection) -> Result<WorktreeI
             })
             .collect(),
         unpushed_count: found.unpushed_count,
+        merge,
         upstream: match found.upstream {
             Upstream::Detached => WorktreeUpstream::Detached {},
             Upstream::None => WorktreeUpstream::None {},

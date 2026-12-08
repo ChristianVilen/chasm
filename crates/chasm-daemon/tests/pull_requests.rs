@@ -183,3 +183,94 @@ fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
     fs::write(stub.path().join("signed-out"), "").unwrap();
     index.wait("no pull request when signed out", |w| w.pr.is_none());
 }
+
+/// A merged pull request whose head is HEAD shows the branch's commits as
+/// in it, not unpushed, once the remote branch is gone; a commit on top
+/// makes HEAD differ, which isn't evidence.
+#[test]
+fn a_merged_pull_request_at_head_is_merge_evidence() {
+    let stub = tempfile::tempdir().unwrap();
+    let gh = stub.path().join("gh");
+    fs::write(
+        &gh,
+        format!("#!/bin/sh\nDIR='{}'\n{STUB}", stub.path().display()),
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
+    let live = Live::with_vars(&[], &[(GH_BIN_ENV, gh)]);
+
+    let repo = live.env.home.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let main = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &main]);
+    git(
+        &repo,
+        &["remote", "add", "origin", "git@github.com:Acme/widget.git"],
+    );
+    git(
+        &repo,
+        &["worktree", "add", "-q", "../repo-wt", "-b", "feature"],
+    );
+    let wt = repo.parent().unwrap().join("repo-wt");
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/feature", &head]);
+    let json = format!(
+        r#"{{"data":{{"r0":{{"b0":{{"nodes":[{{"number":9,"url":"https://github.com/acme/widget/pull/9","state":"MERGED","isDraft":false,"reviewDecision":null,"headRefOid":"{head}","baseRefName":"main","headRepository":{{"nameWithOwner":"acme/widget"}},"baseRepository":{{"nameWithOwner":"acme/widget"}},"statusCheckRollup":null}}]}}}}}}}}"#
+    );
+    fs::write(stub.path().join("answer"), json).unwrap();
+
+    let mut index = Index::new(&live);
+    let Response::ProjectAdded { project_id, .. } =
+        live.ctl(Ctl::ProjectAdd { path: repo.clone() })
+    else {
+        panic!("not added");
+    };
+    let row = index.wait("the merged pull request", |w| w.pr.is_some());
+    assert_eq!(row.pr.unwrap().head_sha.as_deref(), Some(head.as_str()));
+    // Squash-merged, and the remote branch deleted and pruned.
+    git(&repo, &["update-ref", "-d", "refs/remotes/origin/feature"]);
+
+    let mut app = support::app::App::with_kind(&live, ClientKind::Ctl);
+    let worktree = chasm_protocol::WorktreeRef {
+        project: chasm_protocol::ProjectId(project_id),
+        path: fs::canonicalize(&wt)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    let mut inspect = || loop {
+        match app.fetch(chasm_protocol::FetchReq::InspectWorktree {
+            worktree: worktree.clone(),
+        }) {
+            Ok(chasm_protocol::FetchBody::InspectWorktree { inspection }) => break *inspection,
+            // Not welcomed yet.
+            Err(chasm_protocol::FetchError::Internal { message })
+                if message == "disconnected" && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let found = inspect();
+    let merge = found.merge.clone().expect("evidence on a branch");
+    assert!(merge.merged_at_head(), "{merge:?}");
+    assert_eq!(merge.base_ref.as_deref(), Some("origin/main"));
+    assert_eq!(merge.in_base, Some(false), "squashed, so not in main");
+    assert_eq!(found.unpushed_count, 1);
+    assert_eq!(found.commits_lost(true), 0, "it is in the merged PR");
+    assert_eq!(found.commits_kept(), "its commit is in merged PR #9");
+
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", "follow-up"]);
+    let found = inspect();
+    let merge = found.merge.clone().unwrap();
+    assert!(merge.merged_differs() && !merge.merged_at_head());
+    assert_eq!(found.commits_lost(true), 2);
+}

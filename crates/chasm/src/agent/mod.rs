@@ -1266,7 +1266,15 @@ fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection, delete_branch
         }
         true => {
             let _ = writeln!(text, "only here: {}", parts.join(" · "));
+            if let Some(published) = i.commits_published() {
+                let _ = writeln!(text, "  ↑ {published}");
+            }
         }
+    }
+    if let Some(merge) = i.merge.as_ref().filter(|m| m.merged_differs())
+        && let Some(pr) = &merge.pr
+    {
+        let _ = writeln!(text, "HEAD differs from merged PR #{}", pr.number);
     }
     for (paths, key, what) in [
         (&i.changed, "M", "uncommitted"),

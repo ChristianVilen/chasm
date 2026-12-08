@@ -312,6 +312,20 @@ impl Refs {
         })
     }
 
+    /// `remote`'s default branch, fetched: the one its `HEAD` ref names,
+    /// else without one `main` or `master`.
+    pub fn default_branch(&self, remote: &str) -> Option<&str> {
+        let fetched = |b: &str| {
+            self.oids
+                .contains_key(&format!("refs/remotes/{remote}/{b}"))
+        };
+        match self.defaults.get(remote) {
+            Some(default) if fetched(default) => Some(default),
+            Some(_) => None,
+            None => ["main", "master"].into_iter().find(|b| fetched(b)),
+        }
+    }
+
     /// Whether `branch` is `remote`'s default branch.
     pub fn is_default(&self, remote: &str, branch: &str) -> bool {
         match self.defaults.get(remote) {
@@ -425,6 +439,11 @@ pub struct PullRequest {
     /// `None` when it has no checks.
     pub checks: Option<Checks>,
     pub review: Option<Review>,
+    /// The commit its head branch points at, or pointed at when it was
+    /// merged or closed, lowercase hex; empty if GitHub didn't say.
+    pub head_sha: String,
+    /// The repository and branch it merges into, if GitHub said.
+    pub base: Option<(Repo, String)>,
 }
 
 /// Why `gh` gave no answer.
@@ -574,7 +593,8 @@ pub fn query(lookups: &[Lookup]) -> (String, Vec<(String, String)>) {
     }
     let query = format!(
         "query({}){{{body}}}fragment P on PullRequest{{number url state isDraft createdAt \
-         reviewDecision headRepository{{nameWithOwner}} statusCheckRollup{{state}}}}",
+         reviewDecision headRefOid baseRefName headRepository{{nameWithOwner}} \
+         baseRepository{{nameWithOwner}} statusCheckRollup{{state}}}}",
         params.join(",")
     );
     (query, vars)
@@ -611,6 +631,12 @@ struct Node {
     review_decision: Option<String>,
     #[serde(default)]
     head_repository: Option<HeadRepo>,
+    #[serde(default)]
+    head_ref_oid: String,
+    #[serde(default)]
+    base_ref_name: String,
+    #[serde(default)]
+    base_repository: Option<HeadRepo>,
     #[serde(default)]
     status_check_rollup: Option<Rollup>,
 }
@@ -722,12 +748,28 @@ fn choose(lookup: &Lookup, nodes: Vec<Node>) -> Option<PullRequest> {
                 _ => None,
             });
             let open = matches!(state, PrState::Open | PrState::Draft);
+            let base = n
+                .base_repository
+                .and_then(|r| {
+                    let (owner, name) = r.name_with_owner.split_once('/')?;
+                    Some(Repo {
+                        owner: owner.to_ascii_lowercase(),
+                        name: name.to_ascii_lowercase(),
+                    })
+                })
+                .filter(|_| !n.base_ref_name.is_empty())
+                .map(|repo| (repo, n.base_ref_name));
             let pr = PullRequest {
                 number: n.number,
                 url: n.url,
                 state,
                 checks,
                 review,
+                head_sha: Some(n.head_ref_oid)
+                    .filter(|oid| oid.len() >= 40 && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(|oid| oid.to_ascii_lowercase())
+                    .unwrap_or_default(),
+                base,
             };
             Some(((open, n.created_at, n.number), pr))
         })
@@ -991,7 +1033,7 @@ local\t/srv/git/widget.git (fetch)
     // Shapes of `gh api graphql` answers to `query`, recorded from GitHub
     // with names replaced.
     const ANSWER: &str = r#"{"data":{"r0":{
-        "b0":{"nodes":[{"number":381,"url":"https://github.com/acme/widget/pull/381","state":"MERGED","isDraft":false,"reviewDecision":null,"headRepository":{"nameWithOwner":"acme/widget"},"statusCheckRollup":{"state":"SUCCESS"}}]},
+        "b0":{"nodes":[{"number":381,"url":"https://github.com/acme/widget/pull/381","state":"MERGED","isDraft":false,"reviewDecision":null,"headRefOid":"5d1c0a9e8f7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d","baseRefName":"main","headRepository":{"nameWithOwner":"acme/widget"},"baseRepository":{"nameWithOwner":"Acme/Widget"},"statusCheckRollup":{"state":"SUCCESS"}}]},
         "b1":{"nodes":[{"number":374,"url":"https://github.com/acme/widget/pull/374","state":"OPEN","isDraft":false,"reviewDecision":"REVIEW_REQUIRED","headRepository":{"nameWithOwner":"Acme/Widget"},"statusCheckRollup":null}]},
         "b2":{"nodes":[]},
         "b3":{"nodes":[
@@ -1017,6 +1059,9 @@ local\t/srv/git/widget.git (fetch)
             (381, PrState::Merged, Some(Checks::Passing), None)
         );
         assert_eq!(merged.url, "https://github.com/acme/widget/pull/381");
+        assert_eq!(merged.head_sha, "5d1c0a9e8f7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d");
+        assert_eq!(merged.base, Some((repo("acme/widget"), "main".into())));
+        assert_eq!(pr(1).unwrap().base, None, "GitHub didn't say");
         let open = pr(1).unwrap();
         assert_eq!(
             (open.number, open.state, open.checks, open.review),
