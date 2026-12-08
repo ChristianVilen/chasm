@@ -9,7 +9,7 @@
 {"at":"out:1057","event":{"Raw":{"at":{"file":"Out","len":19,"offset":1057,"run":1},"json":"Debugger attached."}}}
 {"at":"out:1155","event":{"AgentError":{"message":"Extension failed to load config"}}}
 {"at":"out:1280","event":{"RequestOpened":{"id":{"provider":"pick_file:x1","run":1},"req":{"Unsupported":{"raw":{"id":"x1","method":"pick_file","title":"Pick","type":"extension_ui_request"},"subtype":"pick_file"}}}}}
-{"at":"in:4","event":{"RequestResolved":{"how":{"Denied":{}},"id":{"provider":"pick_file:x1","run":1}}}}
+{"at":"in:4","event":{"RequestResolved":{"how":{"Refused":{}},"id":{"provider":"pick_file:x1","run":1}}}}
 {"at":"in:5","event":{"TurnStarted":{"cause":{"Prompt":{"message":"p1"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:5","event":{"ItemCompleted":{"item":{"at_ms":1280,"body":{"UserMessage":{"text":"Say hello."}},"id":"user:1-p1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:1854","event":{"ItemStarted":{"id":"text:1:out:1854","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}

@@ -320,12 +320,6 @@ fn each_scenario_shows_what_it_is_for() {
         panic!("{:?}", p.requests());
     };
     assert_eq!(subtype, "pick_file");
-    assert_eq!(
-        p.resolutions(),
-        [&Resolution::Denied {
-            action: None,
-            message: None
-        }]
-    );
+    assert_eq!(p.resolutions(), [&Resolution::Refused {}]);
     assert_eq!(p.turn_ends(), [completed()]);
 }

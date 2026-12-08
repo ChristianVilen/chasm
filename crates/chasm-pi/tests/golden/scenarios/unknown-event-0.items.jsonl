@@ -1,7 +1,7 @@
 {"at_ms":1024,"body":{"Raw":{"at":{"file":"Out","len":33,"offset":1024,"run":1},"preview":"{\"type\":\"brand_new_event\",\"x\":1}"}},"id":"raw:1:out:1024","scope":{"Main":{}},"status":"Complete"}
 {"at_ms":1057,"body":{"Raw":{"at":{"file":"Out","len":19,"offset":1057,"run":1},"preview":"\"Debugger attached.\""}},"id":"raw:1:out:1057","scope":{"Main":{}},"status":"Complete"}
 {"at_ms":1155,"body":{"Notice":{"notice":{"Error":{"message":"Extension failed to load config"}}}},"id":"notice:1:out:1155","scope":{"Main":{}},"status":"Complete"}
-{"at_ms":1280,"body":{"Request":{"id":{"provider":"pick_file:x1","run":1},"req":{"Unsupported":{"raw":{"id":"x1","method":"pick_file","title":"Pick","type":"extension_ui_request"},"subtype":"pick_file"}},"resolution":{"Denied":{}}}},"id":"req:1:pick_file:x1","scope":{"Main":{}},"status":"Complete"}
+{"at_ms":1280,"body":{"Request":{"id":{"provider":"pick_file:x1","run":1},"req":{"Unsupported":{"raw":{"id":"x1","method":"pick_file","title":"Pick","type":"extension_ui_request"},"subtype":"pick_file"}},"resolution":{"Refused":{}}}},"id":"req:1:pick_file:x1","scope":{"Main":{}},"status":"Complete"}
 {"at_ms":1280,"body":{"UserMessage":{"text":"Say hello."}},"id":"user:1-p1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
 {"at_ms":1854,"body":{"AssistantText":{"text":"Fine."}},"id":"text:1:out:1854","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
 {"at_ms":2389,"body":{"Notice":{"notice":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}},"id":"notice:1:life:0","scope":{"Main":{}},"status":"Complete"}

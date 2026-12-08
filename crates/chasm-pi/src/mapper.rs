@@ -75,7 +75,7 @@ pub struct PiMapper {
     tools: HashMap<String, Tool>,
     /// Extensions' dialogs awaiting an answer: their ID, the request chasm
     /// opened for each, and when Pi gives up on it, if it does.
-    asks: Vec<(String, RequestId, Option<i64>)>,
+    asks: Vec<(String, RequestId, Option<i64>, bool)>,
 }
 
 enum Call {
@@ -224,7 +224,16 @@ impl PiMapper {
                 Call::Other
             }
             "extension_ui_response" => {
-                let how = if msg["cancelled"] == true {
+                // chasmd cancels a dialog it refuses and one the user
+                // denies alike; only a request chasm can't show is known
+                // to have been refused.
+                let unsupported = self
+                    .asks
+                    .iter()
+                    .any(|(a, _, _, unsupported)| *a == id && *unsupported);
+                let how = if msg["cancelled"] == true && unsupported {
+                    Resolution::Refused {}
+                } else if msg["cancelled"] == true {
                     Resolution::Denied {
                         action: None,
                         message: None,
@@ -749,6 +758,7 @@ impl PiMapper {
                 multi_select: false,
             }],
         };
+        let unsupported = !matches!(method, "select" | "confirm" | "input" | "editor");
         let req = match method {
             "select" => {
                 let options = msg["options"]
@@ -807,13 +817,14 @@ impl PiMapper {
             .as_u64()
             .filter(|t| *t > 0)
             .map(|t| at.ms.saturating_add(i64::try_from(t).unwrap_or(i64::MAX)));
-        self.asks.push((id.to_owned(), req_id, deadline));
+        self.asks
+            .push((id.to_owned(), req_id, deadline, unsupported));
         true
     }
 
     fn resolve(&mut self, id: &str, how: Resolution, out: &mut Vec<CanonicalEvent>) {
         if let Some(ix) = self.asks.iter().position(|(a, ..)| a == id) {
-            let (_, req_id, _) = self.asks.remove(ix);
+            let (_, req_id, ..) = self.asks.remove(ix);
             out.push(CanonicalEvent::RequestResolved { id: req_id, how });
         }
     }
@@ -824,7 +835,7 @@ impl PiMapper {
         let mut ix = 0;
         while ix < self.asks.len() {
             if self.asks[ix].2.is_some_and(|d| d <= now) {
-                let (_, req_id, _) = self.asks.remove(ix);
+                let (_, req_id, ..) = self.asks.remove(ix);
                 out.push(CanonicalEvent::RequestResolved {
                     id: req_id,
                     how: Resolution::Cancelled {},
@@ -921,7 +932,6 @@ impl PiMapper {
         out.push(CanonicalEvent::RunStarted {
             run: self.run,
             provider_session: session.map(str::to_owned),
-            resumed_from: None,
         });
     }
 
