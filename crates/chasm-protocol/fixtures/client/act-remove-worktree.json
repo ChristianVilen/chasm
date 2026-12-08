@@ -9,7 +9,11 @@
         },
         "token": "eyJoZWFkIjoiMjMwM2IxYjAifQ",
         "delete_branch": true,
-        "allow_processes": true
+        "policy": {
+          "Manual": {
+            "allow_processes": true
+          }
+        }
       }
     }
   }

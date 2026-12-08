@@ -46,11 +46,20 @@ pub(crate) const WORKERS: usize = 4;
 /// A job of the pool.
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Runs jobs on at most [`WORKERS`] threads, in the order given. A thread
+/// Runs jobs on at most `workers` threads, in the order given. A thread
 /// starts when a job finds fewer running and ends once none waits.
-#[derive(Default)]
 pub(crate) struct Pool {
     state: Mutex<PoolState>,
+    workers: usize,
+    /// Its threads' name.
+    name: &'static str,
+}
+
+impl Default for Pool {
+    /// The pool of changes fetches.
+    fn default() -> Self {
+        Self::new(WORKERS, "chasmd-changes")
+    }
 }
 
 #[derive(Default)]
@@ -60,20 +69,28 @@ struct PoolState {
 }
 
 impl Pool {
+    pub(crate) fn new(workers: usize, name: &'static str) -> Self {
+        Self {
+            state: Mutex::default(),
+            workers,
+            name,
+        }
+    }
+
     pub(crate) fn submit(self: &std::sync::Arc<Self>, job: Job) {
         let mut state = self.state.lock().unwrap();
         state.waiting.push_back(job);
-        if state.running >= WORKERS {
+        if state.running >= self.workers {
             return;
         }
         state.running += 1;
         drop(state);
         let pool = self.clone();
         let spawned = std::thread::Builder::new()
-            .name("chasmd-changes".into())
+            .name(self.name.into())
             .spawn(move || pool.work());
         if let Err(e) = spawned {
-            eprintln!("chasmd: cannot start a changes worker: {e}");
+            eprintln!("chasmd: cannot start a {} worker: {e}", self.name);
             // A running worker, if any, takes the job; else it runs here.
             let mut state = self.state.lock().unwrap();
             state.running -= 1;
@@ -99,7 +116,7 @@ impl Pool {
             };
             // A job that panics loses its answer, not the worker.
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).is_err() {
-                eprintln!("chasmd: a changes fetch panicked");
+                eprintln!("chasmd: a {} job panicked", self.name);
             }
         }
     }

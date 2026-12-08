@@ -183,7 +183,7 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
                 worktree,
                 token,
                 delete_branch,
-                allow_processes,
+                policy: chasm_protocol::RemovalPolicy::Manual { allow_processes },
             };
             return conn.send(chasm_client::new_action_id(), action);
         }

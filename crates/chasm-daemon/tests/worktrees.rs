@@ -15,9 +15,9 @@ use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_daemon::worktree::NAMING_BIN_ENV;
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    ActResult, Action, ClientKind, Created, FetchBody, FetchReq, ProjectId, Rejection,
-    RemovedBranch, Row, SendMode, Topic, WorktreeAgentState, WorktreeFailure, WorktreeOpKind,
-    WorktreeOpRow, WorktreeOpState, WorktreeRef, WorktreeStage,
+    ActResult, Action, CleanupReason, ClientKind, Created, FetchBody, FetchReq, Hold, ProjectId,
+    Rejection, RemovalPolicy, RemovedBranch, Row, SendMode, Topic, WorktreeAgentState,
+    WorktreeFailure, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeRef, WorktreeStage,
 };
 use support::app::App;
 use support::live::Live;
@@ -401,7 +401,9 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
             worktree: fx.worktree("fail-a"),
             token: shown.token.unwrap(),
             delete_branch: false,
-            allow_processes: false,
+            policy: RemovalPolicy::Manual {
+                allow_processes: false,
+            },
         }),
         ActResult::Rejected {
             reason: Rejection::WorktreeBusy {}
@@ -740,7 +742,9 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
             worktree: worktree.clone(),
             token: shown.token.unwrap(),
             delete_branch: false,
-            allow_processes: false,
+            policy: RemovalPolicy::Manual {
+                allow_processes: false,
+            },
         };
         app.client.act_with_id(id, action.clone());
         let pid = wait_for_pid("the pre_remove hook to start", &fx.dir.join("remove.pid"));
@@ -774,7 +778,9 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
         worktree,
         token: shown.token.unwrap(),
         delete_branch: false,
-        allow_processes: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
     });
     assert!(
         matches!(
@@ -815,7 +821,9 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
         worktree: fx.worktree("topic"),
         token,
         delete_branch: true,
-        allow_processes: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
     };
     // The stale removal answers with a new inspection to confirm instead.
     let shown = match app.act(remove(shown.token.clone().unwrap())) {
@@ -1146,7 +1154,9 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         worktree: worktree.clone(),
         token,
         delete_branch: false,
-        allow_processes: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
     };
     let (changes, shown) = changed(app.act(remove(shown.token.unwrap())));
     assert_eq!(changes, ["a terminal opened in it"]);
@@ -1319,7 +1329,7 @@ fn processes_chasm_did_not_start_are_left_running_only_when_allowed() {
         worktree: worktree.clone(),
         token,
         delete_branch: false,
-        allow_processes,
+        policy: RemovalPolicy::Manual { allow_processes },
     };
     let (changes, shown) = changed(app.act(remove(shown.token.unwrap(), false)));
     assert_eq!(changes, ["processes chasm didn't start are running in it"]);
@@ -1387,7 +1397,9 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
         worktree: worktree.clone(),
         token: shown.token.unwrap(),
         delete_branch: false,
-        allow_processes: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
     }));
     assert_eq!(changes, ["a prompt was queued for an agent"]);
     assert_eq!(now.agents[0].queued, 1);
@@ -1433,7 +1445,9 @@ fn a_terminals_command_counts_wherever_it_works() {
         worktree,
         token: shown.token.unwrap(),
         delete_branch: false,
-        allow_processes: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
     }));
     assert!(!wt.exists());
 }
@@ -1463,7 +1477,9 @@ fn a_conflicted_worktree_is_shown_but_not_removed() {
         worktree: fx.worktree("conflict"),
         token: before.token.unwrap(),
         delete_branch: false,
-        allow_processes: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
     }));
     assert_eq!(changes, ["it has merge conflicts"]);
     assert_eq!(now.conflicted, ["README"]);
@@ -1502,7 +1518,9 @@ fn a_locked_worktree_fails_before_its_terminals_are_closed() {
         worktree,
         token: shown.token.unwrap(),
         delete_branch: false,
-        allow_processes: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
     }));
     assert_eq!(failed.stage, WorktreeStage::Check, "{failed:?}");
     assert!(failed.message.contains("locked"), "{failed:?}");
@@ -1623,7 +1641,9 @@ fn removal_waits_for_a_rewind_putting_files_back() {
         worktree: fx.worktree("rewound"),
         token,
         delete_branch: false,
-        allow_processes: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: false,
+        },
     };
     assert_eq!(
         app.act(remove(shown.token.unwrap())),
@@ -1639,4 +1659,136 @@ fn removal_waits_for_a_rewind_putting_files_back() {
         .unwrap();
     let shown = inspect(&mut app, fx.worktree("rewound"));
     removed(&app.act(remove(shown.token.unwrap())));
+}
+
+/// Cleanup refuses a worktree a hard hold appeared in since it was
+/// inspected, settling nothing, and removes a clean one: its own removal
+/// doesn't hold it.
+#[test]
+fn cleanup_removes_only_what_nothing_holds() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("held", false)));
+    created(&app.act(fx.create("clean", false)));
+    let cleanup = |worktree, token| Action::RemoveWorktree {
+        worktree,
+        token,
+        delete_branch: false,
+        policy: RemovalPolicy::Cleanup {},
+    };
+
+    let shown = inspect(&mut app, fx.worktree("held"));
+    assert!(
+        !shown.holds.iter().any(|h| h.is_hard()),
+        "{:?}",
+        shown.holds
+    );
+    assert!(shown.last_activity_ms.is_some());
+    fs::write(fx.path("held").join("notes.txt"), "mine\n").unwrap();
+    let (changes, now) = changed(app.act(cleanup(fx.worktree("held"), shown.token.unwrap())));
+    assert!(
+        changes.contains(&"1 untracked file".to_owned()),
+        "{changes:?}"
+    );
+    assert!(now.holds.contains(&Hold::Changes {
+        changed: 0,
+        untracked: 1
+    }));
+    assert!(fx.path("held").exists());
+
+    let shown = inspect(&mut app, fx.worktree("clean"));
+    removed(&app.act(cleanup(fx.worktree("clean"), shown.token.unwrap())));
+    assert!(!fx.path("clean").exists());
+}
+
+/// Cleanup lists a worktree whose upstream is gone, with what the light
+/// pass found holding it, and one without a reason unchecked.
+#[test]
+fn cleanup_candidates_list_reasons_and_light_holds() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("gone", false)));
+    created(&app.act(fx.create("other", false)));
+    let gone = fx.path("gone");
+    // Tracked origin/gone once; the remote branch is deleted.
+    git(
+        &fx.root,
+        &["remote", "add", "origin", "https://example.com/x.git"],
+    );
+    git(&gone, &["config", "branch.gone.remote", "origin"]);
+    git(&gone, &["config", "branch.gone.merge", "refs/heads/gone"]);
+    fs::write(gone.join("notes.txt"), "mine\n").unwrap();
+
+    let rows = match app.fetch(FetchReq::CleanupCandidates {
+        project: Some(fx.project.clone()),
+    }) {
+        Ok(FetchBody::CleanupCandidates { rows, failed }) => {
+            assert!(failed.is_empty(), "{failed:?}");
+            rows
+        }
+        other => panic!("{other:?}"),
+    };
+    let row = |handle: &str| {
+        let path = fs::canonicalize(fx.path(handle)).unwrap();
+        rows.iter()
+            .find(|r| Path::new(&r.worktree.path) == path)
+            .unwrap_or_else(|| panic!("{handle} isn't listed: {rows:?}"))
+    };
+    assert!(!rows.iter().any(|r| Path::new(&r.worktree.path) == fx.root));
+    let gone_row = row("gone");
+    assert_eq!(gone_row.reasons, [CleanupReason::RemoteGone]);
+    let holds = gone_row.holds.as_ref().expect("checked");
+    assert!(holds.contains(&Hold::Changes {
+        changed: 0,
+        untracked: 1
+    }));
+    assert!(gone_row.held() && !gone_row.preselect());
+    let other = row("other");
+    assert!(other.reasons.is_empty() && other.holds.is_none());
+}
+
+/// A command its terminal's shell `exec`ed runs in the shell's place, and
+/// holds the worktree as a command does.
+#[test]
+fn a_command_that_replaced_its_shell_counts() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("exec", false)));
+    let worktree = fx.worktree("exec");
+    let popup = match app.act(Action::RunPopup {
+        worktree: worktree.clone(),
+        command: "exec sleep 60".into(),
+        cwd: fx.path("exec").to_str().unwrap().into(),
+        env: Vec::new(),
+    }) {
+        ActResult::Done {
+            created: Some(Created::Terminal { terminal }),
+            ..
+        } => terminal,
+        other => panic!("{other:?}"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let shown = inspect(&mut app, worktree.clone());
+        let running = shown
+            .terminals
+            .iter()
+            .any(|t| t.terminal == popup && t.running.iter().any(|r| r == "sleep"));
+        if running {
+            assert!(
+                shown
+                    .holds
+                    .iter()
+                    .any(|h| matches!(h, Hold::TerminalRunning { .. })),
+                "{:?}",
+                shown.holds
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the sleep isn't shown: {shown:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

@@ -1,0 +1,10 @@
+{
+  "Fetch": {
+    "req": 12,
+    "what": {
+      "CleanupCandidates": {
+        "project": "p-chasm"
+      }
+    }
+  }
+}

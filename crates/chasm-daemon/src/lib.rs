@@ -28,6 +28,7 @@ pub(crate) mod carry;
 mod changes;
 pub(crate) mod checkpoints;
 pub mod claude_jsonl;
+mod cleanup;
 pub mod command;
 mod config;
 pub mod ctl;
@@ -162,6 +163,9 @@ pub struct Shared {
     pub(crate) continue_pace: auto_continue::Pace,
     /// Where changes fetches run, a few at a time.
     pub(crate) changes: Arc<changes::Pool>,
+    /// Where worktree inspections run, for every client: two at a time,
+    /// as each hashes a checkout's files.
+    pub(crate) inspections: Arc<changes::Pool>,
     /// The worktrees clients wait on for their files to change.
     pub(crate) watches: Arc<watch::Watches>,
 }
@@ -293,6 +297,7 @@ impl Daemon {
             idle_seen: idle_stop::Seen::default(),
             continue_pace: auto_continue::Pace::default(),
             changes: Arc::default(),
+            inspections: Arc::new(changes::Pool::new(2, "chasmd-inspect")),
             watches: Arc::default(),
         });
         let publisher =

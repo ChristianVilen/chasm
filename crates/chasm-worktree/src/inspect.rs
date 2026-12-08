@@ -153,7 +153,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         .ok_or_else(|| format!("{} isn't a worktree of {}", path.display(), project.name()))?;
     let branch = worktree.branch_name().map(str::to_owned);
     let head = git::maybe(tools, &path, ["rev-parse", "--verify", "--quiet", "HEAD"])?;
-    let mut status = status(tools, &path)?;
+    let mut status = status(tools, &path, true)?;
     status.ignored.retain(|p| !leaves_nothing(&path, p));
     let (unpushed, unpushed_count) = match &head {
         Some(_) => unpushed(tools, &path, branch.as_deref())?,
@@ -203,6 +203,92 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
     })
 }
 
+/// What cleanup's light pass reads of a worktree: its files' status and
+/// commits, without hashing its files or scanning processes.
+#[derive(Clone, Debug, Default)]
+pub struct Light {
+    pub changed: Vec<String>,
+    pub untracked: Vec<String>,
+    /// As [`Inspection::ignored`].
+    pub ignored: Vec<String>,
+    pub conflicted: Vec<String>,
+    /// As [`Inspection::unpushed_count`]; 0 unless counted.
+    pub unpushed_count: u64,
+}
+
+/// [`Light`] of the worktree at `path`, whose HEAD is on `branch`, with
+/// its unpushed commits counted only if `count_unpushed`.
+pub fn light(
+    tools: &Tools,
+    path: &Path,
+    branch: Option<&str>,
+    count_unpushed: bool,
+) -> Result<Light, String> {
+    let mut status = status(tools, path, false)?;
+    status.ignored.retain(|p| !leaves_nothing(path, p));
+    let unpushed_count = match count_unpushed {
+        true => unpushed_count(tools, path, branch)?,
+        false => 0,
+    };
+    Ok(Light {
+        changed: status.changed,
+        untracked: status.untracked,
+        ignored: status.ignored,
+        conflicted: status.conflicted,
+        unpushed_count,
+    })
+}
+
+/// A local branch as cleanup reads it, all of a repository's at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    /// When its tip was committed.
+    pub committed_ms: i64,
+    /// Its upstream is a remote's branch, and that is gone.
+    pub upstream_gone: bool,
+}
+
+/// The local branches of the repository at `path`, by name.
+pub fn branches(
+    tools: &Tools,
+    path: &Path,
+) -> Result<std::collections::HashMap<String, Branch>, String> {
+    let out = git::text(
+        tools,
+        path,
+        [
+            "for-each-ref",
+            "--format=%(refname:lstrip=2)%00%(committerdate:unix)%00%(upstream:remotename)%00%(upstream:track,nobracket)",
+            "refs/heads",
+        ],
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\0');
+            let name = fields.next()?.to_owned();
+            let committed: i64 = fields.next()?.parse().ok()?;
+            // A local branch's upstream (remote ".") isn't a remote's.
+            let remote = fields.next().unwrap_or_default();
+            let track = fields.next().unwrap_or_default();
+            Some((
+                name,
+                Branch {
+                    committed_ms: committed * 1000,
+                    upstream_gone: !remote.is_empty() && remote != "." && track == "gone",
+                },
+            ))
+        })
+        .collect())
+}
+
+/// When HEAD of the worktree at `path` was committed; none without a
+/// commit.
+pub fn head_committed_ms(tools: &Tools, path: &Path) -> Option<i64> {
+    let out = git::maybe(tools, path, ["log", "-1", "--format=%ct", "HEAD"]).ok()??;
+    out.parse::<i64>().ok().map(|s| s * 1000)
+}
+
 #[derive(Default)]
 struct Status {
     changed: Vec<String>,
@@ -211,10 +297,17 @@ struct Status {
     conflicted: Vec<String>,
 }
 
-fn status(tools: &Tools, path: &Path) -> Result<Status, String> {
-    let out = git::run(
-        tools,
-        path,
+/// The worktree's files' status; with `fsmonitor`, as the repository's
+/// file system monitor, if it has one, tells it.
+fn status(tools: &Tools, path: &Path, fsmonitor: bool) -> Result<Status, String> {
+    let mut cmd = git::command(tools, path);
+    // Reading doesn't refresh the index, whose mtime tells of activity.
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    if !fsmonitor {
+        cmd.args(["-c", "core.fsmonitor=false"]);
+    }
+    let out = git::run_with(
+        cmd,
         [
             "status",
             "--porcelain=v2",
@@ -272,11 +365,9 @@ fn leaves_nothing(root: &Path, entry: &str) -> bool {
 
 /// The commits on HEAD that no remote or tag has, nor a local branch
 /// but `branch`, HEAD's.
-fn unpushed(
-    tools: &Tools,
-    path: &Path,
-    branch: Option<&str>,
-) -> Result<(Vec<Commit>, u64), String> {
+/// The `--not` arguments that leave the commits only HEAD has, on
+/// `branch`.
+fn not_elsewhere(branch: Option<&str>) -> Vec<String> {
     let mut not = vec![
         "--not".to_owned(),
         "--remotes".to_owned(),
@@ -288,15 +379,27 @@ fn unpushed(
         not.push(format!("--exclude={branch}"));
     }
     not.push("--branches".to_owned());
+    not
+}
+
+fn unpushed_count(tools: &Tools, path: &Path, branch: Option<&str>) -> Result<u64, String> {
     let mut count = vec![
         "rev-list".to_owned(),
         "--count".to_owned(),
         "HEAD".to_owned(),
     ];
-    count.extend(not.iter().cloned());
-    let count = git::text(tools, path, &count)?
+    count.extend(not_elsewhere(branch));
+    git::text(tools, path, &count)?
         .parse()
-        .map_err(|e| format!("bad commit count: {e}"))?;
+        .map_err(|e| format!("bad commit count: {e}"))
+}
+
+fn unpushed(
+    tools: &Tools,
+    path: &Path,
+    branch: Option<&str>,
+) -> Result<(Vec<Commit>, u64), String> {
+    let count = unpushed_count(tools, path, branch)?;
     if count == 0 {
         return Ok((Vec::new(), 0));
     }
@@ -307,7 +410,7 @@ fn unpushed(
         format!("--max-count={LISTED_COMMITS}"),
         "HEAD".to_owned(),
     ];
-    log.extend(not);
+    log.extend(not_elsewhere(branch));
     let log = git::run(tools, path, &log)?;
     let fields: Vec<String> = log
         .split(|&b| b == 0)

@@ -257,8 +257,11 @@ enum Command {
         #[arg(long)]
         delete_branch: bool,
         /// Leave processes chasm didn't start running in it
-        #[arg(long)]
+        #[arg(long, conflicts_with = "cleanup")]
         allow_processes: bool,
+        /// Refuse it if anything holds it, as cleanup does
+        #[arg(long)]
+        cleanup: bool,
     },
     /// Restore a removed worktree's snapshot as a new worktree
     RestoreWorktree {
@@ -675,11 +678,15 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             token,
             delete_branch,
             allow_processes,
+            cleanup,
         } => Action::RemoveWorktree {
             worktree: worktree(paths, args)?,
             token,
             delete_branch,
-            allow_processes,
+            policy: match cleanup {
+                true => chasm_protocol::RemovalPolicy::Cleanup {},
+                false => chasm_protocol::RemovalPolicy::Manual { allow_processes },
+            },
         },
         Command::RestoreWorktree { project, snapshot } => Action::RestoreWorktree {
             project: project_id(paths, &project)?,

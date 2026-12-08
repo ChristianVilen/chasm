@@ -49,7 +49,7 @@ use chasm_catalog::{Catalog, Project, Tools};
 use chasm_model::{ActionId, Harness, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, OpenPullRequest, ProjectId,
-    Rejection, RemovedBranch, RemovedWorktree, SendMode, ServerMsg, WorktreeFailure,
+    Rejection, RemovalPolicy, RemovedBranch, RemovedWorktree, SendMode, ServerMsg, WorktreeFailure,
     WorktreeInspection, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeStage,
 };
 use chasm_shim_protocol::MAX_WRITE;
@@ -124,9 +124,9 @@ struct Request {
     /// The inspection a removal is checked against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<RemoveToken>,
-    /// A removal leaves processes chasm didn't start running.
-    #[serde(default)]
-    allow_processes: bool,
+    /// What a removal may remove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy: Option<RemovalPolicy>,
 }
 
 /// An operation as a run of it sees it.
@@ -715,11 +715,14 @@ fn plan(
             worktree,
             token,
             delete_branch,
-            allow_processes,
+            policy,
         } => {
             let token = RemoveToken::decode(token).map_err(fail)?;
-            let plan = remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
-                .map_err(fail)?;
+            let mut plan =
+                remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
+                    .map_err(fail)?;
+            // No one looks at it again before it goes.
+            plan.complete_scan = matches!(policy, RemovalPolicy::Cleanup {});
             if plan.path != token.git.path {
                 return Err(fail(format!(
                     "the token is of {}, not {}",
@@ -728,7 +731,7 @@ fn plan(
                 )));
             }
             request.token = Some(token);
-            request.allow_processes = *allow_processes;
+            request.policy = Some(*policy);
             Plan::Remove(plan)
         }
         _ => unreachable!(),
@@ -760,6 +763,28 @@ pub(crate) fn running_in(db: &Connection, dir: &Path) -> rusqlite::Result<bool> 
         .iter()
         .map(Path::new)
         .any(|path| path.starts_with(dir) || dir.starts_with(path)))
+}
+
+/// Whether a running operation other than `except` is on, in or above
+/// the worktree at `path`, a setup holding a session keeps it, or a
+/// rewind or undo puts files back there.
+pub(crate) fn op_holds(
+    db: &Connection,
+    path: &Path,
+    except: Option<ActionId>,
+) -> rusqlite::Result<bool> {
+    let mut stmt = db.prepare_cached(
+        "SELECT op_id, path FROM worktree_ops WHERE state = 'running' AND path IS NOT NULL",
+    )?;
+    let running = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let except = except.map(|id| id.to_string());
+    let overlaps = running.iter().any(|(id, p)| {
+        let p = Path::new(p);
+        except.as_ref() != Some(id) && (p.starts_with(path) || path.starts_with(p))
+    });
+    Ok(overlaps || held(db, path)? || crate::rewind::stepping_in(db, path)?)
 }
 
 /// Whether a setup that holds a session, unfinished, keeps the worktree
@@ -1434,8 +1459,9 @@ fn steps(
             };
             // Before stopping anything: what runs there is what was shown.
             on_step(0);
-            let now = inspect::inspect(tools, &project, &plan.path)
-                .and_then(|found| crate::removal::inspection(shared, &op.project, found));
+            let now = inspect::inspect(tools, &project, &plan.path).and_then(|found| {
+                crate::removal::inspection(shared, &op.project, found, Some(op.id))
+            });
             let now = match now {
                 Ok(now) => now,
                 Err(e) => {
@@ -1445,7 +1471,10 @@ fn steps(
                     };
                 }
             };
-            match crate::removal::changes_before_stop(token, &now, op.request.allow_processes) {
+            let policy = op.request.policy.unwrap_or(RemovalPolicy::Manual {
+                allow_processes: false,
+            });
+            match crate::removal::changes_before_stop(token, &now, policy) {
                 Ok(changes) if changes.is_empty() => {}
                 Ok(changes) => {
                     return Outcome::Changed {
@@ -1474,7 +1503,17 @@ fn steps(
                 };
             }
             let mut on_step = |index: usize| on_step(index + 1);
-            match plan.run(&token.git, now_ms(), &mut ctx, &mut on_step) {
+            // Processes the user saw were let stay only if allowed: one that
+            // left and came back is a change.
+            let mut git = token.git.clone();
+            if policy
+                != (RemovalPolicy::Manual {
+                    allow_processes: true,
+                })
+            {
+                git.processes.clear();
+            }
+            match plan.run(&git, now_ms(), &mut ctx, &mut on_step) {
                 Ok(removed) => {
                     crate::checkpoints::forget_worktree(shared, &plan.main_root, &plan.path);
                     on_step(plan.steps.len());
@@ -1489,12 +1528,17 @@ fn steps(
                     snapshot,
                 }) => Outcome::Changed {
                     changes,
-                    inspection: crate::removal::inspection(shared, &op.project, *inspection)
-                        .inspect_err(|e| {
-                            eprintln!("chasmd: cannot inspect {}: {e}", plan.path.display())
-                        })
-                        .ok()
-                        .map(Box::new),
+                    inspection: crate::removal::inspection(
+                        shared,
+                        &op.project,
+                        *inspection,
+                        Some(op.id),
+                    )
+                    .inspect_err(|e| {
+                        eprintln!("chasmd: cannot inspect {}: {e}", plan.path.display())
+                    })
+                    .ok()
+                    .map(Box::new),
                     snapshot: snapshot.map(|s| s.reference),
                 },
                 Err(RemoveError::Failed { step, error, .. }) => {
@@ -2247,7 +2291,8 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
                 inspect::inspect(&tools, &project, Path::new(&worktree.path)).map_err(internal)?;
             Ok(FetchBody::InspectWorktree {
                 inspection: Box::new(
-                    crate::removal::inspection(shared, project_id, found).map_err(internal)?,
+                    crate::removal::inspection(shared, project_id, found, None)
+                        .map_err(internal)?,
                 ),
             })
         }

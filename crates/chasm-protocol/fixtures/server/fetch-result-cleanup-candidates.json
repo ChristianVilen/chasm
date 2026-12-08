@@ -1,0 +1,256 @@
+{
+  "FetchResult": {
+    "req": 12,
+    "body": {
+      "Ok": {
+        "CleanupCandidates": {
+          "rows": [
+            {
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/fix-rounding"
+              },
+              "branch": "fix-rounding",
+              "reasons": [
+                "PrMerged"
+              ],
+              "merge": {
+                "pr": {
+                  "number": 482,
+                  "url": "https://github.com/acme/chasm/pull/482",
+                  "state": "Merged",
+                  "head_sha": "5d1c0a9e8f7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d",
+                  "base": {
+                    "owner": "acme",
+                    "name": "chasm",
+                    "branch": "main"
+                  }
+                },
+                "pr_head": {
+                  "At": {}
+                },
+                "base_ref": "origin/main",
+                "in_base": false
+              },
+              "last_activity_ms": 1733900000000,
+              "unpushed_count": 0,
+              "agents": 1,
+              "terminals": 1,
+              "holds": [
+                {
+                  "IgnoredFiles": {
+                    "paths": [
+                      ".env"
+                    ]
+                  }
+                },
+                {
+                  "RecentActivity": {
+                    "at_ms": 1733900000000
+                  }
+                },
+                {
+                  "Unseen": {
+                    "agents": 1
+                  }
+                }
+              ]
+            },
+            {
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/update-branch"
+              },
+              "branch": "update-branch",
+              "reasons": [
+                "PrMerged",
+                "Idle"
+              ],
+              "merge": {
+                "pr": {
+                  "number": 476,
+                  "url": "https://github.com/acme/chasm/pull/476",
+                  "state": "Merged",
+                  "head_sha": "5d1c0a9e8f7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d",
+                  "base": {
+                    "owner": "acme",
+                    "name": "chasm",
+                    "branch": "main"
+                  }
+                },
+                "pr_head": {
+                  "Below": {}
+                },
+                "base_ref": "origin/main",
+                "in_base": false
+              },
+              "last_activity_ms": 1732000000000,
+              "unpushed_count": 0,
+              "agents": 0,
+              "terminals": 0,
+              "holds": []
+            },
+            {
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/follow-up"
+              },
+              "branch": "follow-up",
+              "reasons": [
+                "NothingBeyondBase"
+              ],
+              "merge": {
+                "pr": {
+                  "number": 470,
+                  "url": "https://github.com/acme/chasm/pull/470",
+                  "state": "Merged",
+                  "head_sha": "5d1c0a9e8f7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d",
+                  "base": {
+                    "owner": "acme",
+                    "name": "chasm",
+                    "branch": "main"
+                  }
+                },
+                "pr_head": {
+                  "Differs": {}
+                },
+                "base_ref": "origin/main",
+                "in_base": true
+              },
+              "last_activity_ms": 1733000000000,
+              "unpushed_count": 2,
+              "agents": 2,
+              "terminals": 1,
+              "holds": [
+                {
+                  "Changes": {
+                    "changed": 2,
+                    "untracked": 1
+                  }
+                },
+                {
+                  "Conflicts": {
+                    "count": 1
+                  }
+                },
+                {
+                  "Unpushed": {
+                    "count": 2
+                  }
+                },
+                {
+                  "NoCommit": {}
+                },
+                {
+                  "Locked": {
+                    "reason": "on a stick"
+                  }
+                },
+                {
+                  "AgentBusy": {
+                    "agents": 1
+                  }
+                },
+                {
+                  "Queued": {
+                    "prompts": 2
+                  }
+                },
+                {
+                  "TerminalRunning": {
+                    "commands": [
+                      "vim"
+                    ]
+                  }
+                },
+                {
+                  "Processes": {
+                    "count": 1
+                  }
+                },
+                {
+                  "ScanIncomplete": {}
+                },
+                {
+                  "Operation": {}
+                }
+              ]
+            },
+            {
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/abandoned"
+              },
+              "branch": "abandoned",
+              "reasons": [
+                "PrClosed",
+                "Idle"
+              ],
+              "merge": {
+                "pr": {
+                  "number": 455,
+                  "url": "https://github.com/acme/chasm/pull/455",
+                  "state": "Closed",
+                  "head_sha": "8e7f6a5b4c3d5d1c0a9e8f7b6c5d4e3f2a1b0c9d",
+                  "base": {
+                    "owner": "acme",
+                    "name": "chasm",
+                    "branch": "main"
+                  }
+                },
+                "base_ref": "origin/main",
+                "in_base": false
+              },
+              "last_activity_ms": 1730000000000,
+              "unpushed_count": 1,
+              "agents": 0,
+              "terminals": 0,
+              "holds": [
+                {
+                  "Unpushed": {
+                    "count": 1
+                  }
+                }
+              ]
+            },
+            {
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/spike"
+              },
+              "branch": "spike",
+              "reasons": [
+                "RemoteGone"
+              ],
+              "merge": {
+                "base_ref": "origin/main",
+                "in_base": false
+              },
+              "last_activity_ms": 1733800000000,
+              "unpushed_count": 0,
+              "agents": 0,
+              "terminals": 0,
+              "holds": []
+            },
+            {
+              "worktree": {
+                "project": "p-chasm",
+                "path": "/Users/me/code/chasm__worktrees/sandbox"
+              },
+              "branch": "sandbox",
+              "unpushed_count": 0,
+              "agents": 0,
+              "terminals": 0
+            }
+          ],
+          "failed": [
+            [
+              "p-other",
+              "the project is gone"
+            ]
+          ]
+        }
+      }
+    }
+  }
+}

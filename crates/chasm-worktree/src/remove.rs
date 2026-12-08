@@ -77,7 +77,14 @@ pub struct RemovePlan {
     pub main_branch: Option<String>,
     pub hook_shell: Vec<String>,
     pub steps: Vec<RemoveStep>,
+    /// Every process must be read: a scan that couldn't read one is a
+    /// change, as for a removal no one looks at.
+    #[serde(default)]
+    pub complete_scan: bool,
 }
+
+/// What a scan that couldn't read every process is, as a change.
+pub const SCAN_INCOMPLETE: &str = "some processes couldn't be checked";
 
 /// The branch's outcome.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +171,7 @@ pub fn plan(
         main_branch: create::main_branch(tools, &project.root, &config).ok(),
         hook_shell: config.hook_shell,
         steps,
+        complete_scan: false,
     })
 }
 
@@ -266,10 +274,13 @@ impl RemovePlan {
                 RemoveStep::Check => {
                     let now = inspect::inspect(tools, &project, &self.path)
                         .map_err(|e| failed(StepError::failed(e), &None))?;
-                    let changes = match &now.token {
+                    let mut changes = match &now.token {
                         Some(now) => token.changes(now),
                         None => vec![CONFLICTED.to_owned()],
                     };
+                    if self.complete_scan && !now.processes_complete {
+                        changes.push(SCAN_INCOMPLETE.to_owned());
+                    }
                     if !changes.is_empty() {
                         return Err(RemoveError::Changed {
                             changes,
@@ -328,6 +339,9 @@ impl RemovePlan {
                         });
                     };
                     let mut changes = Vec::new();
+                    if self.complete_scan && !now.processes_complete {
+                        changes.push(SCAN_INCOMPLETE.to_owned());
+                    }
                     if now_token.head != kept.head
                         || now.branch != inspection.as_ref().and_then(|i| i.branch.clone())
                     {

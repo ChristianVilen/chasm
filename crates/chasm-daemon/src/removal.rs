@@ -38,8 +38,9 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{SessionId, TerminalId, TurnState};
 use chasm_protocol::{
-    Action, MergeEvidence, PrHead, PrState, ProjectId, UnpushedCommit, WorktreeAgent,
-    WorktreeAgentState, WorktreeInspection, WorktreeProcess, WorktreeTerminal, WorktreeUpstream,
+    Action, Hold, MergeEvidence, PrHead, PrState, ProjectId, RemovalPolicy, UnpushedCommit,
+    WorktreeAgent, WorktreeAgentState, WorktreeInspection, WorktreeProcess, WorktreeTerminal,
+    WorktreeUpstream,
 };
 use chasm_run::session_dir::{self, CHILD, ChildInfo};
 use chasm_run::{procs, run_dir};
@@ -264,29 +265,57 @@ enum Owner {
 /// The processes of the inventory's runs, by pid. An agent's ended run
 /// counts: what is left of it is its.
 fn owners(shared: &Shared, inv: &Inventory) -> HashMap<i32, Owner> {
+    members_of(shared, inv).0
+}
+
+/// [`owners`], and whether every live terminal run's members could be
+/// read: one that couldn't may run a command anywhere.
+fn members_of(shared: &Shared, inv: &Inventory) -> (HashMap<i32, Owner>, bool) {
     let mut owners = HashMap::new();
-    let mut add = |id: String, run: &str, owner: &dyn Fn(bool) -> Owner| {
+    let mut complete = true;
+    let mut add = |id: String, run: &str, live: bool, owner: &dyn Fn(bool) -> Owner| {
         let child: Option<ChildInfo> =
             session_dir::read_json(&run_dir(&shared.paths, &id, run), CHILD)
                 .ok()
                 .flatten();
-        let Some(child) = child else { return };
-        for pid in procs::run_members(&child).unwrap_or_default() {
-            owners.insert(pid, owner(pid == child.pid));
+        let members = child
+            .as_ref()
+            .map(|child| (child.pid, procs::run_members(child)));
+        match members {
+            Some((child, Ok(pids))) => {
+                for pid in pids {
+                    owners.insert(pid, owner(pid == child));
+                }
+            }
+            _ => complete &= !live,
         }
     };
     for agent in &inv.agents {
         if let Some(run) = &agent.last_run {
-            add(agent.session.to_string(), run, &|_| Owner::Agent);
+            add(agent.session.to_string(), run, false, &|_| Owner::Agent);
         }
     }
     for term in &inv.terminals {
         let terminal = term.terminal;
-        add(terminal.to_string(), &term.run, &|shell| {
+        add(terminal.to_string(), &term.run, !term.ended, &|shell| {
             Owner::Terminal(terminal, shell)
         });
     }
-    owners
+    (owners, complete)
+}
+
+/// Whether the process `name` names is a shell: a terminal whose shell
+/// `exec`ed a command runs that command in the shell's place.
+fn is_shell(name: &str) -> bool {
+    let known = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+    let name = name.trim_start_matches('-');
+    known
+        .lines()
+        .filter_map(|line| line.trim().rsplit('/').next())
+        .chain([
+            "sh", "bash", "zsh", "fish", "nu", "dash", "ksh", "tcsh", "csh",
+        ])
+        .any(|shell| !shell.is_empty() && shell == name)
 }
 
 /// How long reading merge evidence from the repository may take.
@@ -303,9 +332,34 @@ pub(crate) fn merge_evidence(
 ) -> Option<MergeEvidence> {
     let (branch, head) = (found.branch.as_deref()?, found.head.as_deref()?);
     let tools = crate::worktree::tools().ok()?;
-    let deadline = std::time::Instant::now() + EVIDENCE_TIMEOUT;
     let refs = chasm_catalog::github::Refs::read(&tools, &found.path, EVIDENCE_TIMEOUT).ok();
-    let pr = refs.as_ref().and_then(|refs| {
+    let deadline = std::time::Instant::now() + EVIDENCE_TIMEOUT;
+    evidence(
+        shared,
+        &tools,
+        project,
+        refs.as_ref(),
+        &found.path,
+        branch,
+        head,
+        deadline,
+    )
+}
+
+/// [`merge_evidence`] of the worktree at `path` on `branch` at `head`,
+/// from the repository's `refs` as read; git stopped at `deadline`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evidence(
+    shared: &Shared,
+    tools: &chasm_catalog::Tools,
+    project: &ProjectId,
+    refs: Option<&chasm_catalog::github::Refs>,
+    path: &Path,
+    branch: &str,
+    head: &str,
+    deadline: std::time::Instant,
+) -> Option<MergeEvidence> {
+    let pr = refs.and_then(|refs| {
         let target = refs.target(branch)?;
         shared
             .with_db(|db| Ok::<_, ()>(crate::publish::pr::answer(db, project, &target.lookup)))
@@ -317,15 +371,13 @@ pub(crate) fn merge_evidence(
         .filter(|pr| pr.state == PrState::Merged)
         .and_then(|pr| {
             let sha = pr.head_sha.as_deref()?;
-            Some(
-                match merge::pr_head(&tools, &found.path, head, sha, deadline)? {
-                    merge::PrHead::At => PrHead::At {},
-                    merge::PrHead::Below => PrHead::Below {},
-                    merge::PrHead::Differs => PrHead::Differs {},
-                },
-            )
+            Some(match merge::pr_head(tools, path, head, sha, deadline)? {
+                merge::PrHead::At => PrHead::At {},
+                merge::PrHead::Below => PrHead::Below {},
+                merge::PrHead::Differs => PrHead::Differs {},
+            })
         });
-    let base = refs.as_ref().and_then(|refs| {
+    let base = refs.and_then(|refs| {
         let short = match pr.as_ref().and_then(|p| p.base.as_ref()) {
             Some(base) => {
                 let repo = chasm_catalog::github::Repo {
@@ -345,7 +397,7 @@ pub(crate) fn merge_evidence(
     });
     let in_base = base
         .as_ref()
-        .and_then(|(_, oid)| merge::is_ancestor(&tools, &found.path, head, oid, deadline));
+        .and_then(|(_, oid)| merge::is_ancestor(tools, path, head, oid, deadline));
     let base_ref = base.map(|(short, _)| short);
     Some(MergeEvidence {
         pr,
@@ -355,19 +407,25 @@ pub(crate) fn merge_evidence(
     })
 }
 
-/// `found` as the remove dialog shows it, with its agents and terminals,
-/// its merge evidence and the token to remove it by: none while it has
-/// merge conflicts.
-pub(crate) fn inspection(
-    shared: &Shared,
-    project: &ProjectId,
-    found: Inspection,
-) -> Result<WorktreeInspection, String> {
-    let merge = merge_evidence(shared, project, &found);
+/// chasm's agents and terminals in the worktree at `path`, and the
+/// processes of their runs.
+pub(crate) struct Chasm {
+    pub(crate) agents: Vec<WorktreeAgent>,
+    /// Each agent's queued prompts, by the action that queued them.
+    queues: Vec<Vec<String>>,
+    pub(crate) terminals: Vec<WorktreeTerminal>,
+    /// What each terminal runs besides its shell.
+    commands: HashMap<TerminalId, Vec<(i32, u64)>>,
+    owners: HashMap<i32, Owner>,
+    /// Every live terminal run's processes could be read.
+    pub(crate) members_complete: bool,
+}
+
+pub(crate) fn chasm_in(shared: &Shared, path: &Path) -> Result<Chasm, String> {
     let inv = shared
-        .with_db(|db| inventory(db, &found.path))
+        .with_db(|db| inventory(db, path))
         .map_err(|e| e.to_string())?;
-    let owners = owners(shared, &inv);
+    let (owners, members_complete) = members_of(shared, &inv);
     let mut agents = Vec::new();
     // Each agent's queued prompts, by the action that queued them.
     let mut queues = Vec::new();
@@ -419,21 +477,24 @@ pub(crate) fn inspection(
     // What a terminal's run has running besides its shell, wherever it
     // works: `ssh host` or `cd /tmp && vim` is busy too.
     let mut commands: HashMap<TerminalId, Vec<(i32, u64)>> = HashMap::new();
-    let mut members: Vec<(i32, TerminalId)> = owners
+    let mut members: Vec<(i32, TerminalId, bool)> = owners
         .iter()
         .filter_map(|(pid, owner)| match owner {
-            Owner::Terminal(id, false) => Some((*pid, *id)),
+            Owner::Terminal(id, shell) => Some((*pid, *id, *shell)),
             _ => None,
         })
         .collect();
     members.sort_unstable();
-    for (pid, id) in members {
+    for (pid, id, shell) in members {
         let Some(t) = terminals.iter_mut().find(|t| t.terminal == id) else {
             continue;
         };
         let Some(process) = chasm_worktree::procs::read(pid) else {
             continue;
         };
+        if shell && is_shell(&process.name) {
+            continue;
+        }
         commands
             .entry(id)
             .or_default()
@@ -442,6 +503,34 @@ pub(crate) fn inspection(
             t.running.push(process.name);
         }
     }
+    Ok(Chasm {
+        agents,
+        queues,
+        terminals,
+        commands,
+        owners,
+        members_complete,
+    })
+}
+
+/// `found` as the remove dialog shows it, with its agents and terminals,
+/// its merge evidence and the token to remove it by: none while it has
+/// merge conflicts.
+pub(crate) fn inspection(
+    shared: &Shared,
+    project: &ProjectId,
+    found: Inspection,
+    except: Option<chasm_model::ActionId>,
+) -> Result<WorktreeInspection, String> {
+    let merge = merge_evidence(shared, project, &found);
+    let Chasm {
+        agents,
+        queues,
+        terminals,
+        mut commands,
+        owners,
+        members_complete,
+    } = chasm_in(shared, &found.path)?;
     let others: Vec<_> = (found.processes.iter())
         .filter(|p| !owners.contains_key(&p.pid))
         .cloned()
@@ -467,6 +556,32 @@ pub(crate) fn inspection(
         }
         .encode()
     });
+    let processes = processes(shared, &others);
+    let committed = (found.head.as_ref()).and_then(|_| {
+        chasm_worktree::inspect::head_committed_ms(&crate::worktree::tools().ok()?, &found.path)
+    });
+    let last_activity_ms = crate::cleanup::activity(shared, &found.path, committed);
+    let facts = crate::cleanup::Facts {
+        head: found.head.is_some(),
+        locked: found.locked.as_deref(),
+        changed: found.changed.len(),
+        untracked: found.untracked.len(),
+        conflicted: found.conflicted.len(),
+        ignored: &found.ignored,
+        unpushed_count: found.unpushed_count,
+        merge: merge.as_ref(),
+        agents: &agents,
+        terminals: &terminals,
+        processes: Some((processes.len(), found.processes_complete)),
+        members_complete,
+        operation: crate::cleanup::operation(shared, &found.path, except),
+        last_activity_ms,
+    };
+    let holds = crate::cleanup::holds(
+        &facts,
+        &shared.settings.config().worktree.cleanup_disposable,
+        now_ms(),
+    );
     Ok(WorktreeInspection {
         path: found.path.to_string_lossy().into_owned(),
         branch: found.branch,
@@ -503,9 +618,11 @@ pub(crate) fn inspection(
         },
         agents,
         terminals,
-        processes: processes(shared, &others),
+        processes,
         processes_incomplete: !found.processes_complete,
         token,
+        holds,
+        last_activity_ms,
     })
 }
 
@@ -746,18 +863,24 @@ fn busy(state: WorktreeAgentState) -> bool {
     !matches!(state, WorktreeAgentState::Idle {})
 }
 
-/// What changed in `now` since `shown`, before anything is stopped: a new
-/// agent, task, terminal or command, an agent that got busy, a new process
-/// that isn't theirs, or processes that aren't theirs without
-/// `allow_processes`. With nothing of chasm's at work there, files are
-/// compared too, as nothing that is stopped could still be writing them.
-/// An error if git would refuse to remove it, so nothing is stopped for a
-/// removal that can't happen.
+/// What changed in `now` since `shown`, before anything is stopped: a
+/// hard hold if `policy` is cleanup's, a new agent, task, terminal or
+/// command, an agent that got busy, a new process that isn't theirs, or
+/// processes that aren't theirs unless `policy` allows them. With nothing
+/// of chasm's at work there, files are compared too, as nothing that is
+/// stopped could still be writing them. An error if git would refuse to
+/// remove it, so nothing is stopped for a removal that can't happen.
 pub(crate) fn changes_before_stop(
     shown: &RemoveToken,
     now: &WorktreeInspection,
-    allow_processes: bool,
+    policy: RemovalPolicy,
 ) -> Result<Vec<String>, String> {
+    let allow_processes = matches!(
+        policy,
+        RemovalPolicy::Manual {
+            allow_processes: true
+        }
+    );
     if let Some(reason) = &now.locked {
         let why = if reason.is_empty() {
             String::new()
@@ -774,6 +897,9 @@ pub(crate) fn changes_before_stop(
     };
     let now_token = RemoveToken::decode(now_token)?;
     let mut changes = Vec::new();
+    if policy == (RemovalPolicy::Cleanup {}) {
+        changes.extend(now.holds.iter().filter(|h| h.is_hard()).map(Hold::label));
+    }
     let at_work = now_token
         .agents
         .iter()

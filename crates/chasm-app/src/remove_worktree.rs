@@ -181,7 +181,9 @@ impl RemoveWorktree {
             worktree: self.worktree.clone(),
             token,
             delete_branch: self.delete_branch,
-            allow_processes: self.allow_processes,
+            policy: chasm_protocol::RemovalPolicy::Manual {
+                allow_processes: self.allow_processes,
+            },
         };
         self.stage = Stage::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
         cx.notify();

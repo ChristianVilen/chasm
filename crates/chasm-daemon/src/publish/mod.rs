@@ -801,10 +801,27 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
-            what:
-                what @ (FetchReq::InspectWorktree { .. }
-                | FetchReq::RemovedWorktrees { .. }
-                | FetchReq::PullRequests { .. }),
+            what: what @ (FetchReq::InspectWorktree { .. } | FetchReq::CleanupCandidates { .. }),
+        } => {
+            // Hashes checkouts and walks history: on the pool every client
+            // shares, unless the client left meanwhile.
+            let (job_shared, conn) = (shared.clone(), conn.clone());
+            shared.inspections.submit(Box::new(move || {
+                if conn.is_closed() {
+                    return;
+                }
+                let body = match &what {
+                    FetchReq::CleanupCandidates { project } => {
+                        Ok(crate::cleanup::candidates(&job_shared, project.as_ref()))
+                    }
+                    _ => crate::worktree::fetch(&job_shared, &what),
+                };
+                conn.push_global(ServerMsg::FetchResult { req, body });
+            }));
+        }
+        ClientMsg::Fetch {
+            req,
+            what: what @ (FetchReq::RemovedWorktrees { .. } | FetchReq::PullRequests { .. }),
         } => {
             let (shared, conn) = (shared.clone(), conn.clone());
             let spawned = std::thread::Builder::new()
@@ -902,6 +919,7 @@ fn handle(
                 | FetchReq::PromptHistory { .. }
                 | FetchReq::Heartbeats { .. }
                 | FetchReq::InspectWorktree { .. }
+                | FetchReq::CleanupCandidates { .. }
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
                 | FetchReq::RewindPreview { .. }

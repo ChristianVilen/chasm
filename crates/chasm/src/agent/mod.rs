@@ -1166,7 +1166,7 @@ fn remove(
         worktree,
         token,
         delete_branch,
-        allow_processes,
+        policy: chasm_protocol::RemovalPolicy::Manual { allow_processes },
     };
     match ctx
         .chasmd

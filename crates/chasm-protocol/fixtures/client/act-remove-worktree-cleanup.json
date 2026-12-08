@@ -1,0 +1,18 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FA",
+    "action": {
+      "RemoveWorktree": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-rounding"
+        },
+        "token": "eyJoZWFkIjoiMjMwM2IxYjAifQ",
+        "delete_branch": true,
+        "policy": {
+          "Cleanup": {}
+        }
+      }
+    }
+  }
+}

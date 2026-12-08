@@ -185,6 +185,32 @@ pub struct Worktree {
     /// `worktree.hook_timeout`: how long one hook of a worktree's creation
     /// or removal may run before it is stopped. Default `10m`.
     pub hook_timeout: Duration,
+    /// `worktree.cleanup.idle_after`: how long a worktree goes without
+    /// activity before cleanup lists it as idle. Default `14d`.
+    pub cleanup_idle_after: Duration,
+    /// `worktree.cleanup.disposable`: names of ignored files and
+    /// directories that removing a worktree may delete without asking,
+    /// wherever they are in it: build output, dependencies, caches.
+    pub cleanup_disposable: Vec<String>,
+}
+
+impl Worktree {
+    /// [`Worktree::cleanup_disposable`]'s default.
+    pub const DISPOSABLE: [&str; 13] = [
+        "target",
+        "node_modules",
+        ".venv",
+        "dist",
+        "build",
+        ".next",
+        ".DS_Store",
+        "__pycache__",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".turbo",
+        ".cache",
+    ];
 }
 
 /// `ui`: the app's look.
@@ -340,6 +366,8 @@ impl Default for Config {
             },
             worktree: Worktree {
                 hook_timeout: Duration::from_secs(10 * 60),
+                cleanup_idle_after: Duration::from_secs(14 * 86_400),
+                cleanup_disposable: Worktree::DISPOSABLE.map(String::from).to_vec(),
             },
             ui: Ui {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
@@ -684,6 +712,24 @@ const KEYS: &[Key] = &[
         default: "",
     },
     Key {
+        path: "worktree.cleanup.idle_after",
+        set: |c, n, _| {
+            c.worktree.cleanup_idle_after = duration(n)?;
+            Ok(())
+        },
+        get: |c| Some(format_duration(c.worktree.cleanup_idle_after)),
+        default: "",
+    },
+    Key {
+        path: "worktree.cleanup.disposable",
+        set: |c, n, _| {
+            c.worktree.cleanup_disposable = names(n)?;
+            Ok(())
+        },
+        get: |c| Some(format!("[{}]", c.worktree.cleanup_disposable.join(", "))),
+        default: "",
+    },
+    Key {
         path: "ui.text_size",
         set: |c, n, _| {
             c.ui.text_size = text_size(n)?;
@@ -969,6 +1015,24 @@ fn duration(node: &Node) -> Result<Duration, String> {
         return Err("must be longer than 0".to_owned());
     }
     Ok(duration)
+}
+
+/// A list of file names, each without a `/`; an empty list is allowed.
+fn names(node: &Node) -> Result<Vec<String>, String> {
+    const EXPECTED: &str = "a list of file names";
+    let Kind::Seq(items) = &node.kind else {
+        return Err(format!("expected {EXPECTED}"));
+    };
+    items
+        .iter()
+        .map(|item| {
+            let name = scalar(item, EXPECTED)?.trim().to_owned();
+            if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+                return Err(format!("expected {EXPECTED}, not {name:?}"));
+            }
+            Ok(name)
+        })
+        .collect()
 }
 
 fn boolean(node: &Node) -> Result<bool, String> {

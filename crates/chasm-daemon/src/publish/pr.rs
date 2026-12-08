@@ -267,6 +267,10 @@ struct Worker {
 }
 
 /// Starts the PR thread, which reads and writes `chasm.sqlite` at `db_path`.
+/// Whether `gh` is missing or signed out, as the poller last found: its
+/// stored answers aren't evidence for removing anything meanwhile.
+static UNAVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<PrMsg> {
     let (tx, rx) = mpsc::channel::<PrMsg>();
     thread::spawn(move || {
@@ -525,6 +529,7 @@ impl Worker {
                         self.log(&e.to_string());
                         if matches!(e, GhError::Missing | GhError::Unauthenticated) {
                             self.schedule.pause(now);
+                            UNAVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed);
                             if !self.unavailable {
                                 self.unavailable = true;
                                 self.publish_all();
@@ -540,6 +545,7 @@ impl Worker {
                 };
                 self.logged = None;
                 let recovered = std::mem::take(&mut self.unavailable);
+                UNAVAILABLE.store(false, std::sync::atomic::Ordering::Relaxed);
                 let mut changed = Vec::new();
                 for (lookup, answer) in batch.iter().zip(answers) {
                     let key = (project.clone(), lookup.clone());
@@ -615,8 +621,12 @@ fn convert(pr: github::PullRequest) -> PullRequest {
     }
 }
 
-/// The pull request last found for `lookup` of `project`, as stored.
+/// The pull request last found for `lookup` of `project`, as stored;
+/// none while `gh` is unavailable.
 pub(crate) fn answer(db: &Connection, project: &ProjectId, lookup: &Lookup) -> Option<PullRequest> {
+    if UNAVAILABLE.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
     stored(db, &(project.clone(), lookup.clone()))?.0
 }
 

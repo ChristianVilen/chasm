@@ -74,6 +74,11 @@ pub enum FetchReq {
     /// What removing `worktree` would lose, and the token a
     /// [`RemoveWorktree`](crate::Action::RemoveWorktree) names it by.
     InspectWorktree { worktree: WorktreeRef },
+    /// The worktrees of `project`, else of every project, that cleanup
+    /// lists: every one but a project's main worktree and locked ones,
+    /// with why it could go and, for those with a reason, what holds it
+    /// by a light pass that hashes nothing and scans no process.
+    CleanupCandidates { project: Option<ProjectId> },
     /// The project's snapshots of removed worktrees, newest first. Expired
     /// ones are deleted first.
     RemovedWorktrees { project: ProjectId },
@@ -183,6 +188,13 @@ pub enum FetchBody {
     },
     InspectWorktree {
         inspection: Box<WorktreeInspection>,
+    },
+    CleanupCandidates {
+        rows: Vec<CleanupCandidate>,
+        /// Projects that couldn't be read, with why; their rows are
+        /// missing.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<(ProjectId, String)>,
     },
     RemovedWorktrees {
         snapshots: Vec<RemovedWorktree>,
@@ -465,6 +477,200 @@ pub struct WorktreeInspection {
     /// conflicts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// What keeps it from being removed, or removed without a look.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<Hold>,
+    /// When anything last happened in it; none if nothing tells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_ms: Option<i64>,
+}
+
+/// What keeps a worktree from being removed by cleanup, or removed
+/// without a look. One evaluator in chasmd finds them, for the sheets, the
+/// CLI and the removal itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hold {
+    /// Changed or untracked files.
+    Changes {
+        changed: u32,
+        untracked: u32,
+    },
+    Conflicts {
+        count: u32,
+    },
+    /// Commits only it has, with no merge evidence.
+    Unpushed {
+        count: u64,
+    },
+    /// No commit on HEAD: it couldn't be snapshotted.
+    NoCommit {},
+    Locked {
+        reason: String,
+    },
+    /// An agent mid-turn, waiting on a request, or with background tasks.
+    AgentBusy {
+        agents: u32,
+    },
+    /// Prompts queued for its agents, which removing it drops.
+    Queued {
+        prompts: u32,
+    },
+    /// chasm terminals running something besides their shell.
+    TerminalRunning {
+        commands: Vec<String>,
+    },
+    /// Processes chasm didn't start working in it.
+    Processes {
+        count: u32,
+    },
+    /// Some process couldn't be read.
+    ScanIncomplete {},
+    /// A worktree operation, rewind or undo holds it.
+    Operation {},
+    /// Ignored files besides the disposable ones, which a snapshot doesn't
+    /// keep.
+    IgnoredFiles {
+        paths: Vec<String>,
+    },
+    /// Something happened in it in the last hour.
+    RecentActivity {
+        at_ms: i64,
+    },
+    /// An agent's output the user hasn't seen.
+    Unseen {
+        agents: u32,
+    },
+}
+
+/// How strongly a [`Hold`] holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum HoldSeverity {
+    /// Removal by cleanup is refused.
+    Hard,
+    /// Shown; cleanup may remove it once the user saw it.
+    Soft,
+}
+
+impl Hold {
+    pub fn severity(&self) -> HoldSeverity {
+        match self {
+            Hold::IgnoredFiles { .. } | Hold::RecentActivity { .. } | Hold::Unseen { .. } => {
+                HoldSeverity::Soft
+            }
+            _ => HoldSeverity::Hard,
+        }
+    }
+
+    pub fn is_hard(&self) -> bool {
+        self.severity() == HoldSeverity::Hard
+    }
+
+    /// What it says: "3 changed files", "an agent is at work".
+    pub fn label(&self) -> String {
+        fn n(count: u64, one: &str, many: &str) -> String {
+            match count {
+                1 => format!("1 {one}"),
+                n => format!("{n} {many}"),
+            }
+        }
+        match self {
+            Hold::Changes { changed, untracked } => {
+                let mut parts = Vec::new();
+                if *changed > 0 {
+                    parts.push(n(*changed as u64, "changed file", "changed files"));
+                }
+                if *untracked > 0 {
+                    parts.push(n(*untracked as u64, "untracked file", "untracked files"));
+                }
+                parts.join(", ")
+            }
+            Hold::Conflicts { count } => n(*count as u64, "merge conflict", "merge conflicts"),
+            Hold::Unpushed { count } => n(*count, "unpushed commit", "unpushed commits"),
+            Hold::NoCommit {} => "no commit yet".into(),
+            Hold::Locked { reason } if reason.is_empty() => "locked".into(),
+            Hold::Locked { reason } => format!("locked: {reason}"),
+            Hold::AgentBusy { agents: 1 } => "an agent is at work".into(),
+            Hold::AgentBusy { agents } => format!("{agents} agents are at work"),
+            Hold::Queued { prompts } => n(*prompts as u64, "queued prompt", "queued prompts"),
+            Hold::TerminalRunning { commands } => match commands.as_slice() {
+                [one] => format!("{one} runs in a terminal"),
+                _ => format!("{} run in its terminals", commands.join(", ")),
+            },
+            Hold::Processes { count } => {
+                n(*count as u64, "process", "processes") + " chasm didn't start"
+            }
+            Hold::ScanIncomplete {} => "some processes couldn't be checked".into(),
+            Hold::Operation {} => "an operation is running on it".into(),
+            Hold::IgnoredFiles { paths } => {
+                n(paths.len() as u64, "ignored file", "ignored files") + " deleted permanently"
+            }
+            Hold::RecentActivity { .. } => "active in the last hour".into(),
+            Hold::Unseen { agents: 1 } => "unread agent output".into(),
+            Hold::Unseen { agents } => format!("unread output of {agents} agents"),
+        }
+    }
+}
+
+/// Why cleanup lists a worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CleanupReason {
+    /// Its HEAD is, or is in, the head of its merged pull request.
+    PrMerged,
+    /// HEAD is in the base branch and nothing happened for a day.
+    NothingBeyondBase,
+    PrClosed,
+    /// Its upstream branch is gone, with no pull request evidence.
+    RemoteGone,
+    /// Nothing happened in it for `worktree.cleanup.idle_after`.
+    Idle,
+}
+
+/// A worktree cleanup lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CleanupCandidate {
+    pub worktree: WorktreeRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Best first; none for a worktree listed only under "Other
+    /// worktrees".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<CleanupReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<MergeEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_ms: Option<i64>,
+    /// Commits only it has; counted only without merge evidence.
+    #[serde(default)]
+    pub unpushed_count: u64,
+    /// chasm's live agents in it, which removing it settles.
+    #[serde(default)]
+    pub agents: u32,
+    /// chasm's open terminals of it, which removing it closes.
+    #[serde(default)]
+    pub terminals: u32,
+    /// What the light pass found holding it; none if it wasn't checked,
+    /// as for a worktree without a reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<Vec<Hold>>,
+}
+
+impl CleanupCandidate {
+    /// Selected when the sheet opens: its PR merged, nothing found holding
+    /// it, and no ignored file it would delete. Only a guess until a full
+    /// inspection, which may find more.
+    pub fn preselect(&self) -> bool {
+        self.reasons.contains(&CleanupReason::PrMerged)
+            && self.holds.as_ref().is_some_and(|holds| {
+                !holds
+                    .iter()
+                    .any(|h| h.is_hard() || matches!(h, Hold::IgnoredFiles { .. }))
+            })
+    }
+
+    /// Listed under "Held": a hard hold was found.
+    pub fn held(&self) -> bool {
+        self.holds.iter().flatten().any(Hold::is_hard)
+    }
 }
 
 impl WorktreeInspection {
@@ -552,6 +758,12 @@ impl MergeEvidence {
     /// Its pull request is merged, and its head is HEAD or contains it.
     pub fn merged_at_head(&self) -> bool {
         self.merged() && matches!(self.pr_head, Some(PrHead::At {} | PrHead::Below {}))
+    }
+
+    /// HEAD's commits are published: in its merged pull request's head, or
+    /// in the base branch.
+    pub fn published(&self) -> bool {
+        self.merged_at_head() || self.in_base == Some(true)
     }
 
     /// Its pull request is merged, but HEAD isn't in its head: not proof.

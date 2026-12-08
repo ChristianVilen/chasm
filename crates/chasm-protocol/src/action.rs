@@ -37,6 +37,18 @@ pub enum SendMode {
 /// A receipt's payload hash covers the action as decoded and encoded again
 /// by the receiving chasmd, so fields it doesn't know and key order never
 /// make a retry look like another payload.
+/// What a [`Action::RemoveWorktree`] may remove, checked again under the
+/// removal's fence before anything is settled, and on a retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemovalPolicy {
+    /// The user reviewed it alone: what they saw is what goes, and
+    /// processes chasm didn't start are left running only with
+    /// `allow_processes`.
+    Manual { allow_processes: bool },
+    /// Cleanup of many: a hard [`Hold`](crate::Hold) refuses it.
+    Cleanup {},
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Action {
     /// Allocates a session; its first run launches on its first `Send`.
@@ -323,18 +335,17 @@ pub enum Action {
     /// to end; then it snapshots what removing it would lose, runs
     /// `pre_remove`, and removes the checkout and, with `delete_branch`,
     /// its branch. Runs as a worktree operation, as `CreateWorktree` does.
-    /// Processes in it that aren't chasm's are left running, and only with
-    /// `allow_processes`. A change since the inspection (a new agent,
-    /// terminal or process, an agent that got busy, a file) is rejected as
-    /// [`Rejection::WorktreeChanged`] before anything is deleted. Done with
-    /// [`Created::Removed`].
+    /// Processes in it that aren't chasm's are left running, as `policy`
+    /// allows. A change since the inspection (a new agent, terminal or
+    /// process, an agent that got busy, a file), or a hold `policy`
+    /// refuses, is rejected as [`Rejection::WorktreeChanged`] before
+    /// anything is settled. Done with [`Created::Removed`].
     RemoveWorktree {
         worktree: WorktreeRef,
         token: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         delete_branch: bool,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        allow_processes: bool,
+        policy: RemovalPolicy,
     },
     /// Restores the snapshot `snapshot` names (its ref, or the ref's name
     /// under `refs/chasm/removed/`) as a new worktree: its branch, or
