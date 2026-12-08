@@ -6,14 +6,10 @@ directory is `/Users/user`, and the slash command, skill, agent and plugin
 lists in init frames are empty.
 
 - `user-uuid/`: prompts sent with a `uuid`, with `--replay-user-messages`,
-  including a message sent twice (`dup_*`) and one with a non-UUID ID. The
-  `.sent` files are what was written to stdin; `.session.jsonl` is Claude
-  Code's session file afterwards.
-- `subagent/`: one `Agent` call, with the subagent's own transcript in
-  `session-sidecar/`.
+  including a message sent twice (`dup_*`) and one with a non-UUID ID.
+- `subagent/`: one `Agent` call.
 - `resume/`: runs resumed with `--resume` and `--fork-session`, including
-  session files whose last line was torn before resuming. `scripts/` holds
-  the commands that recorded them.
+  resumes of session files whose last line was torn.
 - `stdio/`: sessions recorded by `drive.py`, each as `NAME.stdout.jsonl`
   and `NAME.script`. The script interleaves what was sent (`>>>` lines)
   with what came back, in fake-claude's script format. The driver runs
