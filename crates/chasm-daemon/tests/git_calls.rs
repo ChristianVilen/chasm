@@ -6,12 +6,11 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chasm_daemon::ctl::{Request as Ctl, Response};
-use support::live::Live;
+use support::live::{Live, link_script};
 use support::wait_until;
 
 struct Fixture {
@@ -72,16 +71,16 @@ impl Fixture {
                 .stdout,
         )
         .unwrap();
-        fs::write(
-            bin.join("git"),
-            format!(
-                "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-                log.display(),
+        // Shared by every test, so macOS assesses it once: the log's path
+        // is read from beside the link.
+        link_script(
+            &bin.join("git"),
+            &format!(
+                "#!/bin/sh\nIFS= read -r log < \"$0.log-path\"\necho \"$*\" >> \"$log\"\nexec '{}' \"$@\"\n",
                 real.trim()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(bin.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        );
+        fs::write(bin.join("git.log-path"), format!("{}\n", log.display())).unwrap();
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let path: &'static str = Box::leak(path.into_boxed_str());
         let live = Live::with_vars(&["### respond\n"; 8], &[("PATH", path)]);

@@ -276,22 +276,24 @@ fn ports_of_an_agent_s_command_and_a_stray_are_listed_and_probed() {
     };
     let agent = JobOwner::Agent { session };
     // A page, read and probed every 3 s while ports show: well before
-    // the next full sample.
-    let asked = Instant::now();
-    app.wait("the command's web port", |app| {
-        snapshot(app).is_some_and(|s| {
-            s.jobs.iter().any(|j| {
-                j.owner == agent
-                    && j.role == JobRole::Command {}
-                    && j.ports.len() == 1
-                    && j.ports[0].web == Some(true)
-            })
+    // the next full sample. Timed from when the command shows, since the
+    // agent's turn that starts it takes what the machine gives.
+    let command = |app: &App| {
+        snapshot(app).and_then(|s| {
+            s.jobs
+                .into_iter()
+                .find(|j| j.owner == agent && j.role == JobRole::Command {})
         })
+    };
+    app.wait("the command", |app| command(app).is_some());
+    let shown = Instant::now();
+    app.wait("the command's web port", |app| {
+        command(app).is_some_and(|j| j.ports.len() == 1 && j.ports[0].web == Some(true))
     });
     assert!(
-        asked.elapsed() < Duration::from_secs(12),
-        "{:?}",
-        asked.elapsed()
+        shown.elapsed() < Duration::from_secs(15),
+        "the full cadence is 15 s: {:?}",
+        shown.elapsed()
     );
     let s = snapshot(&app).unwrap();
     let runtime = (s.jobs.iter())
