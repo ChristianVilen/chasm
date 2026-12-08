@@ -460,10 +460,10 @@ fn claude_sessions_are_found_under_each_config_dir() {
     assert_eq!(
         found(&claude),
         [
-            "work/projects/-x/bbb.jsonl",
-            "work/projects/-x/both.jsonl",
             "own/projects/-w/aaa.jsonl",
-            "own/projects/-w/both.jsonl"
+            "own/projects/-w/both.jsonl",
+            "work/projects/-x/bbb.jsonl",
+            "work/projects/-x/both.jsonl"
         ]
     );
     let own = r.join("own/projects/-w/aaa.jsonl");

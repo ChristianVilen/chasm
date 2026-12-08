@@ -708,7 +708,7 @@ mod tests {
         let db = db.lock().unwrap();
         let mut dirs = reported_dirs(&db).unwrap();
         dirs.sort();
-        assert_eq!(dirs, [work.clone(), other.clone()]);
+        assert_eq!(dirs, [other.clone(), work.clone()]);
         assert_eq!(reported_for(&db, &apart).unwrap(), Some(other.clone()));
         assert_eq!(reported_for(&db, &repo).unwrap(), Some(work.clone()));
         // Another worktree of the repository, never run in.
