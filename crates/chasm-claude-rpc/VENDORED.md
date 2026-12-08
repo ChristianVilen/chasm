@@ -15,7 +15,7 @@ shared repository links them, so draftmux fixes have to be ported by hand.
 
 | Chasm | draftmux | Copied |
 | --- | --- | --- |
-| `src/protocol.rs` | `src/protocol.rs` | `Init`, `ModelInfo`, `line`, `control_request`, `control_success`, `control_error`, `user_message`, `permission_allow`, `permission_deny`, `result_aborted`, `result_error`, and their tests |
+| `src/protocol.rs` | `src/protocol.rs` | `Init`, `ModelInfo`, `line`, `control_request`, `control_success`, `user_message`, `permission_allow`, `result_aborted`, `result_error`, and their tests |
 | `src/framing.rs` | `src/connection.rs` | `Closed`, `read_records`, `parse_record`, and the `framing` and `record_limit` tests |
 | `src/bin/fake-claude.rs` | `src/bin/fake-claude.rs` | The whole file |
 | `src/lib.rs` | `src/lib.rs` | The protocol notes on permission callbacks and closing stdin |

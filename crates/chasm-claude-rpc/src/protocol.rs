@@ -81,13 +81,6 @@ pub fn control_success(id: &str, response: Value) -> String {
     }))
 }
 
-pub fn control_error(id: &str, error: &str) -> String {
-    line(json!({
-        "type": "control_response",
-        "response": {"subtype": "error", "request_id": id, "error": error},
-    }))
-}
-
 /// A user message. Text alone is sent as a string. claude keeps `uuid`: it
 /// comes back on the `--replay-user-messages` echo and names the message's
 /// line in the session JSONL, and a uuid claude has seen is not run again.
@@ -124,10 +117,6 @@ pub fn user_message(content: &[Content], uuid: Option<&str>) -> String {
 /// `input`.
 pub fn permission_allow(input: Value) -> Value {
     json!({"behavior": "allow", "updatedInput": input})
-}
-
-pub fn permission_deny(message: &str) -> Value {
-    json!({"behavior": "deny", "message": message})
 }
 
 /// Whether a run's `result` says it was interrupted (`aborted_streaming`,

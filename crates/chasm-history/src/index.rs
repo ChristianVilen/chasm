@@ -503,11 +503,6 @@ impl Index {
         tx.commit()
     }
 
-    /// The adapter of a session's harness, for continuing it.
-    pub fn adapter_of(&self, harness: Harness) -> Option<&dyn Adapter> {
-        self.adapter(harness)
-    }
-
     /// Forgets `harness`'s session `native_id`, its files and messages;
     /// whether the index held it. Read again only if a sync finds its
     /// files again.
