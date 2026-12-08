@@ -8,7 +8,6 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,7 +18,7 @@ use chasm_protocol::{
     WorktreeStage,
 };
 use support::app::App;
-use support::live::Live;
+use support::live::{Live, link_script};
 
 /// Answers `gh api graphql`: the list query with `list.json`, pull
 /// request N with `pr-N.json`, else as GitHub does a missing one. Signed
@@ -60,11 +59,6 @@ fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-fn executable(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn pull(number: u64, head_owner: &str, head_ref: &str) -> String {
@@ -132,17 +126,21 @@ impl Fixture {
             .unwrap()
             .trim()
             .to_owned();
-        let rewrite = format!(
-            "-c url.{0}/.insteadOf=git@github.com: -c url.{0}/.insteadOf=https://github.com/",
-            forge.display()
-        );
-        executable(
+        // Shared by every test, so macOS assesses it once: the forge is
+        // read from beside the link.
+        link_script(
             &bin.join("git"),
             &format!(
-                "#!/bin/sh\ncase \" $* \" in *\" fetch \"*|*\" push \"*) exec '{real}' {rewrite} \"$@\";; esac\nexec '{real}' \"$@\"\n"
+                "#!/bin/sh\n\
+                 IFS= read -r forge < \"$0.forge\"\n\
+                 case \" $* \" in *\" fetch \"*|*\" push \"*) exec '{real}' \
+                 -c \"url.$forge/.insteadOf=git@github.com:\" \
+                 -c \"url.$forge/.insteadOf=https://github.com/\" \"$@\";; esac\n\
+                 exec '{real}' \"$@\"\n"
             ),
         );
-        executable(&dir.join("gh"), GH);
+        fs::write(bin.join("git.forge"), format!("{}\n", forge.display())).unwrap();
+        link_script(&dir.join("gh"), GH);
         fs::write(
             dir.join("list.json"),
             r#"{"data":{

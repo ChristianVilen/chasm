@@ -451,28 +451,36 @@ pub fn now_ns() -> u128 {
 }
 
 /// Makes `link` run `fake` with `dir_var` set to `dir`, through a wrapper
-/// beside `fake` that every test shares. macOS assesses each executable
-/// file the first time it runs, which takes seconds on a busy machine and
-/// queues behind every other assessment; a wrapper written for each test
-/// would be assessed in each. `link` is a hard link, so the wrapper finds
-/// `dir` beside the path it was started as even if that path is resolved.
+/// every test shares; see [`link_script`]. The wrapper finds `dir` in
+/// `<link>.dir`, beside the path it was started as.
 fn link_fake(link: &Path, dir_var: &str, dir: &Path, fake: &Path) {
     let script = format!(
         "#!/bin/sh\nIFS= read -r dir < \"$0.dir\"\n{dir_var}=\"$dir\" exec '{}' \"$@\"\n",
         fake.display()
     );
-    let mut name = fake.file_name().unwrap().to_owned();
-    name.push(".wrapper");
-    let wrapper = fake.with_file_name(name);
-    // Rewritten only when it changes: a new file is assessed again.
-    if fs::read_to_string(&wrapper).ok().as_deref() != Some(script.as_str()) {
-        let tmp = wrapper.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&tmp, &script).unwrap();
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::rename(&tmp, &wrapper).unwrap();
-    }
     let mut record = link.as_os_str().to_owned();
     record.push(".dir");
     fs::write(record, format!("{}\n", dir.display())).unwrap();
-    fs::hard_link(&wrapper, link).unwrap();
+    link_script(link, &script);
+}
+
+/// Makes `link` an executable running `script`, a hard link to one copy
+/// every test with the same script shares. macOS assesses each executable
+/// file the first time it runs, which takes seconds on a busy machine and
+/// queues behind every other assessment; a script written for each test
+/// would be assessed in each. A hard link keeps `$0` the test's own path
+/// even if the path is resolved, so the script can find files beside it.
+pub fn link_script(link: &Path, script: &str) {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    script.hash(&mut hasher);
+    let shared = scenario::fake_claude().with_file_name(format!("script-{:016x}", hasher.finish()));
+    // Written once: a new file is assessed again.
+    if !shared.exists() {
+        let tmp = shared.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&tmp, script).unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&tmp, &shared).unwrap();
+    }
+    fs::hard_link(&shared, link).unwrap();
 }
