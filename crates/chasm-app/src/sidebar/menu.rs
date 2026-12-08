@@ -52,6 +52,8 @@ pub enum Pick {
     /// Settles and closes what the project has live; see
     /// [`super::close`].
     CloseProject(ProjectId),
+    /// Gives the project to that profile.
+    MoveProject(ProjectId, String),
     /// Focus mode on that project, going to it; or, with none, off.
     Focus(Option<ProjectId>),
     /// Opens the Processes popover: the menu's worktree's, or every one.
@@ -642,21 +644,35 @@ pub enum FocusItem {
 }
 
 /// A project's menu: start an agent or a shell in its main worktree,
-/// list its removed worktrees, focus on it or show every project, and
-/// close it.
+/// list its removed worktrees, focus on it or show every project, move it
+/// to each profile of `moves` (ID and label), and close it.
 pub fn project_menu(
     id: &ProjectId,
     name: &str,
     closing: &super::close::Closing,
     can_act: bool,
     focus: FocusItem,
+    moves: &[(String, String)],
 ) -> Vec<MenuItem<Pick>> {
     let entry = |label: &'static str, detail: Option<String>, pick: Pick| match can_act {
         true => item(label, detail, Some(pick)),
         false => disabled(label, detail, pick),
     };
     let close = Pick::CloseProject(id.clone());
-    vec![
+    // chasmd says why it can't move, if it can't.
+    let mut move_items = Vec::new();
+    for (profile, label) in moves {
+        if move_items.is_empty() {
+            move_items.push(separator());
+        }
+        let pick = Pick::MoveProject(id.clone(), profile.clone());
+        let label = format!("Move to {label}");
+        move_items.push(match can_act {
+            true => item(label, None, Some(pick)),
+            false => disabled(label, Some("chasmd isn't available".into()), pick),
+        });
+    }
+    let mut items = vec![
         heading(name.to_owned()),
         entry("New agent", None, Pick::NewAgent(id.clone())),
         entry("New shell", None, Pick::NewShell(id.clone())),
@@ -691,7 +707,10 @@ pub fn project_menu(
             (true, None) => disabled("Close project", Some("nothing to close".into()), close),
             (true, Some(what)) => item("Close project", Some(what), Some(close)),
         },
-    ]
+    ];
+    // Before the close, below its separator.
+    items.splice(items.len() - 2..items.len() - 2, move_items);
+    items
 }
 
 /// What a snoozed session's time stands for: when it wakes, the day
@@ -1071,7 +1090,7 @@ pub(crate) mod tests {
         let id = ProjectId("p".into());
         let closing = super::super::close::Closing::default();
         let focus = |item| {
-            let items = project_menu(&id, "acme", &closing, true, item);
+            let items = project_menu(&id, "acme", &closing, true, item, &[]);
             (items.into_iter())
                 .find(|i| i.label.contains("project") && i.action.is_some())
                 .filter(|i| !i.label.starts_with("Close"))
@@ -1093,10 +1112,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_project_moves_to_each_other_profile_before_its_close() {
+        let id = ProjectId("p".into());
+        let closing = super::super::close::Closing::default();
+        let moves = [("work".to_owned(), "Work".to_owned())];
+        let items = project_menu(&id, "acme", &closing, true, FocusItem::Focus, &moves);
+        let labels: Vec<_> = items.iter().map(|i| i.label.to_string()).collect();
+        assert_eq!(
+            labels[labels.len() - 4..],
+            ["", "Move to Work", "", "Close project"]
+        );
+        let moving = items.iter().find(|i| i.label.as_ref() == "Move to Work");
+        assert_eq!(
+            moving.and_then(|i| i.action.clone()),
+            Some(Pick::MoveProject(id.clone(), "work".into()))
+        );
+        let offline = project_menu(&id, "acme", &closing, false, FocusItem::Focus, &moves);
+        assert!(
+            offline
+                .iter()
+                .any(|i| i.label.as_ref() == "Move to Work" && !i.enabled)
+        );
+    }
+
+    #[test]
     fn recently_removed_is_on_the_project_not_its_worktrees() {
         let id = ProjectId("p".into());
         let closing = super::super::close::Closing::default();
-        let project = |can_act| project_menu(&id, "acme", &closing, can_act, FocusItem::Focus);
+        let project = |can_act| project_menu(&id, "acme", &closing, can_act, FocusItem::Focus, &[]);
         assert_eq!(
             shown(&project(true)),
             [

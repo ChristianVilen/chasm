@@ -248,6 +248,20 @@ pub struct Shell {
     switching: Option<(ActionId, String)>,
     /// What to show once the window shows its profile.
     pending_jump: Option<profiles::PendingJump>,
+    /// The `MoveProjectProfile`s on their way, with what to say of each:
+    /// "acme to Work".
+    moving: HashMap<ActionId, String>,
+    /// An agent's start chasmd rejected for its place having no profile,
+    /// to ask the profile of in the next frame.
+    unplaced: Option<profiles::Unplaced>,
+    /// The `AssignPlaceProfile` on its way, and what goes again once done.
+    assigning: Option<(ActionId, profiles::Unplaced)>,
+    /// The place last given a profile here, whose start went again: a
+    /// rejection of it there isn't asked of again, once.
+    assigned: Option<String>,
+    /// The `NewSession` of `new_agent`, to start again once its place has
+    /// a profile.
+    new_agent_action: Option<Action>,
     /// The `Index` view arrived at least once.
     loaded: bool,
     /// The `Workspace` view arrived at least once.
@@ -585,6 +599,11 @@ impl Shell {
             switcher: None,
             switching: None,
             pending_jump: None,
+            moving: HashMap::new(),
+            unplaced: None,
+            assigning: None,
+            assigned: None,
+            new_agent_action: None,
             loaded: false,
             workspace_loaded: false,
             worktree: None,
@@ -731,7 +750,7 @@ impl Shell {
         self.refresh_switcher(cx);
         self.loaded = true;
         if let Some(open) = &self.history {
-            let model = self.model.clone();
+            let model = self.all.clone();
             open.view.update(cx, |view, cx| view.set_model(model, cx));
         }
         if current {
@@ -1192,6 +1211,9 @@ impl Shell {
     /// Selects `worktree`; it shows its active tab, and its project
     /// opens.
     fn select_worktree(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        if self.worktree_elsewhere(&worktree, cx) {
+            return;
+        }
         self.select_worktree_showing(worktree, None, cx);
     }
 
@@ -1669,7 +1691,7 @@ impl Shell {
             ask_approvals: false,
         };
         self.notice = None;
-        self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        self.start_agent(action, cx);
         cx.notify();
     }
 
@@ -1918,6 +1940,17 @@ impl Shell {
                     quiet: true,
                     ..
                 } => traversal::refused(&mut self.traversal),
+                Outcome::Rejected {
+                    reason: Rejection::ProfileRequired { path },
+                    unplaced: Some(action),
+                    ..
+                } if self.asks_place(&path) => {
+                    traversal::refused(&mut self.traversal);
+                    self.unplaced = Some(profiles::Unplaced::new(
+                        path,
+                        profiles::Retry::Layout(action),
+                    ));
+                }
                 Outcome::Rejected { reason, .. } => {
                     traversal::refused(&mut self.traversal);
                     self.notice =
@@ -1932,6 +1965,9 @@ impl Shell {
         self.send_layout(cx);
         if self.is_switch(acked.id) {
             self.switched(&acked.result, cx);
+            return;
+        }
+        if self.moved(acked, cx) || self.assigned_place(acked, cx) {
             return;
         }
         if self.ui_sent == Some(acked.id) {
@@ -2074,12 +2110,21 @@ impl Shell {
             return;
         }
         self.new_agent = None;
+        let action = self.new_agent_action.take();
         match &acked.result {
             ActResult::Done {
                 created: Some(Created::Session { session }),
                 ..
             } => self.show(Selection::Agent(*session), cx),
             ActResult::Done { .. } => {}
+            ActResult::Rejected {
+                reason: Rejection::ProfileRequired { path },
+            } if let Some(action) = action
+                && self.asks_place(path) =>
+            {
+                let retry = profiles::Retry::Act(Box::new(action));
+                self.unplaced = Some(profiles::Unplaced::new(path.clone(), retry));
+            }
             ActResult::Rejected { reason } => {
                 self.notice = Some(format!("No new agent: {}", describe(reason)));
             }
@@ -2703,6 +2748,7 @@ impl Shell {
     /// window.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.open_pending_sheet(window, cx);
+        self.ask_place(window, cx);
         self.sync_showing(cx);
         #[cfg(test)]
         tests::FRAMES.with(|n| n.set(n.get() + 1));

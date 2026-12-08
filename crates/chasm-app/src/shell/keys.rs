@@ -524,8 +524,9 @@ impl Shell {
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let restore = window.focused(cx);
         let hub = self.hub.clone();
-        let model = self.model.clone();
-        let entity = cx.new(|cx| SearchPalette::new(hub, model, window, cx));
+        let model = self.all.clone();
+        let profile = self.profile.clone().filter(|_| self.all.multi());
+        let entity = cx.new(|cx| SearchPalette::new(hub, model, profile, window, cx));
         let events = cx.subscribe(&entity, |this, _, event: &SearchEvent, cx| {
             let Some(open) = this.chooser.take() else {
                 return;
@@ -567,8 +568,9 @@ impl Shell {
             return window.focus(&handle, cx);
         }
         let hub = self.hub.clone();
-        let model = self.model.clone();
-        let view = cx.new(|cx| HistoryBrowser::new(hub, model, window, cx));
+        let model = self.all.clone();
+        let profile = self.profile.clone().filter(|_| self.all.multi());
+        let view = cx.new(|cx| HistoryBrowser::new(hub, model, profile, window, cx));
         let events = cx.subscribe(&view, |this, _, event: &HistoryEvent, cx| match event {
             HistoryEvent::Continue(hit) => this.continue_hit(hit, cx),
             HistoryEvent::Fork(hit) => this.fork_hit(hit, cx),
@@ -773,7 +775,7 @@ impl Shell {
             ask_approvals: false,
         };
         self.notice = None;
-        self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        self.start_agent(action, cx);
         cx.notify();
     }
 
@@ -790,11 +792,14 @@ impl Shell {
         if gone {
             return self.hint("The directory this session ran in is gone.", cx);
         }
-        let fallback = self.selected_worktree().or_else(|| {
-            let target = self.model.new_agent_target(None)?;
+        // The profile shown's worktree runs no other profile's session.
+        let elsewhere = self.all.multi()
+            && (hit.profile.as_ref()).is_some_and(|p| Some(p) != self.profile.as_ref());
+        let fallback = self.selected_worktree().filter(|_| !elsewhere).or_else(|| {
+            let target = self.model.new_agent_target(None).filter(|_| !elsewhere)?;
             self.model.worktree_at(&target.cwd)
         });
-        match search::continuation(&self.model, hit, fallback) {
+        match search::continuation(&self.all, hit, fallback) {
             Err(why) => self.hint(why, cx),
             Ok(Continue::Show(session)) => self.show(Selection::Agent(session), cx),
             Ok(Continue::Claude { native_id, cwd }) => {
@@ -809,7 +814,7 @@ impl Shell {
                     ask_approvals: false,
                 };
                 self.notice = None;
-                self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+                self.start_agent(action, cx);
                 cx.notify();
             }
             Ok(Continue::Command { worktree: None, .. }) => {

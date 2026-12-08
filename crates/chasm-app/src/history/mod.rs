@@ -225,6 +225,10 @@ pub struct HistoryBrowser {
     /// after it asks for too.
     asked: Option<(String, HistoryFilter)>,
     /// The query and filter of the rows shown.
+    /// The profile whose sessions it lists; `None` without profiles.
+    profile: Option<String>,
+    /// It lists every profile's sessions.
+    everywhere: bool,
     shown: Option<(String, HistoryFilter)>,
     indexing: bool,
     error: Option<String>,
@@ -279,9 +283,12 @@ impl Focusable for HistoryBrowser {
 }
 
 impl HistoryBrowser {
+    /// History over `model`, every profile's rows, listing `profile`'s
+    /// sessions until told to list every profile's.
     pub fn new(
         hub: Entity<SyncHub>,
         model: Rc<SidebarModel>,
+        profile: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -289,7 +296,7 @@ impl HistoryBrowser {
             this.fetched(fetched, cx)
         });
         let fetch: FetchFn = Box::new(move |what, cx| hub.update(cx, |hub, _| hub.fetch(what)));
-        let mut this = Self::with_fetch(fetch, model, window, cx);
+        let mut this = Self::with_fetch(fetch, model, profile, window, cx);
         this._fetched = Some(fetched);
         this
     }
@@ -299,6 +306,7 @@ impl HistoryBrowser {
     fn with_fetch(
         fetch: FetchFn,
         model: Rc<SidebarModel>,
+        profile: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -342,6 +350,8 @@ impl HistoryBrowser {
             more_failed: None,
             asked: None,
             shown: None,
+            profile,
+            everywhere: false,
             indexing: false,
             error: None,
             answered: false,
@@ -361,6 +371,40 @@ impl HistoryBrowser {
         };
         this.ask(cx);
         this
+    }
+
+    /// Whether a project of `profile` is listed: the profile shown's and
+    /// those of none always, the others' while every profile's are.
+    fn lists(&self, profile: Option<&str>) -> bool {
+        self.everywhere
+            || profile.is_none()
+            || self.profile.is_none()
+            || profile == self.profile.as_deref()
+    }
+
+    /// Lists every profile's sessions, or the shown profile's again: a
+    /// project filter of a profile no longer listed goes.
+    fn set_everywhere(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.everywhere = on;
+        self.drop_unlisted_place();
+        self.ask(cx);
+        cx.notify();
+    }
+
+    /// Drops the project filter if its project is of a profile not listed,
+    /// as one moved; `true` if it did.
+    fn drop_unlisted_place(&mut self) -> bool {
+        let Place::Project(id) = &self.filters.place else {
+            return false;
+        };
+        let owner = (self.model.projects.iter())
+            .find(|p| p.id == *id)
+            .and_then(|p| p.profile.clone());
+        if self.lists(owner.as_deref()) {
+            return false;
+        }
+        self.filters.place = Place::Any;
+        true
     }
 
     /// Where the keys go when History takes them: the query.
@@ -387,7 +431,7 @@ impl HistoryBrowser {
         let rescoped =
             self.filters.request(&self.model, now).scope != self.filters.request(&model, now).scope;
         self.model = model;
-        if rescoped {
+        if self.drop_unlisted_place() || rescoped {
             self.ask(cx);
         } else if self.group == Group::Project {
             self.arrange();
@@ -401,11 +445,11 @@ impl HistoryBrowser {
         self.refresh = None;
         self.more = None;
         self.forgotten.clear();
-        let asked = (
-            self.query.read(cx).text().to_owned(),
-            self.filters
-                .request(&self.model, crate::sidebar::local_now()),
-        );
+        let mut filter = self
+            .filters
+            .request(&self.model, crate::sidebar::local_now());
+        filter.profile = self.profile.clone().filter(|_| !self.everywhere);
+        let asked = (self.query.read(cx).text().to_owned(), filter);
         self.asked = Some(asked.clone());
         let req = FetchReq::BrowseHistory {
             query: asked.0,
@@ -1109,7 +1153,15 @@ impl HistoryBrowser {
                             })
                             .when(hit.session.is_some(), |d| {
                                 d.child("·").child(div().flex_none().child("in Chasm"))
-                            }),
+                            })
+                            .when_some(
+                                crate::switcher::mark(
+                                    &self.model,
+                                    self.profile.as_deref(),
+                                    hit.profile.as_deref(),
+                                ),
+                                |d, mark| d.child("·").child(mark),
+                            ),
                     )
                     .children(snippet.map(|s| {
                         line(div())
@@ -1150,9 +1202,8 @@ impl HistoryBrowser {
                 .into(),
             Menu::Place => std::iter::once(Place::Any)
                 .chain(
-                    self.model
-                        .projects
-                        .iter()
+                    (self.model.projects.iter())
+                        .filter(|p| self.lists(p.profile.as_deref()))
                         .map(|p| Place::Project(p.id.clone())),
                 )
                 .chain([Place::Other])
@@ -1360,6 +1411,19 @@ impl HistoryBrowser {
                         cx,
                     ))
                     .child(self.chip(Menu::Kind, f.kind.label().into(), f.kind != Kind::Any, cx))
+                    .children(self.profile.is_some().then(|| {
+                        let this = cx.entity().downgrade();
+                        crate::switcher::all_profiles_toggle(
+                            "history-all-profiles",
+                            self.everywhere,
+                            move |window, cx| {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.keep_keys(window, cx);
+                                    this.set_everywhere(!this.everywhere, cx);
+                                });
+                            },
+                        )
+                    }))
                     .when(f.count() > 0, |d| {
                         d.child(
                             div()
@@ -1982,6 +2046,15 @@ mod tests {
     type Sent = Rc<RefCell<Vec<(FetchId, FetchReq)>>>;
 
     fn mount(cx: &mut TestAppContext) -> (Entity<HistoryBrowser>, Sent, &mut VisualTestContext) {
+        mount_in(cx, None)
+    }
+
+    /// History listing `profile`'s sessions.
+    fn mount_in<'a>(
+        cx: &'a mut TestAppContext,
+        profile: Option<&str>,
+    ) -> (Entity<HistoryBrowser>, Sent, &'a mut VisualTestContext) {
+        let profile = profile.map(str::to_owned);
         let sent: Sent = Rc::default();
         let log = sent.clone();
         let (view, cx) = cx.add_window_view(move |window, cx| {
@@ -1991,7 +2064,7 @@ mod tests {
                 log.push((id, what));
                 id
             });
-            HistoryBrowser::with_fetch(fetch, Rc::default(), window, cx)
+            HistoryBrowser::with_fetch(fetch, Rc::default(), profile, window, cx)
         });
         (view, sent, cx)
     }
@@ -2074,6 +2147,20 @@ mod tests {
             text: text.into(),
             tool: None,
         }
+    }
+
+    #[gpui::test]
+    fn it_lists_the_profile_shown_s_sessions_until_told_every_profile_s(cx: &mut TestAppContext) {
+        let (view, sent, cx) = mount_in(cx, Some("home"));
+        let profile = |sent: &Sent| match sent.borrow().last() {
+            Some((_, FetchReq::BrowseHistory { filter, .. })) => filter.profile.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(profile(&sent), Some("home".into()));
+        view.update(cx, |view, cx| view.set_everywhere(true, cx));
+        assert_eq!(profile(&sent), None);
+        view.update(cx, |view, cx| view.set_everywhere(false, cx));
+        assert_eq!(profile(&sent), Some("home".into()));
     }
 
     #[gpui::test]
@@ -2407,7 +2494,8 @@ mod tests {
                 log.push((id, what));
                 id
             });
-            let view = cx.new(|cx| HistoryBrowser::with_fetch(fetch, Rc::default(), window, cx));
+            let view =
+                cx.new(|cx| HistoryBrowser::with_fetch(fetch, Rc::default(), None, window, cx));
             host.history = Some(view.clone());
             cx.notify();
             view

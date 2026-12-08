@@ -445,6 +445,9 @@ pub enum Outcome {
         quiet: bool,
         /// What the action was to bring into view, if anything.
         shows: Option<Selection>,
+        /// The action, when chasmd rejected it for its place having no
+        /// profile: it can go again once one is chosen.
+        unplaced: Option<Box<LayoutAction>>,
     },
 }
 
@@ -663,6 +666,8 @@ impl LayoutOps {
                 reason: reason.clone(),
                 quiet: selects(&sent.action) || sent.pinned.is_some(),
                 shows: sent.shows,
+                unplaced: matches!(reason, Rejection::ProfileRequired { .. })
+                    .then(|| Box::new(sent.action.clone())),
             }),
         }
     }
@@ -1035,6 +1040,7 @@ mod tests {
                 },
                 quiet: true,
                 shows: None,
+                unplaced: None,
             })
         );
         // Not one of these.
@@ -1061,6 +1067,7 @@ mod tests {
                 reason: Rejection::NotFound {},
                 quiet: false,
                 shows: Some(Selection::Agent(id::<_>(7))),
+                unplaced: None,
             })
         );
     }

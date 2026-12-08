@@ -783,7 +783,7 @@ pub(crate) mod tests {
         })
     }
 
-    fn of(profile: &str, row: Row) -> Row {
+    pub(crate) fn of(profile: &str, row: Row) -> Row {
         match row {
             Row::Project(p) => Row::Project(ProjectRow {
                 profile: Some(profile.into()),
@@ -797,7 +797,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn profile_row(id: &str, label: &str) -> ProfileRow {
+    pub(crate) fn profile_row(id: &str, label: &str) -> ProfileRow {
         ProfileRow {
             id: id.into(),
             label: label.into(),

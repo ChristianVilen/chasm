@@ -199,8 +199,13 @@ type FetchFn = Box<dyn Fn(FetchReq, &mut App) -> FetchId>;
 
 pub struct SearchPalette {
     fetch: FetchFn,
-    /// Where each hit ran, worked out from the sidebar when it opened.
+    /// Where each hit ran, worked out from the sidebar's rows of every
+    /// profile when it opened.
     model: Rc<SidebarModel>,
+    /// The profile whose sessions it searches; `None` without profiles.
+    profile: Option<String>,
+    /// It searches every profile's sessions.
+    everywhere: bool,
     query: Entity<Editor>,
     /// The search whose answer shows next.
     req: Option<FetchId>,
@@ -238,6 +243,7 @@ impl SearchPalette {
     pub fn new(
         hub: Entity<SyncHub>,
         model: Rc<SidebarModel>,
+        profile: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -259,6 +265,8 @@ impl SearchPalette {
         let mut this = Self {
             fetch: Box::new(move |what, cx| hub.update(cx, |hub, _| hub.fetch(what))),
             model,
+            profile,
+            everywhere: false,
             query,
             req: None,
             hits: Vec::new(),
@@ -280,6 +288,17 @@ impl SearchPalette {
         this
     }
 
+    /// What the empty query says it searches.
+    fn placeholder(&self) -> SharedString {
+        let shown = (self.profile.as_deref())
+            .filter(|_| !self.everywhere)
+            .and_then(|p| self.model.profile(p));
+        match shown {
+            Some(p) => format!("Search {}'s past sessions", p.label).into(),
+            None => "Search every agent's past sessions".into(),
+        }
+    }
+
     /// Searches for the query as it is now.
     fn search(&mut self, cx: &mut Context<Self>) {
         self.ask(cx);
@@ -294,7 +313,7 @@ impl SearchPalette {
         let query = self.query.read(cx).text().to_owned();
         self.req = Some((self.fetch)(
             FetchReq::SearchHistory {
-                profile: None,
+                profile: self.profile.clone().filter(|_| !self.everywhere),
                 query,
                 limit: LIMIT,
             },
@@ -496,7 +515,15 @@ impl SearchPalette {
                             })
                             .when(hit.session.is_some(), |d| {
                                 d.child("·").child(div().flex_none().child("in Chasm"))
-                            }),
+                            })
+                            .when_some(
+                                crate::switcher::mark(
+                                    &self.model,
+                                    self.profile.as_deref(),
+                                    hit.profile.as_deref(),
+                                ),
+                                |d, mark| d.child("·").child(mark),
+                            ),
                     )
                     .children(snippet.map(|s| {
                         line(div())
@@ -641,10 +668,26 @@ impl Render for SearchPalette {
                                                 .left_0()
                                                 .ty(style::ty::TITLE)
                                                 .text_color(style::faint())
-                                                .child("Search every agent's past sessions"),
+                                                .child(self.placeholder()),
                                         )
                                     }),
-                            ),
+                            )
+                            .children(self.profile.is_some().then(|| {
+                                let this = cx.entity().downgrade();
+                                crate::switcher::all_profiles_toggle(
+                                    "search-all-profiles",
+                                    self.everywhere,
+                                    move |window, cx| {
+                                        let _ = this.update(cx, |this, cx| {
+                                            let query = this.query.read(cx).focus_handle(cx);
+                                            window.focus(&query, cx);
+                                            this.everywhere = !this.everywhere;
+                                            this.search(cx);
+                                            cx.notify();
+                                        });
+                                    },
+                                )
+                            })),
                     )
                     .child(
                         div()

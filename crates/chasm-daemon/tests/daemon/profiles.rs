@@ -401,3 +401,45 @@ fn rows_of_an_unset_profile_are_hidden() {
         }
     );
 }
+
+/// A Claude session chasm never ran goes on in the profile whose files
+/// hold it, not in the profile of the directory it resumes in.
+#[test]
+fn a_resumed_session_keeps_the_profile_holding_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let cwd = base.join("code/app");
+    fs::create_dir_all(&cwd).unwrap();
+    let live = Live::with_config(&[&script()], &[], &config(&base));
+    let sid = "0a6f3c1e-7b2d-4c58-9e41-2f8d6b1a9c30";
+    let dir = base.join(".claude-work/projects/-w");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{sid}.jsonl")), claude_line(sid)).unwrap();
+    let index = live.env.paths.data_dir.join("history.sqlite");
+    support::wait_until("the session indexed as work's", || {
+        rusqlite::Connection::open_with_flags(&index, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|db| {
+                db.query_row(
+                    "SELECT profile_id FROM sessions WHERE native_id = ?1",
+                    [sid],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+            })
+            .is_ok_and(|p| p.as_deref() == Some("work"))
+    });
+    let mut app = App::with_kind(&live, ClientKind::Ctl);
+    let session = match app.act(Action::NewSession {
+        cwd: cwd.to_str().unwrap().into(),
+        harness: chasm_model::Harness::Claude,
+        resume: Some(sid.into()),
+        fork: false,
+        ask_approvals: false,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    assert_eq!(session_profile(&live, &session.to_string()), "work");
+}

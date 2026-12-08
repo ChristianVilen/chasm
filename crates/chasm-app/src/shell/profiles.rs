@@ -5,7 +5,8 @@
 use std::rc::Rc;
 
 use chasm_model::ActionId;
-use chasm_protocol::{ActResult, Action, ProjectId};
+use chasm_protocol::layout::LayoutAction;
+use chasm_protocol::{ActResult, Action, ProjectId, WorktreeRef};
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window, px};
 
 use super::Shell;
@@ -14,6 +15,7 @@ use crate::prefix::Held;
 use crate::sidebar::SidebarModel;
 use crate::sidebar::traversal;
 use crate::switcher::{self, ButtonState, Switcher, SwitcherEvent};
+use crate::sync::Acked;
 use crate::titlebar;
 use crate::workspace::Selection;
 
@@ -22,14 +24,47 @@ pub(super) struct OpenSwitcher {
     pub view: Entity<Switcher>,
     /// What had the keys before it opened.
     restore: Option<FocusHandle>,
+    /// The start it asks the profile of the place of, instead of the
+    /// profile to show.
+    asking: Option<Unplaced>,
     _events: Subscription,
 }
 
-/// An agent or shell of another profile, shown once the window shows
-/// that profile.
+/// A start chasmd rejected as its place, a directory outside every
+/// profile's roots, has no profile.
+pub(super) struct Unplaced {
+    path: String,
+    retry: Retry,
+    /// The profile chosen for it, once chosen.
+    chosen: Option<String>,
+}
+
+impl Unplaced {
+    pub fn new(path: String, retry: Retry) -> Self {
+        Self {
+            path,
+            retry,
+            chosen: None,
+        }
+    }
+}
+
+/// What starts again once the place has a profile.
+pub(super) enum Retry {
+    Act(Box<Action>),
+    Layout(Box<LayoutAction>),
+}
+
+/// An agent, shell or worktree of another profile, shown once the
+/// window shows that profile.
 pub(super) struct PendingJump {
     profile: String,
-    selection: Selection,
+    target: Jump,
+}
+
+enum Jump {
+    Show(Selection),
+    Worktree(WorktreeRef),
 }
 
 impl Shell {
@@ -72,6 +107,9 @@ impl Shell {
     /// a sheet, the chooser, the popup or a rename, which have the keys.
     pub(super) fn toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.switcher.take() {
+            if let Some(asking) = open.asking {
+                self.notice = Some(nothing_started(&asking.path));
+            }
             self.restore_after_switcher(open.restore);
             cx.notify();
             return;
@@ -94,6 +132,16 @@ impl Shell {
         self.menu = None;
         self.close_processes(cx);
         self.refocus = None;
+        self.open_switcher(active, None, window, cx);
+    }
+
+    fn open_switcher(
+        &mut self,
+        active: String,
+        asking: Option<Unplaced>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let restore = window.focused(cx);
         let left = px(if self.fullscreen {
             titlebar::PLAIN_INSET
@@ -101,12 +149,13 @@ impl Shell {
             titlebar::LIGHTS_INSET
         });
         let entries = switcher::entries(&self.all);
-        let view = cx.new(|cx| Switcher::new(entries, &active, left, window, cx));
+        let path = asking.as_ref().map(|a| a.path.as_str());
+        let view = cx.new(|cx| Switcher::new(entries, &active, path, left, window, cx));
         let events = cx.subscribe_in(
             &view,
             window,
             |this, _, event: &SwitcherEvent, window, cx| {
-                let Some(open) = this.switcher.take() else {
+                let Some(mut open) = this.switcher.take() else {
                     return;
                 };
                 // The key that ended it is still down: its repeats aren't for
@@ -115,15 +164,23 @@ impl Shell {
                 if let Some(key) = key {
                     this.prefix.held = Some(Held::new(key, window.modifiers()));
                 }
-                match event {
-                    SwitcherEvent::Chose(profile, _)
+                match (event, open.asking.take()) {
+                    (SwitcherEvent::Chose(profile, _), Some(asking)) => {
+                        this.restore_after_switcher(open.restore);
+                        this.assign_place(profile.clone(), asking, cx);
+                    }
+                    (SwitcherEvent::Dismissed(_), Some(asking)) => {
+                        this.restore_after_switcher(open.restore);
+                        this.notice = Some(nothing_started(&asking.path));
+                    }
+                    (SwitcherEvent::Chose(profile, _), None)
                         if this.target_profile() != Some(profile.as_str()) =>
                     {
                         this.pending_jump = None;
                         this.switch_profile(profile, cx);
                         this.focus_selected = true;
                     }
-                    SwitcherEvent::Chose(..) | SwitcherEvent::Dismissed(_) => {
+                    (SwitcherEvent::Chose(..) | SwitcherEvent::Dismissed(_), None) => {
                         this.restore_after_switcher(open.restore)
                     }
                 }
@@ -133,6 +190,7 @@ impl Shell {
         self.switcher = Some(OpenSwitcher {
             view,
             restore,
+            asking,
             _events: events,
         });
         cx.notify();
@@ -200,15 +258,36 @@ impl Shell {
         let Some(profile) = self.all.profile_of(selection) else {
             return false;
         };
-        if self.profile.as_deref() == Some(profile) && !self.switch_pending() {
+        self.jump_to(profile.to_owned(), Jump::Show(selection), cx)
+    }
+
+    /// Selects `worktree` once its profile shows, if it is another
+    /// profile's project's; `false` if it is the profile shown's.
+    pub(super) fn worktree_elsewhere(
+        &mut self,
+        worktree: &WorktreeRef,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.pending_jump = None;
+        if self.model.scope.is_none() {
             return false;
         }
-        let profile = profile.to_owned();
+        let Some(profile) = self.all.worktree_profile(worktree) else {
+            return false;
+        };
+        self.jump_to(profile.to_owned(), Jump::Worktree(worktree.clone()), cx)
+    }
+
+    fn jump_to(&mut self, profile: String, target: Jump, cx: &mut Context<Self>) -> bool {
+        if self.profile.as_ref() == Some(&profile) && !self.switch_pending() {
+            return false;
+        }
         self.traversal = None;
         // Back to the profile shown, a switch away on its way, is a switch
-        // too: its `Workspace` comes after the other's.
-        if self.switch_profile(&profile, cx) {
-            self.pending_jump = Some(PendingJump { profile, selection });
+        // too: its `Workspace` comes after the other's. One to it on its
+        // way shows it as well.
+        if self.target_profile() == Some(profile.as_str()) || self.switch_profile(&profile, cx) {
+            self.pending_jump = Some(PendingJump { profile, target });
         }
         true
     }
@@ -226,7 +305,19 @@ impl Shell {
             return;
         };
         // What went or settled meanwhile isn't shown.
-        let there = match jump.selection {
+        let selection = match jump.target {
+            Jump::Worktree(worktree) => {
+                let there = (self.model.projects.iter())
+                    .filter(|p| p.id == worktree.project)
+                    .any(|p| p.worktrees.iter().any(|w| w.path == worktree.path));
+                return match there {
+                    true => self.select_worktree_showing(worktree, None, cx),
+                    false => self.hint("That worktree is gone", cx),
+                };
+            }
+            Jump::Show(selection) => selection,
+        };
+        let there = match selection {
             Selection::Agent(id) => self.model.agent(id).is_some_and(|a| !a.settled()),
             Selection::Terminal(id) => self.model.shell(id).is_some(),
         };
@@ -234,8 +325,147 @@ impl Shell {
             return self.hint("That agent or shell is gone", cx);
         }
         let cursor = self.traversal.take();
-        self.show(jump.selection, cx);
+        self.show(selection, cx);
         self.traversal = cursor;
+    }
+
+    /// Gives `project` to `profile`: its next agents and shells use that
+    /// profile's accounts, and it lists there. Its sessions keep theirs.
+    pub(super) fn move_project(
+        &mut self,
+        project: ProjectId,
+        profile: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; the project can't move now.", cx);
+        }
+        let name = (self.all.projects.iter())
+            .find(|p| p.id == project)
+            .map_or_else(|| "the project".to_owned(), |p| p.name.clone());
+        let label = self
+            .all
+            .profile(&profile)
+            .map_or_else(|| profile.clone(), |p| p.label.clone());
+        let action = Action::MoveProjectProfile { project, profile };
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.moving.insert(id, format!("{name} to {label}"));
+    }
+
+    /// Takes chasmd's answer to the move on its way; `false` if `acked`
+    /// is another's.
+    pub(super) fn moved(&mut self, acked: &Acked, cx: &mut Context<Self>) -> bool {
+        let Some(what) = self.moving.remove(&acked.id) else {
+            return false;
+        };
+        match &acked.result {
+            ActResult::Rejected { reason } => {
+                self.notice = Some(format!("Couldn't move {what}: {}", describe(reason)));
+                cx.notify();
+            }
+            _ => self.hint(format!("Moved {what}"), cx),
+        }
+        true
+    }
+
+    /// Whether to ask which profile's a place outside every root is, for
+    /// a start chasmd rejected there: not with fewer than two profiles,
+    /// nor again for the place just given one.
+    pub(super) fn asks_place(&mut self, path: &str) -> bool {
+        if self.assigned.as_deref() == Some(path) {
+            self.assigned = None;
+            return false;
+        }
+        self.all.multi()
+    }
+
+    /// Asks which profile's the place of the start rejected for having
+    /// none is, once nothing else has the keys; or says why it didn't
+    /// start, if something does.
+    pub(super) fn ask_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(unplaced) = self.unplaced.take() else {
+            return;
+        };
+        let active = self.profile.clone().filter(|_| self.all.multi());
+        let busy = self.assigning.is_some()
+            || self.sheet.is_some()
+            || self.chooser.is_some()
+            || self.popup.is_some()
+            || self.renaming.is_some()
+            || self.switcher.is_some()
+            || self.switch_pending();
+        let Some(active) = active.filter(|_| !busy) else {
+            self.notice = Some(nothing_started(&unplaced.path));
+            return cx.notify();
+        };
+        self.cancel_prefix(window, cx);
+        self.menu = None;
+        self.close_processes(cx);
+        self.refocus = None;
+        self.open_switcher(active, Some(unplaced), window, cx);
+    }
+
+    /// Starts the agent of `action`, a `NewSession`, the new one shown
+    /// once chasmd has it.
+    pub(super) fn start_agent(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.new_agent_action = Some(action.clone());
+        self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+    }
+
+    /// Gives the place of `unplaced` to `profile`, to start it again.
+    fn assign_place(&mut self, profile: String, mut unplaced: Unplaced, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; nothing can start now.", cx);
+        }
+        unplaced.chosen = Some(profile.clone());
+        let action = Action::AssignPlaceProfile {
+            path: unplaced.path.clone(),
+            profile,
+        };
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.assigning = Some((id, unplaced));
+    }
+
+    /// Takes chasmd's answer to the `AssignPlaceProfile` on its way,
+    /// starting again what waited on it; `false` if `acked` is another's.
+    pub(super) fn assigned_place(&mut self, acked: &Acked, cx: &mut Context<Self>) -> bool {
+        if self
+            .assigning
+            .as_ref()
+            .is_none_or(|(id, _)| *id != acked.id)
+        {
+            return false;
+        }
+        let Some((_, unplaced)) = self.assigning.take() else {
+            return false;
+        };
+        if let ActResult::Rejected { reason } = &acked.result {
+            self.notice = Some(format!(
+                "Couldn't choose a profile for {}: {}",
+                crate::paths::tilde(&unplaced.path),
+                describe(reason)
+            ));
+            cx.notify();
+            return true;
+        }
+        self.assigned = Some(unplaced.path);
+        match unplaced.retry {
+            Retry::Act(action) if self.new_agent.is_none() => self.start_agent(*action, cx),
+            Retry::Act(_) => self.hint("The profile is chosen; start the agent again.", cx),
+            Retry::Layout(action) => {
+                // In another profile's project now, shown once that shows.
+                let worktree = match &*action {
+                    LayoutAction::Place { target, .. } => Some(target.worktree.clone()),
+                    _ => None,
+                };
+                self.layout(*action, cx);
+                if let (Some(worktree), Some(chosen)) = (worktree, unplaced.chosen) {
+                    self.jump_to(chosen, Jump::Worktree(worktree), cx);
+                }
+            }
+        }
+        cx.notify();
+        true
     }
 
     /// The window shows another profile: what showed of the last one goes.
@@ -250,6 +480,9 @@ impl Shell {
         self.restore = None;
         self.notice = None;
         self.pending_insert = None;
+        // What waits on a place's profile was the last profile's to start.
+        self.unplaced = None;
+        self.assigning = None;
         // chasmd's switch, from elsewhere too: the last profile's
         // selections on their way aren't this one's.
         self.ops.supersede_selections();
@@ -275,4 +508,12 @@ impl Shell {
         open.view
             .update(cx, |view, cx| view.set_entries(entries, cx));
     }
+}
+
+/// Why nothing started at `path`, whose profile wasn't chosen.
+fn nothing_started(path: &str) -> String {
+    format!(
+        "Nothing started: {} has no profile yet",
+        crate::paths::tilde(path)
+    )
 }

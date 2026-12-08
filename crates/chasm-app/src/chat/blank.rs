@@ -213,6 +213,29 @@ impl ChatView {
         )
     }
 
+    /// Says the session runs with another profile's accounts than its
+    /// project's, which a message resumes it with.
+    pub(super) fn other_account_banner(&self) -> Option<AnyElement> {
+        let facts = self.facts.as_ref()?;
+        let (mine, project, owner) = facts.other_account.as_ref()?;
+        let text = match facts.blank {
+            true => format!(
+                "This session is {mine}'s, in {project}, a {owner} project, so it's listed in \
+                 {mine}. It starts with {mine}'s accounts."
+            ),
+            false => format!(
+                "This session ran with {mine}'s accounts in {project}, a {owner} project, so \
+                 it's listed in {mine}. Sending a message resumes it with {mine}'s accounts."
+            ),
+        };
+        Some(
+            note_row()
+                .border_b_1()
+                .child(div().flex_1().min_w_0().child(SharedString::from(text)))
+                .into_any_element(),
+        )
+    }
+
     /// The session's facts while it never ran, shows nothing and holds no
     /// prompt, so its form shows.
     fn blank_facts(&self, cx: &App) -> Option<&Facts> {

@@ -1213,7 +1213,10 @@ impl Render for ChatView {
             .flex_col()
             .key_context(find::CHAT_CONTEXT)
             .on_action(cx.listener(Self::open_find))
-            .children(self.unavailable_banner(cx))
+            .children(
+                self.unavailable_banner(cx)
+                    .or_else(|| self.other_account_banner()),
+            )
             .child(div().flex_1().min_h_0().child(body))
             .children(self.setup_card(cx));
         // Of no height, right above the composer.
@@ -1341,6 +1344,7 @@ pub(crate) mod tests {
                     recall: Vec::new(),
                     blank: false,
                     harnesses: Vec::new(),
+                    other_account: None,
                     last_harness: None,
                     project: None,
                     project_name: None,
@@ -2864,6 +2868,7 @@ pub(crate) mod tests {
                 recall: Vec::new(),
                 blank: false,
                 harnesses: Vec::new(),
+                other_account: None,
                 last_harness: None,
                 project: None,
                 project_name: None,

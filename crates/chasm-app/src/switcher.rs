@@ -92,6 +92,16 @@ impl SwitcherState {
         }
     }
 
+    /// None of `len` rows current, `highlighted`'s highlighted.
+    pub fn asking(len: usize, highlighted: usize) -> Self {
+        let len = len.max(1);
+        Self {
+            len,
+            active: len,
+            highlighted: highlighted % len,
+        }
+    }
+
     pub fn next(&mut self) {
         self.highlighted = (self.highlighted + 1) % self.len;
     }
@@ -122,12 +132,18 @@ pub struct Switcher {
     state: SwitcherState,
     /// Its left edge: the profile button's.
     left: Pixels,
+    /// The directory it chooses a profile for, `~` for the home
+    /// directory, rather than the profile to show.
+    asking: Option<String>,
 }
 
 impl Switcher {
+    /// The menu with `active`'s row current; or, `asking` for a
+    /// directory, with none current and `active`'s highlighted.
     pub fn new(
         entries: Vec<Entry>,
         active: &str,
+        asking: Option<&str>,
         left: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -135,11 +151,16 @@ impl Switcher {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let at = entries.iter().position(|e| e.id == active).unwrap_or(0);
+        let state = match asking {
+            Some(_) => SwitcherState::asking(entries.len(), at),
+            None => SwitcherState::new(entries.len(), at),
+        };
         Self {
             focus,
-            state: SwitcherState::new(entries.len(), at),
+            state,
             entries,
             left,
+            asking: asking.map(tilde),
         }
     }
 
@@ -158,7 +179,10 @@ impl Switcher {
         let id = |at: usize| self.entries.get(at).map(|e| e.id.clone());
         let (active, highlighted) = (id(self.state.active), id(self.state.highlighted));
         let at = |id: Option<String>| entries.iter().position(|e| Some(&e.id) == id.as_ref());
-        let mut state = SwitcherState::new(entries.len(), at(active).unwrap_or(0));
+        let mut state = match self.asking {
+            Some(_) => SwitcherState::asking(entries.len(), 0),
+            None => SwitcherState::new(entries.len(), at(active).unwrap_or(0)),
+        };
         if let Some(h) = at(highlighted) {
             state.hover(h);
         }
@@ -195,7 +219,9 @@ impl Switcher {
     fn row(&self, at: usize, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
         let current = at == self.state.active;
         let highlighted = at == self.state.highlighted;
-        let count = if entry.needs > 0 {
+        let count = if self.asking.is_some() {
+            div()
+        } else if entry.needs > 0 {
             div()
                 .flex()
                 .items_center()
@@ -319,6 +345,31 @@ impl Render for Switcher {
                     .rounded(style::radius::R9)
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(self.asking.as_ref().map(|path| {
+                        div()
+                            .px(style::r(13.))
+                            .pt(style::r(10.))
+                            .pb(style::r(4.))
+                            .flex()
+                            .flex_col()
+                            .gap(style::r(2.))
+                            .child(
+                                div()
+                                    .ty(style::ty::LABEL)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(style::text())
+                                    .child("Which profile's accounts?"),
+                            )
+                            .child(
+                                div()
+                                    .ty(style::ty::CAPTION)
+                                    .text_color(style::faint())
+                                    .child(SharedString::from(format!(
+                                        "No profile's directories hold {path}. Agents and \
+                                         shells there will use the profile you choose."
+                                    ))),
+                            )
+                    }))
                     .child(
                         div()
                             .id("profile-rows")
@@ -459,6 +510,57 @@ pub fn button(
         })
 }
 
+/// The dot and label of `profile`, for a row of a profile other than
+/// the one `shown`; `None` for the shown profile's, an unknown one's, or
+/// with fewer than two profiles.
+pub fn mark(all: &SidebarModel, shown: Option<&str>, profile: Option<&str>) -> Option<Div> {
+    let profile = all
+        .profile(profile?)
+        .filter(|p| all.multi() && Some(p.id.as_str()) != shown)?;
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::r(4.))
+            .child(dot(color(&profile.color), 6.))
+            .child(SharedString::from(profile.label.clone())),
+    )
+}
+
+/// The toggle that adds the other profiles' rows to a list of the shown
+/// profile's, accented while on.
+pub fn all_profiles_toggle(
+    id: &'static str,
+    on: bool,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(style::r(24.))
+        .px(style::r(8.))
+        .flex()
+        .items_center()
+        .rounded(style::radius::R6)
+        .border_1()
+        .ty(style::ty::LABEL)
+        .cursor_pointer()
+        .when(on, |d| {
+            d.bg(style::alpha(style::accent(), 0.14))
+                .border_color(style::alpha(style::accent(), 0.4))
+                .text_color(style::accent())
+        })
+        .when(!on, |d| {
+            d.border_color(style::border())
+                .text_color(style::muted())
+                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
+        .child("All profiles")
+}
+
 fn dot(color: Rgba, size: f32) -> Div {
     div()
         .flex_none()
@@ -494,6 +596,15 @@ fn color(hex: &str) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_marks_none_current() {
+        let mut s = SwitcherState::asking(3, 1);
+        assert_eq!((s.active, s.highlighted), (3, 1));
+        s.next();
+        s.next();
+        assert_eq!(s.highlighted, 0);
+    }
 
     #[test]
     fn the_next_profile_is_highlighted_first_and_moves_wrap() {

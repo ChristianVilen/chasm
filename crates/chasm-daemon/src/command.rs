@@ -679,8 +679,8 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             fork,
             ..
         } => {
-            // An agent's session chasm ran goes on in the profile whose
-            // files hold it; any other starts in its directory's.
+            // An agent's session goes on in the profile whose files hold
+            // it, as known; any other starts in its directory's.
             let known = match resume {
                 Some(native) => crate::profile::of_native(shared, *harness, native)
                     .transpose()

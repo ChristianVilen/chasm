@@ -69,12 +69,18 @@ impl Shell {
                     _ if here || can_act => menu::FocusItem::Focus,
                     _ => menu::FocusItem::Unavailable,
                 };
+                // Every other profile, with two or more.
+                let moves: Vec<_> = (self.all.profiles.iter())
+                    .filter(|p| self.all.multi() && group.profile.as_ref() != Some(&p.id))
+                    .map(|p| (p.id.clone(), p.label.clone()))
+                    .collect();
                 Some(menu::project_menu(
                     id,
                     &group.name,
                     &closing,
                     can_act,
                     focus,
+                    &moves,
                 ))
             }
             MenuTarget::Elsewhere(project) => {
@@ -161,6 +167,9 @@ impl Shell {
                         }
                         menu::Pick::CloseProject(project) => {
                             this.close_project(project, window, cx)
+                        }
+                        menu::Pick::MoveProject(project, profile) => {
+                            this.move_project(project, profile, cx)
                         }
                         menu::Pick::Focus(Some(project)) => this.focus_on(project, cx),
                         menu::Pick::Focus(None) => this.set_focused(false, cx),

@@ -29,8 +29,12 @@ pub(super) struct Facts {
     pub run_approvals: Option<ApprovalMode>,
     /// Its first run hasn't started, so its harness can still change.
     pub blank: bool,
-    /// Whether chasmd can start each harness's agents.
+    /// Whether chasmd can start each harness's agents in its profile.
     pub harnesses: Vec<HarnessRow>,
+    /// When it runs with another profile's accounts than its project's:
+    /// its profile's label, the project's name and the project's
+    /// profile's label.
+    pub other_account: Option<(String, String, String)>,
     /// The harness its project's last new session ran.
     pub last_harness: Option<Harness>,
     pub project: Option<ProjectId>,
@@ -51,13 +55,20 @@ impl Facts {
             _ => None,
         })?;
         let mut daemon = Vec::new();
+        let mut profiles = Vec::new();
         let mut project = None;
         let mut worktree: Option<(WorktreeRef, Option<String>)> = None;
         let mut setup = None;
         for row in rows.values() {
             match row {
                 Row::WorktreeOp(op) if op.session == Some(session) => setup = Some(op.clone()),
-                Row::Daemon(d) => daemon = d.harnesses.clone(),
+                Row::Daemon(d) => {
+                    // Its profile's, which can turn one off.
+                    daemon = (d.profiles.iter())
+                        .find(|p| p.id == s.profile)
+                        .map_or_else(|| d.harnesses.clone(), |p| p.harnesses.clone());
+                    profiles = d.profiles.clone();
+                }
                 Row::Project(p) if Some(&p.id) == s.project.as_ref() => project = Some(p),
                 Row::Worktree(w)
                     if Some(&w.project) == s.project.as_ref()
@@ -89,6 +100,16 @@ impl Facts {
             })
             .collect();
         others.sort_by(|a, b| b.cmp(a));
+        let label = |id: &str| {
+            (profiles.iter())
+                .find(|p| p.id == id)
+                .map_or_else(|| id.to_owned(), |p| p.label.clone())
+        };
+        let other_account = project
+            .filter(|_| profiles.len() > 1 && !s.profile.is_empty())
+            .and_then(|p| Some((p, p.profile.as_deref()?)))
+            .filter(|(_, owner)| *owner != s.profile)
+            .map(|(p, owner)| (label(&s.profile), p.name.clone(), label(owner)));
         let recall = std::iter::once(session)
             .chain(others.into_iter().map(|(_, id)| id))
             .collect();
@@ -103,6 +124,7 @@ impl Facts {
             run_approvals: s.run_approvals,
             blank: s.status == SessionStatus::New {},
             harnesses: daemon,
+            other_account,
             last_harness: project.and_then(|p| p.last_harness),
             project: s.project.clone(),
             project_name: project.map(|p| p.name.clone()),
@@ -123,5 +145,71 @@ impl Facts {
     /// Why its own harness can't run now, and the fix.
     pub fn unavailable(&self) -> Option<(String, String)> {
         crate::harness::unavailable(self.harness, &self.availability(self.harness))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::{DaemonPhase, DaemonRow, HarnessRow};
+
+    use super::*;
+    use crate::sidebar::model::tests::{of, profile_row, project, session};
+
+    fn facts(rows: Vec<Row>, profiles: Vec<chasm_protocol::ProfileRow>) -> Facts {
+        let mut rows: HashMap<Key, Row> = rows.into_iter().map(|r| (r.key(), r)).collect();
+        let daemon = Row::Daemon(DaemonRow {
+            profiles,
+            phase: DaemonPhase::Ready {},
+            harnesses: Vec::new(),
+            usage: Vec::new(),
+            plugin_problem: None,
+        });
+        rows.insert(daemon.key(), daemon);
+        let Some(Row::Session(s)) = rows.values().find(|r| matches!(r, Row::Session(_))) else {
+            panic!("no session");
+        };
+        Facts::of(&rows, s.id).unwrap()
+    }
+
+    #[test]
+    fn a_session_of_another_profile_than_its_project_says_so() {
+        let rows = || {
+            vec![
+                of("work", project("p", "acme", "/a")),
+                of("home", session(1, "/a", Some("p"), SessionStatus::Idle {})),
+            ]
+        };
+        let two = vec![profile_row("home", "Home"), profile_row("work", "Work")];
+        assert_eq!(
+            facts(rows(), two.clone()).other_account,
+            Some(("Home".into(), "acme".into(), "Work".into()))
+        );
+        // Its own project's, or with one profile, it's nothing to say.
+        let mine = vec![
+            of("home", project("p", "acme", "/a")),
+            of("home", session(1, "/a", Some("p"), SessionStatus::Idle {})),
+        ];
+        assert_eq!(facts(mine, two).other_account, None);
+        assert_eq!(
+            facts(rows(), vec![profile_row("home", "Home")]).other_account,
+            None
+        );
+    }
+
+    #[test]
+    fn a_session_s_harnesses_are_its_profile_s() {
+        let mut work = profile_row("work", "Work");
+        work.harnesses = vec![HarnessRow {
+            harness: Harness::Claude,
+            availability: Availability::Unavailable {
+                reason: "turned off".into(),
+            },
+        }];
+        let rows = || vec![of("work", session(1, "/a", None, SessionStatus::Idle {}))];
+        let f = facts(rows(), vec![profile_row("home", "Home"), work.clone()]);
+        assert!(f.unavailable().is_some());
+        let rows = vec![of("home", session(1, "/a", None, SessionStatus::Idle {}))];
+        let f = facts(rows, vec![profile_row("home", "Home"), work]);
+        assert!(f.unavailable().is_none());
     }
 }

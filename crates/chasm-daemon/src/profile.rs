@@ -204,11 +204,33 @@ pub(crate) fn of_session_now(shared: &crate::Shared, session: &str) -> Result<Pr
     of_session(&shared.db(), &config, session)
 }
 
-/// The profile of the chasm session that ran `harness`'s own session
-/// `native`, whose files hold it; `None` for one chasm never ran.
+/// The profile whose files hold `harness`'s own session `native`: the
+/// one of the chasm session that ran it, else the one the history index
+/// found it in, if still configured; `None` when neither is known.
 pub(crate) fn of_native(
     shared: &crate::Shared,
     harness: chasm_model::Harness,
+    native: &str,
+) -> Result<Option<Profile>, String> {
+    match ran_by_chasm(shared, harness, native)? {
+        Some(profile) => Ok(Some(profile)),
+        None => Ok(indexed(shared, harness, native)),
+    }
+}
+
+/// The profile the history index found `harness`'s session `native` in.
+/// The index is a cache: one unreadable, or naming a profile no longer
+/// configured, knows nothing.
+fn indexed(shared: &crate::Shared, harness: Harness, native: &str) -> Option<Profile> {
+    let path = shared.paths.data_dir.join(chasm_history::index::INDEX_FILE);
+    let searcher = chasm_history::index::Searcher::open(&path).ok()?;
+    let id = searcher.session(harness, native).ok()??.profile?;
+    Profile::resolve(&shared.settings.config(), &id).ok()
+}
+
+fn ran_by_chasm(
+    shared: &crate::Shared,
+    harness: Harness,
     native: &str,
 ) -> Result<Option<Profile>, String> {
     let session: Option<String> = shared

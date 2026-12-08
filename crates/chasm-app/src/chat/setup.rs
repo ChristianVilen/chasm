@@ -445,6 +445,7 @@ mod tests {
                 recall: Vec::new(),
                 blank: false,
                 harnesses: Vec::new(),
+                other_account: None,
                 last_harness: None,
                 project: None,
                 project_name: None,
