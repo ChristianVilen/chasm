@@ -20,7 +20,7 @@ use crate::actions::draft::describe;
 use crate::fmt::{bytes, plural};
 use crate::icons::{Icon, icon};
 use crate::new_worktree::modal_shadow;
-use crate::remove_worktree::{Look, button, checking, fetch_error};
+use crate::sheet::{Look, button, checking, fetch_error};
 use crate::sidebar::now_ms;
 use crate::style;
 use crate::style::Typed as _;

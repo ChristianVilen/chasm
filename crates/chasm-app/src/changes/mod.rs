@@ -50,7 +50,7 @@ use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use crate::actions::Actions;
 use crate::chat::diff::{self, Prepared};
 use crate::fmt::plural;
-use crate::remove_worktree::fetch_error;
+use crate::sheet::fetch_error;
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, SyncHub};

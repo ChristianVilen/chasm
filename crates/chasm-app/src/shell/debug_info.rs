@@ -31,10 +31,7 @@ impl Shell {
             }
             Ok(_) => self.hint("chasmd answered something else.", cx),
             Err(e) => self.hint(
-                format!(
-                    "Can't copy debug info: {}",
-                    crate::remove_worktree::fetch_error(e)
-                ),
+                format!("Can't copy debug info: {}", crate::sheet::fetch_error(e)),
                 cx,
             ),
         }

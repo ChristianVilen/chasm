@@ -12,9 +12,7 @@ use gpui::{
 use crate::actions::draft::describe;
 use crate::fmt::plural;
 use crate::icons::Icon;
-use crate::remove_worktree::{
-    Look, block, button, checking, fetch_error, line, note, sheet, title,
-};
+use crate::sheet::{Look, block, button, checking, fetch_error, line, note, sheet, title};
 use crate::sidebar::tilde;
 use crate::style;
 use crate::style::Typed as _;

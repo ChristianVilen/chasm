@@ -20,6 +20,7 @@ mod remove_worktree;
 mod resources;
 mod rewind;
 mod search;
+mod sheet;
 mod shell;
 mod sidebar;
 mod status_bar;

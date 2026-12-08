@@ -13,7 +13,7 @@ use gpui::{
 use crate::actions::draft::describe;
 use crate::fmt::plural;
 use crate::icons::Icon;
-use crate::remove_worktree::{
+use crate::sheet::{
     Look, block, button, checkbox, checking, fetch_error, line, note, sheet, title,
 };
 use crate::style;
