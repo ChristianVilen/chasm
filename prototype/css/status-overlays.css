@@ -16,7 +16,7 @@ body.offline #composer textarea { pointer-events: none; }
 .status button { color: var(--faint); height: 18px; padding: 0 7px; border-radius: 4px; } .status button:hover { color: var(--text); background: var(--hover); }
 
 /* Overlays */
-.scrim { position: fixed; inset: 0; background: rgba(5,6,8,.58); display: none; align-items: flex-start; justify-content: center; padding-top: 13vh; }
+.scrim { position: fixed; inset: 0; z-index: 15; background: rgba(5,6,8,.58); display: none; align-items: flex-start; justify-content: center; padding-top: 13vh; }
 .scrim.on { display: flex; }
 .modal { width: 520px; max-width: calc(100vw - 48px); background: var(--panel); border: 1px solid var(--edge); border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 0 0 1px rgba(0,0,0,.55), 0 28px 70px rgba(0,0,0,.6); }
 .modal h2 { margin: 0 0 2px; font-size: 14px; font-weight: 600; color: var(--strong); }
