@@ -827,7 +827,7 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
         eprintln!("chasmd: rewind {action}: its step has no plan");
         return;
     };
-    let (files, undo) = match restore_files(shared, &step, plan.after_run) {
+    let (files, undo) = match restore_retrying(shared, &step, plan.after_run) {
         Ok(paths) => (RewoundFiles::Restored { paths }, Some(step.keep.as_str())),
         Err(Unrestored::AsWere(message)) => {
             eprintln!(
@@ -904,8 +904,14 @@ fn undo_ref(session: &str, action: ActionId) -> String {
 /// Puts the files of a rewind's `step` back once run `run`, which it
 /// stopped, has ended with nothing left of it, and if no other session
 /// works there now; returns how many paths changed: those from the files
-/// it found first to the checkpoint.
-fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unrestored> {
+/// it found first to the checkpoint. Sets `changing` once it starts
+/// changing the files, the index or the refs.
+fn restore_files(
+    shared: &Shared,
+    step: &Step,
+    run: RunSeq,
+    changing: &mut bool,
+) -> Result<u32, Unrestored> {
     let unfinished = |e: String| {
         Unrestored::Unfinished(format!(
             "{e}; the files the rewind found are kept in {}",
@@ -944,6 +950,7 @@ fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unres
         // An attempt cut short may have changed the files: they go back
         // to the copy, or the step would wait on a checkpoint that won't
         // come back.
+        *changing = found.is_some();
         return Err(match &found {
             Some(found) => match checkpoint::put_back(&tools, &step.top, found) {
                 Ok(()) => Unrestored::AsWere(format!("{gone}; the files are as they were")),
@@ -962,6 +969,7 @@ fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unres
                 .paths
         }
     };
+    *changing = true;
     match checkpoint::restore(&tools, &step.top, &target, &step.keep, now_ms()) {
         Ok(_) => {}
         Err(e @ Unavailable::Unfinished { .. }) => {
@@ -973,6 +981,40 @@ fn restore_files(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unres
     }
     crate::kill_point("rewind-restored");
     Ok(paths.len() as u32)
+}
+
+/// How long to wait before each further try of a rewind's files whose git
+/// was cut short from outside.
+const RETRY_AFTER: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
+
+/// [`restore_files`], tried again after each of [`RETRY_AFTER`] while it
+/// failed before changing anything, at a git cut short from outside:
+/// killed by a signal, or not started for want of processes or memory.
+/// Up to there it changes neither the files, the index nor the refs, so
+/// a try can run again as it was. A git that failed of itself would fail
+/// again, and a failure once the files were being changed is left as it
+/// is.
+fn restore_retrying(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Unrestored> {
+    let mut waits = RETRY_AFTER.into_iter();
+    loop {
+        let mut changing = false;
+        chasm_worktree::git_cut_short();
+        let restored = restore_files(shared, step, run, &mut changing);
+        let Err(Unrestored::AsWere(message) | Unrestored::Unfinished(message)) = &restored else {
+            return restored;
+        };
+        if changing || !chasm_worktree::git_cut_short() {
+            return restored;
+        }
+        let Some(wait) = waits.next() else {
+            return restored;
+        };
+        eprintln!(
+            "chasmd: session {}: rewind {}: {message}; git was cut short, trying again in {wait:?}",
+            step.session, step.action
+        );
+        std::thread::sleep(wait);
+    }
 }
 
 /// Why a rewind's files weren't put back.

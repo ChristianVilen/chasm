@@ -22,7 +22,7 @@ use chasm_protocol::{
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use chasm_shim_protocol as shim;
 use support::app::App;
-use support::live::{Live, now_ns};
+use support::live::{Live, link_script, now_ns};
 use support::wait_until;
 
 const INIT: &str =
@@ -2318,6 +2318,97 @@ fn a_rewind_cut_short_putting_files_back_finishes_on_restart() {
     assert_eq!(user_texts(&r.live.timeline(&r.id)), ["first"]);
     // The rewind was acknowledged, and is again.
     assert_eq!(r.app.act_as(rewind, action), done(None));
+}
+
+/// A rewind whose git is killed from outside tries its files again at
+/// once, rather than leaving them for the next start or taking the files
+/// as they were for its outcome.
+#[test]
+fn a_rewind_whose_git_is_killed_tries_its_files_again() {
+    let r = git_fails_once_in_a_rewind("kill");
+    assert!(
+        r.live.log().contains("git was cut short, trying again"),
+        "{}",
+        r.live.log()
+    );
+    assert_eq!(
+        r.rewound(),
+        [(
+            "second".to_owned(),
+            chasm_model::RewoundFiles::Restored { paths: 1 }
+        )]
+    );
+    assert_eq!(r.notes(), "first");
+}
+
+/// A rewind whose git fails of itself isn't tried again: it would fail
+/// the same way.
+#[test]
+fn a_rewind_whose_git_fails_is_not_tried_again() {
+    let r = git_fails_once_in_a_rewind("fail");
+    assert!(!r.live.log().contains("trying again"), "{}", r.live.log());
+    let rewound = r.rewound();
+    assert!(
+        matches!(&rewound[..], [(prompt, chasm_model::RewoundFiles::Failed { message })]
+            if prompt == "second" && message.contains("fatal: unreadable")),
+        "{rewound:?}"
+    );
+    assert_eq!(r.notes(), "third");
+}
+
+/// A rewind of the second of three turns, its files put back by a chasmd
+/// started again whose git, reading a commit the first time, does as
+/// `how` says: is killed by SIGKILL, or fails saying why. Returns once the
+/// rewind has finished.
+fn git_fails_once_in_a_rewind(how: &str) -> Rewinding {
+    let bin = tempfile::tempdir().unwrap();
+    let real = String::from_utf8(
+        std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    link_script(
+        &bin.path().join("git"),
+        &format!(
+            "#!/bin/sh\n\
+             once=\"$(dirname \"$0\")/once\"\n\
+             case \" $* \" in *\" show -s \"*)\n\
+             if how=\"$(cat \"$once\" 2>/dev/null)\" && rm \"$once\" 2>/dev/null; then\n\
+             [ \"$how\" = kill ] && kill -9 $$\n\
+             echo 'fatal: unreadable' >&2; exit 128\n\
+             fi;;\n\
+             esac\n\
+             exec '{}' \"$@\"\n",
+            real.trim()
+        ),
+    );
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let path: &'static str = path.leak();
+    // Stopped before the files went back, so its next start puts them.
+    let mut r = Rewinding::new(
+        three_turns,
+        &[("CHASM_TEST_KILL_AT", "rewind-files"), ("PATH", path)],
+    );
+    let rewind = chasm_client::new_action_id();
+    r.app.client.act_with_id(
+        rewind,
+        Action::Rewind {
+            session: r.session,
+            to: r.prompt("second"),
+            files: true,
+        },
+    );
+    r.restart_with(|_| fs::write(bin.path().join("once"), how).unwrap());
+    wait_until("the rewind to finish", || r.steps() == 0);
+    assert!(!bin.path().join("once").exists(), "git didn't fail");
+    r
 }
 
 /// A rewind cut short once its files were back, before it was recorded,

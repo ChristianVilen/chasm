@@ -660,8 +660,10 @@ pub fn delete(tools: &Tools, dir: &Path, refs: &[String]) -> Result<(), String> 
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child =
-        chasm_core::spawn::spawn(&mut cmd).map_err(|e| format!("cannot run git: {e}"))?;
+    let mut child = chasm_core::spawn::spawn(&mut cmd).map_err(|e| {
+        git::not_started(&e);
+        format!("cannot run git: {e}")
+    })?;
     let mut input = Vec::new();
     for reference in refs {
         // An empty old value would demand the ref be missing; none
@@ -680,6 +682,7 @@ pub fn delete(tools: &Tools, dir: &Path, refs: &[String]) -> Result<(), String> 
     let out = child
         .wait_with_output()
         .map_err(|e| format!("cannot run git: {e}"))?;
+    git::ended(out.status);
     if out.status.success() {
         Ok(())
     } else {

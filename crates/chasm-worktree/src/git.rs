@@ -1,11 +1,13 @@
 //! git as the lifecycle runs it: in an explicit directory, with the tools'
 //! environment, output captured.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
+use std::io;
 use std::os::fd::RawFd;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, ExitStatus, Output};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -149,8 +151,38 @@ where
     }
 }
 
+thread_local! {
+    /// Whether the last git this thread ran was cut short.
+    static CUT_SHORT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the last git command this thread ran was cut short from
+/// outside, rather than ending of itself: killed by a signal, or not
+/// started for want of processes or memory. Run again, it may well
+/// succeed; a git that exited with an error would fail the same way.
+/// Reading it forgets it, so a caller that runs no git sees `false`.
+pub fn take_cut_short() -> bool {
+    CUT_SHORT.take()
+}
+
+/// Notes that a git couldn't start, for [`take_cut_short`].
+pub(crate) fn not_started(e: &io::Error) {
+    let short = matches!(e.raw_os_error(), Some(libc::EAGAIN | libc::ENOMEM));
+    CUT_SHORT.set(short);
+}
+
+/// Notes how a git ended, for [`take_cut_short`].
+pub(crate) fn ended(status: ExitStatus) {
+    CUT_SHORT.set(status.signal().is_some());
+}
+
 fn output(cmd: &mut Command) -> Result<Output, String> {
-    chasm_core::spawn::output(cmd).map_err(|e| format!("cannot run {}: {e}", describe(cmd)))
+    let output = chasm_core::spawn::output(cmd).map_err(|e| {
+        not_started(&e);
+        format!("cannot run {}: {e}", describe(cmd))
+    })?;
+    ended(output.status);
+    Ok(output)
 }
 
 /// [`output`], git stopped at `deadline` if given.
@@ -158,9 +190,15 @@ fn output_by(cmd: &mut Command, deadline: Option<Instant>) -> Result<Output, Str
     let Some(deadline) = deadline else {
         return output(cmd);
     };
-    chasm_catalog::proc::output_by(cmd, deadline)
-        .map_err(|e| format!("cannot run {}: {e}", describe(cmd)))?
-        .ok_or_else(|| format!("{} took too long", describe(cmd)))
+    let output = chasm_catalog::proc::output_by(cmd, deadline).map_err(|e| {
+        not_started(&e);
+        format!("cannot run {}: {e}", describe(cmd))
+    })?;
+    // Stopped at the caller's deadline, it would be again.
+    CUT_SHORT.set(false);
+    let output = output.ok_or_else(|| format!("{} took too long", describe(cmd)))?;
+    ended(output.status);
+    Ok(output)
 }
 
 fn failed(cmd: &Command, output: &Output) -> String {
@@ -264,5 +302,30 @@ mod tests {
         git.stdin.take().unwrap().write_all(b"x").unwrap();
         assert!(git.wait().unwrap().success());
         taker.try_lock().unwrap();
+    }
+
+    /// A git killed by a signal was cut short; one that failed of itself,
+    /// saying why, was not, nor one that succeeded after it.
+    #[test]
+    fn only_a_git_killed_from_outside_was_cut_short() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let killed = tmp.path().join("killed");
+        std::fs::write(&killed, "#!/bin/sh\nkill -9 $$\n").unwrap();
+        std::fs::set_permissions(&killed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut tools = Tools::inherit();
+        tools.git = killed;
+        let e = run(&tools, tmp.path(), ["status"]).unwrap_err();
+        assert!(take_cut_short(), "{e}");
+        assert!(!take_cut_short(), "read once");
+        assert!(run(&tools, tmp.path(), ["status"]).is_err());
+        let real = Tools::inherit();
+        run(&real, tmp.path(), ["--version"]).unwrap();
+        assert!(!take_cut_short());
+
+        assert!(run(&tools, tmp.path(), ["status"]).is_err());
+        let e = run(&real, tmp.path(), ["rev-parse", "--verify", "nothing"]).unwrap_err();
+        assert!(e.contains("fatal"), "{e}");
+        assert!(!take_cut_short(), "{e}");
     }
 }
