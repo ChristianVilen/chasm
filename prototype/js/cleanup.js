@@ -185,10 +185,10 @@ function renderClean() {
   for (const [g, label] of CL_GROUPS) {
     const ws = by[g]; if (!ws.length) continue;
     const fold = g === 'other' || g === 'held', open = !fold || C.open[g], selable = ws.filter(w => groupOf(w) !== 'held' && !R);
-    const allOn = selable.length && selable.every(w => C.sel[w.id]);
+    const nOn = selable.filter(w => C.sel[w.id]).length, allOn = selable.length && nOn === selable.length;
     const gmb = ws.reduce((n, w) => n + sizeOf(w).mb, 0);
     const hint = g === 'other' ? (open ? '' : 'not checked until you unfold it') : g === 'held' ? 'remove these one at a time, after a look' : '';
-    const lead = fold ? `<span class="gc">${chev(open)}</span>` : selable.length ? `<label class="cbx"><input type="checkbox" data-clg="${g}" ${allOn ? 'checked' : ''}></label>` : '<span></span>';
+    const lead = fold ? `<span class="gc">${chev(open)}</span>` : selable.length ? `<label class="cbx"><input type="checkbox" data-clg="${g}" ${allOn ? 'checked' : ''} ${nOn && !allOn ? 'data-mixed="1"' : ''}></label>` : '<span></span>';
     list += `<div class="clg ${fold ? 'fold' : ''}" ${fold ? `data-cl="fold" data-v="${g}"` : ''}>${lead}`
       + `<span class="gt">${label}${ws.length > 1 ? `<span class="cn">${ws.length}</span>` : ''}${hint ? `<span class="gh">${hint}</span>` : ''}</span>`
       + `<span class="gs">${fold || ws.length < 2 ? '' : ws.every(w => C.chk[w.id]) ? gb(gmb) : '…'}</span></div>`;
@@ -204,6 +204,8 @@ function renderClean() {
   const sc = $('clBody').querySelector('.cllist')?.scrollTop || 0;
   $('clBody').innerHTML = head + sum + cols + `<div class="aulist cllist">${list}</div>` + foot;
   $('clBody').querySelector('.cllist').scrollTop = sc;
+  // a group with some rows selected shows a dash; clicking it selects the rest
+  $('clBody').querySelectorAll('[data-mixed]').forEach(x => x.indeterminate = true);
 }
 function clRow(w, g) {
   const C = S.cl, c = CLEAN[w.id] || {}, z = sizeOf(w), R = C.run && C.run.rows, r = R && R[w.id], held = g === 'held', other = g === 'other';

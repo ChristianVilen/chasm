@@ -35,8 +35,8 @@
 .clr .cz { color: var(--strong); }
 .clr .hold, .clr .gone { display: flex; align-items: flex-start; gap: 6px; color: var(--wait); } .clr .hold .mi, .clr .gone .mi { flex: none; margin-top: 2px; }
 .clr .cb { display: flex; justify-content: flex-start; }
-/* the branch toggle only matters on rows that will go */
-.clr:not(.on):not(.held) .cb { opacity: .35; } .clr:not(.on) .cb:hover, .clr .cb:focus-within { opacity: 1; }
+/* the branch toggle only matters on rows that will go, so unselected rows leave it out */
+.clr:not(.on):not(.held) .cb { visibility: hidden; }
 .cbx.sm { font-size: 11.5px; gap: 6px; color: var(--muted); } .cbx input:disabled { opacity: .4; cursor: default; }
 .btn.sm { height: 22px; padding: 0 8px; font-size: 11.5px; }
 .clr .clst { display: flex; color: var(--done); }
@@ -75,3 +75,6 @@
 .undo.nt .t { white-space: normal; line-height: 1.4; }
 .clr .gone { color: var(--fail); }
 .rmd .d.warn { display: flex; gap: 7px; align-items: flex-start; color: var(--wait); } .rmd .d.warn .mi { flex: none; margin-top: 3px; }
+
+/* a group with only some rows selected */
+.cbx input:indeterminate { border-color: var(--accent); background-color: var(--accent); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%230e1014' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M2.5 5h5'/%3E%3C/svg%3E"); }
