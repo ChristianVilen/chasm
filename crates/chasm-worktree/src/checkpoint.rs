@@ -89,6 +89,19 @@ pub fn top(tools: &Tools, dir: &Path) -> Result<Option<PathBuf>, String> {
     git::text(tools, dir, ["rev-parse", "--show-toplevel"]).map(|t| Some(PathBuf::from(t)))
 }
 
+/// Copies an index with its modification time. git trusts an entry whose
+/// file's size and mtime match it only if the index was written after
+/// that mtime; a copy written now would vouch for a file changed in the
+/// same instant as the index, at the same size.
+fn copy_keeping_mtime(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::copy(from, to)?;
+    let modified = fs::metadata(from)?.modified()?;
+    fs::File::options()
+        .write(true)
+        .open(to)?
+        .set_modified(modified)
+}
+
 /// A copy of a worktree's index, to write trees through without touching
 /// the index itself.
 pub(crate) struct Scratch {
@@ -108,8 +121,8 @@ impl Scratch {
         } else {
             top.join(real)
         };
-        match fs::copy(&real, &index) {
-            Ok(_) => {}
+        match copy_keeping_mtime(&real, &index) {
+            Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("cannot copy {}: {e}", real.display())),
         }
