@@ -87,8 +87,12 @@ fn diff_stat(
     let base = base(tools, worktree, main, deadline)?;
     let live = Live::new(tools, &worktree.path, &[], deadline)?;
     // A checkout that never finished, or was made with `--no-checkout`,
-    // lacks every file of its HEAD; that is no change the branch made.
-    if live.unpopulated {
+    // lacks every file of its HEAD; that is no change the branch made. An
+    // empty index is a checkout's only when HEAD has files.
+    if live.unpopulated
+        && git(tools, &worktree.path, &["ls-tree", "HEAD"], &[], deadline)
+            .is_ok_and(|files| !files.is_empty())
+    {
         return Err("the worktree isn't checked out".into());
     }
     let numstat = git(
@@ -155,7 +159,8 @@ pub(crate) fn base(
 pub(crate) struct Live {
     scratch: tempfile::TempDir,
     index: std::path::PathBuf,
-    /// The worktree's own index had no entries, or there was none.
+    /// The worktree's own index had no entries, or there was none: so
+    /// for a HEAD with files, the worktree isn't checked out.
     pub(crate) unpopulated: bool,
 }
 
