@@ -49,8 +49,10 @@ pub(super) struct PillText {
     pub note: Option<String>,
 }
 
+/// A setting pill's chevron, and its gap, in design px.
+const SETTING_CHEVRON: f32 = 5. + 10.;
 /// The pills' sides, chevron and gap, in design px.
-const SETTING_CHROME: f32 = 6. + 6. + 5. + 10.;
+const SETTING_CHROME: f32 = 6. + 6. + SETTING_CHEVRON;
 /// The model pill's sides, less its negative margin, mark and gap.
 const MODEL_CHROME: f32 = 6. + 6. - 6. + 14. + 5.;
 /// The model pill's chevron, and its gap, when it opens a menu.
@@ -160,7 +162,7 @@ impl ChatView {
         // them, has neither bars nor a chevron.
         let effort_chrome = match self.efforts(cx) {
             Some(e) => SETTING_CHROME + super::settings::effort_bars_width(e.len()),
-            None => SETTING_CHROME - MODEL_MENU,
+            None => SETTING_CHROME - SETTING_CHEVRON,
         };
         // Each with the step that shortens it and the one that hides it.
         let settings = [

@@ -4,9 +4,6 @@
 use super::*;
 
 impl ChangesView {
-    /// The diff: one list of every file shown, the file whose rows are at
-    /// the top held above them in the one scroll. Long lines scroll
-    /// sideways under a wheel moving more across than down.
     /// Settles side by side and wrapping for the frame, from the width
     /// the diff had at the last one, before anything is drawn by them.
     pub(super) fn settle_layout(&mut self, window: &mut Window) {
@@ -37,6 +34,9 @@ impl ChangesView {
         }
     }
 
+    /// The diff: one list of every file shown, the file whose rows are at
+    /// the top held above them in the one scroll. Long lines scroll
+    /// sideways under a wheel moving more across than down.
     pub(super) fn diff_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.viewing.is_some() {
             return self.viewing_view(cx);

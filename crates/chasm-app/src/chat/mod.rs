@@ -510,12 +510,12 @@ impl ChatView {
         self.selection.focus_handle(cx).is_focused(window) || self.find_focused(window, cx)
     }
 
-    /// Changes what the chat lets the user do. The transcript stays as it
-    /// is; a composer that stops being typed into has its draft saved now.
     pub fn mode(&self) -> Mode {
         self.mode
     }
 
+    /// Changes what the chat lets the user do. The transcript stays as it
+    /// is; a composer that stops being typed into has its draft saved now.
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.mode == mode {
             return;

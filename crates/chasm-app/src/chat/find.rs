@@ -98,11 +98,11 @@ impl Hit {
     }
 }
 
-/// The searchable text of a row: each paragraph's text under its body
-/// slot (0 or 1, the row's two selection bodies) and number.
 /// A match in a row's paragraph: its slot, number and range.
 type ParaMatch = (usize, usize, Range<usize>);
 
+/// The searchable text of a row: each paragraph's text under its body
+/// slot (0 or 1, the row's two selection bodies) and number.
 #[derive(Default)]
 struct RowText {
     paras: Vec<(usize, usize, String)>,

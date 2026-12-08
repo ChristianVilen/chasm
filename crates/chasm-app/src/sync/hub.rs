@@ -426,8 +426,6 @@ impl SyncHub {
         &self.asked
     }
 
-    /// Tells chasmd a window became active, so it can refresh what it
-    /// reads from elsewhere.
     /// Has chasmd sample `worktrees`, or every worktree if `all`, often
     /// while `owner`'s views show them, and the ports of Chasm's jobs if
     /// they show `ports`; what every owner asks is merged.
@@ -458,6 +456,8 @@ impl SyncHub {
         self.client.showing(showing);
     }
 
+    /// Tells chasmd a window became active, so it can refresh what it
+    /// reads from elsewhere.
     pub fn focused(&mut self) {
         self.client.focused();
     }

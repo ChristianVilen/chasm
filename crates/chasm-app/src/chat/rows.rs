@@ -886,7 +886,7 @@ impl ChatView {
         let actions = match rewind {
             Rewind::None => None,
             // As tall as the action, which shows only under the pointer.
-            Rewind::Room => Some(div().h(px(20.)).into_any_element()),
+            Rewind::Room => Some(div().h(style::r(REPLY_ACTIONS_H)).into_any_element()),
             Rewind::To(to) => Some(self.rewind_action(to, full, cx)),
         };
         div()
@@ -955,8 +955,8 @@ impl ChatView {
             .flex()
             .items_center()
             .gap(style::space::S5)
-            .h(px(20.))
-            .px(px(7.))
+            .h(style::r(REPLY_ACTIONS_H))
+            .px(style::r(7.))
             .rounded(style::radius::R5)
             .ty(style::ty::CAPTION)
             .text_color(style::muted())
@@ -1310,7 +1310,7 @@ impl ChatView {
     }
 
     /// What can be done with a complete reply of the main conversation, in
-    /// a row of buttons 20 high:
+    /// a row of buttons [`REPLY_ACTIONS_H`] high, scaled with the text:
     /// fork the session from it, where the agent can continue from there.
     fn reply_actions(&self, item: &Item, me: &WeakEntity<ChatView>) -> Option<Div> {
         let ItemBody::AssistantText {

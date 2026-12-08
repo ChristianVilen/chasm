@@ -340,11 +340,11 @@ impl Cleanup {
                 row.size = Load::Ready(size.clone())
             }
             Ok(_) => {
-                let failed = Load::Failed("chasmd answered something else.".into());
+                let failed = "chasmd answered something else.".to_string();
                 if row.size.is(req) {
-                    row.size = Load::Failed(String::new());
+                    row.size = Load::Failed(failed);
                 } else {
-                    row.inspection = failed;
+                    row.inspection = Load::Failed(failed);
                     row.selected = false;
                 }
             }
