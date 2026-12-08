@@ -2,9 +2,10 @@
 # Usage: [CHASM_REMOTE_REPO=ID] scripts/remote-run COMMAND [ARG]...
 #
 # The remote side of scripts/check-route, run on the remote machine in the
-# mirror of a checkout. Takes one of the machine's CHASM_REMOTE_SLOTS check
-# slots (default 2) without waiting, then runs COMMAND in its own process
-# group and exits with its status.
+# mirror of a checkout. Takes one of the machine's check slots without
+# waiting, then runs COMMAND in its own process group and exits with its
+# status. There are CHASM_REMOTE_SLOTS slots, else as many as the state
+# directory's `slot-count` says (see scripts/remote-setup), else 2.
 #
 # Exit status:
 #   75   every slot is taken; COMMAND didn't run
@@ -32,7 +33,8 @@ PATH="$(<"$state/path"):$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 # exits. fd 9 stays open, and so locked, until then.
 mkdir -p "$state/slots"
 taken=
-for ((slot = 1; slot <= ${CHASM_REMOTE_SLOTS:-2}; slot++)); do
+slots=${CHASM_REMOTE_SLOTS:-$(cat "$state/slot-count" 2>/dev/null || echo 2)}
+for ((slot = 1; slot <= slots; slot++)); do
   exec 9>>"$state/slots/$slot"
   if flock -n 9; then
     taken=$slot

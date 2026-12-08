@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/remote-setup [--fingerprint]
+# Usage: [CHASM_REMOTE_SLOTS=N] scripts/remote-setup [--fingerprint]
 #
 # Prepares a Linux machine to run this repository's checks for
 # scripts/check-route; `just remote-setup` runs it there over ssh. Safe to
@@ -7,6 +7,9 @@
 # checkle, cargo-nextest, cargo-machete and mbx, and checks for the system
 # commands the checks use. Then records the fingerprint, which
 # scripts/check-route compares with its own before routing a check there.
+#
+# CHASM_REMOTE_SLOTS sets how many routed checks the machine takes at once
+# (scripts/remote-run); it is kept until set again.
 #
 # --fingerprint prints the fingerprint of this checkout's setup: a hash of
 # what this script installs. A checkout whose fingerprint differs from the
@@ -81,5 +84,8 @@ shim=$("$mbx" setup 2>&1 | grep -o '/[^ ]*/bin/cargo' | head -1 || true)
 
 mkdir -p "$state"
 printf '%s\n' "$(dirname "$shim")" >|"$state/path"
+if [[ -n ${CHASM_REMOTE_SLOTS-} ]]; then
+  printf '%s\n' "$CHASM_REMOTE_SLOTS" >|"$state/slot-count"
+fi
 fingerprint >|"$state/fingerprint"
 echo "remote-setup: ready ($(uname -n), $(nproc) CPUs)"

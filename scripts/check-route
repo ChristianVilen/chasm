@@ -20,7 +20,7 @@
 # its logs in target/check-logs are copied back.
 #
 # `setup` syncs this checkout to the machine and runs scripts/remote-setup
-# there.
+# there, passing CHASM_REMOTE_SLOTS on.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -138,7 +138,7 @@ rsync -a --delete --filter=':- .gitignore' \
 
 if [[ $kind == setup ]]; then
   exec 8>&-
-  remote "$root/scripts/remote-setup" </dev/null
+  remote env "CHASM_REMOTE_SLOTS=${CHASM_REMOTE_SLOTS-}" "$root/scripts/remote-setup" </dev/null
   exit
 fi
 
