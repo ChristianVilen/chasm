@@ -516,6 +516,9 @@ fn shim_answers_queries_and_effects_reach_only_attached_clients() {
         assert!(replies.contains(reply), "{reply} missing from {replies}");
     }
     first.until_row("the effects", |r| r == "EFFECTS-DONE");
+    // A frame rendered while the effects were being queued shows the line
+    // ahead of them; they are sent before the answer to a later request.
+    first.sync();
     assert_eq!(
         first.effects(),
         [
@@ -984,6 +987,7 @@ fn the_focused_viewer_owns_size_theme_and_clipboard() {
     let copied = format!("COPIED#{}", next());
     for viewer in [&mut a, &mut b, &mut legacy] {
         viewer.until_row("the copy", |r| r == copied);
+        viewer.sync();
     }
     chasmd.sync();
     assert_eq!(b.effects(), [&Effect::Clipboard("hi".into())]);
