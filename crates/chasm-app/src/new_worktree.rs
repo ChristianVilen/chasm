@@ -735,7 +735,9 @@ impl NewWorktree {
             .id("pull-list")
             .flex()
             .flex_col()
-            .max_h(style::r(PR_ROWS * PR_ROW_HEIGHT + 6.))
+            // The rows, the padding and the edge: border-box sizing counts
+            // all three.
+            .max_h(style::r(PR_ROWS * PR_ROW_HEIGHT + 6. + 2.))
             .overflow_y_scroll()
             .track_scroll(&self.pulls.scroll)
             .p(style::r(3.))

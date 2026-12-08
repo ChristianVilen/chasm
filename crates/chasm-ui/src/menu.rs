@@ -99,6 +99,12 @@ const SEPARATOR_HEIGHT: f32 = 1. + 2. * 4.;
 /// pixels.
 pub const WINDOW_MARGIN: gpui::Pixels = px(8.);
 
+/// The tallest a popover placed in `window` can be, keeping
+/// [`WINDOW_MARGIN`] from its top and bottom.
+pub fn room(window: &Window) -> gpui::Pixels {
+    window.viewport_size().height - WINDOW_MARGIN * 2.
+}
+
 /// The height each row is drawn at, which places a popup's checked row.
 /// A described menu draws a subtitle on its item's line.
 fn row_height<A>(item: &MenuItem<A>, described: bool) -> f32 {

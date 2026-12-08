@@ -98,6 +98,8 @@ impl ChatView {
                 );
                 div()
                     .id(SharedString::from(format!("stash-{id}")))
+                    // Keeps its height; a long list scrolls instead.
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(style::space::S9)

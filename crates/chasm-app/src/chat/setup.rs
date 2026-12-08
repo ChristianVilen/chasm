@@ -136,8 +136,10 @@ impl ChatView {
                     style::faint(),
                 )
             };
+            // Rows keep their height; a long list scrolls instead.
             steps.push(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(style::space::S8)
@@ -156,7 +158,7 @@ impl ChatView {
                     .into_any_element(),
             );
             if k == at && !log.is_empty() {
-                steps.push(log_well(log, lines, row.log_truncated && skip == 0).into_any_element());
+                steps.push(log_well(log, row.log_truncated || skip > 0).into_any_element());
             }
         }
         let why = failure.map(|f| {
@@ -351,16 +353,17 @@ pub(super) struct SetupActed {
     why: Option<String>,
 }
 
-/// The latest `lines` of a step's output in a monospace well, the newest
-/// at the bottom.
-fn log_well(log: &[String], lines: usize, cut: bool) -> Div {
+/// The latest lines of a step's output in a monospace well, the newest at
+/// the bottom, under "…" if there were earlier ones. The well is as tall
+/// as the lines it is given.
+fn log_well(log: &[String], cut: bool) -> Div {
     div()
+        .flex_none()
         .ml(style::r(20.))
         .mt(style::r(2.))
         .mb(style::space::S4)
         .px(style::space::S10)
         .py(style::space::S6)
-        .max_h(style::r(lines as f32 * 11.5 * 1.55 + 14.))
         .flex()
         .flex_col()
         .justify_end()

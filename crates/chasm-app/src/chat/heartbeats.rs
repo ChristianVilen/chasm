@@ -416,8 +416,13 @@ impl ChatView {
                 self.session
             )))
             .w(style::r(352.))
-            // A long list scrolls, its last Stop within reach.
-            .max_h(style::r(360.))
+            // A long list scrolls, its last Stop within reach, and the
+            // popover stays in the window.
+            .max_h(
+                style::r(360.)
+                    .to_pixels(chasm_ui::theme::rem(cx))
+                    .min(self.room),
+            )
             .overflow_y_scroll()
             // A press on a mark toggles the popover instead.
             .on_mouse_down_out(move |_, _, cx| {
@@ -434,8 +439,14 @@ impl ChatView {
         Some(
             deferred(
                 anchored()
-                    .snap_to_window_with_margin(px(8.))
-                    .child(div().mt(style::r(4.)).child(panel)),
+                    // Offset rather than spaced, so the box kept in the
+                    // window is the popover alone.
+                    .offset(gpui::point(
+                        px(0.),
+                        style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
+                    ))
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
+                    .child(panel),
             )
             .with_priority(1)
             .into_any_element(),

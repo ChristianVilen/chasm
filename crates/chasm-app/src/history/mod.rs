@@ -1171,8 +1171,14 @@ impl HistoryBrowser {
             deferred(
                 anchored()
                     .anchor(gpui::Anchor::TopLeft)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(div().mt(style::r(4.)).child(menu_panel(
+                    // Offset rather than spaced, so the box kept in the
+                    // window is the menu alone.
+                    .offset(gpui::point(
+                        px(0.),
+                        style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
+                    ))
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
+                    .child(div().child(menu_panel(
                         &chasm_ui::theme::Palette::dark(),
                         &items,
                         move |pick: Pick, window, cx| {

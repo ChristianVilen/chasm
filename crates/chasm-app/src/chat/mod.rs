@@ -104,6 +104,8 @@ pub struct ChatView {
     model_menu: bool,
     /// The popover of the header's heartbeat marks is open.
     heartbeat_menu: bool,
+    /// The room a popover has in the window, as of the last frame.
+    room: gpui::Pixels,
     /// Whether the pointer is on a header mark, which toggles the popover.
     heartbeat_mark_hovered: bool,
     /// The composer foot's room for its pills.
@@ -356,6 +358,7 @@ impl ChatView {
             forms: HashMap::new(),
             model_menu: false,
             heartbeat_menu: false,
+            room: gpui::Pixels::MAX,
             heartbeat_mark_hovered: false,
             foot_room: foot::Room::default(),
             setting_menu: None,
@@ -1026,6 +1029,7 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         tests::RENDERS.with_borrow_mut(|r| *r.entry(cx.entity_id()).or_default() += 1);
+        self.room = chasm_ui::menu::room(window);
         // Prompts the transcript took over leave before the rows are
         // projected, in the same frame.
         let gate = self.gate();

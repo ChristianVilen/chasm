@@ -696,6 +696,8 @@ impl ChatView {
             .flex()
             .flex_col()
             .max_h(style::r(MENU_LIST_MAX))
+            // Shrinks below its cap when the panel meets the window's.
+            .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&menu.scroll)
             .p(style::space::S4)
@@ -814,7 +816,7 @@ impl ChatView {
             .bg(style::panel2())
             .border_color(style::edge())
             .overflow_hidden()
-            .mb(style::r(6.))
+            .max_h(chasm_ui::menu::room(window))
             // The editor keeps the focus when the pointer misses a row.
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 cx.stop_propagation();
@@ -831,7 +833,13 @@ impl ChatView {
                     deferred(
                         anchored()
                             .anchor(gpui::Anchor::BottomLeft)
-                            .snap_to_window_with_margin(px(8.))
+                            // Offset rather than spaced, so the box kept in
+                            // the window is the panel alone.
+                            .offset(gpui::point(
+                                px(0.),
+                                -style::r(6.).to_pixels(window.rem_size()),
+                            ))
+                            .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
                             .child(panel),
                     )
                     .with_priority(1),
@@ -1491,9 +1499,15 @@ impl ChatView {
             deferred(
                 anchored()
                     .anchor(gpui::Anchor::BottomLeft)
-                    .snap_to_window_with_margin(px(8.))
+                    // Offset rather than spaced, so the box kept in the
+                    // window is the menu alone.
+                    .offset(gpui::point(
+                        px(0.),
+                        -style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
+                    ))
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
                     .child(
-                        div().id("model-menu").mb(style::r(4.)).child(
+                        div().id("model-menu").child(
                             menu_panel(
                                 &chasm_ui::theme::Palette::dark(),
                                 &items,

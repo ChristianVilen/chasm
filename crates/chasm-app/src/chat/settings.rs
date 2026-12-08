@@ -525,8 +525,14 @@ impl ChatView {
             deferred(
                 anchored()
                     .anchor(gpui::Anchor::BottomLeft)
+                    // Offset rather than spaced, so the box kept in the
+                    // window is the menu alone.
+                    .offset(gpui::point(
+                        gpui::px(0.),
+                        -style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
+                    ))
                     .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(div().id(menu_id).mb(style::r(4.)).child({
+                    .child(div().id(menu_id).child({
                         let panel = menu_panel(
                             &chasm_ui::theme::Palette::dark(),
                             &items,
