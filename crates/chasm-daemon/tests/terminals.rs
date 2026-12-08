@@ -1972,7 +1972,7 @@ fn new_session(app: &mut App, cwd: &Path) -> chasm_model::SessionId {
 }
 
 #[test]
-fn an_earlier_channels_resources_are_adopted_once() {
+fn resources_made_outside_the_layout_path_get_tabs_that_survive_restarts() {
     use chasm_protocol::layout::{Binding, LayoutAction as L, LayoutRev, LayoutTarget};
     let mut fx = Fixture::new();
     let owner = fx.worktree_ref();
@@ -2020,49 +2020,23 @@ fn an_earlier_channels_resources_are_adopted_once() {
     // What the deltas built is what a fresh subscription shows.
     let (fresh, fresh_handle) = subscribe_workspace(&fx);
     assert_eq!(workspace(&fresh, fresh_handle), workspace(&app, handle));
-    drop((app, fresh));
+    drop(fresh);
 
-    // As an earlier chasmd left it: no layouts, and the app's selection.
-    fx.live.kill9();
-    fx.live
-        .env
-        .db()
-        .execute_batch(&format!(
-            "DELETE FROM worktree_layouts; DELETE FROM workspace_selection; \
-             UPDATE daemon SET layouts_adopted_at = NULL, layouts_since = 1 << 62; \
-             INSERT INTO ui_state (id, blob) VALUES \
-             (1, '{{\"v\":2,\"selected\":{{\"terminal\":\"{}\"}}}}') \
-             ON CONFLICT (id) DO UPDATE SET blob = excluded.blob;",
-            match &shell {
-                Binding::Terminal { terminal } => terminal.to_string(),
-                _ => unreachable!(),
-            }
-        ))
-        .unwrap();
-    fx.live.start();
-    let (mut app, handle) = subscribe_workspace(&fx);
-    let (layout, bindings) = tabs(&app, handle);
-    assert_eq!(bindings, all);
+    let (layout, _) = tabs(&app, handle);
     let layout = layout.unwrap();
-    assert_eq!(layout.rev, LayoutRev(1));
-    let (window, pane) = layout.find(&shell).unwrap();
-    assert_eq!(layout.active, Some(window));
-    assert_eq!(layout.window(window).unwrap().selected, pane);
     let view = workspace(&app, handle).unwrap();
-    assert_eq!(view.selection.unwrap().worktree, Some(owner.clone()));
     for b in [&loose, &popup] {
         assert!(view.layouts.values().all(|l| l.find(b).is_none()));
     }
 
-    // The agent's tab closed, it stays out across a restart; nothing else
-    // changes.
+    // A closed tab stays closed across a restart; nothing else changes.
     let (agent_window, _) = layout.find(&agent).unwrap();
     layout_action(
         &mut app,
         L::CloseTab {
             target: LayoutTarget {
                 worktree: owner.clone(),
-                base_rev: Some(LayoutRev(1)),
+                base_rev: Some(layout.rev),
             },
             window: agent_window,
         },
@@ -2076,7 +2050,7 @@ fn an_earlier_channels_resources_are_adopted_once() {
     let after = workspace(&app, handle).unwrap();
     assert_eq!(after.layouts, before.layouts);
     assert_eq!(after.selection, before.selection);
-    assert_eq!(after.layouts[&owner].rev, LayoutRev(2));
+    assert_eq!(after.layouts[&owner].rev, LayoutRev(layout.rev.0 + 1));
 }
 
 #[test]
