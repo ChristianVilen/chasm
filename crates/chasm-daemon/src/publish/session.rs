@@ -388,7 +388,9 @@ impl SessionPub {
                     });
                 }
             }
-            Topic::Index {} | Topic::Workspace {} => unreachable!("global topics"),
+            Topic::Index {} | Topic::Workspace {} | Topic::Jobs {} => {
+                unreachable!("global topics")
+            }
         }
     }
 

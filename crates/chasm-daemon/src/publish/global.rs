@@ -167,6 +167,8 @@ pub enum GlobalMsg {
     Phase,
     /// Answers once every message sent before it is handled.
     Fence(Sender<()>),
+    /// Answers who owns which process ([`crate::jobs`]).
+    JobOwners(Sender<crate::jobs::Owners>),
     /// A stop of a run of the session was asked for, failed or completed
     /// ([`crate::stop`]).
     Stop(SessionId),
@@ -928,6 +930,22 @@ impl Actor {
             }
             GlobalMsg::Fence(done) => {
                 let _ = done.send(());
+            }
+            GlobalMsg::JobOwners(reply) => {
+                let _ = reply.send(crate::jobs::Owners {
+                    sessions: (self.sessions.iter())
+                        .map(|(id, e)| (*id, e.real_cwd.clone(), e.facts.turn_since_ms))
+                        .collect(),
+                    terminals: (self.index.terminals.values())
+                        .map(|t| (t.id, t.worktree.clone()))
+                        .collect(),
+                    worktrees: (self.index.worktrees.values())
+                        .map(|w| WorktreeRef {
+                            project: w.project.clone(),
+                            path: w.path.clone(),
+                        })
+                        .collect(),
+                });
             }
             GlobalMsg::Stop(id) => {
                 // Unread, the row keeps the stop it shows.

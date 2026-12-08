@@ -1,0 +1,64 @@
+{
+  "Snapshot": {
+    "sub": 5,
+    "seq": 4,
+    "body": {
+      "Jobs": {
+        "snapshot": {
+          "sampled_at_ms": 1796733615000,
+          "host": {
+            "cpus": 12,
+            "memory": 38654705664,
+            "used": 37000000000,
+            "pressure": {
+              "Elevated": {}
+            }
+          },
+          "jobs": [
+            {
+              "owner": {
+                "Terminal": {
+                  "terminal": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX"
+                }
+              },
+              "worktree": {
+                "project": "/Users/me/code/billing",
+                "path": "/Users/me/code/billing"
+              },
+              "role": {
+                "Shell": {}
+              },
+              "pid": 30120,
+              "start_us": 1796700000000000,
+              "pgid": 30120,
+              "command": "-zsh",
+              "procs": [
+                {
+                  "pid": 30120,
+                  "name": "zsh",
+                  "footprint": 6000000
+                },
+                {
+                  "pid": 30200,
+                  "name": "billing-api",
+                  "footprint": 5100000000
+                }
+              ],
+              "cpu": 1.0,
+              "cpu5": 0.8,
+              "footprint": 5106000000,
+              "growing": true,
+              "runaway": {
+                "kind": {
+                  "Memory": {}
+                },
+                "since_ms": 1796733000000,
+                "over": 1.1
+              }
+            }
+          ]
+        }
+      }
+    }
+  }
+}

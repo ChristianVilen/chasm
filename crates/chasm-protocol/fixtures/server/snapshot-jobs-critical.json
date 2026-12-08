@@ -1,0 +1,20 @@
+{
+  "Snapshot": {
+    "sub": 5,
+    "seq": 0,
+    "body": {
+      "Jobs": {
+        "snapshot": {
+          "sampled_at_ms": 1796733630000,
+          "host": {
+            "cpus": 12,
+            "memory": 38654705664,
+            "pressure": {
+              "Critical": {}
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -321,7 +321,8 @@ impl Publisher {
             ClientMsg::Fetch { .. }
             | ClientMsg::ShutdownForUpgrade { .. }
             | ClientMsg::Ctl { .. }
-            | ClientMsg::Focused {} => Ok(()),
+            | ClientMsg::Focused {}
+            | ClientMsg::WatchJobs { .. } => Ok(()),
         }
     }
 
@@ -861,6 +862,7 @@ fn snapshot(p: &Publisher, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
             };
             (body, TimelinePos(0))
         }
+        Topic::Jobs {} => unreachable!("the oracle publishes no jobs"),
     }
 }
 

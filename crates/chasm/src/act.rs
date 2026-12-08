@@ -289,6 +289,9 @@ enum Command {
         #[arg(long)]
         fallback_to_worktree: bool,
     },
+    /// Stop flagging a job as running away while its process runs; PID
+    /// and START_US as `chasm ctl jobs` prints them
+    DismissRunaway { pid: i32, start_us: u64 },
     /// Snooze a session until a time or until an urgent cause arises
     Snooze {
         session: SessionId,
@@ -588,6 +591,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             worktree: worktree(paths, args)?,
         },
         Command::CloseTerminal { terminal } => Action::CloseTerminal { terminal },
+        Command::DismissRunaway { pid, start_us } => Action::DismissRunaway { pid, start_us },
         Command::ReopenTerminal {
             terminal,
             run,

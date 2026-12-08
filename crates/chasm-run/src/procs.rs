@@ -169,7 +169,7 @@ pub fn signal_stray(stray: &ProcInfo, sig: i32) -> bool {
 }
 
 /// Every pid on the system.
-fn all_pids() -> io::Result<Vec<i32>> {
+pub(crate) fn all_pids() -> io::Result<Vec<i32>> {
     // SAFETY: a null buffer asks for the number of pids.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     if count < 0 {
@@ -188,7 +188,7 @@ fn all_pids() -> io::Result<Vec<i32>> {
 }
 
 /// `KERN_ARGMAX`: the size of the largest `KERN_PROCARGS2` buffer.
-fn argmax() -> io::Result<usize> {
+pub(crate) fn argmax() -> io::Result<usize> {
     let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
     let mut argmax: libc::c_int = 0;
     let mut len = size_of::<libc::c_int>();
@@ -211,7 +211,7 @@ fn argmax() -> io::Result<usize> {
 
 /// Reads `pid`'s `KERN_PROCARGS2` buffer into `buf`, which must be
 /// [`argmax`] bytes long, and returns the filled part.
-fn procargs(pid: i32, buf: &mut [u8]) -> Option<&[u8]> {
+pub(crate) fn procargs(pid: i32, buf: &mut [u8]) -> Option<&[u8]> {
     let mut len = buf.len();
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     // SAFETY: `buf` is valid for `len` bytes.
@@ -239,12 +239,12 @@ fn environ_contains(buf: &[u8], entry: &[u8]) -> bool {
 }
 
 /// A process's arguments and environment entries.
-type ArgsEnv<'a> = (Vec<&'a [u8]>, Vec<&'a [u8]>);
+pub(crate) type ArgsEnv<'a> = (Vec<&'a [u8]>, Vec<&'a [u8]>);
 
 /// The arguments and environment entries of a `KERN_PROCARGS2` buffer laid
 /// out as [`environ_contains`] describes, or `None` if it is cut short
 /// before the last argument.
-fn split_procargs(buf: &[u8]) -> Option<ArgsEnv<'_>> {
+pub(crate) fn split_procargs(buf: &[u8]) -> Option<ArgsEnv<'_>> {
     let (argc, rest) = buf.split_first_chunk::<4>()?;
     let argc = usize::try_from(i32::from_ne_bytes(*argc)).ok()?;
     let mut strings = rest.split(|&b| b == 0);

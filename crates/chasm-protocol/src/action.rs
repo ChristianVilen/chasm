@@ -140,6 +140,10 @@ pub enum Action {
         run: RunSeq,
         task: TaskId,
     },
+    /// Stops flagging the job named by the process `pid` that started at
+    /// `start_us` as running away, until that process ends. Kept until
+    /// chasmd exits; succeeds even if there is no such job.
+    DismissRunaway { pid: i32, start_us: u64 },
     /// Replaces the draft if its revision is still `base_rev`.
     SetDraft {
         session: SessionId,

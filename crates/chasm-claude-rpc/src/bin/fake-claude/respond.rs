@@ -26,7 +26,8 @@
 //! - `context P`: completes with a reply whose call filled `P` percent of
 //!   the context window.
 //! - `run COMMAND`: runs COMMAND in a shell as a Bash call that needs no
-//!   approval, shows its output, then completes.
+//!   approval, shows its output, then completes. As claude's Bash calls
+//!   do, the shell runs in a session of its own.
 //! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
 //!   most 600), then completes. It reads no input until then.
 //!
@@ -380,10 +381,16 @@ impl<W: Write> Agent<'_, W> {
             "run" => {
                 let command = text.trim_start().strip_prefix("run").unwrap_or_default().trim();
                 let tool = self.tool_use("Bash", json!({"command": command}));
-                let out = std::process::Command::new("sh")
-                    .args(["-c", command])
-                    .current_dir(&self.cwd)
-                    .output();
+                let mut sh = std::process::Command::new("sh");
+                sh.args(["-c", command]).current_dir(&self.cwd);
+                // SAFETY: setsid is async-signal-safe.
+                unsafe {
+                    std::os::unix::process::CommandExt::pre_exec(&mut sh, || {
+                        libc::setsid();
+                        Ok(())
+                    });
+                }
+                let out = sh.output();
                 let (text, error) = match out {
                     Ok(o) => (
                         String::from_utf8_lossy(&[o.stdout, o.stderr].concat())

@@ -21,8 +21,8 @@ use std::fmt;
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::layout::{LayoutRev, WorkspaceSelection, WorktreeLayout, validate_workspace};
 use chasm_protocol::{
-    AppConfig, ItemRev, Key, LiveSnapshot, Op, PageCursor, Row, ServerMsg, SubId, TimelinePos,
-    TimelineRow, Topic, TopicSnapshot, WorktreeRef,
+    AppConfig, ItemRev, JobsSnapshot, Key, LiveSnapshot, Op, PageCursor, Row, ServerMsg, SubId,
+    TimelinePos, TimelineRow, Topic, TopicSnapshot, WorktreeRef,
 };
 
 use crate::core::{ConnState, Event, TopicHandle};
@@ -63,6 +63,8 @@ pub enum View {
     Live(Option<Box<LiveSnapshot>>),
     Timeline(TimelineView),
     Workspace(WorkspaceView),
+    /// Replaced whole by each snapshot.
+    Jobs(Box<JobsSnapshot>),
 }
 
 /// The `Workspace` topic's state. A delta applies whole or not at all, and
@@ -475,6 +477,7 @@ fn snapshot_view(
             Ok(View::Index(view))
         }
         (Topic::Live { .. }, TopicSnapshot::Live { live }) => Ok(View::Live(Some(live))),
+        (Topic::Jobs {}, TopicSnapshot::Jobs { snapshot }) => Ok(View::Jobs(snapshot)),
         (
             Topic::Workspace {},
             TopicSnapshot::Workspace {

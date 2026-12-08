@@ -562,6 +562,11 @@ impl Client {
         self.call(ClientCore::focused);
     }
 
+    /// See [`ClientCore::watch_jobs`].
+    pub fn watch_jobs(&self, worktrees: Vec<chasm_protocol::WorktreeRef>, all: bool) {
+        self.call(|core| core.watch_jobs(worktrees, all));
+    }
+
     pub fn fetch(&self, what: FetchReq) -> FetchId {
         let mut req = None;
         self.call(|core| {

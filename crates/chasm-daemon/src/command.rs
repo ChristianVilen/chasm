@@ -272,6 +272,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. }
         | Action::OpenProject { .. }
+        | Action::DismissRunaway { .. }
         | Action::SetUiState { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
@@ -1278,6 +1279,7 @@ fn decide(
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. } => unreachable!("decided by crate::worktree"),
         Action::OpenProject { .. } => unreachable!("decided by open_project"),
+        Action::DismissRunaway { .. } => unreachable!("decided by dismiss_runaway"),
         Action::Layout(layout) => {
             let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
             crate::layout::decide(
@@ -2699,6 +2701,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if let Action::OpenProject { path } = action {
         return open_project(shared, conn, action_id, path);
     }
+    if let Action::DismissRunaway { pid, start_us } = action {
+        return dismiss_runaway(shared, conn, action_id, *pid, *start_us);
+    }
     let (result, fx) = execute(shared, action_id, action);
     // A pane closed, or a popup replaced, closes terminals: a replaced
     // popup's row goes before its replacement's, so a worktree never
@@ -2849,6 +2854,23 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
 /// Registers the repository holding `path` through the catalog, whose
 /// rows reach the global actor ahead of the `Ack` queued behind them. No
 /// receipt is kept: registering again finds the same project.
+/// Acknowledged once the connection has the snapshot that shows the job
+/// dismissed.
+fn dismiss_runaway(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    action_id: ActionId,
+    pid: i32,
+    start_us: u64,
+) {
+    shared.jobs(crate::jobs::JobsMsg::Dismiss { pid, start_us });
+    let result = ActResult::Done {
+        created: None,
+        draft_rev: None,
+    };
+    conn.push_global(ServerMsg::Ack { action_id, result });
+}
+
 fn open_project(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, path: &str) {
     let result = match crate::worktree::refresh(shared, Path::new(path)) {
         Some(Ok((row, _))) => ActResult::Done {

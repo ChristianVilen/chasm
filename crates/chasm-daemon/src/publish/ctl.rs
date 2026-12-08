@@ -61,6 +61,14 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             shared.stop();
             Response::ShuttingDown
         }
+        Request::Jobs { fresh } => {
+            let (reply, latest) = std::sync::mpsc::channel();
+            shared.jobs(crate::jobs::JobsMsg::Latest { fresh, reply });
+            match latest.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(latest) => Response::Jobs(latest.map(Box::new)),
+                Err(_) => Response::Error("the jobs thread didn't answer in time".into()),
+            }
+        }
         // As the pass on its thread, which waits for recovery.
         Request::Prune if !shared.state().global_blockers().is_empty() => {
             Response::Error("chasmd is still recovering".into())

@@ -54,6 +54,7 @@ use self::global::GlobalMsg;
 use self::out::Conn;
 use crate::Shared;
 use crate::command::{Control, Worker};
+use crate::jobs::JobsMsg;
 
 /// The lock an app holds for as long as it is connected.
 pub const UI_LOCK: &str = "ui.lock";
@@ -98,6 +99,9 @@ pub struct SessionFacts {
     pub first_prompt: Option<String>,
     /// Its agent's latest report of plan usage ([`LiveState::plan_usage`]).
     pub plan_usage: Option<PlanUsage>,
+    /// When its running turn started; `None` while none runs. Not
+    /// published: [`crate::jobs`] spares what a turn runs.
+    pub turn_since_ms: Option<i64>,
 }
 
 /// A cause of attention, in force until `until_ms` if that is known.
@@ -168,6 +172,10 @@ impl SessionFacts {
             title: live.title.clone(),
             first_prompt: live.first_prompt.clone(),
             plan_usage: live.plan_usage.clone(),
+            turn_since_ms: match live.turn {
+                TurnState::Running { since_ms, .. } => Some(since_ms),
+                TurnState::Idle {} => None,
+            },
         }
     }
 
@@ -485,6 +493,7 @@ pub struct Publisher {
     pub global: Sender<GlobalMsg>,
     pub catalog: Sender<catalog::Load>,
     pub prs: Sender<pr::PrMsg>,
+    pub jobs: Sender<crate::jobs::JobsMsg>,
     pub meta: Arc<global::MetaInbox>,
 }
 
@@ -512,10 +521,12 @@ impl Publisher {
             .map_err(|e| e.to_string())?;
         shared.engine().set_global(tx.clone());
         let _ = tx.send(GlobalMsg::CatchUp);
+        let jobs = crate::jobs::spawn(Arc::downgrade(shared), tx.clone());
         Ok(Self {
             global: tx,
             catalog,
             prs,
+            jobs,
             meta,
         })
     }
@@ -555,6 +566,7 @@ fn limits() -> Limits {
 enum Route {
     Global,
     Session(String),
+    Jobs,
 }
 
 fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
@@ -631,11 +643,12 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
     // What was queued, such as a refusal, still goes out.
     conn.close_when_drained();
     shared.publish(GlobalMsg::Closed(conn.id));
+    shared.jobs(JobsMsg::Closed(conn.id));
     let sessions: std::collections::HashSet<String> = routes
         .into_values()
         .filter_map(|r| match r {
             Route::Session(session) => Some(session),
-            Route::Global => None,
+            Route::Global | Route::Jobs => None,
         })
         .collect();
     for session in sessions {
@@ -671,6 +684,13 @@ fn handle(
                     topic,
                 });
             }
+            Topic::Jobs {} => {
+                routes.insert(sub, Route::Jobs);
+                shared.jobs(JobsMsg::Subscribe {
+                    conn: conn.clone(),
+                    sub,
+                });
+            }
             Topic::Live { session } | Topic::Timeline { session, .. } => {
                 let session = session.to_string();
                 routes.insert(sub, Route::Session(session.clone()));
@@ -682,6 +702,7 @@ fn handle(
         ClientMsg::Unsubscribe { sub } => match routes.remove(&sub) {
             Some(Route::Global) => shared.publish(GlobalMsg::Unsubscribe { conn: conn.id, sub }),
             Some(Route::Session(session)) => shared.engine().unsubscribe(&session, conn, sub),
+            Some(Route::Jobs) => shared.jobs(JobsMsg::Unsubscribe { conn: conn.id, sub }),
             None => {}
         },
         ClientMsg::LoadOlder { sub, cursor } => {
@@ -892,6 +913,11 @@ fn handle(
             ctl::spawn(shared.clone(), conn.clone(), req, request, shutdown.clone());
         }
         ClientMsg::Focused {} => shared.focused(),
+        ClientMsg::WatchJobs { worktrees, all } => shared.jobs(JobsMsg::Watch {
+            conn: conn.id,
+            worktrees,
+            all,
+        }),
     }
     true
 }

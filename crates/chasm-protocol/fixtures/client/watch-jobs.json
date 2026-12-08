@@ -1,0 +1,10 @@
+{
+  "WatchJobs": {
+    "worktrees": [
+      {
+        "project": "/Users/me/code/web",
+        "path": "/Users/me/code/web__worktrees/usage-charts"
+      }
+    ]
+  }
+}

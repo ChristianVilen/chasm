@@ -95,6 +95,16 @@ enum Ctl {
         #[arg(long)]
         now_ms: Option<i64>,
     },
+    /// Print what the processes of chasm's agents and terminals, and those
+    /// working in its worktrees, use: one line per job
+    Jobs {
+        /// Sample every job now rather than print the latest sample
+        #[arg(long)]
+        fresh: bool,
+        /// Print the snapshot as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage the LaunchAgent that starts the channel's chasmd at login
     #[command(subcommand)]
     LaunchAgent(launch_agent::LaunchAgent),
@@ -270,6 +280,14 @@ fn main() -> Result<ExitCode> {
             Response::HeartbeatsRan => {}
             other => bail!("unexpected response {other:?}"),
         },
+        Ctl::Jobs { fresh, json } => match request(&paths, ctl::Request::Jobs { fresh })? {
+            Response::Jobs(None) => bail!("chasmd hasn't sampled its jobs yet"),
+            Response::Jobs(Some(snapshot)) if json => {
+                println!("{}", serde_json::to_string_pretty(&snapshot)?);
+            }
+            Response::Jobs(Some(snapshot)) => print!("{}", jobs_lines(&snapshot)),
+            other => bail!("unexpected response {other:?}"),
+        },
         Ctl::LaunchAgent(command) => launch_agent::run(&paths, command)?,
         Ctl::Session(Session::New {
             cwd,
@@ -440,6 +458,69 @@ fn main() -> Result<ExitCode> {
 }
 
 /// Sends one request to the running chasmd, failing on its `Error`.
+/// A jobs snapshot as `key=value` lines: the host, then one per job.
+fn jobs_lines(s: &chasm_protocol::JobsSnapshot) -> String {
+    use std::fmt::Write as _;
+    let opt = |v: Option<String>| v.unwrap_or_else(|| "-".into());
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "sampled_at_ms={} cpus={} memory={} used={} pressure={}",
+        s.sampled_at_ms,
+        s.host.cpus,
+        s.host.memory,
+        opt(s.host.used.map(|u| u.to_string())),
+        opt(s
+            .host
+            .pressure
+            .map(|p| format!("{p:?}").trim_end_matches(" {}").to_lowercase())),
+    );
+    for j in &s.jobs {
+        let owner = match &j.owner {
+            chasm_protocol::JobOwner::Agent { session } => format!("agent:{session}"),
+            chasm_protocol::JobOwner::Terminal { terminal } => format!("terminal:{terminal}"),
+            chasm_protocol::JobOwner::Stray {} => "stray".into(),
+        };
+        let role = format!("{:?}", j.role)
+            .trim_end_matches(" {}")
+            .to_lowercase();
+        let pct = |v: Option<f32>| opt(v.map(|v| format!("{v:.1}")));
+        let _ = write!(
+            out,
+            "job owner={owner} role={role} pid={} start_us={} pgid={} procs={} cpu={} cpu5={} \
+             footprint={}",
+            j.pid,
+            j.start_us,
+            j.pgid,
+            j.procs.len(),
+            pct(j.cpu),
+            pct(j.cpu5),
+            j.footprint,
+        );
+        if let Some(w) = &j.worktree {
+            let _ = write!(out, " worktree={:?}", w.path);
+        }
+        if j.growing {
+            let _ = write!(out, " growing=true");
+        }
+        if let Some(r) = &j.runaway {
+            let kind = format!("{:?}", r.kind)
+                .trim_end_matches(" {}")
+                .to_lowercase();
+            let _ = write!(
+                out,
+                " runaway={kind} since_ms={} over={:.2}",
+                r.since_ms, r.over
+            );
+        }
+        if j.dismissed {
+            let _ = write!(out, " dismissed=true");
+        }
+        let _ = writeln!(out, " command={:?}", j.command);
+    }
+    out
+}
+
 fn request(paths: &ChannelPaths, request: ctl::Request) -> Result<Response> {
     respond(paths, ctl::request(paths, &request))
 }

@@ -65,6 +65,7 @@
 mod action;
 mod fetch;
 mod index;
+mod jobs;
 pub mod layout;
 mod live;
 mod msg;
@@ -80,6 +81,7 @@ pub use chasm_model::{
     WindowId,
 };
 pub use index::*;
+pub use jobs::*;
 pub use live::*;
 pub use msg::*;
 pub use schedule::*;
@@ -109,5 +111,6 @@ pub use topic::*;
 /// worktree's files to change, version 28 ending such a wait, version 29
 /// the configured keys and popups and one-shot command popups, version 30
 /// heartbeats, version 31 why an ended session's agent has no process,
-/// version 32 ending a heartbeat by its id alone.
-pub const PROTOCOL: u16 = 32;
+/// version 32 ending a heartbeat by its id alone, version 33 what jobs use
+/// and dismissing a runaway.
+pub const PROTOCOL: u16 = 33;

@@ -43,6 +43,7 @@ mod history;
 mod history_delete;
 mod idle;
 pub mod idle_stop;
+mod jobs;
 pub mod launch;
 pub mod layout;
 mod live;
@@ -454,6 +455,13 @@ impl Shared {
     fn load(&self, load: publish::catalog::Load) {
         if let Some(publisher) = self.publisher.get() {
             let _ = publisher.catalog.send(load);
+        }
+    }
+
+    /// Tells the [`jobs`] thread `msg`.
+    pub(crate) fn jobs(&self, msg: jobs::JobsMsg) {
+        if let Some(publisher) = self.publisher.get() {
+            let _ = publisher.jobs.send(msg);
         }
     }
 

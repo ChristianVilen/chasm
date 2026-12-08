@@ -1,0 +1,147 @@
+{
+  "Snapshot": {
+    "sub": 5,
+    "seq": 3,
+    "body": {
+      "Jobs": {
+        "snapshot": {
+          "sampled_at_ms": 1796733600000,
+          "host": {
+            "cpus": 12,
+            "memory": 38654705664,
+            "used": 22977966080,
+            "pressure": {
+              "Normal": {}
+            }
+          },
+          "jobs": [
+            {
+              "owner": {
+                "Agent": {
+                  "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW"
+                }
+              },
+              "worktree": {
+                "project": "/Users/me/code/web",
+                "path": "/Users/me/code/web__worktrees/usage-charts"
+              },
+              "role": {
+                "Runtime": {}
+              },
+              "pid": 41201,
+              "start_us": 1796730000000000,
+              "pgid": 41201,
+              "command": "claude",
+              "procs": [
+                {
+                  "pid": 41201,
+                  "name": "claude",
+                  "footprint": 482000000
+                },
+                {
+                  "pid": 41203,
+                  "name": "node",
+                  "footprint": 52000000
+                }
+              ],
+              "cpu": 4.5,
+              "cpu5": 3.0,
+              "footprint": 534000000
+            },
+            {
+              "owner": {
+                "Agent": {
+                  "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW"
+                }
+              },
+              "worktree": {
+                "project": "/Users/me/code/web",
+                "path": "/Users/me/code/web__worktrees/usage-charts"
+              },
+              "role": {
+                "Command": {}
+              },
+              "pid": 49870,
+              "start_us": 1796731320000000,
+              "pgid": 49870,
+              "command": "pnpm storybook",
+              "procs": [
+                {
+                  "pid": 49870,
+                  "name": "zsh",
+                  "footprint": 2000000
+                },
+                {
+                  "pid": 49874,
+                  "name": "node",
+                  "footprint": 180000000
+                }
+              ],
+              "cpu": 410.0,
+              "cpu5": 396.0,
+              "footprint": 182000000,
+              "runaway": {
+                "kind": {
+                  "Cpu": {}
+                },
+                "since_ms": 1796732760000,
+                "over": 1.32
+              }
+            },
+            {
+              "owner": {
+                "Terminal": {
+                  "terminal": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX"
+                }
+              },
+              "role": {
+                "Foreground": {}
+              },
+              "pid": 50100,
+              "start_us": 1796733000000000,
+              "pgid": 50100,
+              "command": "cargo test",
+              "procs": [
+                {
+                  "pid": 50100,
+                  "name": "cargo",
+                  "footprint": 2400000000
+                }
+              ],
+              "cpu": 640.0,
+              "footprint": 2400000000,
+              "growing": true,
+              "dismissed": true
+            },
+            {
+              "owner": {
+                "Stray": {}
+              },
+              "worktree": {
+                "project": "/Users/me/code/billing",
+                "path": "/Users/me/code/billing"
+              },
+              "role": {
+                "Stray": {}
+              },
+              "pid": 50312,
+              "start_us": 1796720000000000,
+              "pgid": 50312,
+              "command": "python3 -m http.server 8000",
+              "procs": [
+                {
+                  "pid": 50312,
+                  "name": "Python",
+                  "footprint": 18000000
+                }
+              ],
+              "cpu": 0.0,
+              "cpu5": 0.0,
+              "footprint": 18000000
+            }
+          ]
+        }
+      }
+    }
+  }
+}

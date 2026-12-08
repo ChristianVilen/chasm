@@ -28,7 +28,7 @@ use chasm_protocol::wire::{self, Routing};
 use chasm_protocol::{
     ActResult, Action, AttentionLevel, AttentionReason, ClientKind, ClientMsg, DaemonPhase,
     FetchBody, FetchError, FetchId, FetchReq, PROTOCOL, PageCursor, Refusal, Rejection,
-    ResetReason, ServerMsg, SubId, Topic, TopicSnapshot,
+    ResetReason, ServerMsg, SubId, Topic, TopicSnapshot, WorktreeRef,
 };
 
 /// The delay before a second resubscribe in a row; it doubles for each
@@ -185,6 +185,9 @@ pub struct ClientCore {
     by_sub: HashMap<SubId, TopicHandle>,
     pending: Vec<(ActionId, Action)>,
     fetches: HashSet<FetchId>,
+    /// The worktrees whose jobs chasmd is to sample often, and whether all
+    /// are; sent again on every connection.
+    watch: (Vec<WorktreeRef>, bool),
 }
 
 impl ClientCore {
@@ -200,6 +203,7 @@ impl ClientCore {
             by_sub: HashMap::new(),
             pending: Vec::new(),
             fetches: HashSet::new(),
+            watch: (Vec::new(), false),
         }
     }
 
@@ -314,6 +318,12 @@ impl ClientCore {
                 let handles: Vec<_> = self.topics.keys().copied().collect();
                 for handle in handles {
                     self.subscribe_handle(handle, &mut fx);
+                }
+                if self.watch != (Vec::new(), false) {
+                    fx.send.push(ClientMsg::WatchJobs {
+                        worktrees: self.watch.0.clone(),
+                        all: self.watch.1,
+                    });
                 }
                 self.send_pending(&mut fx);
                 self.check_synced(&mut fx);
@@ -624,6 +634,20 @@ impl ClientCore {
         fx
     }
 
+    /// Has chasmd sample the jobs of `worktrees`, or of all if `all`, often,
+    /// on this connection and those after it, until the next call.
+    pub fn watch_jobs(&mut self, worktrees: Vec<WorktreeRef>, all: bool) -> Effects {
+        let mut fx = Effects::default();
+        if self.watch == (worktrees.clone(), all) {
+            return fx;
+        }
+        self.watch = (worktrees.clone(), all);
+        if self.is_welcomed() {
+            fx.send.push(ClientMsg::WatchJobs { worktrees, all });
+        }
+        fx
+    }
+
     /// Whether chasmd welcomed the current connection.
     pub fn is_welcomed(&self) -> bool {
         matches!(self.state, ConnState::Synchronizing | ConnState::Ready)
@@ -737,6 +761,38 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_jobs_watch_is_sent_on_every_connection_until_changed() {
+        let mut c = core();
+        let wt = WorktreeRef {
+            project: chasm_protocol::ProjectId("/code/web".into()),
+            path: "/code/web".into(),
+        };
+        // Kept while disconnected, sent once welcomed.
+        assert!(c.watch_jobs(vec![wt.clone()], false).send.is_empty());
+        c.connected();
+        let watch = ClientMsg::WatchJobs {
+            worktrees: vec![wt.clone()],
+            all: false,
+        };
+        assert_eq!(
+            c.on_msg(welcome(1, DaemonPhase::Ready {})).send,
+            std::slice::from_ref(&watch)
+        );
+        assert!(c.watch_jobs(vec![wt], false).send.is_empty(), "unchanged");
+        c.disconnected();
+        c.connected();
+        assert_eq!(c.on_msg(welcome(1, DaemonPhase::Ready {})).send, [watch]);
+        let none = ClientMsg::WatchJobs {
+            worktrees: vec![],
+            all: false,
+        };
+        assert_eq!(c.watch_jobs(vec![], false).send, [none]);
+        c.disconnected();
+        c.connected();
+        assert!(c.on_msg(welcome(1, DaemonPhase::Ready {})).send.is_empty());
     }
 
     #[test]

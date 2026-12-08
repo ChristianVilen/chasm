@@ -7,6 +7,7 @@ use crate::index::{
     DaemonRow, ProjectId, ProjectRow, SessionSummary, TerminalRow, WorktreeOpRow, WorktreeRef,
     WorktreeRow,
 };
+use crate::jobs::JobsSnapshot;
 use crate::layout::{WorkspaceSelection, WorktreeLayout};
 use crate::live::LiveSnapshot;
 
@@ -33,6 +34,12 @@ pub enum Topic {
     /// opaque blob of UI state chasmd stores for the app, and the settings
     /// of chasmd's config file the app uses.
     Workspace {},
+    /// What the processes of chasm's agents and terminals, and those
+    /// working in its worktrees, use: a whole [`JobsSnapshot`] at every
+    /// sample, every 15 s, or every 2 s while a connection watches some
+    /// worktree ([`ClientMsg::WatchJobs`](crate::ClientMsg::WatchJobs)).
+    /// No `Delta` comes.
+    Jobs {},
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +80,9 @@ pub enum TopicSnapshot {
         /// [`Row::WorkspaceSelection`], changed by `Upsert` and `Remove`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rows: Vec<Row>,
+    },
+    Jobs {
+        snapshot: Box<JobsSnapshot>,
     },
 }
 

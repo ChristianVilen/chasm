@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{ActResult, Action};
 use crate::fetch::{FetchBody, FetchError, FetchReq};
-use crate::index::{AttentionReason, DaemonPhase};
+use crate::index::{AttentionReason, DaemonPhase, WorktreeRef};
 use crate::topic::{Op, PageCursor, SubId, TimelineRow, Topic, TopicSnapshot};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +62,16 @@ pub enum ClientMsg {
     /// reads from elsewhere, such as pull requests, if it is stale. Not
     /// answered.
     Focused {},
+    /// Has chasmd sample the jobs of these worktrees, or all of them, every
+    /// 2 s instead of every 15 s, for as long as this connection is open
+    /// or until its next `WatchJobs`; empty and not `all` watches none.
+    /// Not answered.
+    WatchJobs {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        worktrees: Vec<WorktreeRef>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

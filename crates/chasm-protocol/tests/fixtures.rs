@@ -17,11 +17,11 @@ use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
     ActResult, Action, AsideStatus, AttentionLevel, AttentionRank, AttentionReason, BusyReason,
     Checks, ClientKind, ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError,
-    FetchReq, Harness, HeartbeatCadence, HeartbeatEnd, HistoryResume, Key, Op, OutboxStatus,
-    PrState, QueuePlace, Refusal, Rejection, RemovedBranch, ResetReason, Review, Row, SendMode,
-    ServerMsg, SessionStatus, SnoozeUntil, StopState, TerminalKind, TerminalLifecycle, Topic,
-    TopicSnapshot, WorktreeAgentState, WorktreeOpKind, WorktreeOpState, WorktreeStage,
-    WorktreeUpstream, model,
+    FetchReq, Harness, HeartbeatCadence, HeartbeatEnd, HistoryResume, JobOwner, JobRole, Key,
+    MemoryPressure, Op, OutboxStatus, PrState, QueuePlace, Refusal, Rejection, RemovedBranch,
+    ResetReason, Review, Row, RunawayKind, SendMode, ServerMsg, SessionStatus, SnoozeUntil,
+    StopState, TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeAgentState,
+    WorktreeOpKind, WorktreeOpState, WorktreeStage, WorktreeUpstream, model,
 };
 use chasm_shim_protocol::framing::{read_frame, write_frame};
 use serde::Serialize;
@@ -416,6 +416,10 @@ fn fixtures_cover_every_variant() {
         ("ChasmSource", variants::<model::ChasmSource>()),
         ("HeartbeatCadence", variants::<HeartbeatCadence>()),
         ("HeartbeatEnd", variants::<HeartbeatEnd>()),
+        ("JobOwner", variants::<JobOwner>()),
+        ("JobRole", variants::<JobRole>()),
+        ("MemoryPressure", variants::<MemoryPressure>()),
+        ("RunawayKind", variants::<RunawayKind>()),
         ("Result", &["Ok", "Err"][..]),
     ]);
     let unlisted: Vec<_> = seen

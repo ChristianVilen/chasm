@@ -55,6 +55,12 @@ pub enum Request {
     Heartbeats {
         now_ms: Option<i64>,
     },
+    /// The latest jobs snapshot ([`crate::jobs`]), sampled again first if
+    /// `fresh`.
+    Jobs {
+        #[serde(default)]
+        fresh: bool,
+    },
     /// Start a session of `harness` with one agent run in `cwd`, an
     /// absolute path.
     SessionNew {
@@ -192,6 +198,8 @@ pub enum Response {
     },
     /// What a `StopRun` did.
     StopRequested(crate::stop::Requested),
+    /// The jobs snapshot; `None` before the first sample.
+    Jobs(Option<Box<chasm_protocol::JobsSnapshot>>),
     /// The request was accepted.
     Done,
     /// The request was refused or failed.
@@ -382,6 +390,11 @@ pub struct RunStatus {
     /// The shim's build, from its `HelloAck` while attached.
     #[serde(default)]
     pub build_id: Option<String>,
+    /// When the child started, in microseconds since the epoch, while
+    /// attached: with its pid, it tells the child from a later process
+    /// that reuses the pid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_start_us: Option<u64>,
     /// The last title, working directory and foreground process a PTY shim
     /// reported.
     #[serde(default)]
@@ -697,6 +710,7 @@ mod tests {
             detail: String::new(),
             kind,
             build_id: None,
+            child_start_us: None,
             title: None,
             cwd: None,
             fg: None,

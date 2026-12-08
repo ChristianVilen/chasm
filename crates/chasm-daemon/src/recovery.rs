@@ -288,6 +288,7 @@ pub(crate) fn status(session: &str, run: &str, state: RunState) -> RunStatus {
         detail: String::new(),
         kind: None,
         build_id: None,
+        child_start_us: None,
         title: None,
         cwd: None,
         fg: None,
@@ -439,6 +440,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
     let attached = RunStatus {
         kind: Some(kind),
         build_id: Some(build_id),
+        child_start_us: (child.start_us > 0).then_some(child.start_us),
         spool_broken_at: read_spool_broken(dir).map_err(Fatal)?,
         retrying: false,
         ..status(session, run, RunState::Attached { child_pid })
