@@ -122,9 +122,16 @@ impl Shell {
                     None => self.hint(format!("No popup is bound as call {n}."), cx),
                 };
             }
-            // A configured popup is dismissed as a pane is closed.
-            Cmd::ClosePane if self.popup.as_ref().is_some_and(|p| p.command.is_some()) => {
-                return self.hide_popup(cx);
+            // The popup is dismissed as a pane is closed.
+            Cmd::ClosePane if self.popup.is_some() => return self.hide_popup(cx),
+            // So is the changes panel when it has the keys or covers the
+            // tabs, rather than what it covers.
+            Cmd::ClosePane
+                if self.changes_maximised()
+                    || (self.shown_changes())
+                        .is_some_and(|v| v.focus_handle(cx).contains_focused(window, cx)) =>
+            {
+                return self.close_changes(cx);
             }
             _ => {}
         }

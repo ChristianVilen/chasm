@@ -1367,7 +1367,7 @@ impl Shell {
                 let tip = if terminal.is_some() {
                     "Close this terminal (⌘W)"
                 } else {
-                    "Close this pane"
+                    "Close this pane (⌘W)"
                 };
                 h.child(button("close", Icon::X, tip).when(can_act, |b| {
                     b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

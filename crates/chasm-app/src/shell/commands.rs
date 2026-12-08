@@ -107,7 +107,11 @@ impl Shell {
                 let step = traversal::step(&mut None, agents, self.selected());
                 matches!(step, Step::Empty).then(|| NOTHING_NEEDS_YOU.into())
             }
-            Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => None,
+            Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => (self
+                .loose
+                .and_then(crate::workspace::Selection::terminal)
+                .is_none())
+            .then(|| "An agent outside every worktree has no pane to close.".into()),
             Cmd::StepTab { .. }
             | Cmd::Tab(_)
             | Cmd::LastTab

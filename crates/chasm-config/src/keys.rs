@@ -272,7 +272,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("shift-ctrl-cmd-down", "resize-down"),
     ("shift-ctrl-cmd-up", "resize-up"),
     ("shift-ctrl-cmd-right", "resize-right"),
-    ("cmd-w", "close-terminal"),
+    ("cmd-w", "close-pane"),
     ("cmd-k", "search"),
     ("cmd-o", "open-in-editor"),
     ("cmd-n", "new-worktree"),
