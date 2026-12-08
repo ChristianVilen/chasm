@@ -17,6 +17,7 @@ use chasm_protocol::{
     AttentionRank, AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, Review,
     SessionStatus, SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
 };
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
     SharedString, Stateful, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
@@ -323,7 +324,9 @@ fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
         .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-        .tooltip(|_, cx| crate::tabs::tip("Past sessions of every agent; ⌘K searches them", cx))
+        .tooltip_beside(|_, cx| {
+            crate::tabs::tip("Past sessions of every agent; ⌘K searches them", cx)
+        })
         .on_click(move |_: &ClickEvent, window, cx| on_history(SidebarEvent::History, window, cx))
         .child("History");
     div()
@@ -473,7 +476,7 @@ fn focus_button(focused: bool, on_event: &OnEvent) -> Stateful<Div> {
         .cursor_pointer()
         .when(focused, |d| d.bg(style::alpha(style::accent(), 0.14)))
         .when(!focused, |d| d.hover(|s| s.bg(style::hover())))
-        .tooltip(move |_, cx| crate::tabs::tip(tip, cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleFocus, window, cx)
         })
@@ -502,7 +505,7 @@ fn new_agent_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded(style::radius::R6)
-        .tooltip(|_, cx| crate::tabs::tip("New agent (⌘T)", cx))
+        .tooltip_beside(|_, cx| crate::tabs::tip("New agent (⌘T)", cx))
         .when(can_act, |d| {
             d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
                 move |_: &ClickEvent, window, cx| on_new(SidebarEvent::NewAgent, window, cx),
@@ -614,7 +617,7 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-        .tooltip(|_, cx| crate::tabs::tip("Settled sessions, to restore one", cx))
+        .tooltip_beside(|_, cx| crate::tabs::tip("Settled sessions, to restore one", cx))
         .on_click(move |event: &ClickEvent, window, cx| {
             let at = event.position();
             on_open(
@@ -955,7 +958,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
         .rounded(style::radius::R6)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
         })
@@ -996,7 +999,7 @@ fn focused_heading(focus: &FocusModel, project: &FocusProject, cx: &Ctx) -> Stat
             SharedString::from(format!("elsewhere-{}", project.group.id.0)),
             format!("{waiting} elsewhere"),
         )
-        .tooltip(|_, cx| crate::tabs::tip("Agents waiting on you in other projects", cx))
+        .tooltip_beside(|_, cx| crate::tabs::tip("Agents waiting on you in other projects", cx))
         .on_click(move |event: &ClickEvent, window, cx| {
             let target = menu::MenuTarget::Elsewhere(target.clone());
             on_open(SidebarEvent::OpenMenu(target, event.position()), window, cx)
@@ -1016,7 +1019,7 @@ fn focused_heading(focus: &FocusModel, project: &FocusProject, cx: &Ctx) -> Stat
         .ty(style::ty::CAPTION)
         .text_color(style::muted())
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-        .tooltip(|_, cx| crate::tabs::tip("Show every project (⌃F F)", cx))
+        .tooltip_beside(|_, cx| crate::tabs::tip("Show every project (⌃F F)", cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_all(SidebarEvent::ShowAllProjects, window, cx)
         })
@@ -1027,7 +1030,7 @@ fn focused_heading(focus: &FocusModel, project: &FocusProject, cx: &Ctx) -> Stat
             "project-{}",
             project.group.id.0
         )))
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         .child(tic(
             icon(Icon::Target, style::icon::I13).text_color(style::accent())
@@ -1061,7 +1064,7 @@ fn more_pips(project: &FocusProject, hidden: usize) -> Stateful<Div> {
         .items_center()
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .child(SharedString::from(format!("+{hidden}")))
 }
 
@@ -1086,7 +1089,7 @@ fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
         .rounded(style::radius::R5)
         .when(selected, |d| d.bg(style::sel()))
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
             on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
@@ -1115,7 +1118,7 @@ fn terminal_pip(line: &Line, cx: &Ctx) -> Option<Stateful<Div>> {
         .rounded(style::radius::R5)
         .when(selected, |d| d.bg(style::sel()))
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
             on_select(SidebarEvent::Select(selection), window, cx)
@@ -1134,7 +1137,7 @@ fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful<Div> {
         SharedString::from(format!("needs-{}", project.group.id.0)),
         needs_text(n),
     )
-    .tooltip(|_, cx| crate::tabs::tip("Show the agents waiting on you", cx))
+    .tooltip_beside(|_, cx| crate::tabs::tip("Show the agents waiting on you", cx))
     .on_click(move |event: &ClickEvent, window, cx| {
         // The heading under it folds and unfolds.
         cx.stop_propagation();
@@ -1332,7 +1335,7 @@ fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> Stateful<Div> {
         .when(selected, |d| d.bg(style::sel()))
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
         // On the row, as its buttons cover the time on hover.
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx));
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx));
     on_right_click(frame, id, cx)
         .group(group_name.clone())
         .on_click(move |_: &ClickEvent, window, cx| {
@@ -1474,7 +1477,7 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
                 .bg(style::alpha(state_color, 0.11))
         })
         .when(!pill, |d| d.ty(style::ty::CAPTION.mono()))
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         // Before a row that acts on the press, such as the chooser's.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_: &ClickEvent, _, cx| {
@@ -1599,7 +1602,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .hover(|s| s.pr(style::r(strip_room)))
         .rounded(style::radius::R6)
         .cursor_pointer()
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             let event = if open_quiet {
                 SidebarEvent::OpenQuiet(select.clone())
@@ -2104,7 +2107,7 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
         match &s.state {
             chasm_protocol::StopState::Failed { detail } => {
                 let tip = SharedString::from(detail.clone());
-                tag.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                tag.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
             }
             chasm_protocol::StopState::Stopping {} => tag,
         }
@@ -2204,7 +2207,7 @@ fn marker(id: SharedString, glyph: gpui::Svg, tip: &'static str) -> Stateful<Div
         .flex_none()
         .flex()
         .items_center()
-        .tooltip(move |_, cx| crate::tabs::tip(tip, cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
         .child(glyph)
 }
 
@@ -2359,7 +2362,7 @@ fn row_button(id: SharedString, glyph: Icon, tip: &'static str) -> Stateful<Div>
         .border_color(gpui::transparent_black())
         .cursor_pointer()
         .hover(|s| s.bg(style::sel()).border_color(style::edge()))
-        .tooltip(move |_, cx| crate::tabs::tip(tip, cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
         .child(
             icon(glyph, style::icon::I12)
                 .text_color(style::muted())

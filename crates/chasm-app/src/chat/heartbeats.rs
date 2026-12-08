@@ -7,6 +7,7 @@ use chasm_model::{
     ChasmSource, ItemBody, LiveState, PromptSource, ScopeId, ToolKind, ToolOutcome, TurnState,
 };
 use chasm_protocol::{Action, Heartbeat, HeartbeatCadence, HeartbeatEnd, WakeState};
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, Context, Div, ElementId, SharedString, WeakEntity, anchored, deferred, div,
     prelude::*, px,
@@ -193,7 +194,7 @@ impl ChatView {
                             .ok();
                     }
                 })
-                .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| {
                         this.heartbeat_menu = !this.heartbeat_menu;
@@ -260,7 +261,7 @@ impl ChatView {
             let me = me.clone();
             let key = SharedString::from(format!("hb-end-{id}"));
             button(ElementId::Name(key), label)
-                .tooltip(move |_, cx| crate::tabs::tip(tip, cx))
+                .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| this.end_heartbeat(&id, cx)).ok();
                 })

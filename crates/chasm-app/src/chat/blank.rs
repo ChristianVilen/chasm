@@ -4,6 +4,7 @@
 
 use chasm_model::{Harness, ItemBody, Notice, ScopeId};
 use chasm_protocol::Action;
+use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, App, Context, Div, FontWeight, SharedString, div, prelude::*};
 
 use super::ChatView;
@@ -53,7 +54,7 @@ impl ChatView {
                 })
                 .when(chosen, |d| d.bg(style::sel()))
                 .when(why.is_some(), |d| d.opacity(0.4))
-                .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                 .child(mark(
                     h,
                     style::icon::I14,

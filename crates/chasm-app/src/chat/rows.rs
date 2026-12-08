@@ -5,6 +5,7 @@ use chasm_model::{
     TodoStatus, ToolKind, ToolOutcome, ToolResult,
 };
 use chasm_protocol::TimelineRow;
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba,
     ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
@@ -246,7 +247,7 @@ impl ChatView {
                         .flex_none()
                         .ty(style::ty::CAPTION)
                         .text_color(style::faint())
-                        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                         .child(format!("Details not shown for {}", harness.as_str()))
                 });
                 let mut header = div()
@@ -751,7 +752,7 @@ impl ChatView {
             .text_color(style::muted())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()).text_color(style::text()))
-            .tooltip(|_, cx| {
+            .tooltip_beside(|_, cx| {
                 crate::tabs::tip(
                     "Go back to before this prompt, and optionally restore the files",
                     cx,
@@ -1067,7 +1068,7 @@ impl ChatView {
             .text_color(style::muted())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()).text_color(style::text()))
-            .tooltip(|_, cx| {
+            .tooltip_beside(|_, cx| {
                 crate::tabs::tip("Start a new session with the conversation up to here", cx)
             })
             .on_click(move |_, _, cx| {
@@ -2000,7 +2001,7 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
                 .id("refused-why")
                 .flex_none()
                 .text_color(style::faint())
-                .tooltip(|_, cx| {
+                .tooltip_beside(|_, cx| {
                     crate::tabs::tip(
                         "Chasm answers requests it doesn't serve with an error, and the agent \
                          carries on",
@@ -2396,7 +2397,7 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>) -> AnyElement {
                 .max_w(relative(0.8))
                 .child(text)
                 .when_some(kept_rules_tip(notice), |d, tip| {
-                    d.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                    d.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                 }),
         )
         .children(action)

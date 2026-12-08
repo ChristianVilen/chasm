@@ -1,5 +1,6 @@
 //! AppKit-style pop-up and context menus, drawn in the window.
 
+use crate::tip::Beside as _;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -467,7 +468,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .truncate()
                                     .child(item.label.clone())
                                     .when(cut, |name| {
-                                        name.tooltip(move |_, cx| {
+                                        name.tooltip_beside(move |_, cx| {
                                             cx.new(|_| Tip(label.clone(), palette)).into()
                                         })
                                     }),

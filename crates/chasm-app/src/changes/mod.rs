@@ -25,6 +25,7 @@ pub mod comments;
 pub mod review;
 pub mod tree;
 
+use chasm_ui::tip::Beside as _;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -1771,7 +1772,7 @@ impl ChangesView {
                 .rounded(style::radius::R6)
                 .cursor_pointer()
                 .hover(|d| d.bg(style::hover()))
-                .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                 .child(crate::icons::icon(glyph, style::icon::I13).text_color(style::muted()))
         };
         let max = self.maximised;
@@ -1940,7 +1941,7 @@ impl ChangesView {
             .overflow_hidden()
             .cursor_pointer()
             .hover(|d| d.bg(style::hover()).text_color(style::text()))
-            .tooltip(move |_, cx| {
+            .tooltip_beside(move |_, cx| {
                 crate::tabs::tip(
                     if open {
                         "Hide the file list"
@@ -1979,7 +1980,7 @@ impl ChangesView {
                 .rounded(style::radius::R5)
                 .when(on, |d| d.bg(style::sel()))
                 .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(style::hover())))
-                .tooltip(move |_, cx| crate::tabs::tip(tip, cx))
+                .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
                 .child(
                     crate::icons::icon(glyph, style::icon::I13).text_color(if on {
                         style::text()
@@ -2386,7 +2387,7 @@ impl ChangesView {
                     .text_color(style::faint())
                     .cursor_pointer()
                     .hover(|d| d.text_color(style::text()))
-                    .tooltip(|_, cx| crate::tabs::tip("Back to the changes", cx))
+                    .tooltip_beside(|_, cx| crate::tabs::tip("Back to the changes", cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.viewing = None;
                         cx.notify();
@@ -2855,7 +2856,7 @@ impl ChangesView {
                             .text_color(style::faint())
                             .cursor_pointer()
                             .hover(|d| d.text_color(style::text()))
-                            .tooltip(|_, cx| crate::tabs::tip("Remove", cx))
+                            .tooltip_beside(|_, cx| crate::tabs::tip("Remove", cx))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.remove_comment(id, cx)),
                             )
@@ -3036,7 +3037,7 @@ impl ChangesView {
                         div()
                             .id("changes-go-draft")
                             .child(goes(place(&drafting.path, &drafting.anchor.range)))
-                            .tooltip(|_, cx| crate::tabs::tip("Go to it", cx))
+                            .tooltip_beside(|_, cx| crate::tabs::tip("Go to it", cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.go(path.clone(), anchor.clone(), cx)
                             })),
@@ -3058,7 +3059,7 @@ impl ChangesView {
                             .id("changes-drop-draft")
                             .flex_none()
                             .cursor_pointer()
-                            .tooltip(|_, cx| crate::tabs::tip("Discard it", cx))
+                            .tooltip_beside(|_, cx| crate::tabs::tip("Discard it", cx))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.cancel_comment(window, cx)),
                             )
@@ -3079,7 +3080,7 @@ impl ChangesView {
                             div()
                                 .id(("changes-go", id as usize))
                                 .child(goes(place(&comment.path, &comment.anchor.range)))
-                                .tooltip(move |_, cx| crate::tabs::tip(title.clone(), cx))
+                                .tooltip_beside(move |_, cx| crate::tabs::tip(title.clone(), cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.go(path.clone(), anchor.clone(), cx)
                                 })),
@@ -3099,7 +3100,7 @@ impl ChangesView {
                             div()
                                 .id(("changes-unlist", id as usize))
                                 .cursor_pointer()
-                                .tooltip(|_, cx| crate::tabs::tip("Remove", cx))
+                                .tooltip_beside(|_, cx| crate::tabs::tip("Remove", cx))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.remove_comment(id, cx)),
                                 )
@@ -3130,7 +3131,7 @@ impl ChangesView {
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(|d| d.bg(style::hover()).text_color(style::text()))
-                .tooltip(move |_, cx| {
+                .tooltip_beside(move |_, cx| {
                     crate::tabs::tip(
                         if open {
                             "Hide the comments"
@@ -3203,7 +3204,7 @@ impl ChangesView {
                 crate::chat::ui::Tone::Primary,
                 enabled,
             )
-            .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+            .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
             .when(enabled, |b| {
                 b.on_click(cx.listener(|this, _, _, cx| this.send(cx)))
             })
@@ -3272,7 +3273,7 @@ fn control(
         .when(enabled, |d| {
             d.cursor_pointer().hover(|d| d.bg(style::hover()))
         })
-        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .child(crate::icons::icon(glyph, style::icon::I14).text_color(color))
 }
 

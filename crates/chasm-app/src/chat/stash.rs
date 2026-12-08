@@ -3,6 +3,7 @@
 //! stashed draft into the composer or deletes it.
 
 use chasm_model::ActionId;
+use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, Context, Focusable as _, SharedString, div, prelude::*, relative};
 
 use super::{ChatView, Mode, attachments};
@@ -70,7 +71,7 @@ impl ChatView {
             .text_color(if open { style::text() } else { style::muted() })
             .cursor_pointer()
             .hover(|s| s.text_color(style::text()))
-            .tooltip(|_, cx| {
+            .tooltip_beside(|_, cx| {
                 crate::tabs::tip("Stashed drafts. ⌘S stashes what you are typing.", cx)
             })
             .child("Stash")
@@ -146,7 +147,7 @@ impl ChatView {
                                     }),
                                 )
                             })
-                            .tooltip(|_, cx| crate::tabs::tip("Delete", cx))
+                            .tooltip_beside(|_, cx| crate::tabs::tip("Delete", cx))
                             .child(icon(Icon::X, style::icon::I10).text_color(style::faint())),
                     )
             });

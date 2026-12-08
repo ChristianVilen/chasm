@@ -9,6 +9,7 @@
 //! few seconds, which chasmd keeps it for. Each answer can be quoted into
 //! the composer or copied.
 
+use chasm_ui::tip::Beside as _;
 use std::time::Duration;
 
 use chasm_editor::{Editor, EditorStyle};
@@ -496,7 +497,7 @@ impl ChatView {
                             .rounded(style::radius::R5)
                             .cursor_pointer()
                             .hover(|s| s.bg(style::hover()))
-                            .tooltip(|_, cx| crate::tabs::tip("Close and discard (esc)", cx))
+                            .tooltip_beside(|_, cx| crate::tabs::tip("Close and discard (esc)", cx))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.close_aside(&AsideClose, window, cx)
                             }))

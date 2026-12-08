@@ -16,6 +16,7 @@
 //!
 //! [`selectable`]: chasm_ui::selectable
 
+use chasm_ui::tip::Beside as _;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -623,21 +624,21 @@ impl ChatView {
                 )
                 .child(
                     button("find-previous", Icon::ChevronDown, style::icon::I12, true)
-                        .tooltip(|_, cx| crate::tabs::tip("Previous match (⇧↵)", cx))
+                        .tooltip_beside(|_, cx| crate::tabs::tip("Previous match (⇧↵)", cx))
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(false, cx)),
                         ),
                 )
                 .child(
                     button("find-next", Icon::ChevronDown, style::icon::I12, false)
-                        .tooltip(|_, cx| crate::tabs::tip("Next match (↵)", cx))
+                        .tooltip_beside(|_, cx| crate::tabs::tip("Next match (↵)", cx))
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(true, cx)),
                         ),
                 )
                 .child(
                     button("find-close", Icon::X, style::icon::I11, false)
-                        .tooltip(|_, cx| crate::tabs::tip("Close (esc)", cx))
+                        .tooltip_beside(|_, cx| crate::tabs::tip("Close (esc)", cx))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.close_find(&CloseFind, window, cx)
                         })),

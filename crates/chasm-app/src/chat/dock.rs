@@ -9,6 +9,7 @@ use chasm_model::{
     SessionId, TaskKind, TaskStatus, TurnState,
 };
 use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode};
+use chasm_ui::tip::Beside as _;
 use std::time::Duration;
 
 use gpui::{
@@ -267,7 +268,7 @@ impl ChatView {
                         .id("no-always")
                         .ty(style::ty::CAPTION)
                         .text_color(style::faint())
-                        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                         .child("No always-allow here")
                 });
                 let allow = button(
@@ -1225,7 +1226,7 @@ impl ChatView {
                                     .flex()
                                     .items_center()
                                     .py(style::r(4.))
-                                    .tooltip(move |_, cx| crate::tabs::tip(tip, cx))
+                                    .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
                                     .child(icon(glyph, style::icon::I11).text_color(style::muted()))
                                     .when_some(to.filter(|_| on), |b, to| {
                                         b.on_click(cx.listener(move |this, _, _, cx| {

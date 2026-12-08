@@ -2,6 +2,7 @@
 //! (`.mpill`) and the context ring (`.ctxr`), with its popover (`.cpop`)
 //! on hover.
 
+use chasm_ui::tip::Beside as _;
 use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -156,7 +157,7 @@ pub(super) fn model_pill(
             )
         })
         .when(!inert, |pill| {
-            pill.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+            pill.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         })
 }
 
@@ -187,7 +188,7 @@ pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> 
             .child(ring(pct, tone))
             .child(format!("{}%", (pct * 100.).round()))
             .when(!inert, |ring| {
-                ring.tooltip(move |_, cx| {
+                ring.tooltip_beside(move |_, cx| {
                     cx.new(|_| ContextPop {
                         tokens,
                         window,

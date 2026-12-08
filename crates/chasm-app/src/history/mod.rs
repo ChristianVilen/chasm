@@ -16,6 +16,7 @@
 pub mod delete;
 mod filter;
 
+use chasm_ui::tip::Beside as _;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -1471,7 +1472,7 @@ impl HistoryBrowser {
                         }))
                     })
                     .when_some(no_fork, |d, why| {
-                        d.tooltip(move |_, cx| crate::tabs::tip(why.clone(), cx))
+                        d.tooltip_beside(move |_, cx| crate::tabs::tip(why.clone(), cx))
                     }),
             )
             .child(

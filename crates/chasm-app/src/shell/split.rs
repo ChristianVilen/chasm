@@ -7,6 +7,7 @@
 //! its terminal's screen. A terminal has one view, for its current run,
 //! shared by whatever shows it.
 
+use chasm_ui::tip::Beside as _;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1062,7 +1063,7 @@ impl Shell {
             .child(SharedString::from(label))
             .when_some(tip, |d, tip| {
                 let tip = SharedString::from(tip);
-                d.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                d.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
             });
         // It opens the menu that hands the agent over to another harness.
         let harness = agent.map(|a| {
@@ -1319,7 +1320,7 @@ impl Shell {
                         .text_color(style::soft())
                         .cursor_pointer()
                         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                        .tooltip(|_, cx| tip("Show every pane again (⌃⌘Z)", cx))
+                        .tooltip_beside(|_, cx| tip("Show every pane again (⌃⌘Z)", cx))
                         .child("Zoomed")
                         .child(
                             div()
@@ -1415,7 +1416,7 @@ pub(super) fn pane_button(
         .when(enabled, |b| {
             b.cursor_pointer().hover(|s| s.bg(style::hover()))
         })
-        .tooltip(move |_, cx| tip(label, cx))
+        .tooltip_beside(move |_, cx| tip(label, cx))
         .child(glyph.when(enabled, |g| {
             g.group_hover(id, |s| s.text_color(style::text()))
         }))

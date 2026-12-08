@@ -12,6 +12,7 @@
 use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
 use chasm_ui::menu::{MenuItem, menu_panel};
+use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*, px};
 
 use super::ChatView;
@@ -492,7 +493,9 @@ impl ChatView {
             .when(enabled, |p| {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
-                    .tooltip(move |_, cx| crate::tabs::tip(gpui::SharedString::from(tip), cx))
+                    .tooltip_beside(move |_, cx| {
+                        crate::tabs::tip(gpui::SharedString::from(tip), cx)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.setting_menu = match this.setting_menu {
                             Some(open) if open == setting => None,

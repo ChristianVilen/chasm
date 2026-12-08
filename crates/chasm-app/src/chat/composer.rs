@@ -17,6 +17,7 @@
 //! reasoning effort ([`settings`]). ⇧⇥ cycles a never-run session's agent,
 //! and any other session's mode.
 
+use chasm_ui::tip::Beside as _;
 use std::path::{Path, PathBuf};
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
@@ -1082,7 +1083,7 @@ impl ChatView {
                             "Stop the turn. {} cancels the running command.",
                             harness.as_str()
                         ));
-                        b.tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                        b.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                     })
                     .into_any_element()
             }

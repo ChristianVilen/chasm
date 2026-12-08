@@ -9,6 +9,7 @@
 //! in, clipped to that reply's end: a triple-click selects up to the start
 //! of what follows, and a drag can run past the reply.
 
+use chasm_ui::tip::Beside as _;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -326,7 +327,7 @@ impl ChatView {
             .text_color(style::text())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()))
-            .tooltip(|_, cx| crate::tabs::tip("Quote in your reply (>)", cx))
+            .tooltip_beside(|_, cx| crate::tabs::tip("Quote in your reply (>)", cx))
             // On press, before a press anywhere else would move the
             // selection it quotes.
             .on_mouse_down(

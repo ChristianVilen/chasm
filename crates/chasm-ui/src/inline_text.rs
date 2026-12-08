@@ -1453,7 +1453,7 @@ fn show_tip(action: &LinkAction, bounds: Bounds<Pixels>, window: &mut Window, cx
     let view = match over.view.clone() {
         Some(view) => view,
         None => {
-            let view = (action.tooltip)(window, cx);
+            let view = crate::tip::beside((action.tooltip)(window, cx), Some(bounds), cx);
             if let Some(over) = cx.default_global::<LinkTip>().over.as_mut() {
                 over.view = Some(view.clone());
             }

@@ -3,6 +3,7 @@
 //! current step, or every step when open, from the live snapshot's task
 //! list. Steps show how long they took, as chasmd timed them.
 
+use chasm_ui::tip::Beside as _;
 use std::f32::consts::FRAC_PI_2;
 use std::time::{Duration, Instant};
 
@@ -107,7 +108,7 @@ impl ChatView {
                 let verb = if open { "Collapse" } else { "Expand" };
                 let label = SharedString::from(format!("{verb} tasks, {done} of {n} completed"));
                 d.cursor_pointer()
-                    .tooltip(move |_, cx| tip(label.clone(), cx))
+                    .tooltip_beside(move |_, cx| tip(label.clone(), cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let dock = &mut this.tasks;
                         dock.open = !dock.open;

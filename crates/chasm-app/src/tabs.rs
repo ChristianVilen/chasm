@@ -5,6 +5,7 @@
 
 use chasm_model::{PaneId, WindowId};
 use chasm_protocol::AttentionRank;
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, KeyBinding, MouseButton, MouseDownEvent,
     SharedString, Stateful, Window, actions, div, prelude::*, px,
@@ -100,7 +101,7 @@ pub fn render(
             .flex()
             .items_center()
             .px(style::r(10.))
-            .tooltip(move |_, cx| tip(label, cx))
+            .tooltip_beside(move |_, cx| tip(label, cx))
             .when(props.can_act, |d| {
                 d.cursor_pointer()
                     .on_click(move |_: &ClickEvent, window, cx| on_event(event.clone(), window, cx))
@@ -229,7 +230,7 @@ fn tab_element(
                 .id(SharedString::from(format!("tab-harness-{id}")))
                 .flex_none()
                 .flex()
-                .tooltip(move |_, cx| tip(h.display_name(), cx))
+                .tooltip_beside(move |_, cx| tip(h.display_name(), cx))
                 .child(crate::harness::mark(
                     h,
                     style::icon::I11,

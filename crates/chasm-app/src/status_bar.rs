@@ -6,9 +6,10 @@
 use chasm_client::ConnState;
 use chasm_model::{Harness, PlanSpan, PlanWindow};
 use chasm_protocol::{HarnessUsage, PullRequest, WorktreeRef};
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    Rgba, SharedString, Styled, Window, div, px, relative,
 };
 
 use crate::sidebar::{self, SidebarModel};
@@ -285,7 +286,7 @@ impl Render for StatusBar {
                     .id("plugin-problem")
                     .flex_none()
                     .text_color(style::wait())
-                    .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                    .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                     .child("No chasm skill"),
             );
         }
@@ -315,7 +316,7 @@ fn meter_view(m: &Meter) -> impl IntoElement {
         .gap(style::space::S5)
         .text_color(style::muted())
         // Built when shown, so each window's pace is current.
-        .tooltip(move |_, cx| {
+        .tooltip_beside(move |_, cx| {
             let tip = UsageTip {
                 name,
                 windows: windows.clone(),

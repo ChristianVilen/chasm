@@ -14,6 +14,7 @@ pub mod selectable;
 #[cfg_attr(not(target_os = "macos"), path = "system_other.rs")]
 pub mod system;
 pub mod theme;
+pub mod tip;
 pub mod tokens;
 
 use gpui::{BoxShadow, Div, Hsla, Pixels, div, point, prelude::*, px};
