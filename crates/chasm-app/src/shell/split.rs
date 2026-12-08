@@ -235,8 +235,8 @@ impl Shell {
         // Its pane's header names the model.
         cx.subscribe(&chat, |_, _, _: &chat::ModelChanged, cx| cx.notify())
             .detach();
-        cx.subscribe(&chat, move |this, _, fork: &chat::ForkRequested, cx| {
-            this.fork(session, fork.at.clone(), cx);
+        cx.subscribe(&chat, move |this, chat, fork: &chat::ForkRequested, cx| {
+            this.fork(session, fork.at.clone(), &chat, cx);
         })
         .detach();
         cx.subscribe(&chat, move |this, _, rewind: &chat::RewindRequested, cx| {

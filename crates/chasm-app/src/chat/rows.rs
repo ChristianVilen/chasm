@@ -1032,13 +1032,75 @@ impl ChatView {
         if last {
             body = text_end(body, item, !caret_inline);
             if let Some(actions) = self.reply_actions(item, me) {
-                body = body.group("reply").child(actions);
+                if self.latest_reply.as_ref() == Some(&item.id) {
+                    body = body.child(actions.mt(style::space::S4).ml(style::r(-7.)));
+                } else {
+                    return self.hover_actions(body, item, actions, me);
+                }
             }
         }
         body.into_any_element()
     }
 
-    /// What can be done with a complete reply of the main conversation:
+    /// Earlier reply `body` of row `ix`, whose `actions` take no height:
+    /// they show in a strip over the gap below it while the pointer is on
+    /// the reply or on them, and are absent, catching no pointer, while it
+    /// isn't. They draw above the next row, within the transcript.
+    fn hover_actions(
+        &self,
+        body: Div,
+        item: &Item,
+        actions: Div,
+        me: &WeakEntity<ChatView>,
+    ) -> AnyElement {
+        let hover = |strip: bool| {
+            let (me, id) = (me.clone(), item.id.clone());
+            move |hovered: &bool, _: &mut Window, cx: &mut App| {
+                me.update(cx, |this, cx| {
+                    let slot = match strip {
+                        true => &mut this.actions_hovered,
+                        false => &mut this.reply_hovered,
+                    };
+                    if *hovered {
+                        *slot = Some(id.clone());
+                    } else if slot.as_ref() == Some(&id) {
+                        *slot = None;
+                    } else {
+                        return;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let shown = [&self.reply_hovered, &self.actions_hovered, &self.forking]
+            .iter()
+            .any(|h| h.as_ref() == Some(&item.id));
+        let strip = shown.then(|| {
+            let strip = div()
+                .id("reply-actions")
+                .absolute()
+                .top(relative(1.))
+                .left(style::r(-7.))
+                .right_0()
+                .h(style::r(STRIP))
+                .flex()
+                .items_center()
+                .on_hover(hover(true))
+                .child(actions);
+            Above(Some(strip.into_any_element()))
+        });
+        div()
+            .id("reply")
+            .relative()
+            .on_hover(hover(false))
+            .child(body)
+            .children(strip)
+            .into_any_element()
+    }
+
+    /// What can be done with a complete reply of the main conversation, in
+    /// a row of buttons 20 high:
     /// fork the session from it, where the agent can continue from there.
     fn reply_actions(&self, item: &Item, me: &WeakEntity<ChatView>) -> Option<Div> {
         let ItemBody::AssistantText {
@@ -1081,16 +1143,7 @@ impl ChatView {
                     .group_hover("fork", |s| s.text_color(style::text())),
             )
             .child("Fork from here");
-        Some(
-            div()
-                .flex()
-                .gap(style::r(2.))
-                .mt(style::space::S4)
-                .ml(style::r(-7.))
-                .invisible()
-                .group_hover("reply", |s| s.visible())
-                .child(fork),
-        )
+        Some(div().flex().gap(style::r(2.)).child(fork))
     }
 
     /// A tool call's card; open, its header's argument and its wells are
@@ -1348,6 +1401,71 @@ pub(super) fn row_gap(gap: Gap) -> gpui::Rems {
 }
 
 /// A row placed in the centered column, indented under its subagents.
+/// An element drawn after the rows, so above the ones it overlaps and
+/// first to catch the pointer there, clipped as it would be in place.
+struct Above(Option<AnyElement>);
+
+impl IntoElement for Above {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for Above {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        let child = self.0.as_mut().expect("laid out once");
+        (child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let child = self.0.take().expect("prepainted once");
+        let (offset, mask) = (window.element_offset(), window.content_mask());
+        window.defer_draw(child, offset, 0, Some(mask));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
+
+/// The height of the strip an earlier reply's actions show in, below it.
+const STRIP: f32 = 16.;
+
 fn frame(row: &Row, content: AnyElement) -> AnyElement {
     let gap = row_gap(row.gap);
     let mut inner = div().w_full().max_w(style::column::MAX_WIDTH);

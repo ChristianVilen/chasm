@@ -310,8 +310,9 @@ pub struct Shell {
     focus: FocusHandle,
     /// A `NewSession` whose session is shown once created.
     new_agent: Option<ActionId>,
-    /// A `ForkSession` waiting for its session, to show it.
-    forking: Option<ActionId>,
+    /// A `ForkSession` waiting for its session, to show it, and the chat
+    /// whose reply it forks from.
+    forking: Option<(ActionId, WeakEntity<ChatView>)>,
     /// A `HandOver` waiting for its session, to show it.
     handing_over: Option<ActionId>,
     /// `CloseTerminal`s waiting for their result.
@@ -1876,13 +1877,22 @@ impl Shell {
 
     /// Starts a session continuing `session`'s conversation from its reply
     /// `at`, in a new tab beside it, and shows it once chasmd made it.
-    pub(super) fn fork(&mut self, session: SessionId, at: ItemId, cx: &mut Context<Self>) {
+    /// `chat` shows the reply's fork as pending until chasmd answers.
+    pub(super) fn fork(
+        &mut self,
+        session: SessionId,
+        at: ItemId,
+        chat: &Entity<ChatView>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.hub.read(cx).state().can_act() || self.forking.is_some() {
             return;
         }
         self.notice = None;
+        chat.update(cx, |chat, cx| chat.set_forking(Some(at.clone()), cx));
         let action = Action::ForkSession { session, at };
-        self.forking = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.forking = Some((id, chat.downgrade()));
         cx.notify();
     }
 
@@ -2280,7 +2290,10 @@ impl Shell {
             cx.notify();
             return;
         }
-        if self.forking == Some(acked.id) {
+        if let Some((id, chat)) = &self.forking
+            && *id == acked.id
+        {
+            chat.update(cx, |chat, cx| chat.set_forking(None, cx)).ok();
             self.forking = None;
             match &acked.result {
                 ActResult::Done {

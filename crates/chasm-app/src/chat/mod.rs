@@ -117,6 +117,14 @@ pub struct ChatView {
     stash_open: bool,
     /// The pointer is over the Stash tab, which toggles the drawer.
     stash_tab_hovered: bool,
+    /// The main conversation's latest reply, whose actions show under it;
+    /// an earlier reply's show over the gap below it while the pointer is
+    /// on the reply (`reply_hovered`) or on them (`actions_hovered`), or
+    /// while the session forks from it (`forking`).
+    latest_reply: Option<chasm_model::ItemId>,
+    forking: Option<chasm_model::ItemId>,
+    reply_hovered: Option<chasm_model::ItemId>,
+    actions_hovered: Option<chasm_model::ItemId>,
     /// Answers a question once its key-picked option has shown.
     pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
@@ -349,6 +357,10 @@ impl ChatView {
             completing: composer::Completing::default(),
             stash_open: false,
             stash_tab_hovered: false,
+            latest_reply: None,
+            forking: None,
+            reply_hovered: None,
+            actions_hovered: None,
             pick_timer: None,
             tasks: tasks::TaskDock::default(),
             live,
@@ -610,6 +622,22 @@ impl ChatView {
         self.invalidate(cx);
     }
 
+    /// Shows the session forking from reply `at`, or no longer forking.
+    pub fn set_forking(&mut self, at: Option<chasm_model::ItemId>, cx: &mut Context<Self>) {
+        if self.forking != at {
+            self.forking = at;
+            cx.notify();
+        }
+    }
+
+    /// The main conversation's latest reply.
+    fn find_latest_reply(&self, cx: &App) -> Option<chasm_model::ItemId> {
+        let view = self.view(self.hub.read(cx), &ScopeId::Main {})?;
+        (view.rows.values().rev())
+            .find(|r| matches!(r.item.body, ItemBody::AssistantText { .. }))
+            .map(|r| r.item.id.clone())
+    }
+
     fn view<'a>(&self, hub: &'a SyncHub, scope: &ScopeId) -> Option<&'a TimelineView> {
         match hub.view(&self.scopes.get(scope)?.lease)? {
             (View::Timeline(view), _) => Some(view),
@@ -687,6 +715,26 @@ impl ChatView {
             }
         }
         self.rows = rows;
+        // A reply that stops or starts being the latest gains or loses
+        // the height of its actions.
+        let latest = self.find_latest_reply(cx);
+        if latest != self.latest_reply {
+            let was = std::mem::replace(&mut self.latest_reply, latest);
+            let changed: Vec<usize> = (self.rows.iter().enumerate())
+                .filter(|(_, r)| match &r.key {
+                    RowKey::Item(ScopeId::Main {}, id) | RowKey::Part(ScopeId::Main {}, id, _) => {
+                        Some(id) == was.as_ref() || Some(id) == self.latest_reply.as_ref()
+                    }
+                    _ => false,
+                })
+                .map(|(ix, _)| ix)
+                .collect();
+            for ix in changed {
+                self.selection
+                    .update(cx, |s, _| s.forget_body(ix * 2..ix * 2 + 2));
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
         // Wells go with their cards: a collapsed run or subagent takes its
         // calls' cards, and their scroll positions, with it.
         let open: HashSet<&RowKey> = self
