@@ -390,7 +390,7 @@ impl Render for Rewind {
                 .flex()
                 .flex_col()
                 .gap(px(12.))
-                .child(title("Rewind to before this prompt?", ""))
+                .child(title("Edit from here?", ""))
                 .child(
                     div()
                         .px(px(11.))

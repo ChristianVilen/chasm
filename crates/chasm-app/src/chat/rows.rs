@@ -737,7 +737,8 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// Rewind to here, under a prompt, shown while the pointer is on it.
+    /// Edit from here, under a prompt, shown while the pointer is on it:
+    /// rewinds to before the prompt, which goes back to the composer.
     fn rewind_action(
         &self,
         to: chasm_model::ItemId,
@@ -760,7 +761,7 @@ impl ChatView {
             .hover(|s| s.bg(style::hover()).text_color(style::text()))
             .tooltip_beside(|_, cx| {
                 crate::tabs::tip(
-                    "Go back to before this prompt, and optionally restore the files",
+                    "Go back to before this prompt and edit it, optionally restoring the files",
                     cx,
                 )
             })
@@ -771,11 +772,11 @@ impl ChatView {
                 })
             }))
             .child(
-                icon(Icon::Undo, style::icon::I11)
+                icon(Icon::Pencil, style::icon::I11)
                     .text_color(style::muted())
                     .group_hover("rewind", |s| s.text_color(style::text())),
             )
-            .child("Rewind to here");
+            .child("Edit from here");
         // With an ID, it keeps its hover state and is drawn again as
         // the pointer comes and goes.
         div()
