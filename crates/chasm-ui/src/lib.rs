@@ -7,6 +7,7 @@
 //! [`selectable::init`] to bind their keys.
 
 pub mod assets;
+pub mod bounce;
 pub mod inline_text;
 pub mod menu;
 pub mod notify;

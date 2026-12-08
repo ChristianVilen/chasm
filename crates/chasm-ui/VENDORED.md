@@ -49,7 +49,34 @@ flashes and marks.
 
 ## Not copied
 
-- `activity.rs`, `bounce.rs` (rubber-band scrolling), `file_watch.rs`,
-  `fold.rs`, `scrollbar.rs` and `tooltip.rs`: nothing in Chasm uses them yet.
+- `activity.rs`, `file_watch.rs`, `fold.rs`, `scrollbar.rs` and
+  `tooltip.rs`: nothing in Chasm uses them yet. `bounce.rs` comes from aven
+  instead (below).
 - Every other icon, with its constant and `ASSETS` entry: agent logos, tool,
   toast, spinner, Slack and window chrome icons.
+
+## `src/bounce.rs` from aven
+
+The rubber band at the ends of a list is copied from aven, whose own copy
+adapts `gpui-base`'s `scroll_bounce` and `overscroll` modules (Apache-2.0).
+
+- Repository: aven (`https://github.com/raine/aven`), same author
+- Commit: `8854bb31f895d91c298f543996287a8762bf14e0`
+- File: `crates/aven-desktop/src/bounce.rs`
+
+The physics (`Physics`) is unchanged. `Bounce` adds `release`, which lets
+go of an edge a gesture caught before a scroller inside the list took the
+gesture over. `ListBounce` differs:
+
+- Wheel notches and every scroll under Reduce Motion are left to the list,
+  so a scroller inside a row still takes notches. aven scrolls them itself.
+- `ListBounce::padding` takes the list's vertical padding, which gpui's
+  scrollbar offsets leave out, so the list scrolls to its real end and a
+  tail-following list resumes following there.
+- At its end a list may report an offset past its range; the end is read
+  from `is_following_tail` and `is_scrolled_to_end` instead.
+- Leaving the end goes at least a pixel and a half at once: gpui puts an
+  offset within a pixel of the end back at the end, which held a slow pull
+  up from a tail-following list there.
+- An end reached while rows past it are unmeasured doesn't stretch.
+- Unit tests for the physics and the scroll range.

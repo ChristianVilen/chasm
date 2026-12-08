@@ -1931,6 +1931,7 @@ impl ChatView {
         let capture_latch = self.latch.clone();
         let capture_handle = handle.clone();
         let capture_key = (key.clone(), which);
+        let bounce = self.bounce.clone();
         well.id(ElementId::Name(format!("well-{which:?}").into()))
             .max_h(style::r(WELL_MAX))
             // Hidden, not scrolled: the wheel is handled here, so it
@@ -1951,7 +1952,10 @@ impl ChatView {
                                 capture_latch.capture(&capture_key, &capture_handle, event, window)
                             {
                                 cx.stop_propagation();
-                                if moved {
+                                // The transcript caught its edge as the
+                                // gesture began and won't see it end.
+                                let released = bounce.borrow_mut().release();
+                                if moved || released {
                                     window.refresh();
                                 }
                             }

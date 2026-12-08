@@ -42,7 +42,7 @@ mod stash;
 mod tasks;
 pub mod ui;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -53,6 +53,7 @@ use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
 use chasm_model::{Item, ItemBody, ItemId, ItemStatus, Request, RequestId, ScopeId, SessionId};
 use chasm_protocol::{LiveSnapshot, Topic};
+use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
     App, Context, Entity, EventEmitter, Focusable, FollowMode, ListAlignment, ListOffset,
@@ -172,6 +173,8 @@ pub struct ChatView {
     wells: HashMap<(RowKey, rows::Well), ScrollHandle>,
     /// Which well the current scroll gesture belongs to.
     latch: latch::Latch,
+    /// The transcript's stretch past its ends.
+    bounce: Rc<RefCell<Bounce>>,
     /// The transcript's selected text. Its paragraphs are keyed by row,
     /// so rows moving forget it.
     selection: Entity<TextSelection>,
@@ -390,6 +393,7 @@ impl ChatView {
             mono: style::code_mono(),
             wells: HashMap::new(),
             latch: latch::Latch::default(),
+            bounce: Rc::default(),
             selection,
             find: None,
             minimap: minimap::Minimap::default(),
@@ -1043,15 +1047,22 @@ impl Render for ChatView {
         if self.style_links(restyle, cx) && restyle {
             self.list.remeasure();
         }
-        let transcript = list(
+        let end = style::r(32.);
+        let transcript = ListBounce::new(
+            "transcript-bounce",
+            self.bounce.clone(),
             self.list.clone(),
-            cx.processor(|this, ix: usize, window, cx| {
-                let row = this.render_row(ix, window, cx);
-                this.noting_shown(ix, row)
-            }),
+            list(
+                self.list.clone(),
+                cx.processor(|this, ix: usize, window, cx| {
+                    let row = this.render_row(ix, window, cx);
+                    this.noting_shown(ix, row)
+                }),
+            )
+            .size_full()
+            .pb(end),
         )
-        .size_full()
-        .pb(style::r(32.));
+        .padding(end.to_pixels(window.rem_size()));
         // The transcript fades out above the composer instead of being cut
         // by it (`.composer::before`).
         let fade_background = gpui::linear_gradient(
@@ -1815,6 +1826,78 @@ pub(crate) mod tests {
         assert_eq!(cx.update(|_, cx| chats[0].read(cx).diffs.prepares), 1);
     }
 
+    /// A trackpad pull past the transcript's bottom stretches it and
+    /// springs back, and the transcript still follows what arrives.
+    #[gpui::test]
+    fn a_pull_past_the_bottom_springs_back_and_keeps_following(cx: &mut TestAppContext) {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let rows = |last: &str| {
+            (1..40)
+                .map(|n| reply(n, "a reply", chasm_model::ItemStatus::Complete))
+                .chain([reply(40, last, chasm_model::ItemStatus::Complete)])
+                .collect()
+        };
+        serve_timeline(cx, 1, rows("streaming"));
+        find::tests::frames(cx);
+        let center = chats[0].read_with(cx, |chat, _| chat.list.viewport_bounds().center());
+        let following = |cx: &mut VisualTestContext| {
+            chats[0].read_with(cx, |chat, _| chat.list.is_following_tail())
+        };
+        let stretch = |cx: &mut VisualTestContext| {
+            chats[0].read_with(cx, |chat, _| chat.bounce.borrow().offset())
+        };
+        assert!(following(cx));
+        let send = |cx: &mut VisualTestContext, phase, dy: f32| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: center,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+                touch_phase: phase,
+                ..Default::default()
+            });
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            find::tests::frames(cx);
+        };
+        // A slow pull up leaves the tail in packets under a pixel.
+        let top = |cx: &mut VisualTestContext| {
+            chats[0].read_with(cx, |chat, _| chat.list.logical_scroll_top())
+        };
+        let at_tail = top(cx);
+        send(cx, Started, 0.);
+        for _ in 0..4 {
+            send(cx, Moved, 0.5);
+        }
+        assert!(!following(cx), "a slow pull didn't leave the tail");
+        assert_ne!(top(cx), at_tail);
+        // Up into the transcript, then back down past its end.
+        send(cx, Moved, 200.);
+        assert!(!following(cx));
+        for _ in 0..8 {
+            send(cx, Moved, -60.);
+        }
+        assert!(stretch(cx) < 0., "no stretch: {}", stretch(cx));
+        assert!(following(cx), "the stretch stopped following");
+        send(cx, Ended, 0.);
+        for _ in 0..60 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(16));
+            find::tests::frames(cx);
+        }
+        assert_eq!(stretch(cx), 0.);
+        assert!(following(cx));
+        // The animation stopped asking for frames.
+        assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+
+        // The reply streams on.
+        serve_timeline(cx, 1, rows(&"more lines\n\n".repeat(40)));
+        find::tests::frames(cx);
+        assert!(following(cx));
+        let end = chats[0].read_with(cx, |chat, _| chat.list.is_scrolled_to_end());
+        assert_eq!(end, Some(true), "the new row is out of view");
+    }
+
     /// An edit's line wider than the card scrolls into view sideways,
     /// with the wheel moved sideways over its well, and a long edit down;
     /// a short one doesn't move.
@@ -1916,6 +1999,8 @@ pub(crate) mod tests {
         }
         assert_eq!(wide.offset().y, -max.y);
         assert_eq!(top(cx), before, "the transcript took the gesture");
+        let stretch = chats[0].read_with(cx, |chat, _| chat.bounce.borrow().offset());
+        assert_eq!(stretch, 0., "the transcript stretched under the well");
 
         // A gesture that starts with the well unable to move that way
         // belongs to the transcript.

@@ -17,6 +17,7 @@ pub mod delete;
 mod filter;
 
 use chasm_ui::tip::Beside as _;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -27,6 +28,7 @@ use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
     HistoryMessage, HistoryResume, WorktreeRef,
 };
+use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
@@ -143,6 +145,7 @@ struct Preview {
     /// What each line after the first shows, oldest first.
     rows: Vec<Shown>,
     list: ListState,
+    bounce: Rc<RefCell<Bounce>>,
     docs: HashMap<i64, Rc<Document>>,
     prompt_docs: crate::chat::PromptDocs,
     /// Prompts unfolded to their whole text and runs of calls opened, by
@@ -209,6 +212,7 @@ pub struct HistoryBrowser {
     hits: Vec<HistoryHit>,
     lines: Vec<Line>,
     list: ListState,
+    bounce: Rc<RefCell<Bounce>>,
     next: Option<HistoryCursor>,
     /// The request for the first page whose answer shows next.
     req: Option<FetchId>,
@@ -331,6 +335,7 @@ impl HistoryBrowser {
             hits: Vec::new(),
             lines: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
+            bounce: Rc::default(),
             next: None,
             req: None,
             more: None,
@@ -644,6 +649,7 @@ impl HistoryBrowser {
                 earlier_failed: false,
                 rows: Vec::new(),
                 list,
+                bounce: Rc::default(),
                 docs: HashMap::new(),
                 prompt_docs: Default::default(),
                 open: Vec::new(),
@@ -1567,12 +1573,16 @@ impl HistoryBrowser {
                 .flex()
                 .flex_col()
                 .child(
-                    list(
+                    div().flex_1().min_h_0().child(ListBounce::new(
+                        "preview-bounce",
+                        p.bounce.clone(),
                         p.list.clone(),
-                        cx.processor(|this, ix: usize, _, cx| this.message(ix, cx)),
-                    )
-                    .flex_1()
-                    .min_h_0(),
+                        list(
+                            p.list.clone(),
+                            cx.processor(|this, ix: usize, _, cx| this.message(ix, cx)),
+                        )
+                        .size_full(),
+                    )),
                 )
                 .into_any_element(),
             None => note("".into()),
@@ -1810,7 +1820,7 @@ fn note(text: String) -> AnyElement {
 }
 
 impl Render for HistoryBrowser {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let zoom = chasm_ui::theme::zoom(cx);
         let mono = style::code_mono();
         if zoom != self.zoom || mono != self.mono {
@@ -1824,13 +1834,21 @@ impl Render for HistoryBrowser {
         }
         let status = self.list_status(cx);
         let more = self.more.is_some();
-        let rows = list(
-            self.list.clone(),
-            cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
-        )
-        .flex_1()
-        .min_h_0()
-        .pb(style::r(8.));
+        let end = style::r(8.);
+        let rows = div().flex_1().min_h_0().child(
+            ListBounce::new(
+                "history-bounce",
+                self.bounce.clone(),
+                self.list.clone(),
+                list(
+                    self.list.clone(),
+                    cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
+                )
+                .size_full()
+                .pb(end),
+            )
+            .padding(end.to_pixels(window.rem_size())),
+        );
         let preview = self.preview_pane(cx);
         div()
             .key_context(KEY_CONTEXT)
