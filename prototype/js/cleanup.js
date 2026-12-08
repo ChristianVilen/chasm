@@ -92,6 +92,12 @@ function closeClean() { if (!S.cl) return; S.cl.on = false; $('cleandlg').classL
 const clProjs = () => { const ps = PROJECTS.filter(p => p.profile === S.profile && !p.temp); if (!ps.some(p => p.id === S.cl.scope)) S.cl.scope = 'all'; return ps.filter(p => S.cl.scope === 'all' || p.id === S.cl.scope); };
 // while a removal runs, the sheet lists the rows it removes, in the groups they had when it started
 const clRows = () => S.cl.run ? WORKTREES.filter(w => w.id in S.cl.run.g) : WORKTREES.filter(w => clProjs().some(p => p.id === w.project) && groupOf(w));
+// a project's stale worktrees, held and unfolded ones aside: the count the scope menu shows
+const clCount = pid => WORKTREES.filter(w => w.project === pid && !['held', 'other', null].includes(groupOf(w))).length;
+function clScopeMenu() {
+  const ps = PROJECTS.filter(p => p.profile === S.profile && !p.temp), opt = (v, t, n) => `<button class="mrow" data-mact="clScope" data-v="${v}"><span class="ck">${S.cl.scope === v ? mi(MI.check, 12) : ''}</span><span class="t">${t}</span><span class="r">${n || 'none'}</span></button>`;
+  return opt('all', 'All projects', ps.reduce((n, p) => n + clCount(p.id), 0)) + '<hr>' + ps.map(p => opt(p.id, esc(p.name), clCount(p.id))).join('');
+}
 const clGroup = w => S.cl.run ? S.cl.run.g[w.id] : groupOf(w);
 // verified merged rows and automation runs are selected; their branches are deleted by default (open question 4)
 function clPreselect() {
@@ -159,7 +165,9 @@ function renderClean() {
   const pend = sel.filter(w => !C.chk[w.id]).length;
   const mb = sel.reduce((n, w) => n + sizeOf(w).mb + (S.clo.cache === 'drop' ? sizeOf(w).cache || 0 : 0), 0), cache = sel.reduce((n, w) => n + (sizeOf(w).cache || 0), 0);
   const part = sel.some(w => sizeOf(w).partial && C.chk[w.id]) ? 'more than ' : 'about ';
-  const picker = `<div class="filters clp">${PROJECTS.filter(p => p.profile === S.profile && !p.temp).map(p => `<button class="chip ${C.scope === p.id ? 'on' : ''}" data-cl="scope" data-v="${p.id}" ${C.run ? 'disabled' : ''}>${esc(p.name)}</button>`).join('')}<button class="chip ${all ? 'on' : ''}" data-cl="scope" data-v="all" ${C.run ? 'disabled' : ''}>All projects</button></div>`;
+  // one button for the scope, however many projects the profile has; its menu lists them with their candidates
+  const scopeName = all ? 'All projects' : esc(clProjs()[0].name);
+  const picker = `<button class="clscope" data-cl="scopeMenu" ${C.run ? 'disabled' : ''} title="Which projects to clean up">${scopeName}<span class="cv">${mi(MI.updown, 11)}</span></button>`;
   let sum;
   if (C.run && C.run.done) {
     const n = st => Object.values(R).filter(r => r.st === st).length, gone = n('done') + n('kept');
@@ -222,9 +230,10 @@ $('cleandlg').addEventListener('click', e => {
   if (e.target.id === 'cleandlg') return closeClean();
   const t = e.target.closest('[data-cl]'); if (!t || t.disabled) return;
   const C = S.cl, v = t.dataset.v;
+  // the scope menu opens over the sheet; stop the document's handler closing it again
+  if (t.dataset.cl === 'scopeMenu') { e.stopPropagation(); const r = t.getBoundingClientRect(); return openMenu('clscope', null, null, r.left, r.bottom + 4); }
   ({
     close: closeClean, go: clStart,
-    scope: () => { C.scope = v; clPreselect(); },
     fold: () => { C.open[v] = !C.open[v]; },
     pr: () => toast(`Opened PR #${v}`, 'in the default browser'),
     review: () => openRemove(v),
