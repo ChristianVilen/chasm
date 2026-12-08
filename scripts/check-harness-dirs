@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Fails if chasmd reads where a harness or gh keeps its files (the
+# CLAUDE_CONFIG_DIR, PI_CODING_AGENT_DIR, PI_CODING_AGENT_SESSION_DIR,
+# CODEX_HOME and GH_CONFIG_DIR variables) from its own environment. With
+# profiles, each session's files are in its profile's directories, so
+# such a lookup takes them from the profile (`Profile::harness_env`, or a
+# child's environment). A read that must be chasmd's own says why and
+# carries `harness-dir: ok` on the line before it.
+#
+# Usage: scripts/check-harness-dirs [DIR...]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+dirs=("$@")
+if [[ ${#dirs[@]} -eq 0 ]]; then
+  dirs=(crates/chasm-daemon/src crates/chasm-catalog/src crates/chasm-worktree/src)
+fi
+for dir in "${dirs[@]}"; do
+  [[ -d "$dir" ]] || { echo "error: no directory $dir" >&2; exit 2; }
+done
+
+files=()
+while IFS= read -r -d '' file; do files+=("$file"); done \
+  < <(find "${dirs[@]}" -name '*.rs' -print0)
+[[ ${#files[@]} -gt 0 ]] || exit 0
+
+# A read may span lines, as rustfmt wraps a long call.
+hits="$(perl -0777 -ne '
+  while (/\bvars?(?:_os)?\(\s*"(CLAUDE_CONFIG_DIR|PI_CODING_AGENT_DIR|PI_CODING_AGENT_SESSION_DIR|CODEX_HOME|GH_CONFIG_DIR)"/g) {
+    my @before = split /\n/, substr($_, 0, $-[0]), -1;
+    my $prev = @before >= 2 ? $before[-2] : "";
+    next if $prev =~ /harness-dir: ok/;
+    my $line = scalar @before;
+    my $text = (split /\n/, $_, -1)[$line - 1];
+    $text =~ s/^\s+//;
+    print "$ARGV:$line: $text\n";
+  }
+' "${files[@]}")"
+if [[ -n "$hits" ]]; then
+  echo "error: read a harness's directory from the session's profile, not chasmd's environment:" >&2
+  while IFS= read -r hit; do echo "  $hit" >&2; done <<<"$hits"
+  exit 1
+fi

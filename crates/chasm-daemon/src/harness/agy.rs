@@ -158,6 +158,7 @@ impl HarnessDriver for Agy {
         action: ActionId,
         content: &[Content],
         session: Option<&str>,
+        _harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
         let id = Id::Str(rpc_id(intent));
         // agy's `initialize` offers `promptCapabilities.image`.
@@ -353,6 +354,7 @@ impl HarnessDriver for Agy {
         &self,
         _source: &std::sync::Arc<dyn RunSource>,
         _session: &str,
+        _profile: &crate::profile::Profile,
     ) -> Option<Box<dyn Observer>> {
         Some(Box::new(Transcript {
             root: chasm_history::agy::root()?,
@@ -459,6 +461,7 @@ mod tests {
 
     #[test]
     fn the_handshake_initializes_then_opens_the_session_once_per_run() {
+        let env = BTreeMap::new();
         let ctx = |resume| RunCtx {
             session: "S",
             run: RunSeq(2),
@@ -467,6 +470,7 @@ mod tests {
             ask_approvals: false,
             resume,
             fork_at: None,
+            harness_env: &env,
         };
         let mut live = LiveState::default();
         let Next::Write { intent, payload } = Agy.handshake(&ctx(None), &live) else {
@@ -541,8 +545,14 @@ mod tests {
     fn prompts_and_cancels_wait_for_the_session() {
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
         let hi = [Content::Text("hi".into())];
-        assert_eq!(Agy.prompt("dispatch:a", action, &hi, None), None);
-        let prompt = parse(&Agy.prompt("dispatch:a", action, &hi, Some("S")).unwrap());
+        assert_eq!(
+            Agy.prompt("dispatch:a", action, &hi, None, &BTreeMap::new()),
+            None
+        );
+        let prompt = parse(
+            &Agy.prompt("dispatch:a", action, &hi, Some("S"), &BTreeMap::new())
+                .unwrap(),
+        );
         assert_eq!(prompt["method"], "session/prompt");
         assert_eq!(prompt["id"], rpc_id("dispatch:a"));
         assert_eq!(prompt["params"]["sessionId"], "S");
@@ -555,8 +565,14 @@ mod tests {
             data: "iVBORw==".into(),
         };
         let prompt = parse(
-            &Agy.prompt("dispatch:b", action, &[image, hi[0].clone()], Some("S"))
-                .unwrap(),
+            &Agy.prompt(
+                "dispatch:b",
+                action,
+                &[image, hi[0].clone()],
+                Some("S"),
+                &BTreeMap::new(),
+            )
+            .unwrap(),
         );
         assert_eq!(
             prompt["params"]["prompt"],

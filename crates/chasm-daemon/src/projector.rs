@@ -712,6 +712,7 @@ mod tests {
                 _: ActionId,
                 _: &[chasm_claude_rpc::protocol::Content],
                 _: Option<&str>,
+                _: &std::collections::BTreeMap<String, String>,
             ) -> Option<Vec<u8>> {
                 unimplemented!()
             }

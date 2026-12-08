@@ -720,21 +720,22 @@ fn plan(
             let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
             // Only a worktree with an agent needs its harness to start.
             if *agent || prompt.is_some() {
-                let driver = crate::profile::of_project(shared, project_id)
+                let profile = crate::profile::of_project(shared, project_id)
                     .map_err(|reason| Rejection::HarnessUnavailable {
                         harness: *harness,
                         reason,
                     })
-                    .and_then(|profile| {
-                        crate::harness::startable(*harness, &profile).map_err(Rejection::from)
-                    })
                     .map_err(|reason| store_rejection(shared, action_id, hash, rejected(reason)))?;
+                let driver = crate::harness::startable(*harness, &profile).map_err(|reason| {
+                    store_rejection(shared, action_id, hash, rejected(Rejection::from(reason)))
+                })?;
                 if let Some(text) = &prompt
                     && !crate::harness::prompt_fits(
                         driver,
                         action_id,
                         &[chasm_claude_rpc::protocol::Content::Text(text.clone())],
                         MAX_WRITE,
+                        &profile.harness_env(),
                     )
                 {
                     return Err(internal(format!(

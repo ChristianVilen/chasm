@@ -88,7 +88,9 @@ pub fn capture(
     }
     // Where this run's Claude kept it, or, for a run that ended before
     // Claude reported where, an earlier run's.
-    let Some(found) = locate(source, Some(session), sid)
+    let own =
+        crate::profile::of_session(db, &crate::profile::current_config(), session)?.claude_dir();
+    let Some(found) = locate(source, Some(session), sid, &own)
         .map_err(|e| format!("cannot look for the transcript of run {run}: {e}"))?
     else {
         return record("missing", None);
@@ -259,12 +261,14 @@ impl std::error::Error for Stop {}
 
 /// Where Claude keeps the transcript of `sid`: under the configuration
 /// directory of the latest run of `session` that has it ([`run_config`]),
-/// else under chasmd's own (`CLAUDE_CONFIG_DIR`, or `~/.claude`), where a
-/// session chasm never ran is.
+/// else under `own`, the one of the session's profile
+/// ([`Profile::claude_dir`](crate::profile::Profile::claude_dir)), where
+/// a session chasm never ran is.
 pub(crate) fn locate(
     source: &dyn RunSource,
     session: Option<&str>,
     sid: &str,
+    own: &Path,
 ) -> io::Result<Option<PathBuf>> {
     let mut looked = HashSet::new();
     let mut look = |config: Option<PathBuf>| {
@@ -279,14 +283,7 @@ pub(crate) fn locate(
             }
         }
     }
-    Ok(look(chasmd_config()))
-}
-
-/// chasmd's own Claude configuration directory, where Claude run from its
-/// environment keeps its files.
-pub(crate) fn chasmd_config() -> Option<PathBuf> {
-    let var = |key: &str| std::env::var(key).ok();
-    config_dir(var("CLAUDE_CONFIG_DIR").as_ref(), var("HOME").as_ref())
+    Ok(look(Some(own.to_owned())))
 }
 
 /// Records the configuration directory of each run of a Claude session
@@ -338,7 +335,11 @@ pub(crate) fn record_reports(db: &Mutex<Connection>, source: &dyn RunSource) -> 
     }
     let mut db = db.lock().unwrap();
     let tx = db.transaction().map_err(|e| e.to_string())?;
+    let profiles = crate::profile::current_config();
     for (session, run, config, at) in found {
+        if let Some(config) = &config {
+            warn_unlike_profile(&tx, &profiles, &session, &run, config);
+        }
         tx.execute(
             "INSERT OR IGNORE INTO claude_configs (session_id, run_id, config_dir, recorded_at) \
              VALUES (?1, ?2, ?3, ?4)",
@@ -352,6 +353,34 @@ pub(crate) fn record_reports(db: &Mutex<Connection>, source: &dyn RunSource) -> 
         .map_err(|e| format!("cannot record the config of run {run} of {session}: {e}"))?;
     }
     tx.commit().map_err(|e| e.to_string())
+}
+
+/// Says so if run `run` of `session` reported a configuration directory
+/// other than its profile's: a wrapper set its own, so the run's account
+/// may not be the profile's. Its transcript is still found there.
+fn warn_unlike_profile(
+    db: &Connection,
+    config: &chasm_config::Config,
+    session: &str,
+    run: &str,
+    reported: &Path,
+) {
+    let Ok(profile) = crate::profile::of_session(db, config, session) else {
+        return;
+    };
+    if !profile.is_configured() {
+        return;
+    }
+    let own = profile.claude_dir();
+    let canonical = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    if canonical(&own) != canonical(reported) {
+        eprintln!(
+            "chasmd: warning: run {run} of {session}, in profile {}, used Claude's {} instead of {}",
+            profile.id,
+            reported.display(),
+            own.display()
+        );
+    }
 }
 
 /// Every configuration directory a Claude run reported, the latest
@@ -423,16 +452,24 @@ fn repository(dir: &Path) -> Option<PathBuf> {
     fs::canonicalize(common).ok()
 }
 
-/// The configuration directories History lists Claude sessions of:
-/// chasmd's own, then those runs reported; each once, as first named,
-/// though named by another path too.
-pub(crate) fn history_roots(db: &Connection) -> Vec<PathBuf> {
+/// The configuration directories History lists Claude sessions of: with
+/// profiles, each profile's; else the implicit profile's, then those runs
+/// reported.
+/// Each once, as first named, though named by another path too.
+pub(crate) fn history_roots(db: &Connection, config: &chasm_config::Config) -> Vec<PathBuf> {
+    if let Some(profiles) = &config.profiles {
+        let mut seen = HashSet::new();
+        return (profiles.iter())
+            .map(|p| p.claude_dir.clone())
+            .filter(|root| seen.insert(fs::canonicalize(root).unwrap_or_else(|_| root.clone())))
+            .collect();
+    }
     let reported = reported_dirs(db).unwrap_or_else(|e| {
         eprintln!("chasmd: cannot read the Claude config dirs runs reported: {e}");
         Vec::new()
     });
     let mut seen = HashSet::new();
-    (chasmd_config().into_iter())
+    std::iter::once(crate::profile::Profile::implicit().claude_dir())
         .chain(reported)
         .filter(|root| seen.insert(fs::canonicalize(root).unwrap_or_else(|_| root.clone())))
         .collect()
@@ -715,9 +752,20 @@ mod tests {
         assert_eq!(reported_for(&db, &linked).unwrap(), Some(work.clone()));
         assert_eq!(reported_for(&db, tmp.path()).unwrap(), None);
 
-        let roots = history_roots(&db);
-        assert_eq!(roots.first(), chasmd_config().as_ref());
+        let roots = history_roots(&db, &chasm_config::Config::default());
+        assert_eq!(
+            roots.first(),
+            Some(&crate::profile::Profile::implicit().claude_dir())
+        );
         assert!(roots.contains(&work) && roots.contains(&other));
+        // With profiles, only theirs: what a run reported is evidence of
+        // where its transcript is, not a place History lists.
+        let personal = crate::profile::tests::profile("personal", tmp.path(), false);
+        let config = chasm_config::Config {
+            profiles: Some(vec![personal.clone()]),
+            ..chasm_config::Config::default()
+        };
+        assert_eq!(history_roots(&db, &config), [personal.claude_dir]);
     }
 
     #[test]
@@ -733,7 +781,14 @@ mod tests {
             Some(wrapped.clone())
         );
         let path = transcript(&wrapped);
-        assert_eq!(locate(&source, Some("S"), SID).unwrap(), Some(path.clone()));
+        let own = tmp.path().join("own");
+        assert_eq!(
+            locate(&source, Some("S"), SID, &own).unwrap(),
+            Some(path.clone())
+        );
+        // A session chasm never ran is in its profile's directory.
+        let mine = transcript(&own);
+        assert_eq!(locate(&source, None, SID, &own).unwrap(), Some(mine));
 
         // What it left is copied from there.
         let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
@@ -765,7 +820,7 @@ mod tests {
         run(&source, 3, json!({"CLAUDE_CONFIG_DIR": named}), "");
         assert_eq!(run_config(&source, "S", RunSeq(3)).unwrap(), Some(named));
         // An earlier run's directory still finds it.
-        assert_eq!(locate(&source, Some("S"), SID).unwrap(), Some(path));
+        assert_eq!(locate(&source, Some("S"), SID, &own).unwrap(), Some(path));
     }
 
     #[test]

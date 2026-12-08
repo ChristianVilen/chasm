@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::profile::Profile;
 use chasm_claude_rpc::protocol::Content;
 use chasm_model::{
     ActionId, Handshake, LiveState, ModelOption, Request, RunHandshake, RunMapper, RunSeq, TaskId,
@@ -106,7 +107,7 @@ impl HarnessDriver for Pi {
         let guide = crate::plugin::arg(&crate::plugin::PI, data_dir);
         // A session Pi has a file of continues from that file wherever it
         // is; Pi looks an ID up only in the run directory's sessions.
-        let file = launch.resume.and_then(session_file);
+        let file = launch.resume.and_then(|id| session_file(env, id));
         let file = file.as_deref().and_then(Path::to_str);
         let resume = resume(launch.resume, launch.fork_at, file)?;
         argv.extend(chasm_pi::launch::args(resume, guide.as_slice()));
@@ -145,7 +146,7 @@ impl HarnessDriver for Pi {
             .map(str::to_owned),
         );
         if let Some(provider) = launch.provider {
-            let file = session_file(provider)
+            let file = session_file(env, provider)
                 .ok_or_else(|| format!("Pi has no file of session {provider}"))?;
             let copy = launch.dir.join("fork.jsonl");
             copy_before_turn(&file, &copy, launch.mid_turn)?;
@@ -198,7 +199,7 @@ impl HarnessDriver for Pi {
     }
 
     fn command_sources(&self, env: &BTreeMap<String, String>, cwd: &Path) -> Vec<PathBuf> {
-        let agent = PathBuf::from(env.get("HOME").map_or("/", String::as_str)).join(".pi/agent");
+        let agent = crate::slash::disk::pi_agent_dir(env);
         vec![
             agent.join("settings.json"),
             agent.join("skills"),
@@ -253,6 +254,7 @@ impl HarnessDriver for Pi {
         action: ActionId,
         content: &[Content],
         session: Option<&str>,
+        _harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
         session?;
         let mut text = Vec::new();
@@ -349,14 +351,14 @@ impl HarnessDriver for Pi {
     /// session in the run's directory.
     fn fork_check(
         &self,
-        _shared: &Shared,
-        _session: &str,
+        shared: &Shared,
+        session: &str,
         native: &str,
         at: ForkAt<'_>,
     ) -> Result<(), String> {
         match at {
             ForkAt::Reply(_) => Err("Pi can't continue from a reply".to_owned()),
-            ForkAt::Whole => session_file(native)
+            ForkAt::Whole => session_file(&files_env(shared, session)?, native)
                 .map(drop)
                 .ok_or_else(|| format!("Pi has no file of session {native}")),
         }
@@ -398,7 +400,7 @@ impl HarnessDriver for Pi {
         if !self.valid_native_id(native) {
             return Err(format!("{native:?} is not a Pi session ID"));
         }
-        if let Some(path) = session_file(native) {
+        if let Some(path) = session_file(&files_env(shared, session)?, native) {
             return Ok((
                 Check::Match,
                 format!("Pi continues {}", path.display()),
@@ -435,14 +437,15 @@ impl HarnessDriver for Pi {
     fn capture(
         &self,
         db: &Connection,
-        _source: &dyn RunSource,
+        source: &dyn RunSource,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,
     ) -> Result<(), String> {
+        let env = crate::profile::run_harness_env(db, source, session, run)?;
         let file = provider
             .filter(|p| self.valid_native_id(p))
-            .and_then(session_file);
+            .and_then(|p| session_file(&env, p));
         let state = match (provider, &file) {
             (None, _) => "none",
             (Some(_), Some(_)) => "linked",
@@ -473,8 +476,12 @@ impl HarnessDriver for Pi {
         &self,
         _source: &std::sync::Arc<dyn RunSource>,
         _session: &str,
+        profile: &Profile,
     ) -> Option<Box<dyn Observer>> {
-        Some(Box::new(Files::default()))
+        Some(Box::new(Files {
+            env: profile.harness_env(),
+            ..Files::default()
+        }))
     }
 }
 
@@ -500,17 +507,16 @@ fn copy_before_turn(from: &Path, to: &Path, mid_turn: bool) -> Result<(), String
     std::fs::write(to, kept).map_err(|e| format!("cannot write {}: {e}", to.display()))
 }
 
-fn agent_dir() -> Option<PathBuf> {
-    match std::env::var_os("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()) {
-        Some(dir) => Some(PathBuf::from(dir)),
-        None => Some(chasm_history::home()?.join(".pi").join("agent")),
-    }
+/// Where Pi keeps the files of `session` (`""` for one chasm never ran):
+/// its profile's [`Profile::harness_env`].
+fn files_env(shared: &Shared, session: &str) -> Result<BTreeMap<String, String>, String> {
+    Ok(crate::profile::of_session_now(shared, session)?.harness_env())
 }
 
-/// The file Pi keeps session `id` in: `<time>_<id>.jsonl` in
+/// The file Pi run in `env` keeps session `id` in: `<time>_<id>.jsonl` in
 /// `PI_CODING_AGENT_SESSION_DIR`, or in one of the per-directory folders
 /// of the agent directory's `sessions`.
-pub(crate) fn session_file(id: &str) -> Option<PathBuf> {
+pub(crate) fn session_file(env: &BTreeMap<String, String>, id: &str) -> Option<PathBuf> {
     let suffix = format!("_{id}.jsonl");
     let in_dir = |dir: &Path| -> Option<PathBuf> {
         std::fs::read_dir(dir)
@@ -523,10 +529,13 @@ pub(crate) fn session_file(id: &str) -> Option<PathBuf> {
                     .is_some_and(|n| n.ends_with(&suffix))
             })
     };
-    if let Some(dir) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR").filter(|d| !d.is_empty()) {
-        return in_dir(Path::new(&dir));
+    if let Some(dir) = env
+        .get("PI_CODING_AGENT_SESSION_DIR")
+        .filter(|d| !d.is_empty())
+    {
+        return in_dir(Path::new(dir));
     }
-    let sessions = agent_dir()?.join("sessions");
+    let sessions = crate::slash::disk::pi_agent_dir(env).join("sessions");
     std::fs::read_dir(sessions)
         .ok()?
         .filter_map(Result::ok)
@@ -567,6 +576,8 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 /// narrowed to.
 #[derive(Default)]
 struct Files {
+    /// Where the session's profile keeps Pi's files.
+    env: BTreeMap<String, String>,
     provider: String,
     file: Option<PathBuf>,
     /// How much of the session file was read: up to its last whole line.
@@ -587,6 +598,7 @@ impl Observer for Files {
             let scope = std::mem::take(&mut self.scope);
             let settings_read = self.settings_read.take();
             *self = Self {
+                env: std::mem::take(&mut self.env),
                 provider: provider.to_owned(),
                 scope,
                 settings_read,
@@ -594,7 +606,7 @@ impl Observer for Files {
             };
         }
         if self.file.is_none() {
-            self.file = session_file(provider);
+            self.file = session_file(&self.env, provider);
         }
         if let Some(file) = &self.file
             && let Some((read, name)) = read_names(file, self.file_read)
@@ -605,7 +617,8 @@ impl Observer for Files {
                 self.title = title;
             }
         }
-        if let Some(settings) = agent_dir().map(|d| d.join("settings.json")) {
+        {
+            let settings = crate::slash::disk::pi_agent_dir(&self.env).join("settings.json");
             let at = mtime(&settings);
             if at != self.settings_read {
                 self.settings_read = at;
@@ -861,6 +874,7 @@ mod tests {
             ask_approvals: false,
             resume: None,
             fork_at: None,
+            harness_env: &BTreeMap::new(),
         };
         let mut live = LiveState::default();
         let Next::Write { intent, payload } = Pi.handshake(&ctx, &live) else {
@@ -1068,8 +1082,14 @@ mod tests {
     fn a_prompt_waits_for_the_session_and_joins_its_text() {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let content = [Content::Text("a".into()), Content::Text("b".into())];
-        assert!(Pi.prompt("i", action, &content, None).is_none());
-        let msg = parse(&Pi.prompt("i", action, &content, Some("S")).unwrap());
+        assert!(
+            Pi.prompt("i", action, &content, None, &BTreeMap::new())
+                .is_none()
+        );
+        let msg = parse(
+            &Pi.prompt("i", action, &content, Some("S"), &BTreeMap::new())
+                .unwrap(),
+        );
         assert_eq!(msg["message"], "a\n\nb");
         assert_eq!(msg["streamingBehavior"], "steer");
         assert_eq!(chasm_pi::wire::prompt_action(&msg), Some(action));

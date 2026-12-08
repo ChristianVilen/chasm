@@ -75,8 +75,19 @@ fn hosts() -> &'static RwLock<BTreeSet<String>> {
     })
 }
 
-/// Where `gh` keeps its configuration.
+/// Takes the hosts `gh` with configuration directory `dir` is signed in
+/// to as GitHub Enterprise hosts from now on.
+pub fn learn_config_hosts(dir: &Path) {
+    if let Ok(text) = std::fs::read_to_string(dir.join("hosts.yml")) {
+        for host in config_hosts(&text) {
+            learn_host(&host);
+        }
+    }
+}
+
+/// Where `gh` run in chasmd's own environment keeps its configuration.
 fn gh_config_dir() -> Option<PathBuf> {
+    // harness-dir: ok, chasmd's own gh; a profile's is learned from config.
     if let Some(dir) = std::env::var_os("GH_CONFIG_DIR") {
         return Some(dir.into());
     }

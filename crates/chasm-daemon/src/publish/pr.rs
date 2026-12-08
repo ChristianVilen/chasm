@@ -543,12 +543,31 @@ impl Worker {
         }
         for (project, mut lookups) in by_project {
             lookups.sort_by(|a, b| a.head.host.cmp(&b.head.host).then_with(|| a.cmp(b)));
+            // `gh` runs with the accounts of the project's profile; without
+            // profiles, with chasmd's own, its tokens included.
+            let config = crate::profile::current_config();
+            let tools = match crate::profile::of_project_in(&self.db, &config, &project).and_then(
+                |profile| match profile.is_configured() {
+                    true => crate::worktree::tools_for(&profile),
+                    false => Ok(self.tools.clone()),
+                },
+            ) {
+                Ok(tools) => tools,
+                Err(e) => {
+                    self.log(&e);
+                    for lookup in &lookups {
+                        self.schedule
+                            .failed(&(project.clone(), lookup.clone()), now);
+                    }
+                    continue;
+                }
+            };
             // One `gh` run reads one host.
             let batches = lookups
                 .chunk_by(|a, b| a.head.host == b.head.host)
                 .flat_map(|same| same.chunks(BATCH));
             for batch in batches {
-                let answers = github::pull_requests(&self.tools, &self.gh, batch, GH_TIMEOUT);
+                let answers = github::pull_requests(&tools, &self.gh, batch, GH_TIMEOUT);
                 let now = Instant::now();
                 let answers = match answers {
                     Ok(answers) => answers,

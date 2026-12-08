@@ -1606,7 +1606,10 @@ fn decide(
                 Ok(content) => content,
                 Err(reason) => return Ok(rejected(reason)),
             };
-            if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE) {
+            let env = crate::profile::of_session(tx, &prepared_config, &session.to_string())
+                .map(|p| p.harness_env())
+                .unwrap_or_default();
+            if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE, &env) {
                 return Ok(rejected(Rejection::BadAttachment {
                     reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
                 }));
@@ -2916,7 +2919,10 @@ pub(crate) fn queue_system_prompt(
         return Ok(Err(reason));
     }
     let content = attach::content(paths, text, &[]);
-    if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE) {
+    let env = crate::profile::of_session(tx, config, &id)
+        .map(|p| p.harness_env())
+        .unwrap_or_default();
+    if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE, &env) {
         return Ok(Err(Rejection::BadAttachment {
             reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
         }));

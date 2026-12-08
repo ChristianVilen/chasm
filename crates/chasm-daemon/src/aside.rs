@@ -86,6 +86,8 @@ struct Open {
     fork: Fork,
     mapper: Arc<Mutex<Box<dyn RunMapper>>>,
     driver: &'static dyn HarnessDriver,
+    /// Where the session's profile keeps the agent's files.
+    harness_env: std::collections::BTreeMap<String, String>,
 }
 
 /// The fork's process, killed when this is dropped.
@@ -303,6 +305,7 @@ fn ask(
         fork,
         mapper,
         driver,
+        harness_env: ctx.profile.harness_env(),
     };
     // In the slot before the first write, so no output of the fork
     // is early for it.
@@ -338,6 +341,7 @@ fn follow_up(
             action,
             &[Content::Text(text)],
             Some("aside"),
+            &open.harness_env,
         )
         .ok_or_else(|| Rejection::CannotFork {
             reason: "the agent can't take a prompt".to_owned(),

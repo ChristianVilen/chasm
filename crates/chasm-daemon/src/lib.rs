@@ -411,7 +411,10 @@ impl Daemon {
             if let Err(e) = claude_jsonl::record_reports(&shared.db, source.as_ref()) {
                 eprintln!("chasmd: {e}");
             }
-            Some(claude_jsonl::history_roots(&shared.db()))
+            Some(claude_jsonl::history_roots(
+                &shared.db(),
+                &shared.settings.config(),
+            ))
         };
         self.shared.history.index(hidden, claude);
         blockers

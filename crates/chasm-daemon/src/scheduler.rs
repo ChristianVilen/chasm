@@ -866,6 +866,12 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     }
     let resume = resume_target(&shared.db(), session, &run).map_err(|e| e.to_string())?;
     let fork_at = fork_at(&shared.db(), session, &live)?;
+    let harness_env = crate::profile::run_harness_env(
+        &shared.db(),
+        shared.engine().source().as_ref(),
+        session,
+        seq,
+    )?;
     let ctx = crate::harness::RunCtx {
         session,
         run: seq,
@@ -874,6 +880,7 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         fork_at: fork_at.as_deref().map(crate::harness::ForkAt::stored),
         data_dir: &shared.paths.data_dir,
         ask_approvals,
+        harness_env: &harness_env,
     };
     match driver.handshake(&ctx, &live) {
         crate::harness::Next::Ready => {}
@@ -1208,6 +1215,12 @@ fn prepare(
         }
     }
     let ready = turn.ready.as_deref();
+    let env = crate::profile::run_harness_env(
+        &shared.db(),
+        shared.engine().source().as_ref(),
+        session,
+        seq,
+    )?;
     let payload = match turn.steer_only {
         true => driver.steer(
             &intent,
@@ -1215,8 +1228,9 @@ fn prepare(
             &content,
             ready,
             turn.native.as_deref(),
+            &env,
         ),
-        false => driver.prompt(&intent, prompt.action, &content, ready),
+        false => driver.prompt(&intent, prompt.action, &content, ready, &env),
     };
     let Some(payload) = payload else {
         return Ok(None);
@@ -1395,7 +1409,8 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
     };
     // The source's transcript may have been cleaned up since the fork was
     // made; this puts it back. One that can't be is the agent's to report.
-    if let (Some(sid), Some(fork)) = (&resume, crate::fork::pending(&shared.db(), session)?)
+    let pending = crate::fork::pending(&shared.db(), session)?;
+    if let (Some(sid), Some(fork)) = (&resume, pending)
         && let Err(reason) = driver.fork_check(
             shared,
             &fork.source,

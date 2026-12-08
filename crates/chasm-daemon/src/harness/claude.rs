@@ -145,6 +145,7 @@ impl HarnessDriver for Claude {
         action: ActionId,
         content: &[Content],
         _session: Option<&str>,
+        _harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
         Some(user_message(content, Some(&action.user_uuid())).into_bytes())
     }
@@ -402,8 +403,13 @@ impl HarnessDriver for Claude {
         &self,
         source: &std::sync::Arc<dyn RunSource>,
         session: &str,
+        profile: &crate::profile::Profile,
     ) -> Option<Box<dyn Observer>> {
-        Some(Box::new(title::Transcript::new(source.clone(), session)))
+        Some(Box::new(title::Transcript::new(
+            source.clone(),
+            session,
+            profile.claude_dir(),
+        )))
     }
 }
 
@@ -574,8 +580,9 @@ fn rule_string(rule: &chasm_model::PermissionRule) -> String {
 /// it is gone.
 fn transcript(shared: &Shared, session: &str, sid: &str) -> Result<PathBuf, String> {
     let source = shared.engine().source().clone();
+    let own = crate::profile::of_session_now(shared, session)?.claude_dir();
     let session = Some(session).filter(|s| !s.is_empty());
-    if let Some(found) = claude_jsonl::locate(source.as_ref(), session, sid)
+    if let Some(found) = claude_jsonl::locate(source.as_ref(), session, sid, &own)
         .map_err(|e| format!("cannot look for the transcript of {sid}: {e}"))?
     {
         return Ok(found);
@@ -706,7 +713,13 @@ mod tests {
     fn a_prompt_line_carries_its_actions_uuid() {
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
         let line = Claude
-            .prompt("", action, &[Content::Text("hi".into())], None)
+            .prompt(
+                "",
+                action,
+                &[Content::Text("hi".into())],
+                None,
+                &BTreeMap::new(),
+            )
             .unwrap();
         let v: Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(v["uuid"], action.user_uuid());
@@ -717,7 +730,13 @@ mod tests {
             data: "iVBORw==".into(),
         };
         let line = Claude
-            .prompt("", action, &[image, Content::Text("what?".into())], None)
+            .prompt(
+                "",
+                action,
+                &[image, Content::Text("what?".into())],
+                None,
+                &BTreeMap::new(),
+            )
             .unwrap();
         let v: Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(

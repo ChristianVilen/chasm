@@ -232,12 +232,20 @@ pub(crate) fn claude_tip(shared: &Shared, native: &str) -> Result<Past, Rejectio
         .optional()
         .map_err(|e| cannot(format!("cannot read the provider sessions: {e}")))?;
     let source = shared.engine().source().clone();
-    let located = crate::claude_jsonl::locate(source.as_ref(), session.as_deref(), native)
+    // A session chasm never ran is the default profile's.
+    let profile = crate::profile::of_session_now(shared, session.as_deref().unwrap_or_default())
+        .map_err(cannot)?;
+    let own = profile.claude_dir();
+    let located = crate::claude_jsonl::locate(source.as_ref(), session.as_deref(), native, &own)
         .map_err(|e| cannot(format!("cannot look for the transcript of {native}: {e}")))?;
-    // Else where History found it.
+    // Else, without profiles, where History found it: the fork's profile
+    // can open only what its own Claude keeps.
     let path = located
         .or_else(|| {
-            let roots = crate::claude_jsonl::history_roots(&shared.db());
+            if profile.is_configured() {
+                return None;
+            }
+            let roots = crate::claude_jsonl::history_roots(&shared.db(), &shared.settings.config());
             (roots.iter()).find_map(|root| crate::claude_jsonl::find(root, native))
         })
         .ok_or_else(|| cannot(format!("Claude has no transcript of {native}")))?;

@@ -183,8 +183,9 @@ impl HarnessDriver for DemoAgy {
         action: ActionId,
         content: &[Content],
         session: Option<&str>,
+        harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
-        Claude.prompt(intent, action, content, session)
+        Claude.prompt(intent, action, content, session, harness_env)
     }
 
     fn interrupt(

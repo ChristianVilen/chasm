@@ -132,6 +132,15 @@ pub(crate) fn claude_config(env: &BTreeMap<String, String>) -> PathBuf {
     }
 }
 
+/// Pi's agent directory in `env`: `$PI_CODING_AGENT_DIR`, else
+/// `~/.pi/agent`.
+pub(crate) fn pi_agent_dir(env: &BTreeMap<String, String>) -> PathBuf {
+    match env.get("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => home(env).join(".pi").join("agent"),
+    }
+}
+
 /// Codex's home in `env`: `$CODEX_HOME`, else `~/.codex`.
 pub(crate) fn codex_home(env: &BTreeMap<String, String>) -> PathBuf {
     match env.get("CODEX_HOME").filter(|d| !d.is_empty()) {

@@ -15,6 +15,10 @@ command = ["scripts/check-bundle", "--locked"]
 name = "text-roles"
 command = ["scripts/check-text-roles"]
 
+[[check]]
+name = "harness-dirs"
+command = ["scripts/check-harness-dirs"]
+
 # Without --workspace, clippy and tests cover the default members only, so
 # they never build gpui. `just check-app` lints and tests chasm-app,
 # chasm-editor, chasm-markup-view, chasm-terminal-view and chasm-ui.
@@ -53,7 +57,7 @@ command = ["cargo", "clippy", "-j", "2", "--message-format=json", "--target-dir"
 # tests start building. Formatting is left to the pre-commit hook.
 [[group]]
 name = "readonly"
-checks = ["no-gpui", "text-roles", "bundle-files", "cargo-machete"]
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "cargo-machete"]
 
 [[group]]
 name = "build"

@@ -159,7 +159,9 @@ impl HarnessDriver for Codex {
                     },
                     // Codex keeps a thread only once it has a turn: one it
                     // never kept starts afresh.
-                    (Some(thread), None) if rollout(thread).is_some() => wire::Open::Resume(thread),
+                    (Some(thread), None) if rollout(run.harness_env, thread).is_some() => {
+                        wire::Open::Resume(thread)
+                    }
                     (None, Some(_)) => return Next::Failed,
                     _ => wire::Open::Start,
                 };
@@ -278,9 +280,10 @@ impl HarnessDriver for Codex {
         action: ActionId,
         content: &[Content],
         session: Option<&str>,
+        harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
         let thread = session?;
-        let texts = texts(content);
+        let texts = texts(content, harness_env);
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
         let input = wire::input(&texts, &images(content));
         Some(wire::line(&wire::turn(
@@ -300,9 +303,10 @@ impl HarnessDriver for Codex {
         content: &[Content],
         session: Option<&str>,
         turn: Option<&str>,
+        harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
         let (thread, turn) = (session?, turn?);
-        let texts = texts(content);
+        let texts = texts(content, harness_env);
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
         let input = wire::input(&texts, &images(content));
         let msg = wire::steer(&rpc_id(intent), thread, turn, action, input);
@@ -425,7 +429,8 @@ impl HarnessDriver for Codex {
         if !self.valid_native_id(native) {
             return Err(format!("{native:?} is not a Codex thread ID"));
         }
-        if let Some(path) = rollout(native) {
+        let env = crate::profile::of_session_now(shared, session)?.harness_env();
+        if let Some(path) = rollout(&env, native) {
             return Ok((
                 Check::Match,
                 format!("Codex resumes {}", path.display()),
@@ -462,15 +467,16 @@ impl HarnessDriver for Codex {
     /// ([`fork_point`]). Codex itself checks that the thread has the turn.
     fn fork_check(
         &self,
-        _shared: &Shared,
-        _session: &str,
+        shared: &Shared,
+        session: &str,
         native: &str,
         _at: ForkAt<'_>,
     ) -> Result<(), String> {
         if !self.valid_native_id(native) {
             return Err(format!("{native:?} is not a Codex thread ID"));
         }
-        rollout(native)
+        let env = crate::profile::of_session_now(shared, session)?.harness_env();
+        rollout(&env, native)
             .map(drop)
             .ok_or_else(|| format!("Codex has no rollout of thread {native}"))
     }
@@ -511,14 +517,15 @@ impl HarnessDriver for Codex {
     fn capture(
         &self,
         db: &Connection,
-        _source: &dyn RunSource,
+        source: &dyn RunSource,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,
     ) -> Result<(), String> {
+        let env = crate::profile::run_harness_env(db, source, session, run)?;
         let file = provider
             .filter(|p| self.valid_native_id(p))
-            .and_then(rollout);
+            .and_then(|p| rollout(&env, p));
         let state = match (provider, &file) {
             (None, _) => "none",
             (Some(_), Some(_)) => "linked",
@@ -549,8 +556,12 @@ impl HarnessDriver for Codex {
         &self,
         _source: &std::sync::Arc<dyn RunSource>,
         _session: &str,
+        profile: &crate::profile::Profile,
     ) -> Option<Box<dyn Observer>> {
-        Some(Box::new(Names::default()))
+        Some(Box::new(Names {
+            env: profile.harness_env(),
+            ..Names::default()
+        }))
     }
 }
 
@@ -617,8 +628,9 @@ fn turn_of(
     Ok(found)
 }
 
-/// A prompt's texts, in order.
-fn texts(content: &[Content]) -> Vec<String> {
+/// A prompt's texts, in order, a custom prompt's expanded from the
+/// Codex home of `env`.
+fn texts(content: &[Content], env: &BTreeMap<String, String>) -> Vec<String> {
     let texts: Vec<&str> = content
         .iter()
         .filter_map(|part| match part {
@@ -635,8 +647,7 @@ fn texts(content: &[Content]) -> Vec<String> {
             // terminal UI expands it. The prompt's own text comes after
             // its attachments.
             let expanded = (ix == last && text.starts_with("/prompts:"))
-                .then(codex_home)
-                .flatten()
+                .then(|| crate::slash::disk::codex_home(env))
                 .and_then(|home| crate::slash::disk::expand_codex_prompt(&home, text));
             expanded.unwrap_or_else(|| (*text).to_owned())
         })
@@ -654,20 +665,12 @@ fn images(content: &[Content]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// Codex's home: `CODEX_HOME`, else `~/.codex`.
-fn codex_home() -> Option<PathBuf> {
-    match std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()) {
-        Some(dir) => Some(PathBuf::from(dir)),
-        None => Some(chasm_history::home()?.join(".codex")),
-    }
-}
-
 /// The rollout Codex keeps thread `id` in:
 /// `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl` in its home,
 /// the newest day first, else `archived_sessions/`. Codex compresses older
-/// ones, adding `.zst`.
-pub(crate) fn rollout(id: &str) -> Option<PathBuf> {
-    let home = codex_home()?;
+/// ones, adding `.zst`; the home Codex run in `env` has.
+pub(crate) fn rollout(env: &BTreeMap<String, String>, id: &str) -> Option<PathBuf> {
+    let home = crate::slash::disk::codex_home(env);
     rollout_in(&home.join("sessions"), id).or_else(|| file_in(&home.join("archived_sessions"), id))
 }
 
@@ -720,6 +723,8 @@ fn file_in(dir: &Path, id: &str) -> Option<PathBuf> {
 /// wins.
 #[derive(Default)]
 struct Names {
+    /// Where the session's profile keeps Codex's files.
+    env: BTreeMap<String, String>,
     provider: String,
     /// How much of the index was read: up to its last whole line.
     read: u64,
@@ -735,13 +740,12 @@ impl Observer for Names {
         if self.provider != provider {
             changed = self.title.is_some();
             *self = Self {
+                env: std::mem::take(&mut self.env),
                 provider: provider.to_owned(),
                 ..Self::default()
             };
         }
-        let Some(index) = codex_home().map(|h| h.join("session_index.jsonl")) else {
-            return changed;
-        };
+        let index = crate::slash::disk::codex_home(&self.env).join("session_index.jsonl");
         if let Some((read, name)) = read_names(&index, self.read, provider) {
             self.read = read;
             if let Some(title) = name {
@@ -827,6 +831,7 @@ mod tests {
             fork_at: None,
             data_dir: data.path(),
             ask_approvals: true,
+            harness_env: &BTreeMap::new(),
         };
         let mut live = LiveState::default();
         let Next::Write { intent, payload } = Codex.handshake(&ctx, &live) else {
@@ -952,6 +957,7 @@ mod tests {
                 fork_at,
                 data_dir: data.path(),
                 ask_approvals: false,
+                harness_env: &BTreeMap::new(),
             };
             match Codex.handshake(&ctx, &live) {
                 Next::Write { payload, .. } => Some(parse(&payload).pop().unwrap()),
@@ -1029,8 +1035,17 @@ mod tests {
     fn a_prompt_and_choices_go_to_the_thread() {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let content = [Content::Text("a".into()), Content::Text("b".into())];
-        assert!(Codex.prompt("i", action, &content, None).is_none());
-        let msg = parse(&Codex.prompt("i", action, &content, Some(THREAD)).unwrap()).remove(0);
+        assert!(
+            Codex
+                .prompt("i", action, &content, None, &BTreeMap::new())
+                .is_none()
+        );
+        let msg = parse(
+            &Codex
+                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new())
+                .unwrap(),
+        )
+        .remove(0);
         assert_eq!(msg["params"]["threadId"], THREAD);
         assert_eq!(msg["params"]["input"].as_array().unwrap().len(), 2);
         let model = parse(
@@ -1068,12 +1083,19 @@ mod tests {
         let content = [Content::Text("also".into())];
         assert!(
             Codex
-                .steer("i", action, &content, Some(THREAD), None)
+                .steer("i", action, &content, Some(THREAD), None, &BTreeMap::new())
                 .is_none()
         );
         let msg = parse(
             &Codex
-                .steer("i", action, &content, Some(THREAD), Some("t1"))
+                .steer(
+                    "i",
+                    action,
+                    &content,
+                    Some(THREAD),
+                    Some("t1"),
+                    &BTreeMap::new(),
+                )
                 .unwrap(),
         )
         .remove(0);

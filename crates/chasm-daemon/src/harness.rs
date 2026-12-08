@@ -121,6 +121,7 @@ pub(crate) trait HarnessDriver: Sync {
         action: ActionId,
         content: &[Content],
         session: Option<&str>,
+        harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>>;
 
     /// The write of a prompt joining the running turn, which the agent
@@ -133,8 +134,9 @@ pub(crate) trait HarnessDriver: Sync {
         content: &[Content],
         session: Option<&str>,
         _turn: Option<&str>,
+        harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
-        self.prompt(intent, action, content, session)
+        self.prompt(intent, action, content, session, harness_env)
     }
 
     /// The write interrupting the running turn, started by `cause`, in the
@@ -298,8 +300,13 @@ pub(crate) trait HarnessDriver: Sync {
 
     /// What reads the agent's own files beside `session`'s evidence, which
     /// `source` reads, for a harness that keeps something there its runs'
-    /// output doesn't say.
-    fn observer(&self, _source: &Arc<dyn RunSource>, _session: &str) -> Option<Box<dyn Observer>> {
+    /// output doesn't say: in the directories of the session's `profile`.
+    fn observer(
+        &self,
+        _source: &Arc<dyn RunSource>,
+        _session: &str,
+        _profile: &crate::profile::Profile,
+    ) -> Option<Box<dyn Observer>> {
         None
     }
 }
@@ -406,6 +413,9 @@ pub(crate) struct RunCtx<'a> {
     pub data_dir: &'a std::path::Path,
     /// The approvals mode the run was launched with.
     pub ask_approvals: bool,
+    /// Where the session's profile keeps the agent's files
+    /// ([`crate::profile::Profile::harness_env`]).
+    pub harness_env: &'a BTreeMap<String, String>,
 }
 
 /// What a run's handshake needs next.
@@ -577,10 +587,11 @@ pub(crate) fn prompt_fits(
     action: ActionId,
     content: &[Content],
     max: usize,
+    harness_env: &BTreeMap<String, String>,
 ) -> bool {
     let longest = "0".repeat(agy::MAX_SESSION_ID);
     driver
-        .prompt("", action, content, Some(&longest))
+        .prompt("", action, content, Some(&longest), harness_env)
         .is_some_and(|w| w.len() <= max)
 }
 

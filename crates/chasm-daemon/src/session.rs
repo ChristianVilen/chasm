@@ -1156,6 +1156,17 @@ impl Actor {
         }
     }
 
+    /// The session's profile, whose directories its agent keeps its files
+    /// in; `None`, said why, if it can't be resolved.
+    fn profile(&mut self) -> Option<crate::profile::Profile> {
+        let config = crate::profile::current_config();
+        let session = self.session.clone();
+        let db = self.db().ok()?;
+        crate::profile::of_session(db, &config, &session)
+            .inspect_err(|e| eprintln!("chasmd: session {session}: {e}"))
+            .ok()
+    }
+
     fn db(&mut self) -> Result<&Connection, String> {
         if self.db.is_none() {
             self.db = Some(open_db(&self.engine.paths).map_err(|e| e.to_string())?);
@@ -1239,9 +1250,11 @@ impl Actor {
             projector.warmed();
             self.io = Some(io);
         }
-        self.observer = projector
-            .driver()
-            .observer(self.engine.source(), &self.session);
+        self.observer = self.profile().and_then(|profile| {
+            projector
+                .driver()
+                .observer(self.engine.source(), &self.session, &profile)
+        });
         self.projector = Some(projector);
         // A fork's timeline starts with what it copied; once a run's
         // checkpoint commits them, the cache has them.
@@ -1418,15 +1431,18 @@ impl Actor {
         let driver = self
             .db()
             .and_then(|db| crate::harness::session_driver(db, &session));
+        let profile = self.profile();
         let projector = self.projector.as_mut().expect("loaded");
         match driver {
             Ok(driver) => projector.set_driver(driver),
             Err(e) => eprintln!("chasmd: session {session}: {e}"),
         }
         projector.begin_run(run);
-        self.observer = projector
-            .driver()
-            .observer(self.engine.source(), &self.session);
+        self.observer = profile.and_then(|profile| {
+            projector
+                .driver()
+                .observer(self.engine.source(), &self.session, &profile)
+        });
         self.settle_until = None;
         self.io = Some(RunIo::new(run));
     }

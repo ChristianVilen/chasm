@@ -38,28 +38,28 @@ impl Sources<'_> {
     }
 }
 
-/// The defaults of a session of `harness` in `cwd`, from chasmd's own
-/// environment as the agent inherits it, or for Claude from
+/// The defaults of a session of `harness` in `cwd` in `profile`, from the
+/// environment its agent would start with, or for Claude from
 /// `claude_config` where given: the configuration directory a Claude run
 /// there reported using. `model` is the model chosen for it, which
 /// settings per model depend on.
 pub(crate) fn of_session(
+    profile: &crate::profile::Profile,
     harness: Harness,
     cwd: &Path,
     model: Option<&str>,
     claude_config: Option<PathBuf>,
 ) -> StartDefaults {
-    let Some(home) = chasm_history::home() else {
-        return StartDefaults::default();
-    };
     let Ok(driver) = super::driver(harness) else {
         return StartDefaults::default();
     };
-    // Variables that aren't Unicode are passed over, as unreadable here.
-    let mut env: HashMap<String, String> = std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .filter(|(k, _)| driver.inherits(k))
-        .collect();
+    let Ok(env) = crate::launch::agent_env(profile, driver, None) else {
+        return StartDefaults::default();
+    };
+    let mut env: HashMap<String, String> = env.into_iter().collect();
+    let Some(home) = env.get("HOME").map(PathBuf::from) else {
+        return StartDefaults::default();
+    };
     if let (Harness::Claude, Some(config)) = (
         harness,
         claude_config.and_then(|c| c.into_os_string().into_string().ok()),

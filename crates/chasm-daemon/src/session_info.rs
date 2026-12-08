@@ -83,17 +83,30 @@ pub(crate) fn info(shared: &Shared, session: SessionId) -> Result<SessionInfo, F
         })
         .collect();
     let harness = stored.harness;
+    let profile = crate::profile::of_session_now(shared, &id).map_err(internal)?;
+    let env = profile.harness_env();
     let transcript = sid.and_then(|sid| match harness {
-        Harness::Claude => crate::claude_jsonl::locate(source.as_ref(), Some(&id), sid)
-            .ok()
-            .flatten()
-            .or_else(|| {
-                let roots = crate::claude_jsonl::history_roots(&shared.db());
-                (roots.iter()).find_map(|root| crate::claude_jsonl::find(root, sid))
-            })
-            .or_else(|| stored.transcript.clone()),
-        Harness::Codex => crate::harness::codex::rollout(sid).or_else(|| stored.transcript.clone()),
-        Harness::Pi => crate::harness::pi::session_file(sid).or_else(|| stored.transcript.clone()),
+        Harness::Claude => {
+            crate::claude_jsonl::locate(source.as_ref(), Some(&id), sid, &profile.claude_dir())
+                .ok()
+                .flatten()
+        }
+        // Without profiles, where History found it; a profile's is in its
+        // own directory only.
+        .or_else(|| {
+            if profile.is_configured() {
+                return None;
+            }
+            let roots = crate::claude_jsonl::history_roots(&shared.db(), &shared.settings.config());
+            (roots.iter()).find_map(|root| crate::claude_jsonl::find(root, sid))
+        })
+        .or_else(|| stored.transcript.clone()),
+        Harness::Codex => {
+            crate::harness::codex::rollout(&env, sid).or_else(|| stored.transcript.clone())
+        }
+        Harness::Pi => {
+            crate::harness::pi::session_file(&env, sid).or_else(|| stored.transcript.clone())
+        }
         Harness::Agy => stored.transcript.clone(),
     });
     let claude = harness == Harness::Claude;

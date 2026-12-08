@@ -1532,24 +1532,34 @@ impl Actor {
         }
         // Until it runs and its agent reports its own; read each time
         // the row is built, so it follows edits of the harness's settings.
-        let defaults = matches!(entry.facts.status, SessionStatus::New {}).then(|| {
-            let cwd = Path::new(&entry.cwd);
-            // Where Claude run there last said it keeps its settings.
-            let claude_config = (entry.harness == Harness::Claude)
-                .then(|| crate::claude_jsonl::reported_for(&self.setup.db, cwd))
-                .and_then(|found| {
-                    found
-                        .inspect_err(|e| eprintln!("chasmd: cannot read Claude's config dirs: {e}"))
-                        .ok()
-                        .flatten()
-                });
-            crate::harness::defaults::of_session(
-                entry.harness,
-                cwd,
-                entry.chosen.model.as_deref(),
-                claude_config,
-            )
-        });
+        let defaults = matches!(entry.facts.status, SessionStatus::New {})
+            .then(|| {
+                let cwd = Path::new(&entry.cwd);
+                let config = crate::profile::current_config();
+                let profile = crate::profile::of_session(&self.setup.db, &config, &id.to_string())
+                    .inspect_err(|e| eprintln!("chasmd: session {id}: {e}"))
+                    .ok()?;
+                // Where Claude run there last said it keeps its settings,
+                // without profiles; a profile's Claude keeps them in its own.
+                let claude_config = (entry.harness == Harness::Claude && !profile.is_configured())
+                    .then(|| crate::claude_jsonl::reported_for(&self.setup.db, cwd))
+                    .and_then(|found| {
+                        found
+                            .inspect_err(|e| {
+                                eprintln!("chasmd: cannot read Claude's config dirs: {e}")
+                            })
+                            .ok()
+                            .flatten()
+                    });
+                Some(crate::harness::defaults::of_session(
+                    &profile,
+                    entry.harness,
+                    cwd,
+                    entry.chosen.model.as_deref(),
+                    claude_config,
+                ))
+            })
+            .flatten();
         let set_aside = entry.disposition.set_aside();
         let summary = SessionSummary {
             id,
