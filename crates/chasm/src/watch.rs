@@ -5,7 +5,7 @@
 use std::io::{self, Write as _};
 
 use anyhow::{Result, bail};
-use chasm_client::{ChannelConnector, Client, ConnState, Event, Store};
+use chasm_client::{ChannelConnector, Client, Event, Store};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{ScopeId, SessionId, TaskId};
 use chasm_protocol::{ServerMsg, Topic};
@@ -19,6 +19,7 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
     store.track(handle, topic);
     let mut stdout = io::stdout().lock();
     while let Some(event) = events.recv() {
+        crate::connection_event(&event)?;
         let line = match &event {
             Event::Topic { msg, .. } => Some(serde_json::to_string(msg)?),
             Event::Welcome {
@@ -80,7 +81,6 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 snapshot: snapshot.clone(),
             })?),
             Event::DaemonReady => Some(r#"{"DaemonReady":{}}"#.to_owned()),
-            Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(why)),
             Event::State(state) => {
                 eprintln!("chasm: {state:?}");
                 None

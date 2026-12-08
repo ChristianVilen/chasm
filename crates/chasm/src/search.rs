@@ -4,9 +4,9 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use chasm_client::{ChannelConnector, Client, ConnState, Event};
+use chasm_client::{ChannelConnector, Client, Event};
 use chasm_core::channel::ChannelPaths;
-use chasm_protocol::{FetchBody, FetchError, FetchReq};
+use chasm_protocol::{FetchBody, FetchReq};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -21,6 +21,7 @@ pub fn run(paths: &ChannelPaths, query: &str, limit: u32) -> Result<()> {
         let Ok(event) = events.recv_timeout(left) else {
             bail!("no search result from chasmd on channel {}", paths.channel);
         };
+        crate::connection_event(&event)?;
         match event {
             // A fetch fails at once unless connected.
             Event::Welcome { .. } if req.is_none() => {
@@ -43,12 +44,9 @@ pub fn run(paths: &ChannelPaths, query: &str, limit: u32) -> Result<()> {
                     );
                     return Ok(());
                 }
-                Ok(other) => bail!("unexpected fetch result {other:?}"),
-                Err(FetchError::Internal { message }) => bail!("search failed: {message}"),
-                Err(e) => bail!("search failed: {e:?}"),
+                Ok(other) => bail!(crate::unexpected("fetch result", other)),
+                Err(e) => bail!(crate::fetch_failed("search", e)),
             },
-            Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
-            Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(&why)),
             _ => {}
         }
     }

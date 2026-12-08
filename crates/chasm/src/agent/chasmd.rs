@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use chasm_client::{ChannelConnector, Client, ConnState, Event, Events, Store, TopicHandle, View};
+use chasm_client::{ChannelConnector, Client, Event, Events, Store, TopicHandle, View};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
 use chasm_protocol::{
@@ -59,7 +59,7 @@ impl<'a> Chasmd<'a> {
     pub fn index(&mut self) -> Result<Vec<Row>> {
         match self.snapshot(Topic::Index {})? {
             TopicSnapshot::Index { rows } => Ok(rows),
-            other => bail!("unexpected Index snapshot {other:?}"),
+            other => bail!(crate::unexpected("Index snapshot", other)),
         }
     }
 
@@ -169,13 +169,7 @@ impl<'a> Chasmd<'a> {
                     None => bail!("the connection to chasmd closed"),
                 },
             };
-            match &event {
-                Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
-                Event::State(ConnState::Incompatible(why)) => {
-                    bail!("{}", crate::incompatible(why))
-                }
-                _ => {}
-            }
+            crate::connection_event(&event)?;
             let found = want(&event);
             let changed = match self.store.apply(event) {
                 Ok(chasm_client::Applied::Changed(_)) => true,

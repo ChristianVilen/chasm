@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
-use chasm_client::{ChannelConnector, Client, ConnState, Event, Events};
+use chasm_client::{ChannelConnector, Client, Event, Events};
 use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{self, Response};
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
@@ -385,7 +385,7 @@ pub fn project_id(paths: &ChannelPaths, path: &std::path::Path) -> Result<Projec
     match ctl::request(paths, &ctl::Request::ProjectOf { path })? {
         Response::ProjectIs { project_id } => Ok(ProjectId(project_id)),
         Response::Error(e) => bail!("{e}"),
-        other => bail!("unexpected response {other:?}"),
+        other => bail!(crate::unexpected("response", other)),
     }
 }
 
@@ -742,7 +742,7 @@ pub fn session_info(paths: &ChannelPaths, session: SessionId, json: bool) -> Res
             println!("{}", serde_json::to_string_pretty(&info)?)
         }
         Ok(FetchBody::SessionInfo { info }) => print!("{}", info.to_lines()),
-        Ok(other) => bail!("unexpected answer {other:?}"),
+        Ok(other) => bail!(crate::unexpected("answer", other)),
         Err(chasm_protocol::FetchError::NotFound {}) => {
             eprintln!("chasmd has no session {session}");
             return Ok(false);
@@ -885,16 +885,9 @@ impl<'a> Conn<'a> {
             let Ok(event) = self.events.recv_timeout(left) else {
                 bail!("no {what} from chasmd on channel {}", self.paths.channel);
             };
-            match event {
-                Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
-                Event::State(ConnState::Incompatible(why)) => {
-                    bail!("{}", crate::incompatible(&why))
-                }
-                event => {
-                    if let Some(found) = want(event) {
-                        return Ok(found);
-                    }
-                }
+            crate::connection_event(&event)?;
+            if let Some(found) = want(event) {
+                return Ok(found);
             }
         }
     }

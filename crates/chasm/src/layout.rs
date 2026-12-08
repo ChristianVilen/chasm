@@ -406,7 +406,7 @@ fn current_rev(
 fn snapshot(conn: &act::Conn) -> Result<(Option<String>, Vec<Row>)> {
     match conn.first_snapshot(Topic::Workspace {}, SNAPSHOT_TIMEOUT)? {
         TopicSnapshot::Workspace { ui_state, rows, .. } => Ok((ui_state, rows)),
-        other => bail!("unexpected Workspace snapshot {other:?}"),
+        other => bail!(crate::unexpected("Workspace snapshot", other)),
     }
 }
 

@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use chasm_client::{ChannelConnector, Client, ConnState, Event};
+use chasm_client::{ChannelConnector, Client, Event};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::SessionId;
 use chasm_protocol::{FetchBody, FetchError, FetchReq};
@@ -23,6 +23,7 @@ pub fn run(paths: &ChannelPaths, session: &str) -> Result<bool> {
         let Ok(event) = events.recv_timeout(left) else {
             bail!("no peek from chasmd on channel {}", paths.channel);
         };
+        crate::connection_event(&event)?;
         match event {
             // A fetch fails at once unless connected.
             Event::Welcome { .. } if req.is_none() => {
@@ -43,16 +44,13 @@ pub fn run(paths: &ChannelPaths, session: &str) -> Result<bool> {
                 Ok(FetchBody::Peek { preview: None, .. }) => {
                     bail!("this chasmd doesn't serve previews; restart it")
                 }
-                Ok(other) => bail!("unexpected fetch result {other:?}"),
+                Ok(other) => bail!(crate::unexpected("fetch result", other)),
                 Err(FetchError::NotFound {}) => {
                     eprintln!("chasm: no session {session}");
                     return Ok(false);
                 }
-                Err(FetchError::Internal { message }) => bail!("peek failed: {message}"),
-                Err(FetchError::Superseded {}) => bail!("peek superseded"),
+                Err(e) => bail!(crate::fetch_failed("peek", e)),
             },
-            Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
-            Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(&why)),
             _ => {}
         }
     }

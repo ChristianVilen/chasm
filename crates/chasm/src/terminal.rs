@@ -157,7 +157,7 @@ pub fn resolve_in(
             cwd,
             layout_rev,
         }),
-        other => bail!("unexpected response {other:?}"),
+        other => bail!(crate::unexpected("response", other)),
     }
 }
 
@@ -259,7 +259,7 @@ pub fn place(
                     pane,
                 }));
             }
-            ActResult::Done { created, .. } => bail!("unexpected result {created:?}"),
+            ActResult::Done { created, .. } => bail!(crate::unexpected("result", created)),
             ActResult::Rejected {
                 reason: Rejection::LayoutConflict { current },
             } if retries > 0 => {

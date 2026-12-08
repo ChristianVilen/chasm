@@ -237,22 +237,13 @@ fn main() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Commands::Terminal(t) => {
-            return Ok(match terminal::run(&paths, t)? {
-                true => ExitCode::SUCCESS,
-                false => ExitCode::FAILURE,
-            });
+            return Ok(exit_code(terminal::run(&paths, t)?));
         }
         Commands::Worktree(w) => {
-            return Ok(match worktree::run_user(&paths, w)? {
-                true => ExitCode::SUCCESS,
-                false => ExitCode::FAILURE,
-            });
+            return Ok(exit_code(worktree::run_user(&paths, w)?));
         }
         Commands::Config(c) => {
-            return Ok(match config::run(&paths, c)? {
-                true => ExitCode::SUCCESS,
-                false => ExitCode::FAILURE,
-            });
+            return Ok(exit_code(config::run(&paths, c)?));
         }
     };
     match ctl {
@@ -274,21 +265,21 @@ fn main() -> Result<ExitCode> {
         Ctl::Restart => restart(&paths)?,
         Ctl::Prune => match request(&paths, ctl::Request::Prune)? {
             Response::Pruned(pruned) => println!("{pruned}"),
-            other => bail!("unexpected response {other:?}"),
+            other => bail!(crate::unexpected("response", other)),
         },
         Ctl::IdleStop { now_ms } => match request(&paths, ctl::Request::IdleStop { now_ms })? {
             Response::IdleStopped(sessions) => sessions.iter().for_each(|s| println!("{s}")),
-            other => bail!("unexpected response {other:?}"),
+            other => bail!(crate::unexpected("response", other)),
         },
         Ctl::AutoContinue { now_ms } => {
             match request(&paths, ctl::Request::AutoContinue { now_ms })? {
                 Response::AutoContinued(session) => session.iter().for_each(|s| println!("{s}")),
-                other => bail!("unexpected response {other:?}"),
+                other => bail!(crate::unexpected("response", other)),
             }
         }
         Ctl::Heartbeats { now_ms } => match request(&paths, ctl::Request::Heartbeats { now_ms })? {
             Response::HeartbeatsRan => {}
-            other => bail!("unexpected response {other:?}"),
+            other => bail!(crate::unexpected("response", other)),
         },
         Ctl::Jobs { fresh, json } => match request(&paths, ctl::Request::Jobs { fresh })? {
             Response::Jobs(None) => bail!("chasmd hasn't sampled its jobs yet"),
@@ -296,7 +287,7 @@ fn main() -> Result<ExitCode> {
                 println!("{}", serde_json::to_string_pretty(&snapshot)?);
             }
             Response::Jobs(Some(snapshot)) => print!("{}", jobs_lines(&snapshot)),
-            other => bail!("unexpected response {other:?}"),
+            other => bail!(crate::unexpected("response", other)),
         },
         Ctl::LaunchAgent(command) => launch_agent::run(&paths, command)?,
         Ctl::Session(Session::New {
@@ -322,7 +313,7 @@ fn main() -> Result<ExitCode> {
                     println!("run={run_id}");
                     println!("state={state:?}");
                 }
-                other => bail!("unexpected response {other:?}"),
+                other => bail!(crate::unexpected("response", other)),
             }
         }
         Ctl::Session(Session::Info { session, json }) => {
@@ -349,7 +340,7 @@ fn main() -> Result<ExitCode> {
                     println!("intent={intent_id}");
                     println!("run={run_id}");
                 }
-                other => bail!("unexpected response {other:?}"),
+                other => bail!(crate::unexpected("response", other)),
             }
         }
         Ctl::Tail {
@@ -389,7 +380,7 @@ fn main() -> Result<ExitCode> {
                 },
             )? {
                 Response::Live(live) => println!("{}", serde_json::to_string_pretty(&live)?),
-                other => bail!("unexpected response {other:?}"),
+                other => bail!(crate::unexpected("response", other)),
             }
         }
         Ctl::Peek { session } => {
@@ -423,7 +414,7 @@ fn main() -> Result<ExitCode> {
                     eprintln!("chasm: resume blocked ({check:?}): {detail}");
                     return Ok(ExitCode::FAILURE);
                 }
-                other => bail!("unexpected response {other:?}"),
+                other => bail!(crate::unexpected("response", other)),
             }
         }
         Ctl::StopRun { session, run } => match request(
@@ -434,7 +425,7 @@ fn main() -> Result<ExitCode> {
             },
         )? {
             Response::StopRequested(requested) => println!("{requested:?}"),
-            other => bail!("unexpected response {other:?}"),
+            other => bail!(crate::unexpected("response", other)),
         },
         Ctl::Project(Project::Add { path }) => {
             let path = std::path::absolute(&path)?;
@@ -452,12 +443,12 @@ fn main() -> Result<ExitCode> {
                         println!("worktree={worktree}");
                     }
                 }
-                other => bail!("unexpected response {other:?}"),
+                other => bail!(crate::unexpected("response", other)),
             }
         }
         Ctl::Project(Project::Refresh) => match request(&paths, ctl::Request::ProjectRefresh)? {
             Response::Done => {}
-            other => bail!("unexpected response {other:?}"),
+            other => bail!(crate::unexpected("response", other)),
         },
         Ctl::Watch { topic, scope, tail } => watch::run(&paths, &topic, &scope, tail)?,
         Ctl::Act(a) => {
@@ -677,7 +668,7 @@ enum Probe {
 fn probe(paths: &ChannelPaths) -> Result<Probe> {
     match ctl::request(paths, &ctl::Request::Status) {
         Ok(Response::Status(status)) => Ok(Probe::Running(status)),
-        Ok(other) => bail!("unexpected response {other:?}"),
+        Ok(other) => bail!(crate::unexpected("response", other)),
         Err(e) if gone(&e) => Ok(Probe::NotRunning),
         Err(e) if matches!(ctl::Refused::of(&e), Some(Refusal::Protocol { .. })) => {
             Ok(Probe::OtherProtocol(e))
@@ -693,6 +684,43 @@ pub(crate) fn config(paths: &ChannelPaths) -> Config {
         kind: ClientKind::Ctl,
         build_id: chasm_build::BUILD_ID.to_owned(),
         build_seq: chasm_build::BUILD_SEQ,
+    }
+}
+
+/// The exit status for a command that reports whether it succeeded.
+fn exit_code(ok: bool) -> ExitCode {
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// The error for a reply of a kind the request can't produce.
+pub(crate) fn unexpected(what: &str, got: impl std::fmt::Debug) -> anyhow::Error {
+    anyhow::anyhow!("unexpected {what} {got:?}")
+}
+
+/// Handles the connection events every command treats alike: reports a
+/// failed connection attempt and fails when chasmd won't serve this build.
+pub(crate) fn connection_event(event: &chasm_client::Event) -> Result<()> {
+    match event {
+        chasm_client::Event::ConnectFailed(e) => eprintln!("chasm: cannot connect: {e}"),
+        chasm_client::Event::State(chasm_client::ConnState::Incompatible(why)) => {
+            bail!(incompatible(why))
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Maps a failed fetch to an error naming what was fetched.
+pub(crate) fn fetch_failed(what: &str, error: chasm_protocol::FetchError) -> anyhow::Error {
+    use chasm_protocol::FetchError;
+    match error {
+        FetchError::Internal { message } => anyhow::anyhow!("{what} failed: {message}"),
+        FetchError::Superseded {} => anyhow::anyhow!("{what} superseded"),
+        other => anyhow::anyhow!("{what} failed: {other:?}"),
     }
 }
 

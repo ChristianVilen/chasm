@@ -193,7 +193,7 @@ fn list(
             next,
             indexing,
         }) => (hits, next, indexing),
-        Ok(other) => bail!("unexpected fetch result {other:?}"),
+        Ok(other) => bail!(crate::unexpected("fetch result", other)),
         Err(FetchError::Internal { message }) => bail!("listing failed: {message}"),
         Err(e) => bail!("listing failed: {e:?}"),
     };
@@ -219,7 +219,7 @@ fn search(ctx: &mut Ctx<'_>, query: &str, limit: u32, json: bool) -> Result<()> 
         limit,
     })? {
         Ok(FetchBody::SearchHistory { hits, indexing }) => (hits, indexing),
-        Ok(other) => bail!("unexpected fetch result {other:?}"),
+        Ok(other) => bail!(crate::unexpected("fetch result", other)),
         Err(FetchError::Internal { message }) => bail!("search failed: {message}"),
         Err(e) => bail!("search failed: {e:?}"),
     };
@@ -458,7 +458,7 @@ pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()
                 chasm_protocol::ActResult::Rejected { reason } => bail!("{}", rejection(&reason)),
             };
             let Some(Created::Session { session }) = created else {
-                bail!("unexpected result {created:?}");
+                bail!(crate::unexpected("result", created));
             };
             ctx.refresh()?;
             println!(

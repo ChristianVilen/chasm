@@ -184,7 +184,7 @@ fn resolve<'a>(beats: &'a [Heartbeat], which: &str) -> Option<&'a str> {
 fn heartbeats(ctx: &mut Ctx<'_>, session: SessionId) -> Result<Vec<Heartbeat>> {
     match ctx.chasmd.fetch(FetchReq::Heartbeats { session })? {
         Ok(FetchBody::Heartbeats { heartbeats }) => Ok(heartbeats),
-        Ok(other) => bail!("unexpected fetch result {other:?}"),
+        Ok(other) => bail!(crate::unexpected("fetch result", other)),
         Err(FetchError::NotFound {}) => bail!("no session {session}"),
         Err(e) => bail!("cannot list heartbeats: {e:?}"),
     }

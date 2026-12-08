@@ -102,7 +102,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             let conn = Conn::start(paths);
             let snapshots = match fetch(&conn, FetchReq::RemovedWorktrees { project })? {
                 Some(FetchBody::RemovedWorktrees { snapshots }) => snapshots,
-                Some(other) => bail!("unexpected fetch result {other:?}"),
+                Some(other) => bail!(crate::unexpected("fetch result", other)),
                 None => return Ok(false),
             };
             if snapshots.is_empty() {
@@ -228,7 +228,7 @@ fn clean(
     let conn = Conn::start(paths);
     let (rows, failed) = match fetch(&conn, FetchReq::CleanupCandidates { project })? {
         Some(FetchBody::CleanupCandidates { rows, failed }) => (rows, failed),
-        Some(other) => bail!("unexpected fetch result {other:?}"),
+        Some(other) => bail!(crate::unexpected("fetch result", other)),
         None => return Ok(false),
     };
     for (project, why) in &failed {
@@ -404,7 +404,7 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
                         println!("{}", serde_json::to_string(&snapshot)?);
                     }
                 }
-                Some(other) => bail!("unexpected fetch result {other:?}"),
+                Some(other) => bail!(crate::unexpected("fetch result", other)),
                 None => return Ok(false),
             }
         }
@@ -423,7 +423,7 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
                 },
             )? {
                 Some(FetchBody::InspectWorktree { inspection }) => inspection,
-                Some(other) => bail!("unexpected fetch result {other:?}"),
+                Some(other) => bail!(crate::unexpected("fetch result", other)),
                 None => return Ok(false),
             };
             eprintln!("{}", serde_json::to_string_pretty(&inspection)?);

@@ -303,7 +303,7 @@ impl<'a> Ctx<'a> {
     pub fn live(&mut self, session: SessionId) -> Result<LiveSnapshot> {
         match self.chasmd.snapshot(Topic::Live { session })? {
             TopicSnapshot::Live { live } => Ok(*live),
-            other => bail!("unexpected Live snapshot {other:?}"),
+            other => bail!(crate::unexpected("Live snapshot", other)),
         }
     }
 
@@ -315,7 +315,7 @@ impl<'a> Ctx<'a> {
             preview: false,
         })? {
             Ok(FetchBody::Peek { rows, .. }) => Ok(rows),
-            Ok(other) => bail!("unexpected fetch result {other:?}"),
+            Ok(other) => bail!(crate::unexpected("fetch result", other)),
             Err(FetchError::NotFound {}) => bail!("no session {session}"),
             Err(e) => bail!("cannot read session {session}: {e:?}"),
         }
@@ -373,7 +373,7 @@ impl<'a> Ctx<'a> {
         };
         match crate::request(self.paths, request)? {
             Response::TargetResolved { worktree, .. } => Ok(worktree),
-            other => bail!("unexpected response {other:?}"),
+            other => bail!(crate::unexpected("response", other)),
         }
     }
 }
@@ -1055,7 +1055,7 @@ fn handoff(ctx: &mut Ctx<'_>, agent: &Agent, to: Harness, force: bool) -> Result
                 created: Some(Created::Session { session }),
                 ..
             } => return Ok(session),
-            ActResult::Done { created, .. } => bail!("unexpected result {created:?}"),
+            ActResult::Done { created, .. } => bail!(crate::unexpected("result", created)),
             ActResult::Rejected {
                 reason:
                     Rejection::Busy {
@@ -1117,7 +1117,7 @@ fn remove(
         worktree: worktree.clone(),
     })? {
         Ok(FetchBody::InspectWorktree { inspection }) => inspection,
-        Ok(other) => bail!("unexpected fetch result {other:?}"),
+        Ok(other) => bail!(crate::unexpected("fetch result", other)),
         Err(e) => bail!("{} can't be inspected: {}", worktree.path, fetch_error(&e)),
     };
     if inspection.main {
@@ -1425,7 +1425,7 @@ fn new(
         ask_approvals: false,
     })?;
     let Some(Created::Session { session }) = created else {
-        bail!("unexpected result {created:?}");
+        bail!(crate::unexpected("result", created));
     };
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
@@ -1478,7 +1478,7 @@ fn new_worktree(
                 }),
             ..
         } => session,
-        ActResult::Done { created, .. } => bail!("unexpected result {created:?}"),
+        ActResult::Done { created, .. } => bail!(crate::unexpected("result", created)),
         ActResult::Rejected { reason } => {
             let mut message = rejection(&reason);
             // The operation kept, unless another client retried it since.
@@ -1546,7 +1546,7 @@ fn resume(ctx: &mut Ctx<'_>, reference: &str) -> Result<()> {
         Response::ResumeBlocked { check, detail } => {
             bail!("cannot resume {} ({check:?}): {detail}", agent.address)
         }
-        other => bail!("unexpected response {other:?}"),
+        other => bail!(crate::unexpected("response", other)),
     }
     ctx.refresh()?;
     println!("resumed {}", ctx.agent(agent.id())?.address);
