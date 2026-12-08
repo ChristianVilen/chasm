@@ -12,8 +12,8 @@
 //!
 //! JSONL user messages and control requests go to stdin;
 //! conversation frames, control responses and incoming callbacks come from
-//! stdout. [`protocol`] builds the stdin lines and reads the few envelope
-//! fields that need interpreting. [`framing`] splits stdout into records.
+//! stdout. [`protocol`] builds user message lines and reads the few envelope
+//! fields that need interpreting.
 //! Conversation frames stay `serde_json::Value`, so fields and frame types
 //! the CLI adds pass through.
 //!
@@ -31,6 +31,5 @@
 //! - `--resume <id>` keeps the session id. Synthetic lines for a call cut
 //!   off by a crash go to the session JSONL only, never to stdout.
 
-pub mod framing;
 pub mod protocol;
 pub mod scenario;

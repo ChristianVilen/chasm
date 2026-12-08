@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
-use chasm_claude_rpc::framing::{Closed, Malformed, read_records};
-use chasm_claude_rpc::protocol::{
-    Content, Init, control_request, control_success, permission_allow, result_error, user_message,
-};
+use chasm_claude_rpc::protocol::{Content, result_error, user_message};
 use chasm_claude_rpc::scenario;
 use serde_json::{Value, json};
+
+mod support;
+use support::framing::{Closed, Malformed, read_records};
+use support::{Init, control_request, control_success, permission_allow};
 
 const MAX_RECORD: usize = 1 << 20;
 const TIMEOUT: Duration = Duration::from_secs(10);
