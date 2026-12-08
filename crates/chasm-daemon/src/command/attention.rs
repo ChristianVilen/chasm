@@ -1,0 +1,291 @@
+//! Actions on what needs the user: seen marks, requests, interrupts, snoozes.
+
+use super::*;
+
+pub(super) fn decide(
+    env: Env<'_>,
+    fx: &mut Effects,
+    action: &Action,
+) -> rusqlite::Result<ActResult> {
+    let Env {
+        tx,
+        st,
+        action_id,
+        live,
+        now,
+        ..
+    } = env;
+    Ok(match action {
+        Action::MarkSeen { session, turn } => {
+            // Unnamed, the latest ended turn: never one still running, whose
+            // finish the user hasn't seen.
+            let latest = live.last_turn_end.as_ref().map(|end| end.turn);
+            let Some(turn) = turn.or(latest) else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            if turn.run.0 == 0 || turn.n == 0 || live.last_turn.is_none_or(|last| turn > last) {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            tx.execute(
+                "INSERT INTO seen_marks (session_id, run, turn) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (session_id) DO UPDATE SET run = excluded.run, turn = excluded.turn \
+                 WHERE (excluded.run, excluded.turn) > (seen_marks.run, seen_marks.turn)",
+                params![session.to_string(), turn.run.0, turn.n],
+            )?;
+            done()
+        }
+        Action::MarkUnread { session } => {
+            if !crate::publish::completed(live) {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            // With no seen mark, the latest turn is unseen.
+            tx.execute(
+                "DELETE FROM seen_marks WHERE session_id = ?1",
+                [session.to_string()],
+            )?;
+            done()
+        }
+        Action::Approve { session, request }
+        | Action::ApproveAlways { session, request }
+        | Action::Deny {
+            session, request, ..
+        }
+        | Action::Answer {
+            session, request, ..
+        } => answer(env, fx, action, &session.to_string(), request)?,
+        Action::Interrupt { session, turn } => {
+            let session = session.to_string();
+            let TurnState::Running { turn: t, cause, .. } = &live.turn else {
+                return Ok(rejected(Rejection::NotCurrentTurn {}));
+            };
+            if t != turn {
+                return Ok(rejected(Rejection::NotCurrentTurn {}));
+            }
+            let run = match writable(tx, st, &session, turn.run)? {
+                Writable::Yes(run) => run,
+                Writable::Gone => return Ok(rejected(Rejection::NotCurrentTurn {})),
+                Writable::NotNow => return Ok(rejected(Rejection::RunUnavailable {})),
+            };
+            // One per action: interrupting again after one that went
+            // nowhere writes again.
+            let driver = match driver_of(tx, &session)? {
+                Ok(driver) => driver,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
+            let ready = live.ready_session(turn.run);
+            let native = live.native_turn.as_deref();
+            let Some(stop) = driver.interrupt(&intent, cause, ready, native) else {
+                return Ok(rejected(Rejection::RunUnavailable {}));
+            };
+            // An agent that would keep waiting on its requests is told no
+            // first.
+            let mut payload = Vec::new();
+            if driver.interrupt_refuses_requests() {
+                for open in live.open_requests.iter().filter(|r| r.id.run == turn.run) {
+                    payload.extend(
+                        driver
+                            .reply(&open.id.provider, &open.req, crate::harness::Reply::Refuse)
+                            .unwrap_or_default(),
+                    );
+                }
+            }
+            payload.extend(stop);
+            write(tx, &intent, &session, &run, &payload, action_id, fx)?
+        }
+        Action::StopTask { session, run, task } => {
+            if unsupported(live) {
+                return Ok(rejected(Rejection::UnsupportedRequest {}));
+            }
+            let session = session.to_string();
+            let running = matches!(live.run, RunState::Running { run: r } if r == *run)
+                && live
+                    .tasks
+                    .iter()
+                    .any(|t| t.id == *task && t.status == TaskStatus::Running);
+            if !running {
+                return Ok(rejected(Rejection::TaskNotRunning {}));
+            }
+            let run = match writable(tx, st, &session, *run)? {
+                Writable::Yes(run) => run,
+                Writable::Gone => return Ok(rejected(Rejection::TaskNotRunning {})),
+                Writable::NotNow => return Ok(rejected(Rejection::RunUnavailable {})),
+            };
+            let driver = match driver_of(tx, &session)? {
+                Ok(driver) => driver,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            let intent = format!("stop_task:{session}:{run}:{}:{action_id}", task.0);
+            let Some(payload) = driver.stop_task(&intent, task) else {
+                return Ok(rejected(Rejection::Unsupported {}));
+            };
+            write(tx, &intent, &session, &run, &payload, action_id, fx)?
+        }
+        Action::Snooze { session, until } => {
+            if disposition::is_settled(tx, &session.to_string())? {
+                return Ok(rejected(Rejection::Settled {}));
+            }
+            if matches!(until, SnoozeUntil::Deadline { at_ms } if *at_ms <= now) {
+                return Ok(rejected(Rejection::Expired {}));
+            }
+            // The urgent causes open now don't wake it; any other does.
+            let baseline: Vec<String> = SessionFacts::from_live(session, live, now)
+                .in_force_at(now)
+                .filter(|a| a.rank == AttentionRank::NeedsYou)
+                .map(|a| a.cause_id.clone())
+                .collect();
+            let session = session.to_string();
+            disposition::snooze(tx, &session, *until, &baseline, action_id, now)?;
+            done()
+        }
+        Action::Wake { session } => {
+            disposition::wake(tx, &session.to_string())?;
+            done()
+        }
+        Action::UndoSnooze { session, snooze } => {
+            if !has_receipt(tx, *snooze)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            if !disposition::undo(tx, &session.to_string(), *snooze, now)? {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            done()
+        }
+        _ => unreachable!("routed to its own domain"),
+    })
+}
+
+/// Approve, Deny or Answer `request`.
+pub(super) fn answer(
+    env: Env<'_>,
+    fx: &mut Effects,
+    action: &Action,
+    session: &str,
+    request: &RequestId,
+) -> rusqlite::Result<ActResult> {
+    let Env {
+        tx,
+        st,
+        action_id,
+        live,
+        ..
+    } = env;
+    let intent = IntentId::approve(session, &request.run.to_string(), &request.provider);
+    let Some(open) = live.open_requests.iter().find(|r| r.id == *request) else {
+        let latest = match live.run {
+            RunState::Running { run } => Some((run, true)),
+            RunState::Ended { run, .. } => Some((run, false)),
+            RunState::NotStarted {} => None,
+        };
+        return Ok(rejected(match latest {
+            Some((run, _)) if request.run < run => Rejection::Expired {},
+            Some((run, false)) if request.run == run => Rejection::Expired {},
+            Some((run, true)) if request.run == run && outbox::get(tx, &intent)?.is_some() => {
+                Rejection::AlreadyResolved {}
+            }
+            _ => Rejection::NotFound {},
+        }));
+    };
+    let driver = match driver_of(tx, session)? {
+        Ok(driver) => driver,
+        Err(reason) => return Ok(rejected(reason)),
+    };
+    let reply = match (action, &open.req) {
+        (Action::Deny { .. }, Request::Unsupported { .. }) => Reply::Refuse,
+        (_, Request::Unsupported { .. }) => {
+            return Ok(rejected(Rejection::UnsupportedRequest {}));
+        }
+        (Action::Deny { message, .. }, _) => Reply::Deny {
+            message: message.as_deref(),
+        },
+        _ if unsupported(live) => return Ok(rejected(Rejection::UnsupportedRequest {})),
+        (Action::Approve { .. }, Request::Approval { input, .. }) => Reply::Approve { input },
+        (
+            Action::ApproveAlways { .. },
+            Request::Approval {
+                input,
+                always: Some(offer),
+                ..
+            },
+        ) => Reply::ApproveAlways { input, offer },
+        (Action::Answer { answers, .. }, Request::Question { questions }) => {
+            Reply::Answer { questions, answers }
+        }
+        _ => return Ok(rejected(Rejection::NotFound {})),
+    };
+    let Some(payload) = driver.reply(&request.provider, &open.req, reply) else {
+        return Ok(rejected(Rejection::NotFound {}));
+    };
+    let run = match writable(tx, st, session, request.run)? {
+        Writable::Yes(run) => run,
+        Writable::Gone => return Ok(rejected(Rejection::Expired {})),
+        Writable::NotNow => return Ok(rejected(Rejection::RunUnavailable {})),
+    };
+    // One answer per request: another action may have answered it first.
+    match outbox::enqueue_action(
+        tx,
+        &intent,
+        session,
+        &run,
+        "control",
+        &payload,
+        Some(action_id),
+        now_ms(),
+    ) {
+        Ok(_) => {
+            // The agent leaves plan mode with the plan approved: the
+            // choice of it is spent, and a later run starts without it.
+            if let (
+                Action::Approve { .. } | Action::ApproveAlways { .. },
+                Request::Approval { tool, .. },
+            ) = (action, &open.req)
+                && driver.ends_plan(tool)
+            {
+                // Only a plan choice the run was given: one made since is
+                // for the next turn.
+                tx.execute(
+                    "UPDATE sessions SET mode = NULL, mode_action = NULL \
+                     WHERE session_id = ?1 AND mode = ?2 AND EXISTS (SELECT 1 FROM outbox o \
+                     WHERE o.intent_id = 'mode:' || sessions.session_id || ':' \
+                     || sessions.current_run || ':' || sessions.mode_action)",
+                    params![session, chasm_model::AgentMode::Plan.as_str()],
+                )?;
+            }
+            fx.kick = Some((session.to_owned(), run));
+            Ok(done())
+        }
+        Err(EnqueueError::Conflict(_)) => Ok(rejected(Rejection::AlreadyResolved {})),
+        Err(EnqueueError::Sqlite(e)) => Err(e),
+        Err(e @ EnqueueError::TooLarge(_)) => Ok(internal(e)),
+    }
+}
+
+/// Commits a control write of this action's to `run`.
+pub(super) fn write(
+    tx: &Connection,
+    intent: &str,
+    session: &str,
+    run: &str,
+    payload: &[u8],
+    action_id: ActionId,
+    fx: &mut Effects,
+) -> rusqlite::Result<ActResult> {
+    match outbox::enqueue_action(
+        tx,
+        intent,
+        session,
+        run,
+        "control",
+        payload,
+        Some(action_id),
+        now_ms(),
+    ) {
+        Ok(_) => {
+            fx.kick = Some((session.to_owned(), run.to_owned()));
+            Ok(done())
+        }
+        Err(EnqueueError::Conflict(e)) => Ok(internal(e)),
+        Err(EnqueueError::Sqlite(e)) => Err(e),
+        Err(e @ EnqueueError::TooLarge(_)) => Ok(internal(e)),
+    }
+}

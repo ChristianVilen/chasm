@@ -222,15 +222,17 @@ fn continue_turn(
         let action = ActionId(ulid::Ulid::generate());
         crate::command::queue(
             &tx,
-            action,
-            session,
-            TEXT,
-            &[],
-            SendMode::Queue,
-            Some(PromptSource::Chasm {
-                reason: ChasmSource::RateLimit {},
-            }),
             crate::now_ms(),
+            crate::command::Prompt {
+                action_id: action,
+                session,
+                text: TEXT,
+                attachments: &[],
+                mode: SendMode::Queue,
+                from: Some(PromptSource::Chasm {
+                    reason: ChasmSource::RateLimit {},
+                }),
+            },
         )
         .map_err(sql)?;
         tx.execute(

@@ -630,13 +630,15 @@ mod tests {
         let action = chasm_model::ActionId(ulid::Ulid(1));
         crate::command::queue(
             &db,
-            action,
-            "s",
-            "hi",
-            &[],
-            chasm_protocol::SendMode::Queue,
-            None,
             20,
+            crate::command::Prompt {
+                action_id: action,
+                session: "s",
+                text: "hi",
+                attachments: &[],
+                mode: chasm_protocol::SendMode::Queue,
+                from: None,
+            },
         )
         .unwrap();
         let mark: Option<String> = db

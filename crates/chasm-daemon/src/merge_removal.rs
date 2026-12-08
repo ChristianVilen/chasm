@@ -286,7 +286,11 @@ fn observe(shared: &Shared, project: &ProjectId, path: &str, branch: &str, pr: &
 
 /// `project`'s worktrees as listed now, by path and branch: an intent
 /// waiting on one that went, or now has another branch, ends.
-pub(crate) fn listed(shared: &Shared, project: &ProjectId, worktrees: Vec<(String, Option<String>)>) {
+pub(crate) fn listed(
+    shared: &Shared,
+    project: &ProjectId,
+    worktrees: Vec<(String, Option<String>)>,
+) {
     queue(
         shared,
         Job::Listed {
@@ -405,7 +409,10 @@ fn settle(shared: &Shared, intent: &Intent, since: i64) {
         (_, Err(e)) => db
             .execute(
                 "UPDATE merge_removals SET state = 'gave_up', hold = ?2 WHERE id = ?1",
-                params![intent.id, format!("its removal's outcome couldn't be read: {e}")],
+                params![
+                    intent.id,
+                    format!("its removal's outcome couldn't be read: {e}")
+                ],
             )
             .map(|_| ()),
         _ => end(db, intent.id, "its checkout went or changed"),

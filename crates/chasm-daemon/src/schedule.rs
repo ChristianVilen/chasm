@@ -373,12 +373,14 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
             &tx,
             &shared.settings.config(),
             &shared.paths,
-            session_id,
-            ActionId(ulid::Ulid::generate()),
-            &text,
-            &source,
             &live,
             now,
+            crate::command::SystemPrompt {
+                session: session_id,
+                action_id: ActionId(ulid::Ulid::generate()),
+                text: &text,
+                source: &source,
+            },
         )
         .map_err(sql)?;
         if queued.is_err() {

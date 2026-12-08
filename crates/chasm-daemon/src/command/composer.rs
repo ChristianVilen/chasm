@@ -1,0 +1,665 @@
+//! Prompt, queue and draft actions.
+
+use super::*;
+
+pub(super) fn decide(
+    env: Env<'_>,
+    fx: &mut Effects,
+    prepared: Prepared,
+    action: &Action,
+) -> rusqlite::Result<ActResult> {
+    let Env {
+        tx,
+        action_id,
+        live,
+        now,
+        config,
+        ..
+    } = env;
+    let Prepared { owner, content, .. } = prepared;
+    Ok(match action {
+        Action::SetDraft {
+            session,
+            text,
+            attachments,
+            base_rev,
+        } => {
+            if let Err(reason) = attach::check_refs(attachments) {
+                return Ok(rejected(Rejection::BadAttachment { reason }));
+            }
+            let session = session.to_string();
+            let current = draft(tx, &session)?.unwrap_or(empty_draft());
+            if current.rev != *base_rev {
+                return Ok(rejected(Rejection::DraftConflict { current }));
+            }
+            let rev = DraftRev(current.rev.0 + 1);
+            set_draft(tx, &session, rev, text, attachments)?;
+            ActResult::Done {
+                created: None,
+                draft_rev: Some(rev),
+            }
+        }
+        Action::StashDraft {
+            session,
+            text,
+            attachments,
+            consumes_draft_rev,
+        } => {
+            if text.trim().is_empty() && attachments.is_empty() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            if let Err(reason) = attach::check_refs(attachments) {
+                return Ok(rejected(Rejection::BadAttachment { reason }));
+            }
+            let session = session.to_string();
+            let mut draft_rev = None;
+            if let Some(rev) = consumes_draft_rev {
+                let current = draft(tx, &session)?.unwrap_or(empty_draft());
+                if current.rev != *rev {
+                    return Ok(rejected(Rejection::DraftConflict { current }));
+                }
+                let next = DraftRev(rev.0 + 1);
+                set_draft(tx, &session, next, "", &[])?;
+                draft_rev = Some(next);
+            }
+            push_stash(tx, &session, action_id, text, attachments, now)?;
+            ActResult::Done {
+                created: None,
+                draft_rev,
+            }
+        }
+        Action::RestoreStashed {
+            session,
+            stash,
+            base_rev,
+        } => {
+            let session = session.to_string();
+            let Some((text, attachments)) = stashed(tx, &session, *stash)? else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            let current = draft(tx, &session)?.unwrap_or(empty_draft());
+            if current.rev != *base_rev {
+                return Ok(rejected(Rejection::DraftConflict { current }));
+            }
+            if let Err(reason) = attach::check_refs(&attachments) {
+                return Ok(rejected(Rejection::BadAttachment { reason }));
+            }
+            drop_stash(tx, &session, *stash)?;
+            if !current.is_blank() {
+                push_stash(
+                    tx,
+                    &session,
+                    action_id,
+                    &current.text,
+                    &current.attachments,
+                    now,
+                )?;
+            }
+            let rev = DraftRev(current.rev.0 + 1);
+            set_draft(tx, &session, rev, &text, &attachments)?;
+            ActResult::Done {
+                created: None,
+                draft_rev: Some(rev),
+            }
+        }
+        Action::DropStashed { session, stash } => {
+            if !drop_stash(tx, &session.to_string(), *stash)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            done()
+        }
+        Action::Send {
+            session,
+            text,
+            attachments,
+            mode,
+            consumes_draft_rev,
+            from,
+        } => {
+            if let Some(reason) = fenced(tx, &session.to_string())? {
+                return Ok(rejected(reason));
+            }
+            if unsupported(live) {
+                return Ok(rejected(Rejection::UnsupportedRequest {}));
+            }
+            let driver = match driver_of(tx, &session.to_string())? {
+                Ok(driver) => driver,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            // A prompt to a session with no live run starts one.
+            if !matches!(live.run, RunState::Running { .. })
+                && let Err(reason) = startable_now(tx, config, &session.to_string())?
+            {
+                return Ok(rejected(reason));
+            }
+            let content = match content.expect("prepared before deciding") {
+                Ok(content) => content,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            let env = crate::profile::of_session(tx, config, &session.to_string())
+                .map(|p| p.harness_env())
+                .unwrap_or_default();
+            if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE, &env) {
+                return Ok(rejected(Rejection::BadAttachment {
+                    reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
+                }));
+            }
+            let session = session.to_string();
+            let mut draft_rev = None;
+            if let Some(rev) = consumes_draft_rev {
+                let current = draft(tx, &session)?.unwrap_or(empty_draft());
+                if current.rev != *rev {
+                    return Ok(rejected(Rejection::DraftConflict { current }));
+                }
+                let next = DraftRev(rev.0 + 1);
+                set_draft(tx, &session, next, "", &[])?;
+                draft_rev = Some(next);
+            }
+            if let Some(owner) = &owner
+                && !prompted(tx, &session)?
+            {
+                let harness = crate::harness::session_harness(tx, &session)?;
+                remember_harness(tx, &owner.project, harness)?;
+                fx.projects = true;
+            }
+            queue(
+                tx,
+                now,
+                Prompt {
+                    action_id,
+                    session: &session,
+                    text,
+                    attachments,
+                    mode: *mode,
+                    from: from.map(|session| PromptSource::Agent { session }),
+                },
+            )?;
+            fx.poke = true;
+            ActResult::Done {
+                created: None,
+                draft_rev,
+            }
+        }
+        Action::Resend { session, intent_id } | Action::Discard { session, intent_id } => {
+            let session = session.to_string();
+            // Only prompts are sent again or discarded.
+            type Row = (String, Option<String>, String, String, Option<String>);
+            let row: Option<Row> = tx
+                .query_row(
+                    "SELECT o.status, o.retired_by, p.text, p.attachments, p.source \
+                     FROM outbox o JOIN prompts p ON p.intent_id = o.intent_id \
+                     WHERE o.intent_id = ?1 AND o.session_id = ?2",
+                    [intent_id, &session],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .optional()?;
+            let Some((status, retired, text, attachments, from)) = row else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            if retired.is_some() || !matches!(status.as_str(), "uncertain" | "failed" | "unsent") {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            if matches!(action, Action::Resend { .. })
+                && let Some(reason) = fenced(tx, &session)?
+            {
+                return Ok(rejected(reason));
+            }
+            tx.execute(
+                "UPDATE outbox SET retired_by = ?1 WHERE intent_id = ?2",
+                params![action_id.to_string(), intent_id],
+            )?;
+            if matches!(action, Action::Resend { .. }) {
+                let attachments = attach::from_json(&attachments);
+                queue(
+                    tx,
+                    now,
+                    Prompt {
+                        action_id,
+                        session: &session,
+                        text: &text,
+                        attachments: &attachments,
+                        mode: SendMode::Queue,
+                        // Sent again for whoever sent it.
+                        from: from.as_deref().and_then(crate::prompts::source),
+                    },
+                )?;
+                fx.poke = true;
+            }
+            done()
+        }
+        Action::EditQueued {
+            session,
+            prompt,
+            base_rev,
+        } => {
+            let session = session.to_string();
+            let (text, attachments) = match queued_text(tx, &session, *prompt)? {
+                Ok(queued) => queued,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            let current = draft(tx, &session)?.unwrap_or(empty_draft());
+            if current.rev != *base_rev {
+                return Ok(rejected(Rejection::DraftConflict { current }));
+            }
+            let rev = DraftRev(current.rev.0 + 1);
+            let text = if current.text.is_empty() {
+                text
+            } else {
+                format!("{}\n\n{text}", current.text)
+            };
+            let mut merged = current.attachments;
+            merged.extend(attachments);
+            if let Err(reason) = attach::check_refs(&merged) {
+                return Ok(rejected(Rejection::BadAttachment { reason }));
+            }
+            set_draft(tx, &session, rev, &text, &merged)?;
+            unqueue(tx, &session, *prompt)?;
+            ActResult::Done {
+                created: None,
+                draft_rev: Some(rev),
+            }
+        }
+        Action::SendQueuedNow { session, prompt } => {
+            let session = session.to_string();
+            if let Err(reason) = queued_text(tx, &session, *prompt)? {
+                return Ok(rejected(reason));
+            }
+            if let Some(reason) = fenced(tx, &session)? {
+                return Ok(rejected(reason));
+            }
+            if unsupported(live) {
+                return Ok(rejected(Rejection::UnsupportedRequest {}));
+            }
+            // Sent while the current run has ended, it resumes the session
+            // as a new prompt would.
+            let resume_from = resume_mark(tx, &session)?;
+            // First in the queue, below every prompt's `seq`, and a steer.
+            tx.execute(
+                "UPDATE prompts SET mode = 'steer', resume_from = coalesce(?3, resume_from), \
+                 seq = (SELECT min(seq) - 1 FROM prompts) \
+                 WHERE session_id = ?1 AND action_id = ?2 AND status = 'queued'",
+                params![session, prompt.to_string(), resume_from],
+            )?;
+            fx.poke = true;
+            done()
+        }
+        Action::RemoveQueued { session, prompt } => {
+            let session = session.to_string();
+            if let Err(reason) = queued_text(tx, &session, *prompt)? {
+                return Ok(rejected(reason));
+            }
+            unqueue(tx, &session, *prompt)?;
+            // The rest of the queue may go now.
+            fx.poke = true;
+            done()
+        }
+        Action::MoveQueued {
+            session,
+            prompt,
+            to,
+        } => {
+            let session = session.to_string();
+            let (QueuePlace::Before(anchor) | QueuePlace::After(anchor)) = *to;
+            for id in [*prompt, anchor] {
+                if let Err(reason) = queued_text(tx, &session, id)? {
+                    return Ok(rejected(reason));
+                }
+            }
+            if anchor == *prompt {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            move_queued(tx, &session, *prompt, *to)?;
+            // The head of the queue may have changed.
+            fx.poke = true;
+            done()
+        }
+        _ => unreachable!("routed to its own domain"),
+    })
+}
+
+/// The text and attachments of the prompt the `Send` action `prompt`
+/// queued, if it is still queued: else `AlreadyResolved` if it went to the
+/// agent, `NotFound` if it is gone.
+pub(super) fn queued_text(
+    tx: &Connection,
+    session: &str,
+    prompt: ActionId,
+) -> rusqlite::Result<Result<(String, Vec<Attachment>), Rejection>> {
+    let row: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT status, text, attachments FROM prompts \
+             WHERE session_id = ?1 AND action_id = ?2",
+            [session, &prompt.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((status, text, attachments)) if status == "queued" => {
+            Ok((text, attach::from_json(&attachments)))
+        }
+        Some(_) => Err(Rejection::AlreadyResolved {}),
+        None => Err(Rejection::NotFound {}),
+    })
+}
+
+/// Takes a queued prompt off the queue.
+pub(super) fn unqueue(tx: &Connection, session: &str, prompt: ActionId) -> rusqlite::Result<()> {
+    tx.execute(
+        "DELETE FROM prompts WHERE session_id = ?1 AND action_id = ?2 AND status = 'queued'",
+        [session, &prompt.to_string()],
+    )
+    .map(drop)
+}
+
+/// Moves the session's queued `prompt` next to the queued prompt `to`
+/// names, both known to be queued. The queued prompts keep their `seq`s,
+/// which order the queue, handed out again in the new order.
+pub(super) fn move_queued(
+    tx: &Connection,
+    session: &str,
+    prompt: ActionId,
+    to: QueuePlace,
+) -> rusqlite::Result<()> {
+    let rows: Vec<(i64, String)> = tx
+        .prepare_cached(
+            "SELECT seq, action_id FROM prompts \
+             WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
+        )?
+        .query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let (moved, (anchor, after)) = (
+        prompt.to_string(),
+        match to {
+            QueuePlace::Before(a) => (a.to_string(), false),
+            QueuePlace::After(a) => (a.to_string(), true),
+        },
+    );
+    let mut order: Vec<&str> = rows
+        .iter()
+        .map(|(_, a)| a.as_str())
+        .filter(|a| *a != moved)
+        .collect();
+    let at = order
+        .iter()
+        .position(|a| *a == anchor)
+        .map_or(order.len(), |i| i + usize::from(after));
+    order.insert(at, &moved);
+    let moved: Vec<(i64, &str)> = rows
+        .iter()
+        .zip(&order)
+        .filter(|((_, was), now)| was != *now)
+        .map(|((seq, _), now)| (*seq, *now))
+        .collect();
+    // `seq` is the primary key: each row that moves steps aside, below all
+    // of them, before taking its new one.
+    let below: i64 = tx.query_row("SELECT min(seq) - 1 FROM prompts", [], |r| r.get(0))?;
+    let mut set = tx.prepare_cached("UPDATE prompts SET seq = ?1 WHERE action_id = ?2")?;
+    for (i, (_, action)) in moved.iter().enumerate() {
+        set.execute(params![below - i as i64, action])?;
+    }
+    for (seq, action) in &moved {
+        set.execute(params![seq, action])?;
+    }
+    Ok(())
+}
+
+pub(super) fn set_draft(
+    tx: &Connection,
+    session: &str,
+    rev: DraftRev,
+    text: &str,
+    attachments: &[Attachment],
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO drafts (session_id, rev, text, attachments) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT (session_id) DO UPDATE SET rev = excluded.rev, text = excluded.text, \
+         attachments = excluded.attachments",
+        params![session, rev.0 as i64, text, attach::to_json(attachments)],
+    )
+    .map(drop)
+}
+
+/// The session's stashed drafts, newest first.
+pub(super) fn stash(db: &Connection, session: &str) -> rusqlite::Result<Vec<StashedDraft>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT stash_id, text, attachments, stashed_at FROM draft_stash \
+         WHERE session_id = ?1 ORDER BY seq DESC",
+    )?;
+    stmt.query_map([session], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get(1)?,
+            r.get::<_, String>(2)?,
+            r.get(3)?,
+        ))
+    })?
+    .filter_map(|row| match row {
+        Ok((id, text, attachments, stashed_ms)) => Some(Ok(StashedDraft {
+            id: id.parse().ok()?,
+            text,
+            attachments: attach::from_json(&attachments),
+            stashed_ms,
+        })),
+        Err(e) => Some(Err(e)),
+    })
+    .collect()
+}
+
+/// Sets `text` and `attachments` aside as the session's newest stashed
+/// draft, named `id`.
+pub(super) fn push_stash(
+    tx: &Connection,
+    session: &str,
+    id: ActionId,
+    text: &str,
+    attachments: &[Attachment],
+    now: i64,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO draft_stash (stash_id, session_id, text, attachments, stashed_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            id.to_string(),
+            session,
+            text,
+            attach::to_json(attachments),
+            now
+        ],
+    )
+    .map(drop)
+}
+
+/// The text and attachments of the session's stashed draft `id`, if it is
+/// there.
+pub(super) fn stashed(
+    tx: &Connection,
+    session: &str,
+    id: ActionId,
+) -> rusqlite::Result<Option<(String, Vec<Attachment>)>> {
+    tx.query_row(
+        "SELECT text, attachments FROM draft_stash WHERE session_id = ?1 AND stash_id = ?2",
+        [session, &id.to_string()],
+        |r| Ok((r.get(0)?, attach::from_json(&r.get::<_, String>(1)?))),
+    )
+    .optional()
+}
+
+/// Deletes the session's stashed draft `id`; whether it was there.
+pub(super) fn drop_stash(tx: &Connection, session: &str, id: ActionId) -> rusqlite::Result<bool> {
+    tx.execute(
+        "DELETE FROM draft_stash WHERE session_id = ?1 AND stash_id = ?2",
+        [session, &id.to_string()],
+    )
+    .map(|n| n > 0)
+}
+
+/// Puts `text` and `attachments` into the session's draft, above what it
+/// holds, as a new revision.
+pub(crate) fn draft_prepend(
+    tx: &Connection,
+    session: &str,
+    text: &str,
+    attachments: &[Attachment],
+) -> rusqlite::Result<()> {
+    let current = draft(tx, session)?.unwrap_or(empty_draft());
+    let text = match current.text.trim() {
+        "" => text.to_owned(),
+        _ => format!("{text}\n\n{}", current.text),
+    };
+    let mut all = attachments.to_vec();
+    all.extend(current.attachments);
+    set_draft(tx, session, DraftRev(current.rev.0 + 1), &text, &all)
+}
+
+/// Takes `text` and `attachments`, which [`draft_prepend`] put into the
+/// session's draft, back out of it, as a new revision, if the draft still
+/// starts with them as they were put there.
+pub(crate) fn draft_unprepend(
+    tx: &Connection,
+    session: &str,
+    text: &str,
+    attachments: &[Attachment],
+) -> rusqlite::Result<()> {
+    let Some(current) = draft(tx, session)? else {
+        return Ok(());
+    };
+    let rest = match current.text.strip_prefix(text) {
+        Some("") => "",
+        Some(rest) => match rest.strip_prefix("\n\n") {
+            Some(rest) => rest,
+            None => return Ok(()),
+        },
+        None => return Ok(()),
+    };
+    if !current.attachments.starts_with(attachments) {
+        return Ok(());
+    }
+    let left = &current.attachments[attachments.len()..];
+    set_draft(tx, session, DraftRev(current.rev.0 + 1), rest, left)
+}
+
+/// A prompt to queue for `session`; `from` is who sent it, if the user
+/// didn't.
+pub(crate) struct Prompt<'a> {
+    pub action_id: ActionId,
+    pub session: &'a str,
+    pub text: &'a str,
+    pub attachments: &'a [Attachment],
+    pub mode: SendMode,
+    pub from: Option<PromptSource>,
+}
+
+/// A prompt chasm itself sends to `session`.
+pub(crate) struct SystemPrompt<'a> {
+    pub session: SessionId,
+    pub action_id: ActionId,
+    pub text: &'a str,
+    pub source: &'a PromptSource,
+}
+
+/// Queues `prompt`. Only the user's own prompts are kept for the composer to
+/// recall. Sent while the session's current run has ended, or
+/// is being stopped for idling, it marks that run to be resumed from,
+/// durably with the prompt.
+pub(crate) fn queue(tx: &Connection, now: i64, prompt: Prompt<'_>) -> rusqlite::Result<()> {
+    let Prompt {
+        action_id,
+        session,
+        text,
+        attachments,
+        mode,
+        from,
+    } = prompt;
+    let resume_from = resume_mark(tx, session)?;
+    tx.execute(
+        "INSERT INTO prompts \
+         (action_id, session_id, text, attachments, mode, status, queued_at, resume_from, \
+          source) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8)",
+        params![
+            action_id.to_string(),
+            session,
+            text,
+            attach::to_json(attachments),
+            mode_str(mode),
+            now,
+            resume_from,
+            from.as_ref().map(crate::prompts::source_text),
+        ],
+    )?;
+    match from {
+        Some(_) => Ok(()),
+        None => crate::prompts::remember(tx, session, text),
+    }
+}
+
+/// Queues a prompt chasm itself sends to `session`, as `Action::Send`
+/// would queue the user's: refused for a session that is settled or being
+/// stopped, whose harness can't run, or when the prompt is too long to
+/// write. One sent while the session's run has ended resumes it. The
+/// caller pokes the scheduler once its transaction commits.
+pub(crate) fn queue_system_prompt(
+    tx: &Connection,
+    config: &chasm_config::Config,
+    paths: &chasm_core::channel::ChannelPaths,
+    live: &LiveState,
+    now: i64,
+    prompt: SystemPrompt<'_>,
+) -> rusqlite::Result<Result<(), Rejection>> {
+    let SystemPrompt {
+        session,
+        action_id,
+        text,
+        source,
+    } = prompt;
+    let id = session.to_string();
+    if let Some(reason) = fenced(tx, &id)? {
+        return Ok(Err(reason));
+    }
+    let driver = match driver_of(tx, &id)? {
+        Ok(driver) => driver,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    if !matches!(live.run, RunState::Running { .. })
+        && let Err(reason) = startable_now(tx, config, &id)?
+    {
+        return Ok(Err(reason));
+    }
+    let content = attach::content(paths, text, &[]);
+    let env = crate::profile::of_session(tx, config, &id)
+        .map(|p| p.harness_env())
+        .unwrap_or_default();
+    if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE, &env) {
+        return Ok(Err(Rejection::BadAttachment {
+            reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
+        }));
+    }
+    queue(
+        tx,
+        now,
+        Prompt {
+            action_id,
+            session: &id,
+            text,
+            attachments: &[],
+            mode: SendMode::Queue,
+            from: Some(source.clone()),
+        },
+    )?;
+    Ok(Ok(()))
+}
+
+/// The run a prompt sent to `session` now asks to be resumed from: its
+/// current run, if it has ended or is being stopped for idling.
+pub(super) fn resume_mark(tx: &Connection, session: &str) -> rusqlite::Result<Option<String>> {
+    let current = session_row(tx, session)?.and_then(|(_, run)| run);
+    Ok(match current {
+        Some(run)
+            if seal::ended(tx, session, &run)?.is_some()
+                || stop::is_idle_stop(tx, session, &run)? =>
+        {
+            Some(run)
+        }
+        _ => None,
+    })
+}

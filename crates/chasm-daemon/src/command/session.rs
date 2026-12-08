@@ -1,0 +1,680 @@
+//! Session lifecycle and settings actions.
+
+use super::*;
+
+pub(super) fn decide(
+    env: Env<'_>,
+    fx: &mut Effects,
+    prepared: Prepared,
+    action: &Action,
+) -> rusqlite::Result<ActResult> {
+    let Env {
+        tx,
+        action_id,
+        live,
+        now,
+        config,
+        ..
+    } = env;
+    let Prepared {
+        owner,
+        allocated,
+        fork,
+        handover,
+        fork_tip,
+        rewind: rewound,
+        undo: put_back,
+        default_modes,
+        stop_agent: stop_seen,
+        ..
+    } = prepared;
+    Ok(match action {
+        Action::NewSession {
+            harness,
+            resume,
+            ask_approvals,
+            ..
+        } => match allocated.expect("allocated before deciding") {
+            // A chasm session runs it already: that one is the answer, and
+            // no second session resumes the same conversation. A fork is a
+            // conversation of its own.
+            Ok(_)
+                if fork_tip.is_none()
+                    && let Some(existing) = resume
+                        .as_deref()
+                        .map(|native| owner_of_provider_session(tx, *harness, native))
+                        .transpose()?
+                        .flatten() =>
+            {
+                ActResult::Done {
+                    created: Some(Created::Session { session: existing }),
+                    draft_rev: None,
+                }
+            }
+            // The session it forks from is putting files back for a
+            // rewind not recorded yet: what it would copy is about to go.
+            Ok(_)
+                if fork_tip.is_some()
+                    && let Some(native) = resume
+                    && let Some(owner) = fork_owner(tx, *harness, native)?
+                    && crate::rewind::stepping(tx, &owner.to_string())? =>
+            {
+                rejected(Rejection::WorktreeBusy {})
+            }
+            // A removal that ended since it was prepared took its
+            // directory; one still running is fenced above.
+            Ok((_, cwd, _)) if !Path::new(&cwd).is_dir() => rejected(match fork_tip {
+                Some(_) => Rejection::CannotFork {
+                    reason: format!("{cwd} is gone"),
+                },
+                None => Rejection::NotFound {},
+            }),
+            Ok((session, cwd, profile)) => {
+                insert_session(tx, session, &profile, &cwd, *harness, *ask_approvals, now)?;
+                start_mode(
+                    tx,
+                    session,
+                    *harness,
+                    *ask_approvals,
+                    default_modes.get(harness).copied(),
+                )?;
+                if let (Some(native), Some(tip)) = (resume, &fork_tip) {
+                    let owner = fork_owner(tx, *harness, native)?;
+                    crate::fork::record_tip(tx, session, owner, native, tip, action_id)?;
+                } else if let Some(native) = resume {
+                    tx.execute(
+                        "UPDATE sessions SET resume_from = ?1 WHERE session_id = ?2",
+                        params![native, session.to_string()],
+                    )?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO provider_sessions \
+                         (provider_session_id, session_id) VALUES (?1, ?2)",
+                        params![native, session.to_string()],
+                    )?;
+                }
+                if let Some(owner) = &owner {
+                    crate::layout::place_new_session(tx, owner, session)?;
+                }
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    draft_rev: None,
+                }
+            }
+            Err(reason) => rejected(reason),
+        },
+        Action::ForkSession {
+            session: source, ..
+        } => match (allocated.expect("allocated before deciding"), fork) {
+            // A removal that ended since it was prepared took its
+            // directory; one still running is fenced above.
+            (Ok((_, cwd, _)), Some(_)) if !Path::new(&cwd).is_dir() => {
+                rejected(Rejection::CannotFork {
+                    reason: format!("{cwd} is gone"),
+                })
+            }
+            // Putting files back for a rewind not recorded yet: what it
+            // would copy is about to go.
+            (Ok(_), Some(_)) if crate::rewind::stepping(tx, &source.to_string())? => {
+                rejected(Rejection::WorktreeBusy {})
+            }
+            (Ok((session, cwd, profile)), Some(fork)) => {
+                insert_session(
+                    tx,
+                    session,
+                    &profile,
+                    &cwd,
+                    fork.harness,
+                    fork.ask_approvals,
+                    now,
+                )?;
+                crate::fork::record(tx, session, *source, &fork, action_id)?;
+                if let Some(owner) = &owner {
+                    crate::layout::place_new_session(tx, owner, session)?;
+                }
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    draft_rev: None,
+                }
+            }
+            (Err(reason), _) => rejected(reason),
+            (Ok(_), None) => unreachable!("a fork is allocated with what it copies"),
+        },
+        Action::HandOver {
+            session: source,
+            to,
+        } => match (allocated.expect("allocated before deciding"), handover) {
+            // A removal that ended since it was prepared took its
+            // directory; one still running is fenced above.
+            (Ok((_, cwd, _)), Some(_)) if !Path::new(&cwd).is_dir() => {
+                rejected(Rejection::CannotHandOver {
+                    reason: format!("{cwd} is gone"),
+                })
+            }
+            // Its conversation changed, or is about to, since it was
+            // copied.
+            (Ok(_), Some(handover))
+                if crate::handover::mark(tx, &source.to_string())? != handover.mark
+                    || crate::handover::prompting(tx, &source.to_string())? =>
+            {
+                rejected(Rejection::Busy {
+                    reason: BusyReason::Prompt {},
+                })
+            }
+            (Ok((session, cwd, profile)), Some(handover)) => {
+                insert_session(
+                    tx,
+                    session,
+                    &profile,
+                    &cwd,
+                    *to,
+                    handover.ask_approvals,
+                    now,
+                )?;
+                crate::handover::record(tx, session, *source, &handover, action_id)?;
+                fx.schedule = true;
+                if let Some(owner) = &owner {
+                    crate::layout::place_new_session(tx, owner, session)?;
+                }
+                ActResult::Done {
+                    created: Some(Created::Session { session }),
+                    draft_rev: None,
+                }
+            }
+            (Err(reason), _) => rejected(reason),
+            (Ok(_), None) => unreachable!("a handover is allocated with what it carries"),
+        },
+        Action::Settle { session } => settle(env, fx, *session)?,
+        Action::StopAgent {
+            session,
+            expected_run,
+        } => stop_agent(env, fx, (*session, *expected_run), stop_seen)?,
+        Action::DiscardUntouched {} => {
+            fx.discarded = crate::discard::discard_all(tx)?;
+            done()
+        }
+        Action::RenameSession { session, title } => {
+            let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let title: String = title.chars().take(RENAMED_MAX).collect();
+            let renamed = tx.execute(
+                "UPDATE sessions SET renamed = ?2 WHERE session_id = ?1",
+                params![session.to_string(), Some(title).filter(|t| !t.is_empty())],
+            )?;
+            if renamed == 0 {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            done()
+        }
+        Action::Rewind { session, .. } => match rewound.expect("prepared before deciding") {
+            Ok(prepared) => rewind(env, fx, *session, prepared)?,
+            Err(reason) => rejected(reason),
+        },
+        Action::UndoRewind { session, rewind } => {
+            let put_back = match put_back.expect("prepared before deciding") {
+                Ok(put_back) => put_back,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            match crate::rewind::undo(tx, &session.to_string(), *rewind, put_back)? {
+                Ok(undone) => {
+                    fx.undone = Some(undone);
+                    done()
+                }
+                Err(reason) => rejected(reason),
+            }
+        }
+        Action::UndoSettle { session, settle } => {
+            let session = session.to_string();
+            if !has_receipt(tx, *settle)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            // A later settle's stop doesn't make a stale undo wait.
+            if !disposition::settled_by(tx, &session, *settle)? {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            restore(tx, &session)?
+        }
+        Action::Restore { session } => {
+            let session = session.to_string();
+            if !disposition::is_settled(tx, &session)? {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            restore(tx, &session)?
+        }
+        Action::SetHarness { session, harness } => {
+            let id = session.to_string();
+            let Some((_, run)) = session_row(tx, &id)? else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            let prompts: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM prompts WHERE session_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )?;
+            if run.is_some() || prompts > 0 {
+                let reason = if run.is_some() {
+                    BusyReason::Turn {}
+                } else {
+                    BusyReason::Prompt {}
+                };
+                return Ok(rejected(Rejection::Busy { reason }));
+            }
+            if crate::disposition::is_settled(tx, &id)? {
+                return Ok(rejected(Rejection::Settled {}));
+            }
+            // It continues a conversation of its own harness, or one handed
+            // over from this one.
+            let resumes: bool = tx.query_row(
+                "SELECT resume_from IS NOT NULL \
+                 OR EXISTS (SELECT 1 FROM session_handovers \
+                            WHERE session_id = ?1 AND source_harness = ?2) \
+                 FROM sessions WHERE session_id = ?1",
+                params![id, harness.as_str()],
+                |r| r.get(0),
+            )?;
+            if resumes {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            let started = crate::profile::of_session(tx, config, &id)
+                .map_err(|reason| Rejection::HarnessUnavailable {
+                    harness: *harness,
+                    reason,
+                })
+                .and_then(|profile| {
+                    crate::harness::startable(*harness, &profile).map_err(Rejection::from)
+                });
+            if let Err(reason) = started {
+                return Ok(rejected(reason));
+            }
+            let was = crate::harness::session_harness(tx, &id)?;
+            // Another harness's choices mean nothing to it, its approvals
+            // included: it starts as its own default has it.
+            tx.execute(
+                "UPDATE sessions SET model = NULL, model_action = NULL, mode = NULL, \
+                 mode_action = NULL, effort = NULL, effort_action = NULL, ask_approvals = 0 \
+                 WHERE session_id = ?2 AND harness != ?1",
+                params![harness.as_str(), id],
+            )?;
+            tx.execute(
+                "UPDATE sessions SET harness = ?1 WHERE session_id = ?2",
+                params![harness.as_str(), id],
+            )?;
+            if was != *harness
+                && let Some(&mode) = default_modes.get(harness)
+            {
+                put_in_mode(tx, &id, *harness, mode, action_id)?;
+            }
+            if let Some(owner) = &owner {
+                remember_harness(tx, &owner.project, *harness)?;
+                fx.projects = true;
+            }
+            done()
+        }
+        Action::SetApprovals { session, mode } => {
+            let id = session.to_string();
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            if !crate::harness::session_harness(tx, &id)?
+                .caps()
+                .approvals_mode
+            {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            // Skipping approvals is bypassing permissions, which leaves
+            // the agent's own mode as it is.
+            tx.execute(
+                "UPDATE sessions SET ask_approvals = ?1 WHERE session_id = ?2",
+                params![*mode == chasm_model::ApprovalMode::Ask, id],
+            )?;
+            // A running agent restarts with it.
+            fx.poke = true;
+            done()
+        }
+        // The scheduler gives the choice to the session's run between
+        // turns ([`crate::scheduler`]).
+        Action::SetModel { session, model } => {
+            let id = session.to_string();
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            let harness = crate::harness::session_harness(tx, &id)?;
+            let caps = harness.caps();
+            let offered = if caps.reported_models {
+                live.models.iter().any(|m| m.id == *model)
+            } else {
+                harness.models().iter().any(|m| m.id == model)
+            };
+            if !caps.model_picker || !offered {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            // The choice already made stands: its run was given it, or will be.
+            let changed = tx.execute(
+                "UPDATE sessions SET model = ?1, model_action = ?2 \
+                 WHERE session_id = ?3 AND model IS NOT ?1",
+                params![model, action_id.to_string(), id],
+            )?;
+            fx.poke = changed > 0;
+            done()
+        }
+        Action::SetMode { session, mode } => {
+            let id = session.to_string();
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            let harness = crate::harness::session_harness(tx, &id)?;
+            if !harness.modes().contains(mode) {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            put_in_mode(tx, &id, harness, *mode, action_id)?;
+            fx.poke = true;
+            done()
+        }
+        Action::SetEffort { session, effort } => {
+            let id = session.to_string();
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            let harness = crate::harness::session_harness(tx, &id)?;
+            // An agent that lists its models takes an effort the model its
+            // next turn runs on offers: the one chosen, else its own.
+            let offered = if harness.caps().reported_models {
+                let chosen: Option<String> = tx.query_row(
+                    "SELECT model FROM sessions WHERE session_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )?;
+                chosen
+                    .as_deref()
+                    .or(live.model.as_deref())
+                    .and_then(|m| live.model_option(m))
+                    .is_some_and(|m| m.efforts.contains(effort))
+            } else {
+                harness.efforts().contains(&effort.as_str())
+            };
+            if !offered {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            // Chosen again, it is given again, as a mode is.
+            tx.execute(
+                "UPDATE sessions SET effort = ?1, effort_action = ?2 WHERE session_id = ?3",
+                params![effort, action_id.to_string(), id],
+            )?;
+            fx.poke = true;
+            done()
+        }
+        _ => unreachable!("routed to its own domain"),
+    })
+}
+
+/// Whether nothing `session` does could race a stop of its run: no
+/// request is open, no turn runs and no prompt is queued or on its way,
+/// and its worktree's setup doesn't hold it. Returns its current run and
+/// whether that is running.
+pub(super) fn quiet(
+    env: Env<'_>,
+    session: &str,
+) -> rusqlite::Result<Result<(Option<String>, bool), Rejection>> {
+    let Env {
+        tx,
+        st,
+        live,
+        resuming,
+        ..
+    } = env;
+    let busy = |reason| Ok(Err(Rejection::Busy { reason }));
+    let current = session_row(tx, session)?.and_then(|(_, run)| run);
+    let running = match &current {
+        Some(run) if seal::ended(tx, session, run)?.is_none() => Some(run.as_str()),
+        _ => None,
+    };
+    if let Some(run) = running {
+        let seq = crate::source::parse_run(run)
+            .ok_or_else(|| rusqlite::Error::InvalidColumnName(format!("current_run {run:?}")))?;
+        // A run shows in the evidence from its first line on.
+        let seen = match live.run {
+            RunState::Running { run } => run == seq,
+            RunState::NotStarted {} => true,
+            RunState::Ended { run, .. } => run < seq,
+        };
+        // Starting, unattached or blocked, its evidence may be behind. A
+        // run already being stopped takes no write, attached or not.
+        let attached = stop::is_stopped(tx, session, seq)?
+            || matches!(writable(tx, st, session, seq)?, Writable::Yes(_));
+        if !seen || !attached {
+            return Ok(Err(Rejection::RunUnavailable {}));
+        }
+        if !live.open_requests.is_empty() {
+            return busy(BusyReason::Request {});
+        }
+        if matches!(live.turn, TurnState::Running { .. }) {
+            return busy(BusyReason::Turn {});
+        }
+        let on_its_way: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
+             AND status = 'pending' AND kind IN ('user', 'raw'))",
+            [session, run],
+            |r| r.get(0),
+        )?;
+        if on_its_way || crate::scheduler::in_flight(tx, session, run, live)? {
+            return busy(BusyReason::Prompt {});
+        }
+    } else if resuming {
+        // Its next run is being started.
+        return Ok(Err(Rejection::RunUnavailable {}));
+    }
+    // Its worktree's setup holds it; the setup's checklist ends that.
+    if crate::worktree::holds(tx, session)? {
+        return Ok(Err(Rejection::WorktreeBusy {}));
+    }
+    let queued: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1 AND status = 'queued')",
+        [session],
+        |r| r.get(0),
+    )?;
+    if queued {
+        return busy(BusyReason::Prompt {});
+    }
+    let running = running.is_some();
+    Ok(Ok((current, running)))
+}
+
+/// Stops the process of `id`'s current run, if nothing could need it:
+/// besides what [`quiet`] checks, a background task it started.
+pub(super) fn stop_agent(
+    env: Env<'_>,
+    fx: &mut Effects,
+    (id, expected): (SessionId, Option<chasm_model::RunSeq>),
+    seen: Option<StopAgentSeen>,
+) -> rusqlite::Result<ActResult> {
+    let Env { tx, live, now, .. } = env;
+    let session = id.to_string();
+    if disposition::is_settled(tx, &session)? {
+        return Ok(rejected(Rejection::Settled {}));
+    }
+    if crate::rewind::stepping(tx, &session)? || crate::removal::holds_session(tx, &session)? {
+        return Ok(rejected(Rejection::WorktreeBusy {}));
+    }
+    // The run the caller saw is over, whatever runs now.
+    if let Some(expected) = expected {
+        let current = session_row(tx, &session)?.and_then(|(_, run)| run);
+        if current.as_deref().and_then(crate::source::parse_run) != Some(expected) {
+            return Ok(rejected(Rejection::AlreadyResolved {}));
+        }
+    }
+    let (current, running) = match quiet(env, &session)? {
+        Ok(found) => found,
+        Err(reason) => return Ok(rejected(reason)),
+    };
+    let Some(run) = current.filter(|_| running) else {
+        return Ok(rejected(Rejection::AlreadyResolved {}));
+    };
+    let seq = crate::source::parse_run(&run)
+        .ok_or_else(|| rusqlite::Error::InvalidColumnName(format!("current_run {run:?}")))?;
+    // A stop already asked for, a user's, an idle one or a restart's,
+    // is left as it was asked.
+    if stop::is_stopped(tx, &session, seq)? {
+        return Ok(rejected(Rejection::StopPending {}));
+    }
+    let busy = |reason| Ok(rejected(Rejection::Busy { reason }));
+    // Written to since its state was read: a prompt it may not show yet.
+    let mark = crate::idle_stop::writes_mark(tx, &session)?;
+    if seen.is_none_or(|s| s.writes_mark != mark) {
+        return busy(BusyReason::Prompt {});
+    }
+    if live.tasks.iter().any(|t| t.status == TaskStatus::Running) {
+        return busy(BusyReason::Task {});
+    }
+    // As the idle stop: a run that named no provider session can't be
+    // resumed, and a turn a rate limit failed is still to be continued.
+    if live.provider_session.is_none() {
+        return Ok(rejected(Rejection::RunUnavailable {}));
+    }
+    let limited = live
+        .rate_limit_rejection
+        .as_ref()
+        .is_some_and(|ep| ep.run == seq && ep.active_at(now));
+    if limited
+        || (seen.is_some_and(|s| s.continuing) && crate::auto_continue::pending(live, seq, now))
+    {
+        return busy(BusyReason::Turn {});
+    }
+    match stop::request(tx, &session, &run, now) {
+        Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
+            fx.stop = Some((session, run));
+        }
+        Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {
+            return Ok(rejected(Rejection::AlreadyResolved {}));
+        }
+        Err(e) => return Ok(internal(e)),
+    }
+    Ok(done())
+}
+
+/// Rewinds `id` as `prepared` says, if nothing it does could race the
+/// stop of its run, which the rewind ends.
+pub(super) fn rewind(
+    env: Env<'_>,
+    fx: &mut Effects,
+    id: SessionId,
+    prepared: crate::rewind::Prepared,
+) -> rusqlite::Result<ActResult> {
+    let Env {
+        tx, action_id, now, ..
+    } = env;
+    let session = id.to_string();
+    if disposition::is_settled(tx, &session)? {
+        return Ok(rejected(Rejection::Settled {}));
+    }
+    if stop::pending(tx, &session)?.is_some() {
+        return Ok(rejected(Rejection::StopPending {}));
+    }
+    let (current, running) = match quiet(env, &session)? {
+        Ok(found) => found,
+        Err(reason) => return Ok(rejected(reason)),
+    };
+    let Some(current) = current else {
+        return Ok(rejected(Rejection::NotFound {}));
+    };
+    let after_run = crate::source::parse_run(&current)
+        .ok_or_else(|| rusqlite::Error::InvalidColumnName(format!("current_run {current:?}")))?;
+    // The prompt was found before the transaction: a run since would hold
+    // a later prompt, which `quiet` refuses, or none, which is harmless.
+    if prepared.target.cut_run > after_run {
+        return Ok(rejected(Rejection::NotFound {}));
+    }
+    // Another rewind since may have taken the prompt out, or be putting
+    // files back before it is recorded.
+    let t = &prepared.target;
+    if crate::rewind::stepping(tx, &session)? {
+        return Ok(rejected(Rejection::WorktreeBusy {}));
+    }
+    if !crate::rewind::kept(tx, &session, t.cut_run, t.cut_seq)? {
+        return Ok(rejected(Rejection::NotFound {}));
+    }
+    let plan = crate::rewind::Plan::new(t, after_run);
+    match &prepared.files {
+        None => crate::rewind::record(
+            tx,
+            action_id,
+            &session,
+            &plan,
+            &chasm_model::RewoundFiles::Kept {},
+            None,
+            None,
+            now,
+        )?,
+        // Nothing else changes the files there meanwhile.
+        Some(files)
+            if crate::removal::fenced(tx, &files.top)?
+                || crate::worktree::running_in(tx, &files.top)? =>
+        {
+            return Ok(rejected(Rejection::WorktreeBusy {}));
+        }
+        Some(files) => crate::rewind::begin(tx, action_id, &session, plan, files, now)?,
+    }
+    if running {
+        match stop::request(tx, &session, &current, now) {
+            Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
+                fx.stop = Some((session.clone(), current.clone()));
+            }
+            Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {}
+            Err(e) => return Ok(internal(e)),
+        }
+    }
+    fx.rewound = Some((action_id, prepared.files.is_some()));
+    Ok(done())
+}
+
+/// Settles `session`, if nothing it does could race its stop: see the
+/// module documentation.
+pub(super) fn settle(env: Env<'_>, fx: &mut Effects, id: SessionId) -> rusqlite::Result<ActResult> {
+    let Env {
+        tx, action_id, now, ..
+    } = env;
+    let session = id.to_string();
+    if disposition::is_settled(tx, &session)? {
+        return Ok(rejected(Rejection::Settled {}));
+    }
+    if crate::discard::discard(tx, id)? {
+        crate::layout::unbind_agent(tx, id)?;
+        fx.discarded.push(id);
+        return Ok(ActResult::Done {
+            created: Some(Created::Discarded {}),
+            draft_rev: None,
+        });
+    }
+    // A rewind putting its files back records itself once they are.
+    if crate::rewind::stepping(tx, &session)? {
+        return Ok(rejected(Rejection::WorktreeBusy {}));
+    }
+    let (current, running) = match quiet(env, &session)? {
+        Ok(found) => found,
+        Err(reason) => return Ok(rejected(reason)),
+    };
+    let running = running.then_some(current.as_deref()).flatten();
+    disposition::settle(tx, &session, action_id, now)?;
+    fx.schedule = true;
+    crate::layout::unbind_agent(tx, id)?;
+    if let Some(run) = running {
+        match stop::request(tx, &session, run, now) {
+            Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
+                fx.stop = Some((session, run.to_owned()));
+            }
+            Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {}
+            Err(e) => return Ok(internal(e)),
+        }
+    } else if let Some(run) = &current {
+        // Its run ended for a restart that a settled session doesn't
+        // take, and that a later restore mustn't either.
+        stop::take_restart(tx, &session, run)?;
+    }
+    Ok(done())
+}
+
+/// Restores settled `session` once its stop has completed.
+pub(super) fn restore(tx: &Connection, session: &str) -> rusqlite::Result<ActResult> {
+    if stop::pending(tx, session)?.is_some() {
+        return Ok(rejected(Rejection::StopPending {}));
+    }
+    disposition::restore(tx, session)?;
+    Ok(done())
+}

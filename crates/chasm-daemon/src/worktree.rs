@@ -2022,13 +2022,15 @@ fn reopen(
             }
             command::queue(
                 &tx,
-                action_id,
-                &session.to_string(),
-                text,
-                &[],
-                SendMode::Queue,
-                from.map(|session| chasm_model::PromptSource::Agent { session }),
                 now,
+                command::Prompt {
+                    action_id,
+                    session: &session.to_string(),
+                    text,
+                    attachments: &[],
+                    mode: SendMode::Queue,
+                    from: from.map(|session| chasm_model::PromptSource::Agent { session }),
+                },
             )
             .map_err(internal)?;
         }
@@ -2097,15 +2099,18 @@ fn attach(
             }
             command::queue(
                 &tx,
-                op.id,
-                &session.to_string(),
-                text,
-                &[],
-                SendMode::Queue,
-                op.request
-                    .from
-                    .map(|session| chasm_model::PromptSource::Agent { session }),
                 now,
+                command::Prompt {
+                    action_id: op.id,
+                    session: &session.to_string(),
+                    text,
+                    attachments: &[],
+                    mode: SendMode::Queue,
+                    from: op
+                        .request
+                        .from
+                        .map(|session| chasm_model::PromptSource::Agent { session }),
+                },
             )?;
         }
         tx.execute(
