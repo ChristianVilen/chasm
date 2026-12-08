@@ -31,6 +31,10 @@
 //! foreground job for its first [`FOREGROUND_GRACE`] and the shell itself.
 //! A job the user dismissed is spared until its process ends; chasmd
 //! forgets dismissals when it exits.
+//!
+//! A job to be stopped is found again in a process table read then
+//! ([`JobsMsg::Resolve`]), with the processes it may be stopped by and
+//! those it never is.
 
 mod classify;
 mod probe;
@@ -122,6 +126,62 @@ pub enum JobsMsg {
         project: ProjectId,
         worktrees: Option<Vec<Gone>>,
     },
+    /// The job the process `pid` that started at `start_us` is in now,
+    /// read from a new process table.
+    Resolve {
+        pid: i32,
+        start_us: u64,
+        reply: Sender<Resolved>,
+    },
+    /// Sample every job soon: one was stopped.
+    Resample,
+}
+
+/// What [`JobsMsg::Resolve`] found.
+#[derive(Debug)]
+pub enum Resolved {
+    /// No process started then has that pid now.
+    Gone,
+    /// It runs, but in no job: chasm neither started it nor found it
+    /// working in a worktree. Also while recovery blocks sampling.
+    Unknown,
+    Job(Target),
+}
+
+/// A job as found to be stopped.
+#[derive(Debug)]
+pub struct Target {
+    pub owner: JobOwner,
+    pub role: JobRole,
+    /// An agent's attached run.
+    pub run: Option<RunSeq>,
+    /// A terminal's attached run, as its shim knows it.
+    pub terminal_run: Option<String>,
+    /// The process naming it, and its group.
+    pub pid: i32,
+    pub start_us: u64,
+    pub pgid: i32,
+    pub command: String,
+    /// Its processes, each by pid and start: those of its group no other
+    /// job holds among them, unless it is a stray.
+    pub members: Vec<(i32, u64)>,
+    /// The group chasm started it in, whose other processes are its too.
+    pub group: Option<i32>,
+    /// Never to be signalled: chasmd and what runs it, the shims, what
+    /// they run, and every other job.
+    pub protected: HashSet<i32>,
+}
+
+/// The processes in `t`'s group, other than those it is not to signal,
+/// by pid and start.
+pub(crate) fn group_members(t: &Target) -> Vec<(i32, u64)> {
+    let Some((pgid, table)) = t.group.zip(read_table()) else {
+        return Vec::new();
+    };
+    (table.procs.iter())
+        .filter(|p| p.pgid == pgid && !p.zombie && !t.protected.contains(&p.pid))
+        .map(|p| (p.pid, p.start_us))
+        .collect()
 }
 
 /// A port a process listens on: the process's pid and start, and the
@@ -245,6 +305,8 @@ struct Worker {
     owners: Owners,
     /// Each agent's attached run, as the last sample read them.
     runs: HashMap<SessionId, RunSeq>,
+    /// Each terminal's attached run.
+    terminal_runs: HashMap<TerminalId, String>,
     listen: ListenReader,
     /// The listeners each job's processes had when last read, with the
     /// address each is bound to.
@@ -294,6 +356,7 @@ impl Worker {
             strays: Vec::new(),
             owners: Owners::default(),
             runs: HashMap::new(),
+            terminal_runs: HashMap::new(),
             listen: ListenReader::default(),
             listeners: HashMap::new(),
             probes: HashMap::new(),
@@ -461,6 +524,16 @@ impl Worker {
                     }
                 }
                 self.start_probes();
+            }
+            JobsMsg::Resolve {
+                pid,
+                start_us,
+                reply,
+            } => {
+                let _ = reply.send(self.resolve(pid, start_us));
+            }
+            JobsMsg::Resample => {
+                self.next_full = Instant::now();
             }
             JobsMsg::Gone { project, worktrees } => {
                 self.listing.remove(&project);
@@ -674,6 +747,7 @@ impl Worker {
             .collect();
         let mut roots = Vec::new();
         self.runs.clear();
+        self.terminal_runs.clear();
         for (owner, run, kind, child, start_us) in runs {
             let root = match kind {
                 ShimKind::Agent => {
@@ -708,6 +782,7 @@ impl Worker {
                     else {
                         continue;
                     };
+                    self.terminal_runs.insert(*terminal, run.clone());
                     Root {
                         owner: JobOwner::Terminal {
                             terminal: *terminal,
@@ -722,6 +797,108 @@ impl Worker {
             roots.push(root);
         }
         roots
+    }
+
+    /// The job process `pid`, started at `start_us`, is in now.
+    fn resolve(&mut self, pid: i32, start_us: u64) -> Resolved {
+        let Some(shared) = self.shared.upgrade() else {
+            return Resolved::Unknown;
+        };
+        if !shared.state().global_blockers().is_empty() {
+            return Resolved::Unknown;
+        }
+        let roots = self.roots(&shared);
+        drop(shared);
+        let Some(table) = read_table() else {
+            return Resolved::Unknown;
+        };
+        if !table
+            .get(pid)
+            .is_some_and(|p| p.start_us == start_us && !p.zombie)
+        {
+            return Resolved::Gone;
+        }
+        let (mut grouped, claimed) = classify::group(&table, &roots, sample::sid);
+        let (seeds, worktrees) = classify::stray_seeds(&self.strays, &table);
+        grouped.extend(classify::strays(&table, &claimed, &seeds, &worktrees));
+        // chasmd and what runs it; the shims it runs are among the roots.
+        let me = std::process::id() as i32;
+        let mut protected: HashSet<i32> = HashSet::from([me]);
+        let mut up = table.get(me).map(|p| p.ppid);
+        while let Some(pid) = up.filter(|&p| p > 1 && protected.insert(p)) {
+            up = table.get(pid).map(|p| p.ppid);
+        }
+        let mut kept_groups: HashSet<i32> = table.get(me).map(|p| p.pgid).into_iter().collect();
+        for root in &roots {
+            if let Some(child) =
+                (table.get(root.child)).filter(|c| root.start_us.is_none_or(|s| s == c.start_us))
+            {
+                protected.extend([child.pid, child.ppid]);
+                kept_groups.insert(child.pgid);
+                if let Some(shim) = table.get(child.ppid) {
+                    kept_groups.insert(shim.pgid);
+                }
+            }
+        }
+        let Some(g) = grouped.iter().find(|g| g.members.contains(&pid)) else {
+            return Resolved::Unknown;
+        };
+        // Every other job's, which what this one started may have become.
+        for o in &grouped {
+            if !std::ptr::eq(o, g) || matches!(o.role, JobRole::Runtime {} | JobRole::Shell {}) {
+                protected.extend(&o.members);
+            }
+        }
+        let Some(anchor) = table.get(g.anchor) else {
+            return Resolved::Unknown;
+        };
+        let mut members: Vec<i32> = g.members.clone();
+        // The rest of a group chasm started, such as a process that left
+        // its parent: never a stray's, whose group may be another
+        // program's.
+        let pgid = anchor.pgid;
+        let own_group = g.owner != (JobOwner::Stray {}) && pgid > 1 && !kept_groups.contains(&pgid);
+        if own_group {
+            for p in &table.procs {
+                if p.pgid == pgid
+                    && !p.zombie
+                    && !protected.contains(&p.pid)
+                    && !members.contains(&p.pid)
+                {
+                    members.push(p.pid);
+                }
+            }
+        }
+        let members = (members.into_iter())
+            .filter(|p| !protected.contains(p))
+            .filter_map(|p| table.get(p).map(|q| (p, q.start_us)))
+            .collect();
+        let (run, terminal_run) = match &g.owner {
+            JobOwner::Agent { session } => (self.runs.get(session).copied(), None),
+            JobOwner::Terminal { terminal } => (None, self.terminal_runs.get(terminal).cloned()),
+            JobOwner::Stray {} => (None, None),
+        };
+        let (pid, start_us) = (anchor.pid, anchor.start_us);
+        let shown = (self.latest.iter().flat_map(|l| &l.jobs))
+            .find(|j| j.pid == pid && j.start_us == start_us)
+            .map(|j| j.command.clone());
+        let command = match shown {
+            Some(command) => command,
+            None => self.command(anchor, g.role),
+        };
+        Resolved::Job(Target {
+            owner: g.owner.clone(),
+            role: g.role,
+            run,
+            terminal_run,
+            pid,
+            start_us,
+            pgid,
+            command,
+            members,
+            group: own_group.then_some(pgid),
+            protected,
+        })
     }
 
     /// Looks for processes chasm didn't start working in its worktrees:

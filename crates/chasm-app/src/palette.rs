@@ -10,8 +10,9 @@
 //! already knows.
 //!
 //! "Open port…" lists the ports Chasm's processes and the others in its
-//! worktrees listen on instead, to open or copy one; Esc goes back to the
-//! commands.
+//! worktrees listen on instead, to open or copy one; "Stop process…" lists
+//! the jobs, runaways first and then by memory, to stop one. Esc goes back
+//! to the commands.
 //!
 //! What is listed, how a query matches and how the rows are laid out don't
 //! need GPUI; the shell says which commands can't run and acts on the one
@@ -382,6 +383,12 @@ const SPECS: &[Spec] = &[
         Group::App,
         "localhost server browser url web copy",
     ),
+    spec(
+        "stop-process",
+        "Stop process…",
+        Group::App,
+        "kill job command runaway memory cpu end",
+    ),
     toggle(
         "toggle-focus",
         "Focus on this project",
@@ -639,13 +646,8 @@ impl PortItem {
         let text = format!(
             "{} localhost:{} {} {}",
             self.port, self.port, self.command, self.owner
-        )
-        .to_lowercase();
-        let split = |c: char| c.is_whitespace() || c == ':' || c == '/';
-        let words: Vec<&str> = text.split(split).collect();
-        let query = query.to_lowercase();
-        (query.split(split).filter(|t| !t.is_empty()))
-            .all(|term| words.iter().any(|w| w.starts_with(term)))
+        );
+        words_match(&text, query)
     }
 }
 
@@ -656,6 +658,56 @@ pub fn port_lines(ports: &[PortItem], query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Whether every term of `query` starts a word of `text`.
+fn words_match(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    let split = |c: char| c.is_whitespace() || c == ':' || c == '/';
+    let words: Vec<&str> = text.split(split).collect();
+    let query = query.to_lowercase();
+    (query.split(split).filter(|t| !t.is_empty()))
+        .all(|term| words.iter().any(|w| w.starts_with(term)))
+}
+
+/// A job "Stop process…" lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobItem {
+    pub pid: i32,
+    pub start_us: u64,
+    pub command: String,
+    /// Its CPU and memory, as `CPU · memory`.
+    pub figures: String,
+    /// It runs away, so its figures show red.
+    pub runaway: bool,
+    /// Where it runs and what it is: `project › branch · pid N`, or its
+    /// processes and their group.
+    pub place: String,
+}
+
+impl JobItem {
+    fn matches(&self, query: &str) -> bool {
+        words_match(
+            &format!("{} {} {}", self.command, self.place, self.pid),
+            query,
+        )
+    }
+}
+
+/// The jobs listed for `query`, by index.
+pub fn job_lines(jobs: &[JobItem], query: &str) -> Vec<usize> {
+    (0..jobs.len())
+        .filter(|at| jobs[*at].matches(query))
+        .collect()
+}
+
+/// What the palette lists instead of the commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    /// "Open port…"'s ports.
+    Ports,
+    /// "Stop process…"'s jobs.
+    Jobs,
+}
+
 /// What ended the palette, with the key that did, if one did: it is
 /// still down when the palette goes.
 pub enum PaletteEvent {
@@ -663,15 +715,19 @@ pub enum PaletteEvent {
     /// A port of "Open port…", and whether it was listed from the
     /// commands rather than opened straight.
     Port(PortItem, Option<&'static str>, bool),
+    /// A job of "Stop process…", likewise.
+    Stop(JobItem, Option<&'static str>, bool),
     Dismissed(Option<&'static str>),
 }
 
 pub struct Palette {
     items: Vec<Item>,
     ports: Vec<PortItem>,
-    /// It lists [`Self::ports`] rather than the commands, by index.
-    listing_ports: Option<Vec<usize>>,
-    /// It opened on the ports, so Esc closes it.
+    jobs: Vec<JobItem>,
+    /// It lists [`Self::ports`] or [`Self::jobs`] rather than the
+    /// commands, by index.
+    listing: Option<(List, Vec<usize>)>,
+    /// It opened on that list, so Esc closes it.
     straight: bool,
     recent: Vec<String>,
     /// The keys' labels: the prefix's, and the config file's name.
@@ -700,7 +756,7 @@ impl Focusable for Palette {
 impl Palette {
     pub fn new(
         items: Vec<Item>,
-        ports: Vec<PortItem>,
+        (ports, jobs): (Vec<PortItem>, Vec<JobItem>),
         recent: Vec<String>,
         keymap: &Keymap,
         file: &str,
@@ -722,7 +778,8 @@ impl Palette {
         let mut this = Self {
             items,
             ports,
-            listing_ports: None,
+            jobs,
+            listing: None,
             straight: false,
             recent,
             prefix: prefix_label(keymap),
@@ -750,8 +807,11 @@ impl Palette {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text().to_owned();
-        if let Some(listed) = &mut self.listing_ports {
-            *listed = port_lines(&self.ports, &query);
+        if let Some((list, listed)) = &mut self.listing {
+            *listed = match list {
+                List::Ports => port_lines(&self.ports, &query),
+                List::Jobs => job_lines(&self.jobs, &query),
+            };
             self.selected = 0;
         } else {
             self.lines = lines(&self.items, &query, &self.recent);
@@ -761,30 +821,39 @@ impl Palette {
         cx.notify();
     }
 
-    /// Opens on the ports, as "Open port…" run by its key does: Esc
-    /// closes it.
-    pub fn open_on_ports(&mut self, cx: &mut Context<Self>) {
+    /// Opens on `list`, as its command run by its key does: Esc closes
+    /// it.
+    pub fn open_on(&mut self, list: List, cx: &mut Context<Self>) {
         self.straight = true;
-        self.show_ports(true, cx);
+        self.show(Some(list), cx);
     }
 
-    /// Lists the ports, or the commands again, with nothing typed.
-    pub fn show_ports(&mut self, ports: bool, cx: &mut Context<Self>) {
-        self.listing_ports = ports.then(Vec::new);
+    /// Lists `list`, or the commands again, with nothing typed.
+    pub fn show(&mut self, list: Option<List>, cx: &mut Context<Self>) {
+        self.listing = list.map(|l| (l, Vec::new()));
         self.refused = None;
         self.query.update(cx, |q, cx| q.set_text("", cx));
         self.refilter(cx);
     }
 
-    /// Opens or copies the port at `at` of those listed.
-    fn choose_port(&mut self, at: usize, key: Option<&'static str>, cx: &mut Context<Self>) {
-        let Some(port) = (self.listing_ports.as_ref())
-            .and_then(|l| l.get(at))
-            .map(|i| self.ports[*i].clone())
+    /// The list shown, if not the commands.
+    fn list(&self) -> Option<List> {
+        self.listing.as_ref().map(|(l, _)| *l)
+    }
+
+    /// Opens or copies the port, or stops the job, at `at` of those
+    /// listed.
+    fn choose_listed(&mut self, at: usize, key: Option<&'static str>, cx: &mut Context<Self>) {
+        let Some((list, i)) =
+            (self.listing.as_ref()).and_then(|(l, at_)| Some((*l, *at_.get(at)?)))
         else {
             return;
         };
-        cx.emit(PaletteEvent::Port(port, key, !self.straight));
+        let from_commands = !self.straight;
+        cx.emit(match list {
+            List::Ports => PaletteEvent::Port(self.ports[i].clone(), key, from_commands),
+            List::Jobs => PaletteEvent::Stop(self.jobs[i].clone(), key, from_commands),
+        });
     }
 
     fn scroll_to_selected(&self) {
@@ -802,7 +871,7 @@ impl Palette {
     /// Moves to the next or previous item, wrapping, over a disabled one
     /// as over any other: its keys and reason are read under the list.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        if let Some(listed) = &self.listing_ports {
+        if let Some((_, listed)) = &self.listing {
             if !listed.is_empty() {
                 let n = listed.len() as isize;
                 self.selected = (self.selected as isize + by).rem_euclid(n) as usize;
@@ -841,8 +910,10 @@ impl Palette {
             cx.notify();
             return;
         }
-        if item.run == Run::Cmd(Cmd::OpenPort) {
-            return self.show_ports(true, cx);
+        match item.run {
+            Run::Cmd(Cmd::OpenPort) => return self.show(Some(List::Ports), cx),
+            Run::Cmd(Cmd::StopProcess) => return self.show(Some(List::Jobs), cx),
+            _ => {}
         }
         cx.emit(PaletteEvent::Chose(item, key));
     }
@@ -992,7 +1063,7 @@ impl Palette {
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.selected = at;
-                    this.choose_port(at, None, cx);
+                    this.choose_listed(at, None, cx);
                 }),
             )
             .child(
@@ -1031,28 +1102,97 @@ impl Palette {
             )
     }
 
+    /// A job's row: "Stop" and its command, its CPU and memory, and
+    /// under them where it runs.
+    fn job_row(&self, at: usize, job: &JobItem, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let selected = at == self.selected;
+        div()
+            .id(("palette-job", at))
+            .flex_none()
+            .py(style::r(5.))
+            .px(style::r(10.))
+            .flex()
+            .flex_col()
+            .gap(style::r(1.))
+            .rounded(style::radius::R7)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(style::sel()))
+            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.selected = at;
+                    this.choose_listed(at, None, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::r(10.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .ty(style::ty::UI)
+                            .text_color(style::text())
+                            .child(SharedString::from(format!("Stop {}", job.command))),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty(style::ty::CAPTION.mono())
+                            .text_color(if job.runaway {
+                                style::fail()
+                            } else {
+                                style::muted()
+                            })
+                            .child(SharedString::from(job.figures.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(SharedString::from(job.place.clone())),
+            )
+    }
+
     /// What Enter does to the highlighted row.
     fn enter_does(&self) -> &'static str {
-        let Some(listed) = &self.listing_ports else {
+        let Some((list, listed)) = &self.listing else {
             return "run";
         };
-        match listed.get(self.selected).map(|i| &self.ports[*i]) {
-            Some(port) if !port.opens() => "copy",
-            _ => "open",
+        match (list, listed.get(self.selected).copied()) {
+            (List::Jobs, _) => "stop",
+            (List::Ports, Some(i)) if !self.ports[i].opens() => "copy",
+            (List::Ports, _) => "open",
         }
     }
 
-    /// The line under the ports: what choosing the highlighted one does.
-    fn port_details(&self) -> gpui::Div {
-        let Some(port) = (self.listing_ports.as_ref())
-            .and_then(|l| l.get(self.selected))
-            .map(|i| &self.ports[*i])
+    /// The line under a list: what choosing the highlighted row does.
+    fn listed_details(&self) -> gpui::Div {
+        let Some((list, i)) =
+            (self.listing.as_ref()).and_then(|(l, listed)| Some((*l, *listed.get(self.selected)?)))
         else {
             return div();
         };
-        let text = match port.web {
-            Some(false) => format!("Copies localhost:{} · not a web page", port.port),
-            _ => format!("Opens http://localhost:{} in the browser", port.port),
+        let text = match list {
+            List::Ports => {
+                let port = &self.ports[i];
+                match port.web {
+                    Some(false) => format!("Copies localhost:{} · not a web page", port.port),
+                    _ => format!("Opens http://localhost:{} in the browser", port.port),
+                }
+            }
+            List::Jobs => format!("Stops {} and what it started", self.jobs[i].command),
         };
         div().child(SharedString::from(text))
     }
@@ -1191,10 +1331,13 @@ impl Palette {
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let typed = !self.query.read(cx).text().is_empty();
-        let ports = self.listing_ports.is_some();
-        let rows: Vec<gpui::AnyElement> = match &self.listing_ports {
-            Some(listed) => (listed.iter().enumerate())
+        let list = self.list();
+        let rows: Vec<gpui::AnyElement> = match &self.listing {
+            Some((List::Ports, listed)) => (listed.iter().enumerate())
                 .map(|(at, i)| self.port_row(at, &self.ports[*i], cx).into_any_element())
+                .collect(),
+            Some((List::Jobs, listed)) => (listed.iter().enumerate())
+                .map(|(at, i)| self.job_row(at, &self.jobs[*i], cx).into_any_element())
                 .collect(),
             None => self.command_rows(cx),
         };
@@ -1207,15 +1350,15 @@ impl Render for Palette {
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, _, cx| {
-                if this.listing_ports.is_some() {
-                    this.choose_port(this.selected, Some("enter"), cx)
+                if this.listing.is_some() {
+                    this.choose_listed(this.selected, Some("enter"), cx)
                 } else {
                     this.choose(this.selected, Some("enter"), cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| {
-                if this.listing_ports.is_some() && !this.straight {
-                    this.show_ports(false, cx)
+                if this.listing.is_some() && !this.straight {
+                    this.show(None, cx)
                 } else {
                     cx.emit(PaletteEvent::Dismissed(Some("escape")))
                 }
@@ -1272,10 +1415,10 @@ impl Render for Palette {
                                                 .left_0()
                                                 .ty(style::ty::TITLE)
                                                 .text_color(style::faint())
-                                                .child(if ports {
-                                                    "Open a port"
-                                                } else {
-                                                    "Run a command"
+                                                .child(match list {
+                                                    Some(List::Ports) => "Open a port",
+                                                    Some(List::Jobs) => "Stop a process",
+                                                    None => "Run a command",
                                                 }),
                                         )
                                     }),
@@ -1301,10 +1444,16 @@ impl Render for Palette {
                                         .py(style::r(18.))
                                         .ty(style::ty::LABEL)
                                         .text_color(style::faint())
-                                        .child(match (ports, self.ports.is_empty()) {
-                                            (true, true) => "Nothing listens on a port.",
-                                            (true, false) => "No port matches.",
-                                            _ => {
+                                        .child(match list {
+                                            Some(List::Ports) if self.ports.is_empty() => {
+                                                "Nothing listens on a port."
+                                            }
+                                            Some(List::Ports) => "No port matches.",
+                                            Some(List::Jobs) if self.jobs.is_empty() => {
+                                                "Nothing Chasm can stop is running."
+                                            }
+                                            Some(List::Jobs) => "No process matches.",
+                                            None => {
                                                 "No command matches. Commands are named as \
                                                  in config.yaml's keys, like split-right."
                                             }
@@ -1323,8 +1472,8 @@ impl Render for Palette {
                             .border_color(style::border())
                             .ty(style::ty::CAPTION)
                             .text_color(style::muted())
-                            .child(if ports {
-                                self.port_details()
+                            .child(if list.is_some() {
+                                self.listed_details()
                             } else {
                                 self.details()
                             }),
@@ -1347,7 +1496,7 @@ impl Render for Palette {
                             .child(div().flex_1())
                             .child(chooser::key_hint(
                                 &["esc"],
-                                if ports && !self.straight {
+                                if list.is_some() && !self.straight {
                                     "back"
                                 } else {
                                     "close"
@@ -1627,6 +1776,27 @@ mod tests {
         assert_eq!(port_lines(&ports, "outside"), [1]);
         assert_eq!(port_lines(&ports, "npm login"), [0]);
         assert!(port_lines(&ports, "vite").is_empty());
+    }
+
+    #[test]
+    fn jobs_are_found_by_command_place_and_pid() {
+        let job = |pid, command: &str, place: &str| JobItem {
+            pid,
+            start_us: 1,
+            command: command.into(),
+            figures: "1% · 10 MB".into(),
+            runaway: false,
+            place: place.into(),
+        };
+        let jobs = [
+            job(48119, "pnpm dev", "web › main · 3 processes, group 48119"),
+            job(512, "sleep 61", "pid 512"),
+        ];
+        assert_eq!(job_lines(&jobs, ""), [0, 1]);
+        assert_eq!(job_lines(&jobs, "pnpm"), [0]);
+        assert_eq!(job_lines(&jobs, "web main"), [0]);
+        assert_eq!(job_lines(&jobs, "512"), [1]);
+        assert!(job_lines(&jobs, "vite").is_empty());
     }
 
     #[test]

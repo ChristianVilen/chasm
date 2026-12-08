@@ -152,6 +152,7 @@ pub fn requests() -> Vec<Request> {
             count: 100,
         },
         Request::Signal { sig: -9 },
+        Request::SignalForeground { sig: 2, pgid: 4321 },
         Request::Ack { out_offset: 99 },
         Request::Frames { on: false },
         Request::Find(FindQuery {

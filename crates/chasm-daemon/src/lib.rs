@@ -71,6 +71,7 @@ pub(crate) mod slash;
 pub mod source;
 pub mod spool;
 pub mod stop;
+pub(crate) mod stop_job;
 pub mod terminal;
 pub mod titles;
 mod watch;

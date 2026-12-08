@@ -304,6 +304,7 @@ impl Cmd {
             "toggle-changes" => ToggleChanges,
             "show-processes" => ShowProcesses,
             "open-port" => OpenPort,
+            "stop-process" => StopProcess,
             "maximise-changes" => MaximiseChanges,
             "new-worktree" => NewWorktree,
             "open-config" => OpenConfig,

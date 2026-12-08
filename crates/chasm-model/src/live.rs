@@ -333,6 +333,13 @@ pub struct TaskState {
     /// tool call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<ItemId>,
+    /// When its start was seen, in Unix milliseconds, from the evidence
+    /// that reported it; kept by later updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<i64>,
+    /// It runs in the background, past the tool call that started it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backgrounded: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

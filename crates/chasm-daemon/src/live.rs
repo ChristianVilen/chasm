@@ -27,7 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_run::session_dir::{self, INTENT, Intent, OUT};
-use chasm_shim_protocol::{Request, ShimKind, write_msg};
+use chasm_shim_protocol::{Features, Request, ShimKind, write_gated, write_msg};
 
 use crate::ctl::{RunState, TailLine, TailSnapshot};
 use crate::outbox::{self, EnqueueError, IntentId};
@@ -45,6 +45,8 @@ const TAIL_LINES: usize = 1000;
 /// chasmd's controller connection to a shim.
 pub(crate) struct Link {
     pub kind: ShimKind,
+    /// What the shim's `HelloAck` agreed to.
+    pub features: Features,
     /// For shutting the connection down; never written.
     stream: UnixStream,
     /// Every request goes through this, so frames never interleave and rows
@@ -59,9 +61,10 @@ impl Link {
 }
 
 impl Link {
-    pub fn new(kind: ShimKind, writer: UnixStream) -> io::Result<Self> {
+    pub fn new(kind: ShimKind, features: Features, writer: UnixStream) -> io::Result<Self> {
         Ok(Self {
             kind,
+            features,
             stream: writer.try_clone()?,
             writer: Mutex::new(writer),
         })
@@ -432,4 +435,32 @@ pub(crate) fn signal(shared: &Shared, key: &RunKey, kind: ShimKind, sig: i32) ->
         return false;
     }
     true
+}
+
+/// Sends `sig` to terminal run `key`'s foreground process group, which
+/// its PTY shim does only while that is `pgid` and not the shell's own.
+/// Returns whether the request was sent: `false` if chasmd isn't attached
+/// or the shim predates the request.
+pub(crate) fn signal_foreground(shared: &Shared, key: &RunKey, sig: i32, pgid: i32) -> bool {
+    let link = {
+        let st = shared.state();
+        let attached = matches!(
+            st.runs.get(key).map(|r| &r.state),
+            Some(RunState::Attached { .. })
+        );
+        match st.conns.get(key) {
+            Some(link) if attached && !st.closing && link.kind == ShimKind::Pty => link.clone(),
+            _ => return false,
+        }
+    };
+    let request = Request::SignalForeground { sig, pgid };
+    let mut writer = link.writer.lock().unwrap();
+    match write_gated(&mut *writer, link.features, &request) {
+        Ok(()) => true,
+        Err(chasm_shim_protocol::Error::NotNegotiated(_)) => false,
+        Err(_) => {
+            link.shutdown();
+            false
+        }
+    }
 }

@@ -57,6 +57,12 @@ pub enum Pick {
         pid: i32,
         start_us: u64,
     },
+    /// Stops the job named by that process, which runs `command`.
+    StopJob {
+        pid: i32,
+        start_us: u64,
+        command: String,
+    },
     /// Opens the URL in the browser.
     OpenUrl(String),
     /// Puts the text on the clipboard.
@@ -208,6 +214,7 @@ fn item(
         icon: None,
         icon_color: None,
         subtitle: None,
+        danger: false,
     }
 }
 
@@ -545,6 +552,23 @@ pub fn process_menu(
                 Some(pick),
             ),
             false => disabled("Don't flag it", Some("chasmd isn't available".into()), pick),
+        });
+    }
+    if crate::resources::stoppable(job) {
+        // Which processes in the detail, which a long command can't cut.
+        let (label, which) = crate::resources::stop_parts(job);
+        let pick = Pick::StopJob {
+            pid: job.pid,
+            start_us: job.start_us,
+            command: job.command.clone(),
+        };
+        items.push(separator());
+        items.push(MenuItem {
+            danger: can_act,
+            ..match can_act {
+                true => item(label, Some(which), Some(pick)),
+                false => disabled(label, Some("chasmd isn't available".into()), pick),
+            }
         });
     }
     items
@@ -891,6 +915,39 @@ pub(crate) mod tests {
         // Not probed yet: both.
         assert!(labels.contains(&"Open localhost:8000".to_owned()));
         assert!(picks.contains(&Pick::Copy("http://localhost:8000".into())));
+    }
+
+    #[test]
+    fn a_job_s_menu_ends_with_its_stop_but_a_runtime_s_doesn_t() {
+        let job = |role: serde_json::Value, procs: usize| -> chasm_protocol::Job {
+            let proc = serde_json::json!({"pid": 7, "name": "node", "footprint": 0});
+            serde_json::from_value(serde_json::json!({
+                "owner": {"Stray": {}}, "role": role, "pid": 7, "start_us": 1,
+                "pgid": 48119, "command": "pnpm dev", "footprint": 0,
+                "procs": vec![proc; procs], "cpu": null, "cpu5": null, "growing": false,
+                "runaway": null, "dismissed": false, "worktree": null, "run": null,
+            }))
+            .unwrap()
+        };
+        let one = process_menu(&job(serde_json::json!({"Command": {}}), 1), None, true, 0);
+        let last = one.last().unwrap();
+        assert_eq!(shown(&one).last().unwrap(), "Stop pnpm dev (pid 7)");
+        assert!(last.danger && last.enabled);
+        assert_eq!(
+            last.action,
+            Some(Pick::StopJob {
+                pid: 7,
+                start_us: 1,
+                command: "pnpm dev".into()
+            })
+        );
+        let group = process_menu(&job(serde_json::json!({"Command": {}}), 3), None, false, 0);
+        assert_eq!(
+            shown(&group).last().unwrap(),
+            "-Stop pnpm dev and its children (chasmd isn't available)"
+        );
+        let runtime = process_menu(&job(serde_json::json!({"Runtime": {}}), 1), None, true, 0);
+        assert!(!runtime.iter().any(|i| i.label.starts_with("Stop")));
     }
 
     #[test]

@@ -357,6 +357,8 @@ impl Interp {
                     .map(|k| k.id.clone());
                 self.push(CanonicalEvent::TaskUpdated {
                     task: TaskState {
+                        started_ms: None,
+                        backgrounded: false,
                         id: task_id(t),
                         kind: TaskKind::Subagent,
                         description: "task".into(),

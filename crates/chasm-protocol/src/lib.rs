@@ -114,5 +114,6 @@ pub use topic::*;
 /// version 32 ending a heartbeat by its id alone, version 33 what jobs use
 /// and dismissing a runaway, version 34 stopping a process working in a
 /// worktree, version 35 stopping an idle agent's process, version 36 the
-/// ports jobs listen on and the removed worktrees strays work in.
-pub const PROTOCOL: u16 = 36;
+/// ports jobs listen on and the removed worktrees strays work in, version
+/// 37 stopping a job.
+pub const PROTOCOL: u16 = 37;

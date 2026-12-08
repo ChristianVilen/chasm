@@ -177,6 +177,7 @@ fn context_menu(items: Vec<ContextMenuItem>, _: &mut Window, cx: &mut App) -> An
                 icon: None,
                 icon_color: None,
                 subtitle: None,
+                danger: false,
             };
             (menu_item, item.action)
         })
@@ -203,6 +204,8 @@ pub struct Palette {
     pub muted: Hsla,
     pub faint: Hsla,
     pub accent: Hsla,
+    /// What undoes work or ends a process.
+    pub fail: Hsla,
     /// Menus drawn inside the window.
     pub menu: Hsla,
     pub menu_edge: Hsla,
@@ -237,6 +240,7 @@ impl Palette {
             muted: muted().into(),
             faint: faint().into(),
             accent: accent().into(),
+            fail: fail().into(),
             menu: panel2().into(),
             menu_edge: edge().into(),
             menu_line: border().into(),

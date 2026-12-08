@@ -11,7 +11,7 @@ use gpui::{App, AppContext as _, Context, Modifiers, SharedString, Window};
 
 use super::Shell;
 use super::keys::{OverHistory, over_history};
-use crate::palette::{self, Item, Palette, PaletteEvent, Run as Chosen, State};
+use crate::palette::{self, Item, List, Palette, PaletteEvent, Run as Chosen, State};
 use crate::prefix::{Cmd, Held};
 use crate::sidebar::traversal::{self, Step};
 
@@ -46,6 +46,13 @@ impl Shell {
             Cmd::OpenPort => {
                 return (self.port_items(cx).is_empty())
                     .then(|| "Nothing listens on a port.".into());
+            }
+            Cmd::StopProcess => {
+                if !self.hub.read(cx).state().can_act() {
+                    return why("chasmd isn't connected; nothing can be stopped now.");
+                }
+                return (self.job_items(cx).is_empty())
+                    .then(|| "Nothing Chasm can stop is running.".into());
             }
             Cmd::OpenInEditor => {
                 return self
@@ -215,11 +222,45 @@ impl Shell {
             .collect()
     }
 
+    /// The jobs "Stop process…" lists: runaways first, then by memory.
+    pub(super) fn job_items(&self, cx: &App) -> Vec<palette::JobItem> {
+        use crate::resources::{cpu, mem};
+        let Some(s) = crate::resources::Latest::get(cx) else {
+            return Vec::new();
+        };
+        (crate::resources::to_stop(&s).into_iter())
+            .map(|job| {
+                let what = match job.procs.len() {
+                    0 | 1 => format!("pid {}", job.pid),
+                    n => format!("{n} processes, group {}", job.pgid),
+                };
+                let place = (job.worktree.as_ref())
+                    .and_then(|w| super::processes::find(&self.model, w))
+                    .map(|(p, g)| format!("{} › {}", p.name, g.label));
+                palette::JobItem {
+                    pid: job.pid,
+                    start_us: job.start_us,
+                    command: job.command.clone(),
+                    figures: format!(
+                        "{} · {}",
+                        job.cpu5.or(job.cpu).map_or_else(|| "—".to_owned(), cpu),
+                        mem(job.footprint)
+                    ),
+                    runaway: job.runaway.is_some() && !job.dismissed,
+                    place: match place {
+                        Some(place) => format!("{place} · {what}"),
+                        None => what,
+                    },
+                }
+            })
+            .collect()
+    }
+
     /// Opens the palette over the window, listing every command with the
-    /// keys that run it now, or, as `ports`, the ports to open.
+    /// keys that run it now, or `list` straight.
     pub(super) fn open_palette(
         &mut self,
-        ports: bool,
+        list: Option<List>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -246,11 +287,11 @@ impl Shell {
         );
         let recent = self.palette_recent.clone();
         let keymap = self.keymap.clone();
-        let port_items = self.port_items(cx);
+        let lists = (self.port_items(cx), self.job_items(cx));
         let entity = cx.new(|cx| {
-            let mut palette = Palette::new(items, port_items, recent, &keymap, &file, window, cx);
-            if ports {
-                palette.open_on_ports(cx);
+            let mut palette = Palette::new(items, lists, recent, &keymap, &file, window, cx);
+            if let Some(list) = list {
+                palette.open_on(list, cx);
             }
             palette
         });
@@ -263,6 +304,7 @@ impl Shell {
                 };
                 let (PaletteEvent::Chose(_, key)
                 | PaletteEvent::Port(_, key, _)
+                | PaletteEvent::Stop(_, key, _)
                 | PaletteEvent::Dismissed(key)) = event;
                 // The key that ended it is still down: its repeats aren't
                 // for what gets focus next.
@@ -275,15 +317,22 @@ impl Shell {
                 // defers the return to the next frame.
                 let back = open.restore.filter(|_| open.over == this.selected());
                 match (back, event) {
-                    (Some(handle), PaletteEvent::Chose(..) | PaletteEvent::Port(..)) => {
-                        window.focus(&handle, cx)
-                    }
+                    (
+                        Some(handle),
+                        PaletteEvent::Chose(..) | PaletteEvent::Port(..) | PaletteEvent::Stop(..),
+                    ) => window.focus(&handle, cx),
                     (Some(handle), PaletteEvent::Dismissed(_)) => this.refocus = Some(handle),
                     (None, _) => this.focus_selected = true,
                 }
-                // "Open port…" chosen from the commands counts as run there.
-                if let PaletteEvent::Port(_, _, true) = event {
-                    palette::remember(&mut this.palette_recent, "open-port");
+                // A list chosen from the commands counts as run there.
+                match event {
+                    PaletteEvent::Port(_, _, true) => {
+                        palette::remember(&mut this.palette_recent, "open-port")
+                    }
+                    PaletteEvent::Stop(_, _, true) => {
+                        palette::remember(&mut this.palette_recent, "stop-process")
+                    }
+                    _ => {}
                 }
                 match event {
                     PaletteEvent::Chose(item, _) => this.run_item(item, window, cx),
@@ -294,6 +343,9 @@ impl Shell {
                         let text = format!("localhost:{}", port.port);
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                         this.hint(format!("Copied localhost:{}", port.port), cx);
+                    }
+                    PaletteEvent::Stop(job, ..) => {
+                        this.stop_job(job.pid, job.start_us, job.command.clone(), cx)
                     }
                     PaletteEvent::Dismissed(_) => {}
                 }

@@ -397,6 +397,58 @@ fn a_shell_runs_in_its_worktree_and_outlives_chasmd() {
 
 /// Sends an action on a connection of its own and closes it without
 /// reading the reply.
+#[test]
+fn stopping_a_shell_s_foreground_job_interrupts_it_first() {
+    let fx = Fixture::new();
+    let mut app = fx.app();
+    let shell = terminal(&app.act(Action::CreateShell {
+        worktree: fx.worktree_ref(),
+    }));
+    let shell_pid = fx.child_pid(shell, "1");
+    let mut viewer = fx.viewer(shell, "1");
+    viewer.type_line(r#"sh -c 'trap "echo GOT=INT; exit 0" INT; sleep 67 & wait'"#);
+    let owner = chasm_protocol::JobOwner::Terminal { terminal: shell };
+    let mut job = None;
+    wait_until("the shell's foreground job", || {
+        let Response::Jobs(Some(s)) = fx.live.ctl(Ctl::Jobs { fresh: true }) else {
+            return false;
+        };
+        job = (s.jobs.into_iter())
+            .find(|j| j.owner == owner && j.role == chasm_protocol::JobRole::Foreground {});
+        job.as_ref().is_some_and(|j| j.procs.len() == 2)
+    });
+    let job = job.unwrap();
+    let stop = |app: &mut App, pid, start_us| app.act(Action::StopJob { pid, start_us });
+    assert!(matches!(
+        stop(&mut app, job.pid, job.start_us),
+        ActResult::Done { .. }
+    ));
+    // SIGINT reached its group, which a SIGTERM wouldn't have shown.
+    assert_eq!(viewer.wait_row("GOT="), "INT");
+    assert!(alive(shell_pid), "the shell itself was signalled");
+    // The sleep a non-interactive sh starts in the background ignores
+    // SIGINT and outlives it: what is left is terminated.
+    let sleep = (job.procs.iter())
+        .find(|p| p.pid != job.pid)
+        .expect("the sleep")
+        .pid;
+    assert!(!alive(sleep), "the sleep outlived the stop");
+    // The shell is never stopped.
+    let Response::Jobs(Some(s)) = fx.live.ctl(Ctl::Jobs { fresh: true }) else {
+        panic!("no jobs");
+    };
+    let sh = (s.jobs.iter())
+        .find(|j| j.owner == owner && j.role == chasm_protocol::JobRole::Shell {})
+        .expect("the shell's job");
+    assert_eq!(
+        stop(&mut app, sh.pid, sh.start_us),
+        ActResult::Rejected {
+            reason: Rejection::Unsupported {}
+        }
+    );
+    app.act(Action::CloseTerminal { terminal: shell });
+}
+
 fn act_and_hang_up(fx: &Fixture, action_id: ActionId, action: Action) {
     let paths = &fx.live.env.paths;
     let mut stream = UnixStream::connect(paths.socket_path("chasmd.sock").unwrap()).unwrap();

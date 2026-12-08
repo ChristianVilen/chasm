@@ -653,6 +653,8 @@ fn subagent_items_are_scoped_under_it() {
     ));
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
+            started_ms: None,
+            backgrounded: false,
             id: task.clone(),
             kind: TaskKind::Subagent,
             description: "explore".into(),
@@ -692,6 +694,8 @@ fn subagent_items_are_scoped_under_it() {
     // The task ends; its unfinished stream is closed.
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
+            started_ms: None,
+            backgrounded: false,
             id: task.clone(),
             kind: TaskKind::Subagent,
             description: "explore".into(),
@@ -726,6 +730,8 @@ fn background_task_outlives_its_turn() {
     };
     f.ev(completed(&sub, main(), None, body));
     let running = TaskState {
+        started_ms: None,
+        backgrounded: false,
         id: task.clone(),
         kind: TaskKind::Subagent,
         description: "long job".into(),
@@ -766,6 +772,8 @@ fn background_task_outlives_its_turn() {
 
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
+            started_ms: None,
+            backgrounded: false,
             status: TaskStatus::Completed,
             ..running
         },
@@ -799,6 +807,8 @@ fn run_end_expires_requests_and_interrupts_what_is_open() {
     f.ev(started(&msg, ItemKind::AssistantText {}, main(), None));
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
+            started_ms: None,
+            backgrounded: false,
             id: TaskId("b1".into()),
             kind: TaskKind::Bash,
             description: "server".into(),
@@ -982,6 +992,8 @@ fn events_outside_a_run_are_ignored_except_late_raw() {
     let task = TaskId("a1".into());
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
+            started_ms: None,
+            backgrounded: false,
             id: task.clone(),
             kind: TaskKind::Subagent,
             description: "explore".into(),
@@ -1036,6 +1048,8 @@ fn completion_keeps_what_the_reducer_already_knows() {
     // The task and the result arrive before the call's final frame.
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
+            started_ms: None,
+            backgrounded: false,
             id: task.clone(),
             kind: TaskKind::Subagent,
             description: "explore".into(),
@@ -1079,6 +1093,8 @@ fn completion_keeps_what_the_reducer_already_knows() {
     // subagent then.
     f.ev(CanonicalEvent::TaskUpdated {
         task: TaskState {
+            started_ms: None,
+            backgrounded: false,
             id: task,
             kind: TaskKind::Subagent,
             description: "explore".into(),
@@ -1137,6 +1153,8 @@ fn a_subagent_ends_when_its_work_does() {
     fn task_update(task: &TaskId, item: &ItemId, status: TaskStatus) -> CanonicalEvent {
         CanonicalEvent::TaskUpdated {
             task: TaskState {
+                started_ms: None,
+                backgrounded: false,
                 id: task.clone(),
                 kind: TaskKind::Subagent,
                 description: "look".into(),
@@ -1225,6 +1243,8 @@ fn a_subagent_ends_as_its_task_or_turn_does() {
     fn task_update(task: &TaskId, item: &ItemId, status: TaskStatus) -> CanonicalEvent {
         CanonicalEvent::TaskUpdated {
             task: TaskState {
+                started_ms: None,
+                backgrounded: false,
                 id: task.clone(),
                 kind: TaskKind::Subagent,
                 description: "look".into(),

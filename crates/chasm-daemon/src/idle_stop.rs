@@ -293,6 +293,8 @@ mod tests {
 
         let mut live = idle(run);
         let task = |status| TaskState {
+            started_ms: None,
+            backgrounded: false,
             id: TaskId("t".into()),
             kind: TaskKind::Bash,
             description: String::new(),

@@ -199,14 +199,25 @@ fn note(text: impl Into<SharedString>) -> Div {
 /// What stops an agent's process from the table, where it can be.
 pub type StopAgent = Rc<dyn Fn(SessionId, Option<RunSeq>, &mut Window, &mut App)>;
 
+/// What stops a job, named by its process, from the table.
+pub type StopJob = Rc<dyn Fn(&Job, &mut Window, &mut App)>;
+
+/// The table's Stops, where the user can act.
+#[derive(Clone)]
+pub struct Stops {
+    pub agent: StopAgent,
+    pub job: StopJob,
+}
+
 /// What a worktree's table draws from.
 pub struct Table<'a> {
     pub snapshot: &'a JobsSnapshot,
     pub project: &'a ProjectGroup,
     pub group: &'a WorktreeGroup,
     pub model: &'a SidebarModel,
-    /// Stop on each agent that could be stopped now, in the popover.
-    pub stop: Option<StopAgent>,
+    /// Stop on each agent that could be stopped now and on each job, in
+    /// the popover.
+    pub stop: Option<Stops>,
     /// Its web pages open on a click, in the popover.
     pub links: bool,
 }
@@ -292,7 +303,7 @@ impl Table<'_> {
                     if let Some(stop) = &self.stop
                         && super::stop_blocker(a, Some(s)).is_none()
                     {
-                        r = r.child(stop_button(a, rt, stop.clone()));
+                        r = r.child(stop_agent_button(a, rt, stop.agent.clone()));
                     }
                     let own = (rt.procs.iter())
                         .find(|p| p.pid == rt.pid)
@@ -346,6 +357,7 @@ impl Table<'_> {
                             d.child(tag("keeps the agent running", style::accent()))
                         })
                         .child(div().flex_1())
+                        .children(self.stop_job(j))
                         .children(ports([j], self.links))
                         .children(numbers(s, Some(j), j.cpu, j.footprint))
                         .into_any_element(),
@@ -385,6 +397,7 @@ impl Table<'_> {
                         icon(Icon::Terminal, style::icon::I12).text_color(style::muted()),
                     ))
                     .child(name(label, true).flex_1())
+                    .children(fg.and_then(|fg| self.stop_job(fg)))
                     .children(ports(mine.iter().copied(), self.links))
                     .children(numbers(s, super::worst(mine.iter().copied()), share, bytes))
                     .into_any_element(),
@@ -410,6 +423,7 @@ impl Table<'_> {
                         icon(Icon::Process, style::icon::I12).text_color(style::muted()),
                     ))
                     .child(name(label, j.role != JobRole::Runtime {}).flex_1())
+                    .children(self.stop_job(j))
                     .children(ports([*j], self.links))
                     .children(numbers(s, Some(j), j.cpu, j.footprint))
                     .into_any_element(),
@@ -424,12 +438,30 @@ impl Table<'_> {
                     .child(name(j.command.clone(), true))
                     .child(tag("outside Chasm", style::faint()))
                     .child(div().flex_1())
+                    .children(self.stop_job(j))
                     .children(ports([*j], self.links))
                     .children(numbers(s, Some(j), j.cpu, j.footprint))
                     .into_any_element(),
             );
         }
         (rows, jobs, off)
+    }
+
+    /// A job's Stop, where the user can act and it can be stopped.
+    fn stop_job(&self, job: &Job) -> Option<Stateful<Div>> {
+        let stop = self.stop.as_ref()?.job.clone();
+        if !super::stoppable(job) {
+            return None;
+        }
+        let tip = SharedString::from(super::stop_label(job));
+        let job = job.clone();
+        let id = format!("stop-job-{}-{}", job.pid, job.start_us);
+        Some(
+            stop_button(id, tip).on_click(move |_: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                stop(&job, window, cx)
+            }),
+        )
     }
 
     /// The table: a heading row, the rows and the worktree's totals, and
@@ -500,14 +532,22 @@ impl Table<'_> {
 }
 
 /// An agent's Stop, with what it frees on hover.
-fn stop_button(a: &AgentRow, rt: &Job, stop: StopAgent) -> Stateful<Div> {
+fn stop_agent_button(a: &AgentRow, rt: &Job, stop: StopAgent) -> Stateful<Div> {
     let (id, run) = (a.id, rt.run);
     let tip = SharedString::from(format!(
         "Stop the agent's process · frees {}",
         mem(rt.footprint)
     ));
+    stop_button(format!("stop-agent-{id}"), tip).on_click(move |_: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+        stop(id, run, window, cx)
+    })
+}
+
+/// A row's Stop, which says what it stops on hover.
+fn stop_button(id: String, tip: SharedString) -> Stateful<Div> {
     div()
-        .id(SharedString::from(format!("stop-agent-{id}")))
+        .id(SharedString::from(id))
         .flex_none()
         .h(style::r(18.))
         .px(style::r(6.))
@@ -525,10 +565,6 @@ fn stop_button(a: &AgentRow, rt: &Job, stop: StopAgent) -> Stateful<Div> {
                 .bg(style::alpha(style::fail(), 0.12))
         })
         .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
-        .on_click(move |_: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            stop(id, run, window, cx)
-        })
         .child("Stop")
 }
 
@@ -571,7 +607,7 @@ struct Shown {
     worktree: WorktreeRef,
     /// Its project's name heads it.
     heading: bool,
-    stop: Option<StopAgent>,
+    stop: Option<Stops>,
 }
 
 /// What a table shows: its numbers as written, not as sampled.
@@ -592,7 +628,10 @@ struct JobKey {
     owner: JobOwner,
     role: JobRole,
     run: Option<RunSeq>,
+    /// What its Stop names and sends.
     pid: i32,
+    start_us: u64,
+    pgid: i32,
     command: String,
     cpu: String,
     mem: String,
@@ -648,6 +687,8 @@ impl TableKey {
                     role: j.role,
                     run: j.run,
                     pid: j.pid,
+                    start_us: j.start_us,
+                    pgid: j.pgid,
                     command: j.command.clone(),
                     cpu: j.cpu.map_or_else(String::new, cpu),
                     mem: mem(j.footprint),
@@ -684,13 +725,13 @@ impl TableView {
 
     /// Shows `worktree` of sample `s`, under its project's name if
     /// `heading`, drawn again only if that changes what it shows. `stop`,
-    /// if the user can act, stops an agent.
+    /// if the user can act, stops an agent or a job.
     pub fn set(
         &mut self,
         s: &Rc<JobsSnapshot>,
         model: &Rc<SidebarModel>,
         (worktree, heading): (&WorktreeRef, bool),
-        stop: Option<StopAgent>,
+        stop: Option<Stops>,
         cx: &mut Context<Self>,
     ) {
         let key = TableKey::of(s, model, worktree, heading, stop.is_some());

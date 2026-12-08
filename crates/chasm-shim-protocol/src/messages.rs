@@ -62,6 +62,10 @@ pub enum Request {
     GetRows { from_abs_line: u64, count: u32 },
     /// Send a signal to the child's process group.
     Signal { sig: i32 },
+    /// PTY: send `sig` to the terminal's foreground process group, only
+    /// while that is `pgid` and not the shell's own group. Refused as
+    /// `Unavailable` otherwise. Needs [`Features::SIGNAL_FOREGROUND`].
+    SignalForeground { sig: i32, pgid: i32 },
     /// The client has durably consumed output up to this offset. It may
     /// gate exit finalization and nothing else: a shim never reclaims
     /// spooled output, so `out.bin` stays whole for the run's life. A shim
@@ -367,7 +371,8 @@ pub enum Refusal {
     StaleEpoch,
     /// A controller with a higher epoch took over this connection's role.
     Fenced,
-    /// `Write` or `Signal` from a viewer, or from a fenced controller.
+    /// `Write`, `Signal` or `SignalForeground` from a viewer, or from a
+    /// fenced controller.
     NotController,
     /// The child has exited, so the request can't take effect.
     ChildExited,

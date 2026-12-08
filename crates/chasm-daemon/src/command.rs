@@ -359,6 +359,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::OpenProject { .. }
         | Action::DismissRunaway { .. }
         | Action::StopProcesses { .. }
+        | Action::StopJob { .. }
         | Action::SetUiState { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
@@ -1394,6 +1395,7 @@ fn decide(
         Action::OpenProject { .. } => unreachable!("decided by open_project"),
         Action::DismissRunaway { .. } => unreachable!("decided by dismiss_runaway"),
         Action::StopProcesses { .. } => unreachable!("decided by removal::stop_processes"),
+        Action::StopJob { .. } => unreachable!("decided by stop_job::stop"),
         Action::Layout(layout) => {
             let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
             crate::layout::decide(
@@ -2922,6 +2924,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if let Action::StopProcesses { .. } = action {
         return crate::removal::stop_processes(shared, conn, action_id, action);
     }
+    if let Action::StopJob { .. } = action {
+        return act_detached(shared, conn, action_id, action, crate::stop_job::stop);
+    }
     let (result, fx) = execute(shared, action_id, action);
     // A pane closed, or a popup replaced, closes terminals: a replaced
     // popup's row goes before its replacement's, so a worktree never
@@ -3068,6 +3073,94 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     shared.publish(GlobalMsg::Ack(ack));
     wait(&queued);
+}
+
+/// Asks `session`'s agent to stop its background task `task` of run
+/// `run`, as `StopTask` does, for a job the user stopped.
+pub(crate) fn stop_task(
+    shared: &Shared,
+    session: SessionId,
+    run: chasm_model::RunSeq,
+    task: chasm_model::TaskId,
+) -> ActResult {
+    let action = Action::StopTask { session, run, task };
+    let (result, fx) = execute(shared, ActionId(ulid::Ulid::generate()), &action);
+    if let Some((session, run)) = &fx.kick {
+        shared.engine().control_changed(session);
+        crate::live::kick(shared, &(session.clone(), run.clone()));
+    }
+    result
+}
+
+/// Answers `action` on a thread of its own with what `work` decides, for
+/// an action that waits, so the connection's other actions don't. A
+/// replay gets the stored receipt, or waits for the run it repeats; the
+/// receipt and the runs are looked at under one lock, so an action runs
+/// once.
+pub(crate) fn act_detached(
+    shared: &Arc<Shared>,
+    conn: &Arc<Conn>,
+    action_id: ActionId,
+    action: &Action,
+    work: fn(&Arc<Shared>, ActionId, &Action) -> Result<(), Rejection>,
+) {
+    type Slot = Arc<(std::sync::Mutex<Option<ActResult>>, std::sync::Condvar)>;
+    static RUNNING: std::sync::Mutex<Vec<(ActionId, Vec<u8>, Slot)>> =
+        std::sync::Mutex::new(Vec::new());
+    let ack = move |conn: &Conn, result| {
+        conn.push_global(ServerMsg::Ack { action_id, result });
+    };
+    let hash = hash(action);
+    let (shared, conn, action) = (shared.clone(), conn.clone(), action.clone());
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, ran, slot)) = running.iter().find(|(id, ..)| *id == action_id) {
+        if *ran != hash {
+            return ack(&conn, rejected(Rejection::PayloadMismatch {}));
+        }
+        let slot = slot.clone();
+        drop(running);
+        thread::spawn(move || {
+            let (result, done) = &*slot;
+            let result = done
+                .wait_while(result.lock().unwrap_or_else(|e| e.into_inner()), |r| {
+                    r.is_none()
+                })
+                .unwrap_or_else(|e| e.into_inner());
+            ack(&conn, result.clone().expect("set"));
+        });
+        return;
+    }
+    match receipt(&shared.db(), action_id, &hash) {
+        Ok(Some(result)) => return ack(&conn, result),
+        Ok(None) => {}
+        Err(e) => return ack(&conn, internal(e)),
+    }
+    let slot: Slot = Default::default();
+    running.push((action_id, hash.clone(), slot.clone()));
+    drop(running);
+    thread::spawn(move || {
+        let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            work(&shared, action_id, &action)
+        }));
+        let result = match worked {
+            Ok(Ok(())) => ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+            Ok(Err(reason)) => rejected(reason),
+            Err(_) => internal("the action panicked".to_string()),
+        };
+        let stored = shared.with_db(|db| store_receipt(db, action_id, &hash, &result));
+        if let Err(e) = stored {
+            eprintln!("chasmd: cannot store the receipt of {action_id}: {e}");
+        }
+        let (cell, done) = &*slot;
+        *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
+        done.notify_all();
+        // After the receipt is stored, so a replay finds one or the other.
+        (RUNNING.lock().unwrap_or_else(|e| e.into_inner())).retain(|(id, ..)| *id != action_id);
+        ack(&conn, result);
+    });
 }
 
 /// Registers the repository holding `path` through the catalog, whose

@@ -667,7 +667,8 @@ impl Shim {
             | Request::Resize { .. }
             | Request::GetRows { .. }
             | Request::Frames { .. }
-            | Request::Find(_) => {
+            | Request::Find(_)
+            | Request::SignalForeground { .. } => {
                 let event = refused(Refusal::Unsupported, None, "agent shims have no terminal");
                 self.reply(id, event);
             }

@@ -28,6 +28,10 @@
 //! - `run COMMAND`: runs COMMAND in a shell as a Bash call that needs no
 //!   approval, shows its output, then completes. As claude's Bash calls
 //!   do, the shell runs in a session of its own.
+//! - `background COMMAND`: starts COMMAND likewise as a Bash call run in
+//!   the background, a `local_bash` task, and completes at once. A
+//!   `stop_task` control request for the task ends its session with
+//!   SIGTERM and reports the task stopped.
 //! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
 //!   most 600), then completes. It reads no input until then.
 //!
@@ -96,6 +100,8 @@ struct Agent<'a, W: Write> {
     model: String,
     /// The permission mode `set_permission_mode` gave it.
     mode: String,
+    /// The background tasks' ids and shells, each leading a session.
+    background: Vec<(String, std::process::Child)>,
 }
 
 /// The fake model's context window.
@@ -189,6 +195,7 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         model: "claude-haiku-5-5".to_owned(),
         mode: "default".to_owned(),
         context: 18_000,
+        background: Vec::new(),
     };
     let mut line = String::new();
     loop {
@@ -404,6 +411,42 @@ impl<W: Write> Agent<'_, W> {
                 self.text("Done.");
                 self.success();
             }
+            "background" => {
+                let command = (text.trim_start().strip_prefix("background"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                let input = json!({"command": command, "run_in_background": true});
+                let tool = self.tool_use("Bash", input);
+                let mut sh = std::process::Command::new("sh");
+                sh.args(["-c", &command])
+                    .current_dir(&self.cwd)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                // SAFETY: setsid is async-signal-safe.
+                unsafe {
+                    std::os::unix::process::CommandExt::pre_exec(&mut sh, || {
+                        libc::setsid();
+                        Ok(())
+                    });
+                }
+                let task = format!("b{}", self.next());
+                match sh.spawn() {
+                    Ok(child) => {
+                        self.background.push((task.clone(), child));
+                        self.emit(json!({"type": "system", "subtype": "task_started",
+                            "task_id": task, "tool_use_id": tool, "description": command,
+                            "task_type": "local_bash", "is_backgrounded": true,
+                            "session_id": self.sid}));
+                        let note = format!("Command running in background with ID: {task}.");
+                        self.tool_result(&tool, &note, false);
+                    }
+                    Err(e) => self.tool_result(&tool, &e.to_string(), true),
+                }
+                self.text("Started.");
+                self.success();
+            }
             "work" => {
                 let tool = self.tool_use("Bash", json!({"command": "cargo build --release"}));
                 self.open = Some(Open::Work { tool });
@@ -447,6 +490,17 @@ impl<W: Write> Agent<'_, W> {
     fn control_request(&mut self, frame: &Value) {
         let id = frame["request_id"].clone();
         let request = &frame["request"];
+        if request["subtype"] == "stop_task"
+            && let Some(at) = (self.background.iter())
+                .position(|(task, _)| request["task_id"].as_str() == Some(task))
+        {
+            let (task, mut child) = self.background.remove(at);
+            // SAFETY: the child leads a session, so its group is its own.
+            unsafe { libc::killpg(child.id() as i32, libc::SIGTERM) };
+            let _ = child.wait();
+            self.emit(json!({"type": "system", "subtype": "task_notification",
+                "task_id": task, "status": "stopped", "session_id": self.sid}));
+        }
         let answer = if request["subtype"] == "get_context_usage" {
             self.context_usage()
         } else if request["subtype"] == "initialize" {

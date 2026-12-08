@@ -154,6 +154,18 @@ pub enum Action {
         worktree: WorktreeRef,
         processes: Vec<ProcessStart>,
     },
+    /// Stops the job the process `pid` that started at `start_us` is in,
+    /// as found in the process table then, through what started it: a
+    /// Claude background task by asking Claude to stop it, a terminal's
+    /// foreground job by an interrupt first, and every job by SIGTERM and
+    /// then SIGKILL to what is left of it after a few seconds, each
+    /// process checked by its start time first. An agent told of none of
+    /// that is told on its next prompt that the user stopped the command.
+    /// Done once it is over, also if the process was gone already;
+    /// `NotFound` if it is in no job; `Unsupported` for an agent's
+    /// runtime or a shell, which other actions stop; `Internal` naming
+    /// the processes still running after it all.
+    StopJob { pid: i32, start_us: u64 },
     /// Stops the process of the session's current run to free its memory,
     /// if nothing could need it now: rejected as `Busy` while a turn runs
     /// or a rate limit's turn waits to be continued, a request is open, a

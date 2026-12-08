@@ -347,6 +347,10 @@ fn each_gated_message_needs_its_own_feature() {
         ),
         (Request::Frames { on: true }, Features::PAUSE_FRAMES),
         (Request::Find(FindQuery::default()), Features::FIND),
+        (
+            Request::SignalForeground { sig: 2, pgid: 2 },
+            Features::SIGNAL_FOREGROUND,
+        ),
     ];
     let events = [
         (Event::Ownership { owned: true }, Features::OWNERSHIP),

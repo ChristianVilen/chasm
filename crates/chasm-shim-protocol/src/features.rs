@@ -43,6 +43,8 @@ impl Features {
     pub const PAUSE_FRAMES: Self = Self(1 << 6);
     /// `Request::Find` and `Event::Found`.
     pub const FIND: Self = Self(1 << 7);
+    /// `Request::SignalForeground`, for a PTY shim's controller.
+    pub const SIGNAL_FOREGROUND: Self = Self(1 << 8);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -52,7 +54,8 @@ impl Features {
             | Self::CLAIM_GEOMETRY.0
             | Self::PACKED_FRAMES.0
             | Self::PAUSE_FRAMES.0
-            | Self::FIND.0,
+            | Self::FIND.0
+            | Self::SIGNAL_FOREGROUND.0,
     );
 
     pub const fn is_empty(&self) -> bool {
@@ -98,6 +101,7 @@ impl Gated for Request {
             | Request::Ack { .. } => Features::EMPTY,
             Request::Frames { .. } => Features::PAUSE_FRAMES,
             Request::Find(_) => Features::FIND,
+            Request::SignalForeground { .. } => Features::SIGNAL_FOREGROUND,
         }
     }
 }

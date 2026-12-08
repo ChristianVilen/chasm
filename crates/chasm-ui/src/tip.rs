@@ -1,13 +1,14 @@
 //! Tooltips beside what they describe. GPUI draws a tooltip at the pointer,
 //! over the element it names; [`Beside::tooltip_beside`] draws it below the
 //! element instead, or above it where there's no room below, a small gap
-//! off, never over it.
+//! off, never over it. Nor over a menu on screen, unless the element is
+//! in that menu: a menu its element's click opens stays clear of it.
 
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Style, Window, canvas, point, prelude::*, px,
+    IntoElement, LayoutId, Pixels, Style, Window, WindowId, canvas, point, prelude::*, px,
 };
 
 use crate::tokens::r;
@@ -19,6 +20,121 @@ const EDGE: Pixels = px(4.);
 
 /// Where an element was last drawn, for its tooltip.
 type Anchor = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+thread_local! {
+    /// The menus on screen, each by its mark's key, window and bounds.
+    static MENUS: std::cell::RefCell<Vec<(u64, WindowId, Bounds<Pixels>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static NEXT_MARK: Cell<u64> = const { Cell::new(0) };
+}
+
+/// A menu's entry in [`MENUS`], kept as its element's state: GPUI keeps
+/// that while the menu is drawn, a cached view's redraw included, and
+/// drops it once a frame no longer draws the menu, which removes the
+/// entry.
+struct Registered(u64);
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        let key = self.0;
+        // Not while MENUS is borrowed, as it is when a window's frames
+        // are dropped from within a read of it.
+        let _ = MENUS.try_with(|m| {
+            if let Ok(mut m) = m.try_borrow_mut() {
+                m.retain(|(k, ..)| *k != key);
+            }
+        });
+    }
+}
+
+/// Marks where a menu is, so a tooltip of an element outside it isn't
+/// drawn over it. It fills its parent, which is the menu.
+pub fn menu_mark() -> MenuMark {
+    MenuMark
+}
+
+pub struct MenuMark;
+
+impl IntoElement for MenuMark {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for MenuMark {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some("menu-mark".into())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style {
+            position: gpui::Position::Absolute,
+            ..Style::default()
+        };
+        style.inset.top = px(0.).into();
+        style.inset.left = px(0.).into();
+        style.size.width = gpui::relative(1.).into();
+        style.size.height = gpui::relative(1.).into();
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let Some(id) = id else { return };
+        let at = window.window_handle().window_id();
+        window.with_element_state::<Registered, _>(id, |mark, _| {
+            let mark = mark.unwrap_or_else(|| {
+                let key = NEXT_MARK.with(|n| n.replace(n.get() + 1));
+                Registered(key)
+            });
+            MENUS.with_borrow_mut(|m| {
+                m.retain(|(k, ..)| *k != mark.0);
+                m.push((mark.0, at, bounds));
+            });
+            ((), mark)
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
+
+/// Whether a tooltip at `tip` for an element at `anchor` would cover a
+/// menu of `menus` the element isn't in.
+fn covers_menu(tip: Bounds<Pixels>, anchor: Bounds<Pixels>, menus: &[Bounds<Pixels>]) -> bool {
+    (menus.iter()).any(|m| !m.contains(&anchor.center()) && m.intersects(&tip))
+}
 
 pub trait Beside: StatefulInteractiveElement + ParentElement + Styled + Sized {
     /// [`StatefulInteractiveElement::tooltip`], drawn beside this element
@@ -85,7 +201,8 @@ impl IntoElement for PlacedElement {
 
 impl Element for PlacedElement {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    /// Whether it is drawn: not over a menu.
+    type PrepaintState = bool;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -114,7 +231,7 @@ impl Element for PlacedElement {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> bool {
         let gap = r(GAP).to_pixels(window.rem_size());
         let y = place(
             self.anchor,
@@ -122,9 +239,21 @@ impl Element for PlacedElement {
             gap,
             window.viewport_size().height,
         );
+        let id = window.window_handle().window_id();
+        let menus: Vec<Bounds<Pixels>> = MENUS.with_borrow(|m| {
+            (m.iter())
+                .filter(|(_, w, _)| *w == id)
+                .map(|(.., b)| *b)
+                .collect()
+        });
+        let tip = Bounds::new(point(bounds.origin.x, y), bounds.size);
+        if covers_menu(tip, self.anchor, &menus) {
+            return false;
+        }
         window.with_element_offset(point(px(0.), y - bounds.origin.y), |window| {
             self.tooltip.prepaint(window, cx)
         });
+        true
     }
 
     fn paint(
@@ -133,11 +262,13 @@ impl Element for PlacedElement {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        drawn: &mut bool,
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.tooltip.paint(window, cx);
+        if *drawn {
+            self.tooltip.paint(window, cx);
+        }
     }
 }
 
@@ -175,8 +306,82 @@ mod tests {
     }
 
     #[test]
+    fn a_tip_keeps_off_a_menu_unless_its_element_is_in_it() {
+        let b =
+            |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let badge = b(100., 100., 20., 18.);
+        let tip = b(90., 122., 160., 24.);
+        let menu = b(100., 120., 220., 200.);
+        assert!(covers_menu(tip, badge, &[menu]));
+        assert!(!covers_menu(tip, badge, &[b(400., 0., 100., 100.)]));
+        // A cut label's tip in the menu itself.
+        assert!(!covers_menu(tip, b(110., 130., 80., 20.), &[menu]));
+    }
+
+    #[test]
     fn a_tip_with_no_room_either_side_stays_in_the_window() {
         let anchor = Bounds::new(point(px(0.), px(2.)), size(px(80.), px(90.)));
         assert_eq!(place(anchor, px(40.), px(4.), px(100.)), px(56.));
+    }
+
+    struct Inner {
+        open: bool,
+        renders: Rc<Cell<u32>>,
+    }
+
+    impl Render for Inner {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            gpui::div().size_full().when(self.open, |d| {
+                d.child(gpui::div().relative().size(px(50.)).child(menu_mark()))
+            })
+        }
+    }
+
+    struct Outer {
+        inner: gpui::Entity<Inner>,
+        ticks: u32,
+    }
+
+    impl Render for Outer {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            gpui::div().size_full().child(self.ticks.to_string()).child(
+                self.inner
+                    .clone()
+                    .cached(gpui::StyleRefinement::default().size_full()),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_stays_marked_while_drawn_from_a_view_s_cache(cx: &mut gpui::TestAppContext) {
+        let marked = || MENUS.with_borrow(Vec::len);
+        let renders = Rc::new(Cell::new(0));
+        let (outer, cx) = cx.add_window_view(|_, cx| Outer {
+            inner: cx.new(|_| Inner {
+                open: true,
+                renders: renders.clone(),
+            }),
+            ticks: 0,
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| cx.update(|w, cx| w.draw(cx).clear(cx));
+        draw(cx);
+        assert_eq!(marked(), 1);
+        // Its view drawn from the cache: no prepaint marks it again.
+        outer.update(cx, |o, cx| {
+            o.ticks += 1;
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(marked(), 1);
+        assert_eq!(renders.get(), 1, "drawn from the cache");
+        let inner = outer.read_with(cx, |o, _| o.inner.clone());
+        inner.update(cx, |i, cx| {
+            i.open = false;
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        assert_eq!(marked(), 0);
     }
 }

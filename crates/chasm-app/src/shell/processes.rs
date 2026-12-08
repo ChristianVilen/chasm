@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::Shell;
+use crate::actions::draft::describe;
 use crate::actions::focus::FocusOp;
 use crate::resources::view::{self as res, Table, TableView};
 use crate::resources::{self, Chips, Latest, Ports, Strays};
@@ -21,6 +22,8 @@ use crate::sidebar::model::{AgentRow, ProjectGroup, SidebarModel, WorktreeGroup}
 use crate::sidebar::{self};
 use crate::style;
 use crate::style::Typed as _;
+use crate::sync::Acked;
+use chasm_protocol::ActResult;
 
 /// The open Processes popover.
 pub struct Open {
@@ -301,13 +304,63 @@ impl Shell {
         }
     }
 
-    /// The popover's Stop, if the user can act.
-    fn stop_callback(&self, cx: &Context<Self>) -> Option<res::StopAgent> {
+    /// Stops the job process `pid` started at `start_us` leads, running
+    /// `command`: chasmd finds it again and stops it by what started it.
+    /// Once at a time, and only while chasmd can act, so a stop never waits
+    /// to be sent.
+    pub(super) fn stop_job(
+        &mut self,
+        pid: i32,
+        start_us: u64,
+        command: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.hub.read(cx).state().can_act() {
+            self.notice = Some(format!("Couldn't stop {command}: chasmd isn't connected"));
+            return cx.notify();
+        }
+        if (self.stopping_jobs.iter()).any(|s| (s.pid, s.start_us) == (pid, start_us)) {
+            return;
+        }
+        let action = chasm_protocol::Action::StopJob { pid, start_us };
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.stopping_jobs.push(super::StoppingJob {
+            id,
+            pid,
+            start_us,
+            command,
+        });
+    }
+
+    /// Whether `acked` answers a `StopJob`; a refusal shows as a notice.
+    pub(super) fn job_stop_acked(&mut self, acked: &Acked, cx: &mut Context<Self>) -> bool {
+        let Some(at) = (self.stopping_jobs.iter()).position(|s| s.id == acked.id) else {
+            return false;
+        };
+        let command = self.stopping_jobs.remove(at).command;
+        if let ActResult::Rejected { reason } = &acked.result {
+            self.notice = Some(format!("Couldn't stop {command}: {}", describe(reason)));
+            cx.notify();
+        }
+        true
+    }
+
+    /// The popover's Stops, if the user can act.
+    fn stop_callback(&self, cx: &Context<Self>) -> Option<res::Stops> {
         let me = cx.entity().downgrade();
         self.hub.read(cx).state().can_act().then(|| {
-            Rc::new(move |session, run, _: &mut Window, cx: &mut gpui::App| {
-                let _ = me.update(cx, |this, cx| this.stop_agents(&[(session, run)], cx));
-            }) as res::StopAgent
+            let agent_me = me.clone();
+            res::Stops {
+                agent: Rc::new(move |session, run, _: &mut Window, cx: &mut gpui::App| {
+                    let _ = agent_me.update(cx, |this, cx| this.stop_agents(&[(session, run)], cx));
+                }),
+                job: Rc::new(
+                    move |job: &chasm_protocol::Job, _: &mut Window, cx: &mut gpui::App| {
+                        let (pid, start_us, command) = (job.pid, job.start_us, job.command.clone());
+                        let _ = me.update(cx, |this, cx| this.stop_job(pid, start_us, command, cx));
+                    },
+                ),
+            }
         })
     }
 

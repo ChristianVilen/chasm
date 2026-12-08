@@ -117,6 +117,8 @@ pub enum Cmd {
     ShowProcesses,
     /// Lists the ports Chasm's processes listen on, to open or copy one.
     OpenPort,
+    /// Lists the jobs, runaways first, to stop one.
+    StopProcess,
     /// Shows the changes panel over the tabs, or back beside them.
     MaximiseChanges,
     /// Asks for the name of a project's new worktree.

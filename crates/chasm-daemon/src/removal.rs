@@ -475,8 +475,14 @@ fn processes(shared: &Shared, others: &[chasm_worktree::procs::Process]) -> Vec<
 
 /// Whether process `pid` isn't to be stopped from the dialog: it is this
 /// channel's, or tmux, whose server holds sessions that work elsewhere.
-fn kept(shared: &Shared, pid: i32) -> bool {
-    tmux(pid).is_some() || procs::of_channel(&shared.paths, pid)
+pub(crate) fn kept(shared: &Shared, pid: i32) -> bool {
+    is_tmux(pid) || procs::of_channel(&shared.paths, pid)
+}
+
+/// Whether process `pid` runs tmux, whose server holds sessions that work
+/// elsewhere.
+pub(crate) fn is_tmux(pid: i32) -> bool {
+    tmux(pid).is_some()
 }
 
 /// Whether process `pid` runs tmux, and if so whether as a server, which
@@ -598,65 +604,14 @@ fn tmux_panes(server: i32, socket: &Path) -> Option<Vec<(i32, String)>> {
 
 /// Answers `StopProcesses`, on its own thread, as stopping waits up to
 /// [`procs::STOP_GRACE`] and the connection's other actions shouldn't.
-/// A replay gets the receipt, or waits for the stop it repeats.
 pub(crate) fn stop_processes(
     shared: &Arc<Shared>,
     conn: &Arc<crate::publish::out::Conn>,
     action_id: chasm_model::ActionId,
     action: &Action,
 ) {
-    type Slot = Arc<(
-        std::sync::Mutex<Option<chasm_protocol::ActResult>>,
-        std::sync::Condvar,
-    )>;
-    static RUNNING: std::sync::Mutex<Vec<(chasm_model::ActionId, Slot)>> =
-        std::sync::Mutex::new(Vec::new());
-    let ack = move |conn: &crate::publish::out::Conn, result| {
-        conn.push_global(chasm_protocol::ServerMsg::Ack { action_id, result });
-    };
-    let hash = crate::command::hash(action);
-    match crate::command::receipt(&shared.db(), action_id, &hash) {
-        Ok(Some(result)) => return ack(conn, result),
-        Ok(None) => {}
-        Err(e) => return ack(conn, crate::command::internal(e)),
-    }
-    let (shared, conn, action) = (shared.clone(), conn.clone(), action.clone());
-    let mut running = RUNNING.lock().expect("not poisoned");
-    if let Some((_, slot)) = running.iter().find(|(id, _)| *id == action_id) {
-        let slot = slot.clone();
-        thread::spawn(move || {
-            let (result, done) = &*slot;
-            let result = done
-                .wait_while(result.lock().expect("not poisoned"), |r| r.is_none())
-                .expect("not poisoned");
-            ack(&conn, result.clone().expect("set"));
-        });
-        return;
-    }
-    let slot: Slot = Default::default();
-    running.push((action_id, slot.clone()));
-    drop(running);
-    thread::spawn(move || {
-        let result = match stop(&shared, &action) {
-            Ok(()) => chasm_protocol::ActResult::Done {
-                created: None,
-                draft_rev: None,
-            },
-            Err(reason) => crate::command::rejected(reason),
-        };
-        let stored =
-            shared.with_db(|db| crate::command::store_receipt(db, action_id, &hash, &result));
-        if let Err(e) = stored {
-            eprintln!("chasmd: cannot store the receipt of stopping processes: {e}");
-        }
-        let (cell, done) = &*slot;
-        *cell.lock().expect("not poisoned") = Some(result.clone());
-        done.notify_all();
-        RUNNING
-            .lock()
-            .expect("not poisoned")
-            .retain(|(id, _)| *id != action_id);
-        ack(&conn, result);
+    crate::command::act_detached(shared, conn, action_id, action, |shared, _, action| {
+        stop(shared, action)
     });
 }
 

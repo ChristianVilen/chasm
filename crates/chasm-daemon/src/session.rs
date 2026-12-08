@@ -1879,21 +1879,23 @@ struct SentPrompt {
     text: String,
     attachments: Vec<Attachment>,
     source: Option<PromptSource>,
-    /// It carried a rewind's catch-up ahead of its text.
+    /// It carried a rewind's catch-up, or notes of stopped commands,
+    /// ahead of its text.
     caught_up: bool,
 }
 
 /// The prompt `action` sent, if it had attachments, came from another
-/// agent or carried a rewind's catch-up.
+/// agent or carried a rewind's catch-up or notes.
 fn sent_prompt(
     db: &Connection,
     session: &str,
     action: ActionId,
 ) -> rusqlite::Result<Option<SentPrompt>> {
     db.query_row(
-        "SELECT text, attachments, source, catch_up IS NOT NULL FROM prompts \
+        "SELECT text, attachments, source, catch_up IS NOT NULL OR notes <> 0 FROM prompts \
          WHERE session_id = ?1 AND action_id = ?2 \
-         AND (attachments <> '[]' OR source IS NOT NULL OR catch_up IS NOT NULL)",
+         AND (attachments <> '[]' OR source IS NOT NULL OR catch_up IS NOT NULL \
+           OR notes <> 0)",
         [session, &action.to_string()],
         |r| {
             Ok(SentPrompt {

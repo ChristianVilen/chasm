@@ -295,6 +295,10 @@ enum Command {
     /// Stop flagging a job as running away while its process runs; PID
     /// and START_US as `chasm ctl jobs` prints them
     DismissRunaway { pid: i32, start_us: u64 },
+    /// Stop a job: an agent's command, a terminal's job or a process
+    /// working in a worktree; PID and START_US as `chasm ctl jobs` prints
+    /// them
+    StopJob { pid: i32, start_us: u64 },
     /// Stop an idle agent's process to free its memory; its next prompt
     /// starts it again
     StopAgent {
@@ -604,6 +608,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::CloseTerminal { terminal } => Action::CloseTerminal { terminal },
         Command::DismissRunaway { pid, start_us } => Action::DismissRunaway { pid, start_us },
+        Command::StopJob { pid, start_us } => Action::StopJob { pid, start_us },
         Command::StopAgent { session, run } => Action::StopAgent {
             session,
             expected_run: run.map(RunSeq),

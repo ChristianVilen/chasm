@@ -259,7 +259,7 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
          AND (o.status = 'written' OR o.retired_by IS NOT NULL) \
          AND NOT EXISTS (SELECT 1 FROM prompts p WHERE p.intent_id = o.intent_id \
            AND (p.attachments <> '[]' OR p.source IS NOT NULL \
-             OR p.catch_up IS NOT NULL OR EXISTS (SELECT 1 FROM turn_checkpoints c \
+             OR p.catch_up IS NOT NULL OR p.notes <> 0 OR EXISTS (SELECT 1 FROM turn_checkpoints c \
                WHERE c.session_id = p.session_id AND c.action_id = p.action_id))) \
          AND ( \
            (EXISTS (SELECT 1 FROM runs r WHERE r.session_id = o.session_id \
@@ -284,7 +284,7 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
     for intent in &intents {
         prompts += tx.execute(
             "DELETE FROM prompts WHERE intent_id = ?1 AND status = 'dispatched' \
-             AND attachments = '[]' AND source IS NULL AND catch_up IS NULL",
+             AND attachments = '[]' AND source IS NULL AND catch_up IS NULL AND notes = 0",
             [intent],
         )? as u64;
         tx.execute("DELETE FROM outbox WHERE intent_id = ?1", [intent])?;
@@ -297,14 +297,14 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
 /// the transcript, not this row, is where it stays. The row itself stays
 /// (nothing else holds its `source`, and the outbox row that points at it
 /// is kept for as long as it is). A prompt that carries attachments, a
-/// catch-up or a rewind checkpoint keeps its text: those read it back.
+/// catch-up, notes or a rewind checkpoint keeps its text: those read it back.
 fn blank_wake_prompts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
     tx.execute(
         &format!(
             "UPDATE prompts SET text = '' WHERE seq IN (SELECT p.seq FROM prompts p \
              WHERE p.status = 'dispatched' AND p.text <> '' \
              AND p.source LIKE '{{\"Chasm\":%' AND p.attachments = '[]' \
-             AND p.catch_up IS NULL \
+             AND p.catch_up IS NULL AND p.notes = 0 \
              AND EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = p.intent_id \
                AND o.status = 'written' AND o.created_at < ?1) \
              AND NOT EXISTS (SELECT 1 FROM turn_checkpoints c \

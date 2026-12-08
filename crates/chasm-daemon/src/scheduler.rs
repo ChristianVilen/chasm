@@ -36,6 +36,12 @@
 //! queue for the new run; a turn running when the mode is switched
 //! finishes first, taking steers.
 //!
+//! A prompt, steer or not, goes out with the agent's notes ahead of it:
+//! each command of the agent's that the user stopped since a prompt last
+//! told it so ([`crate::stop_job`]). The notes are marked carried in the
+//! transaction that dispatches the prompt, and owed again if its write
+//! fails.
+//!
 //! Once a turn ends, the scheduler also asks the run for its context
 //! breakdown (`get_context_usage`), once per turn, before the next prompt
 //! goes out; the answer comes back on the run's stdout like any other.
@@ -1103,6 +1109,8 @@ struct Prepared {
     catch_up: Option<ActionId>,
     /// The rewind or handover owed when it was prepared, carried or not.
     owed: Option<ActionId>,
+    /// The notes of stopped commands it carries.
+    notes: Vec<i64>,
 }
 
 /// Whether [`commit`] moved the prompt.
@@ -1159,6 +1167,12 @@ fn prepare(
     let intent = IntentId::dispatch(session, run, &prompt.action.to_string());
     let attachments = crate::attach::from_json(&prompt.attachments);
     let mut content = crate::attach::content(&shared.paths, &prompt.text, &attachments);
+    // Commands the user stopped go ahead of the prompt, steer or not.
+    let owed_notes = crate::stop_job::owed(&shared.db(), session).map_err(|e| e.to_string())?;
+    if let Some(text) = crate::stop_job::note(&owed_notes) {
+        content.insert(0, Content::Text(text));
+    }
+    let notes: Vec<i64> = owed_notes.iter().map(|n| n.id).collect();
     // An agent a rewind or handover started afresh gets the conversation
     // first.
     let owed = match turn.steer_only {
@@ -1198,6 +1212,7 @@ fn prepare(
         payload,
         catch_up,
         owed: owed.map(|o| o.action),
+        notes,
     }))
 }
 
@@ -1225,6 +1240,7 @@ fn commit(
         payload,
         catch_up,
         owed,
+        notes,
     } = prepared;
     let mut db = shared.db();
     let tx = db
@@ -1306,6 +1322,14 @@ fn commit(
             params![catch_up.map(|a| a.to_string()), next.seq],
         )
         .map_err(|e| e.to_string())?;
+    }
+    // The notes owed as they were, so none is told twice nor missed.
+    let owed_notes = crate::stop_job::owed(&tx, session).map_err(|e| e.to_string())?;
+    if owed_notes.iter().map(|n| n.id).ne(notes.iter().copied()) {
+        return Ok(Committed::Again);
+    }
+    if !notes.is_empty() {
+        crate::stop_job::carried(&tx, &notes, next.action, next.seq).map_err(|e| e.to_string())?;
     }
     // It starts a turn: the turn before it ends here.
     if !turn.steer_only {

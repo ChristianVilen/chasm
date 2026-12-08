@@ -1294,6 +1294,9 @@ impl Service for Shim {
                 }
             }
         }
+        if hello.role == Role::Controller && hello.features.contains(Features::SIGNAL_FOREGROUND) {
+            features |= Features::SIGNAL_FOREGROUND.0;
+        }
         Features(features)
     }
 
@@ -1401,6 +1404,31 @@ impl Service for Shim {
                 drop(st);
                 if let Some(reason) = refusal {
                     self.reply(id, refused(reason, None, format!("signal {sig} not sent")));
+                }
+            }
+            Request::SignalForeground { sig, pgid } => {
+                let st = self.state();
+                let refusal = if role != Role::Controller || st.roles.controller != Some(id) {
+                    Some(Refusal::NotController)
+                } else if st.child_exited {
+                    Some(Refusal::ChildExited)
+                } else {
+                    // SAFETY: no preconditions.
+                    let fg = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+                    // Checked just before the signal, with the state held:
+                    // a group that left the foreground isn't signalled.
+                    if pgid > 1 && fg == pgid && pgid != self.info.pgid {
+                        // SAFETY: no preconditions.
+                        unsafe { libc::kill(-pgid, sig) };
+                        None
+                    } else {
+                        Some(Refusal::Unavailable)
+                    }
+                };
+                drop(st);
+                if let Some(reason) = refusal {
+                    let detail = format!("signal {sig} not sent to group {pgid}");
+                    self.reply(id, refused(reason, None, detail));
                 }
             }
             Request::Write { req_id, .. } => {

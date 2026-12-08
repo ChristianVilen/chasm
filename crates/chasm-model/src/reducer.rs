@@ -870,9 +870,17 @@ impl State {
         match self.live.tasks.iter_mut().find(|t| t.id == task.id) {
             Some(slot) => {
                 let item = task.item.clone().or_else(|| slot.item.take());
-                *slot = TaskState { item, ..task };
+                let started_ms = slot.started_ms.or(task.started_ms);
+                *slot = TaskState {
+                    item,
+                    started_ms,
+                    ..task
+                };
             }
-            None => self.live.tasks.push(task),
+            None => self.live.tasks.push(TaskState {
+                started_ms: task.started_ms.or(Some(ev.at_ms)),
+                ..task
+            }),
         }
     }
 

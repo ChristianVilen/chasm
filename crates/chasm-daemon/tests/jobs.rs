@@ -180,7 +180,66 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
         _ => false,
     };
     app.wait("the job dismissed", dismissed);
+
+    // Stopped by what started it; never an agent's runtime.
+    let stop = |app: &mut App, job: &Job| {
+        app.act(Action::StopJob {
+            pid: job.pid,
+            start_us: job.start_us,
+        })
+    };
+    assert_eq!(
+        stop(&mut app, runtime),
+        ActResult::Rejected {
+            reason: chasm_protocol::Rejection::Unsupported {}
+        }
+    );
+    let done = ActResult::Done {
+        created: None,
+        draft_rev: None,
+    };
+    assert_eq!(stop(&mut app, command), done);
+    assert_eq!(stop(&mut app, found), done);
+    let mut stray = stray;
+    assert!(
+        stray.0.try_wait().unwrap().is_some(),
+        "the stray still runs"
+    );
+    let gone = |app: &App| match &app.store.get(jobs).map(|t| &t.view) {
+        Some(View::Jobs(s)) => s.jobs.iter().all(|j| {
+            (j.pid, j.start_us) != (command.pid, command.start_us) && (j.pid, j.start_us) != id
+        }),
+        _ => false,
+    };
+    app.wait("the stopped jobs gone", gone);
+    // Gone already is done.
+    assert_eq!(stop(&mut app, found), done);
     drop(stray);
+
+    // The agent is told on its next prompt, once.
+    let send = |app: &mut App, text: &str| {
+        let sent = app.act(Action::Send {
+            attachments: Vec::new(),
+            session,
+            text: text.into(),
+            mode: SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+        });
+        assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    };
+    let received = || fs::read_to_string(live.fake.path().join("received-0")).unwrap_or_default();
+    let told = "The user stopped a command you started, `sleep 31`.";
+    send(&mut app, "done first");
+    wait_until("the note reaching the agent", || {
+        received().contains("done first")
+    });
+    let heard = received();
+    assert_eq!(heard.matches(told).count(), 1, "{heard}");
+    assert!(heard.find(told) < heard.find("done first"), "{heard}");
+    send(&mut app, "done again");
+    wait_until("the next prompt", || received().contains("done again"));
+    assert_eq!(received().matches(told).count(), 1, "{}", received());
 }
 
 #[test]
@@ -253,4 +312,45 @@ fn ports_of_an_agent_s_command_and_a_stray_are_listed_and_probed() {
     assert_eq!(found.ports.len(), 1);
     assert_ne!(found.ports[0].web, Some(true));
     drop(stray);
+}
+
+#[test]
+fn a_claude_background_task_is_stopped_by_claude_and_not_noted() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let (_, session) = project_and_agent(&live, &mut app);
+    let send = |app: &mut App, text: &str| {
+        let sent = app.act(Action::Send {
+            attachments: Vec::new(),
+            session,
+            text: text.into(),
+            mode: SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+        });
+        assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    };
+    send(&mut app, "background sleep 37");
+    let mut job = None;
+    wait_until("the agent's background command", || {
+        job = sampled(&live).and_then(|s| find(&s, JobRole::Command {}, "sleep 37").cloned());
+        job.is_some()
+    });
+    let job = job.unwrap();
+    assert_eq!(
+        app.act(Action::StopJob {
+            pid: job.pid,
+            start_us: job.start_us
+        }),
+        ActResult::Done {
+            created: None,
+            draft_rev: None
+        }
+    );
+    assert!(!support::alive(job.pid), "the command still runs");
+    // Claude said so in its task list; the agent isn't told again.
+    let received = || fs::read_to_string(live.fake.path().join("received-0")).unwrap_or_default();
+    send(&mut app, "done next");
+    wait_until("the next prompt", || received().contains("done next"));
+    assert!(!received().contains("chasm-note"), "{}", received());
 }

@@ -147,6 +147,43 @@ pub fn processes(job: &Job) -> String {
     }
 }
 
+/// Whether the user can stop `job` on its own: anything but an agent's
+/// runtime, which its agent's Stop ends, and a shell.
+pub fn stoppable(job: &Job) -> bool {
+    !matches!(job.role, JobRole::Runtime {} | JobRole::Shell {})
+}
+
+/// The jobs the user can stop, as "Stop process…" lists them: those
+/// running away first, then by memory.
+pub fn to_stop(s: &JobsSnapshot) -> Vec<&Job> {
+    let mut jobs: Vec<&Job> = s.jobs.iter().filter(|j| stoppable(j)).collect();
+    jobs.sort_by_key(|j| {
+        (
+            j.runaway.is_none() || j.dismissed,
+            std::cmp::Reverse(j.footprint),
+        )
+    });
+    jobs
+}
+
+/// What stopping `job` says it stops, and the processes that are: its
+/// command and pid, or its command and its children by their group.
+pub fn stop_parts(job: &Job) -> (String, String) {
+    match job.procs.len() {
+        0 | 1 => (format!("Stop {}", job.command), format!("pid {}", job.pid)),
+        _ => (
+            format!("Stop {} and its children", job.command),
+            format!("group {}", job.pgid),
+        ),
+    }
+}
+
+/// [`stop_parts`] on one line.
+pub fn stop_label(job: &Job) -> String {
+    let (what, which) = stop_parts(job);
+    format!("{what} · {which}")
+}
+
 /// Where a runaway chip's click goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChipTarget {
@@ -630,6 +667,35 @@ mod tests {
             jobs,
             removed: Vec::new(),
         }
+    }
+
+    #[test]
+    fn runaways_are_listed_to_stop_first_then_by_memory() {
+        let session = crate::sidebar::menu::tests::row(chasm_protocol::SessionStatus::Idle {}).id;
+        let agent = JobOwner::Agent { session };
+        let mut dismissed = runaway(
+            job(JobOwner::Stray {}, JobRole::Stray {}, 5, 900 * MB),
+            RunawayKind::Memory {},
+            2.,
+        );
+        dismissed.dismissed = true;
+        let s = snapshot(
+            vec![
+                job(agent.clone(), JobRole::Runtime {}, 1, 2000 * MB),
+                job(agent.clone(), JobRole::Command {}, 2, 300 * MB),
+                job(JobOwner::Stray {}, JobRole::Stray {}, 3, 500 * MB),
+                runaway(
+                    job(agent, JobRole::Command {}, 4, 10 * MB),
+                    RunawayKind::Cpu {},
+                    2.,
+                ),
+                dismissed,
+            ],
+            None,
+        );
+        let order: Vec<i32> = to_stop(&s).iter().map(|j| j.pid).collect();
+        // Never the agent's runtime, which its agent's Stop ends.
+        assert_eq!(order, [4, 5, 3, 2]);
     }
 
     #[test]

@@ -23,8 +23,9 @@ const SESSION_ID: &str = "01JF0TESTPTYSESSION00000A";
 const CLIENT_ENV: &str = "CHASM_PTY_TEST_CLIENT";
 const SCRIPT_ENV: &str = "CHASM_PTY_TEST_SCRIPT";
 const FRAMES_SCRIPT_ENV: &str = "CHASM_PTY_TEST_FRAMES_SCRIPT";
-/// What the shim acknowledges to a frame-taking viewer offering everything.
-const VIEWER_FEATURES: Features = Features::ALL;
+/// What the shim acknowledges to a frame-taking viewer offering everything:
+/// all but what only a controller does.
+const VIEWER_FEATURES: Features = Features(Features::ALL.0 & !Features::SIGNAL_FOREGROUND.0);
 /// What the shim acknowledges to a connection without frames offering
 /// everything.
 const INPUT_FEATURES: Features = Features(Features::KEY_EVENTS.0 | Features::IME_COMMIT.0);
@@ -821,9 +822,27 @@ fn shim_negotiates_only_features_it_implements() {
     assert_eq!(viewer.features, VIEWER_FEATURES);
     let headless = session.connect(Role::Viewer, false);
     assert_eq!(headless.features, INPUT_FEATURES);
-    let controller = session.connect(Role::Controller, false);
-    assert_eq!(controller.features, INPUT_FEATURES);
+    let mut controller = session.connect(Role::Controller, false);
+    assert_eq!(
+        controller.features,
+        Features(INPUT_FEATURES.0 | Features::SIGNAL_FOREGROUND.0)
+    );
     viewer.until_row("the prompt", |r| r.starts_with("chasm$"));
+
+    // The shell at its prompt is in the foreground itself: a signal for
+    // its group is refused, never sent to the shell.
+    let shell = session.child().pid;
+    controller.send(&Request::SignalForeground {
+        sig: libc::SIGINT,
+        pgid: shell,
+    });
+    let refusal = loop {
+        match controller.next().expect("Refused") {
+            Event::Refused { reason, .. } => break reason,
+            _ => continue,
+        }
+    };
+    assert_eq!(refusal, Refusal::Unavailable);
 
     // Input needing a feature the client didn't negotiate is refused
     // without reaching the shell.

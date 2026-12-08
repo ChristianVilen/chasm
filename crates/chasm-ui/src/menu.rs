@@ -32,6 +32,8 @@ pub struct MenuItem<A> {
     pub icon_color: Option<Hsla>,
     /// A second, smaller line under the label, which makes the row tall.
     pub subtitle: Option<SharedString>,
+    /// Draws the label in the fail colour: the item ends something.
+    pub danger: bool,
 }
 
 gpui::actions!(menu, [Previous, Next, Confirm, Cancel]);
@@ -198,6 +200,8 @@ impl<A: Clone + 'static> MenuPanel<A> {
 /// of [`ROW_HEIGHT`]. It takes the pointer from what is under it.
 pub fn panel(c: &Palette) -> gpui::Div {
     div()
+        .relative()
+        .child(crate::tip::menu_mark())
         .occlude()
         .flex()
         .flex_col()
@@ -439,7 +443,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         .items_center()
                         .px(r(8.))
                         .rounded(radius::R5)
-                        .text_color(if enabled { c.text } else { c.faint })
+                        .text_color(match (enabled, item.danger) {
+                            (false, _) => c.faint,
+                            (true, true) => c.fail,
+                            (true, false) => c.text,
+                        })
                         .when(enabled, |row| row.active(|style| style.opacity(0.8)))
                         .when(selected == Some(ix), |row| row.bg(c.menu_selected))
                         .on_mouse_move(move |_, _, cx| {
@@ -603,6 +611,7 @@ mod tests {
             icon: icon.then(|| ("shield.svg".into(), 12.)),
             icon_color: None,
             subtitle: None,
+            danger: false,
         };
         let shield = Lead::Icon(&"shield.svg".into(), 12.);
         // Every row has one column before its label, whatever it holds.
@@ -667,6 +676,7 @@ mod tests {
             icon: None,
             icon_color: None,
             subtitle: None,
+            danger: false,
         };
         assert_eq!(row_height(&item(false, Some(())), false), ROW_HEIGHT);
         let tall = MenuItem {

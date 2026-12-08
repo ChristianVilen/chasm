@@ -405,25 +405,28 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         frames: false,
         session_id: Some(session.to_owned()),
         run_id: Some(run.to_owned()),
-        features: Features::EMPTY,
+        // Only a PTY shim agrees to it.
+        features: Features::SIGNAL_FOREGROUND,
     };
     write_msg(&mut writer, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
-    let (kind, build_id, child_pid, ack_run, out_end) = match read_msg::<Event>(&mut reader) {
-        Ok(Some(Event::HelloAck {
-            kind,
-            build_id,
-            child_pid,
-            run_id,
-            out_end,
-            ..
-        })) => (kind, build_id, child_pid, run_id, out_end),
-        Ok(Some(Event::Refused { reason, detail, .. })) => {
-            return Err(Fatal(format!("shim refused Hello: {reason:?} {detail}")));
-        }
-        Ok(Some(event)) => return Err(Fatal(format!("expected HelloAck, got {event:?}"))),
-        Ok(None) => return Err(Retry("shim closed the connection".into())),
-        Err(e) => return Err(Retry(format!("no HelloAck: {e}"))),
-    };
+    let (kind, build_id, child_pid, ack_run, out_end, features) =
+        match read_msg::<Event>(&mut reader) {
+            Ok(Some(Event::HelloAck {
+                kind,
+                build_id,
+                child_pid,
+                run_id,
+                out_end,
+                features,
+                ..
+            })) => (kind, build_id, child_pid, run_id, out_end, features),
+            Ok(Some(Event::Refused { reason, detail, .. })) => {
+                return Err(Fatal(format!("shim refused Hello: {reason:?} {detail}")));
+            }
+            Ok(Some(event)) => return Err(Fatal(format!("expected HelloAck, got {event:?}"))),
+            Ok(None) => return Err(Retry("shim closed the connection".into())),
+            Err(e) => return Err(Retry(format!("no HelloAck: {e}"))),
+        };
     // The socket is the run's own; a shim that serves another run, another
     // kind or another child means a hash collision or damaged files.
     if ack_run.as_deref().is_some_and(|r| r != run) || child.pid != child_pid || kind != intent.kind
@@ -445,7 +448,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         retrying: false,
         ..status(session, run, RunState::Attached { child_pid })
     };
-    let link = Arc::new(Link::new(kind, writer).map_err(io_err)?);
+    let link = Arc::new(Link::new(kind, features, writer).map_err(io_err)?);
     // Held until the replayed rows are written, so no row enqueued meanwhile
     // goes out ahead of them.
     let mut writer = link.writer.lock().unwrap();

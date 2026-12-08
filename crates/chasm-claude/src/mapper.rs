@@ -107,7 +107,6 @@ struct TodoCall {
 #[derive(Debug)]
 struct Task {
     state: TaskState,
-    backgrounded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,8 +358,12 @@ impl Mapper {
                     .as_str()
                     .and_then(|id| self.tasks.get_mut(&TaskId(id.to_owned())))
                     && let Some(backgrounded) = patch["is_backgrounded"].as_bool()
+                    && task.state.backgrounded != backgrounded
                 {
-                    task.backgrounded = backgrounded;
+                    task.state.backgrounded = backgrounded;
+                    out.push(CanonicalEvent::TaskUpdated {
+                        task: task.state.clone(),
+                    });
                 }
                 self.task_status(frame, patch["status"].as_str(), out);
             }
@@ -909,7 +912,7 @@ impl Mapper {
             .tool_tasks
             .get(tool_id)
             .and_then(|id| self.tasks.get_mut(id))
-            && !task.backgrounded
+            && !task.state.backgrounded
             && task.state.status == TaskStatus::Running
         {
             task.state.status = match result.outcome {
@@ -1018,12 +1021,13 @@ impl Mapper {
             description: frame["description"].as_str().unwrap_or_default().to_owned(),
             status: TaskStatus::Running,
             item: tool_id.map(|id| ItemId::tool(self.run, id)),
+            started_ms: None,
+            backgrounded: frame["is_backgrounded"] == true,
         };
         self.tasks.insert(
             id.clone(),
             Task {
                 state: state.clone(),
-                backgrounded: frame["is_backgrounded"] == true,
             },
         );
         // The reducer links the subagent item to its task.

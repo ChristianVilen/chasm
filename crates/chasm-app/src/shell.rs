@@ -235,6 +235,14 @@ enum PendingSheet {
 }
 
 /// A session menu open in the window.
+/// A job the user asked chasmd to stop, until it answers.
+struct StoppingJob {
+    id: ActionId,
+    pid: i32,
+    start_us: u64,
+    command: String,
+}
+
 struct OpenMenu {
     target: MenuTarget,
     /// Where, in window coordinates.
@@ -391,6 +399,8 @@ pub struct Shell {
     ui_state_seen: Option<Option<String>>,
     /// The `SetUiState` storing them, while on its way.
     ui_sent: Option<ActionId>,
+    /// Each `StopJob` chasmd hasn't answered, with the command it stops.
+    stopping_jobs: Vec<StoppingJob>,
     /// The session menu open.
     menu: Option<OpenMenu>,
     /// How many menus were opened, each one's panel state its own.
@@ -622,6 +632,7 @@ impl Shell {
             ui_dirty: false,
             ui_state_seen: None,
             ui_sent: None,
+            stopping_jobs: Vec::new(),
             menu: None,
             menus_opened: 0,
             restoring: HashSet::new(),
@@ -1805,6 +1816,11 @@ impl Shell {
                                 hub.act(chasm_protocol::Action::DismissRunaway { pid, start_us })
                             });
                         }
+                        menu::Pick::StopJob {
+                            pid,
+                            start_us,
+                            command,
+                        } => this.stop_job(pid, start_us, command, cx),
                     }
                     cx.notify();
                 });
@@ -2292,6 +2308,9 @@ impl Shell {
             return;
         }
         if self.command_acked(acked.id, &acked.result, cx) {
+            return;
+        }
+        if self.job_stop_acked(acked, cx) {
             return;
         }
         let ensured = self
