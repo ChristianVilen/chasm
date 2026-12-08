@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::buffer::Affinity;
-use crate::editor::{Editor, EditorStyle, flash_alpha};
+use crate::editor::{Editor, EditorStyle};
 use crate::highlight::Styles;
 use crate::movement::RowGeometry;
 
@@ -25,9 +25,6 @@ struct LayoutKey {
     marked: Option<Range<usize>>,
     read_only: bool,
     markdown: bool,
-    /// The ghost's buffer offset and text: while waiting before more of
-    /// the line, [`WAITING_GAP`] to keep its dots clear of that text.
-    ghost: Option<(usize, String)>,
 }
 
 impl LayoutKey {
@@ -39,25 +36,11 @@ impl LayoutKey {
             marked: editor.buffer.marked(),
             read_only: editor.read_only,
             markdown: editor.markdown,
-            ghost: editor.ghost.as_ref().and_then(|ghost| {
-                if !ghost.text.is_empty() {
-                    return Some((ghost.offset, ghost.text.clone()));
-                }
-                let rest = &editor.buffer.text()[ghost.offset..];
-                (!rest.is_empty() && !rest.starts_with('\n'))
-                    .then(|| (ghost.offset, WAITING_GAP.to_owned()))
-            }),
         }
     }
 }
 
 /// The text as last laid out, in window coordinates.
-///
-/// A ghost (see [`Editor::set_ghost`]) is shaped into its line, so rows and
-/// lines are in display offsets: buffer offsets, with those after the ghost
-/// shifted by its length. The public methods take and return buffer
-/// offsets. [`RowGeometry`] works in display offsets and is only used on a
-/// layout without a ghost, where the two are the same.
 #[derive(Clone)]
 pub(crate) struct Layout {
     key: LayoutKey,
@@ -72,8 +55,6 @@ pub(crate) struct Layout {
     pub content_height: Pixels,
     lines: Rc<Vec<Line>>,
     rows: Rc<Vec<Row>>,
-    /// The ghost's buffer offset and byte length.
-    ghost: Option<(usize, usize)>,
 }
 
 struct Line {
@@ -95,28 +76,6 @@ impl Layout {
         self.rows.last().map_or(0, |row| row.range.end)
     }
 
-    pub fn has_ghost(&self) -> bool {
-        self.ghost.is_some()
-    }
-
-    /// The display offset of buffer offset `offset`; at the ghost, before
-    /// it unless `after_ghost`.
-    fn to_display(&self, offset: usize, after_ghost: bool) -> usize {
-        match self.ghost {
-            Some((at, len)) if offset > at || (offset == at && after_ghost) => offset + len,
-            _ => offset,
-        }
-    }
-
-    /// The buffer offset of display offset `offset`; inside the ghost, the
-    /// ghost's.
-    fn to_buffer(&self, offset: usize) -> usize {
-        match self.ghost {
-            Some((at, len)) if offset > at => offset.saturating_sub(len).max(at),
-            _ => offset,
-        }
-    }
-
     /// x of `offset` on `row`, relative to `origin`.
     fn x_on_row(&self, row: &Row, offset: usize) -> Pixels {
         let line = &self.lines[row.line];
@@ -136,20 +95,14 @@ impl Layout {
             return (0, Affinity::Downstream);
         }
         if local.y >= self.rows[row].y + self.line_height && row == self.rows.len() - 1 {
-            return (self.to_buffer(self.len()), Affinity::Downstream);
+            return (self.len(), Affinity::Downstream);
         }
         let offset = self.offset_at(row, local.x.as_f32());
-        let affinity = self.affinity_on_row(row, offset);
-        let buffer = self.to_buffer(offset);
-        if buffer != offset || self.ghost.is_some_and(|(at, _)| at == offset) {
-            // At or inside the ghost: before it, where its caret goes.
-            return (buffer, Affinity::Downstream);
-        }
-        (buffer, affinity)
+        (offset, self.affinity_on_row(row, offset))
     }
 
     pub fn caret_bounds(&self, offset: usize, affinity: Affinity) -> Bounds<Pixels> {
-        let offset = self.to_display(offset, false).min(self.len());
+        let offset = offset.min(self.len());
         let row = &self.rows[self.row_for(offset, affinity)];
         let x = self.x_on_row(row, offset);
         Bounds::new(
@@ -161,28 +114,6 @@ impl Layout {
     /// One rectangle per visual row covered by `range`. With `to_edge`, rows
     /// the range continues past extend to the wrap width, as selections do.
     pub fn range_rects(&self, range: Range<usize>, to_edge: bool) -> Vec<Bounds<Pixels>> {
-        match self.ghost {
-            Some((at, _)) if range.start < at && at < range.end => {
-                let mut rects =
-                    self.display_rects(self.to_display(range.start, false)..at, to_edge);
-                rects.extend(self.display_rects(
-                    self.to_display(at, true)..self.to_display(range.end, false),
-                    to_edge,
-                ));
-                rects
-            }
-            _ if range.is_empty() => {
-                let at = self.to_display(range.start, false);
-                self.display_rects(at..at, to_edge)
-            }
-            _ => self.display_rects(
-                self.to_display(range.start, true)..self.to_display(range.end, false),
-                to_edge,
-            ),
-        }
-    }
-
-    fn display_rects(&self, range: Range<usize>, to_edge: bool) -> Vec<Bounds<Pixels>> {
         let range = range.start.min(self.len())..range.end.min(self.len());
         let mut rects = Vec::new();
         for row in self.rows.iter() {
@@ -341,14 +272,10 @@ impl Element for EditorElement {
         let selection = editor.buffer.selection();
         let mut scroll_y = editor.scroll_y;
         let len = editor.buffer.len();
-        let shown = editor
-            .reveal
-            .clone()
-            .or_else(|| editor.marked.clone().filter(|_| editor.reveal_marked))
-            .filter(|range| range.end <= len);
-        if let Some(marked) = shown {
-            let start = layout.caret_bounds(marked.start, Affinity::Downstream);
-            let end = layout.caret_bounds(marked.end, Affinity::Upstream);
+        let shown = editor.reveal.clone().filter(|range| range.end <= len);
+        if let Some(range) = shown {
+            let start = layout.caret_bounds(range.start, Affinity::Downstream);
+            let end = layout.caret_bounds(range.end, Affinity::Upstream);
             let top = start.origin.y + style.padding_top;
             let bottom = end.origin.y + style.padding_top + style.line_height;
             let margin = style.line_height * 2.;
@@ -375,7 +302,6 @@ impl Element for EditorElement {
         self.editor.update(cx, |editor, _| {
             editor.scroll_y = scroll_y;
             editor.autoscroll = false;
-            editor.reveal_marked = false;
             editor.reveal = None;
             editor.layout = Some(layout.clone());
         });
@@ -401,30 +327,12 @@ impl Element for EditorElement {
         let focused = focus_handle.is_focused(window) && window.is_window_active();
         let caret_on = editor.caret_on;
         let read_only = editor.read_only;
-        let marked = editor.marked.clone();
-        let tracked: Vec<_> = editor
-            .buffer
-            .tracked_ranges()
-            .map(|(_, range)| range)
-            .collect();
-        let waiting = editor
-            .ghost
-            .as_ref()
-            .zip(editor.ghost_waiting)
-            .map(|(ghost, since)| (ghost.offset, since));
         window.handle_input(
             &focus_handle,
             ElementInputHandler::new(bounds, self.editor.clone()),
             cx,
         );
 
-        let flash = editor
-            .flash
-            .as_ref()
-            .filter(|flash| flash.revision == layout.revision)
-            .and_then(|flash| {
-                flash_alpha(flash.started).map(|alpha| (flash.ranges.clone(), alpha))
-            });
         let found = editor
             .found
             .as_ref()
@@ -472,59 +380,6 @@ impl Element for EditorElement {
                     }
                 }
             }
-            if let Some((ranges, alpha)) = flash {
-                let color = style.flash.opacity(alpha);
-                for range in ranges {
-                    for rect in layout.range_rects(range, false) {
-                        if rect.bottom() >= bounds.top() && rect.top() <= bounds.bottom() {
-                            window.paint_quad(fill(rect, color));
-                        }
-                    }
-                }
-                window.request_animation_frame();
-            }
-            for range in tracked {
-                if range.is_empty() {
-                    let at = layout.caret_bounds(range.start, Affinity::Downstream);
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            at.origin - point(px(1.), px(0.)),
-                            size(px(2.), at.size.height),
-                        ),
-                        style.caret.opacity(0.55),
-                    ));
-                    continue;
-                }
-                for rect in layout.range_rects(range, false) {
-                    if rect.bottom() < bounds.top() || rect.top() > bounds.bottom() {
-                        continue;
-                    }
-                    window.paint_quad(fill(rect, style.tracked));
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(rect.left(), rect.bottom() - px(1.5)),
-                            size(rect.size.width, px(1.)),
-                        ),
-                        style.caret.opacity(0.55),
-                    ));
-                }
-            }
-            if let Some(marked) = marked {
-                if marked.is_empty() {
-                    let at = layout.caret_bounds(marked.start, Affinity::Downstream);
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            at.origin - point(px(1.), px(0.)),
-                            size(px(2.), at.size.height),
-                        ),
-                        style.marked.opacity(1.),
-                    ));
-                } else {
-                    for rect in layout.range_rects(marked, false) {
-                        window.paint_quad(fill(rect, style.marked));
-                    }
-                }
-            }
             let color = if focused {
                 style.selection
             } else {
@@ -565,26 +420,6 @@ impl Element for EditorElement {
                     style.caret,
                 ));
             }
-            if let Some((offset, since)) = waiting {
-                let caret = layout.caret_bounds(offset, Affinity::Downstream);
-                // In ems, so they fit WAITING_GAP at any zoom.
-                let em = style.font_size;
-                let diameter = em * 0.32;
-                let top = caret.origin.y + (caret.size.height - diameter) / 2.;
-                for dot in 0..3 {
-                    let lift = wave(since, dot);
-                    let x = caret.origin.x + em * 0.48 + (diameter + em * 0.24) * dot as f32;
-                    let origin = point(x, top - em * 0.16 * lift);
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(origin, size(diameter, diameter)),
-                            style.ghost_waiting.opacity(0.3 + 0.7 * lift),
-                        )
-                        .corner_radii(diameter / 2.),
-                    );
-                }
-                window.request_animation_frame();
-            }
         });
         crate::timing::painted(self.editor.entity_id());
         if focused {
@@ -602,35 +437,20 @@ impl Element for EditorElement {
     }
 }
 
-/// `editor` laid out again as it is now, at `previous`'s width and position.
-pub(crate) fn relayout(editor: &Editor, previous: &Layout, window: &mut Window) -> Layout {
-    let key = LayoutKey::new(editor, previous.wrap_width);
-    let mut layout = shape(editor, key, previous.bounds, window);
-    layout.origin = previous.origin;
-    layout
-}
-
-/// Shapes `editor`'s text, with its ghost, into lines and rows.
+/// Shapes `editor`'s text into lines and rows.
 fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut Window) -> Layout {
     let style = &key.style.clone();
     let wrap_width = key.wrap_width;
     let revision = key.revision;
     let buffer = editor.buffer.text();
-    let mut runs = text_runs(
+    let runs = text_runs(
         buffer,
         &editor.highlights,
         editor.buffer.marked(),
         editor.read_only,
         style,
     );
-    let text = match &key.ghost {
-        Some((at, ghost)) => {
-            runs = splice_run(runs, *at, ghost.len(), style);
-            SharedString::from(format!("{}{ghost}{}", &buffer[..*at], &buffer[*at..]))
-        }
-        None => SharedString::from(buffer.to_string()),
-    };
-    let ghost = key.ghost.as_ref().map(|(at, ghost)| (*at, ghost.len()));
+    let text = SharedString::from(buffer.to_string());
     let shaped = window
         .text_system()
         .shape_text(text, style.font_size, &runs, Some(wrap_width), None)
@@ -676,67 +496,6 @@ fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut W
         content_height,
         lines: Rc::new(lines),
         rows: Rc::new(rows),
-        ghost,
-    }
-}
-
-/// `runs` split at `at` around a faint run of `len` bytes for the ghost.
-fn splice_run(runs: Vec<TextRun>, at: usize, len: usize, style: &EditorStyle) -> Vec<TextRun> {
-    let ghost = TextRun {
-        len,
-        font: style.font.clone(),
-        color: style.faint,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let mut spliced = Vec::with_capacity(runs.len() + 2);
-    let mut start = 0;
-    let mut placed = false;
-    for run in runs {
-        let end = start + run.len;
-        if !placed && at < end {
-            if at > start {
-                spliced.push(TextRun {
-                    len: at - start,
-                    ..run.clone()
-                });
-            }
-            spliced.push(ghost.clone());
-            spliced.push(TextRun {
-                len: end - at,
-                ..run
-            });
-            placed = true;
-        } else {
-            spliced.push(run);
-        }
-        start = end;
-    }
-    if !placed {
-        spliced.push(ghost);
-    }
-    spliced
-}
-
-/// The space a waiting ghost takes before more of its line: about 2.4 ems
-/// in the draft's monospaced font, around 1.9 ems of dots.
-const WAITING_GAP: &str = "    ";
-
-/// How long one wave across the waiting ghost's dots takes, in seconds.
-const WAVE: f32 = 1.2;
-/// How far apart the dots' waves start, in seconds.
-const WAVE_STAGGER: f32 = 0.16;
-/// The share of each wave a dot spends rising and falling, resting after.
-const WAVE_RISE: f32 = 0.6;
-
-/// How far waiting dot `dot` has risen, from 0 at rest to 1 at the top.
-fn wave(since: std::time::Instant, dot: usize) -> f32 {
-    let t = (since.elapsed().as_secs_f32() - WAVE_STAGGER * dot as f32).rem_euclid(WAVE) / WAVE;
-    if t < WAVE_RISE {
-        (t / WAVE_RISE * std::f32::consts::PI).sin()
-    } else {
-        0.
     }
 }
 
@@ -887,15 +646,13 @@ mod tests {
             marked: None,
             read_only: false,
             markdown: true,
-            ghost: None,
         }
     }
 
     #[test]
     fn invalidates_geometry_for_every_shaping_input() {
         let original = key();
-        let changes: [fn(&mut LayoutKey); 10] = [
-            |key| key.ghost = Some((0, "ghost".into())),
+        let changes: [fn(&mut LayoutKey); 9] = [
             |key| key.revision += 1,
             |key| key.wrap_width += px(1.),
             |key| key.marked = Some(0..1),
@@ -926,7 +683,6 @@ mod tests {
             content_height: px(100.),
             lines: Rc::new(Vec::new()),
             rows: Rc::new(Vec::new()),
-            ghost: None,
         };
         let mut moved = layout.clone();
         moved.bounds.origin = point(px(100.), px(200.));

@@ -573,7 +573,7 @@ impl Element for InlineText {
                 ));
             }
         }
-        // What a search found, a flash, the marks, then the selection,
+        // What a search found, the marks, then the selection,
         // whose rectangles are reported.
         let selected = self.select.as_ref().map_or(Vec::new(), |select| {
             let len = self.segments.iter().map(|s| s.text.len()).sum();
@@ -583,10 +583,6 @@ impl Element for InlineText {
                 .into_iter()
                 .map(|(range, color)| (range, color, false))
                 .collect();
-            if let Some((flashed, color)) = state.flash_in(select.key, len) {
-                window.request_animation_frame();
-                ranges.extend(flashed.into_iter().map(|range| (range, color, false)));
-            }
             ranges.extend(
                 state
                     .marks_in(select.key, len)

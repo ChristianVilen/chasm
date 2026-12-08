@@ -219,12 +219,6 @@ pub struct Palette {
     pub editor_code: Hsla,
     pub selection: Hsla,
     pub inactive_selection: Hsla,
-    /// Tints text the app changed for the user, fading away.
-    pub change_flash: Hsla,
-    /// The editor's tint on the change selected in review.
-    pub change_mark: Hsla,
-    /// The dots in the editor while a continuation is on its way.
-    pub ghost_waiting: Hsla,
     /// The editor's tint on text that matches the find bar's.
     pub found: Hsla,
     /// The tint on the match the find bar is at.
@@ -250,9 +244,6 @@ impl Palette {
             editor_code: strong().into(),
             selection: alpha(accent(), 0.35).into(),
             inactive_selection: sel().into(),
-            change_flash: alpha(wait(), 0.25).into(),
-            change_mark: alpha(accent(), 0.24).into(),
-            ghost_waiting: muted().into(),
             found: alpha(wait(), 0.25).into(),
             found_current: alpha(wait(), 0.6).into(),
         }
@@ -271,10 +262,6 @@ impl Palette {
             caret: self.accent,
             selection: self.selection,
             inactive_selection: self.inactive_selection,
-            flash: self.change_flash,
-            marked: self.change_mark,
-            ghost_waiting: self.ghost_waiting,
-            tracked: self.change_mark.opacity(0.5),
             found: self.found,
             found_current: self.found_current,
             ..EditorStyle::default()

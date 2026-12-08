@@ -26,7 +26,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Hsla, KeyBinding,
@@ -56,7 +56,6 @@ pub fn init(cx: &mut App) {
 pub type Key = (usize, usize);
 
 /// Ranges to tint, when their tint started fading and its colour.
-type Flash = (Vec<(Pos, Pos)>, Instant, Hsla);
 
 /// Paragraph text collected while constructing a virtualized body, including
 /// paragraphs whose elements will not be laid out or painted.
@@ -156,9 +155,6 @@ pub struct TextSelection {
     tracked_colors: (Hsla, Hsla),
     /// Where the current frame placed the parts of `tracked`, by tag.
     tracked_rects: Vec<(u64, Bounds<Pixels>)>,
-    /// Ranges tinted in a colour that fades, from a start time, as the
-    /// editor's [`flash`](editor::Editor::flash) does.
-    flash: Option<Flash>,
     found: Found,
     /// While the button is down: what the drag extends by and the unit it
     /// started on, which stays selected whichever way it goes.
@@ -168,8 +164,6 @@ pub struct TextSelection {
     pointer: Point<Pixels>,
     /// Whether a drag past the edge is scrolling.
     autoscrolling: bool,
-    /// Whether a press outside the area keeps the selection.
-    sticky: bool,
     /// Where a plain single press landed, until the button is released.
     pressed: Option<Pos>,
     /// The clicks of the press that started the selection being made.
@@ -237,25 +231,16 @@ impl TextSelection {
             tracked: Vec::new(),
             tracked_colors: (Hsla::default(), Hsla::default()),
             tracked_rects: Vec::new(),
-            flash: None,
             found: Found::default(),
             dragging: None,
             scroller: None,
             pointer: Point::default(),
             autoscrolling: false,
-            sticky: false,
             pressed: None,
             clicks: 0,
             press: Point::default(),
             moved: false,
         }
-    }
-
-    /// Keeps the selection when the user presses outside the area, so it
-    /// can be used from elsewhere; a press inside or [`Self::clear`] still
-    /// clears it.
-    pub fn set_sticky(&mut self, sticky: bool) {
-        self.sticky = sticky;
     }
 
     /// Lets a drag past the surface's edge scroll it with `scroller`.
@@ -268,7 +253,6 @@ impl TextSelection {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.texts.clear();
         self.sources.clear();
-        self.flash = None;
         self.tracked.clear();
         self.found.ranges.clear();
         self.found.current = None;
@@ -336,31 +320,6 @@ impl TextSelection {
             .filter(|(placed, _)| *placed == tag)
             .map(|(_, rect)| *rect)
             .collect()
-    }
-
-    /// Tints `ranges` in `color`, fading it as an editor flash that started
-    /// at `started` fades.
-    pub fn set_flash(
-        &mut self,
-        ranges: Vec<(Pos, Pos)>,
-        started: Instant,
-        color: Hsla,
-        cx: &mut Context<Self>,
-    ) {
-        self.flash = Some((ranges, started, color));
-        cx.notify();
-    }
-
-    /// The flashed parts of paragraph `key`, whose text is `len` bytes
-    /// long, and their tint now; `None` once it has faded.
-    pub fn flash_in(&self, key: Key, len: usize) -> Option<(Vec<Range<usize>>, Hsla)> {
-        let (ranges, started, color) = self.flash.as_ref()?;
-        let alpha = editor::flash_alpha(*started)?;
-        let parts: Vec<_> = ranges
-            .iter()
-            .filter_map(|&(start, end)| part_in(start, end, key, len))
-            .collect();
-        Some((parts, color.opacity(color.a * alpha)))
     }
 
     /// Tints `ranges`, which are in reading order and don't overlap, as
@@ -517,11 +476,6 @@ impl TextSelection {
     /// reading order, each with its paragraph, for anchoring popovers.
     pub fn selection_rects(&self) -> &[(Key, Bounds<Pixels>)] {
         &self.rects
-    }
-
-    /// Whether the mouse button is down on a selection being made.
-    pub fn is_dragging(&self) -> bool {
-        self.dragging.is_some()
     }
 
     /// Whether the last press dragged rather than clicked, until the next
@@ -835,13 +789,7 @@ pub fn area(state: &Entity<TextSelection>, cx: &App) -> Div {
         })
         .on_mouse_down_out({
             let state = state.clone();
-            move |_, _, cx| {
-                state.update(cx, |this, cx| {
-                    if !this.sticky {
-                        this.clear(cx);
-                    }
-                })
-            }
+            move |_, _, cx| state.update(cx, |this, cx| this.clear(cx))
         })
         // Laid out first, so it forgets the last frame's paragraphs before
         // this frame's register; while dragging it follows the pointer
