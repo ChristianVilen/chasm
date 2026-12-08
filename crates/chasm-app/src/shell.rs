@@ -3665,20 +3665,7 @@ fn header_rename_style() -> chasm_editor::EditorStyle {
 }
 
 fn rename_style_of(ty: style::ty::Type) -> chasm_editor::EditorStyle {
-    let palette = chasm_ui::theme::Palette::dark();
-    chasm_editor::EditorStyle {
-        font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: ty.design_size(),
-        line_height: ty.design_line(),
-        padding_x: px(0.),
-        padding_top: px(0.),
-        padding_bottom: px(0.),
-        text: style::text().into(),
-        heading: style::text().into(),
-        caret: style::accent().into(),
-        grow_rows: Some((1, 1)),
-        ..palette.editor_style()
-    }
+    chasm_ui::theme::Palette::dark().inline_editor_style(ty)
 }
 
 fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {

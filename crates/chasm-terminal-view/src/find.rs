@@ -18,7 +18,7 @@ use chasm_ui::tokens::{border, color, height, r, radius, space};
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyBinding, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, actions, div, prelude::FluentBuilder, px,
+    Window, actions, div, prelude::FluentBuilder,
 };
 
 use crate::keyboard::KEY_CONTEXT;
@@ -592,20 +592,7 @@ impl gpui::Render for Tip {
 }
 
 fn query_style() -> EditorStyle {
-    let palette = chasm_ui::theme::Palette::dark();
-    EditorStyle {
-        font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: ty::LABEL.design_size(),
-        line_height: ty::LABEL.design_line(),
-        padding_x: px(0.),
-        padding_top: px(0.),
-        padding_bottom: px(0.),
-        text: color::text().into(),
-        heading: color::text().into(),
-        caret: color::accent().into(),
-        grow_rows: Some((1, 1)),
-        ..palette.editor_style()
-    }
+    chasm_ui::theme::Palette::dark().inline_editor_style(ty::LABEL)
 }
 
 #[cfg(test)]

@@ -267,4 +267,19 @@ impl Palette {
             ..EditorStyle::default()
         }
     }
+
+    /// The style of an editor that is a text field: one row of `ty`, no
+    /// padding, in the palette's colours.
+    pub fn inline_editor_style(&self, ty: crate::tokens::ty::Type) -> EditorStyle {
+        EditorStyle {
+            font: gpui::font(editor::platform::ui_font()),
+            font_size: ty.design_size(),
+            line_height: ty.design_line(),
+            padding_x: gpui::px(0.),
+            padding_top: gpui::px(0.),
+            padding_bottom: gpui::px(0.),
+            grow_rows: Some((1, 1)),
+            ..self.editor_style()
+        }
+    }
 }

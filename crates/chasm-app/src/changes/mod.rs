@@ -3361,19 +3361,13 @@ fn short(text: &str, max: usize) -> String {
 
 /// The comment editor's text: two rows, growing to eight.
 fn comment_style() -> EditorStyle {
-    let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
-        font: gpui::font(chasm_editor::platform::ui_font()),
-        font_size: style::ty::UI.design_size(),
         line_height: px(18.),
         padding_x: px(9.),
         padding_top: px(6.),
         padding_bottom: px(6.),
-        text: style::text().into(),
-        heading: style::text().into(),
-        caret: style::accent().into(),
         grow_rows: Some((2, 8)),
-        ..palette.editor_style()
+        ..chasm_ui::theme::Palette::dark().inline_editor_style(style::ty::UI)
     }
 }
 
