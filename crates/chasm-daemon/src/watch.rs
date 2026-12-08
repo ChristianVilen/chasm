@@ -386,7 +386,8 @@ mod tests {
         }
     }
 
-    /// A repository at a new temporary directory ignoring `target/`.
+    /// A repository at a new temporary directory ignoring `target/` and
+    /// `*.log` itself, whatever the user's global ignores.
     fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
         let top = tmp.path().canonicalize().unwrap();
@@ -396,7 +397,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(init.success());
-        fs::write(top.join(".gitignore"), "target/\n").unwrap();
+        fs::write(top.join(".gitignore"), "target/\n*.log\n").unwrap();
         fs::create_dir_all(top.join("target/debug")).unwrap();
         (tmp, top)
     }

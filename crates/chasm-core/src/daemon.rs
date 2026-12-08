@@ -74,10 +74,18 @@ pub fn launch_agent_label(paths: &ChannelPaths) -> String {
     format!("dev.chasm.chasmd.{}", paths.channel)
 }
 
+/// There is no launchd elsewhere than macOS, so no LaunchAgent job to
+/// start: see the macOS version.
+#[cfg(not(target_os = "macos"))]
+pub fn kickstart_launch_agent(_paths: &ChannelPaths) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// Has launchd start the channel's LaunchAgent job, if one is loaded, so
 /// the chasmd it runs stays under launchd's supervision. Returns whether a
 /// job was loaded; then the caller starts no chasmd of its own. A job whose
 /// chasmd already runs is left as it is.
+#[cfg(target_os = "macos")]
 pub fn kickstart_launch_agent(paths: &ChannelPaths) -> io::Result<bool> {
     let target = format!("gui/{}/{}", paths.uid(), launch_agent_label(paths));
     let status = Command::new("/bin/launchctl")

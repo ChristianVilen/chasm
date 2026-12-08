@@ -1,11 +1,10 @@
-//! Processes whose working directory is inside a directory, read with
-//! `proc_pidinfo` on macOS. Nothing is signalled.
+//! Processes whose working directory is inside a directory. Nothing is
+//! signalled.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::CStr;
-use std::mem::{MaybeUninit, size_of};
 use std::path::{Path, PathBuf};
 
+use chasm_run::sample::{self, ArgsReader, Proc};
 use serde::{Deserialize, Serialize};
 
 /// A process found working in a worktree.
@@ -27,27 +26,24 @@ pub fn working_in(dir: &Path) -> (Vec<Process>, bool) {
     let me = std::process::id() as i32;
     // SAFETY: no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let Some(pids) = all_pids() else {
+    let (Ok(table), Ok(mut args)) = (sample::processes(), ArgsReader::new()) else {
         return (Vec::new(), false);
     };
     let mut found = Vec::new();
     let mut complete = true;
-    for pid in pids.into_iter().filter(|&p| p > 1 && p != me) {
-        let Some(info) = bsd_info(pid) else {
-            continue;
-        };
-        if info.pbi_uid != uid || info.pbi_status == libc::SZOMB || info.pbi_ppid as i32 == me {
+    for p in table.iter().filter(|p| p.pid != me) {
+        if p.uid != uid || p.zombie || p.ppid == me {
             continue;
         }
-        let Some(cwd) = cwd(pid) else {
+        let Some(cwd) = sample::cwd(p.pid) else {
             // Gone since, or not ours to read.
-            complete &= bsd_info(pid).is_none();
+            complete &= sample::proc(p.pid).is_none();
             continue;
         };
         if !cwd.starts_with(dir) {
             continue;
         }
-        found.push(described(pid, &info, cwd));
+        found.push(described(p, cwd, &mut args));
     }
     found.sort();
     (found, complete)
@@ -56,27 +52,22 @@ pub fn working_in(dir: &Path) -> (Vec<Process>, bool) {
 /// Live process `pid`, wherever it works; `None` if it is gone or a
 /// zombie. Its `cwd` is empty if it can't be read.
 pub fn read(pid: i32) -> Option<Process> {
-    let info = bsd_info(pid).filter(|i| i.pbi_status != libc::SZOMB)?;
-    Some(described(pid, &info, cwd(pid).unwrap_or_default()))
+    let p = sample::proc(pid).filter(|p| !p.zombie)?;
+    let mut args = ArgsReader::new().ok()?;
+    Some(described(
+        &p,
+        sample::cwd(pid).unwrap_or_default(),
+        &mut args,
+    ))
 }
 
-fn described(pid: i32, info: &libc::proc_bsdinfo, cwd: PathBuf) -> Process {
+fn described(p: &Proc, cwd: PathBuf, args: &mut ArgsReader) -> Process {
     // The name it was run by: a process can retitle itself, as Claude
     // Code does to its version.
-    let name = argv0(pid).unwrap_or_else(|| {
-        // SAFETY: pbi_name is a NUL-terminated array.
-        let name = unsafe { CStr::from_ptr(info.pbi_name.as_ptr()) };
-        let name = if name.is_empty() {
-            // SAFETY: as above.
-            unsafe { CStr::from_ptr(info.pbi_comm.as_ptr()) }
-        } else {
-            name
-        };
-        name.to_string_lossy().into_owned()
-    });
+    let name = argv0(p.pid, args).unwrap_or_else(|| p.name.clone());
     Process {
-        pid,
-        start_us: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+        pid: p.pid,
+        start_us: p.start_us,
         name,
         cwd,
     }
@@ -132,58 +123,16 @@ pub fn trees(processes: &[Process], parent: impl Fn(i32) -> Option<i32>) -> Vec<
 
 /// The parent of process `pid`, if it is alive.
 pub fn parent(pid: i32) -> Option<i32> {
-    bsd_info(pid).map(|info| info.pbi_ppid as i32)
+    sample::proc(pid).map(|p| p.ppid)
 }
 
 /// The file name process `pid` was run by, its `argv[0]`'s without the
 /// leading `-` of a login shell.
-fn argv0(pid: i32) -> Option<String> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    let mut size: libc::size_t = 0;
-    // SAFETY: a null buffer asks for the size.
-    let asked = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            3,
-            std::ptr::null_mut(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if asked != 0 || size < size_of::<i32>() {
-        return None;
-    }
-    let mut buf = vec![0u8; size];
-    // SAFETY: `buf` is valid for `size` bytes.
-    let read = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            3,
-            buf.as_mut_ptr().cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if read != 0 {
-        return None;
-    }
-    buf.truncate(size);
-    // argc, the executable's path, NULs, then argv[0]: an empty argv[0]
-    // can't be told from the NULs, so what follows might be an argument
-    // or the environment, which a name has no `=` in.
-    let argc = i32::from_ne_bytes(buf.get(..size_of::<i32>())?.try_into().ok()?);
-    if argc < 1 {
-        return None;
-    }
-    let rest = &buf[size_of::<i32>()..];
-    let after_path = rest.iter().position(|b| *b == 0)?;
-    let rest = &rest[after_path..];
-    let start = rest.iter().position(|b| *b != 0)?;
-    let rest = &rest[start..];
-    let arg = &rest[..rest.iter().position(|b| *b == 0).unwrap_or(rest.len())];
-    let arg = String::from_utf8_lossy(arg);
+fn argv0(pid: i32, args: &mut ArgsReader) -> Option<String> {
+    // On macOS an empty argv[0] can't be told from the padding before it,
+    // so what is read as the first argument might be the next one or the
+    // environment, which a name has no `=` in.
+    let arg = args.args(pid)?.into_iter().next()?;
     if arg.contains('=') {
         return None;
     }
@@ -194,67 +143,7 @@ fn argv0(pid: i32) -> Option<String> {
 /// When process `pid` started, in microseconds since the epoch; `None`
 /// if there is no such process.
 pub fn start_us(pid: i32) -> Option<u64> {
-    let info = bsd_info(pid)?;
-    (info.pbi_status != libc::SZOMB)
-        .then(|| info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec)
-}
-
-fn all_pids() -> Option<Vec<i32>> {
-    // SAFETY: a null buffer asks for the number of pids.
-    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    if count < 0 {
-        return None;
-    }
-    let mut pids = vec![0i32; count as usize + 256];
-    let size = (pids.len() * size_of::<i32>()) as i32;
-    // SAFETY: `pids` is valid for `size` bytes.
-    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
-    if n < 0 {
-        return None;
-    }
-    pids.truncate(n as usize);
-    Some(pids)
-}
-
-fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
-    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: `info` is valid for `size` bytes.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    // SAFETY: the kernel filled all `size` bytes.
-    (n == size).then(|| unsafe { info.assume_init() })
-}
-
-fn cwd(pid: i32) -> Option<PathBuf> {
-    let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
-    let size = size_of::<libc::proc_vnodepathinfo>() as i32;
-    // SAFETY: `info` is valid for `size` bytes.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDVNODEPATHINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    if n != size {
-        return None;
-    }
-    // SAFETY: the kernel filled all `size` bytes.
-    let info = unsafe { info.assume_init() };
-    // SAFETY: vip_path is a NUL-terminated array.
-    let path = unsafe { CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
-    let path = path.to_str().ok()?;
-    (!path.is_empty()).then(|| PathBuf::from(path))
+    sample::proc(pid).filter(|p| !p.zombie).map(|p| p.start_us)
 }
 
 #[cfg(test)]
@@ -300,7 +189,8 @@ mod tests {
         let me = std::process::id() as i32;
         let exe = std::env::current_exe().unwrap();
         let file = exe.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(argv0(me).as_deref(), Some(file.as_str()));
+        let mut args = ArgsReader::new().unwrap();
+        assert_eq!(argv0(me, &mut args).as_deref(), Some(file.as_str()));
     }
 
     #[test]
@@ -365,19 +255,14 @@ mod tests {
             .spawn()
             .unwrap();
         let pid = child.id() as i32;
-        let ran = |pid| {
-            bsd_info(pid).is_some_and(|info| {
-                // SAFETY: pbi_comm is a NUL-terminated array.
-                unsafe { CStr::from_ptr(info.pbi_comm.as_ptr()) }.to_bytes() == b"cat"
-            })
-        };
+        let ran = |pid| sample::proc(pid).is_some_and(|p| p.name == "cat");
         for _ in 0..100 {
             if ran(pid) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let name = argv0(pid);
+        let name = argv0(pid, &mut ArgsReader::new().unwrap());
         child.kill().unwrap();
         child.wait().unwrap();
 

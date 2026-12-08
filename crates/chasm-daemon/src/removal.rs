@@ -1201,8 +1201,9 @@ mod tests {
         let (pane, server) = (field("#{pane_pid}"), field("#{pid}"));
         // Until the pane's process runs its command it is tmux's, whose
         // environment names the socket; macOS withholds the shell's.
+        let tmux_exe = std::fs::canonicalize(&exe).unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !procs::exe_path(pane).is_some_and(|exe| exe.starts_with("/bin")) {
+        while !procs::exe_path(pane).is_some_and(|running| running != tmux_exe) {
             assert!(Instant::now() < deadline, "the pane's command never ran");
             thread::sleep(Duration::from_millis(10));
         }
@@ -1211,7 +1212,10 @@ mod tests {
         let (as_server, as_pane) = (tmux(server), tmux(pane));
         drop(server_guard);
         assert_eq!(named.as_deref(), Some("builds"));
-        assert_eq!(elsewhere, None, "no socket of its server to ask");
+        // Only the pane's environment can name the socket then, and macOS
+        // withholds it.
+        let named_by_env = cfg!(not(target_os = "macos")).then(|| "builds".to_owned());
+        assert_eq!(elsewhere, named_by_env, "no socket of its server to ask");
         assert_eq!((as_server, as_pane), (Some(true), None));
         let me = std::process::id() as i32;
         assert_eq!(TmuxPanes::default().window_in(me, &[sockets]), None);

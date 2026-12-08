@@ -8,7 +8,6 @@
 //! shims, which then exit, and shuts down.
 
 use std::fs::OpenOptions;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -81,23 +80,12 @@ fn real_agent_running(shared: &Shared) -> bool {
         .collect();
     children.into_iter().any(|pid| {
         // An agent whose executable can't be read counts as real.
-        !exe_path(pid).is_some_and(|exe| {
-            Path::new(&exe)
-                .file_name()
+        let exe = (pid > 1).then(|| chasm_run::procs::exe_path(pid)).flatten();
+        !exe.is_some_and(|exe| {
+            exe.file_name()
                 .is_some_and(|name| FAKE_AGENTS.iter().any(|fake| name == *fake))
         })
     })
-}
-
-/// The executable of `pid`.
-fn exe_path(pid: i32) -> Option<String> {
-    if pid <= 1 {
-        return None;
-    }
-    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: `buf` is valid for `buf.len()` bytes.
-    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
 }
 
 /// Stops taking work, then sends SIGHUP to every terminal's shell and

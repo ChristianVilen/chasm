@@ -15,3 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 
+# Linux counts an unreaped zombie as a member of its process group; its
+# process table tells live members apart.
+[target.'cfg(target_os = "linux")'.dependencies]
+chasm-run = { path = "../chasm-run" }

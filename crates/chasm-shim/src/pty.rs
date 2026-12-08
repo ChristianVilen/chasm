@@ -205,7 +205,8 @@ fn open_pty(geometry: Geometry) -> io::Result<(OwnedFd, OwnedFd)> {
             &mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut size,
+            // `*mut` on macOS, `*const` on Linux.
+            &raw mut size,
         )
     };
     if rc != 0 {
@@ -1478,34 +1479,16 @@ struct Reported {
 /// The working directory of process `pid`, if it can be read and is an
 /// absolute UTF-8 path.
 fn proc_cwd(pid: i32) -> Option<String> {
-    // SAFETY: all zeros is a valid `proc_vnodepathinfo`.
-    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
-    // SAFETY: `info` is valid for `size` bytes.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDVNODEPATHINFO,
-            0,
-            (&raw mut info).cast(),
-            size,
-        )
-    };
-    if n != size {
-        return None;
-    }
-    let path = info.pvi_cdir.vip_path.as_flattened();
-    let len = path.iter().position(|&c| c == 0)?;
-    let bytes: Vec<u8> = path[..len].iter().map(|&c| c as u8).collect();
-    String::from_utf8(bytes).ok().filter(|p| p.starts_with('/'))
+    let path = chasm_run::sample::cwd(pid)?
+        .into_os_string()
+        .into_string()
+        .ok()?;
+    path.starts_with('/').then_some(path)
 }
 
 /// The name of process `pid`, if it can be read.
 fn proc_name(pid: i32) -> Option<String> {
-    let mut buf = [0u8; 256];
-    // SAFETY: `buf` is valid for its length.
-    let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+    chasm_run::sample::proc(pid).map(|p| p.name)
 }
 
 #[cfg(test)]

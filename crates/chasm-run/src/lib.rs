@@ -3,6 +3,7 @@
 //! them, and chasmd's recovery, which reads what a shim left behind.
 
 pub mod listen;
+mod os;
 pub mod procs;
 pub mod sample;
 pub mod session_dir;

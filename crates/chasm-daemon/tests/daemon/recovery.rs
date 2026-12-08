@@ -994,7 +994,9 @@ fn a_dropped_env_ends_a_shim_still_starting() {
 fn a_dropped_env_ends_a_child_its_shim_left() {
     let env = Env::new();
     let run = env.run("orphan");
-    let mut shim = env.pty("s", &run, &["/bin/sh", "-c", "trap '' HUP; sleep 600"]);
+    // `:` after `sleep` keeps a shell such as bash from running it in its
+    // own place.
+    let mut shim = env.pty("s", &run, &["/bin/sh", "-c", "trap '' HUP; sleep 600; :"]);
     let child = shim.child();
     let recorded = procs::proc_info(child.pid).expect("the child runs");
     assert_eq!(recorded.start_us, child.start_us);

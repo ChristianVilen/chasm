@@ -1,4 +1,4 @@
-//! macOS process queries for the boot check and leftover cleanup.
+//! Process queries for the boot check and leftover cleanup.
 //!
 //! Claude's Bash tool runs commands in their own process groups, so ending
 //! the child's group leaves them running. [`terminate_leftovers`] finds them
@@ -9,18 +9,18 @@
 //!   alive, since a session ID can be reused once its last member is gone.
 //! - By environment. Every process started under the child inherits
 //!   [`RUN_TOKEN_ENV`](crate::session_dir::RUN_TOKEN_ENV) set to the run's
-//!   globally unique token, read back through
-//!   `KERN_PROCARGS2`. This also finds descendants that called `setsid`,
-//!   but macOS withholds the environment of platform binaries
-//!   (`/bin/sleep`, `/bin/zsh`) even from the same user.
+//!   globally unique token, read back from its environment. This also
+//!   finds descendants that called `setsid`, but macOS withholds the
+//!   environment of platform binaries (`/bin/sleep`, `/bin/zsh`) even from
+//!   the same user.
 
-use std::ffi::{CStr, OsStr};
 use std::io;
-use std::mem::{MaybeUninit, size_of};
 use std::os::unix::ffi::OsStrExt;
 use std::time::{Duration, Instant};
 
 use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
+
+use crate::os;
 
 /// A process as the kernel describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,75 +34,25 @@ pub struct ProcInfo {
     pub zombie: bool,
 }
 
-/// `kern.bootsessionuuid`: changes on every boot.
+/// An ID that changes on every boot.
 pub fn boot_session_uuid() -> io::Result<String> {
-    let name = c"kern.bootsessionuuid";
-    let mut buf = [0u8; 64];
-    let mut len = buf.len();
-    // SAFETY: `buf` is valid for `len` bytes and `name` is NUL-terminated.
-    let rc = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            buf.as_mut_ptr().cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let value = CStr::from_bytes_until_nul(&buf[..len])
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    Ok(value.to_string_lossy().into_owned())
+    os::boot_session_uuid()
 }
 
 /// When this boot started, in microseconds since the epoch.
 pub fn boot_time_us() -> Option<u64> {
-    let mut tv = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-    let mut len = std::mem::size_of::<libc::timeval>();
-    // SAFETY: `tv` and `len` describe a writable buffer of `len` bytes.
-    let rc = unsafe {
-        libc::sysctlbyname(
-            c"kern.boottime".as_ptr(),
-            (&raw mut tv).cast(),
-            &raw mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0 && tv.tv_sec > 0).then(|| tv.tv_sec as u64 * 1_000_000 + tv.tv_usec as u64)
+    os::boot_time_us()
 }
 
 /// Information about `pid`, or `None` if it doesn't exist or can't be read.
 pub fn proc_info(pid: i32) -> Option<ProcInfo> {
-    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: `info` is valid for `size` bytes.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    if n != size {
-        return None;
-    }
-    // SAFETY: the kernel filled all `size` bytes.
-    let info = unsafe { info.assume_init() };
-    Some(ProcInfo {
+    os::proc(pid).map(|p| ProcInfo {
         pid,
-        ppid: info.pbi_ppid as i32,
-        uid: info.pbi_uid,
-        pgid: info.pbi_pgid as i32,
-        start_us: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
-        zombie: info.pbi_status == libc::SZOMB,
+        ppid: p.ppid,
+        uid: p.uid,
+        pgid: p.pgid,
+        start_us: p.start_us,
+        zombie: p.zombie,
     })
 }
 
@@ -121,7 +71,7 @@ pub fn descendants(root: i32) -> io::Result<Vec<ProcInfo>> {
     }
     // Zombies stay in the walk: a live process may hang below one its
     // parent hasn't reaped.
-    let procs: Vec<ProcInfo> = all_pids()?
+    let procs: Vec<ProcInfo> = os::all_pids()?
         .into_iter()
         .filter(|&pid| pid > 1)
         .filter_map(proc_info)
@@ -258,7 +208,7 @@ pub fn stop_trees(
 
 /// This user's processes.
 fn user_table(uid: u32) -> io::Result<Vec<ProcInfo>> {
-    Ok(all_pids()?
+    Ok(os::all_pids()?
         .into_iter()
         .filter(|&pid| pid > 1)
         .filter_map(proc_info)
@@ -293,10 +243,9 @@ fn subtree(
 /// one below such a process.
 pub fn of_channel(paths: &ChannelPaths, pid: i32) -> bool {
     let me = std::process::id() as i32;
-    let Ok(argmax) = argmax() else {
+    let Ok(mut buf) = os::ArgsBuf::new() else {
         return false;
     };
-    let mut buf = vec![0; argmax];
     let mut pid = pid;
     // A bound, in case of a cycle in a stale table.
     for _ in 0..64 {
@@ -306,8 +255,8 @@ pub fn of_channel(paths: &ChannelPaths, pid: i32) -> bool {
         if pid <= 1 {
             return false;
         }
-        if procargs(pid, &mut buf)
-            .and_then(split_procargs)
+        if buf
+            .read(pid)
             .is_some_and(|(args, env)| marks_channel(paths, &args, &env))
         {
             return true;
@@ -343,8 +292,8 @@ fn marks_channel(paths: &ChannelPaths, args: &[&[u8]], env: &[&[u8]]) -> bool {
 /// The value of `name` in process `pid`'s environment, if it can be
 /// read: macOS withholds that of its platform binaries.
 pub fn env_var(pid: i32, name: &str) -> Option<String> {
-    let mut buf = vec![0; argmax().ok()?];
-    let (_, env) = procargs(pid, &mut buf).and_then(split_procargs)?;
+    let mut buf = os::ArgsBuf::new().ok()?;
+    let (_, env) = buf.read(pid)?;
     env.iter().find_map(|entry| {
         let value = entry.strip_prefix(name.as_bytes())?.strip_prefix(b"=")?;
         Some(String::from_utf8_lossy(value).into_owned())
@@ -353,105 +302,11 @@ pub fn env_var(pid: i32, name: &str) -> Option<String> {
 
 /// The executable process `pid` runs.
 pub fn exe_path(pid: i32) -> Option<std::path::PathBuf> {
-    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: `buf` is valid for its length.
-    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    if n <= 0 {
-        return None;
-    }
-    buf.truncate(n as usize);
-    Some(std::path::PathBuf::from(OsStr::from_bytes(&buf)))
-}
-
-/// Every pid on the system.
-pub(crate) fn all_pids() -> io::Result<Vec<i32>> {
-    // SAFETY: a null buffer asks for the number of pids.
-    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    if count < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // Leave room for processes started since.
-    let mut pids = vec![0i32; count as usize + 256];
-    let size = (pids.len() * size_of::<i32>()) as i32;
-    // SAFETY: `pids` is valid for `size` bytes.
-    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
-    if n < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    pids.truncate(n as usize);
-    Ok(pids)
-}
-
-/// `KERN_ARGMAX`: the size of the largest `KERN_PROCARGS2` buffer.
-pub(crate) fn argmax() -> io::Result<usize> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
-    let mut argmax: libc::c_int = 0;
-    let mut len = size_of::<libc::c_int>();
-    // SAFETY: `argmax` is valid for `len` bytes.
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            2,
-            (&raw mut argmax).cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    usize::try_from(argmax).map_err(|_| io::Error::other("negative KERN_ARGMAX"))
-}
-
-/// Reads `pid`'s `KERN_PROCARGS2` buffer into `buf`, which must be
-/// [`argmax`] bytes long, and returns the filled part.
-pub(crate) fn procargs(pid: i32, buf: &mut [u8]) -> Option<&[u8]> {
-    let mut len = buf.len();
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-    // SAFETY: `buf` is valid for `len` bytes.
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            3,
-            buf.as_mut_ptr().cast(),
-            &mut len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0).then(|| &buf[..len])
-}
-
-/// Whether a `KERN_PROCARGS2` buffer's environment holds exactly `entry`
-/// (`NAME=value`). Arguments never match, even if equal to `entry`.
-///
-/// Layout: native `i32` argc, the executable path and its NUL, NUL padding,
-/// `argc` NUL-terminated arguments, then NUL-terminated environment entries
-/// up to an empty one or the end of the buffer.
-fn environ_contains(buf: &[u8], entry: &[u8]) -> bool {
-    split_procargs(buf).is_some_and(|(_, env)| env.contains(&entry))
+    os::exe_path(pid)
 }
 
 /// A process's arguments and environment entries.
 pub(crate) type ArgsEnv<'a> = (Vec<&'a [u8]>, Vec<&'a [u8]>);
-
-/// The arguments and environment entries of a `KERN_PROCARGS2` buffer laid
-/// out as [`environ_contains`] describes, or `None` if it is cut short
-/// before the last argument.
-pub(crate) fn split_procargs(buf: &[u8]) -> Option<ArgsEnv<'_>> {
-    let (argc, rest) = buf.split_first_chunk::<4>()?;
-    let argc = usize::try_from(i32::from_ne_bytes(*argc)).ok()?;
-    let mut strings = rest.split(|&b| b == 0);
-    // The executable path, then its padding as empty strings.
-    strings.next()?;
-    let mut strings = strings.skip_while(|s| s.is_empty());
-    let mut args = Vec::with_capacity(argc.min(64));
-    for _ in 0..argc {
-        args.push(strings.next()?);
-    }
-    Some((args, strings.take_while(|s| !s.is_empty()).collect()))
-}
 
 /// SIGTERMs every process of this user on this boot that started no earlier
 /// than `not_before_us` and either carries `CHASM_RUN_ID=<run_token>` in its
@@ -484,9 +339,9 @@ pub fn signal_leftovers(
     // SAFETY: no preconditions.
     let (uid, me) = unsafe { (libc::geteuid(), libc::getpid()) };
     let entry = format!("{}={run_token}", crate::session_dir::RUN_TOKEN_ENV);
-    let mut buf = vec![0; argmax()?];
+    let mut buf = os::ArgsBuf::new()?;
     let mut signaled = Vec::new();
-    for pid in all_pids()? {
+    for pid in os::all_pids()? {
         if pid <= 1 || pid == me {
             continue;
         }
@@ -497,8 +352,9 @@ pub fn signal_leftovers(
         // SAFETY: no preconditions.
         let ours = session.is_some_and(|sid| unsafe { libc::getsid(pid) } == sid)
             || (!run_token.is_empty()
-                && procargs(pid, &mut buf)
-                    .is_some_and(|args| environ_contains(args, entry.as_bytes())));
+                && buf
+                    .read(pid)
+                    .is_some_and(|(_, env)| env.contains(&entry.as_bytes())));
         if ours
             && proc_info(pid).is_some_and(|again| again.start_us == info.start_us)
             // SAFETY: no preconditions.
@@ -579,7 +435,7 @@ pub fn signal_group_with(child: &crate::session_dir::ChildInfo, sig: i32) -> boo
 pub fn channel_processes(paths: &ChannelPaths) -> io::Result<Vec<ProcInfo>> {
     // SAFETY: no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let procs: Vec<ProcInfo> = all_pids()?
+    let procs: Vec<ProcInfo> = os::all_pids()?
         .into_iter()
         .filter(|&pid| pid > 1)
         .filter_map(proc_info)
@@ -594,13 +450,13 @@ pub fn channel_processes(paths: &ChannelPaths) -> io::Result<Vec<ProcInfo>> {
     {
         spared.push(parent);
     }
-    let mut buf = vec![0; argmax()?];
+    let mut buf = os::ArgsBuf::new()?;
     let mut found: Vec<i32> = Vec::new();
     for p in procs
         .iter()
         .filter(|p| !p.zombie && !spared.contains(&p.pid))
     {
-        let Some((args, env)) = procargs(p.pid, &mut buf).and_then(split_procargs) else {
+        let Some((args, env)) = buf.read(p.pid) else {
             continue;
         };
         if marks_channel(paths, &args, &env) {
@@ -777,39 +633,6 @@ mod tests {
         assert!(found.iter().any(|p| p.pid == child.id() as i32));
     }
 
-    fn procargs2(exec: &str, pad: usize, args: &[&str], env: &[&str]) -> Vec<u8> {
-        let mut buf = (args.len() as i32).to_ne_bytes().to_vec();
-        buf.extend(exec.as_bytes());
-        buf.extend(vec![0; 1 + pad]);
-        for s in args.iter().chain(env) {
-            buf.extend(s.as_bytes());
-            buf.push(0);
-        }
-        buf
-    }
-
-    #[test]
-    fn environ_matches_env_entries_only() {
-        let entry = b"CHASM_RUN_ID=r1";
-        let buf = procargs2("/bin/x", 3, &["x", "CHASM_RUN_ID=r1"], &["A=1"]);
-        assert!(!environ_contains(&buf, entry), "argument must not match");
-        let buf = procargs2("/bin/x", 0, &["x", ""], &["A=1", "CHASM_RUN_ID=r1"]);
-        assert!(environ_contains(&buf, entry));
-        let buf = procargs2("/bin/x", 2, &["x"], &["CHASM_RUN_ID=r10"]);
-        assert!(!environ_contains(&buf, entry), "prefix must not match");
-        let mut buf = procargs2("/bin/x", 2, &["x"], &["A=1", ""]);
-        buf.extend(b"CHASM_RUN_ID=r1\0");
-        assert!(
-            !environ_contains(&buf, entry),
-            "past the end of the environment"
-        );
-        assert!(!environ_contains(&[1, 0], entry));
-        assert!(!environ_contains(
-            &procargs2("/bin/x", 0, &["x", "y"], &[])[..12],
-            entry
-        ));
-    }
-
     /// A shell that ignores SIGTERM, with a child; its pid.
     fn stubborn() -> i32 {
         let out = std::process::Command::new("sh")
@@ -904,16 +727,17 @@ mod tests {
         assert_eq!(info.uid, unsafe { libc::geteuid() });
         let uuid = boot_session_uuid().unwrap();
         assert_eq!(uuid.len(), 36, "{uuid}");
-        assert!(all_pids().unwrap().contains(&info.pid));
+        assert!(os::all_pids().unwrap().contains(&info.pid));
     }
 
     #[test]
     fn reads_own_environment() {
         let path = std::env::var("PATH").unwrap();
-        let mut buf = vec![0; argmax().unwrap()];
-        let args = procargs(std::process::id() as i32, &mut buf).unwrap();
-        assert!(environ_contains(args, format!("PATH={path}").as_bytes()));
-        assert!(!environ_contains(args, b"PATH=/nowhere"));
+        let mut buf = os::ArgsBuf::new().unwrap();
+        let (args, env) = buf.read(std::process::id() as i32).unwrap();
+        assert!(!args.is_empty());
+        assert!(env.contains(&format!("PATH={path}").as_bytes()));
+        assert!(!env.contains(&&b"PATH=/nowhere"[..]));
     }
 
     #[test]

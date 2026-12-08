@@ -426,9 +426,21 @@ impl Run {
     }
 }
 
-/// Whether no live process is left in process group `pgid`.
+/// Whether no live process is left in process group `pgid`. macOS leaves
+/// zombies out of a group's signals.
+#[cfg(not(target_os = "linux"))]
 fn group_empty(pgid: Pid) -> bool {
     rustix::process::test_kill_process_group(pgid).is_err()
+}
+
+/// Whether no live process is left in process group `pgid`. Linux signals
+/// a group's zombies too, so its unreaped leader would keep it from ever
+/// being empty; the process table tells them apart.
+#[cfg(target_os = "linux")]
+fn group_empty(pgid: Pid) -> bool {
+    let pgid = pgid.as_raw_nonzero().get();
+    chasm_run::sample::processes()
+        .is_ok_and(|table| !table.iter().any(|p| p.pgid == pgid && !p.zombie))
 }
 
 impl Drop for Run {

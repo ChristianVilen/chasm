@@ -90,6 +90,14 @@ impl Fixture {
             ],
         );
         let live = Live::with_config(&[], &[], config);
+        // Read by a login shell after the system's profile, which can set
+        // a prompt that retitles the window, as Arch's does: a test's shell
+        // prints only what the test types.
+        fs::write(
+            live.env.home.path().join(".profile"),
+            "unset PROMPT_COMMAND\nPS1='$ '\n",
+        )
+        .unwrap();
         let project = match live.ctl(Ctl::ProjectAdd { path: root }) {
             Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
             other => panic!("{other:?}"),
@@ -261,10 +269,20 @@ impl Viewer {
         Self { stream, view }
     }
 
-    /// Types `line` and Return.
+    /// Types `line` and Return. Return is its own key: a shell reading a
+    /// bracketed paste, as bash 5 does, takes a Return inside it as text.
     fn type_line(&mut self, line: &str) {
-        let paste = Request::Input(InputEvent::Paste(format!("{line}\r")));
+        let paste = Request::Input(InputEvent::Paste(line.to_owned()));
         write_msg(&mut self.stream, &paste).unwrap();
+        let enter = Request::Input(InputEvent::Key {
+            key: chasm_shim_protocol::Key::Enter,
+            mods: chasm_shim_protocol::Mods::default(),
+            text: Some("\r".into()),
+            kind: Default::default(),
+            shifted_key: None,
+            base_layout_key: None,
+        });
+        write_msg(&mut self.stream, &enter).unwrap();
     }
 
     /// Waits for a screen row starting with `prefix` and returns the rest.

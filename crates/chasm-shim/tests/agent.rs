@@ -999,21 +999,7 @@ fn exec_failure_leaves_no_child_record() {
 
 /// The resident memory of process `pid`, in bytes.
 fn resident(pid: i32) -> u64 {
-    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::zeroed();
-    let size = size_of::<libc::proc_taskinfo>() as i32;
-    // SAFETY: `info` is valid for `size` bytes.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            libc::PROC_PIDTASKINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    };
-    assert_eq!(n, size, "proc_pidinfo({pid})");
-    // SAFETY: the kernel filled all `size` bytes.
-    unsafe { info.assume_init() }.pti_resident_size
+    chasm_run::sample::resident(pid).unwrap_or_else(|| panic!("resident size of {pid}"))
 }
 
 // A controller that stops reading doesn't hold up the child's output. Once

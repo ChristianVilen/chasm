@@ -475,6 +475,8 @@ fn link_fake(link: &Path, dir_var: &str, dir: &Path, fake: &Path) {
 /// queues behind every other assessment; a script written for each test
 /// would be assessed in each. A hard link keeps `$0` the test's own path
 /// even if the path is resolved, so the script can find files beside it.
+/// Where the two are on different filesystems, as a Linux tmpfs `/tmp` is,
+/// it is a copy, which no system assesses.
 pub fn link_script(link: &Path, script: &str) {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -487,5 +489,10 @@ pub fn link_script(link: &Path, script: &str) {
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
         fs::rename(&tmp, &shared).unwrap();
     }
-    fs::hard_link(&shared, link).unwrap();
+    match fs::hard_link(&shared, link) {
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            fs::copy(&shared, link).unwrap();
+        }
+        linked => linked.unwrap(),
+    }
 }
