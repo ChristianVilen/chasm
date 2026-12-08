@@ -756,7 +756,10 @@ impl Shim {
     }
 
     /// Sends a connection's queued events, then `out.bin` from its cursor,
-    /// then `Exited`, until it closes.
+    /// then `Exited`, until it closes. `Exited` goes only to a connection
+    /// that has attached and been sent every byte up to the final offset,
+    /// so `Data` always precedes it. A connection that never attaches is
+    /// held by `finish` for [`CLIENT_GRACE`] at most.
     fn stream_events(&self, id: u64, mut stream: UnixStream) {
         enum Next {
             Event(Event),
@@ -798,7 +801,7 @@ impl Shim {
                     }
                     if let Some(exit) = exit
                         && !conn.exit_sent
-                        && conn.cursor.is_none_or(|c| c >= exit.final_offset)
+                        && conn.cursor.is_some_and(|c| c >= exit.final_offset)
                     {
                         break Next::Exited(Event::Exited {
                             status: exit.status,

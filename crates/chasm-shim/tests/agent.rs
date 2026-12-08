@@ -430,6 +430,41 @@ fn streams_output_by_offset_across_reattach() {
 }
 
 #[test]
+fn a_connection_is_sent_exited_only_after_it_attaches_and_reads_the_tail() {
+    let mut s = Session::scenario("streaming");
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    // Connected, but attaching only after the child has exited.
+    let (mut late, _) = s.connect(Role::Viewer, 0);
+    c.send(&Request::Attach { from_offset: 0 });
+    for (i, line) in inputs("streaming").iter().enumerate() {
+        c.write(i as u128 + 1, line);
+    }
+    let mut events = Vec::new();
+    let out = c.data_until(0, &mut events, |b| has_line(b, RESULT));
+    c.send(&Request::Signal { sig: libc::SIGTERM });
+    assert!(
+        std::iter::from_fn(|| c.next()).any(|e| matches!(e, Event::Exited { .. })),
+        "the attached connection sees Exited"
+    );
+
+    // Nothing, `Exited` included, reached the connection that had not
+    // attached; once it does, every byte comes first.
+    late.send(&Request::Attach { from_offset: 0 });
+    let mut events = Vec::new();
+    let bytes = late.data_until(0, &mut events, |b| b.len() == out.len());
+    assert_eq!(bytes, out);
+    assert!(
+        events.iter().all(|e| !matches!(e, Event::Exited { .. })),
+        "{events:?}"
+    );
+    assert!(matches!(
+        late.next(),
+        Some(Event::Exited { final_offset, .. }) if final_offset == out.len() as u64
+    ));
+    s.wait_exit();
+}
+
+#[test]
 fn duplicate_writes_reach_the_child_once() {
     let mut s = Session::scenario("approval-pending");
     let inputs = inputs("approval-pending");
