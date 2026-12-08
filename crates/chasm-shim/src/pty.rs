@@ -62,7 +62,7 @@ use chasm_shim_protocol::{
 
 use crate::common::{
     self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT,
-    Service, Startup, refused, wait_exited,
+    Service, Startup, close_behind, refused, signal_group, wait_exited,
 };
 use crate::encode::encode;
 use crate::find;
@@ -500,12 +500,14 @@ fn frame_due(
     }
 }
 
-/// Queues `event` for connection `id`, unless it is closing. An event
-/// that states something current replaces a waiting one of its kind, so a
-/// burst of bells or titles costs one event, as one of notifications does
-/// chasmd. A connection too far behind
-/// to keep up loses its role and ownership, and its socket is shut down,
-/// so a writer blocked on it returns.
+/// Queues `event` for connection `id`, unless it is closing or didn't
+/// negotiate the features the event needs. An event that states something
+/// current replaces a waiting one of its kind, so a burst of bells or titles
+/// costs one queued event. A controller's notifications coalesce the same
+/// way, since chasmd only tells the user of the latest; a viewer gets every
+/// one. A connection with [`MAX_EVENTS`] waiting has stopped reading: it
+/// loses its role and ownership and its socket is shut down, so a writer
+/// blocked on it returns.
 fn queue(st: &mut State, id: u64, event: Event) {
     if let Some(conn) = st.conns.get_mut(&id)
         && !conn.closing
@@ -525,12 +527,12 @@ fn queue(st: &mut State, id: u64, event: Event) {
         {
             *waiting = event;
         } else if conn.events.len() >= MAX_EVENTS {
-            log!("connection {id} fell behind; closing it");
-            conn.closing = true;
-            conn.events.clear();
-            if let Some(socket) = &conn.socket {
-                let _ = socket.shutdown(Shutdown::Both);
-            }
+            close_behind(
+                id,
+                &mut conn.closing,
+                &mut conn.events,
+                conn.socket.as_ref(),
+            );
             st.release(id);
         } else {
             conn.events.push_back(event);
@@ -1391,19 +1393,16 @@ impl Service for Shim {
             }
             Request::Signal { sig } => {
                 let st = self.state();
-                let refusal = if role != Role::Controller || st.roles.controller != Some(id) {
-                    Some(Refusal::NotController)
-                } else if st.child_exited {
-                    Some(Refusal::ChildExited)
-                } else {
-                    // SAFETY: no preconditions. `child_exited` is set before
-                    // the child is reaped, so its group still exists.
-                    unsafe { libc::kill(-self.info.pgid, sig) };
-                    None
-                };
+                let refusal = signal_group(
+                    role == Role::Controller && st.roles.controller == Some(id),
+                    st.child_exited,
+                    self.info.pgid,
+                    sig,
+                    || {},
+                );
                 drop(st);
-                if let Some(reason) = refusal {
-                    self.reply(id, refused(reason, None, format!("signal {sig} not sent")));
+                if let Some(event) = refusal {
+                    self.reply(id, event);
                 }
             }
             Request::SignalForeground { sig, pgid } => {

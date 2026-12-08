@@ -49,7 +49,7 @@ use chasm_shim_protocol::{
 
 use crate::common::{
     self, BUILD_ID, CLIENT_GRACE, DRAIN_GRACE, Hello, MAX_EVENTS, Roles, SOCKET_WRITE_TIMEOUT,
-    Service, Startup, now_us, refused, wait_exited,
+    Service, Startup, close_behind, now_us, refused, signal_group, wait_exited,
 };
 use chasm_run::procs;
 use chasm_run::session_dir::{
@@ -646,20 +646,16 @@ impl Shim {
             }
             Request::Signal { sig } => {
                 let st = self.state();
-                let refusal = if st.roles.controller != Some(id) {
-                    Some(Refusal::NotController)
-                } else if st.child_exited {
-                    Some(Refusal::ChildExited)
-                } else {
-                    self.signal_strays(sig);
-                    // SAFETY: no preconditions. `child_exited` is set before
-                    // the child is reaped, so its group still exists.
-                    unsafe { libc::kill(-self.info.pgid, sig) };
-                    None
-                };
+                let refusal = signal_group(
+                    st.roles.controller == Some(id),
+                    st.child_exited,
+                    self.info.pgid,
+                    sig,
+                    || self.signal_strays(sig),
+                );
                 drop(st);
-                if let Some(reason) = refusal {
-                    self.reply(id, refused(reason, None, format!("signal {sig} not sent")));
+                if let Some(event) = refusal {
+                    self.reply(id, event);
                 }
             }
             Request::Ack { .. } => {}
@@ -1044,12 +1040,12 @@ fn queue(st: &mut State, id: u64, event: Event) {
         conn.events.push_back(event);
         return;
     }
-    log!("connection {id} fell behind; closing it");
-    conn.closing = true;
-    conn.events.clear();
-    if let Some(socket) = &conn.socket {
-        let _ = socket.shutdown(Shutdown::Both);
-    }
+    close_behind(
+        id,
+        &mut conn.closing,
+        &mut conn.events,
+        conn.socket.as_ref(),
+    );
     st.roles.release(id);
 }
 

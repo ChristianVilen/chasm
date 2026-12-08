@@ -5,6 +5,7 @@
 //! the `Hello` checks and controller fencing ([`Roles`]) included, lives
 //! here so the two modes can't drift apart.
 
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -593,6 +594,49 @@ impl Roles {
             self.controller = None;
         }
     }
+}
+
+/// Cuts off a connection that has [`MAX_EVENTS`] waiting and has stopped
+/// reading: it is logged, marked closing, its queue dropped and its socket
+/// shut down, so a writer blocked on it returns. The caller releases the
+/// connection's role.
+pub(crate) fn close_behind(
+    id: u64,
+    closing: &mut bool,
+    events: &mut VecDeque<Event>,
+    socket: Option<&UnixStream>,
+) {
+    log!("connection {id} fell behind; closing it");
+    *closing = true;
+    events.clear();
+    if let Some(socket) = socket {
+        let _ = socket.shutdown(Shutdown::Both);
+    }
+}
+
+/// Signals the child's process group for a `Signal` request, or returns the
+/// refusal to reply with. Only the controller may signal, and not once the
+/// child has exited. `before` runs once the signal is allowed, just ahead of
+/// it, with the caller's state still held.
+pub(crate) fn signal_group(
+    may_signal: bool,
+    child_exited: bool,
+    pgid: i32,
+    sig: i32,
+    before: impl FnOnce(),
+) -> Option<Event> {
+    let reason = if !may_signal {
+        Refusal::NotController
+    } else if child_exited {
+        Refusal::ChildExited
+    } else {
+        before();
+        // SAFETY: no preconditions. `child_exited` is set before the child
+        // is reaped, so its group still exists.
+        unsafe { libc::kill(-pgid, sig) };
+        return None;
+    };
+    Some(refused(reason, None, format!("signal {sig} not sent")))
 }
 
 /// `Fenced`, for a controller another one took over from.
