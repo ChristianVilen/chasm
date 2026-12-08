@@ -9,6 +9,8 @@
 //! few seconds, which chasmd keeps it for. Each answer can be quoted into
 //! the composer or copied.
 
+use chasm_markup_view::SelectBody;
+use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use chasm_ui::tip::Beside as _;
 use std::time::Duration;
 
@@ -62,6 +64,10 @@ pub(super) struct AsideUi {
     /// The follow-up field.
     input: Entity<Editor>,
     list: ScrollHandle,
+    /// Over the exchanges: exchange `i`'s answer or failure is body `2i`,
+    /// its question body `2i + 1`.
+    selection: Entity<TextSelection>,
+    _selection: gpui::Subscription,
     /// Whether the panel was shown as of the last frame, and how many
     /// exchanges and answers it held, to move focus and scroll as it
     /// changes.
@@ -99,9 +105,19 @@ impl AsideUi {
             chasm_ui::theme::follow_zoom(&mut editor, |_| field_style(), cx);
             editor
         });
+        let list = ScrollHandle::new();
+        let selection = cx.new(|cx| {
+            let mut selection = TextSelection::new(cx);
+            selection.set_scroller(Some(Scroller::Handle(list.clone())));
+            selection
+        });
+        // Its highlight is painted from the selection.
+        let _selection = cx.observe(&selection, |_, _, cx| cx.notify());
         Self {
             input,
-            list: ScrollHandle::new(),
+            list,
+            selection,
+            _selection,
             shown: None,
             undo: None,
             asked: None,
@@ -341,6 +357,13 @@ impl ChatView {
             .input
             .focus_handle(cx)
             .contains_focused(window, cx);
+        let color = chasm_ui::theme::Palette::dark().selection;
+        let select = |key| Select {
+            state: self.aside.selection.clone(),
+            key,
+            color,
+            registry: None,
+        };
         let exchanges = view.exchanges.iter().enumerate().map(|(i, x)| {
             let (answer, failed) = match &x.status {
                 AsideStatus::Thinking {} => (None, None),
@@ -354,13 +377,19 @@ impl ChatView {
                         &doc,
                         &self.markup,
                         ElementId::Name(format!("aside-md-{i}").into()),
-                        None,
+                        Some(SelectBody {
+                            state: self.aside.selection.clone(),
+                            body: 2 * i,
+                            color,
+                            registry: None,
+                        }),
                     ))
                 }
-                (None, Some(message)) => div()
-                    .ty(style::ty::LABEL)
-                    .text_color(style::fail())
-                    .child(message.clone()),
+                (None, Some(message)) => {
+                    div().ty(style::ty::LABEL).text_color(style::fail()).child(
+                        super::rows::plain(message.clone()).selectable(Some(select((2 * i, 0)))),
+                    )
+                }
                 (None, None) => div()
                     .ty(style::ty::LABEL)
                     .text_color(style::faint())
@@ -413,7 +442,12 @@ impl ChatView {
                                         .text_color(style::accent())
                                         .child("btw"),
                                 )
-                                .child(div().min_w_0().child(x.question.clone())),
+                                .child(
+                                    div().min_w_0().child(
+                                        super::rows::plain(x.question.clone())
+                                            .selectable(Some(select((2 * i + 1, 0)))),
+                                    ),
+                                ),
                         ),
                 )
                 .child(body)
@@ -511,7 +545,7 @@ impl ChatView {
                 note("Nothing has been answered in this chat yet, so there is no conversation to draw on.")
             }))
             .child(
-                div()
+                selectable::area(&self.aside.selection, cx)
                     .id("aside-list")
                     .max_h(style::r(300.))
                     .overflow_y_scroll()

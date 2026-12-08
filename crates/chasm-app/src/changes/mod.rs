@@ -45,6 +45,7 @@ use self::comments::Comment;
 use self::review::{Anchor, Placed, Side};
 use self::tree::TreeRow;
 use chasm_ui::inline_text::InlineText;
+use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 
 use crate::actions::Actions;
 use crate::chat::diff::{self, Prepared};
@@ -198,6 +199,8 @@ struct Viewing {
     /// Its lines, once read.
     patch: Option<Patch>,
     list: ListState,
+    /// Over its code, a line's at the line's key.
+    selection: Entity<TextSelection>,
     /// The branch's changes, listed whole, don't have it. A list cut
     /// short can't tell.
     unchanged: bool,
@@ -289,6 +292,8 @@ pub struct ChangesView {
     /// The diff's items, as `list` has them.
     items: Vec<Item>,
     list: ListState,
+    /// Over the diff's code, a line's at the line's key.
+    selection: Entity<TextSelection>,
     /// How far long lines are scrolled to the left.
     scroll_x: Pixels,
     /// The panel shows, so it reads the changes again as the files change.
@@ -395,6 +400,7 @@ impl ChangesView {
             wrap: None,
             width: px(0.),
             items: Vec::new(),
+            selection: code_selection(&list, cx),
             list,
             scroll_x: px(0.),
             watching: false,
@@ -1459,11 +1465,13 @@ impl ChangesView {
             }
         });
         let unchanged = matches!(&self.listing, Listing::Ready(c) if c.omitted == 0);
+        let list = ListState::new(0, ListAlignment::Top, px(200.));
         self.viewing = Some(Viewing {
             path,
             line,
             patch: None,
-            list: ListState::new(0, ListAlignment::Top, px(200.)),
+            selection: code_selection(&list, cx),
+            list,
             unchanged,
             _read: read,
         });
@@ -2326,12 +2334,14 @@ impl ChangesView {
                 }
             }))
             .child(
-                list(
-                    self.list.clone(),
-                    cx.processor(|this, ix: usize, _, cx| this.item(ix, cx)),
-                )
-                .size_full()
-                .pb(style::space::S8),
+                selectable::area(&self.selection, cx).size_full().child(
+                    list(
+                        self.list.clone(),
+                        cx.processor(|this, ix: usize, _, cx| this.item(ix, cx)),
+                    )
+                    .size_full()
+                    .pb(style::space::S8),
+                ),
             )
             .children(
                 sticky.map(|header| div().absolute().top_0().left_0().right_0().child(header)),
@@ -2419,14 +2429,16 @@ impl ChangesView {
                         }
                     }))
                     .child(
-                        list(
-                            viewing.list.clone(),
-                            cx.processor(move |this, ix: usize, _, cx| {
-                                this.code_row(None, &path, ix, None, cx)
-                            }),
-                        )
-                        .size_full()
-                        .pb(style::space::S8),
+                        selectable::area(&viewing.selection, cx).size_full().child(
+                            list(
+                                viewing.list.clone(),
+                                cx.processor(move |this, ix: usize, _, cx| {
+                                    this.code_row(None, &path, ix, None, cx)
+                                }),
+                            )
+                            .size_full()
+                            .pb(style::space::S8),
+                        ),
                     )
                     .into_any_element()
             }
@@ -2676,6 +2688,16 @@ impl ChangesView {
             .as_ref()
             .and_then(|v| v.line)
             .filter(|_| file.is_none());
+        let selection = match file {
+            Some(_) => self.selection.clone(),
+            None => (self.viewing.as_ref()).map_or(self.selection.clone(), |v| v.selection.clone()),
+        };
+        let select = Some(Select {
+            state: selection,
+            key: (key, 0),
+            color: chasm_ui::theme::Palette::dark().selection,
+            registry: None,
+        });
         let patch = match file {
             Some(_) => self.patches.get_mut(path),
             None => self.viewing.as_mut().and_then(|v| v.patch.as_mut()),
@@ -2815,13 +2837,17 @@ impl ChangesView {
                     .min_w_0()
                     .pr(style::space::S12)
                     .whitespace_normal()
-                    .child(InlineText::new(code).hanging(ch * 4.)),
+                    .child(InlineText::new(code).hanging(ch * 4.).selectable(select)),
                 false => div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .pr(style::space::S12)
-                    .child(div().ml(-scroll_x).child(InlineText::new(code))),
+                    .child(
+                        div()
+                            .ml(-scroll_x)
+                            .child(InlineText::new(code).selectable(select)),
+                    ),
             })
             .into_any_element()
     }
@@ -3236,13 +3262,29 @@ impl ChangesView {
     }
 }
 
+/// A selection over the code of the lines in `list`, which the pane draws
+/// again as it changes.
+fn code_selection(list: &ListState, cx: &mut Context<ChangesView>) -> Entity<TextSelection> {
+    let selection = cx.new(|cx| {
+        let mut selection = TextSelection::new(cx);
+        selection.set_scroller(Some(Scroller::List(list.clone())));
+        selection
+    });
+    cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+    selection
+}
+
 /// A comment's card where it opens: `right`, under the right column of
-/// side by side.
+/// side by side. A press on it, as into its field, selects no code.
 fn beside(right: bool, card: impl IntoElement) -> AnyElement {
     div()
         .w_full()
         .when(right, |d| d.pl(relative(0.5)))
-        .child(card)
+        .child(
+            div()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(card),
+        )
         .into_any_element()
 }
 

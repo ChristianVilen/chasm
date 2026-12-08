@@ -305,7 +305,7 @@ impl ChatView {
                             .child(SharedString::from(verb)),
                     ),
                 )
-                .children(body.map(|(shell, b)| well(shell, b).into_any_element()))
+                .children(body.map(|(shell, b)| well(&open.id, shell, b).into_any_element()))
                 .child(
                     buttons()
                         .child(allow)
@@ -1624,9 +1624,9 @@ fn prefixed(prefix: &str, text: &str) -> String {
         .join("\n")
 }
 
-/// What an approval would allow, in a well (`.appr pre`); a shell
-/// command follows a faint `$`.
-fn well(shell: bool, text: String) -> Div {
+/// What an approval would allow, in a well (`.appr pre`), selectable; a
+/// shell command follows a faint `$`.
+fn well(request: &impl std::fmt::Debug, shell: bool, text: String) -> Div {
     div()
         .flex()
         .gap(style::space::S9)
@@ -1641,7 +1641,10 @@ fn well(shell: bool, text: String) -> Div {
         .when(shell, |d| {
             d.child(div().flex_none().text_color(style::faint()).child("$"))
         })
-        .child(div().min_w_0().child(SharedString::from(text)))
+        .child(chasm_ui::selectable::SelectableText::new(
+            gpui::ElementId::Name(format!("approval-{request:?}").into()),
+            text,
+        ))
 }
 
 fn hint(text: &'static str) -> Div {

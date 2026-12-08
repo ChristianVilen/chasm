@@ -1653,7 +1653,7 @@ fn pre(text: impl Into<SharedString>, select: Select) -> Div {
 }
 
 /// `text` as one paragraph in the surrounding style.
-fn plain(text: impl Into<SharedString>) -> InlineText {
+pub(super) fn plain(text: impl Into<SharedString>) -> InlineText {
     InlineText::new(vec![Segment {
         text: text.into(),
         ..Segment::default()

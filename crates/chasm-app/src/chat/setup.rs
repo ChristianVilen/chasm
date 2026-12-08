@@ -375,12 +375,9 @@ fn log_well(log: &[String], cut: bool) -> Div {
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
         .when(cut, |d| d.child("…"))
-        .children(log.iter().map(|line| {
-            div()
-                .flex_none()
-                .whitespace_nowrap()
-                .child(SharedString::from(line.clone()))
-        }))
+        .child(div().flex_none().whitespace_nowrap().child(
+            chasm_ui::selectable::SelectableText::new("setup-log", log.join("\n")),
+        ))
 }
 
 #[cfg(test)]

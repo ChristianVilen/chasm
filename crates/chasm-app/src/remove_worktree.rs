@@ -391,7 +391,10 @@ impl RemoveWorktree {
                                 .border_color(style::border())
                                 .ty(style::ty::CAPTION.mono())
                                 .text_color(style::muted())
-                                .child(SharedString::from(failure.output.clone())),
+                                .child(chasm_ui::selectable::SelectableText::new(
+                                    "remove-log-text",
+                                    failure.output.clone(),
+                                )),
                         )
                     })
                     .into_any_element()

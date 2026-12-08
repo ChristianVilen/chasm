@@ -914,7 +914,7 @@ fn tail_well(lines: Vec<String>) -> gpui::Div {
 
 /// Hook output in a scrolling monospace well.
 fn log_well(id: &'static str, log: String) -> gpui::Stateful<gpui::Div> {
-    well(div().id(id).overflow_y_scroll()).child(SharedString::from(log))
+    well(div().id(id).overflow_y_scroll()).child(chasm_ui::selectable::SelectableText::new(id, log))
 }
 
 fn well<E: Styled>(el: E) -> E {

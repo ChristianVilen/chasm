@@ -3239,13 +3239,20 @@ impl Shell {
             None => (tone, message),
         };
         Some(
-            strip(tone, message, detail.map(IntoElement::into_any_element))
-                .children(retry.then(|| {
-                    button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.hub.update(cx, |hub, cx| hub.retry(cx))
-                    }))
+            strip(
+                tone,
+                message,
+                detail.map(|d| {
+                    chasm_ui::selectable::SelectableText::new("banner-detail-text", d)
+                        .into_any_element()
+                }),
+            )
+            .children(retry.then(|| {
+                button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.hub.update(cx, |hub, cx| hub.retry(cx))
                 }))
-                .into_any_element(),
+            }))
+            .into_any_element(),
         )
     }
 

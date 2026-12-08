@@ -880,6 +880,42 @@ pub fn area(state: &Entity<TextSelection>, cx: &App) -> Div {
         )
 }
 
+/// Text selectable on its own, as a paragraph of a selection it keeps
+/// while it is drawn: for text outside any larger selectable surface, such
+/// as a log or a command in a panel. Its `id` must be unique among what is
+/// drawn with it.
+#[derive(IntoElement)]
+pub struct SelectableText {
+    id: gpui::ElementId,
+    text: SharedString,
+}
+
+impl SelectableText {
+    pub fn new(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+}
+
+impl RenderOnce for SelectableText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id, cx, |_, cx| TextSelection::new(cx));
+        let text = crate::inline_text::InlineText::new(vec![crate::inline_text::Segment {
+            text: self.text,
+            ..Default::default()
+        }])
+        .selectable(Some(Select {
+            state: state.clone(),
+            key: (0, 0),
+            color: crate::theme::Palette::dark().selection,
+            registry: None,
+        }));
+        area(&state, cx).min_w_0().child(text)
+    }
+}
+
 /// The part of paragraph `key`, `len` bytes long, from `start` to `end`.
 fn part_in(start: Pos, end: Pos, key: Key, len: usize) -> Option<Range<usize>> {
     if key < start.key || key > end.key {
