@@ -33,6 +33,7 @@ mod mentions;
 mod meta;
 pub mod minimap;
 pub mod model;
+mod output;
 mod quote;
 mod recall;
 mod rows;
@@ -130,6 +131,8 @@ pub struct ChatView {
     forking: Option<chasm_model::ItemId>,
     reply_hovered: Option<chasm_model::ItemId>,
     actions_hovered: Option<chasm_model::ItemId>,
+    /// Tool outputs read in full where their previews were cut short.
+    outputs: output::Outputs,
     /// Answers a question once its key-picked option has shown.
     pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
@@ -317,6 +320,7 @@ impl ChatView {
         cx.subscribe(&hub, |this, _, fetched: &crate::sync::Fetched, cx| {
             this.recall_listed(fetched, cx);
             this.earlier_listed(fetched, cx);
+            this.output_fetched(fetched, cx);
         })
         .detach();
         let files = crate::files::FileIndex::global(cx);
@@ -400,6 +404,7 @@ impl ChatView {
             forking: None,
             reply_hovered: None,
             actions_hovered: None,
+            outputs: output::Outputs::default(),
             pick_timer: None,
             tasks: tasks::TaskDock::default(),
             live,
@@ -533,6 +538,10 @@ impl ChatView {
         // A key's pick answers only in the chat it was made in.
         self.pick_timer = None;
         self.quote.close();
+        // The hover listeners are drawn only while the chat is active, so
+        // a pointer that left meanwhile would never clear these.
+        self.reply_hovered = None;
+        self.actions_hovered = None;
         self.editor.update(cx, |editor, cx| {
             editor.set_read_only(mode != Mode::Active, cx)
         });
@@ -835,6 +844,15 @@ impl ChatView {
             rows::Well::Pasted(i) => self.pasted.contains(&(k.clone(), *i)),
             _ => open.contains(k),
         });
+        let items: HashSet<&chasm_model::ItemId> = self
+            .rows
+            .iter()
+            .filter_map(|r| match &r.key {
+                RowKey::Item(_, id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        self.outputs.retain(|id| items.contains(id));
         if let Some(key) = self.revealing.take()
             && let Some(ix) = self.rows.iter().position(|r| r.key == key)
         {

@@ -2082,8 +2082,24 @@ impl ChatView {
         // at its end, as a terminal would show it.
         // A successful edit's diff is its result.
         let output = !(diffed && state == ToolState::Done);
-        let partial = output && result.is_some_and(|r| r.full.is_some());
-        let text = result.map_or("", |r| r.preview.trim_end_matches('\n'));
+        let full = result.and_then(|r| r.full.as_ref()).filter(|_| output);
+        let partial = full.is_some();
+        let read = full.and_then(|pos| self.outputs.get(edit.id, pos));
+        let loading = matches!(read, Some(super::output::Output::Loading));
+        let failed = matches!(read, Some(super::output::Output::Failed));
+        // The whole output, once read, stands in for the preview.
+        let whole = match read {
+            Some(super::output::Output::Loaded(text)) => {
+                Some(text.trim_end_matches('\n').to_owned())
+            }
+            _ => None,
+        };
+        let partial = partial && whole.is_none();
+        let text = whole.unwrap_or_else(|| {
+            result
+                .map_or("", |r| r.preview.trim_end_matches('\n'))
+                .to_owned()
+        });
         let note = |text: &'static str, color| {
             well()
                 .ty(style::ty::CAPTION)
@@ -2099,7 +2115,7 @@ impl ChatView {
                 } else {
                     style::muted()
                 };
-                let pre = pre(text.to_owned(), self.select_at(ix, next));
+                let pre = pre(text, self.select_at(ix, next));
                 let output = well().child(pre.text_color(color));
                 out.push(self.capped(key, Well::Output, output, !partial, cx));
             }
@@ -2112,15 +2128,40 @@ impl ChatView {
                 out.push(note("No output.", style::faint()))
             }
         }
-        if partial {
+        if let Some(pos) = full.filter(|_| partial) {
+            let ask = |label: &'static str| {
+                let (id, pos) = (edit.id.clone(), pos.clone());
+                div()
+                    .id("load-output")
+                    .px(style::r(7.))
+                    .rounded(style::radius::R5)
+                    .text_color(style::muted())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.load_output(id.clone(), pos.clone(), cx)
+                    }))
+                    .child(label)
+            };
+            let row = bare()
+                .flex()
+                .items_center()
+                .gap(style::space::S5)
+                .px(style::space::S10)
+                .py(style::space::S5)
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint());
             out.push(
-                bare()
-                    .px(style::space::S10)
-                    .py(style::space::S5)
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child("Later output not shown · chasmd keeps the full output")
-                    .into_any_element(),
+                match (loading, failed) {
+                    (true, _) => row.child("Loading the full output…"),
+                    (_, true) => row
+                        .child("Couldn't load the full output")
+                        .child(ask("Try again")),
+                    _ => row
+                        .child("Later output not shown")
+                        .child(ask("Show full output")),
+                }
+                .into_any_element(),
             );
         }
         out
