@@ -135,26 +135,31 @@ function autoDetail(a) {
     <div class="adr"><div class="ahh"><span>Recent runs</span><span class="sp"></span>${a.runs.length > 5 ? `<button class="link" data-act="autoAll">All ${a.runs.length}</button>` : ''}</div>${recent || '<div class="dim">No runs yet</div>'}</div></div></div>` + AUFOOT();
 }
 function renderAutos() {
-  const O = S.autoOpen, list = AUTOS.filter(a => PROJECTS.find(p => p.id === a.project).profile === S.profile);
+  const O = S.autoOpen, apk = a => PROJECTS.find(p => p.id === a.project).profile, list = AUTOS.filter(a => (multi() && S.autoAllProf) || apk(a) === S.profile);
   const sel = O.sel && list.find(a => a.name === O.sel);
   $('autoBody').classList.toggle('det', !!sel);
   if (sel) return $('autoBody').innerHTML = autoDetail(sel);
-  const head = `<div class="auh"><h2>Automations</h2><span class="dim">${PROFILES[S.profile].label} profile</span><span class="sp"></span><button class="ib" data-act="autoClose" title="Close (esc)">${mi(MI.x, 13)}</button></div>`;
+  const head = `<div class="auh"><h2>Automations</h2>${multi() ? `<span class="dim">${S.autoAllProf ? 'Every profile' : PROFILES[S.profile].label + ' profile'}</span><button class="aptog ${S.autoAllProf ? 'on' : ''}" data-act="autoAllProf" title="Automations run in their project's profile, whichever profile you are in">All profiles</button>` : ''}<span class="sp"></span><button class="ib" data-act="autoClose" title="Close (esc)">${mi(MI.x, 13)}</button></div>`;
   if (!list.length) return $('autoBody').innerHTML = head + `<div class="auempty">${mi(MI.clock, 20)}<div class="t">No automations in this profile</div><div class="d">To run something on a schedule, ask an agent to set one up, for example “triage new issues every hour” or “check for flaky tests every weekday at 7”. The agent creates it with <span class="mono">chasm automation add</span>, and it appears here.</div></div>`;
   $('autoBody').innerHTML = head + `<div class="aucols"><span>Name</span><span>Schedule</span><span>Session</span><span>Next run</span><span>Last run</span><span></span></div><div class="aulist">${list.map(a => {
     const last = a.runs.find(r => r.st !== 'dropped'), p = PROJECTS.find(x => x.id === a.project);
-    return `<div class="aur ${a.paused ? 'paused' : ''}"><div class="aurow" data-act="autoSel" data-v="${a.name}"><span class="an"><span class="mono">${esc(a.name)}</span><small>${esc(p.name)}${a.acceptsInput ? ' · Takes input' : ''}</small></span><span>${a.cadence ? esc(a.cadence) : '<span class="dim" title="Runs only on Run now or chasm automation run">No schedule</span>'}</span><span><span class="smode" title="${a.session === 'continue' ? 'Every run goes to one session' : 'Each run starts a new session'}">${a.session}</span></span><span>${autoNext(a)}</span><span class="al">${last ? `${runChip(last)}<span class="dim">${whenAt(last.slot)}</span>` : '<span class="dim">Never run</span>'}</span><span class="aa">${a.cadence ? `<button class="btn quiet" data-act="autoPause" data-v="${a.name}">${a.paused ? 'Resume' : 'Pause'}</button>` : ''}<button class="btn" data-act="autoRun" data-v="${a.name}">Run now</button>${mi(MI.chev, 11, 'cv')}</span></div></div>`;
+    return `<div class="aur ${a.paused ? 'paused' : ''}"><div class="aurow" data-act="autoSel" data-v="${a.name}"><span class="an"><span class="mono">${esc(a.name)}</span><small>${apk(a) !== S.profile ? pdot(apk(a)) + ' ' : ''}${esc(p.name)}${a.acceptsInput ? ' · Takes input' : ''}</small></span><span>${a.cadence ? esc(a.cadence) : '<span class="dim" title="Runs only on Run now or chasm automation run">No schedule</span>'}</span><span><span class="smode" title="${a.session === 'continue' ? 'Every run goes to one session' : 'Each run starts a new session'}">${a.session}</span></span><span>${autoNext(a)}</span><span class="al">${last ? `${runChip(last)}<span class="dim">${whenAt(last.slot)}</span>` : '<span class="dim">Never run</span>'}</span><span class="aa">${a.cadence ? `<button class="btn quiet" data-act="autoPause" data-v="${a.name}">${a.paused ? 'Resume' : 'Pause'}</button>` : ''}<button class="btn" data-act="autoRun" data-v="${a.name}">Run now</button>${mi(MI.chev, 11, 'cv')}</span></div></div>`;
   }).join('')}</div>` + AUFOOT();
 }
 
 function sessionRow(s, level, ctx, snip) {
   const w = wtOf(s);
-  const ctxLine = ctx ? `<div class="sctx">${ctx === 'wt' ? '' : esc(projOf(w).name) + ' › '}<span class="mono">${esc(w.name)}</span>${w.deleted ? ' · removed' : ''}</div>` : '';
+  const k = profOf(s), pk = projOf(w).profile, other = pk !== k ? ` · ${esc(PROFILES[pk].label)} project` : '';
+  const ctxLine = ctx ? `<div class="sctx">${ctx === 'wt' ? '' : esc(projOf(w).name) + ' › '}<span class="mono">${esc(w.name)}</span>${w.deleted ? ' · removed' : ''}${other}</div>` : '';
   return `<div class="srow l${level} ${live(s) ? '' : 'closed'} ${w.deleted ? 'ro' : ''} ${s.draft ? 'draft' : ''} ${isSel(s)}" data-sel="${s.id}">
     ${statusIcon(s)}
     <div class="sbody"><div class="stitle">${hl(s.title)}</div>${ctxLine}${snip ? `<div class="snip">${snip}</div>` : ''}</div>
-    ${autoMark(s)}<span class="time">${fmtAgo(s.ago)}</span>${hb(s)}</div>`;
+    ${k !== S.profile ? pdot(k) : ''}${autoMark(s)}<span class="time">${fmtAgo(s.ago)}</span>${hb(s)}</div>`;
 }
+// Search and History cover the current profile; "All profiles" adds the others, each row marked with its profile's
+// colour. Opening one switches to its profile.
+const allProf = () => multi() && S.allProf;
+const allProfBtn = () => multi() ? `<button class="aptog ${S.allProf ? 'on' : ''}" data-act="allProf" title="${S.allProf ? `Show only ${esc(PROFILES[S.profile].label)}` : 'Include the other profiles'}">All profiles</button>` : '';
 function searchHtml(all) {
   const q = S.q.toLowerCase(), hits = []; let h = '';
   for (const s of all) {
@@ -171,8 +176,9 @@ function searchHtml(all) {
     if (snip || fz(s.title + ' ' + projOf(wtOf(s)).name + ' ' + wtOf(s).name, q, false)) hits.push([s, snip]);
   }
   const jumps = WORKTREES.filter(w => !w.deleted && projOf(w).profile === S.profile && fz(projOf(w).name + ' ' + w.name, q)).slice(0, 5);
+  const where = !multi() ? '' : allProf() ? 'in every profile' : `in ${PROFILES[S.profile].label} only`;
   if (jumps.length) h += '<div class="sec">New session in</div>' + jumps.map(w => `<div class="srow l0" data-adhoc="${w.id}"><span class="jplus">${PLUS}</span><div class="sbody"><div class="stitle">${hl(projOf(w).name)} › <span class="mono">${hl(w.name)}</span></div></div>${prBadge(w)}</div>`).join('');
-  h += `<div class="sec">${hits.length} result${hits.length === 1 ? '' : 's'} <span class="n">in ${PROFILES[S.profile].label} only</span></div>`;
+  h += `<div class="sec">${hits.length} result${hits.length === 1 ? '' : 's'} <span class="n">${where}</span>${allProfBtn()}</div>`;
   return h + (hits.sort((a, b) => byRecency(a[0], b[0])).map(([s, snip]) => sessionRow(s, 0, true, snip)).join('') || (jumps.length ? '' : '<div class="empty">No sessions match.</div>'));
 }
 
@@ -267,14 +273,14 @@ function vFocus(all, projs) {
 function histHtml(all) {
   const past = all.filter(s => !live(s)).sort((a, b) => a.ago - b.ago);
   const sec = (title, list) => list.length ? `<div class="sec">${title} <span class="n">${list.length}</span></div>` + list.map(s => sessionRow(s, 0, true)).join('') : '';
-  return sec('Today', past.filter(s => s.ago < 1440)) + sec('This week', past.filter(s => s.ago >= 1440 && s.ago < 10080)) + sec('This month', past.filter(s => s.ago >= 10080 && s.ago < 43200)) + sec('Older', past.filter(s => s.ago >= 43200)) || '<div class="empty">No past sessions.</div>';
+  return (multi() ? `<div class="sec">${allProf() ? 'Every profile' : PROFILES[S.profile].label}${allProfBtn()}</div>` : '') + (sec('Today', past.filter(s => s.ago < 1440)) + sec('This week', past.filter(s => s.ago >= 1440 && s.ago < 10080)) + sec('This month', past.filter(s => s.ago >= 10080 && s.ago < 43200)) + sec('Older', past.filter(s => s.ago >= 43200)) || '<div class="empty">No past sessions.</div>');
 }
 function listHtml() {
-  const all = profSessions(), projs = PROJECTS.filter(p => p.profile === S.profile);
+  const all = profSessions(), projs = PROJECTS.filter(p => p.profile === S.profile), wide = allProf() ? SESSIONS.filter(s => !s.draft || profOf(s) === S.profile) : all;
   S.winIds = []; S.rowOn = null;
   $('histBtn').innerHTML = S.hist ? `${svg('', 10, '<path d="M6.5 2 3.5 5l3 3"/>')}Back to agents` : `History<span class="cn">${all.filter(s => !live(s)).length}</span>`;
-  if (S.q) return searchHtml(all);
-  if (S.hist) return histHtml(all);
+  if (S.q) return searchHtml(wide);
+  if (S.hist) return histHtml(wide);
   // a snoozed agent comes back early once it asks for something new
   all.forEach(s => { if (s.snooze && needsYou(s) && s.msgs.length > s.snooze.n) s.snooze = null; });
   const shown = all.filter(s => !s.snooze);

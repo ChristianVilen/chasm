@@ -35,7 +35,7 @@ function menuHtml(m) {
     return '<div class="mh">Terminal</div>' + prow('splitR', 'Split right', '⌘D') + prow('splitD', 'Split down', '⇧⌘D') + `<button class="mrow" data-mact="new" data-v="agentR"><span class="t">Agent to the right</span><span class="r">⌃F V</span></button><button class="mrow" data-mact="new" data-v="agentD"><span class="t">Agent below</span><span class="r">⌃F S</span></button>` + (L.root.k === 'split' ? prow('zoom', L.zoom ? 'Show every pane' : 'Zoom pane', '⌃⌘Z') : '')
       + `<div class="mrow dis"><span class="t">Move between panes</span><span class="r">⌃⌘ H J K L</span></div><div class="mrow dis"><span class="t">Resize</span><span class="r">⇧⌃⌘ H J K L</span></div><div class="mrow dis"><span class="t">Pane prefix</span><span class="r">⌃F</span></div><div class="mrow dis"><span class="t">Popup shell</span><span class="r">⌃F p</span></div><div class="mrow dis"><span class="t">Pick files</span><span class="r">⌃F f</span></div><hr>` + prow('clear', 'Clear', '⌃L') + prow('close', 'Close terminal', '⌘W');
   }
-  if (m.kind === 'sim') return '<div class="mh">Simulate</div>' + (SESSIONS.some(y => y.unatt && !y.unatt.taken && lastMsg(y).until) ? row('simUnatt', 'Run out the unattended wait', 'chasm denies the request') : '') + (SESSIONS.some(y => wakes(y).length) ? row('simWake', 'Bring the next wake-up forward', 'it wakes its agent now') : '') + row('simRestart', 'Restart the UI', 'everything comes back') + row('simOffline', 'Lose the daemon connection', 'read-only for a few seconds') + row('simReboot', 'Reboot the machine', 'processes end, layout stays') + row('simPressure', `Memory pressure: ${S.pressure ? 'on' : 'off'}`, 'turn it ' + (S.pressure ? 'off' : 'on')) + row('simAgy', `agy: ${S.agyBin === 'ok' ? 'installed' : S.agyBin === 'old' ? 'too old' : 'not installed'}`, 'switch to ' + (S.agyBin === 'ok' ? 'not installed' : S.agyBin === 'missing' ? 'too old' : 'installed'))
+  if (m.kind === 'sim') return '<div class="mh">Simulate</div>' + (SESSIONS.some(y => y.unatt && !y.unatt.taken && lastMsg(y).until) ? row('simUnatt', 'Run out the unattended wait', 'chasm denies the request') : '') + (SESSIONS.some(y => wakes(y).length) ? row('simWake', 'Bring the next wake-up forward', 'it wakes its agent now') : '') + row('simRestart', 'Restart the UI', 'everything comes back') + row('simOffline', 'Lose the daemon connection', 'read-only for a few seconds') + row('simReboot', 'Reboot the machine', 'processes end, layout stays') + row('simPressure', `Memory pressure: ${S.pressure ? 'on' : 'off'}`, 'turn it ' + (S.pressure ? 'off' : 'on')) + row('simAgyProf', `agy in ${PROFILES[S.profile].label}: ${PROFILES[S.profile].agy ? 'on' : 'off'}`, 'turn it ' + (PROFILES[S.profile].agy ? 'off' : 'on')) + row('simDir', `Pi's directory in ${PROFILES[S.profile].label}: ${PROFILES[S.profile].missing === 'pi' ? 'missing' : 'exists'}`, PROFILES[S.profile].missing === 'pi' ? 'create it' : 'a typo in config.yaml') + row('simAgy', `agy: ${S.agyBin === 'ok' ? 'installed' : S.agyBin === 'old' ? 'too old' : 'not installed'}`, 'switch to ' + (S.agyBin === 'ok' ? 'not installed' : S.agyBin === 'missing' ? 'too old' : 'installed'))
     // the worktree cleanup design's open questions, with the recommended answer first
     + '<hr><div class="mh">Worktree cleanup</div>' + row('clMerge', 'Merge PR #488 (fix/cents-display)', S.rom.billing ? 'remove on merge is on' : 'remove on merge is off')
     + row('clUnseen', `Unread output on merge: ${S.clo.unseen === 'hold' ? 'wait for it' : 'remove anyway'}`, 'open question 3') + row('clCache', `mbx build cache: ${S.clo.cache === 'stay' ? 'stays' : 'dropped too'}`, 'open question 1')
@@ -46,6 +46,8 @@ function menuHtml(m) {
     const nl = SESSIONS.filter(x => live(x) && !x.draft && ws.includes(wtOf(x))).length, nt = ws.reduce((n, w) => n + termsOf(w).length, 0);
     return `<div class="mh">${esc(p.name)}</div>` + (p.prErr ? `<div class="mrow dis" title="${esc(p.prErr)}"><span class="t">No PR status</span><span class="r">gh has no access</span></div><hr>` : '') + row('projShell', 'New shell window in main') + row('projAgent', 'New agent in main') + '<hr>' + (focused() && p.id === curProj() ? row('projUnfocus', 'Show all projects', '⌃F F') : row('projFocus', 'Focus on this project', '⌃F F')) + '<hr>'
       + row('projClean', 'Clean up worktrees…') + row('projRemoved', 'Recently removed…') + row('projRom', 'Remove worktrees when their PR merges', S.rom[p.id] ? 'on' : 'off') + '<hr>'
+      + (multi() && !p.temp ? Object.keys(PROFILES).filter(k => k !== p.profile).map(k => { const t = `Move to ${esc(PROFILES[k].label)}`, nb = SESSIONS.filter(x => live(x) && (busy(x) || x.state === 'approval') && ws.includes(wtOf(x))).length;
+        return nb ? dis(t, `wait for its ${nb} working agent${nb === 1 ? '' : 's'}`) : nt ? dis(t, 'close its terminals first') : `<button class="mrow" data-mact="projMove" data-v="${k}"><span class="t">${t}</span><span class="r">its next agents use ${esc(PROFILES[k].label)}'s accounts</span></button>`; }).join('') + '<hr>' : '')
       + (nl ? dis('Remove project…', `settle its ${nl} agent${nl === 1 ? '' : 's'} first`) : nt ? dis('Remove project…', 'close its terminals first') : row('projRemove', 'Remove project', 'from chasm, not from disk'));
   }
   if (m.kind === 'proc') {
@@ -131,6 +133,7 @@ function menuAct(act, v) {
   if (act === 'projFocus' || act === 'projUnfocus') { closeMenu(); return setFocus(act === 'projFocus', m.arg); }
   if (act === 'projShell' || act === 'projAgent') { const w = WORKTREES.find(x => x.project === m.arg && x.main); if (act === 'projShell') return openTerm(w); select('wt:' + w.id); return newAgent(); }
   if (act === 'projRemove') return removeProject(PROJECTS.find(x => x.id === m.arg));
+  if (act === 'projMove') return moveProject(PROJECTS.find(x => x.id === m.arg), v);
   if (act === 'projClean') return openClean(m.arg);
   if (act === 'projRemoved') return openRemoved(m.arg);
   if (act === 'projRom') return setRom(m.arg, !S.rom[m.arg]);
@@ -143,6 +146,8 @@ function menuAct(act, v) {
   if (act === 'simRestart') return restart();
   if (act === 'simOffline') return goOffline();
   if (act === 'simReboot') return reboot();
+  if (act === 'simAgyProf') { const P = PROFILES[S.profile]; P.agy = !P.agy; return render(); }
+  if (act === 'simDir') { const P = PROFILES[S.profile]; P.missing = P.missing === 'pi' ? null : 'pi'; return render(); }
   if (act === 'simAgy') { S.agyBin = S.agyBin === 'ok' ? 'missing' : S.agyBin === 'missing' ? 'old' : 'ok'; return render(); }
   if (act === 'wtProcs') return openProcs(m.arg);
   if (act === 'wtShell' || act === 'wtAgent' || act === 'wtRemove') {

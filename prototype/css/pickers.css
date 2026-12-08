@@ -70,6 +70,12 @@
 .list > * { flex: none; }
 .sec { display: flex; align-items: center; gap: 6px; padding: 14px 6px 5px; color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .sec .n { font-weight: 500; letter-spacing: 0; text-transform: none; font-size: 11px; }
+/* "All profiles" in Search, History and Automations: off shows the current profile only */
+.aptog { margin-left: auto; padding: 1px 7px; border: 1px solid var(--border); border-radius: 5px; color: var(--muted); font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.aptog:hover { color: var(--text); background: var(--hover); }
+.aptog.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.srow > .pdot { align-self: center; margin-right: 2px; }
+.banner > .pdot { align-self: center; margin-right: 8px; }
 .sec.click { cursor: pointer; } .sec.click:hover { color: var(--muted); }
 .proj { display: flex; align-items: center; gap: 6px; padding: 10px 6px 3px; font-weight: 600; cursor: pointer; }
 .proj .path { color: var(--faint); font-weight: 400; font-size: 11.5px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

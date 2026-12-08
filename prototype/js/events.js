@@ -1,6 +1,6 @@
 // ---------- events ----------
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-settle],[data-dclose],[data-wake],[data-sub],[data-sel],[data-layout],[data-model],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
+  const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-settle],[data-dclose],[data-wake],[data-sub],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
   if (S.profMenu && !e.target.closest('#profArea')) { S.profMenu = false; renderChrome(); }
   if (S.menu && !e.target.closest('#menu')) { closeMenu(); if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'subMenu' || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'permMenu')) return; }
   if (!t) { if (['pick', 'launch', 'rmdlg', 'autodlg'].includes(e.target.id)) { e.target.classList.remove('on'); if (e.target.id === 'rmdlg') S.rm = null; if (e.target.id === 'autodlg') S.autoOpen = null; } return; }
@@ -24,7 +24,7 @@ document.addEventListener('click', e => {
   if (d.dprof) return answerProfile(d.dprof);
   if (d.lmode) { L.newWt = d.lmode === 'new'; renderLauncher(); return $('lQ').focus(); }
   if (d.lharn) { L.harness = d.lharn; L.picked = true; renderLauncher(); return $('lQ').focus(); }
-  if (d.harness) { if (d.harness === 'agy' && !agyOk()) return toast('agy is unavailable', agyTip()); setDraftHarness(current(), d.harness); return $('input').focus(); }
+  if (d.harness) { if (!harnOk(d.harness)) return toast(`${hname(d.harness)} is unavailable`, harnTip(d.harness)); setDraftHarness(current(), d.harness); return $('input').focus(); }
   if (d.ans) { const s = current(), m = lastMsg(s); return m.ask && answer(s, m.opts[d.ans].l); }
   if (d.fopt) { const s = current(), m = lastMsg(s); return m.form && formPick(s, +d.fopt); }
   if (d.fgo) { const s = current(), m = lastMsg(s); if (m.form) { m.fi = +d.fgo; renderMain(true); } return; }
@@ -34,7 +34,6 @@ document.addEventListener('click', e => {
   if (d.gowin) { const [wid, i] = d.gowin.split(':'); return goWin(WORKTREES.find(x => x.id === wid), i === '' ? undefined : +i); }
   if (d.sel) { select(d.sel); if (wtSel(d.sel)) paneFocus(curLayout().focus); return; }
   if (d.layout) { S.layout = d.layout; return render(); }
-  if (d.model) { S.model = d.model; return render(); }
   if (d.profile) return setProfile(d.profile);
   if (d.filter) { S.filter = d.filter; return renderList(); }
   if (d.open) { S.open[d.open] = !S.open[d.open]; return renderList(); }
@@ -43,6 +42,8 @@ document.addEventListener('click', e => {
   const s = current();
   ({
     hist: () => { S.hist = !S.hist; renderList(); },
+    allProf: () => { S.allProf = !S.allProf; renderList(); },
+    autoAllProf: () => { S.autoAllProf = !S.autoAllProf; renderAutos(); },
     focus: () => setFocus(!focused()),
     unfocus: () => setFocus(false),
     profmenu: () => S.profMenu ? (S.profMenu = false, renderChrome()) : openProfMenu(),
@@ -52,7 +53,7 @@ document.addEventListener('click', e => {
     allow: () => decide(true), deny: () => decide(false),
     allowAlways: () => { s.allow = [...new Set([...(s.allow || []), lastMsg(s).cmd.split(' ').slice(0, 2).join(' ')])]; decide(true); },
     agyLogin: () => { openTerm(wtOf(s)); toast('Sign in to agy', 'Run agy in this terminal, then try the turn again'); },
-    agyRetry: () => { if (!agyOk()) return toast('agy is unavailable', agyTip()); s.msgs = s.msgs.filter(x => !x.signin); s.end = null; reply(s, "Two buckets in staging have no `owner` tag: `stg-exports-tmp` and `stg-athena-results`.\n\nThe Terraform adds `owner = \"data-platform\"` to both through the shared `tags` local, so the next plan shows two in-place updates."); render(); },
+    agyRetry: () => { if (!harnOk('agy', profOf(s))) return toast('agy is unavailable', harnTip('agy', profOf(s))); s.msgs = s.msgs.filter(x => !x.signin); s.end = null; reply(s, "Two buckets in staging have no `owner` tag: `stg-exports-tmp` and `stg-athena-results`.\n\nThe Terraform adds `owner = \"data-platform\"` to both through the shared `tags` local, so the next plan shows two in-place updates."); render(); },
     send: () => send(), steer: () => send(true), fsubmit: () => formSubmit(s), fother: () => $('input').focus(), stop: () => stop(s), force: () => finishStop(s, true),
     latest: () => { $('conv').scrollTop = $('conv').scrollHeight; },
     tasks: () => { S.tasksOpen = !S.tasksOpen; renderComposer(); },

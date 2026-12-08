@@ -4,11 +4,12 @@ const slug = t => t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 4
 const DIRS = ['~/work/billing-api', '~/work/web-console', '~/work/infra', '~/work/data-pipeline', '~/work/design-system', '~/code/workmux', '~/code/aven', '~/code/blog', '~/code/consult-llm', '~/code/claude-history', '~/code/dotfiles'].map(path => ({ path, git: true }))
   .concat(['~/notes', '~/Downloads', '~/tmp/scratch'].map(path => ({ path, git: false })));
 // A directory belongs to the profile whose project it already is, else the profile whose root it's under, else the
-// one you are in. The current profile wins when the same path is a project in more than one.
-const dirProject = path => PROJECTS.find(p => p.path === path && p.profile === S.profile) || PROJECTS.find(p => p.path === path && !p.temp && p.profile);
+// one you chose for it. A path is a project in one profile only.
+const dirProject = path => PROJECTS.find(p => p.path === path && p.profile);
 // a directory's profile: its project's, else the profile whose root it is under, else the one you chose for it
 const DIRPROF = {};
-const rootProfile = path => Object.keys(PROFILES).find(k => PROFILES[k].roots.some(r => path === r || path.startsWith(r + '/')));
+// with one profile every directory is in it, so nothing is asked
+const rootProfile = path => !multi() ? Object.keys(PROFILES)[0] : Object.keys(PROFILES).find(k => PROFILES[k].roots.some(r => path === r || path.startsWith(r + '/')));
 const dirProfile = path => { const p = dirProject(path); return p ? p.profile : rootProfile(path) || DIRPROF[path] || S.profile; };
 function askProfile(i, bg) {
   const it = L.items[i]; S.askProf = { i, bg, path: it.dir.path }; $('launch').classList.remove('on');
@@ -66,7 +67,8 @@ function renderLauncher() {
     if (!L.picked) L.harness = L.dir ? 'claude' : defHarness(w);
     $('lChips').innerHTML = `<span class="lproj">${mi(L.dir ? MI.folder : MI.repo)}<span${L.dir ? ' class="mono"' : ''}>${esc(p.name)}</span></span><div class="seg"><button class="${L.newWt ? '' : 'on'}" data-lmode="here">${w.main || L.dir ? 'main worktree' : `<span class="mono">${esc(w.name)}</span>`}</button>${canWt ? `<button class="${L.newWt ? 'on' : ''}" data-lmode="new">new worktree</button>` : ''}</div>
       ${L.newWt ? `<span class="lbr ${br ? '' : 'ph'}">${mi(MI.branch, 13)}<span class="${br ? 'mono' : ''}">${esc(br || 'branch from prompt')}</span></span>` : ''}<span class="lsp"></span>${harnSeg(w)}`;
-    $('lNote').innerHTML = !L.picked && L.harness === 'claude' && w && !L.dir && projOf(w).lastHarness === 'agy' && !agyOk() ? `${mi(MI.warn, 13)}<span>agy was last used here, but ${agyWhy().replace(/^agy /, 'it ')}, so this starts Claude Code. ${agyFix()} to use agy.</span>` : '';
+    const lh = w && !L.dir && projOf(w).lastHarness;
+    $('lNote').innerHTML = !L.picked && lh && lh !== L.harness && !harnOk(lh) ? `${mi(MI.warn, 13)}<span>${hname(lh)} was last used here, but ${harnWhy(lh)}, so this starts ${hname(L.harness)}. ${harnFix(lh)} to use ${hname(lh)}.</span>` : '';
     $('lIcon').innerHTML = mi(MI.chev, 15);
     $('lFoot').innerHTML = `<span class="kh"><kbd>↵</kbd>start and open</span><span class="kh"><kbd>⌃↵</kbd>start in background</span>${canWt ? '<span class="kh"><kbd>⇥</kbd>main / new worktree</span>' : ''}<span class="kh"><kbd>⇧⇥</kbd>agent</span><span class="kh end"><kbd>⌫</kbd>back</span>`;
   }
@@ -75,12 +77,12 @@ function renderLauncher() {
 // what it starts on; its tooltip says why.
 function harnSeg(w) {
   const def = L.dir ? 'claude' : defHarness(w), p = !L.dir && w && projOf(w), used = h => p && p.lastHarness === h;
-  const b = h => { const off = h === 'agy' && !agyOk(); return `<button class="${h === L.harness ? 'on' : ''} ${off ? 'off' : ''}" ${off ? '' : `data-lharn="${h}"`} title="${off ? esc(agyTip()) : hname(h) + (h === def ? (used(h) ? ` · last used in ${esc(p.name)}` : ' · the default') : '')}">${hbHtml(h)}<span>${hname(h)}</span></button>`; };
+  const b = h => { const off = !harnOk(h); return `<button class="${h === L.harness ? 'on' : ''} ${off ? 'off' : ''}" ${off ? '' : `data-lharn="${h}"`} title="${off ? esc(harnTip(h)) : hname(h) + (h === def ? (used(h) ? ` · last used in ${esc(p.name)}` : ' · the default') : '')}">${hbHtml(h)}<span>${hname(h)}</span></button>`; };
   return `<div class="lharn">${HARN.map(b).join('')}</div>`;
 }
 // A blank session's agent, from its form's buttons or ⇧⇥ in the composer; it becomes the project's default.
 function setDraftHarness(s, h) { s.harness = projOf(wtOf(s)).lastHarness = h; s.model = DEFMODEL[h]; renderList(); renderMain(); }
-const cycleHarn = () => { const ok = HARN.filter(h => h !== 'agy' || agyOk()); L.harness = ok[(ok.indexOf(L.harness) + 1) % ok.length]; L.picked = true; };
+const cycleHarn = () => { const ok = HARN.filter(h => harnOk(h)); L.harness = ok[(ok.indexOf(L.harness) + 1) % ok.length]; L.picked = true; };
 function launch(bg) {
   const text = $('lQ').value.trim();
   const term = L.harness === 'term';
@@ -202,7 +204,7 @@ function send(steer) {
   if (S.offline) return toast('Daemon disconnected', 'Sending waits until it reconnects');
   const s = current(), v = $('input').value.trim();
   if (!s || (!v && !S.paste) || wtOf(s).deleted) return;
-  if (s.harness === 'agy' && !agyOk()) return toast('agy is unavailable', agyTip());
+  if (!harnOk(s.harness, profOf(s))) return toast(`${hname(s.harness)} is unavailable`, harnTip(s.harness, profOf(s)));
   projOf(wtOf(s)).temp = false;
   const um = { user: v || 'The text is attached.' }, m = lastMsg(s);
   if (S.paste) um.paste = { lines: S.paste.lines, kb: S.paste.kb };
@@ -271,6 +273,18 @@ function histStep(e) {
 }
 // Removing a project only stops chasm listing it, with its worktrees and history; nothing on disk changes, and
 // opening its directory again brings it back.
+// Moving a project changes the accounts its next agents, shells and automations use. Its sessions so far ran under the
+// old profile's accounts, and their transcripts are in its directories, so they stay listed there.
+function moveProject(p, k) {
+  const from = p.profile, ws = WORKTREES.filter(w => w.project === p.id), ss = SESSIONS.filter(s => ws.includes(wtOf(s)) && !s.draft && !s.profile);
+  ss.forEach(s => { s.profile = from; });
+  p.profile = k;
+  if (S.proj[from] === p.id) S.proj[from] = (PROJECTS.find(x => x.profile === from) || {}).id;
+  const sel = S.sel[from], sw = sel && (sel.startsWith('wt:') ? wtSel(sel) : wtOf(SESSIONS.find(x => x.id === sel)));
+  if (sw && sw.project === p.id) S.sel[from] = null;
+  setProfile(k); S.proj[k] = p.id; S.fopen[p.id] = true; render();
+  toast(`Moved ${p.name} to ${PROFILES[k].label}`, ss.length ? `Its ${ss.length} earlier session${ss.length === 1 ? '' : 's'} stay in ${PROFILES[from].label}, which they ran under` : `Its next agents and shells use ${PROFILES[k].label}'s accounts`);
+}
 function removeProject(p) {
   const k = p.profile; p.profile = null;
   if (S.proj[k] === p.id) S.proj[k] = (PROJECTS.find(x => x.id === S.prevProj && x.profile === k) || PROJECTS.find(x => x.profile === k)).id;

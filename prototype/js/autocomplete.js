@@ -184,7 +184,7 @@ $('input').addEventListener('scroll', () => { $('chl').scrollTop = $('input').sc
 document.addEventListener('mousedown', e => { const r = e.target.closest('[data-acr]'); if (r && S.ac) { e.preventDefault(); S.ac.i = +r.dataset.acr; acAccept(false); } else if (e.target.closest('#acm')) e.preventDefault(); });
 $('input').addEventListener('keydown', e => {
   if (e.key === 'Tab' && e.shiftKey && unsent(current())) {
-    e.preventDefault(); const s = current(), ok = HARN.filter(h => h !== 'agy' || agyOk());
+    e.preventDefault(); const s = current(), ok = HARN.filter(h => harnOk(h));
     return setDraftHarness(s, ok[(ok.indexOf(s.harness) + 1) % ok.length]);
   }
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.altKey) send(e.metaKey || e.ctrlKey); return; }

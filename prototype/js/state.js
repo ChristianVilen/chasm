@@ -1,11 +1,17 @@
 // ---------- state ----------
-const S = { focus: {}, agyBin: 'ok', proj: { work: 'billing', hobby: 'workmux' }, lastSel: {}, winIds: [], pickI: 0, profile: 'work', layout: 'workspace', fopen: {}, model: 'switcher', sel: {}, q: '', filter: 'all', open: { 'gone-all': true }, closedGroups: {}, gone: 'recent', hidx: -1, paste: null, qpick: null, rewind: null, drafts: {}, menu: null, undo: null, find: null, sub: null, rm: null, quiet: {}, procs: null };
+const S = { focus: {}, agyBin: 'ok', proj: { work: 'billing', hobby: 'workmux' }, lastSel: {}, winIds: [], pickI: 0, profile: 'work', layout: 'workspace', fopen: {}, sel: {}, q: '', filter: 'all', open: { 'gone-all': true }, closedGroups: {}, gone: 'recent', hidx: -1, paste: null, qpick: null, rewind: null, drafts: {}, menu: null, undo: null, find: null, sub: null, rm: null, quiet: {}, procs: null };
 PROJECTS.forEach(p => S.open['gone-' + p.id] = true);
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const wtOf = s => WORKTREES.find(w => w.id === s.wt);
 const projOf = w => PROJECTS.find(p => p.id === w.project);
-const profSessions = () => SESSIONS.filter(s => projOf(wtOf(s)).profile === S.profile);
+// A session belongs to the profile whose harness directory holds it, the account it ran under. chasm starts a session
+// in its project's profile, so only a session started outside chasm can differ (`profile`).
+const profOf = s => s.profile || projOf(wtOf(s)).profile;
+const profSessions = () => SESSIONS.filter(s => profOf(s) === S.profile);
+// with one profile, or none configured, nothing names profiles: no switcher, no "All profiles" toggles
+const multi = () => Object.keys(PROFILES).length > 1;
+const pdot = k => `<span class="pdot" style="background:${PROFILES[k].color}" title="${esc(PROFILES[k].label)} profile"></span>`;
 const live = s => s.state !== 'closed';
 const order = { approval: 0, running: 1, idle: 2, closed: 3 };
 const byRecency = (a, b) => (live(a) ? 0 : 1) - (live(b) ? 0 : 1) || a.ago - b.ago;

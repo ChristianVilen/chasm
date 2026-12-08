@@ -1,7 +1,10 @@
 // ---------- data ----------
+// A profile sets the harness directories its agents and shells get; gh's directory is optional, since one gh login
+// can hold an account per host. `agy: false` turns agy off in the profile, as agy has one login for every profile.
+// `missing` names a configured directory that doesn't exist (the Simulate menu sets it).
 const PROFILES = {
-  work: { label: 'Work', color: '#7aa2f7', roots: ['~/work'], env: { CLAUDE_CONFIG_DIR: '~/.claude-work', PI_CODING_AGENT_DIR: '~/.pi-work', GH_CONFIG_DIR: '~/.config/gh-work' } },
-  hobby: { label: 'Hobby', color: '#5cc8dc', roots: ['~/code'], env: { CLAUDE_CONFIG_DIR: '~/.claude', PI_CODING_AGENT_DIR: '~/.pi', GH_CONFIG_DIR: '~/.config/gh' } },
+  work: { label: 'Work', color: '#7aa2f7', roots: ['~/work'], agy: true, env: { CLAUDE_CONFIG_DIR: '~/.claude-work', PI_CODING_AGENT_DIR: '~/.pi-work/agent', CODEX_HOME: '~/.codex-work' } },
+  hobby: { label: 'Hobby', color: '#5cc8dc', roots: ['~/code'], agy: true, env: { CLAUDE_CONFIG_DIR: '~/.claude', PI_CODING_AGENT_DIR: '~/.pi/agent', CODEX_HOME: '~/.codex' } },
 };
 const PROJECTS = [
   { id: 'billing', profile: 'work', name: 'billing-api', path: '~/work/billing-api' },
@@ -255,5 +258,12 @@ let SESSIONS = [
   { id: '0d7e4c92', wt: 'a-main', harness: 'claude', model: 'opus', title: 'Conflict resolution UX for description edits', state: 'closed', ago: 1300, msgs: generic('Propose a conflict resolution UX for description edits', 'A three-pane diff is more than this needs. Showing both variants with a token to pick one keeps the CLI scriptable.') },
   { id: '8e5521fd', wt: 'a-tz', harness: 'claude', model: 'opus', title: 'Recurring tasks ignore --time-zone at DST', state: 'closed', ago: 5200, msgs: generic('Recurring tasks ignore --time-zone at DST boundaries', 'Occurrences were projected in UTC and converted afterwards. They are now computed in the series time zone.') },
   { id: 'bb07e5d3', wt: 'w-zellij', harness: 'claude', model: 'opus', title: 'Status icons not updating under zellij', state: 'closed', ago: 66000, msgs: generic('Status icons are not updating under zellij', 'The pane id was read before the plugin finished loading. Reading it lazily fixes the update.') },
+  { id: '5e93a0c4', wt: 'w-main', profile: 'work', harness: 'claude', model: 'opus', title: 'Check workmux against the monorepo layout', state: 'closed', ago: 2900, origin: 'cli', msgs: generic('Check that workmux handles the monorepo worktree layout we use at work.', 'workmux finds every package worktree; only the post_create hook assumes one root.') },
   { id: '41c09ab2', wt: 'g-main', harness: 'pi', model: 'gpt-5.2', title: 'Post outline: leaving tmux for agents', state: 'closed', ago: 8600, origin: 'cli', msgs: generic('Outline a post about leaving tmux for agent sessions', 'Outline drafted in four sections, opening with the lost-session problem.') },
 ];
+
+// ?oneprofile shows chasm with no profiles configured: everything is in one profile and the switcher is gone
+if (new URLSearchParams(location.search).has('oneprofile')) {
+  delete PROFILES.hobby; PROFILES.work.label = 'Default';
+  PROJECTS.forEach(p => { p.profile = 'work'; }); SESSIONS.forEach(s => { delete s.profile; });
+}

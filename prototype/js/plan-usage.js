@@ -86,19 +86,16 @@ function renderChrome() {
   $('rail').innerHTML = PROJECTS.filter(p => p.profile === S.profile).map(p => { const st = projState(p.id, allP); return `<button class="ritem ${p.id === curProj() ? 'on' : ''}" data-jump="${p.id}" title="${esc(p.name)}${st.needs ? ' · ' + st.needs + ' needs you' : ''}">${initials(p.name)}${st.needs ? '<i class="rb approval"></i>' : st.running ? '<i class="rb running"></i>' : ''}</button>`; }).join('');
   $('projHead').innerHTML = `<span class="pn">${esc(cp.name)}</span><span class="pp">${esc(cp.path)}</span><kbd>⌃J</kbd>`;
   const dot = k => `<span class="pdot" style="background:${PROFILES[k].color}"></span>`;
-  $('profArea').innerHTML = S.model === 'switcher'
-    ? (() => {
-      const of = k => SESSIONS.filter(x => projOf(wtOf(x)).profile === k), needs = k => of(k).filter(x => live(x) && !x.snooze && needsYou(x)).length, lv = k => of(k).filter(live).length;
+  $('profArea').innerHTML = !multi() ? ''
+    : (() => {
+      const of = k => SESSIONS.filter(x => profOf(x) === k), needs = k => of(k).filter(x => live(x) && !x.snooze && needsYou(x)).length, lv = k => of(k).filter(live).length;
       const others = Object.keys(PROFILES).filter(k => k !== S.profile), away = others.reduce((n, k) => n + needs(k), 0);
       return `<button class="profbtn ${S.profMenu ? 'open' : ''}" data-act="profmenu" title="Switch profile">${dot(S.profile)}<span>${PROFILES[S.profile].label}</span>${away ? `<span class="paway" title="${away} waiting in another profile"></span>` : ''}${svg('', 10, '<path d="M2.5 4 5 6.5 7.5 4"/>')}</button>`
-        + (S.profMenu ? `<div class="profmenu">${Object.keys(PROFILES).map((k, i) => { const P = PROFILES[k], n = needs(k), tip = `Projects under ${P.roots.join(', ')}. Agents started there use ${Object.values(P.env).join(', ')}.`;
+        + (S.profMenu ? `<div class="profmenu">${Object.keys(PROFILES).map((k, i) => { const P = PROFILES[k], n = needs(k), tip = `Projects under ${P.roots.join(', ')}. Agents and shells started there use ${Object.entries(P.env).map(([k, v]) => k + '=' + v).join(', ')}${P.agy ? '' : '. agy is off'}.`;
           return `<button class="pmrow ${k === S.profile ? 'on' : ''} ${i === S.profI ? 'kb' : ''}" data-profile="${k}" title="${esc(tip)}">${dot(k)}<span class="pml">${P.label}</span><span class="pme mono">${P.roots.join('  ')}</span>${n ? `<span class="pmn w">${n} need${n === 1 ? 's' : ''} you</span>` : `<span class="pmn">${lv(k)} live</span>`}<span class="pmc">${k === S.profile ? svg('', 10, CHECKS.pass) : ''}</span></button>`; }).join('')}<div class="pmf"><span class="kh"><kbd>⌃P</kbd>next</span><span class="kh"><kbd>↵</kbd>switch</span><span class="kh"><kbd>esc</kbd>close</span></div></div>` : '');
-    })()
-    : `<div class="profbadge">${dot(S.profile)}${PROFILES[S.profile].label}</div>`;
-  $('wtitle').innerHTML = S.model === 'separate' ? `agents --profile ${S.profile} &nbsp;·&nbsp; <span class="link" data-profile="${S.profile === 'work' ? 'hobby' : 'work'}">show the other window</span>` : '';
+    })();
   document.querySelectorAll('#segLayout button').forEach(b => b.classList.toggle('on', b.dataset.layout === S.layout));
   document.querySelectorAll('#segGone button').forEach(b => b.classList.toggle('on', b.dataset.gone === S.gone));
-  document.querySelectorAll('#segModel button').forEach(b => b.classList.toggle('on', b.dataset.model === S.model));
   const n = profSessions().filter(live).length;
   $('status').innerHTML = `<span class="conn ${S.offline ? 'off' : ''}"><span class="ok"></span>${S.offline ? 'Daemon disconnected · reconnecting…' : 'Daemon connected'}</span><span class="sep"></span><span>${n} live</span><span class="sep"></span>${resItem()}<span class="sep"></span>${prStatus()}<span class="sep"></span>${USAGE[S.profile].map((u, j) => `<span class="use" data-use="${j}"><span class="up">${u.p}</span>${meterHtml(u)}</span>`).join('<span class="sep"></span>')}<span class="sp"></span>${autoStatus()}<button data-act="simMenu" title="Simulate a restart, a lost daemon or a reboot">Simulate…</button>`;
 }
@@ -127,8 +124,8 @@ function pruneTemp() {
   }
 }
 // opens with the next profile preselected, so ⌃P then Enter flips between two profiles
-function openProfMenu() { const ks = Object.keys(PROFILES); S.profI = (ks.indexOf(S.profile) + 1) % ks.length; S.profMenu = true; renderChrome(); }
-function goSession(s) { const k = projOf(wtOf(s)).profile; if (k !== S.profile) setProfile(k); S.q = $('q').value = ''; select(s.id); }
+function openProfMenu() { if (!multi()) return; const ks = Object.keys(PROFILES); S.profI = (ks.indexOf(S.profile) + 1) % ks.length; S.profMenu = true; renderChrome(); }
+function goSession(s) { const k = profOf(s); if (k !== S.profile) setProfile(k); S.q = $('q').value = ''; select(s.id); }
 function nextAttention() {
   const list = SESSIONS.filter(s => live(s) && !s.draft && !s.snooze && attnRank(s) < 2).sort((a, b) => attnRank(a) - attnRank(b) || a.ago - b.ago);
   if (!list.length) return toast('Nothing needs you', 'No agent is waiting, failed, limited or finished unread');
