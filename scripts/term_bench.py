@@ -64,13 +64,13 @@ def log(msg: str) -> None:
 
 def build() -> None:
     subprocess.run(
-        ["cargo", "build", "-j", "2", "--profile", "perf", "-p", "chasm-shim",
+        ["cargo", "build", "--profile", "perf", "-p", "chasm-shim",
          "-p", "chasm-client", "--example", "term_bench"],
         cwd=ROOT, check=True,
     )
     # The example runs the shim binary next to it.
     subprocess.run(
-        ["cargo", "build", "-j", "2", "--profile", "perf", "-p", "chasm-shim", "--bins"],
+        ["cargo", "build", "--profile", "perf", "-p", "chasm-shim", "--bins"],
         cwd=ROOT, check=True,
     )
 

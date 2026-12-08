@@ -48,7 +48,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The binaries are copied from here, wherever Cargo is configured to build.
 export CARGO_TARGET_DIR="$root/target"
 debug="$CARGO_TARGET_DIR/debug"
-cargo_build() { cargo build -j 2 --manifest-path "$root/Cargo.toml" "$@"; }
+cargo_build() { cargo build --manifest-path "$root/Cargo.toml" "$@"; }
 
 if $build; then
   # Separate invocations keep gpui's features from unifying into chasmd.

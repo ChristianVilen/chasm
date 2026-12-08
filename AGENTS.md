@@ -27,20 +27,20 @@ explicitly asked:
   `chasm-ui`).
 - `just check` is the phase gate: run it before committing and after a
   rebase or merge that changed code. It runs the cheap read-only checks
-  first, and builds clippy and tests only once those pass. It doesn't
-  check formatting. It lints every default member but runs only the tests
-  of the packages this checkout changes against `main`
+  beside clippy and the tests, and the first check to fail stops the rest.
+  It doesn't check formatting. It lints every default member but runs only
+  the tests of the packages this checkout changes against `main`
   (`scripts/changed-packages`); a change to Cargo.toml, Cargo.lock,
   `.config/` or `vendor/` runs them all. Packages that merely depend on a
   changed one aren't tested, so a break there can surface later; that's an
-  accepted trade. `just check-all` runs every test. `just check` never
-  builds gpui; it also fails if a default member gains a gpui dependency or
-  a non-GPUI crate is missing from `default-members`
-  (`scripts/check-no-gpui`). Keep GPUI code in crates outside
-  `default-members` and list them in that script.
+  accepted trade. `just check-all` runs every test. `just check` doesn't
+  build gpui: it fails within seconds, stopping clippy and the tests, if a
+  default member gains a gpui dependency or a non-GPUI crate is missing
+  from `default-members` (`scripts/check-no-gpui`). Keep GPUI code in
+  crates outside `default-members` and list them in that script.
 - While iterating, use `just check-pkg <package>...` (clippy and all tests of
   those packages), or narrower, one test target:
-  `scripts/nextest --build-jobs 2 --target-dir target/test -p chasm-core --lib`
+  `scripts/nextest --target-dir target/test -p chasm-core --lib`
   (or `--test <name>`). A bare name filter still builds every test target.
 - `scripts/nextest` is `cargo nextest run` that builds first and then runs
   the tests in one of 3 machine-wide test slots (`CHASM_TEST_SLOTS`), so
@@ -48,8 +48,12 @@ explicitly asked:
   other. The gates and `just check-pkg` use it; a run waiting for a slot
   says which worktrees hold them.
 - Clippy and tests use their own target directories (`target/clippy`,
-  `target/test`); pass the same `--target-dir` when running them by hand so
-  they reuse `just check`'s builds.
+  `target/test`). Run them by hand through `scripts/clippy` and
+  `scripts/nextest --target-dir target/test`, which reuse `just check`'s
+  builds: both pin chasm-build's build ID, which otherwise changes with
+  every source edit and rebuilds chasm-shim, chasmd, Chasm and their tests.
+- Builds aren't given `-j`: mbx's scheduler already shares the machine's
+  cores between every checkout's builds.
 - After changing scripts or hooks, run `just shellcheck`.
 - Skip tests for trivial edits with no logic change.
 - Don't rerun after commit, rebase or merge unless relevant code changed; read

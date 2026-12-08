@@ -86,7 +86,7 @@ export CHASM_BUILD_SEQ
 
 if $build; then
   cargo_build() {
-    cargo build --release --locked -j 2 --manifest-path "$root/Cargo.toml" "$@"
+    cargo build --release --locked --manifest-path "$root/Cargo.toml" "$@"
   }
   # Separate invocations keep gpui's features from unifying into chasmd.
   cargo_build -p chasm -p chasm-daemon -p chasm-shim

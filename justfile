@@ -5,16 +5,14 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Formatting is left to the pre-commit hook; cheap checks run first.
+# Formatting is left to the pre-commit hook.
 # Lint the default members and test the packages this checkout changes
 check:
-    @checkle run readonly
-    @checkle run build
+    @checkle run check
 
 # Lint the default members and run all of their tests
 check-all:
-    @checkle run readonly
-    @checkle run build-all
+    @checkle run check-all
 
 # Lint and test only the given packages, reusing `just check`'s builds
 check-pkg +packages:
@@ -22,9 +20,9 @@ check-pkg +packages:
     set -euo pipefail
     packages=()
     for package in "$@"; do packages+=(-p "$package"); done
-    cargo clippy -j 2 --target-dir target/clippy --all-targets --locked \
-      "${packages[@]}" -- -D warnings -D clippy::all
-    scripts/nextest --build-jobs 2 --target-dir target/test --all-targets \
+    scripts/clippy --all-targets --locked "${packages[@]}" \
+      -- -D warnings -D clippy::all
+    scripts/nextest --target-dir target/test --all-targets \
       --locked --no-fail-fast --status-level fail "${packages[@]}"
 
 # Run cheap read-only checks in parallel
@@ -48,8 +46,8 @@ test:
 # CHASM_CHANNEL. chasmd, chasm-shim and chasm are built next to it, where the app
 # finds them.
 dev-app:
-    cargo build -j 2 -p chasm -p chasm-daemon -p chasm-shim
-    env -u CHASM_CHANNEL cargo run -j 2 -p chasm-app
+    cargo build -p chasm -p chasm-daemon -p chasm-shim
+    env -u CHASM_CHANNEL cargo run -p chasm-app
 
 # Build chasm-app into a dev .app bundle for this checkout's channel and open
 # it, so notifications and the Dock badge work
@@ -100,7 +98,7 @@ bench *args:
 # Time a one-letter History browse over a heavy user's index; its wall-clock
 # budget is kept out of `just check`, where parallel load skews it
 bench-history:
-    cargo nextest run --build-jobs 2 --target-dir target/test -p chasm-history --lib \
+    cargo nextest run --target-dir target/test -p chasm-history --lib \
       --locked --run-ignored ignored-only --no-capture -E 'test(a_one_letter_browse_answers_within_50_ms)'
 
 # Soak chasm on a throwaway channel: fake agents, floods, kill -9 of chasmd
@@ -116,6 +114,8 @@ shellcheck:
 install-hooks:
     scripts/install-git-hook-shims
 
+# checkle 0.1.2 and later stop a group's other checks when one fails,
+# which `just check` relies on to fail fast.
 # Install local tools used by quality gates
 install-quality-tools:
     cargo install checkle cargo-machete cargo-nextest

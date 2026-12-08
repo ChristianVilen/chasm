@@ -27,6 +27,15 @@ echo "$@" >> "$DIR/calls"
 cat "$DIR/answer"
 "#;
 
+/// chasmd's pull request schedule runs five times faster: a push is read
+/// after 1s rather than 5s, pending checks every 6s rather than 30s. Refs
+/// are still probed only every 20s, longer than the tests wait.
+const PR_UNIT: (&str, &str) = ("CHASM_TEST_PR_UNIT_MS", "200");
+
+/// Longer than the scaled focus probe: refs not read for this long are
+/// read when a window becomes active.
+const PAST_FOCUS_PROBE: Duration = Duration::from_millis(1200);
+
 fn answer(dir: &Path, number: u64, state: &str, draft: bool, checks: &str) {
     let json = format!(
         r#"{{"data":{{"r0":{{"b0":{{"nodes":[{{"number":{number},"url":"https://github.com/acme/widget/pull/{number}","state":"{state}","isDraft":{draft},"reviewDecision":null,"headRepository":{{"nameWithOwner":"acme/widget"}},"statusCheckRollup":{{"state":"{checks}"}}}}]}}}}}}}}"#
@@ -117,7 +126,7 @@ fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
     answer(stub.path(), 7, "OPEN", false, "SUCCESS");
     let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
-    let mut live = Live::with_vars(&[], &[(GH_BIN_ENV, gh)]);
+    let mut live = Live::with_vars(&[], &[(GH_BIN_ENV, gh), PR_UNIT]);
 
     let repo = live.env.home.path().join("repo");
     fs::create_dir(&repo).unwrap();
@@ -155,7 +164,7 @@ fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
     assert!(calls.contains("-f b0=feature") && calls.contains("-f o0=acme"));
 
     // A push moves the tracking ref: noticed when a window becomes active,
-    // once the refs weren't read for a few seconds.
+    // once the refs weren't read for a few (scaled) seconds.
     answer(stub.path(), 7, "OPEN", true, "PENDING");
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "y"]);
     let pushed = git(&repo, &["rev-parse", "HEAD"]);
@@ -163,7 +172,7 @@ fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
         &repo,
         &["update-ref", "refs/remotes/origin/feature", &pushed],
     );
-    std::thread::sleep(Duration::from_secs(5));
+    std::thread::sleep(PAST_FOCUS_PROBE);
     index.client.focused();
     let row = index.wait("the draft after the push", |w| {
         w.pr.as_ref().is_some_and(|p| p.state == PrState::Draft)
@@ -181,7 +190,7 @@ fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
         w.pr.as_ref().is_some_and(|p| p.state == PrState::Draft)
     });
 
-    // Pending checks are read again within 30 seconds, signed out.
+    // Pending checks are read again within 30 (scaled) seconds, signed out.
     fs::write(stub.path().join("signed-out"), "").unwrap();
     index.wait("no pull request when signed out", |w| w.pr.is_none());
 }
@@ -293,7 +302,11 @@ fn a_worktree_is_removed_when_its_pull_request_merges() {
     let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
     let live = Live::with_config(
         &[],
-        &[(GH_BIN_ENV, gh), ("CHASM_TEST_MERGE_REMOVAL_UNIT_MS", "100")],
+        &[
+            (GH_BIN_ENV, gh),
+            PR_UNIT,
+            ("CHASM_TEST_MERGE_REMOVAL_UNIT_MS", "100"),
+        ],
         "worktree:\n  remove_on_merge: [repo]\n",
     );
 
@@ -346,7 +359,7 @@ fn a_worktree_is_removed_when_its_pull_request_merges() {
     // Pushed and merged: read again when a window becomes active.
     pull("MERGED");
     git(&repo, &["update-ref", "refs/remotes/origin/feature", &head]);
-    std::thread::sleep(Duration::from_secs(5));
+    std::thread::sleep(PAST_FOCUS_PROBE);
     index.client.focused();
     index.wait("the merged pull request", |w| {
         w.pr.as_ref().is_some_and(|p| p.state == PrState::Merged)

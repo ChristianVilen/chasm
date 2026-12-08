@@ -1092,9 +1092,9 @@ case "$command" in
     mkdir -p "${args[0]}"
     out="$(cd "${args[0]}" && pwd -P)"
     if $build; then
-      cargo build -j 2 --manifest-path "$root/Cargo.toml" \
+      cargo build --manifest-path "$root/Cargo.toml" \
         -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc -p chasm-codex -p chasm-pi
-      cargo build -j 2 --manifest-path "$root/Cargo.toml" -p chasm-app --features demo-capture
+      cargo build --manifest-path "$root/Cargo.toml" -p chasm-app --features demo-capture
     fi
     state="$(mktemp -d /tmp/chasm-shoot.XXXXXX)"
     state="$(cd "$state" && pwd -P)"
@@ -1143,13 +1143,13 @@ if [[ "$command" == run ]]; then
   if $build; then
     # Two builds: one with chasm-app would unify the GPUI graph's dependency
     # features into chasmd's.
-    cargo build -j 2 --manifest-path "$root/Cargo.toml" \
+    cargo build --manifest-path "$root/Cargo.toml" \
       -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc -p chasm-codex -p chasm-pi
     # Controlled, with offscreen shots (`shot`); otherwise as `just dev-app`
     # builds it.
     features=()
     ! $control || features=(--features demo-capture)
-    $headless || cargo build -j 2 --manifest-path "$root/Cargo.toml" -p chasm-app "${features[@]}"
+    $headless || cargo build --manifest-path "$root/Cargo.toml" -p chasm-app "${features[@]}"
   fi
 
   # Agents' records hold their environment.

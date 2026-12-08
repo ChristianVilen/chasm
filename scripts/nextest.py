@@ -204,8 +204,24 @@ def prune(dir: Path, name: str, keep: int = 3, min_age: float = 3600) -> None:
             path.unlink(missing_ok=True)
 
 
+def pin_build_id() -> None:
+    """Pins chasm-build's build ID and sequence, unless the caller set them.
+
+    Unpinned, they hash every crate's sources and the build's time, so an
+    edit to any crate rebuilds every crate that depends on chasm-build (the
+    shim, chasmd, chasm and their tests) and misses the build cache shared
+    with other checkouts. Tests only compare the IDs of binaries from one
+    build, which agree either way. The sequence must stay above 0: tests
+    send 0 as an older build's.
+    """
+    for var, value in (("CHASM_BUILD_ID", "check"), ("CHASM_BUILD_SEQ", "1")):
+        if not os.environ.get(var):
+            os.environ[var] = value
+
+
 def main() -> int:
     args = sys.argv[1:]
+    pin_build_id()
     slots = int(os.environ.get("CHASM_TEST_SLOTS") or "3")
     before_dashdash = args[: args.index("--")] if "--" in args else args
     if {"-h", "--help", "--no-run"} & set(before_dashdash):

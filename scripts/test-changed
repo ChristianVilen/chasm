@@ -30,6 +30,6 @@ if [[ $changed != all ]]; then
 fi
 
 echo "test-changed: testing ${changed//$'\n'/ }" >&2
-exec scripts/nextest --build-jobs 2 \
+exec scripts/nextest \
   --target-dir target/test --all-targets --locked --no-fail-fast \
   --status-level fail "${args[@]}" "$@"

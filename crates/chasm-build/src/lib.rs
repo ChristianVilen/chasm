@@ -71,4 +71,17 @@ mod tests {
         assert_ne!(hash(a.path()), hash(other.path()));
         assert_eq!(hash(a.path()), hash(retested.path()), "tests aren't inputs");
     }
+
+    /// The build script hashes this workspace when the build ID isn't
+    /// given, which the checks' builds always give it.
+    #[test]
+    fn this_workspace_hashes() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap();
+        let found = inputs(workspace).unwrap();
+        assert!(found.contains(&workspace.join("crates/chasm-build/src")));
+        source_hash(workspace, &found).unwrap();
+    }
 }

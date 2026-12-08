@@ -30,7 +30,7 @@ command = ["scripts/test-chasm-file-picker"]
 [[check]]
 name = "clippy"
 mode = "cargo"
-command = ["cargo", "clippy", "-j", "2", "--message-format=json", "--target-dir", "target/clippy", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+command = ["scripts/clippy", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
 # Tests only the packages this checkout changes; see scripts/test-changed.
 [[check]]
@@ -45,32 +45,30 @@ command = ["scripts/test-changed"]
 [[check]]
 name = "test-all"
 mode = "nextest"
-command = ["scripts/nextest", "--build-jobs", "2", "--target-dir", "target/test", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+command = ["scripts/nextest", "--target-dir", "target/test", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
 [[check]]
 name = "test-app"
 mode = "nextest"
-command = ["scripts/nextest", "--build-jobs", "2", "--target-dir", "target/test", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+command = ["scripts/nextest", "--target-dir", "target/test", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
 [[check]]
 name = "clippy-app"
 mode = "cargo"
-command = ["cargo", "clippy", "-j", "2", "--message-format=json", "--target-dir", "target/clippy", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+command = ["scripts/clippy", "--message-format=json", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
-# `just check` runs this group, then "build" only if this group passed: a
-# gpui dependency or an unused one fails in seconds, before clippy and
-# tests start building. Formatting is left to the pre-commit hook.
+# `just check` runs the read-only checks beside clippy and the tests. The
+# first check to fail stops the others (checkle 0.1.2 or later), so a gpui
+# dependency or an unused one fails in seconds and stops clippy and the
+# tests a few seconds into building, long before gpui would be built.
+# Formatting is left to the pre-commit hook.
 [[group]]
-name = "readonly"
-checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "cargo-machete"]
-
-[[group]]
-name = "build"
-checks = ["clippy", "test"]
+name = "check"
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "cargo-machete", "clippy", "test"]
 
 [[group]]
-name = "build-all"
-checks = ["clippy", "test-all"]
+name = "check-all"
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "cargo-machete", "clippy", "test-all"]
 
 [[group]]
 name = "fast-readonly"

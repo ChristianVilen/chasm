@@ -854,15 +854,10 @@ fn run(case: Case) -> Option<Made> {
     None
 }
 
-// The real configs' shapes, each over the real global config.
-
-#[test]
-fn real_all_comments() {
-    run(Case::new(
-        "all-comments",
-        &fixture("all-comments.workmux.yaml"),
-    ));
-}
+// The real configs' shapes, each over the real global config. Those that
+// give a headless add nothing the other cases don't (only panes, comments
+// or plain symlinks) are left to lifecycle's
+// real_config_shapes_parse_and_merge.
 
 #[test]
 fn real_copy_and_hook() {
@@ -935,27 +930,11 @@ fn real_nested_copy() {
 }
 
 #[test]
-fn real_panes_and_symlinks() {
-    run(Case::new(
-        "panes-and-symlinks",
-        &fixture("panes-and-symlinks.workmux.yaml"),
-    ));
-}
-
-#[test]
 fn real_small_hooks() {
     run(Case {
         remove: Some(true),
         ..Case::new("small-hooks", &fixture("small-hooks.workmux.yaml"))
     });
-}
-
-#[test]
-fn real_three_panes() {
-    run(Case::new(
-        "three-panes",
-        &fixture("three-panes.workmux.yaml"),
-    ));
 }
 
 // Config lookup and merging.

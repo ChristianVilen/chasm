@@ -54,6 +54,23 @@ const PUSH_DELAY: Duration = Duration::from_secs(5);
 const FOCUS_STALE: Duration = Duration::from_secs(60);
 /// A window becoming active reads refs not read for this long.
 const FOCUS_PROBE: Duration = Duration::from_secs(5);
+
+/// `d` in the schedule's time: as given, unless `CHASM_TEST_PR_UNIT_MS`
+/// sets how many milliseconds stand for its second, so that tests wait out
+/// the push delay, the focus probe, the intervals and the retries sooner.
+/// Refs are still read every [`PROBE`], so a test can tell a focus from a
+/// probe.
+fn scaled(d: Duration) -> Duration {
+    static UNIT_MS: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let unit = UNIT_MS.get_or_init(|| {
+        std::env::var("CHASM_TEST_PR_UNIT_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .filter(|&ms| ms > 0)
+    });
+    unit.map_or(d, |ms| d * ms / 1000)
+}
+
 /// How long no lookup runs once `gh` is missing or not signed in.
 const PAUSE: Duration = Duration::from_secs(10 * 60);
 const FIRST_RETRY: Duration = Duration::from_secs(60);
@@ -64,7 +81,7 @@ const FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
 /// The first interval and the cap of a lookup that found `pr`.
 fn intervals(pr: Option<&PullRequest>) -> (Duration, Duration) {
     let min = |m: u64| Duration::from_secs(m * 60);
-    match pr {
+    let (first, cap) = match pr {
         Some(pr) if matches!(pr.state, PrState::Open | PrState::Draft) => {
             if pr.checks == Some(Checks::Pending) {
                 (Duration::from_secs(30), Duration::from_secs(30))
@@ -73,7 +90,8 @@ fn intervals(pr: Option<&PullRequest>) -> (Duration, Duration) {
             }
         }
         _ => (min(10), min(60)),
-    }
+    };
+    (scaled(first), scaled(cap))
 }
 
 /// When each lookup is read next, and its last answer.
@@ -192,8 +210,8 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
     pub fn failed(&mut self, key: &K, now: Instant) {
         if let Some(e) = self.entries.get_mut(key) {
             e.failures += 1;
-            let backoff = FIRST_RETRY.saturating_mul(1 << (e.failures - 1).min(10));
-            e.due = now + backoff.min(MAX_RETRY);
+            let backoff = scaled(FIRST_RETRY).saturating_mul(1 << (e.failures - 1).min(10));
+            e.due = now + backoff.min(scaled(MAX_RETRY));
             e.tried = Some(now);
         }
     }
@@ -211,8 +229,8 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
     pub fn pushed(&mut self, key: &K, now: Instant) {
         if let Some(e) = self.entries.get_mut(key) {
             e.interval = intervals(e.known.as_ref().and_then(Option::as_ref)).0;
-            e.due = e.due.min(now + PUSH_DELAY);
-            e.hold = Some(now + PUSH_DELAY);
+            e.due = e.due.min(now + scaled(PUSH_DELAY));
+            e.hold = Some(now + scaled(PUSH_DELAY));
         }
     }
 
@@ -356,7 +374,9 @@ impl Worker {
                 let ids: Vec<ProjectId> = self
                     .projects
                     .iter()
-                    .filter(|(_, p)| p.on_github && now.duration_since(p.probed) >= FOCUS_PROBE)
+                    .filter(|(_, p)| {
+                        p.on_github && now.duration_since(p.probed) >= scaled(FOCUS_PROBE)
+                    })
                     .map(|(id, _)| id.clone())
                     .collect();
                 for id in ids {

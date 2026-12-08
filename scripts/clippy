@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Usage: scripts/clippy [CARGO_CLIPPY_ARG]... [-- CLIPPY_ARG...]
+#
+# `cargo clippy` into target/clippy, with chasm-build's build ID and
+# sequence pinned (see scripts/nextest.py). Without the pin, editing any
+# crate's sources changes the ID and re-checks every crate that depends on
+# chasm-build, chasm-daemon and its tests among them; clippy never runs the
+# binaries, so their ID doesn't matter.
+set -euo pipefail
+export CHASM_BUILD_ID=${CHASM_BUILD_ID:-check} CHASM_BUILD_SEQ=${CHASM_BUILD_SEQ:-1}
+# An environment variable, so that a `--target-dir` argument still wins.
+CARGO_TARGET_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/clippy"
+export CARGO_TARGET_DIR
+exec cargo clippy "$@"

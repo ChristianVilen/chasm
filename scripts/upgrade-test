@@ -216,7 +216,7 @@ cargo_build() {
   local src=$1 seq=$2
   shift 2
   CHASM_BUILD_ID="upgrade-test-$seq" CHASM_BUILD_SEQ=$seq CARGO_TARGET_DIR="$target/$seq" \
-    cargo build --locked -j 2 --manifest-path "$src/Cargo.toml" "$@"
+    cargo build --locked --manifest-path "$src/Cargo.toml" "$@"
 }
 # Copies build $1's binaries into directory $2.
 stage() {

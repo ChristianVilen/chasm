@@ -23,7 +23,7 @@ if [[ -n "${!var:-}" ]]; then
 fi
 
 dir=target/fixtures
-exe="$(cargo build -j 2 --locked --message-format=json-render-diagnostics \
+exe="$(cargo build --locked --message-format=json-render-diagnostics \
   --bin "$bin" --manifest-path "crates/$package/Cargo.toml" --target-dir "$dir" |
   jq -r --arg bin "$bin" \
     'select(.reason == "compiler-artifact" and .target.name == $bin) | .executable')"

@@ -3576,10 +3576,10 @@ def main():
     if opts.build:
         pkgs = ["-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc",
                 "-p", "chasm-codex"]
-        subprocess.run(["cargo", "build", "-j", "2", "--manifest-path",
+        subprocess.run(["cargo", "build", "--manifest-path",
                         str(ROOT / "Cargo.toml"), *pkgs], check=True)
         if opts.app:
-            subprocess.run(["cargo", "build", "-j", "2", "--manifest-path",
+            subprocess.run(["cargo", "build", "--manifest-path",
                             str(ROOT / "Cargo.toml"), "-p", "chasm-app"], check=True)
     os.umask(0o077)
     work = Path(subprocess.run(["mktemp", "-d", "/tmp/chasm-soak.XXXXXX"], check=True,

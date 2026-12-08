@@ -181,7 +181,7 @@ class Env:
 def build(profile: str, app: bool = True) -> None:
     # Two builds, as scripts/demo-app does: one with chasm-app would unify
     # the GPUI graph's dependency features into chasmd's.
-    cargo = ["cargo", "build", "-j", "2", "--profile", profile]
+    cargo = ["cargo", "build", "--profile", profile]
     subprocess.run(
         [*cargo, "-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc"],
         cwd=ROOT, check=True,
