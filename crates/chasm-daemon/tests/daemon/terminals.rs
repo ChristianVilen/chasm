@@ -1673,12 +1673,9 @@ fn a_shell_placed_before_a_crash_fails_visibly_in_its_pane() {
     // `failed_starts_are_visible_and_survive_restarts`.)
     let mut fx = Fixture::new();
     let stalled = fx.live.fake.path().join("stalled-shim");
-    fs::write(&stalled, "#!/bin/sh\nexec sleep 2\n").unwrap();
-    fs::set_permissions(
-        &stalled,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    // Shared, so its first run isn't held up being assessed and it is
+    // gone within the wait below.
+    support::live::link_script(&stalled, "#!/bin/sh\nexec sleep 2\n");
     let stalled: &'static str = Box::leak(stalled.to_str().unwrap().to_owned().into_boxed_str());
     fx.live.vars.push(("CHASM_SHIM_BIN", stalled));
     fx.live.kill9();
