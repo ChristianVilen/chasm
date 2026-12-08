@@ -358,7 +358,7 @@ pub mod font {
 /// at a size, on the same line.
 pub mod ty {
     use super::r;
-    use gpui::{Rems, Styled};
+    use gpui::{App, Rems, Styled, px};
 
     /// Which family a role's text is in.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -434,6 +434,39 @@ pub mod ty {
             Self {
                 face: Face::Code,
                 ..self.mono()
+            }
+        }
+
+        /// How far text of this role, in a box centred on a line beside
+        /// text of `base`, moves down to share its baseline.
+        pub fn drop_beside(self, base: Type, cx: &App) -> Rems {
+            Rems(base.baseline(cx).0 - self.baseline(cx).0)
+        }
+
+        /// How far the role's baseline sits below the middle of its line.
+        fn baseline(self, cx: &App) -> Rems {
+            // A line centres the text's ascent and descent in it. Metrics
+            // scale with the size, so at 1px they are in ems; the descent
+            // may come signed as a distance down.
+            let text = cx.text_system();
+            let id = text.resolve_font(&self.font());
+            let (ascent, descent) = (text.ascent(id, px(1.)), text.descent(id, px(1.)).abs());
+            Rems(self.size.0 * f32::from(ascent - descent) / 2.)
+        }
+
+        /// How far the middle of the role's lowercase letters sits below
+        /// the middle of its line: where an icon beside them centres, as
+        /// a box centred on the line moved down by this.
+        pub fn x_middle(self, cx: &App) -> Rems {
+            let text = cx.text_system();
+            let x_height = text.x_height(text.resolve_font(&self.font()), px(1.));
+            Rems(self.baseline(cx).0 - self.size.0 * f32::from(x_height) / 2.)
+        }
+
+        fn font(self) -> gpui::Font {
+            gpui::Font {
+                features: self.features(),
+                ..gpui::font(self.family())
             }
         }
     }

@@ -1090,9 +1090,13 @@ impl HistoryBrowser {
                             .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .when(!place.is_empty(), |d| {
+                                let mono = style::ty::CAPTION.mono();
+                                let drop = mono.drop_beside(style::ty::CAPTION, cx);
                                 d.child(
                                     line(div())
-                                        .ty(style::ty::CAPTION.mono())
+                                        .relative()
+                                        .top(drop)
+                                        .ty(mono)
                                         .child(SharedString::from(place)),
                                 )
                             })
@@ -1535,9 +1539,13 @@ impl HistoryBrowser {
                             .child(harness_name(hit.harness)),
                     )
                     .when(!place.is_empty(), |d| {
+                        let mono = style::ty::CAPTION.mono();
+                        let drop = mono.drop_beside(style::ty::LABEL, cx);
                         d.child("·").child(
                             div()
-                                .ty(style::ty::CAPTION.mono())
+                                .relative()
+                                .top(drop)
+                                .ty(mono)
                                 .child(SharedString::from(place)),
                         )
                     })

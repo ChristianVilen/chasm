@@ -1136,6 +1136,12 @@ impl Shell {
         // The place gives way first in a narrow pane. In a worktree, it
         // opens the worktree's menu.
         let worktree = agent.and_then(|a| a.worktree.clone());
+        // The project is in the row's LABEL, the branch in mono: the
+        // branch shares the project's baseline, the chevron centres on its
+        // lowercase letters.
+        let (row, branch) = (style::ty::LABEL, style::ty::CAPTION.mono());
+        let branch_drop = branch.drop_beside(row, cx);
+        let chevron_drop = row.x_middle(cx);
         let place = agent
             .and_then(|a| self.model.place(a))
             .map(|(project, at)| {
@@ -1151,15 +1157,25 @@ impl Shell {
                             .flex_none()
                             .child(SharedString::from(project.to_owned())),
                     )
-                    .child(div().flex_none().mx(-style::space::S2).child(
-                        icon(Icon::ChevronRight, style::icon::I10).text_color(style::faint()),
-                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .mx(-style::space::S2)
+                            .relative()
+                            .top(chevron_drop)
+                            .child(
+                                icon(Icon::ChevronRight, style::icon::I10)
+                                    .text_color(style::faint()),
+                            ),
+                    )
                     .child(
                         div()
                             .min_w_0()
                             .overflow_hidden()
                             .text_ellipsis()
-                            .ty(style::ty::CAPTION.mono())
+                            .relative()
+                            .top(branch_drop)
+                            .ty(branch)
                             .text_color(style::soft())
                             .child(SharedString::from(at)),
                     )
