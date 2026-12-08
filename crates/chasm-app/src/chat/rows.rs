@@ -175,60 +175,22 @@ impl ChatView {
                 attachments,
                 source,
                 action,
-            } => {
-                // A prompt Chasm sent to the main conversation can be
-                // rewound to, by a harness that rewinds, from the chat that
-                // takes input. Elsewhere it keeps the action's room, so a
-                // chat's rows are as tall whichever pane has focus.
-                let rewindable = action.is_some()
-                    && self.harness().caps().rewind
-                    && item.status == ItemStatus::Complete
-                    && item.scope == (ScopeId::Main {});
-                let rewind = match (rewindable, self.mode) {
-                    (false, _) => Rewind::None,
-                    (true, super::Mode::Active) => Rewind::To(item.id.clone()),
-                    (true, _) => Rewind::Room,
-                };
-                let sender = source.as_ref().map(|source| match source {
-                    chasm_model::PromptSource::Agent { session } => Sender::Agent(*session),
-                    chasm_model::PromptSource::Chasm { reason } => Sender::Chasm(reason.clone()),
-                });
-                self.user(key, text, attachments, sender, rewind, open, ix, cx)
-            }
+            } => self.render_user_message(
+                key,
+                item,
+                action.is_some(),
+                source.as_ref(),
+                text,
+                attachments,
+                open,
+                ix,
+                cx,
+            ),
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
                 self.text_part(item, text, 0, ix, &me)
             }
-            ItemBody::Reasoning { text } => {
-                let streaming = item.status == ItemStatus::Streaming;
-                let text = text.trim();
-                // A thought still being had shows a shimmering label by its
-                // icon in place of the chevron; a click folds it once it has
-                // text to show.
-                let header = if streaming {
-                    fold_row(icon(Icon::Brain, style::icon::I12).text_color(style::faint()))
-                        .child(ui::shimmer("Thinking…"))
-                } else {
-                    fold_row(ui::chevron(open, style::icon::I12)).child(div().child("Thought"))
-                };
-                let mut col = div().flex().flex_col();
-                col = if text.is_empty() {
-                    col.child(header)
-                } else {
-                    col.child(foldable(header, cx.listener(toggle(key))))
-                };
-                if open && !text.is_empty() {
-                    col = col.child(
-                        div()
-                            .pl(style::r(22.))
-                            .pt(style::r(2.))
-                            .ty(style::ty::LABEL)
-                            .text_color(style::faint())
-                            .child(plain(text.to_owned()).selectable(Some(self.select_at(ix, 0)))),
-                    );
-                }
-                col.into_any_element()
-            }
+            ItemBody::Reasoning { text } => self.render_reasoning(key, item, text, open, ix, cx),
             ItemBody::ToolCall { .. } => {
                 match super::heartbeats::wake_up_set(&item.body)
                     .and_then(|id| self.wake_up_row(id, cx))
@@ -239,153 +201,9 @@ impl ChatView {
             }
             ItemBody::Subagent {
                 task, description, ..
-            } => {
-                let status = subagent_status(item);
-                // A harness that doesn't report a subagent's own items has
-                // no transcript to open.
-                let harness = self.harness();
-                let opens = task.is_some() && harness.caps().subagent_items;
-                let hidden = (!harness.caps().subagent_items).then(|| {
-                    let tip = SharedString::from(format!(
-                        "Chasm doesn't show {} subagent transcripts yet",
-                        harness.as_str()
-                    ));
-                    div()
-                        .id("subagent-hidden")
-                        .flex_none()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
-                        .child(format!("Details not shown for {}", harness.as_str()))
-                });
-                let mut header = div()
-                    .id("subagent")
-                    .group("subagent")
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(style::height::H30)
-                    .px(style::space::S10)
-                    .border_1()
-                    .border_color(style::border())
-                    .rounded(style::radius::R8)
-                    .ty(style::ty::LABEL)
-                    .text_color(style::text2())
-                    .child(icon(Icon::Agent, style::icon::I13).text_color(style::faint()))
-                    .child(chip("agent"))
-                    .child(ellipsis(description.clone()).flex_1())
-                    // At the row's end, as a tool row's summary is.
-                    .child(
-                        div()
-                            .flex_none()
-                            .ty(style::ty::CAPTION)
-                            .text_color(status.color())
-                            .when(opens, |d| d.group_hover("subagent", |s| s.invisible()))
-                            .child(status.element(&item.id)),
-                    )
-                    .children(hidden);
-                if opens {
-                    // Over the status while hovered, so it takes no width.
-                    let action = div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right(style::space::S10)
-                        .flex()
-                        .items_center()
-                        .gap(style::space::S2)
-                        .pl(style::space::S8)
-                        .bg(style::panel())
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::accent())
-                        .invisible()
-                        .group_hover("subagent", |s| s.visible())
-                        .child(if open {
-                            "Close transcript"
-                        } else {
-                            "Open transcript"
-                        })
-                        .when(!open, |d| {
-                            d.child(
-                                icon(Icon::ChevronRight, style::icon::I11)
-                                    .text_color(style::accent()),
-                            )
-                        });
-                    header = header
-                        .child(action)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(style::panel()).border_color(style::edge()))
-                        .on_click(cx.listener(toggle(key)));
-                }
-                header.into_any_element()
-            }
-            ItemBody::TodoList { todos } => {
-                let done = todos
-                    .iter()
-                    .filter(|t| t.status == TodoStatus::Completed)
-                    .count();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .ty(style::ty::LABEL)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(style::space::S9)
-                            .min_h(style::height::H24)
-                            .pl(style::space::S2)
-                            .text_color(style::muted())
-                            .child("Tasks")
-                            .child(
-                                div()
-                                    .ty(style::ty::CAPTION)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if done == todos.len() {
-                                        style::run()
-                                    } else {
-                                        style::faint()
-                                    })
-                                    .child(format!("{done}/{}", todos.len())),
-                            ),
-                    )
-                    .children(todos.iter().map(|t| {
-                        let (glyph, color, glyph_color) = match t.status {
-                            TodoStatus::Completed => (Icon::Check, style::text2(), style::muted()),
-                            TodoStatus::InProgress => (Icon::Dot, style::strong(), style::run()),
-                            TodoStatus::Pending => (Icon::Circle, style::text2(), style::faint()),
-                        };
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .h(style::height::H22)
-                            .pl(style::space::S2)
-                            .text_color(color)
-                            .child(icon(glyph, style::icon::I12).text_color(glyph_color))
-                            .child(ellipsis(t.content.clone()))
-                    }))
-                    .into_any_element()
-            }
-            ItemBody::Plan { markdown } => div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p(style::r(12.))
-                .border_1()
-                .border_color(style::border())
-                .rounded(style::radius::R8)
-                .bg(style::panel())
-                .child(
-                    div()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child("Plan"),
-                )
-                .child(self.markdown(item, markdown, ix))
-                .into_any_element(),
+            } => self.render_subagent(key, item, task.is_some(), description, open, cx),
+            ItemBody::TodoList { todos } => Self::render_todo_list(todos),
+            ItemBody::Plan { markdown } => self.render_plan(item, markdown, ix),
             ItemBody::Request {
                 req,
                 resolution: Some(Resolution::Refused {}),
@@ -399,115 +217,386 @@ impl ChatView {
             } => self.signed_out(&item.id, cx),
             ItemBody::Notice {
                 notice: notice @ Notice::Rewound { rewind, .. },
-            } => {
-                // Only the chat that takes input undoes; another keeps the
-                // button's room, so its rows are as tall whichever pane has
-                // focus.
-                let active = self.mode == super::Mode::Active;
-                let undo = self.undoable(&item.id, cx).then(|| {
-                    let (session, rewind) = (self.session, *rewind);
-                    let button = ui::text_button("undo-rewind", "Undo", true);
-                    if !active {
-                        return button.invisible().into_any_element();
-                    }
-                    button
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.actions.update(cx, |a, cx| {
-                                a.act(
-                                    crate::actions::Busy::Rewind(session),
-                                    chasm_protocol::Action::UndoRewind { session, rewind },
-                                    cx,
-                                )
-                            });
-                        }))
-                        .into_any_element()
-                });
-                notice_row(notice, undo, self.select_at(ix, 0))
-            }
+            } => self.render_rewound(item, notice, *rewind, ix, cx),
             ItemBody::Notice {
                 notice: notice @ Notice::HandedOver { from, .. },
-            } => {
-                let from = *from;
-                let open = ui::text_button("handed-over-from", "Open", true)
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        cx.emit(super::ShowSession(from));
-                    }))
-                    .into_any_element();
-                notice_row(notice, Some(open), self.select_at(ix, 0))
-            }
+            } => self.render_handed_over(notice, *from, ix, cx),
             ItemBody::Notice {
                 notice: notice @ Notice::Published { url, .. },
-            } => {
-                let url = url.clone();
-                let link = ui::text_button("published-open", "Open", true)
-                    .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
-                    .into_any_element();
-                notice_row(notice, Some(link), self.select_at(ix, 0))
-            }
+            } => self.render_published(notice, url, ix),
             ItemBody::Notice {
                 notice:
                     notice @ Notice::Note {
                         detail: Some(detail),
                         ..
                     },
-            } => {
-                let label = if open { "Hide" } else { "Details" };
-                let button = ui::text_button("note-details", label, true)
-                    .on_click(cx.listener(toggle(key)))
-                    .into_any_element();
-                let row = notice_row(notice, Some(button), self.select_at(ix, 0));
-                if !open {
-                    return row;
-                }
+            } => self.render_note(key, notice, detail, open, ix, cx),
+            ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
+            ItemBody::Raw { preview, .. } => self.render_raw(preview, ix),
+        }
+    }
+
+    /// A prompt the user or Chasm sent.
+    #[allow(clippy::too_many_arguments)]
+    fn render_user_message(
+        &mut self,
+        key: &RowKey,
+        item: &Item,
+        has_action: bool,
+        source: Option<&chasm_model::PromptSource>,
+        text: &str,
+        attachments: &[chasm_model::Attachment],
+        open: bool,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // A prompt Chasm sent to the main conversation can be
+        // rewound to, by a harness that rewinds, from the chat that
+        // takes input. Elsewhere it keeps the action's room, so a
+        // chat's rows are as tall whichever pane has focus.
+        let rewindable = has_action
+            && self.harness().caps().rewind
+            && item.status == ItemStatus::Complete
+            && item.scope == (ScopeId::Main {});
+        let rewind = match (rewindable, self.mode) {
+            (false, _) => Rewind::None,
+            (true, super::Mode::Active) => Rewind::To(item.id.clone()),
+            (true, _) => Rewind::Room,
+        };
+        let sender = source.map(|source| match source {
+            chasm_model::PromptSource::Agent { session } => Sender::Agent(*session),
+            chasm_model::PromptSource::Chasm { reason } => Sender::Chasm(reason.clone()),
+        });
+        self.user(key, text, attachments, sender, rewind, open, ix, cx)
+    }
+
+    /// A thought, folded unless opened.
+    fn render_reasoning(
+        &self,
+        key: &RowKey,
+        item: &Item,
+        text: &str,
+        open: bool,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let streaming = item.status == ItemStatus::Streaming;
+        let text = text.trim();
+        // A thought still being had shows a shimmering label by its
+        // icon in place of the chevron; a click folds it once it has
+        // text to show.
+        let header = if streaming {
+            fold_row(icon(Icon::Brain, style::icon::I12).text_color(style::faint()))
+                .child(ui::shimmer("Thinking…"))
+        } else {
+            fold_row(ui::chevron(open, style::icon::I12)).child(div().child("Thought"))
+        };
+        let mut col = div().flex().flex_col();
+        col = if text.is_empty() {
+            col.child(header)
+        } else {
+            col.child(foldable(header, cx.listener(toggle(key))))
+        };
+        if open && !text.is_empty() {
+            col = col.child(
+                div()
+                    .pl(style::r(22.))
+                    .pt(style::r(2.))
+                    .ty(style::ty::LABEL)
+                    .text_color(style::faint())
+                    .child(plain(text.to_owned()).selectable(Some(self.select_at(ix, 0)))),
+            );
+        }
+        col.into_any_element()
+    }
+
+    /// A subagent's header, which opens its transcript where it has one.
+    fn render_subagent(
+        &self,
+        key: &RowKey,
+        item: &Item,
+        has_task: bool,
+        description: &str,
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let status = subagent_status(item);
+        // A harness that doesn't report a subagent's own items has
+        // no transcript to open.
+        let harness = self.harness();
+        let opens = has_task && harness.caps().subagent_items;
+        let hidden = (!harness.caps().subagent_items).then(|| {
+            let tip = SharedString::from(format!(
+                "Chasm doesn't show {} subagent transcripts yet",
+                harness.as_str()
+            ));
+            div()
+                .id("subagent-hidden")
+                .flex_none()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .child(format!("Details not shown for {}", harness.as_str()))
+        });
+        let mut header = div()
+            .id("subagent")
+            .group("subagent")
+            .relative()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(style::height::H30)
+            .px(style::space::S10)
+            .border_1()
+            .border_color(style::border())
+            .rounded(style::radius::R8)
+            .ty(style::ty::LABEL)
+            .text_color(style::text2())
+            .child(icon(Icon::Agent, style::icon::I13).text_color(style::faint()))
+            .child(chip("agent"))
+            .child(ellipsis(description.to_owned()).flex_1())
+            // At the row's end, as a tool row's summary is.
+            .child(
+                div()
+                    .flex_none()
+                    .ty(style::ty::CAPTION)
+                    .text_color(status.color())
+                    .when(opens, |d| d.group_hover("subagent", |s| s.invisible()))
+                    .child(status.element(&item.id)),
+            )
+            .children(hidden);
+        if opens {
+            // Over the status while hovered, so it takes no width.
+            let action = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(style::space::S10)
+                .flex()
+                .items_center()
+                .gap(style::space::S2)
+                .pl(style::space::S8)
+                .bg(style::panel())
+                .ty(style::ty::CAPTION)
+                .text_color(style::accent())
+                .invisible()
+                .group_hover("subagent", |s| s.visible())
+                .child(if open {
+                    "Close transcript"
+                } else {
+                    "Open transcript"
+                })
+                .when(!open, |d| {
+                    d.child(icon(Icon::ChevronRight, style::icon::I11).text_color(style::accent()))
+                });
+            header = header
+                .child(action)
+                .cursor_pointer()
+                .hover(|s| s.bg(style::panel()).border_color(style::edge()))
+                .on_click(cx.listener(toggle(key)));
+        }
+        header.into_any_element()
+    }
+
+    /// The checklist of an agent's tasks.
+    fn render_todo_list(todos: &[chasm_model::Todo]) -> AnyElement {
+        let done = todos
+            .iter()
+            .filter(|t| t.status == TodoStatus::Completed)
+            .count();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .ty(style::ty::LABEL)
+            .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(row)
+                    .items_center()
+                    .gap(style::space::S9)
+                    .min_h(style::height::H24)
+                    .pl(style::space::S2)
+                    .text_color(style::muted())
+                    .child("Tasks")
                     .child(
                         div()
-                            .id("note-detail")
-                            .max_h(px(240.))
-                            .overflow_y_scroll()
-                            .px(style::space::S10)
-                            .py(style::space::S8)
-                            .rounded(style::radius::R8)
-                            .border_1()
-                            .border_color(style::border())
-                            .bg(style::panel())
-                            .ty(style::ty::CAPTION.mono())
-                            .text_color(style::muted())
-                            .child(plain(detail.clone()).selectable(Some(self.select_at(ix, 1)))),
-                    )
-                    .into_any_element()
+                            .ty(style::ty::CAPTION)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if done == todos.len() {
+                                style::run()
+                            } else {
+                                style::faint()
+                            })
+                            .child(format!("{done}/{}", todos.len())),
+                    ),
+            )
+            .children(todos.iter().map(|t| {
+                let (glyph, color, glyph_color) = match t.status {
+                    TodoStatus::Completed => (Icon::Check, style::text2(), style::muted()),
+                    TodoStatus::InProgress => (Icon::Dot, style::strong(), style::run()),
+                    TodoStatus::Pending => (Icon::Circle, style::text2(), style::faint()),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(style::height::H22)
+                    .pl(style::space::S2)
+                    .text_color(color)
+                    .child(icon(glyph, style::icon::I12).text_color(glyph_color))
+                    .child(ellipsis(t.content.clone()))
+            }))
+            .into_any_element()
+    }
+
+    /// A plan the agent proposes.
+    fn render_plan(&mut self, item: &Item, markdown: &str, ix: usize) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(style::r(12.))
+            .border_1()
+            .border_color(style::border())
+            .rounded(style::radius::R8)
+            .bg(style::panel())
+            .child(
+                div()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child("Plan"),
+            )
+            .child(self.markdown(item, markdown, ix))
+            .into_any_element()
+    }
+
+    /// The notice that a conversation was rewound, with its Undo.
+    fn render_rewound(
+        &self,
+        item: &Item,
+        notice: &Notice,
+        rewind: chasm_model::ActionId,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Only the chat that takes input undoes; another keeps the
+        // button's room, so its rows are as tall whichever pane has
+        // focus.
+        let active = self.mode == super::Mode::Active;
+        let undo = self.undoable(&item.id, cx).then(|| {
+            let (session, rewind) = (self.session, rewind);
+            let button = ui::text_button("undo-rewind", "Undo", true);
+            if !active {
+                return button.invisible().into_any_element();
             }
-            ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
-            ItemBody::Raw { preview, .. } => div()
-                .flex()
-                .flex_col()
-                .border_1()
-                .border_dashed()
-                .border_color(style::edge())
-                .rounded(style::radius::R8)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(style::r(28.))
-                        .px(style::r(10.))
-                        .ty(style::ty::LABEL)
-                        .text_color(style::muted())
-                        .child("Unrecognized event"),
-                )
-                .child(
-                    pre(last_lines(preview, 12).1, self.select_at(ix, 0))
-                        .pl(style::r(10.))
-                        .pb(style::r(9.))
-                        .text_color(style::faint()),
-                )
-                .into_any_element(),
+            button
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.actions.update(cx, |a, cx| {
+                        a.act(
+                            crate::actions::Busy::Rewind(session),
+                            chasm_protocol::Action::UndoRewind { session, rewind },
+                            cx,
+                        )
+                    });
+                }))
+                .into_any_element()
+        });
+        notice_row(notice, undo, self.select_at(ix, 0))
+    }
+
+    /// The notice that a conversation was handed over, linking the one it came from.
+    fn render_handed_over(
+        &self,
+        notice: &Notice,
+        from: chasm_model::SessionId,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = ui::text_button("handed-over-from", "Open", true)
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.emit(super::ShowSession(from));
+            }))
+            .into_any_element();
+        notice_row(notice, Some(open), self.select_at(ix, 0))
+    }
+
+    /// The notice that something was published, linking to it.
+    fn render_published(&self, notice: &Notice, url: &str, ix: usize) -> AnyElement {
+        let url = url.to_owned();
+        let link = ui::text_button("published-open", "Open", true)
+            .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
+            .into_any_element();
+        notice_row(notice, Some(link), self.select_at(ix, 0))
+    }
+
+    /// A note with details to show on request.
+    fn render_note(
+        &self,
+        key: &RowKey,
+        notice: &Notice,
+        detail: &str,
+        open: bool,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = if open { "Hide" } else { "Details" };
+        let button = ui::text_button("note-details", label, true)
+            .on_click(cx.listener(toggle(key)))
+            .into_any_element();
+        let row = notice_row(notice, Some(button), self.select_at(ix, 0));
+        if !open {
+            return row;
         }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row)
+            .child(
+                div()
+                    .id("note-detail")
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .px(style::space::S10)
+                    .py(style::space::S8)
+                    .rounded(style::radius::R8)
+                    .border_1()
+                    .border_color(style::border())
+                    .bg(style::panel())
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::muted())
+                    .child(plain(detail.to_owned()).selectable(Some(self.select_at(ix, 1)))),
+            )
+            .into_any_element()
+    }
+
+    /// An event the harness sent that Chasm doesn't recognize.
+    fn render_raw(&self, preview: &str, ix: usize) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_dashed()
+            .border_color(style::edge())
+            .rounded(style::radius::R8)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(style::r(28.))
+                    .px(style::r(10.))
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .child("Unrecognized event"),
+            )
+            .child(
+                pre(last_lines(preview, 12).1, self.select_at(ix, 0))
+                    .pl(style::r(10.))
+                    .pb(style::r(9.))
+                    .text_color(style::faint()),
+            )
+            .into_any_element()
     }
 
     /// The turn the harness refused to start because it is signed out:
