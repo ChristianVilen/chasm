@@ -205,3 +205,32 @@ fn hanging_git_is_killed_and_gives_no_stat() {
         start.elapsed()
     );
 }
+
+#[test]
+fn a_worktree_that_was_never_checked_out_has_no_stat() {
+    let sandbox = Sandbox::new();
+    let (repo, _) = diverged(&sandbox);
+    sandbox.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--no-checkout",
+            "../bare-files",
+            "-b",
+            "bare-files",
+        ],
+    );
+    // Its HEAD's files are absent, not deleted by the branch; a file
+    // written there alone doesn't make it checked out.
+    let path = sandbox.path("bare-files");
+    write(&path.join("c.txt"), "c\n");
+    let catalog = Catalog::load(&sandbox.tools, &repo).unwrap();
+    let at = (catalog.worktrees.iter())
+        .position(|w| w.path.canonicalize().unwrap() == path.canonicalize().unwrap())
+        .unwrap();
+    let stats = catalog.diff_stats(&sandbox.tools, TIMEOUT);
+    assert_eq!(stats[at], None);
+    assert_eq!(stats.iter().filter(|s| s.is_some()).count(), 2);
+}

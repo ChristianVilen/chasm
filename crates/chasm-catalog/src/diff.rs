@@ -6,7 +6,9 @@
 //! worktree's index, and one `git diff <base>` compares that commit with the
 //! worktree. Commits since the base, staged and unstaged edits, and
 //! untracked files count together, and an edit that undoes an earlier one
-//! cancels it. Untracked nested repositories don't count.
+//! cancels it. Untracked nested repositories don't count. A worktree whose
+//! index is empty or missing, never checked out, has no stat: every file
+//! of its HEAD would count as deleted.
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -84,6 +86,11 @@ fn diff_stat(
 ) -> Result<DiffStat, String> {
     let base = base(tools, worktree, main, deadline)?;
     let live = Live::new(tools, &worktree.path, &[], deadline)?;
+    // A checkout that never finished, or was made with `--no-checkout`,
+    // lacks every file of its HEAD; that is no change the branch made.
+    if live.unpopulated {
+        return Err("the worktree isn't checked out".into());
+    }
     let numstat = git(
         tools,
         &worktree.path,
@@ -148,6 +155,8 @@ pub(crate) fn base(
 pub(crate) struct Live {
     scratch: tempfile::TempDir,
     index: std::path::PathBuf,
+    /// The worktree's own index had no entries, or there was none.
+    pub(crate) unpopulated: bool,
 }
 
 impl Live {
@@ -168,14 +177,16 @@ impl Live {
             .prefix("chasm-diff-")
             .tempdir()
             .map_err(|e| e.to_string())?;
-        let live = Self {
+        let mut live = Self {
             index: scratch.path().join("index"),
             scratch,
+            unpopulated: false,
         };
         copy_index(
             Path::new(OsStr::from_bytes(trim_newline(&index))),
             &live.index,
         )?;
+        live.unpopulated = index_entries(&live.index) == Some(0);
         // `git diff` and `git add` take the index lock, `git diff` to refresh
         // stat-only changes even with optional locks off. On a private copy, a
         // killed git can't leave the worktree's index locked. A full index, so
@@ -255,6 +266,19 @@ fn copy_index(from: &Path, to: &Path) -> Result<(), String> {
         Ok(Ok(()))
     };
     copy().map_err(|e| format!("copy {}: {e}", from.display()))?
+}
+
+/// How many entries the index at `path` has: 0 when there is no index,
+/// `None` when it can't be read.
+fn index_entries(path: &Path) -> Option<u32> {
+    use std::io::Read;
+    let mut header = [0u8; 12];
+    match std::fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(0),
+        Err(_) => return None,
+        Ok(mut file) => file.read_exact(&mut header).ok()?,
+    }
+    (&header[..4] == b"DIRC").then(|| u32::from_be_bytes(header[8..12].try_into().unwrap()))
 }
 
 pub(crate) fn trim_newline(bytes: &[u8]) -> &[u8] {
