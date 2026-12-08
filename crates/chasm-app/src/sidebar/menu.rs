@@ -944,7 +944,7 @@ pub(crate) mod tests {
         let group = process_menu(&job(serde_json::json!({"Command": {}}), 3), None, false, 0);
         assert_eq!(
             shown(&group).last().unwrap(),
-            "-Stop pnpm dev and its children (chasmd isn't available)"
+            "-Stop pnpm dev and what it started (chasmd isn't available)"
         );
         let runtime = process_menu(&job(serde_json::json!({"Runtime": {}}), 1), None, true, 0);
         assert!(!runtime.iter().any(|i| i.label.starts_with("Stop")));
