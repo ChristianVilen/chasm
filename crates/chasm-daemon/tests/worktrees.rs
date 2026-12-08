@@ -7,7 +7,6 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -22,7 +21,7 @@ use chasm_protocol::{
     WorktreeFailure, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeRef, WorktreeStage,
 };
 use support::app::App;
-use support::live::Live;
+use support::live::{Live, link_script};
 use support::wait_until;
 
 /// Logs each call, then runs the command with sh.
@@ -97,11 +96,9 @@ impl Fixture {
         let tmp = tempfile::tempdir().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
         let recorder = dir.join("recorder");
-        fs::write(&recorder, RECORDER).unwrap();
-        fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+        link_script(&recorder, RECORDER);
         let namer = dir.join("namer");
-        fs::write(&namer, NAMER).unwrap();
-        fs::set_permissions(&namer, fs::Permissions::from_mode(0o755)).unwrap();
+        link_script(&namer, NAMER);
         fs::write(dir.join("name"), "Fix Login Page\n").unwrap();
         let root = dir.join("repo");
         fs::create_dir(&root).unwrap();

@@ -6,7 +6,6 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -16,7 +15,7 @@ use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_daemon::publish::pr::GH_BIN_ENV;
 use chasm_protocol::{Checks, ClientKind, PrState, Row, Topic, WorktreeRow};
 use support::TIMEOUT;
-use support::live::Live;
+use support::live::{Live, link_script};
 
 /// Logs its arguments and prints `$DIR/answer`, or fails if there is none:
 /// signed out with `$DIR/signed-out`, else offline.
@@ -118,12 +117,10 @@ impl Index {
 fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
     let stub = tempfile::tempdir().unwrap();
     let gh = stub.path().join("gh");
-    fs::write(
+    link_script(
         &gh,
-        format!("#!/bin/sh\nDIR='{}'\n{STUB}", stub.path().display()),
-    )
-    .unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        &format!("#!/bin/sh\nDIR=\"$(dirname \"$0\")\"\n{STUB}"),
+    );
     answer(stub.path(), 7, "OPEN", false, "SUCCESS");
     let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
     let mut live = Live::with_vars(&[], &[(GH_BIN_ENV, gh), PR_UNIT]);
@@ -202,12 +199,10 @@ fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
 fn a_merged_pull_request_at_head_is_merge_evidence() {
     let stub = tempfile::tempdir().unwrap();
     let gh = stub.path().join("gh");
-    fs::write(
+    link_script(
         &gh,
-        format!("#!/bin/sh\nDIR='{}'\n{STUB}", stub.path().display()),
-    )
-    .unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        &format!("#!/bin/sh\nDIR=\"$(dirname \"$0\")\"\n{STUB}"),
+    );
     let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
     let live = Live::with_vars(&[], &[(GH_BIN_ENV, gh)]);
 
@@ -293,12 +288,10 @@ fn a_merged_pull_request_at_head_is_merge_evidence() {
 fn a_worktree_is_removed_when_its_pull_request_merges() {
     let stub = tempfile::tempdir().unwrap();
     let gh = stub.path().join("gh");
-    fs::write(
+    link_script(
         &gh,
-        format!("#!/bin/sh\nDIR='{}'\n{STUB}", stub.path().display()),
-    )
-    .unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+        &format!("#!/bin/sh\nDIR=\"$(dirname \"$0\")\"\n{STUB}"),
+    );
     let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
     let live = Live::with_config(
         &[],
