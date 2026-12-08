@@ -267,9 +267,10 @@ pub(super) fn effort_bars_width(count: usize) -> f32 {
 }
 
 /// Rising bars, one per effort `count` levels, the first `filled` lit
-/// (t3code's effort glyph). Its bars sit on the text's baseline.
-fn effort_bars(count: usize, filled: usize) -> gpui::Div {
-    let max = 10.;
+/// (t3code's effort glyph), standing on the baseline of the pill's text.
+fn effort_bars(count: usize, filled: usize, cx: &gpui::App) -> gpui::Div {
+    let (max, box_h) = (10., 12.);
+    let lift = style::r(box_h / 2.).0 - style::ty::LABEL.baseline(cx).0;
     let step = (max / 2. / count.saturating_sub(1).max(1) as f32)
         .round()
         .max(1.);
@@ -278,8 +279,8 @@ fn effort_bars(count: usize, filled: usize) -> gpui::Div {
         .flex()
         .items_end()
         .gap(style::r(2.))
-        .h(style::r(12.))
-        .pb(style::r(2.))
+        .h(style::r(box_h))
+        .pb(gpui::rems(lift))
         .children((0..count).map(|i| {
             let height = max - (count - 1 - i) as f32 * step;
             div().w(style::r(2.)).h(style::r(height)).bg(if i < filled {
@@ -669,7 +670,7 @@ impl ChatView {
             .collect();
         let pill = Pill {
             setting: Setting::Effort,
-            glyph: (count > 0).then(|| effort_bars(count, level)),
+            glyph: (count > 0).then(|| effort_bars(count, level, cx)),
             described: Some(76.),
             label: text.shown(squeeze, Squeeze::Effort).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
@@ -730,7 +731,11 @@ impl ChatView {
             .children(glyph)
             .child(label)
             .when(!choices.is_empty(), |p| {
-                p.child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
+                p.child(crate::icons::beside_text(
+                    icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()),
+                    style::ty::LABEL,
+                    cx,
+                ))
             })
             .when(enabled, |p| {
                 p.cursor_pointer()

@@ -389,7 +389,7 @@ impl RemoveWorktree {
     fn body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let col = || div().flex().flex_col().gap(style::r(10.));
         match &self.stage {
-            Stage::Checking(_) => checking("Checking for work that exists only here…"),
+            Stage::Checking(_) => checking("Checking for work that exists only here…", cx),
             Stage::Removing(id) => {
                 let step = self.op_row(*id, cx).map_or_else(
                     || "Removing…".to_owned(),
@@ -400,7 +400,7 @@ impl RemoveWorktree {
                         None => "Finishing…".to_owned(),
                     },
                 );
-                checking(&step)
+                checking(&step, cx)
             }
             Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
             Stage::Failed(_, failure) => {
@@ -770,7 +770,7 @@ pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-pub(crate) fn checking(what: &str) -> gpui::AnyElement {
+pub(crate) fn checking(what: &str, cx: &gpui::App) -> gpui::AnyElement {
     div()
         .h(style::r(36.))
         .flex()
@@ -778,10 +778,10 @@ pub(crate) fn checking(what: &str) -> gpui::AnyElement {
         .gap(style::r(9.))
         .ty(style::ty::LABEL)
         .text_color(style::muted())
-        .child(crate::icons::status_icon(
-            Icon::StatusRunning,
-            style::icon::I12,
-            style::run(),
+        .child(crate::icons::beside_text(
+            crate::icons::status_icon(Icon::StatusRunning, style::icon::I12, style::run()),
+            style::ty::LABEL,
+            cx,
         ))
         .child(SharedString::from(what.to_owned()))
         .into_any_element()
@@ -1262,7 +1262,7 @@ impl Render for RecentlyRemoved {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = crate::sidebar::now_ms();
         let body = match &self.list {
-            List::Loading(_) => checking("Loading…"),
+            List::Loading(_) => checking("Loading…", cx),
             List::Failed(e) => note(e, style::fail()).into_any_element(),
             List::Shown(list) if list.is_empty() => note(
                 "No worktree of this project was removed in the last 30 days.",

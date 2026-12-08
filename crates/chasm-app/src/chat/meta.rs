@@ -109,6 +109,7 @@ pub(super) fn model_pill(
     ran: Option<&str>,
     menu: bool,
     inert: bool,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
     let mut tip = if menu {
         "Model for this session's next turns".to_owned()
@@ -140,12 +141,11 @@ pub(super) fn model_pill(
         .rounded(style::radius::R5)
         .ty(style::ty::LABEL)
         .text_color(style::muted())
-        .child(div().flex_none().flex().child(crate::harness::mark(
-            harness,
-            style::icon::I14,
-            style::muted(),
-            1.,
-        )))
+        .child(crate::icons::beside_text(
+            crate::harness::mark(harness, style::icon::I14, style::muted(), 1.),
+            style::ty::LABEL,
+            cx,
+        ))
         .child(
             div()
                 .min_w_0()
@@ -154,11 +154,11 @@ pub(super) fn model_pill(
                 .child(name.unwrap_or_else(|| DEFAULT_MODEL.to_owned())),
         )
         .when(menu, |pill| {
-            pill.child(
-                icon(Icon::ChevronDown, style::r(10.))
-                    .flex_none()
-                    .text_color(style::faint()),
-            )
+            pill.child(crate::icons::beside_text(
+                icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()),
+                style::ty::LABEL,
+                cx,
+            ))
         })
         .when(!inert, |pill| {
             pill.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
