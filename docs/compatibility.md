@@ -23,7 +23,7 @@ app to a shim).
 | --- | --- | --- |
 | Build ID | `chasm_build::BUILD_ID` | Any source changes. Diagnostic only: a different build ID alone never refuses or replaces anything. |
 | Build sequence | `chasm_build::BUILD_SEQ` | Every build. Orders builds, so that a newer client can replace an older chasmd and an older one can't replace a newer chasmd. |
-| chasmd protocol | `chasm_protocol::PROTOCOL` | Within a version, messages change only by adding to them. The version is bumped when a change can't be made that way. |
+| chasmd protocol | `chasm_protocol::PROTOCOL` | Any change a client of the previous version can't read, such as a removed or retyped field. Within a version, messages only gain optional fields. |
 | Shim protocol | `chasm_shim_protocol::PROTOCOL` | The same rule. New messages are negotiated per connection with `Features` bits rather than by a version bump. |
 | Database schema | `PRAGMA user_version` of `chasm.sqlite` | Migrations only go forward. |
 

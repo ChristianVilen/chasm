@@ -8,7 +8,11 @@ data. Prefer the simpler design over keeping old behaviour working.
 Sessions surviving a chasmd restart (shims outliving chasmd) is a product
 feature, not compatibility; keep it working. So is the user's own
 `chasm.sqlite` on the `stable` channel: a schema change must open it with
-its data, never require deleting it.
+its data, never require deleting it. Running shims keep the build that
+started them, so the shim protocol and the `Hello`, `Refused` and
+`ShutdownForUpgrade` handshake follow `docs/compatibility.md`. Any other
+chasmd protocol change only bumps `chasm_protocol::PROTOCOL` and moves
+`scripts/upgrade-test`'s default old revision to the commit before it.
 
 # Reference repos
 
