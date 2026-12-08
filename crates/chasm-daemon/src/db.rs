@@ -151,6 +151,7 @@ mod tests {
                 "draft_stash",
                 "drafts",
                 "dropped_refs",
+                "merge_removals",
                 "outbox",
                 "projects",
                 "prompt_history",
