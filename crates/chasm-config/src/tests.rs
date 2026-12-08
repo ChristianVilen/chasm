@@ -35,7 +35,7 @@ fn every_key_is_read() {
         "editor: zed --new-window\n\
          project_roots: [/a]\n\
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
-         terminal:\n  shell: /bin/sh\n  scrollback: 500\n  cursor_blink: true\n  remain_on_exit: true\n\
+         terminal:\n  shell: /bin/sh\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  remain_on_exit: true\n\
          worktree:\n  hook_timeout: 2m\n  cleanup:\n    idle_after: 3d\n    disposable: [target, .cache]\n\
          ui:\n  text_size: 17\n",
     );
@@ -46,6 +46,8 @@ fn every_key_is_read() {
     assert_eq!(c.terminal.shell.as_deref(), Some(Path::new("/bin/sh")));
     assert_eq!(c.terminal.scrollback, Some(500));
     assert!(c.terminal.cursor_blink);
+    assert!(c.terminal.option_as_meta);
+    assert!(!config("").terminal.option_as_meta);
     assert!(c.terminal.remain_on_exit);
     assert_eq!(c.worktree.hook_timeout, Duration::from_secs(120));
     assert_eq!(
@@ -95,6 +97,10 @@ fn wrong_values_of_each_kind_are_errors() {
         (
             "terminal: { cursor_blink: yes }",
             "terminal.cursor_blink: expected true or false, not \"yes\"",
+        ),
+        (
+            "terminal: { option_as_meta: yes }",
+            "terminal.option_as_meta: expected true or false, not \"yes\"",
         ),
         (
             "terminal: { remain_on_exit: yes }",

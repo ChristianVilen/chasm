@@ -76,6 +76,13 @@ pub struct CursorBlink(pub bool);
 
 impl gpui::Global for CursorBlink {}
 
+/// Whether Option chords reach every pane's program as Alt (Meta); when
+/// set, it takes precedence over [`TerminalPane::set_option_as_meta`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OptionAsMeta(pub bool);
+
+impl gpui::Global for OptionAsMeta {}
+
 /// A live view of one terminal run.
 pub struct TerminalPane {
     paths: ChannelPaths,
@@ -514,6 +521,9 @@ impl TerminalPane {
             _ => {}
         }
         let capslock = window.capslock().on;
+        if let Some(meta) = cx.try_global::<OptionAsMeta>() {
+            self.keyboard.option_as_meta = meta.0;
+        }
         match self
             .keyboard
             .key_down(&event.keystroke, event.is_held, capslock)

@@ -27,7 +27,7 @@ pub use element::{TerminalElement, font_metrics};
 pub use find::{CloseFind, FIND_CONTEXT, Find, FindNewer, FindOlder, ToggleCase, ToggleRegex};
 pub use geometry::{CellGeometry, FontMetrics};
 pub use keyboard::{KEY_CONTEXT, Paste, bind_keys};
-pub use pane::{CursorBlink, TerminalPane, TerminalPaneEvent};
+pub use pane::{CursorBlink, OptionAsMeta, TerminalPane, TerminalPaneEvent};
 pub use pointer::Copy;
 pub use theme::TerminalTheme;
 pub use trace::ENV as TRACE_ENV;

@@ -130,6 +130,10 @@ pub struct Terminal {
     /// A program can still ask for a blinking cursor when it is off, as
     /// shells and editors do through DECSCUSR. Default false.
     pub cursor_blink: bool,
+    /// `terminal.option_as_meta`: whether Option chords reach a terminal's
+    /// program as Meta (Esc-prefixed) instead of composing characters.
+    /// Default false.
+    pub option_as_meta: bool,
     pub font: TerminalFont,
     /// `terminal.remain_on_exit`: a terminal whose process exits by itself
     /// keeps its pane, showing how it ended, with ↵ to open a new shell
@@ -419,6 +423,7 @@ impl Default for Config {
                 shell: None,
                 scrollback: None,
                 cursor_blink: false,
+                option_as_meta: false,
                 font: TerminalFont::default(),
                 remain_on_exit: false,
             },
@@ -719,6 +724,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.terminal.cursor_blink.to_string()),
+        default: "",
+    },
+    Key {
+        path: "terminal.option_as_meta",
+        set: |c, n, _| {
+            c.terminal.option_as_meta = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.terminal.option_as_meta.to_string()),
         default: "",
     },
     Key {

@@ -115,6 +115,10 @@ pub struct AppConfig {
     /// when its program hasn't asked for a blinking one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cursor_blink: bool,
+    /// `terminal.option_as_meta`, whether Option chords reach a terminal's
+    /// program as Meta (Esc-prefixed).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub option_as_meta: bool,
     /// `terminal.font_family`, `font_size` and `line_height`, the families
     /// those installed.
     pub terminal_font: chasm_config::TerminalFont,

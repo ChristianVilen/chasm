@@ -1008,6 +1008,9 @@ impl Shell {
         }
         let blink =
             chasm_terminal_view::CursorBlink(view.config.as_ref().is_some_and(|c| c.cursor_blink));
+        let option_as_meta = chasm_terminal_view::OptionAsMeta(
+            view.config.as_ref().is_some_and(|c| c.option_as_meta),
+        );
         let idle_stop = sidebar::IdleStop(view.config.as_ref().and_then(|c| c.idle_stop_secs));
         let outside_processes = (view.config.as_ref())
             .map(|c| c.outside_processes)
@@ -1091,6 +1094,9 @@ impl Shell {
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
         if cx.try_global::<chasm_terminal_view::CursorBlink>() != Some(&blink) {
             cx.set_global(blink);
+        }
+        if cx.try_global::<chasm_terminal_view::OptionAsMeta>() != Some(&option_as_meta) {
+            cx.set_global(option_as_meta);
         }
         cx.set_global(idle_stop);
         if outside_processes != self.outside_processes {

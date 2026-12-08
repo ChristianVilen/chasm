@@ -750,6 +750,7 @@ pub(super) mod tests {
                     editor: None,
                     text_size,
                     cursor_blink: false,
+                    option_as_meta: false,
                     terminal_font: Default::default(),
                     interaction: Default::default(),
                     idle_stop_secs: None,
