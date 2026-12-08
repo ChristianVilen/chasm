@@ -117,8 +117,9 @@ pub enum ServerMsg {
         phase: DaemonPhase,
     },
     /// Refuses a `Hello` or a `ShutdownForUpgrade`. After refusing a
-    /// `Hello`, chasmd accepts only `ShutdownForUpgrade` on the connection,
-    /// then closes it.
+    /// `Hello` for a protocol mismatch, chasmd accepts only
+    /// `ShutdownForUpgrade` on the connection, then closes it; any other
+    /// refusal closes it at once.
     Refused {
         reason: Refusal,
     },
@@ -230,9 +231,6 @@ pub enum Refusal {
 pub enum ResetReason {
     /// Too many bytes queued for the subscription.
     SlowConsumer {},
-    /// Projections were rebuilt. chasmd closes the connection once this is
-    /// sent; the next `Welcome` carries the new epoch.
-    EpochChanged {},
     /// A `LoadOlder` cursor is from another epoch.
     StaleCursor {},
     /// The session was rewound or a rewind undone: its timeline was

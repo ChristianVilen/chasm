@@ -7,10 +7,9 @@
 //!    action under the same ID; chasmd acks it.
 //! 3. A `seq` gap and a page that doesn't continue the window each make the
 //!    client resubscribe that topic.
-//! 4. A `Reset { EpochChanged }` arrives in one write with the `Ack` of a
-//!    second action: the client drops the connection, and with it the
-//!    `Ack`, then resends the action to the new epoch's chasmd, which acks
-//!    it.
+//! 4. chasmd closes the connection without acking a second action: the
+//!    client reconnects and resends the action to the new epoch's chasmd,
+//!    which acks it.
 //! 5. The new epoch's index holds an agent and two terminals; a delta
 //!    changes one terminal and removes the other. The store ends equal to a
 //!    fresh snapshot of the final rows.
@@ -34,9 +33,9 @@ use chasm_client::{Applied, Client, Config, ConnState, Event, Store, TopicHandle
 use chasm_model::{Item, ItemBody, ItemId, ItemStatus, ScopeId, SessionId};
 use chasm_protocol::{
     ActResult, Action, ActionId, ClientKind, ClientMsg, DaemonPhase, DaemonRow, ItemRev, Op,
-    PROTOCOL, PageCursor, ProjectId, Rejection, ResetReason, Row, RunSeq, ServerMsg, SessionStatus,
-    SessionSummary, SubId, TerminalId, TerminalKind, TerminalLifecycle, TerminalRow, TimelinePos,
-    TimelineRow, Topic, TopicSnapshot, WorktreeRef, wire,
+    PROTOCOL, PageCursor, ProjectId, Row, RunSeq, ServerMsg, SessionStatus, SessionSummary, SubId,
+    TerminalId, TerminalKind, TerminalLifecycle, TerminalRow, TimelinePos, TimelineRow, Topic,
+    TopicSnapshot, WorktreeRef, wire,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -199,15 +198,6 @@ impl Peer {
         wire::write(&mut self.writer, &msg).map_err(|e| e.to_string())
     }
 
-    /// Sends `msgs` in a single write, so the client reads them together.
-    fn send_together(&mut self, msgs: &[ServerMsg]) -> Result<()> {
-        let mut buf = Vec::new();
-        for msg in msgs {
-            wire::write(&mut buf, msg).map_err(|e| e.to_string())?;
-        }
-        std::io::Write::write_all(&mut self.writer, &buf).map_err(|e| e.to_string())
-    }
-
     fn recv_act(&mut self) -> Result<(ActionId, Action)> {
         match self.recv()? {
             ClientMsg::Act { action_id, action } => Ok((action_id, action)),
@@ -349,23 +339,10 @@ fn script(listener: &UnixListener) -> Result<()> {
     let timeline3 = peer.resubscribed(timeline2)?;
     peer.timeline_snapshot(timeline3, "world")?;
 
-    // 4: the consumer acts on that snapshot; the epoch changes with the
-    // action's ack right behind.
+    // 4: the consumer acts on that snapshot; chasmd restarts in a new epoch
+    // before acking it.
     let (second, action) = peer.recv_act()?;
-    peer.send_together(&[
-        ServerMsg::Reset {
-            sub: index3,
-            reason: ResetReason::EpochChanged {},
-        },
-        ServerMsg::Ack {
-            action_id: second,
-            result: ActResult::Rejected {
-                reason: Rejection::Internal {
-                    message: "sent on an abandoned connection".into(),
-                },
-            },
-        },
-    ])?;
+    drop(peer);
     let mut peer = Peer::accept(listener, 2)?;
     peer.welcome(DaemonPhase::Ready {})?;
     let (index4, timeline4) = peer.subscriptions()?;

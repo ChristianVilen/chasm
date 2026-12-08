@@ -47,8 +47,7 @@
 //! the client's window is the snapshot's again. Overflowing again before
 //! that snapshot is sent, or the connection's pending bytes exceeding
 //! [`Limits::conn_bytes`], fails with [`Overflow`]: the connection must be
-//! closed. A reset replacing a pending `Reset { EpochChanged }` keeps that
-//! reason. Byte counts approximate the encoded JSON.
+//! closed. Byte counts approximate the encoded JSON.
 //! Snapshots and pages count only towards the connection's bound, so a
 //! large snapshot can't reset its subscription forever.
 //!
@@ -510,8 +509,7 @@ impl OutQueue {
     /// Replaces `sub`'s pending slots with a `Reset`, if `reason` is given
     /// or one was pending, and `snapshot`, where the first of them was.
     fn replace(&mut self, sub: SubId, reason: Option<ResetReason>, snapshot: TopicSnapshot) {
-        // A pending reset must still reach the client; an epoch change
-        // above all, as the client drops its item caches on it.
+        // A pending reset must still reach the client.
         let mut pending = None;
         for slot in &self.slots {
             if let Slot::Sub {
@@ -520,15 +518,11 @@ impl OutQueue {
                 ..
             } = slot
                 && *s == sub
-                && !matches!(pending, Some(ResetReason::EpochChanged {}))
             {
                 pending = Some(r.clone());
             }
         }
-        let reason = match (pending, reason) {
-            (Some(ResetReason::EpochChanged {}), _) => Some(ResetReason::EpochChanged {}),
-            (pending, reason) => reason.or(pending),
-        };
+        let reason = reason.or(pending);
         let mut at = self.remove_slots(sub).unwrap_or(self.slots.len());
         let reset = reason.is_some();
         if let Some(reason) = reason {
@@ -1080,23 +1074,6 @@ mod tests {
         q.push_snapshot(S, empty()).unwrap();
         let big = append("a", 2, 0, &"x".repeat(1200));
         assert_eq!(q.push_ops(S, vec![big], now, empty), Ok(Pushed::Reset));
-    }
-
-    #[test]
-    fn a_later_reset_keeps_a_pending_epoch_change() {
-        let (mut q, now) = queue(Limits::default());
-        drain(&mut q, now);
-        q.reset(S, ResetReason::EpochChanged {}, empty()).unwrap();
-        q.reset(S, ResetReason::SlowConsumer {}, empty()).unwrap();
-        let msgs = drain(&mut q, now);
-        assert!(matches!(
-            msgs[0],
-            ServerMsg::Reset {
-                reason: ResetReason::EpochChanged {},
-                ..
-            }
-        ));
-        assert_eq!(msgs.len(), 2);
     }
 
     #[test]

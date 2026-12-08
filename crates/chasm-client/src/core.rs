@@ -12,8 +12,6 @@
 //!   again, under the same ID, on every connection until acknowledged;
 //!   chasmd's receipts make that idempotent. `Rejected { NotReady }` keeps an
 //!   action pending until `DaemonReady`.
-//! - A `Reset { EpochChanged }` closes the connection: the next `Welcome`
-//!   carries the new epoch, and every view is snapshotted again.
 //! - A handle whose view desyncs is unsubscribed at once and subscribed
 //!   again: at once the first time, then after a delay that doubles with
 //!   each desync that follows its resubscribe within [`RESYNC_HEALTHY`],
@@ -27,8 +25,8 @@ use chasm_model::{ActionId, InstanceId, SessionId, TerminalId};
 use chasm_protocol::wire::{self, Routing};
 use chasm_protocol::{
     ActResult, Action, AttentionReason, ClientKind, ClientMsg, DaemonPhase, FetchBody, FetchError,
-    FetchId, FetchReq, PROTOCOL, PageCursor, Refusal, Rejection, ResetReason, ServerMsg, SubId,
-    Topic, TopicSnapshot, WorktreeRef,
+    FetchId, FetchReq, PROTOCOL, PageCursor, Refusal, Rejection, ServerMsg, SubId, Topic,
+    TopicSnapshot, WorktreeRef,
 };
 
 /// The delay before a second resubscribe in a row; it doubles for each
@@ -354,16 +352,6 @@ impl ClientCore {
             | ServerMsg::Delta { sub, .. }
             | ServerMsg::PageAdded { sub, .. }
             | ServerMsg::Reset { sub, .. } => {
-                // An epoch change ends the connection, whichever
-                // subscription it names.
-                if let ServerMsg::Reset {
-                    reason: ResetReason::EpochChanged {},
-                    ..
-                } = msg
-                {
-                    fx.disconnect = true;
-                    return fx;
-                }
                 let Some(&handle) = self.by_sub.get(&sub) else {
                     return fx;
                 };
@@ -763,7 +751,7 @@ fn resync_delay(resyncs: u32) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use chasm_protocol::{DraftRev, SendMode, TimelinePos};
+    use chasm_protocol::{DraftRev, ResetReason, SendMode, TimelinePos};
 
     use super::*;
 
@@ -1034,12 +1022,6 @@ mod tests {
                 sub: SubId(1)
             }]
         );
-        // Even for a subscription the consumer replaced meanwhile.
-        let fx = c.on_msg(ServerMsg::Reset {
-            sub: SubId(0),
-            reason: ResetReason::EpochChanged {},
-        });
-        assert!(fx.disconnect);
         assert!(c.on_undecodable(None, now).disconnect);
     }
 

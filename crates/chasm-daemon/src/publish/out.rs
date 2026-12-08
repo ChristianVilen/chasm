@@ -207,8 +207,7 @@ impl Conn {
         }
     }
 
-    /// Writes queued messages until the connection closes. A
-    /// `Reset { EpochChanged }` is the last message of a connection.
+    /// Writes queued messages until the connection closes.
     pub fn run_writer(&self) {
         let Ok(stream) = self.stream.try_clone() else {
             self.close();
@@ -218,16 +217,9 @@ impl Conn {
         let mut out = &stream;
         let mut frame = Vec::new();
         while let Some(msg) = self.next() {
-            let last = matches!(
-                msg,
-                ServerMsg::Reset {
-                    reason: ResetReason::EpochChanged {},
-                    ..
-                }
-            );
             // One `write_all` of the whole frame: nothing to buffer.
             let written = wire::write_with(&mut out, &mut frame, &msg).is_ok();
-            if !written || last {
+            if !written {
                 break;
             }
             // Wakes `wait_closed` callers watching the queue drain.

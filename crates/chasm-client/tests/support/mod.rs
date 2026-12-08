@@ -94,9 +94,6 @@ pub struct Conn {
     /// By subscription ID, so iteration order is reproducible.
     subs: BTreeMap<u32, Sub>,
     pub dead: bool,
-    /// Welcomed in an old projection epoch: it takes no more requests or
-    /// changes, and closes once its queue is sent.
-    pub closing: bool,
 }
 
 pub struct Publisher {
@@ -176,7 +173,6 @@ impl Publisher {
                 queue: OutQueue::new(limits),
                 subs: BTreeMap::new(),
                 dead: false,
-                closing: false,
             },
         );
     }
@@ -228,7 +224,7 @@ impl Publisher {
         let Some(mut conn) = self.conns.remove(&ix) else {
             return;
         };
-        if !conn.closing && self.handle_on(&mut conn, msg, now).is_err() {
+        if self.handle_on(&mut conn, msg, now).is_err() {
             conn.dead = true;
         }
         self.conns.insert(ix, conn);
@@ -369,10 +365,7 @@ impl Publisher {
         let mut conns = std::mem::take(&mut self.conns);
         let mut stats = std::mem::take(&mut self.stats);
         for conn in conns.values_mut() {
-            if !conn.dead
-                && !conn.closing
-                && publish_on(&mut stats, self, conn, changes, now).is_err()
-            {
+            if !conn.dead && publish_on(&mut stats, self, conn, changes, now).is_err() {
                 conn.dead = true;
             }
         }
@@ -703,7 +696,7 @@ impl Publisher {
     /// Rebuilds the projections, as chasmd does when it restarts with a new
     /// projection version: every row gets a revision in a new epoch. A
     /// connection welcomed in the old epoch can't take the new one's
-    /// snapshots, so each gets `EpochChanged` resets and then closes. With
+    /// snapshots, so each is dropped. With
     /// `recover`, chasmd stays recovering until [`Self::finish_recovery`].
     pub fn bump_epoch(&mut self, recover: bool) {
         self.epoch += 1;
@@ -714,8 +707,7 @@ impl Publisher {
             };
         }
         for ix in self.conns.keys().copied().collect::<Vec<_>>() {
-            self.reset_all(ix, ResetReason::EpochChanged {});
-            self.conns.get_mut(&ix).unwrap().closing = true;
+            self.conns.get_mut(&ix).unwrap().dead = true;
         }
         self.recovering = recover;
     }
@@ -740,7 +732,7 @@ impl Publisher {
         }
         let mut conns = std::mem::take(&mut self.conns);
         for conn in conns.values_mut() {
-            if conn.dead || conn.closing {
+            if conn.dead {
                 continue;
             }
             let mut result = Ok(());

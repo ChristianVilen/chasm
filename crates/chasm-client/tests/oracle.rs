@@ -241,11 +241,6 @@ impl Client {
             };
             let msg = match conn.queue.pop(now) {
                 Pop::Msg(msg) => msg,
-                Pop::Idle if conn.closing => {
-                    *self.stats.entry("closed after epoch").or_default() += 1;
-                    self.disconnect(publisher);
-                    return;
-                }
                 _ => return,
             };
             if drop_ack && matches!(msg, ServerMsg::Ack { .. }) {
@@ -258,10 +253,6 @@ impl Client {
                     reason: ResetReason::SlowConsumer {},
                     ..
                 } => "slow consumer reset",
-                ServerMsg::Reset {
-                    reason: ResetReason::EpochChanged {},
-                    ..
-                } => "epoch reset",
                 ServerMsg::PageAdded { .. } => "page",
                 ServerMsg::Ack {
                     result: ActResult::Rejected { .. },
@@ -624,8 +615,6 @@ fn conflated_equals_unconflated_equals_snapshot() {
         "lost ack",
         "connection dropped",
         "client disconnect",
-        "epoch reset",
-        "closed after epoch",
         "building snapshot",
         "daemon ready",
         "recovered seq gap",
