@@ -14,8 +14,6 @@
 //! recovering, subscriptions get `Building` snapshots and no ops until
 //! recovery ends with their full snapshots and `DaemonReady`.
 
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, HashMap};
 
 /// Counts of what happened, so tests can't pass vacuously.
@@ -190,11 +188,6 @@ impl Publisher {
 
     pub fn len(&self) -> u64 {
         self.timeline.len() as u64
-    }
-
-    /// A fresh snapshot of `topic` and the lowest position it shows.
-    pub fn snapshot(&self, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
-        snapshot(self, topic)
     }
 
     /// What a new or reset subscription to `topic` gets now.

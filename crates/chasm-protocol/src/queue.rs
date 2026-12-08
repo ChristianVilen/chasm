@@ -70,9 +70,9 @@ use crate::msg::{ResetReason, ServerMsg};
 use crate::topic::{Key, Op, PageCursor, Row, SubId, TimelineRow, TopicSnapshot};
 
 /// Pending bytes after which a subscription is reset.
-pub const SUB_BYTES: usize = 4 << 20;
+const SUB_BYTES: usize = 4 << 20;
 /// Pending bytes after which the connection is closed.
-pub const CONN_BYTES: usize = 32 << 20;
+const CONN_BYTES: usize = 32 << 20;
 /// How long streaming text may wait to be batched.
 pub const APPEND_DELAY: Duration = Duration::from_millis(16);
 
@@ -219,6 +219,7 @@ impl OutQueue {
     }
 
     /// Bytes pending for the whole connection.
+    #[cfg(test)]
     pub fn pending_bytes(&self) -> usize {
         self.bytes
     }

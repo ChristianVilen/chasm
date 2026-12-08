@@ -28,7 +28,7 @@ use std::path::{Component, Path, PathBuf};
 pub const CHANNEL_ENV: &str = "CHASM_CHANNEL";
 
 /// The `Info.plist` key naming a bundle's channel.
-pub const BUNDLE_CHANNEL_KEY: &str = "ChasmChannel";
+const BUNDLE_CHANNEL_KEY: &str = "ChasmChannel";
 
 /// Size of `sockaddr_un.sun_path` on macOS, including the trailing NUL, so a
 /// socket path must be shorter than this many bytes.

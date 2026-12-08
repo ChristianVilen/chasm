@@ -234,6 +234,7 @@ impl Core {
 
     /// Scrollback lines kept for the primary screen, at most: fewer at a
     /// width where they would be over [`MAX_HISTORY_CELLS`].
+    #[cfg(test)]
     pub fn history_limit(&self) -> usize {
         self.history
     }
