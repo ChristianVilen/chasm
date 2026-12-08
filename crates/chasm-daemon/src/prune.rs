@@ -48,10 +48,10 @@
 //!   their age.
 //!
 //! Transcripts (the runs' files) and rows bounded by the number of
-//! sessions, terminals and projects are kept: sessions are never deleted,
-//! and a settled one can be restored. Among them is each session's
-//! prompt history ([`crate::prompts`]), which the composer recalls after
-//! the prompts' own rows are gone.
+//! sessions, terminals and projects are kept: sessions are deleted only by
+//! discarding or deleting them, and a settled one can be restored. Among
+//! them is each session's prompt history ([`crate::prompts`]), which the
+//! composer recalls after the prompts' own rows are gone.
 
 use std::collections::HashSet;
 use std::fs;
@@ -210,8 +210,8 @@ fn batched(
     }
 }
 
-/// The payloads of rows written or retired, kept by a database from
-/// before [`crate::outbox::resolve`] dropped them.
+/// Drops the payloads of rows retired, and of any written row still holding
+/// one. A retired row keeps its payload until this runs.
 fn release_payloads(tx: &Connection) -> rusqlite::Result<usize> {
     tx.execute(
         &format!(

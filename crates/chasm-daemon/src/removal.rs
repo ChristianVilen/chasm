@@ -70,7 +70,8 @@ pub(crate) fn fenced(tx: &Connection, dir: &Path) -> rusqlite::Result<bool> {
     Ok(paths.iter().any(|p| dir.starts_with(p)))
 }
 
-/// Whether a running removal holds the directory of `session`.
+/// Whether a running removal, or a rewind or undo putting files back, holds
+/// the directory of `session` ([`fenced`]).
 pub(crate) fn holds_session(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     use rusqlite::OptionalExtension;
     let cwd: Option<String> = tx

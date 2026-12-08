@@ -134,12 +134,10 @@ CREATE TABLE sessions (
   -- The provider session the session's first run resumes; NULL for one that
   -- starts afresh.
   resume_from TEXT,
-  -- The agent a session's runs run (chasm_model::Harness::as_str), fixed
-  -- when the session is created.
+  -- The agent a session's runs run (chasm_model::Harness::as_str).
   harness     TEXT NOT NULL DEFAULT 'claude',
   -- Whether the session's agent asks the user before it runs a tool, for a
-  -- harness that can run tools without asking. Fixed when the session is
-  -- created.
+  -- harness that can run tools without asking.
   ask_approvals INTEGER NOT NULL DEFAULT 0,
   -- The model the user chose for the session's turns, one of its harness's
   -- models; NULL leaves the agent's default. `model_action` is the action

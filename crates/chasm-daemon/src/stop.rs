@@ -79,7 +79,7 @@ enum Why {
 }
 
 /// [`request`] for a stop chasm makes of a run that waited too long for a
-/// prompt ([`crate::idle`]). Like a restart's, it shows in no Index row
+/// prompt ([`crate::idle_stop`]). Like a restart's, it shows in no Index row
 /// and fences no prompt: one sent meanwhile asks to resume from the run
 /// ([`crate::command::queue`]). A stop already recorded stays as it is.
 pub fn request_idle(
@@ -222,7 +222,8 @@ pub fn requested(shared: &Shared, session: &str, run: &str) {
     shared.wake_stop(Wake::Run((session.to_owned(), run.to_owned())));
 }
 
-/// Whether the user asked to stop run `run` of `session`.
+/// Whether a stop of any origin (the user's, an idle one or a restart's) is
+/// recorded for run `run` of `session`.
 pub fn is_stopped(db: &Connection, session: &str, run: RunSeq) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT 1 FROM stop_intents WHERE session_id = ?1 AND run_id = ?2",

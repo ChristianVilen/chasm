@@ -1,13 +1,10 @@
 //! Sealing a run that has ended.
 //!
-//! The first step of sealing is durable here: [`record_end`] writes the
-//! run's row in the `runs` manifest with how it ended, which recovery reads
-//! to handle the run only once. The archive steps of the event model's seal
-//! protocol (compress into `<run>.sealed/`, archive Claude's JSONL, fill in
-//! the manifest's lengths and hashes, set `sealed_at`, then delete the live
-//! directory) apply to rows whose `sealed_at` is NULL. Nothing in this
-//! module deletes or rewrites a run's files, so a run is never deleted
-//! unsealed.
+//! [`record_end`] writes the run's row in the `runs` manifest with how it
+//! ended, which recovery reads to handle the run only once. The other
+//! functions read that row back: how the run ended, when, and the detail
+//! recorded with it. Nothing in this module deletes or rewrites a run's
+//! files; a run's directory stays as it is.
 
 use rusqlite::{Connection, OptionalExtension, params};
 

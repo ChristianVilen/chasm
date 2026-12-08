@@ -10,7 +10,7 @@
 //! A row targets one run, identified by `(session_id, run_id)`. After that
 //! run's process is gone, a pending row is never resent anywhere:
 //! [`reconcile`] marks it `uncertain`, or `unsent` if the run never had a
-//! child to send it to.
+//! child to send it to or its child had already exited.
 
 use std::fmt;
 
@@ -26,8 +26,9 @@ pub enum Status {
     Written,
     Uncertain,
     Failed,
-    /// The run never recorded a child, so the intent can't have reached
-    /// one. Whatever it belongs to can be retried with a new intent.
+    /// The run never recorded a child, or its child had already exited, so
+    /// the intent can't have reached one. Whatever it belongs to can be
+    /// retried with a new intent.
     Unsent,
 }
 

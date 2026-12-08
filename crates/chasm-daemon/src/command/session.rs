@@ -537,11 +537,11 @@ pub(super) fn stop_agent(
     {
         return busy(BusyReason::Turn {});
     }
+    // No stop is recorded for the run, so the request is either accepted or
+    // finds the run already ended.
     match stop::request(tx, &session, &run, now) {
-        Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
-            fx.stop = Some((session, run));
-        }
-        Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {
+        Ok(stop::Requested::Accepted) => fx.stop = Some((session, run)),
+        Ok(stop::Requested::Again { .. } | stop::Requested::Ended) => {
             return Ok(rejected(Rejection::AlreadyResolved {}));
         }
         Err(e) => return Ok(internal(e)),
