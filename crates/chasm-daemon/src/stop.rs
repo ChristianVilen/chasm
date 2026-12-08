@@ -12,8 +12,9 @@
 //! still left of the run on this boot, by its recorded process group and
 //! its run token, and completes the stop when nothing is. A run chasmd
 //! isn't attached to is signaled once recovery attaches it or recorded as
-//! ended once it finds it gone. A stop that hasn't completed after
-//! [`FAIL_AFTER_MS`] shows as failed while the worker goes on trying.
+//! ended once it finds it gone. A stop that hasn't completed
+//! [`FAIL_AFTER_MS`] after the worker first saw it, by the system clock,
+//! shows as failed while the worker goes on trying.
 //!
 //! The worker starts acting once the startup scan has finished, so after a
 //! restart it picks up where the stored stop is: SIGTERM again if none was
@@ -279,22 +280,20 @@ pub fn pending(db: &Connection, session: &str) -> rusqlite::Result<Option<RunSto
 /// A stop that hasn't completed, as stored.
 struct Pending {
     key: RunKey,
-    requested_ms: i64,
     term_ms: Option<i64>,
     failed: Option<String>,
 }
 
 fn pending_all(db: &Connection) -> rusqlite::Result<Vec<Pending>> {
     let mut stmt = db.prepare_cached(
-        "SELECT session_id, run_id, requested_ms, term_ms, failed FROM stop_intents \
+        "SELECT session_id, run_id, term_ms, failed FROM stop_intents \
          WHERE completed_ms IS NULL",
     )?;
     stmt.query_map([], |r| {
         Ok(Pending {
             key: (r.get(0)?, r.get(1)?),
-            requested_ms: r.get(2)?,
-            term_ms: r.get(3)?,
-            failed: r.get(4)?,
+            term_ms: r.get(2)?,
+            failed: r.get(3)?,
         })
     })?
     .collect()
@@ -322,6 +321,11 @@ pub fn spawn(shared: Weak<Shared>) -> Sender<Wake> {
 #[derive(Default)]
 struct Schedule {
     due: HashMap<RunKey, (Instant, Duration)>,
+    /// The system time, in ms, the worker first saw each stop, which
+    /// [`FAIL_AFTER_MS`] counts from. A stop's stored request time comes
+    /// from the clock a demo may hold, so it can't be compared with the
+    /// system's.
+    seen: HashMap<RunKey, i64>,
     /// When to read the stops again after failing to.
     reread: Option<Instant>,
 }
@@ -401,6 +405,9 @@ fn work(shared: &Weak<Shared>, rx: &Receiver<Wake>) {
         schedule
             .due
             .retain(|key, _| rows.iter().any(|r| &r.key == key));
+        schedule
+            .seen
+            .retain(|key, _| rows.iter().any(|r| &r.key == key));
         let now = Instant::now();
         for row in rows {
             let due = schedule.due.get(&row.key).is_none_or(|(at, _)| *at <= now);
@@ -417,6 +424,7 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
     let (session, run) = (&row.key.0, &row.key.1);
     // The grace is a deadline, so a demo's held clock doesn't hold it.
     let now = chasm_core::clock::system_ms();
+    let seen = *schedule.seen.entry(row.key.clone()).or_insert(now);
     let ended = seal::ended(&shared.db(), session, run);
     let detail = match ended {
         Ok(Some(_)) => match leftovers(shared, session, run) {
@@ -458,7 +466,7 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
             format!("cannot read the end of run {run}: {e}")
         }
     };
-    if row.failed.is_none() && now - row.requested_ms >= FAIL_AFTER_MS {
+    if row.failed.is_none() && now - seen >= FAIL_AFTER_MS {
         fail(shared, &row.key, &detail);
     }
 }
