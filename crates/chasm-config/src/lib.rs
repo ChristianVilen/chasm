@@ -1,5 +1,5 @@
-//! chasm's settings: the file `config.yaml`, written by hand and never by
-//! chasm.
+//! chasm's settings: the file `config.yaml`, written by hand. chasm rewrites
+//! only `agents.default_mode`, by [`with_default_mode`].
 //!
 //! - **Where**: [`CONFIG_ENV`] if set, else `$XDG_CONFIG_HOME/chasm/config.yaml`
 //!   when that variable is an absolute path, else

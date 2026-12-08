@@ -5,7 +5,9 @@
 //!
 //! ```sh
 //! claude -p --input-format stream-json --output-format stream-json \
-//!   --verbose --include-partial-messages --replay-user-messages
+//!   --verbose --include-partial-messages --include-hook-events \
+//!   --replay-user-messages --permission-prompt-tool stdio \
+//!   --allow-dangerously-skip-permissions
 //! ```
 //!
 //! JSONL user messages and control requests go to stdin;

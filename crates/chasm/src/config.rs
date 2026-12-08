@@ -1,6 +1,7 @@
 //! `chasm config`: where the config file is, what it sets for this channel,
 //! and its problems. The file is read here, as chasmd reads it, so none of
-//! this needs chasmd; chasm never writes it.
+//! this needs chasmd; chasm never writes it (chasmd rewrites only
+//! `agents.default_mode`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -521,7 +521,6 @@ fn main() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Sends one request to the running chasmd, failing on its `Error`.
 /// A jobs snapshot as `key=value` lines: the host, one per job, then one
 /// per removed worktree a stray works in.
 fn jobs_lines(s: &chasm_protocol::JobsSnapshot) -> String {
@@ -631,6 +630,7 @@ fn print_profiles(report: &chasm_daemon::ownership::Report) {
     }
 }
 
+/// Sends one request to the running chasmd, failing on its `Error`.
 fn request(paths: &ChannelPaths, request: ctl::Request) -> Result<Response> {
     respond(paths, ctl::request(paths, &request))
 }

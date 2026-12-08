@@ -38,7 +38,7 @@ check-app:
 clippy:
     @checkle run clippy
 
-# Run the tests of the default members
+# Run the tests of the packages this checkout changes against main
 test:
     @checkle run test
 

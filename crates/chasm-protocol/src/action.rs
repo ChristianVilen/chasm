@@ -31,12 +31,6 @@ pub enum SendMode {
     Steer,
 }
 
-/// A command. Each names its exact target, and chasmd checks its
-/// preconditions in the same transaction that stores its receipt.
-///
-/// A receipt's payload hash covers the action as decoded and encoded again
-/// by the receiving chasmd, so fields it doesn't know and key order never
-/// make a retry look like another payload.
 /// What a [`Action::RemoveWorktree`] may remove, checked again under the
 /// removal's fence before anything is settled, and on a retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +58,12 @@ impl RemovalPolicy {
     }
 }
 
+/// A command. Each names its exact target, and chasmd checks its
+/// preconditions in the same transaction that stores its receipt.
+///
+/// A receipt's payload hash covers the action as decoded and encoded again
+/// by the receiving chasmd, so fields it doesn't know and key order never
+/// make a retry look like another payload.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Action {
     /// Allocates a session; its first run launches on its first `Send`.
