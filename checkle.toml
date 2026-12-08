@@ -19,6 +19,11 @@ command = ["scripts/check-text-roles"]
 name = "harness-dirs"
 command = ["scripts/check-harness-dirs"]
 
+# Skips itself when fd or fzf isn't installed.
+[[check]]
+name = "file-picker"
+command = ["scripts/test-chasm-file-picker"]
+
 # Without --workspace, clippy and tests cover the default members only, so
 # they never build gpui. `just check-app` lints and tests chasm-app,
 # chasm-editor, chasm-markup-view, chasm-terminal-view and chasm-ui.
@@ -57,7 +62,7 @@ command = ["cargo", "clippy", "-j", "2", "--message-format=json", "--target-dir"
 # tests start building. Formatting is left to the pre-commit hook.
 [[group]]
 name = "readonly"
-checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "cargo-machete"]
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "cargo-machete"]
 
 [[group]]
 name = "build"
@@ -69,7 +74,7 @@ checks = ["clippy", "test-all"]
 
 [[group]]
 name = "fast-readonly"
-checks = ["format-check", "no-gpui", "text-roles", "bundle-files", "cargo-machete"]
+checks = ["format-check", "no-gpui", "text-roles", "bundle-files", "file-picker", "cargo-machete"]
 
 [[group]]
 name = "app"

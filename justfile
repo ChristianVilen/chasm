@@ -116,8 +116,6 @@ shellcheck:
 install-hooks:
     scripts/install-git-hook-shims
 
-# cargo-machete 0.10 and later run cargo metadata once per workspace, not
-# once per crate.
 # Install local tools used by quality gates
 install-quality-tools:
     cargo install checkle cargo-machete cargo-nextest
