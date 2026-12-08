@@ -16,6 +16,7 @@ use gpui::{
 use super::ChatView;
 use super::dock::duration;
 use crate::icons::{Icon, icon};
+use crate::sidebar::now_ms;
 use crate::style;
 use crate::style::Typed as _;
 use crate::tabs::tip;
@@ -263,10 +264,6 @@ fn row() -> Div {
         .gap(style::space::S8)
         .px(style::space::S12)
         .py(style::space::S4)
-}
-
-fn now_ms() -> i64 {
-    crate::sidebar::now_ms()
 }
 
 /// CSS's `ease-out`, near enough.

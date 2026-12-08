@@ -20,6 +20,7 @@ use crate::actions::draft::describe;
 use crate::icons::{Icon, icon};
 use crate::new_worktree::modal_shadow;
 use crate::remove_worktree::{Look, button, checking, fetch_error, plural};
+use crate::sidebar::now_ms;
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, Lease, SyncHub};
@@ -1331,12 +1332,6 @@ pub(crate) fn bytes(n: u64) -> String {
     } else {
         format!("{} GB", (mb / 1e3).round())
     }
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// "5m", "3h", "2d" since `at_ms`.

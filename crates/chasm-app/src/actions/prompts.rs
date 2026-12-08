@@ -26,6 +26,8 @@ use std::collections::HashMap;
 use chasm_model::{ActionId, Attachment, Request, RunState, SessionId, TurnId, TurnState};
 use chasm_protocol::{LiveSnapshot, OutboxRow, OutboxStatus, QueuedPrompt, SendMode};
 
+use crate::sidebar::now_ms;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub id: ActionId,
@@ -72,12 +74,6 @@ pub fn needs_recovery(row: &OutboxRow) -> bool {
             row.status,
             OutboxStatus::Uncertain | OutboxStatus::Failed | OutboxStatus::Unsent
         )
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Whether a prompt sent as `mode` that nothing is ahead of goes out now,
