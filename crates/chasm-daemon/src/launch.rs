@@ -596,7 +596,7 @@ pub(crate) fn spawn(
     }
     let (session, run, dir) = (session.to_owned(), run.to_owned(), dir.to_owned());
     let shared = shared.clone();
-    let mut child = match command.spawn() {
+    let mut child = match chasm_core::spawn::spawn(&mut command) {
         Ok(child) => child,
         Err(e) => {
             let detail = format!("cannot start {}: {e}", shim.display());

@@ -3,6 +3,8 @@
 //! the Index alone. And its attention edges, each after its row, none for
 //! what a restart or a rebuilt cache finds.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

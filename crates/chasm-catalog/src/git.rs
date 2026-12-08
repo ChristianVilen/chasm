@@ -235,7 +235,7 @@ fn git(
         // Untranslated messages, so "not a git repository" can be matched.
         .env("LC_ALL", "C");
     let output = match deadline {
-        None => cmd.output().map(Some),
+        None => chasm_core::spawn::output(&mut cmd).map(Some),
         Some(deadline) => crate::proc::output_by(&mut cmd, deadline),
     }
     .map_err(|source| CatalogError::Io {

@@ -1,6 +1,8 @@
 //! Terminals end to end: a real chasmd starting shells on PTY shims in a
 //! disposable git repository's linked worktree.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::collections::{BTreeSet, HashMap};

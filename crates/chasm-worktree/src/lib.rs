@@ -25,6 +25,9 @@
 //! [`chasm_catalog::Tools`] and the requests. Hooks run in the configured
 //! `hook_shell`.
 
+// Children start through chasm_core::spawn (see clippy.toml), except in tests.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 pub mod checkpoint;
 pub mod config;
 pub mod create;

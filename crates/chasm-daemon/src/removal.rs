@@ -746,8 +746,8 @@ impl TmuxPanes {
 /// none answers there within [`TMUX_WAIT`].
 fn tmux_panes(server: i32, socket: &Path) -> Option<Vec<(i32, String)>> {
     use std::io::Read as _;
-    let mut child = std::process::Command::new(procs::exe_path(server)?)
-        .env_remove("TMUX")
+    let mut cmd = std::process::Command::new(procs::exe_path(server)?);
+    cmd.env_remove("TMUX")
         .arg("-S")
         .arg(socket)
         .args([
@@ -758,9 +758,8 @@ fn tmux_panes(server: i32, socket: &Path) -> Option<Vec<(i32, String)>> {
         ])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(std::process::Stdio::null());
+    let mut child = chasm_core::spawn::spawn(&mut cmd).ok()?;
     let mut stdout = child.stdout.take()?;
     let reader = thread::spawn(move || {
         let mut out = String::new();

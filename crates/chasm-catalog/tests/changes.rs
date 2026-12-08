@@ -1,5 +1,7 @@
 //! A worktree's changes and patches against disposable repositories.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::path::{Path, PathBuf};

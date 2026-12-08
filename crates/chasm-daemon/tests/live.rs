@@ -1,6 +1,8 @@
 //! chasmd starting, driving and following agent runs: real chasmd, shim and
 //! fake-claude processes, driven over the ctl socket as `chasm ctl` does.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

@@ -1,5 +1,7 @@
 //! Worktree diff stats against disposable repositories.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::path::Path;

@@ -3,6 +3,8 @@
 //! refused, and unnamed attachment files and superseded transcript copies
 //! are deleted.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

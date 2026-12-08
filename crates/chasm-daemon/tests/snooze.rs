@@ -2,6 +2,8 @@
 //! session, the urgent causes that wake it and those that don't, its
 //! deadline across a restart, and which undo still applies.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

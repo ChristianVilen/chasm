@@ -20,6 +20,9 @@
 //! into the [`sink::RunSink`] and stops the runs the user asked to
 //! ([`stop`]).
 
+// Children start through chasm_core::spawn (see clippy.toml), except in tests.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 pub(crate) mod aside;
 pub mod attach;
 pub mod auto_continue;

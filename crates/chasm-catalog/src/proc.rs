@@ -42,9 +42,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// up what it left half done, before it gets SIGKILL.
 const TERM_GRACE: Duration = Duration::from_secs(2);
 /// How long [`Run`] waits for the pipes' end of file once the child has
-/// exited, before closing them unfinished. A process another thread forks
-/// meanwhile holds them until it execs, and a grandchild may hold them for
-/// as long as it runs.
+/// exited, before closing them unfinished: a grandchild may hold them for
+/// as long as it runs, as may a child this process starts other than
+/// through [`chasm_core::spawn`].
 const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(100);
 /// Reads made while output is ready after the child has exited, however
 /// late this thread runs, so buffered output and its end of file are seen.
@@ -134,11 +134,12 @@ impl Lines {
 /// at `deadline`, returning `None`. Keeps at most 16 MiB of stdout and the
 /// tail of stderr.
 pub fn output_by(cmd: &mut Command, deadline: Instant) -> io::Result<Option<Output>> {
-    let timeout = deadline.saturating_duration_since(Instant::now());
-    if timeout.is_zero() {
+    if Instant::now() >= deadline {
         return Ok(None);
     }
     let mut run = Run::spawn(cmd.stdin(Stdio::null()), 16 << 20)?;
+    // Starting may have waited for other children to start.
+    let timeout = deadline.saturating_duration_since(Instant::now());
     let Some(status) = run.wait(timeout)? else {
         return Ok(None);
     };
@@ -153,11 +154,11 @@ impl Run {
     /// Starts `cmd` in a process group of its own with stdout and stderr
     /// piped, keeping at most `stdout_cap` bytes of stdout.
     pub fn spawn(cmd: &mut Command, stdout_cap: usize) -> io::Result<Self> {
-        let child = cmd
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()?;
+        let child = chasm_core::spawn::spawn(
+            cmd.stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0),
+        )?;
         Ok(Self::new(child, stdout_cap))
     }
 
@@ -443,6 +444,52 @@ mod tests {
     use super::*;
 
     const WAIT: Duration = Duration::from_secs(60);
+
+    /// A child another thread starts while a run's child is starting
+    /// doesn't hold the run's pipes, so the run's output ends with it.
+    #[test]
+    fn a_child_started_meanwhile_does_not_hold_the_pipes() {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = Command::new("/bin/echo");
+        cmd.arg("hi");
+        // The run's child takes a while to exec, so the other starts
+        // meanwhile.
+        // SAFETY: nanosleep is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                nap(300_000_000);
+                Ok(())
+            })
+        };
+        let other = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            let mut cmd = Command::new("/usr/bin/true");
+            // Holds what it inherited until it execs.
+            // SAFETY: as above.
+            unsafe {
+                cmd.pre_exec(|| {
+                    nap(2_000_000_000);
+                    Ok(())
+                })
+            };
+            chasm_core::spawn::status(&mut cmd).unwrap();
+        });
+        let mut run = Run::spawn(&mut cmd, 1024).unwrap();
+        assert!(run.wait(WAIT).unwrap().unwrap().success());
+        assert_eq!(run.stdout, b"hi\n");
+        assert!(run.stdout_eof, "the other child held stdout open");
+        other.join().unwrap();
+    }
+
+    /// Sleeps `nanos` nanoseconds, interrupted or not.
+    fn nap(nanos: libc::c_long) {
+        let t = libc::timespec {
+            tv_sec: nanos / 1_000_000_000,
+            tv_nsec: nanos % 1_000_000_000,
+        };
+        // SAFETY: `t` is valid; the remaining time isn't wanted.
+        unsafe { libc::nanosleep(&t, std::ptr::null_mut()) };
+    }
 
     #[test]
     fn timeout_kills_the_process_group_and_keeps_output() {

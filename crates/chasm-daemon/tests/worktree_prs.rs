@@ -3,6 +3,8 @@
 //! through a wrapper that sends github.com fetches and pushes there, so the
 //! remotes still name github.com as chasm reads them.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

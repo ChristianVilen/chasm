@@ -3,6 +3,8 @@
 //! own process group: the run and its tasks end, its end draws no
 //! attention, and a stop recorded before a chasmd died is made by the next.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

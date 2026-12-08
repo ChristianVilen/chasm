@@ -6,6 +6,9 @@
 //! -z` on each call. Worktrees' diff stats and their branches' pull requests are read
 //! on request. Nothing is cached or persisted here.
 
+// Children start through chasm_core::spawn (see clippy.toml), except in tests.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 pub mod changes;
 mod diff;
 mod git;

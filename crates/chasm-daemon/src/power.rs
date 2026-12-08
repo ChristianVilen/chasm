@@ -91,12 +91,13 @@ impl Drop for Assertion {
 
 #[cfg(target_os = "macos")]
 fn caffeinate() -> std::io::Result<Child> {
-    Command::new("/usr/bin/caffeinate")
-        .args(["-i", "-w", &std::process::id().to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+    chasm_core::spawn::spawn(
+        Command::new("/usr/bin/caffeinate")
+            .args(["-i", "-w", &std::process::id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
 }
 
 #[cfg(not(target_os = "macos"))]

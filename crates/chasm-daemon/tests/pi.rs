@@ -1,6 +1,8 @@
 //! Pi sessions end to end: a real chasmd whose Pi runs are fake-pi playing
 //! `chasm_pi`'s scenarios and recordings, driven as the app drives them.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

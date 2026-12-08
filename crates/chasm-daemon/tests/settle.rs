@@ -3,6 +3,8 @@
 //! run and background task stopped across a chasmd restart, and its restore
 //! by ID with its draft, in no pane and with nothing started.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

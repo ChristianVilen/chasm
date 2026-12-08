@@ -19,6 +19,8 @@
 //! on the sandbox `PATH`; a stub there logs any call, and `TMUX_TMPDIR`
 //! is private too.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;

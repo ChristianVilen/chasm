@@ -270,15 +270,14 @@ impl Ignored {
     /// The paths of `paths` git ignores.
     fn ask(&self, paths: &[PathBuf]) -> Option<HashSet<PathBuf>> {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
-        let mut child = std::process::Command::new(&self.git)
-            .arg("-C")
+        let mut cmd = std::process::Command::new(&self.git);
+        cmd.arg("-C")
             .arg(&self.top)
             .args(["check-ignore", "-z", "--stdin"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
+            .stderr(std::process::Stdio::null());
+        let mut child = chasm_core::spawn::spawn(&mut cmd).ok()?;
         let mut stdin = child.stdin.take()?;
         for path in paths {
             stdin.write_all(path.as_os_str().as_bytes()).ok()?;

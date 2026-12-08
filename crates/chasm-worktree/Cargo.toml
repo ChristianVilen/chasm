@@ -11,6 +11,7 @@ license.workspace = true
 # every path and environment is passed in.
 [dependencies]
 chasm-catalog = { path = "../chasm-catalog" }
+chasm-core = { path = "../chasm-core" }
 glob = "0.3"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

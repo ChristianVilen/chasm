@@ -150,8 +150,7 @@ where
 }
 
 fn output(cmd: &mut Command) -> Result<Output, String> {
-    cmd.output()
-        .map_err(|e| format!("cannot run {}: {e}", describe(cmd)))
+    chasm_core::spawn::output(cmd).map_err(|e| format!("cannot run {}: {e}", describe(cmd)))
 }
 
 /// [`output`], git stopped at `deadline` if given.

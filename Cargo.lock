@@ -1976,6 +1976,7 @@ dependencies = [
 name = "chasm-catalog"
 version = "0.1.0"
 dependencies = [
+ "chasm-core",
  "libc",
  "rustix",
  "serde",
@@ -2248,6 +2249,7 @@ name = "chasm-worktree"
 version = "0.1.0"
 dependencies = [
  "chasm-catalog",
+ "chasm-core",
  "glob",
  "libc",
  "serde",

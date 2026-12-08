@@ -1,6 +1,8 @@
 //! Actions end to end: a real chasmd and fake-claude runs, driven by a
 //! `chasm-client` as the app drives them.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

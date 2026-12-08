@@ -1,6 +1,8 @@
 //! Opening projects from the app: the repositories chasmd offers, and
 //! registering one with `OpenProject`.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

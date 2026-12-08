@@ -1,6 +1,8 @@
 //! agy sessions end to end: a real chasmd whose agy runs are fake-agy
 //! playing `chasm_agy`'s scenarios, driven as the app drives them.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::collections::HashMap;

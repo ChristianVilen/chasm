@@ -407,8 +407,7 @@ pub(crate) fn run(
             Ok(())
         });
     }
-    let mut child = command
-        .spawn()
+    let mut child = chasm_core::spawn::spawn(&mut command)
         .map_err(|e| format!("cannot start {program}: {e}"))?;
     let pid = child.id() as libc::pid_t;
     let mut stdin = child.stdin.take();

@@ -1,6 +1,8 @@
 //! The commands chasmd lists for a session before its agent reports them:
 //! a real chasmd whose probes run the fake agents.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

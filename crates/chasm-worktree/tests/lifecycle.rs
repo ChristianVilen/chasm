@@ -2,6 +2,8 @@
 //! scratch so the user's git and workmux configuration never leak in.
 //! Hooks run through a `hook_shell` that records each call.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

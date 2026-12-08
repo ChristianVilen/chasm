@@ -1,6 +1,8 @@
 //! The config file against a real chasmd: what the app is published as it
 //! is saved, by rename or in place, broken and fixed.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::fs;

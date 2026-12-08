@@ -33,6 +33,8 @@
 //! still depends on scheduling. `CHASM_SURVIVAL_ITERS` sets the number of
 //! kills.
 
+#![allow(clippy::disallowed_methods)]
+
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

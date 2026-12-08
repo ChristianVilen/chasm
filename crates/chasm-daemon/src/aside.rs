@@ -419,8 +419,7 @@ fn start(
             Ok(())
         });
     }
-    let mut child = command
-        .spawn()
+    let mut child = chasm_core::spawn::spawn(&mut command)
         .map_err(|e| format!("cannot start {program}: {e}"))?;
     let pid = Arc::new(Mutex::new(Some(child.id() as libc::pid_t)));
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
