@@ -12,15 +12,11 @@
 //! everything. Pressing outside the
 //! surface clears the selection.
 //!
-//! Besides the selection, a surface can mark other ranges in the selection's
-//! color ([`TextSelection::set_marks`]), such as selections kept from before
-//! a press with the secondary modifier (⌘ on macOS), which
-//! [`SelectionStarted`] reports. It can also tint and underline tagged ranges
+//! Besides the selection, a surface can tint and underline tagged ranges
 //! ([`TextSelection::set_tracked`]) and report where it placed each; a
 //! click on one, which selects nothing, reports [`TrackedClicked`]. And it
 //! can tint what a search found ([`TextSelection::set_found`]) and report
-//! where the match the search is at was placed, to scroll to it;
-//! [`TextsChanged`] tells when there is other text to search.
+//! where the match the search is at was placed, to scroll to it.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -113,20 +109,14 @@ pub struct SelectionChanged;
 /// A click that selected nothing landed on the tracked range with this tag.
 pub struct TrackedClicked(pub u64);
 
-/// The paragraphs published with [`TextSelection::set_texts`] changed.
-pub struct TextsChanged;
-
 /// The button was released on a selection made with a press of `clicks`
 /// clicks: 2 for a word, 3 for a paragraph.
 pub struct SelectionFinished {
     pub clicks: usize,
 }
 
-/// A press started a new selection. `adding` is set when the secondary
-/// modifier was held, to keep the earlier selection besides the new one.
-pub struct SelectionStarted {
-    pub adding: bool,
-}
+/// A press started a new selection.
+pub struct SelectionStarted;
 
 pub struct TextSelection {
     focus: FocusHandle,
@@ -143,9 +133,6 @@ pub struct TextSelection {
     rects: Vec<(Key, Bounds<Pixels>)>,
     anchor: Option<Pos>,
     head: Option<Pos>,
-    /// Ranges painted like the selection besides it, start and end in
-    /// reading order.
-    marks: Vec<(Pos, Pos)>,
     /// Ranges tinted and underlined, each with a tag, start and end in
     /// reading order.
     tracked: Vec<(u64, Pos, Pos)>,
@@ -207,7 +194,6 @@ impl EventEmitter<SelectionChanged> for TextSelection {}
 impl EventEmitter<SelectionStarted> for TextSelection {}
 impl EventEmitter<SelectionFinished> for TextSelection {}
 impl EventEmitter<TrackedClicked> for TextSelection {}
-impl EventEmitter<TextsChanged> for TextSelection {}
 
 impl gpui::Focusable for TextSelection {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -225,7 +211,6 @@ impl TextSelection {
             rects: Vec::new(),
             anchor: None,
             head: None,
-            marks: Vec::new(),
             tracked: Vec::new(),
             tracked_colors: (Hsla::default(), Hsla::default()),
             tracked_rects: Vec::new(),
@@ -254,24 +239,7 @@ impl TextSelection {
         self.tracked.clear();
         self.found.ranges.clear();
         self.found.current = None;
-        self.set_marks(Vec::new(), cx);
         self.clear(cx);
-    }
-
-    /// Paints `marks`, start and end in reading order, like the selection.
-    pub fn set_marks(&mut self, marks: Vec<(Pos, Pos)>, cx: &mut Context<Self>) {
-        if self.marks != marks {
-            self.marks = marks;
-            cx.notify();
-        }
-    }
-
-    /// The marked parts of paragraph `key`, whose text is `len` bytes long.
-    pub fn marks_in(&self, key: Key, len: usize) -> Vec<Range<usize>> {
-        self.marks
-            .iter()
-            .filter_map(|&(start, end)| part_in(start, end, key, len))
-            .collect()
     }
 
     /// Tints `ranges`, start and end in reading order, in `tint` and
@@ -421,14 +389,6 @@ impl TextSelection {
         if self.anchor.take().is_some() | self.head.take().is_some() {
             cx.emit(SelectionChanged);
             cx.notify();
-        }
-    }
-
-    /// Publishes every paragraph in a virtualized body before hit testing.
-    pub fn set_texts(&mut self, texts: BTreeMap<Key, SharedString>, cx: &mut Context<Self>) {
-        if self.texts != texts {
-            self.texts = texts;
-            cx.emit(TextsChanged);
         }
     }
 
@@ -609,9 +569,7 @@ impl TextSelection {
             return;
         };
         window.focus(&self.focus, cx);
-        cx.emit(SelectionStarted {
-            adding: event.modifiers.secondary(cx),
-        });
+        cx.emit(SelectionStarted);
         let plain = event.click_count == 1 && !event.modifiers.modified();
         self.clicks = event.click_count;
         self.pressed = plain.then_some(pos);
@@ -1002,10 +960,10 @@ mod tests {
                 s.selected_text()
             })
         };
-        selection.update(cx, |s, cx| {
+        selection.update(cx, |s, _| {
             let texts = [((0, 1), "ls"), ((2, 1), "run"), ((2, 2), "ls *.rs")];
             let texts = texts.into_iter().map(|(k, t)| (k, SharedString::from(t)));
-            s.set_texts(texts.collect(), cx);
+            s.texts = texts.collect();
             s.set_source(2, Some("run\n```\nls *.rs\n```".into()));
         });
         assert_eq!(

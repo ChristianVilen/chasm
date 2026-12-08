@@ -573,7 +573,7 @@ impl Element for InlineText {
                 ));
             }
         }
-        // What a search found, the marks, then the selection,
+        // What a search found, then the selection,
         // whose rectangles are reported.
         let selected = self.select.as_ref().map_or(Vec::new(), |select| {
             let len = self.segments.iter().map(|s| s.text.len()).sum();
@@ -583,12 +583,6 @@ impl Element for InlineText {
                 .into_iter()
                 .map(|(range, color)| (range, color, false))
                 .collect();
-            ranges.extend(
-                state
-                    .marks_in(select.key, len)
-                    .into_iter()
-                    .map(|range| (range, select.color, false)),
-            );
             ranges.extend(
                 state
                     .range_in(select.key, len)
