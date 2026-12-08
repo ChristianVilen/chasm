@@ -528,7 +528,6 @@ impl Publisher {
             project: None,
             title: Some(format!("session {n}")),
             status,
-            attention: None,
             effective_attention: None,
             disposition: None,
             stop: None,

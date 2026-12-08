@@ -137,7 +137,6 @@ mod tests {
             titled: true,
             cwd: "/a".into(),
             status: SessionStatus::Idle {},
-            attention: None,
             open_request: None,
             unseen: false,
             completed: false,

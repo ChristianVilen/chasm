@@ -45,9 +45,8 @@ use chasm_model::{
 };
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
-    ActResult, Attention, AttentionLevel, AttentionReason, ClientKind, ClientMsg,
-    EffectiveAttention, FetchBody, FetchError, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg,
-    SessionStatus, SubId, Topic, wire,
+    ActResult, AttentionReason, ClientKind, ClientMsg, EffectiveAttention, FetchBody, FetchError,
+    FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg, SessionStatus, SubId, Topic, wire,
 };
 
 use self::global::GlobalMsg;
@@ -74,9 +73,6 @@ const REASON_MESSAGE: usize = 200;
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionFacts {
     pub status: SessionStatus,
-    /// The legacy attention: the most pressing cause whether or not seen,
-    /// leaving rate limits out.
-    pub attention: Option<Attention>,
     /// What could draw attention, most pressing first. The first in force
     /// is the session's effective attention ([`Self::effective_at`]).
     pub causes: Vec<Cause>,
@@ -164,7 +160,6 @@ impl SessionFacts {
         }
         Self {
             status,
-            attention: legacy_of(&causes),
             causes,
             open_request: request.map(|r| request_line(&r.req)),
             last_activity_ms: at_ms,
@@ -209,7 +204,6 @@ impl SessionFacts {
         };
         if asked {
             self.causes.retain(|c| !c.is_run_lost());
-            self.attention = legacy_of(&self.causes);
         }
         if user_stopped && let SessionStatus::Ended { stopped, .. } = &mut self.status {
             *stopped = true;
@@ -249,7 +243,6 @@ impl SessionFacts {
                         until_ms: None,
                     },
                 );
-                self.attention = legacy_of(&self.causes);
             }
         }
         if let SessionStatus::Ended { lost, .. } = &mut self.status {
@@ -304,7 +297,6 @@ impl SessionFacts {
     /// Whether `other` shows the same state, whenever observed.
     pub fn same_state(&self, other: &Self) -> bool {
         self.status == other.status
-            && self.attention == other.attention
             && self.causes == other.causes
             && self.open_request == other.open_request
             && self.unseen == other.unseen
@@ -448,7 +440,6 @@ pub(crate) fn unseen(last: Option<chasm_model::TurnId>, seen: Option<chasm_model
     last.is_some_and(|last| seen.is_none_or(|seen| last > seen))
 }
 
-/// The legacy attention of `causes`: the first that isn't a rate limit.
 /// Whether the latest turn of `live` completed and no other has started:
 /// one the user can mark unread.
 pub fn completed(live: &LiveState) -> bool {
@@ -457,27 +448,6 @@ pub fn completed(live: &LiveState) -> bool {
             .last_turn_end
             .as_ref()
             .is_some_and(|end| matches!(end.outcome, chasm_model::TurnOutcome::Completed {}))
-}
-
-fn legacy_of(causes: &[Cause]) -> Option<Attention> {
-    causes
-        .iter()
-        .find(|c| !matches!(c.attention.reason, AttentionReason::RateLimited { .. }))
-        .map(|c| legacy(&c.attention))
-}
-
-fn legacy(attention: &EffectiveAttention) -> Attention {
-    let level = match attention.reason {
-        AttentionReason::Approval { .. }
-        | AttentionReason::Question {}
-        | AttentionReason::UnsupportedRequest { .. } => AttentionLevel::NeedsInput,
-        AttentionReason::TurnCompleted {} => AttentionLevel::Done,
-        _ => AttentionLevel::Error,
-    };
-    Attention {
-        level,
-        cause_id: attention.cause_id.clone(),
-    }
 }
 
 fn bounded(message: &str) -> String {
@@ -1228,16 +1198,13 @@ mod tests {
         assert_eq!(done.reason, AttentionReason::TurnCompleted {});
         assert_eq!(done.cause_id, format!("turn:{s}:1:1"));
         assert_eq!(done.cause_ms, 100);
-        // Seeing it clears it, though the legacy attention stays.
+        // Seeing it clears it.
         let live = ended(TurnOutcome::Completed {});
         assert_eq!(effective(&live, Some(turn(1)), 0), None);
-        let facts = SessionFacts::from_live(&s, &live, 0);
-        assert_eq!(facts.attention.unwrap().level, AttentionLevel::Done);
 
         // An ordinary interruption draws none.
         let live = ended(TurnOutcome::Interrupted {});
         assert_eq!(effective(&live, None, 0), None);
-        assert_eq!(SessionFacts::from_live(&s, &live, 0).attention, None);
 
         // A failure stays when seen.
         let live = ended(TurnOutcome::Error {
@@ -1251,8 +1218,6 @@ mod tests {
                 message: "overloaded".into()
             }
         );
-        let facts = SessionFacts::from_live(&s, &live, 0);
-        assert_eq!(facts.attention.unwrap().level, AttentionLevel::Error);
     }
 
     #[test]
@@ -1284,11 +1249,6 @@ mod tests {
         assert_eq!(limited.cause_id, format!("limit:{s}:1:640"));
         assert_eq!(limited.cause_ms, 150);
         assert_eq!(facts.next_lapse(999), Some(1_000));
-        // The legacy attention leaves rate limits out.
-        assert_eq!(
-            facts.attention.as_ref().unwrap().level,
-            AttentionLevel::Error
-        );
 
         // At its reset time the failure beneath shows, as of its own time.
         let failed = facts.effective_at(1_000).unwrap();
@@ -1465,7 +1425,6 @@ mod tests {
         let own = stopped(vec![RunSeq(2)]);
         let shown = own.effective_at(0).unwrap();
         assert!(matches!(shown.reason, AttentionReason::TurnFailed { .. }));
-        assert_eq!(own.attention.as_ref().unwrap().cause_id, shown.cause_id);
         assert!(matches!(
             own.status,
             SessionStatus::Ended { stopped: true, .. }

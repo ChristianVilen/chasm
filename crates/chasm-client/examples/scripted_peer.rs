@@ -104,7 +104,6 @@ fn agent() -> Row {
         project: Some(ProjectId("p".into())),
         title: Some("agent".into()),
         status: SessionStatus::Working {},
-        attention: None,
         effective_attention: None,
         disposition: None,
         stop: None,

@@ -186,7 +186,6 @@ mod tests {
             project: Some(ProjectId("p".into())),
             title: Some("fix the thing".into()),
             status: SessionStatus::Blocked {},
-            attention: None,
             effective_attention: cause.map(|(cause_id, reason)| EffectiveAttention {
                 rank: reason.rank(),
                 reason,

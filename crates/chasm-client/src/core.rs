@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 use chasm_model::{ActionId, InstanceId, SessionId, TerminalId};
 use chasm_protocol::wire::{self, Routing};
 use chasm_protocol::{
-    ActResult, Action, AttentionLevel, AttentionReason, ClientKind, ClientMsg, DaemonPhase,
-    FetchBody, FetchError, FetchId, FetchReq, PROTOCOL, PageCursor, Refusal, Rejection,
-    ResetReason, ServerMsg, SubId, Topic, TopicSnapshot, WorktreeRef,
+    ActResult, Action, AttentionReason, ClientKind, ClientMsg, DaemonPhase, FetchBody, FetchError,
+    FetchId, FetchReq, PROTOCOL, PageCursor, Refusal, Rejection, ResetReason, ServerMsg, SubId,
+    Topic, TopicSnapshot, WorktreeRef,
 };
 
 /// The delay before a second resubscribe in a row; it doubles for each
@@ -124,7 +124,6 @@ pub enum Event {
     Attention {
         cause_id: String,
         session: SessionId,
-        level: AttentionLevel,
         at_ms: i64,
         reason: Option<AttentionReason>,
     },
@@ -405,13 +404,11 @@ impl ClientCore {
             ServerMsg::AttentionRaised {
                 cause_id,
                 session,
-                level,
                 at_ms,
                 reason,
             } => fx.events.push(Event::Attention {
                 cause_id,
                 session,
-                level,
                 at_ms,
                 reason,
             }),

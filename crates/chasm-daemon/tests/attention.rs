@@ -14,8 +14,8 @@ use chasm_claude_rpc::scenario;
 use chasm_client::{Event, View};
 use chasm_model::{Harness, RequestId, RunSeq, SessionId, TurnId};
 use chasm_protocol::{
-    Action, AttentionLevel, AttentionRank, AttentionReason, DraftRev, EffectiveAttention, Key, Row,
-    SessionStatus, SessionSummary, Topic,
+    Action, AttentionRank, AttentionReason, DraftRev, EffectiveAttention, Key, Row, SessionStatus,
+    SessionSummary, Topic,
 };
 use support::app::App;
 use support::live::Live;
@@ -173,7 +173,7 @@ fn the_index_shows_each_cause_live_after_restart_and_without_a_cache() {
     // An ordinary interruption draws no attention, old or new.
     live.sent(&a, &user(2, "two"));
     row(&mut app, handle, sa, "the interrupted turn", |s| {
-        s.status == (SessionStatus::Idle {}) && s.attention.is_none()
+        s.status == (SessionStatus::Idle {}) && s.effective_attention.is_none()
     });
 
     // A rejection outranks the failed turn it caused.
@@ -182,11 +182,6 @@ fn the_index_shows_each_cause_live_after_restart_and_without_a_cache() {
         s.status == (SessionStatus::Idle {})
             && matches!(reason(s), Some(AttentionReason::RateLimited { .. }))
     });
-    assert_eq!(
-        limited.attention.map(|a| a.level),
-        Some(AttentionLevel::Error),
-        "the failed turn beneath"
-    );
     let limited = limited.effective_attention.unwrap();
     assert_eq!(
         limited.reason,

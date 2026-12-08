@@ -506,9 +506,7 @@ fn run(seed: u64, steps: usize) -> Stats {
                 let reason = if rng.chance(50) {
                     ResetReason::SlowConsumer {}
                 } else {
-                    ResetReason::Bug {
-                        detail: "oracle".into(),
-                    }
+                    ResetReason::StaleCursor {}
                 };
                 publisher.reset_all(ix, reason);
                 clients[ix].check_dead(&mut publisher);

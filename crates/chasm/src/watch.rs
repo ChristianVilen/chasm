@@ -40,13 +40,11 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
             Event::Attention {
                 cause_id,
                 session,
-                level,
                 at_ms,
                 reason,
             } => Some(serde_json::to_string(&ServerMsg::AttentionRaised {
                 cause_id: cause_id.clone(),
                 session: *session,
-                level: *level,
                 at_ms: *at_ms,
                 reason: reason.clone(),
             })?),

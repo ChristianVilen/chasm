@@ -317,7 +317,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
         "{shown:?}"
     );
     assert!(shown.stop.is_some(), "{shown:?}");
-    assert!(shown.attention.is_none() && shown.effective_attention.is_none());
+    assert!(shown.effective_attention.is_none());
     // The same action is the same settle; another is refused, and so are
     // prompts, snoozes, panes and an early restore.
     assert_eq!(app.act_as(settle_id, settle(id)), settled);

@@ -234,7 +234,7 @@ fn snoozes_hold_their_baseline_and_deadlines_across_a_restart() {
         "the row's causes clear"
     );
     let row = summary(&app, handle, a);
-    assert!(snoozed(&row) && row.effective_attention.is_none() && row.attention.is_none());
+    assert!(snoozed(&row) && row.effective_attention.is_none());
     assert!(row.open_request.is_some(), "the session itself stays shown");
     // The same action again is the same snooze.
     assert_eq!(act(&mut app, snooze_a, until_needed).0, result);

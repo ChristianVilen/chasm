@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use chasm_model::{ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
-    Attention, AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow,
-    ProjectId, PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind,
-    TerminalLifecycle, TerminalRow, WorktreeRef, WorktreeRow,
+    AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProjectId,
+    PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind, TerminalLifecycle,
+    TerminalRow, WorktreeRef, WorktreeRow,
 };
 
 use crate::workspace::Selection;
@@ -133,7 +133,6 @@ pub struct AgentRow {
     pub titled: bool,
     pub cwd: String,
     pub status: SessionStatus,
-    pub attention: Option<Attention>,
     /// The oldest open request, in one line.
     pub open_request: Option<String>,
     pub unseen: bool,
@@ -193,7 +192,6 @@ impl AgentRow {
             titled: s.title.as_deref().is_some_and(|t| !t.trim().is_empty()),
             cwd: s.cwd.clone(),
             status: s.status.clone(),
-            attention: s.attention.clone(),
             open_request: s.open_request.clone(),
             unseen: s.unseen,
             completed: s.completed,
@@ -621,7 +619,6 @@ pub(crate) mod tests {
             project: project.map(|p| ProjectId(p.into())),
             title: None,
             status,
-            attention: None,
             effective_attention: None,
             disposition: None,
             stop: None,

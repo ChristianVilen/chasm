@@ -49,11 +49,10 @@
 //!   [`wire::routing`] recovers which. A peer sends a new variant only when
 //!   the protocol its peer reported includes it.
 //!
-//! # Differences from the design sketch
+//! # Notes
 //!
-//! - `ReadSpool` is [`FetchReq::ItemContent`]: chasmd serves an item's
-//!   decoded text in chunks, so the UI never parses provider frames.
-//! - `Verify` is left out until it is built; it arrives as a new variant.
+//! - [`FetchReq::ItemContent`] serves an item's decoded text in chunks, so
+//!   the UI never parses provider frames.
 //! - The `Workspace` topic carries each worktree's windows and splits as a
 //!   typed [`layout::WorktreeLayout`] row, the channel's selected worktree,
 //!   and an opaque UI state blob chasmd stores for the app.
@@ -91,35 +90,9 @@ pub use topic::*;
 
 /// Version of this protocol, exchanged in `Hello` and `Welcome`.
 ///
-/// chasmd speaks only this version and refuses a `Hello` whose range lacks
-/// it, so a client built for an older version is stopped at the handshake
-/// instead of failing on rows it can't decode. Version 2 added terminals,
-/// version 3 window layouts, version 4 `AttentionCleared`, version 5 snooze,
-/// version 6 settle, version 7 history search, version 8 session harnesses
-/// and harness-neutral always-allow offers, version 9 harness availability,
-/// harness choice and approval modes, version 10 pull requests and
-/// `Focused`, version 11 plan usage, version 12 prompt attachments,
-/// version 13 worktree operations, version 14 a new worktree's session
-/// made before its setup and branches named in the background, version 15
-/// settling and fencing a worktree being removed, version 16 worktrees
-/// of pull requests, version 17 forking a session from a reply, version 18
-/// blocked terminal runs, version 19 a session's prompts on unloaded pages
-/// and a new worktree's harness, version 20 the configured text size,
-/// version 21 rewinding a session to before one of its prompts, version
-/// 22 browsing past sessions and forking one, version 23 reviewing a
-/// worktree's changes, version 24 the tool calls of past sessions,
-/// version 25 forking those of every harness that forks, version 26
-/// handing a session over to another harness, version 27 waiting for a
-/// worktree's files to change, version 28 ending such a wait, version 29
-/// the configured keys and popups and one-shot command popups, version 30
-/// heartbeats, version 31 why an ended session's agent has no process,
-/// version 32 ending a heartbeat by its id alone, version 33 what jobs use
-/// and dismissing a runaway, version 34 stopping a process working in a
-/// worktree, version 35 stopping an idle agent's process, version 36 the
-/// ports jobs listen on and the removed worktrees strays work in, version
-/// 37 stopping a job, version 38 the policy a worktree's removal is
-/// checked by and cleanup's candidates, version 39 which processes
-/// outside chasm the sidebar lists, version 40 a worktree's size, version
-/// 41 a session's debug info, version 42 removal on merge and what an app
-/// shows.
-pub const PROTOCOL: u16 = 42;
+/// Bumped when a change can't be made additively: a removed or renamed
+/// field or variant, or a changed meaning. chasmd speaks only this version
+/// and refuses a `Hello` whose range lacks it, so a client built for
+/// another version is stopped at the handshake instead of failing on rows
+/// it can't decode.
+pub const PROTOCOL: u16 = 43;

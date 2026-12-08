@@ -165,7 +165,6 @@ pub enum ServerMsg {
         /// Stable for the cause, so the client posts it once.
         cause_id: String,
         session: SessionId,
-        level: AttentionLevel,
         /// When the cause arose, in evidence time.
         at_ms: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -239,16 +238,4 @@ pub enum ResetReason {
     /// The session was rewound or a rewind undone: its timeline was
     /// projected again.
     Rewound {},
-    Bug {
-        detail: String,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum AttentionLevel {
-    /// A turn finished.
-    Done,
-    /// The agent waits on the user: a request or a question.
-    NeedsInput,
-    Error,
 }

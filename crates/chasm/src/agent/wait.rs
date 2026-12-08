@@ -315,7 +315,6 @@ mod tests {
                 project: None,
                 title: None,
                 status,
-                attention: None,
                 effective_attention: None,
                 unseen: false,
                 completed: false,

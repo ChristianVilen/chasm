@@ -574,7 +574,6 @@ pub(crate) mod tests {
         let raised = |cause: &str| Event::Attention {
             cause_id: cause.into(),
             session,
-            level: chasm_protocol::AttentionLevel::NeedsInput,
             at_ms: 1,
             reason: None,
         };

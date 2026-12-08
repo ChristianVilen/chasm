@@ -444,7 +444,7 @@ fn text_floods_do_not_touch_the_index() {
         let idle = matches!(
             rows.get(&Key::Session { id: sid }),
             Some(Row::Session(s)) if s.status == SessionStatus::Idle {}
-                && s.attention.is_some()
+                && s.effective_attention.is_some()
         );
         // How many appends carry the text depends on how far this client
         // falls behind: its queue merges them, and the completed item
@@ -1086,7 +1086,7 @@ fn unseen(live: &Live, session: SessionId) -> bool {
         apply(&mut store, &event, "index");
         if let Some(View::Index(rows)) = store.get(index).map(|s| &s.view)
             && let Some(Row::Session(row)) = rows.get(&Key::Session { id: session })
-            && row.attention.is_some()
+            && row.effective_attention.is_some()
         {
             return row.unseen;
         }

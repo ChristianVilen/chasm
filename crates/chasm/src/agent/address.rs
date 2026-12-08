@@ -390,7 +390,6 @@ mod tests {
             project: Some(ProjectId(project.into())),
             title: Some(format!("title of {id}")),
             status: SessionStatus::Idle {},
-            attention: None,
             effective_attention: None,
             unseen: false,
             completed: false,

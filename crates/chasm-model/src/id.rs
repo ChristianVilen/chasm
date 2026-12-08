@@ -233,7 +233,6 @@ impl ItemId {
             SpoolFile::Err => "err".into(),
             SpoolFile::In => "in".into(),
             SpoolFile::Life => "life".into(),
-            SpoolFile::ClaudeJsonl => "jsonl".into(),
             SpoolFile::Sidecar { task } => format!("agent-{}", task.0),
         };
         Self(format!("{kind}:{}:{file}:{}", pos.run, pos.offset))

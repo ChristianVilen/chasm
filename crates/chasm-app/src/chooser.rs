@@ -1384,7 +1384,6 @@ mod tests {
             project: Some(ProjectId("p".into())),
             title: None,
             status: chasm_protocol::SessionStatus::Idle {},
-            attention: None,
             effective_attention: None,
             disposition: None,
             stop: None,

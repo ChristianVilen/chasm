@@ -829,7 +829,6 @@ mod tests {
             project: None,
             title: Some(format!("agent {n}")),
             status,
-            attention: None,
             effective_attention: cause.map(|(reason, cause_ms)| EffectiveAttention {
                 rank: reason.rank(),
                 reason,

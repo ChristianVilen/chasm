@@ -175,7 +175,6 @@ fn row(
 fn ended_quietly(row: &SessionSummary) -> bool {
     matches!(row.status, SessionStatus::Ended { stopped: true, .. })
         && row.stop.is_none()
-        && row.attention.is_none()
         && row.effective_attention.is_none()
 }
 

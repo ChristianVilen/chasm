@@ -842,7 +842,6 @@ pub(crate) mod tests {
             titled: true,
             cwd: "/a".into(),
             status,
-            attention: None,
             open_request: None,
             unseen: false,
             completed: false,

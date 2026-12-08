@@ -5,8 +5,6 @@ use chasm_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::msg::AttentionLevel;
-
 /// A registered project: chasmd's `projects` table key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -55,8 +53,6 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub status: SessionStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attention: Option<Attention>,
     /// What the session needs from the user, if anything: its most
     /// pressing outstanding cause. Independent of [`Self::status`], the
     /// draft and the queue.
@@ -70,8 +66,8 @@ pub struct SessionSummary {
     #[serde(default)]
     pub completed: bool,
     /// What the user set aside the session as, if anything. A snoozed or
-    /// settled session shows no attention: [`Self::attention`] and
-    /// [`Self::effective_attention`] are `None` and it raises no edges.
+    /// settled session shows no attention:
+    /// [`Self::effective_attention`] is `None` and it raises no edges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disposition: Option<Disposition>,
     /// A run of the session the user asked to stop, while chasmd hasn't yet
@@ -153,13 +149,6 @@ pub enum SessionStatus {
     Failed {
         message: String,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Attention {
-    pub level: AttentionLevel,
-    /// The cause, as in [`ServerMsg::AttentionRaised`](crate::ServerMsg).
-    pub cause_id: String,
 }
 
 /// A session's most pressing outstanding cause. Within a session, the

@@ -1574,7 +1574,6 @@ impl Actor {
             project,
             title: entry.facts.display_title(),
             status: entry.facts.status.clone(),
-            attention: entry.facts.attention.clone().filter(|_| !set_aside),
             effective_attention: entry
                 .facts
                 .effective_at(now)
@@ -1630,7 +1629,6 @@ impl Actor {
                     self.edges.push(ServerMsg::AttentionRaised {
                         cause_id: a.cause_id.clone(),
                         session: id,
-                        level: super::legacy(a).level,
                         at_ms: a.cause_ms,
                         reason: Some(a.reason.clone()),
                     });

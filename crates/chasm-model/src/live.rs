@@ -240,14 +240,6 @@ impl LiveState {
             _ => None,
         }
     }
-
-    /// Whether run `run`'s handshake failed.
-    pub fn handshake_failed(&self, run: RunSeq) -> bool {
-        matches!(
-            &self.handshake,
-            Some(RunHandshake { run: r, stage: crate::Handshake::Failed {} }) if *r == run
-        )
-    }
 }
 
 /// How a turn ended.

@@ -955,7 +955,6 @@ pub(super) mod tests {
                     project: Some(project.clone()),
                     title: Some(format!("agent {n}")),
                     status,
-                    attention: None,
                     effective_attention: None,
                     disposition: None,
                     unseen: false,

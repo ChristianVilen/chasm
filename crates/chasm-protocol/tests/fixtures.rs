@@ -15,13 +15,13 @@ use chasm_protocol::layout::{
 };
 use chasm_protocol::wire::{self, Error};
 use chasm_protocol::{
-    ActResult, Action, AsideStatus, AttentionLevel, AttentionRank, AttentionReason, BusyReason,
-    Checks, ClientKind, ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError,
-    FetchReq, Harness, HeartbeatCadence, HeartbeatEnd, HistoryResume, JobOwner, JobRole, Key,
-    MemoryPressure, Op, OutboxStatus, PrState, QueuePlace, Refusal, Rejection, RemovedBranch,
-    ResetReason, Review, Row, RunawayKind, SendMode, ServerMsg, SessionStatus, SnoozeUntil,
-    StopState, TerminalKind, TerminalLifecycle, Topic, TopicSnapshot, WorktreeAgentState,
-    WorktreeOpKind, WorktreeOpState, WorktreeStage, WorktreeUpstream, model,
+    ActResult, Action, AsideStatus, AttentionRank, AttentionReason, BusyReason, Checks, ClientKind,
+    ClientMsg, Created, DaemonPhase, Disposition, FetchBody, FetchError, FetchReq, Harness,
+    HeartbeatCadence, HeartbeatEnd, HistoryResume, JobOwner, JobRole, Key, MemoryPressure, Op,
+    OutboxStatus, PrState, QueuePlace, Refusal, Rejection, RemovedBranch, ResetReason, Review, Row,
+    RunawayKind, SendMode, ServerMsg, SessionStatus, SnoozeUntil, StopState, TerminalKind,
+    TerminalLifecycle, Topic, TopicSnapshot, WorktreeAgentState, WorktreeOpKind, WorktreeOpState,
+    WorktreeStage, WorktreeUpstream, model,
 };
 use chasm_shim_protocol::framing::{read_frame, write_frame};
 use serde::Serialize;
@@ -360,7 +360,6 @@ fn fixtures_cover_every_variant() {
         ("WorktreeOpState", variants::<WorktreeOpState>()),
         ("OutboxStatus", variants::<OutboxStatus>()),
         ("AsideStatus", variants::<AsideStatus>()),
-        ("AttentionLevel", variants::<AttentionLevel>()),
         ("AttentionRank", variants::<AttentionRank>()),
         ("AttentionReason", variants::<AttentionReason>()),
         ("TurnCause", variants::<model::TurnCause>()),

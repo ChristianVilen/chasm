@@ -780,7 +780,6 @@ mod tests {
             project: Some(ProjectId("p".into())),
             title: Some(format!("agent {n}")),
             status,
-            attention: None,
             effective_attention: None,
             disposition: None,
             unseen: false,

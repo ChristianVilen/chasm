@@ -18,8 +18,6 @@ pub enum SpoolFile {
     In,
     /// Facts chasmd observed about the run, `life.log`.
     Life,
-    /// The provider's own session transcript, as copied at run end.
-    ClaudeJsonl,
     /// A subagent's transcript, which alone holds its text and thinking.
     Sidecar { task: TaskId },
 }
