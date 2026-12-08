@@ -56,6 +56,8 @@
 //! a `set_model` one switches the model later turns report, `opus` to
 //! `claude-opus-5-5` (`fable` to `claude-fable-5-2`), and answers with
 //! it; an `initialize` one lists a few commands, skills and agents;
+//! as claude does, it starts on the `model` of the settings in
+//! `CLAUDE_CONFIG_DIR`, else on Haiku;
 //! other control requests are acknowledged. A prompt during an open turn,
 //! a steer, is replayed into it.
 
@@ -106,6 +108,20 @@ struct Agent<'a, W: Write> {
 
 /// The fake model's context window.
 const WINDOW: u64 = 200_000;
+
+/// The model a process starts on: as claude does, the `model` of the
+/// settings in `CLAUDE_CONFIG_DIR`, if set; else Haiku. Nothing else of
+/// its environment is read, so a test can't take the user's.
+fn start_model() -> String {
+    let settings = || {
+        let dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty())?;
+        let text =
+            std::fs::read_to_string(std::path::Path::new(&dir).join("settings.json")).ok()?;
+        let settings: Value = serde_json::from_str(&text).ok()?;
+        settings["model"].as_str().map(str::to_owned)
+    };
+    settings().unwrap_or_else(|| "claude-haiku-5-5".to_owned())
+}
 
 /// Runs the loop for process `n` of its directory.
 pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
@@ -192,7 +208,7 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         open: None,
         prompt: None,
         rejected: false,
-        model: "claude-haiku-5-5".to_owned(),
+        model: start_model(),
         mode: "default".to_owned(),
         context: 18_000,
         background: Vec::new(),

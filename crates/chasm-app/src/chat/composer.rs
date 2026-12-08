@@ -1436,9 +1436,12 @@ impl ChatView {
         let ran = state
             .and_then(|s| s.model_call.as_ref())
             .and_then(|c| c.model.clone());
+        // The ID the agent reported, where the pill names it otherwise.
+        let id = (state.and_then(|s| s.model.as_deref()))
+            .filter(|id| view.now.as_deref() != Some(*id) && ran.as_deref() != Some(*id));
         let listed = state.map_or(&[][..], |s| &s.models[..]);
         let enabled = enabled && choosable;
-        let pill = meta::model_pill(harness, view.now, ran.as_deref(), choosable, inert).when(
+        let pill = meta::model_pill(harness, view.now, id, ran.as_deref(), choosable, inert).when(
             enabled,
             |p| {
                 p.cursor_pointer()

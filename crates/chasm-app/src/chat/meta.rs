@@ -100,11 +100,12 @@ pub(super) const DEFAULT_MODEL: &str = "Default model";
 /// The model pill (`.mpill`): the harness's mark and the model's name, cut
 /// short to fit, with a chevron when it opens a menu. A harness whose
 /// model Chasm doesn't choose says so in its tooltip unless `inert`. The
-/// tooltip names the model the latest call `ran` on, when the agent's own
-/// record says.
+/// tooltip gives the model's `id` as the agent reported it, and names the
+/// model the latest call `ran` on, when the agent's own record says.
 pub(super) fn model_pill(
     harness: Harness,
     name: Option<String>,
+    id: Option<&str>,
     ran: Option<&str>,
     menu: bool,
     inert: bool,
@@ -120,6 +121,9 @@ pub(super) fn model_pill(
             harness.as_str()
         )
     };
+    if let Some(id) = id {
+        tip.push_str(&format!("\nModel ID: {id}"));
+    }
     if let Some(ran) = ran {
         tip.push_str(&format!("\nLast call ran on {ran}."));
     }
@@ -531,6 +535,19 @@ pub(super) mod tests {
         assert_eq!(
             names(view(Some("claude-opus-5-5"), Some("haiku"))),
             (s("Opus 5.5"), s("Haiku 5.5"), s("haiku"))
+        );
+        // A gateway's or cloud provider's form names the model alike, and
+        // is the choice it resolved to.
+        assert_eq!(
+            names(view(Some("anthropic.claude-opus-5-5"), None)),
+            (s("Opus 5.5"), None, s("opus"))
+        );
+        assert_eq!(
+            names(view(
+                Some("us.anthropic.claude-opus-5-5-v1:0"),
+                Some("opus")
+            )),
+            (s("Opus 5.5"), None, s("opus"))
         );
         // An alias names a family, whichever version it resolved to.
         assert_eq!(

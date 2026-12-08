@@ -268,8 +268,11 @@ fn read_tip(mut reader: impl std::io::BufRead) -> std::io::Result<Option<Past>> 
         if entry["type"] != "assistant" {
             continue;
         }
+        // A model reached through a cloud provider or gateway is the
+        // agent's to keep: an alias for it could resolve elsewhere.
         if let Some(choice) = entry["message"]["model"]
             .as_str()
+            .filter(|m| chasm_model::canonical_model_id(m) == *m)
             .and_then(|m| Harness::Claude.model_choice(m))
         {
             now.model = Some(choice.id.to_owned());
@@ -458,6 +461,9 @@ mod tests {
             }
         );
         assert_eq!(read_tip(lines[0].as_bytes()).unwrap(), None);
+        // A model reached through a gateway stays the agent's.
+        let gateway = r#"{"type":"assistant","uuid":"g","message":{"model":"anthropic.claude-opus-5-5","content":[]}}"#;
+        assert_eq!(read_tip(gateway.as_bytes()).unwrap().unwrap().model, None);
     }
 
     /// History's fork of a session chasm ran takes that session's choices;

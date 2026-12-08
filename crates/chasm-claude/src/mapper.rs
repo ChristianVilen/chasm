@@ -978,12 +978,21 @@ impl Mapper {
     }
 
     /// `model`'s context window, also known by its ID without a window
-    /// tag such as `[1m]`.
+    /// tag such as `[1m]`, or in another provider's form of it.
     fn window(&self, model: &str) -> Option<u64> {
         let base = model.split_once('[').map_or(model, |(base, _)| base);
+        let canonical = chasm_model::canonical_model_id(base);
         self.windows
             .get(model)
             .or_else(|| self.windows.get(base))
+            .or_else(|| {
+                (self.windows.iter())
+                    .find(|(id, _)| {
+                        let id = id.split_once('[').map_or(id.as_str(), |(base, _)| base);
+                        chasm_model::canonical_model_id(id) == canonical
+                    })
+                    .map(|(_, window)| window)
+            })
             .copied()
     }
 

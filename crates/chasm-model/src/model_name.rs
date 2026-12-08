@@ -53,18 +53,21 @@ impl Harness {
     /// The choice that is `model`, by its ID or by a model the agent
     /// resolves it to: Claude Code's aliases name a family, so
     /// `claude-opus-5-5`, `claude-opus-5-6` and `claude-opus-5-5[1m]` are
-    /// all `opus`.
+    /// all `opus`, and so is a provider's form such as
+    /// `us.anthropic.claude-opus-5-5-v1:0`.
     pub fn model_choice(self, model: &str) -> Option<&'static ModelChoice> {
         let family = claude_family(model);
         self.models()
             .iter()
-            .find(|c| c.id == model || family == Some(c.id))
+            .find(|c| c.id == model || family.as_deref() == Some(c.id))
     }
 }
 
 /// `model` as people say it. A model choice's ID is its name; a Claude
 /// model ID such as `claude-opus-5-5` is `Opus 5.5`, with a dated
-/// snapshot's date left out and a `[1m]` window kept as `1M`; a listed
+/// snapshot's date left out and a `[1m]` window kept as `1M`, and so is
+/// one in a cloud provider's or gateway's form ([`canonical_model_id`]);
+/// a listed
 /// name loses a `Vendor: ` prefix and a `Claude ` family where what is
 /// left still names a model ("Claude Opus 5.5 (High)" is
 /// "Opus 5.5 (High)"). Anything else shows as it is, such as agy's
@@ -88,15 +91,59 @@ pub fn model_short_name(model: &str) -> String {
     }
 }
 
+/// Regions a cloud provider's cross-region model IDs start with, as
+/// `us.anthropic.claude-…` on Bedrock.
+const REGIONS: &[&str] = &["us", "eu", "apac", "au", "jp", "ca", "global"];
+
+/// `id` as Anthropic names the model, from the form a cloud provider or
+/// gateway gives it: without a `[region.]anthropic.` (Bedrock) or
+/// `anthropic/` prefix, a `-vN:M` version (Bedrock) or an `@date`
+/// snapshot (Vertex); a `[1m]` window tag is kept. Any other `id` is
+/// returned as it is. For looking a model up and naming it; the agent
+/// is still given the ID it knows.
+pub fn canonical_model_id(id: &str) -> std::borrow::Cow<'_, str> {
+    let (base, tag) = id.find('[').map_or((id, ""), |i| id.split_at(i));
+    let mut rest = base;
+    if let Some((region, after)) = rest.split_once('.')
+        && REGIONS.contains(&region)
+        && after.starts_with("anthropic.")
+    {
+        rest = after;
+    }
+    rest = (rest.strip_prefix("anthropic."))
+        .or_else(|| rest.strip_prefix("anthropic/"))
+        .unwrap_or(rest);
+    if let Some((model, date)) = rest.split_once('@')
+        && !date.is_empty()
+        && date.bytes().all(|b| b.is_ascii_digit())
+    {
+        rest = model;
+    }
+    if let Some((model, version)) = rest.rsplit_once("-v")
+        && let Some((major, minor)) = version.split_once(':')
+        && [major, minor]
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        rest = model;
+    }
+    if rest.len() == base.len() || !rest.starts_with("claude-") {
+        return id.into();
+    }
+    format!("{rest}{tag}").into()
+}
+
 /// A Claude model ID's family, such as `opus`, if `id` is one.
-fn claude_family(id: &str) -> Option<&str> {
+fn claude_family(id: &str) -> Option<String> {
     claude_id_name(id)?;
-    let base = id.split_once('[').map_or(id, |(base, _)| base);
-    base.strip_prefix("claude-")?.split('-').next()
+    let id = canonical_model_id(id);
+    let base = id.split_once('[').map_or(&*id, |(base, _)| base);
+    Some(base.strip_prefix("claude-")?.split('-').next()?.to_owned())
 }
 
 /// A Claude model ID's name, if `id` is one.
 fn claude_id_name(id: &str) -> Option<String> {
+    let id = &*canonical_model_id(id);
     let (base, window) = match id.split_once('[') {
         Some((base, tag)) => (
             base,
@@ -213,6 +260,49 @@ fn is_version(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_and_gateway_ids_name_the_model() {
+        let canon = |id| canonical_model_id(id).into_owned();
+        assert_eq!(canon("anthropic.claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(canon("us.anthropic.claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(canon("eu.anthropic.claude-sonnet-5-5"), "claude-sonnet-5-5");
+        assert_eq!(
+            canon("global.anthropic.claude-haiku-5-5"),
+            "claude-haiku-5-5"
+        );
+        assert_eq!(
+            canon("anthropic.claude-opus-5-5-20261101-v1:0"),
+            "claude-opus-5-5-20261101"
+        );
+        assert_eq!(canon("claude-opus-5-5@20261101"), "claude-opus-5-5");
+        assert_eq!(canon("anthropic/claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(
+            canon("us.anthropic.claude-opus-5-5-v1:0[1m]"),
+            "claude-opus-5-5[1m]"
+        );
+        // Anything else is left as it is.
+        for id in [
+            "claude-opus-5-5",
+            "opus",
+            "gpt-6.2-sol",
+            "anthropic.titan-text-v1:0",
+            "xx.anthropic.claude-opus-5-5",
+            "Gemini 4 Neon (High)",
+        ] {
+            assert_eq!(canon(id), id);
+        }
+        assert_eq!(model_short_name("anthropic.claude-opus-5-5"), "Opus 5.5");
+        assert_eq!(
+            model_short_name("us.anthropic.claude-opus-5-5-20261101-v1:0"),
+            "Opus 5.5"
+        );
+        assert_eq!(model_short_name("claude-sonnet-5-5@20261101"), "Sonnet 5.5");
+        let choice = |id| Harness::Claude.model_choice(id).map(|c| c.id);
+        assert_eq!(choice("anthropic.claude-opus-5-5"), Some("opus"));
+        assert_eq!(choice("eu.anthropic.claude-haiku-5-5-v1:0"), Some("haiku"));
+        assert_eq!(choice("claude-fable-5-2@20261101"), Some("fable"));
+    }
 
     #[test]
     fn choices_are_named_by_their_short_name() {

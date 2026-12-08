@@ -928,6 +928,29 @@ fn context_is_the_latest_main_call_input() {
     );
 }
 
+/// A model reached through a cloud provider has the window reported for
+/// it in Anthropic's form.
+#[test]
+fn a_provider_model_takes_the_window_of_its_anthropic_id() {
+    let events = decode(&[
+        init("us.anthropic.claude-opus-5-5-v1:0"),
+        prompt("u1", "hi"),
+        result(0.1, 0),
+        init("claude-haiku-5-5@20261101"),
+    ]);
+    let windows: Vec<_> = context_events(&events)
+        .into_iter()
+        .filter(|(model, ..)| model.is_some())
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            (Some("us.anthropic.claude-opus-5-5-v1:0"), None, None),
+            (Some("claude-haiku-5-5@20261101"), None, Some(200000)),
+        ]
+    );
+}
+
 #[test]
 fn context_follows_the_model_each_call_uses() {
     let start = |id: &str, model: &str, input: u64| {
