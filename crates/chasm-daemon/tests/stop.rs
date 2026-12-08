@@ -14,7 +14,9 @@ use chasm_client::{Event, View};
 use chasm_daemon::ctl::{Request as Ctl, Response, RunState};
 use chasm_daemon::stop::{GRACE, Requested};
 use chasm_model::{RunSeq, SessionId};
-use chasm_protocol::{SessionStatus, SessionSummary, StopState, Topic};
+use chasm_protocol::{
+    ActResult, Action, Rejection, SessionStatus, SessionSummary, StopState, Topic,
+};
 use chasm_run::session_dir::{self, CHILD, ChildInfo};
 use rusqlite::OptionalExtension;
 use support::app::App;
@@ -24,6 +26,8 @@ use support::{alive, wait_until};
 const INIT: &str =
     r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
 const INIT_OK: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{"models":[]}}}"#;
+/// Names the provider session the agent's next run resumes.
+const SYSTEM: &str = r#"{"type":"system","subtype":"init","cwd":"/tmp","session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","tools":[],"model":"m","permissionMode":"default","uuid":"init-u"}"#;
 
 /// A chasmd whose agents ignore SIGTERM, each starting two background tasks
 /// that ignore it too, one in its own process group, and writing their
@@ -32,7 +36,7 @@ fn live() -> Live {
     let live = Live::new(&[]);
     fs::write(
         live.fake.path().join("script-default"),
-        format!("### ignore-term\n>>> {INIT}\n{INIT_OK}\n### hang\n"),
+        format!("### ignore-term\n>>> {INIT}\n{INIT_OK}\n{SYSTEM}\n### hang\n"),
     )
     .unwrap();
     let fake = live.fake.path().display();
@@ -295,4 +299,47 @@ fn a_stop_recorded_before_chasmd_died_is_made_by_the_next() {
             ended_quietly,
         );
     }
+}
+
+#[test]
+fn stopping_an_idle_agent_ends_its_run_and_nothing_else() {
+    let live = live();
+    let (a, run) = live.new_session();
+    let (b, b_run) = live.new_session();
+    let sa: SessionId = a.parse().unwrap();
+    live.sent(&a, INIT);
+    let pids = processes(&live, &a, &run);
+    let others = processes(&live, &b, &b_run);
+    let (mut app, handle) = index(&live);
+    row(&mut app, handle, sa, "the agent idle", |r| {
+        r.status == SessionStatus::Idle {}
+    });
+
+    assert_eq!(
+        app.act(Action::StopAgent { session: sa }),
+        ActResult::Done {
+            created: None,
+            draft_rev: None
+        }
+    );
+    row(
+        &mut app,
+        handle,
+        sa,
+        "the run ended, quietly",
+        ended_quietly,
+    );
+    for pid in pids {
+        assert!(!alive(pid), "{pid} of the stopped run is left");
+    }
+    for pid in others {
+        assert!(alive(pid), "{pid} of another run ended");
+    }
+    // Nothing runs to stop now.
+    assert_eq!(
+        app.act(Action::StopAgent { session: sa }),
+        ActResult::Rejected {
+            reason: Rejection::AlreadyResolved {}
+        }
+    );
 }

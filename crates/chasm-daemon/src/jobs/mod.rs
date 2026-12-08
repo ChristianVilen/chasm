@@ -231,10 +231,16 @@ impl Worker {
                 worktrees,
                 all,
             } => {
-                let was = self.watching();
+                let covered = |w: &WorktreeRef| {
+                    self.watches
+                        .values()
+                        .any(|(ws, all)| *all || ws.contains(w))
+                };
+                let all_before = self.watches.values().any(|(_, all)| *all);
+                let new = (all && !all_before) || worktrees.iter().any(|w| !covered(w));
                 self.watches.insert(conn, (worktrees, all));
-                if !was && self.watching() {
-                    // A watcher sees fresh numbers at once.
+                if new {
+                    // What a watcher just asked for shows fresh at once.
                     self.next_fast = Instant::now();
                 }
             }
@@ -266,7 +272,9 @@ impl Worker {
             return;
         };
         if !shared.state().global_blockers().is_empty() {
+            // Watched or not, nothing is sampled before then.
             self.next_full = started + BLOCKED_RETRY;
+            self.next_fast = self.next_full;
             return;
         }
         // Everything, until there is a first snapshot to keep numbers of.

@@ -321,6 +321,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::Wake { session }
         | Action::UndoSnooze { session, .. }
         | Action::Settle { session }
+        | Action::StopAgent { session }
         | Action::UndoSettle { session, .. }
         | Action::Restore { session }
         | Action::RenameSession { session, .. }
@@ -565,6 +566,19 @@ struct Prepared {
     /// The modes new sessions start in by harness, for a `NewSession` or
     /// `SetHarness` (`agents.default_mode`).
     default_modes: std::collections::BTreeMap<Harness, AgentMode>,
+    /// A `StopAgent`'s writes to the agent as of before its state was
+    /// read, and whether chasm continues turns a rate limit failed.
+    stop_agent: Option<StopAgentSeen>,
+}
+
+/// What a `StopAgent` saw before its transaction.
+#[derive(Clone, Copy, Debug)]
+struct StopAgentSeen {
+    /// [`crate::idle_stop::writes_mark`]: a write after it is one the
+    /// agent's state may not show yet.
+    writes_mark: i64,
+    /// `agents.auto_continue`.
+    continuing: bool,
 }
 
 impl Prepared {
@@ -724,7 +738,7 @@ fn execute_with(
     action_id: ActionId,
     hash: &[u8],
     action: &Action,
-    prepared: Prepared,
+    mut prepared: Prepared,
 ) -> (ActResult, Effects) {
     let mut fx = Effects::default();
     // Read without the database or state locks, which no actor waits on.
@@ -736,6 +750,16 @@ fn execute_with(
         },
         None => true,
     };
+    // Before its state is read, so a write that state may miss shows.
+    if let (Some(s), Action::StopAgent { .. }, true) = (&session, action, known) {
+        prepared.stop_agent = match crate::idle_stop::writes_mark(&shared.db(), s) {
+            Ok(writes_mark) => Some(StopAgentSeen {
+                writes_mark,
+                continuing: shared.settings.config().agents.auto_continue,
+            }),
+            Err(e) => return (internal(e), fx),
+        };
+    }
     let live = match &session {
         Some(s) if known && needs_live(action) => match shared.engine().live(s) {
             Ok(live) => Some(live),
@@ -808,8 +832,10 @@ fn execute_with(
         },
         _ => known,
     };
-    let mut prepared = prepared;
-    if let Action::Settle { session } | Action::Rewind { session, .. } = action {
+    if let Action::Settle { session }
+    | Action::StopAgent { session }
+    | Action::Rewind { session, .. } = action
+    {
         prepared.resuming = shared.resuming(&session.to_string());
     }
     let result = if !st.global_blockers().is_empty() {
@@ -1196,6 +1222,7 @@ fn decide(
         rewind: rewound,
         undo: put_back,
         default_modes,
+        stop_agent: stop_seen,
     } = prepared;
     let target = target.as_ref();
     let default_live = LiveState::default();
@@ -1866,6 +1893,9 @@ fn decide(
             done()
         }
         Action::Settle { session } => settle(tx, st, action_id, *session, live, resuming, now, fx)?,
+        Action::StopAgent { session } => {
+            stop_agent(tx, st, *session, live, stop_seen, resuming, now, fx)?
+        }
         Action::DiscardUntouched {} => {
             fx.discarded = crate::discard::discard_all(tx)?;
             done()
@@ -2142,6 +2172,75 @@ fn quiet(
     }
     let running = running.is_some();
     Ok(Ok((current, running)))
+}
+
+/// Stops the process of `id`'s current run, if nothing could need it:
+/// besides what [`quiet`] checks, a background task it started.
+#[allow(clippy::too_many_arguments)]
+fn stop_agent(
+    tx: &Connection,
+    st: &State,
+    id: SessionId,
+    live: &LiveState,
+    seen: Option<StopAgentSeen>,
+    resuming: bool,
+    now: i64,
+    fx: &mut Effects,
+) -> rusqlite::Result<ActResult> {
+    let session = id.to_string();
+    if disposition::is_settled(tx, &session)? {
+        return Ok(rejected(Rejection::Settled {}));
+    }
+    if crate::rewind::stepping(tx, &session)? || crate::removal::holds_session(tx, &session)? {
+        return Ok(rejected(Rejection::WorktreeBusy {}));
+    }
+    let (current, running) = match quiet(tx, st, &session, live, resuming)? {
+        Ok(found) => found,
+        Err(reason) => return Ok(rejected(reason)),
+    };
+    let Some(run) = current.filter(|_| running) else {
+        return Ok(rejected(Rejection::AlreadyResolved {}));
+    };
+    let seq = crate::source::parse_run(&run)
+        .ok_or_else(|| rusqlite::Error::InvalidColumnName(format!("current_run {run:?}")))?;
+    // A stop already asked for, a user's, an idle one or a restart's,
+    // is left as it was asked.
+    if stop::is_stopped(tx, &session, seq)? {
+        return Ok(rejected(Rejection::StopPending {}));
+    }
+    let busy = |reason| Ok(rejected(Rejection::Busy { reason }));
+    // Written to since its state was read: a prompt it may not show yet.
+    let mark = crate::idle_stop::writes_mark(tx, &session)?;
+    if seen.is_none_or(|s| s.writes_mark != mark) {
+        return busy(BusyReason::Prompt {});
+    }
+    if live.tasks.iter().any(|t| t.status == TaskStatus::Running) {
+        return busy(BusyReason::Task {});
+    }
+    // As the idle stop: a run that named no provider session can't be
+    // resumed, and a turn a rate limit failed is still to be continued.
+    if live.provider_session.is_none() {
+        return Ok(rejected(Rejection::RunUnavailable {}));
+    }
+    let limited = live
+        .rate_limit_rejection
+        .as_ref()
+        .is_some_and(|ep| ep.run == seq && ep.active_at(now));
+    if limited
+        || (seen.is_some_and(|s| s.continuing) && crate::auto_continue::pending(live, seq, now))
+    {
+        return busy(BusyReason::Turn {});
+    }
+    match stop::request(tx, &session, &run, now) {
+        Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
+            fx.stop = Some((session, run));
+        }
+        Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {
+            return Ok(rejected(Rejection::AlreadyResolved {}));
+        }
+        Err(e) => return Ok(internal(e)),
+    }
+    Ok(done())
 }
 
 /// Rewinds `id` as `prepared` says, if nothing it does could race the

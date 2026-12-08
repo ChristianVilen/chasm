@@ -9,7 +9,8 @@ use chasm_protocol::{HarnessUsage, PullRequest, WorktreeRef};
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    Rgba, SharedString, Styled, Window, div, px, relative,
+    Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 
 use crate::sidebar::{self, SidebarModel};
@@ -30,6 +31,15 @@ pub struct BarState {
     pub meters: Vec<Meter>,
     /// Why agents start without Chasm's Claude plugin.
     pub plugin_problem: Option<String>,
+    /// What Chasm's processes use, once sampled.
+    pub resources: Option<crate::resources::StatusItem>,
+    /// The Processes popover is open, so the item's tooltip doesn't show.
+    pub processes_open: bool,
+}
+
+/// A click on the resources item, at `x`: the Processes popover.
+pub struct OpenProcesses {
+    pub x: gpui::Pixels,
 }
 
 /// The connection to chasmd, as the bar names it.
@@ -145,6 +155,8 @@ pub struct Inputs<'a> {
     pub usage: &'a [HarnessUsage],
     /// Why agents start without Chasm's Claude plugin, as chasmd says.
     pub plugin_problem: Option<&'a str>,
+    pub jobs: Option<&'a chasm_protocol::JobsSnapshot>,
+    pub processes_open: bool,
     pub now_ms: i64,
 }
 
@@ -158,6 +170,8 @@ pub fn derive(i: &Inputs) -> BarState {
         pr,
         meters: meters(i.usage, i.now_ms),
         plugin_problem: i.plugin_problem.map(str::to_owned),
+        resources: i.jobs.map(crate::resources::StatusItem::of),
+        processes_open: i.processes_open,
     }
 }
 
@@ -196,6 +210,8 @@ pub struct StatusBar {
     state: BarState,
 }
 
+impl gpui::EventEmitter<OpenProcesses> for StatusBar {}
+
 impl StatusBar {
     pub fn new() -> Self {
         Self {
@@ -224,7 +240,7 @@ impl StatusBar {
 }
 
 impl Render for StatusBar {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         tests::RENDERS.with(|n| n.set(n.get() + 1));
         let s = &self.state;
@@ -265,6 +281,11 @@ impl Render for StatusBar {
                 .child(sep())
                 .child(div().flex_none().child(format!("{live} live")));
         }
+        if let Some(item) = &s.resources {
+            bar = bar
+                .child(sep())
+                .child(resources_item(item, s.processes_open, cx));
+        }
         if let Some(pr) = &s.pr {
             bar = bar.child(sep()).child(
                 div()
@@ -295,6 +316,59 @@ impl Render for StatusBar {
         }
         bar
     }
+}
+
+/// What Chasm's processes use: Chasm's total, warm while one runs away,
+/// red while the Mac is short of memory. A click opens the Processes
+/// popover; hovering shows the Mac's memory and the worktrees by it.
+fn resources_item(
+    item: &crate::resources::StatusItem,
+    open: bool,
+    cx: &mut Context<StatusBar>,
+) -> impl IntoElement {
+    use crate::icons::{Icon, icon};
+    let (glyph, color) = match () {
+        _ if item.pressure => (Icon::Memory, style::fail()),
+        _ if item.hot => (Icon::Gauge, style::hot()),
+        _ => (Icon::Gauge, style::faint()),
+    };
+    let label = if item.pressure {
+        format!("Memory is low · Chasm uses {}", item.total)
+    } else {
+        item.total.clone()
+    };
+    div()
+        .id("resources")
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S5)
+        .px(style::space::S5)
+        .h(style::r(20.))
+        .rounded(style::radius::R4)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .text_color(if item.pressure {
+            style::fail()
+        } else {
+            style::muted()
+        })
+        .when(!open, |d| {
+            d.tooltip_beside(|_, cx| {
+                let model = crate::resources::Latest::model(cx);
+                match crate::resources::Latest::get(cx) {
+                    Some(snapshot) => cx
+                        .new(|_| crate::resources::view::StatusTip { snapshot, model })
+                        .into(),
+                    None => crate::tabs::tip("Not sampled yet", cx),
+                }
+            })
+        })
+        .on_click(cx.listener(|_, e: &gpui::ClickEvent, _, cx| {
+            cx.emit(OpenProcesses { x: e.position().x })
+        }))
+        .child(icon(glyph, style::icon::I12).text_color(color))
+        .child(SharedString::from(label))
 }
 
 fn sep() -> Div {
@@ -593,6 +667,8 @@ pub(crate) mod tests {
                 worktree: None,
                 usage: &[],
                 plugin_problem: None,
+                jobs: None,
+                processes_open: false,
                 now_ms: 0,
             })
         };
@@ -643,6 +719,8 @@ pub(crate) mod tests {
                 worktree: worktree.as_ref(),
                 usage: &[],
                 plugin_problem: None,
+                jobs: None,
+                processes_open: false,
                 now_ms: 0,
             })
         };

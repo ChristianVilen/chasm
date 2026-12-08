@@ -27,6 +27,7 @@ use crate::sidebar::focus::{FocusModel, Presentation};
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::MenuCtx;
 use crate::sidebar::peek::{self, HoverPeek};
+use crate::sidebar::worktree_hover::WorktreeHover;
 use crate::sidebar::{self, Item, ItemKey, Mark, SidebarModel};
 use crate::text_size::TextSize;
 use crate::workspace::Selection;
@@ -61,6 +62,10 @@ pub(super) struct SidebarInputs {
     pub text_size: TextSize,
     /// The sidebar's width, in design px.
     pub width: f32,
+    /// The runaways it shows.
+    pub chips: crate::resources::Chips,
+    /// What the agent whose hover card shows uses, while it runs.
+    pub peek_memory: Option<String>,
 }
 
 /// What the sidebar shows of [`Actions`].
@@ -176,6 +181,7 @@ impl SidebarView {
     pub fn new(
         shell: &Entity<Shell>,
         peek: &Entity<HoverPeek>,
+        worktree: WeakEntity<WorktreeHover>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -199,9 +205,10 @@ impl SidebarView {
             .detach();
         let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
         let hover = peek.downgrade();
-        // Its card goes as the list scrolls.
+        // Its cards go as the list scrolls.
         list.set_scroll_handler(move |_, _, cx| {
             let _ = hover.update(cx, |peek, cx| peek.dismiss(false, cx));
+            let _ = worktree.update(cx, |h, cx| h.dismiss(false, cx));
         });
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -373,6 +380,12 @@ impl Shell {
 
     pub(super) fn sidebar_inputs(&self, cx: &App) -> SidebarInputs {
         let marks = self.marks();
+        let peek = self.peek.read(cx).shown().map(|(session, _)| session);
+        let peek_memory = peek.and_then(|session| {
+            let jobs = crate::resources::Latest::get(cx)?;
+            let rt = crate::resources::runtime(&jobs, session)?;
+            Some(crate::resources::mem(rt.footprint))
+        });
         SidebarInputs {
             rev: self.sidebar_rev,
             folds: self.folds.clone(),
@@ -382,11 +395,13 @@ impl Shell {
             can_act: self.hub.read(cx).state().can_act(),
             marks,
             actions: self.actions_shown.sidebar.clone(),
-            peek: self.peek.read(cx).shown().map(|(session, _)| session),
+            peek,
             covered: self.covered() || self.chooser.is_some(),
             fullscreen: self.fullscreen,
             text_size: self.text_size,
             width: self.sidebar_width,
+            chips: self.chips.clone(),
+            peek_memory,
         }
     }
 
@@ -402,7 +417,8 @@ impl Shell {
             Some(both) => both.clone(),
             None => {
                 let (shell, peek) = (cx.entity(), self.peek.clone());
-                let sidebar = cx.new(|cx| SidebarView::new(&shell, &peek, window, cx));
+                let worktree = self.worktree_hover.downgrade();
+                let sidebar = cx.new(|cx| SidebarView::new(&shell, &peek, worktree, window, cx));
                 // The pane's spinners turn in the same layer.
                 let scopes = vec![sidebar.entity_id(), cx.entity_id()];
                 let spinners = cx.new(|_| Spinners::new(scopes));
@@ -451,7 +467,9 @@ impl Render for SidebarView {
                 session,
                 preview: preview.clone(),
                 branch: peek::branch(focus, session),
+                memory: inputs.peek_memory.clone(),
             }),
+            worktree: shell.worktree_hover.downgrade(),
         };
         let this = self.shell.clone();
         let on_event: sidebar::OnEvent = Rc::new(move |event, window, cx| {
@@ -530,6 +548,7 @@ impl Rows {
             peek: &self.hooks,
             width: inputs.width,
             idle_stop: self.idle_stop,
+            chips: &inputs.chips,
         };
         let focus = self.listing.borrow_dependent();
         sidebar::item(

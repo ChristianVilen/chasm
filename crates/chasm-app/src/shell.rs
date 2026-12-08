@@ -13,6 +13,7 @@ mod config_banner;
 mod crash_banner;
 mod keys;
 mod marks;
+mod processes;
 mod replay;
 mod sidebar_view;
 mod split;
@@ -60,6 +61,7 @@ use crate::sidebar::menu::{self, MenuTarget};
 use crate::sidebar::model::{AgentRow, ShellRow};
 use crate::sidebar::peek::{self, HoverPeek};
 use crate::sidebar::traversal;
+use crate::sidebar::worktree_hover::WorktreeHover;
 use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::status_bar::{self, StatusBar};
 use crate::style;
@@ -355,6 +357,16 @@ pub struct Shell {
     armed_over: Option<Selection>,
     popup: Option<Popup>,
     peek: Entity<HoverPeek>,
+    /// What Chasm's processes use: the `Jobs` topic.
+    jobs: Lease,
+    /// The runaways the sidebar shows, as of the latest jobs.
+    chips: crate::resources::Chips,
+    /// The hover over worktree headings, whose card the shell draws.
+    worktree_hover: Entity<WorktreeHover>,
+    /// The Processes popover, while open.
+    processes: Option<processes::Open>,
+    /// What this window last asked chasmd to sample often.
+    jobs_watch: (Vec<WorktreeRef>, bool),
     ensuring: HashMap<WorktreeRef, Ensuring>,
     /// `RunPopup`s of popups closed before chasmd answered: the terminal each
     /// started is closed when it is named.
@@ -417,10 +429,11 @@ impl Shell {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let (index, workspace) = hub.update(cx, |hub, cx| {
+        let (index, workspace, jobs) = hub.update(cx, |hub, cx| {
             (
                 hub.acquire(Topic::Index {}, cx),
                 hub.acquire(Topic::Workspace {}, cx),
+                hub.acquire(Topic::Jobs {}, cx),
             )
         });
         // Folds changed while chasmd was away are stored once it's back.
@@ -452,6 +465,21 @@ impl Shell {
             .detach();
         cx.observe(workspace.cell(), |this, _, cx| this.workspace_changed(cx))
             .detach();
+        cx.observe(jobs.cell(), |this, _, cx| this.jobs_changed(cx))
+            .detach();
+        let worktree_hover = cx.new(|_| WorktreeHover::new());
+        cx.observe(&worktree_hover, |this, _, cx| {
+            this.sync_jobs_watch(cx);
+            cx.notify()
+        })
+        .detach();
+        // Its views gone, the window asks for nothing to be sampled often.
+        let owner = cx.entity_id();
+        cx.on_release(move |this: &mut Self, cx| {
+            this.hub
+                .update(cx, |hub, _| hub.watch_jobs(owner, Vec::new(), false))
+        })
+        .detach();
         // A key the prefix took doesn't repeat into what has focus now,
         // nor run what it's bound to there. Until it's released, its next
         // press is a repeat.
@@ -483,6 +511,9 @@ impl Shell {
                 this.refresh_status(cx);
             }
             if !this.window_active {
+                // Another app's window may cover the heading without the
+                // pointer leaving it.
+                this.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
                 this.cancel_prefix(window, cx);
                 this.prefix.held = None;
                 this.settle_preview(false);
@@ -495,10 +526,20 @@ impl Shell {
             this.window_visible = crate::dev_control::shown(window);
             // A hidden window may draw no frame to say so.
             this.park_hidden(cx);
+            this.sync_jobs_watch(cx);
             cx.notify();
         })
         .detach();
         let crash = crash_banner::CrashNotice::scan(paths.crashes_dir());
+        let status_bar = cx.new(|_| StatusBar::new());
+        cx.subscribe_in(
+            &status_bar,
+            window,
+            |this: &mut Self, _, e: &status_bar::OpenProcesses, window, cx| {
+                this.toggle_processes(e.x, window, cx)
+            },
+        )
+        .detach();
         let mut shell = Self {
             hub,
             paths,
@@ -556,6 +597,11 @@ impl Shell {
             armed_over: None,
             popup: None,
             peek,
+            jobs,
+            chips: crate::resources::Chips::default(),
+            worktree_hover,
+            processes: None,
+            jobs_watch: (Vec::new(), false),
             ensuring: HashMap::new(),
             orphaned_popups: Vec::new(),
             pending_insert: None,
@@ -575,7 +621,7 @@ impl Shell {
             fullscreen: false,
             sidebar_width: sidebar::WIDTH,
             sidebar_rev: 0,
-            status_bar: cx.new(|_| StatusBar::new()),
+            status_bar,
             status_reset: None,
             index_seen: (false, 0),
             actions_shown: ActionsShown::of(Actions::global(cx).read(cx)),
@@ -584,6 +630,7 @@ impl Shell {
         // A topic another view holds or that lingers already has its view.
         shell.index_changed(cx);
         shell.workspace_changed(cx);
+        shell.jobs_changed(cx);
         shell
     }
 
@@ -633,6 +680,7 @@ impl Shell {
         self.index_seen = seen;
         self.sidebar_rev += 1;
         self.model = Rc::new(model);
+        self.jobs_model_changed(cx);
         self.loaded = true;
         if let Some(open) = &self.history {
             let model = self.model.clone();
@@ -712,6 +760,7 @@ impl Shell {
         };
         let usage = daemon.map_or(&[][..], |d| d.usage.as_slice());
         let worktree = self.selected_worktree();
+        let jobs = crate::resources::Latest::get(cx);
         let state = status_bar::derive(&status_bar::Inputs {
             sync: hub.state(),
             channel: self.paths.channel.as_str(),
@@ -719,6 +768,8 @@ impl Shell {
             worktree: worktree.as_ref(),
             usage,
             plugin_problem: daemon.and_then(|d| d.plugin_problem.as_deref()),
+            jobs: jobs.as_deref(),
+            processes_open: self.processes.is_some(),
             now_ms,
         });
         let reset = status_bar::next_reset(usage, now_ms);
@@ -1419,6 +1470,7 @@ impl Shell {
             SidebarEvent::OpenProject | SidebarEvent::Search | SidebarEvent::History => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             SidebarEvent::OpenMenu(target, at) => {
+                self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
                 self.menus_opened += 1;
                 self.menu = Some(OpenMenu {
                     target,
@@ -1587,7 +1639,16 @@ impl Shell {
         match &menu.target {
             MenuTarget::Session(id) => {
                 let row = self.model.agent(*id).filter(|r| !r.settled())?;
-                Some(menu::session_menu(row, ctx(*id), &menu.opened))
+                let process = self.agent_process(row, cx);
+                Some(menu::session_menu(row, ctx(*id), &process, &menu.opened))
+            }
+            MenuTarget::Process { pid, start_us } => {
+                let jobs = crate::resources::Latest::get(cx)?;
+                let job = jobs
+                    .jobs
+                    .iter()
+                    .find(|j| j.pid == *pid && j.start_us == *start_us)?;
+                Some(menu::process_menu(job, can_act, sidebar::now_ms()))
             }
             MenuTarget::NeedsYou(project) => {
                 // The list belongs to the folded project's pill, and goes
@@ -1648,7 +1709,7 @@ impl Shell {
                     .iter()
                     .flat_map(|p| &p.worktrees)
                     .any(|w| w.main && w.path == worktree.path);
-                Some(menu::worktree_menu(&worktree.path, main))
+                Some(menu::worktree_menu(worktree, main))
             }
         }
     }
@@ -1702,6 +1763,12 @@ impl Shell {
                         }
                         menu::Pick::Focus(Some(project)) => this.focus_on(project, cx),
                         menu::Pick::Focus(None) => this.set_focused(false, cx),
+                        menu::Pick::Processes(scope) => this.open_processes(scope, window, cx),
+                        menu::Pick::DismissRunaway { pid, start_us } => {
+                            this.hub.update(cx, |hub, _| {
+                                hub.act(chasm_protocol::Action::DismissRunaway { pid, start_us })
+                            });
+                        }
                     }
                     cx.notify();
                 });
@@ -2396,6 +2463,7 @@ impl Shell {
             || self.renaming.is_some()
             || self.prefix.is_armed()
             || self.menu.is_some()
+            || self.processes.is_some()
         {
             return;
         }
@@ -2914,7 +2982,8 @@ impl Shell {
 
     /// Whether an overlay covers the window and takes the pointer.
     fn covered(&self) -> bool {
-        self.sheet.is_some()
+        self.processes.is_some()
+            || self.sheet.is_some()
             || self.popup.is_some()
             || self.prefix.is_armed()
             || self.renaming.is_some()
@@ -3416,6 +3485,7 @@ impl Shell {
         self.peek.update(cx, |peek, _| {
             peek.reconcile(now, |id| peekable.contains(&Some(id)))
         });
+        self.reconcile_resources(window, cx);
         let items = self.menu.as_ref().and_then(|m| self.menu_items(m, cx));
         // A menu whose target went, or whose choices changed under it,
         // closes rather than act on what it no longer shows.
@@ -3435,6 +3505,7 @@ impl Shell {
             .zip(items.filter(|_| still))
             .map(|(open, items)| self.menu_overlay(open, items, cx));
         let (sidebar, spinners) = self.sidebar_child(window, cx);
+        let resources = self.resource_overlays(window, cx);
         let chats = self.visible_chats();
         self.show_chat_ink(&chats, cx);
         self.aim_changes(cx);
@@ -3534,6 +3605,7 @@ impl Shell {
             .children(menu)
             .children(self.sheet.as_ref().map(|(sheet, _)| sheet.clone()))
             .children(self.popup_overlay(window, cx))
+            .children(resources)
             .children(self.chooser.as_ref().map(|open| open.view.clone()))
             .children(
                 self.hint

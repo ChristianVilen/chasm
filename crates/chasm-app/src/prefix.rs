@@ -107,6 +107,8 @@ pub enum Cmd {
     ToggleFocus,
     /// Shows the changes panel beside the tabs, or hides it.
     ToggleChanges,
+    /// Opens the Processes popover for every worktree, or closes it.
+    ShowProcesses,
     /// Shows the changes panel over the tabs, or back beside them.
     MaximiseChanges,
     /// Asks for the name of a project's new worktree.

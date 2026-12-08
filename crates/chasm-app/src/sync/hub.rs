@@ -8,8 +8,9 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
 use chasm_protocol::{
     ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Repo, Topic,
+    WorktreeRef,
 };
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task};
 
 use super::leases::Leases;
 use super::state::{AttentionEdge, Budget, SyncState};
@@ -36,6 +37,9 @@ pub struct SyncHub {
     /// chasmd's latest list of repositories to open, so the project
     /// picker can show it at once and ask again in the background.
     repos: Option<Vec<Repo>>,
+    /// What each window's open resource views have chasmd sample often:
+    /// worktrees, and whether every one.
+    watches: HashMap<EntityId, (Vec<WorktreeRef>, bool)>,
     /// Every fetch asked, for tests to read.
     #[cfg(test)]
     asked: Vec<(FetchId, FetchReq)>,
@@ -189,6 +193,7 @@ impl SyncHub {
             channel,
             announced: (0, false),
             repos: None,
+            watches: HashMap::new(),
             #[cfg(test)]
             asked: Vec::new(),
         }
@@ -423,6 +428,23 @@ impl SyncHub {
 
     /// Tells chasmd a window became active, so it can refresh what it
     /// reads from elsewhere.
+    /// Has chasmd sample `worktrees`, or every worktree if `all`, often
+    /// while `owner`'s views show them; what every owner asks is merged.
+    pub fn watch_jobs(&mut self, owner: EntityId, worktrees: Vec<WorktreeRef>, all: bool) {
+        if worktrees.is_empty() && !all {
+            self.watches.remove(&owner);
+        } else {
+            self.watches.insert(owner, (worktrees, all));
+        }
+        let all = self.watches.values().any(|(_, all)| *all);
+        let mut worktrees: Vec<WorktreeRef> = (self.watches.values())
+            .flat_map(|(w, _)| w.iter().cloned())
+            .collect();
+        worktrees.sort_by(|a, b| (&a.project, &a.path).cmp(&(&b.project, &b.path)));
+        worktrees.dedup();
+        self.client.watch_jobs(worktrees, all);
+    }
+
     pub fn focused(&mut self) {
         self.client.focused();
     }

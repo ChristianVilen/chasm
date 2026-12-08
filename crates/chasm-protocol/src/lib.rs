@@ -113,5 +113,5 @@ pub use topic::*;
 /// heartbeats, version 31 why an ended session's agent has no process,
 /// version 32 ending a heartbeat by its id alone, version 33 what jobs use
 /// and dismissing a runaway, version 34 stopping a process working in a
-/// worktree.
-pub const PROTOCOL: u16 = 34;
+/// worktree, version 35 stopping an idle agent's process.
+pub const PROTOCOL: u16 = 35;

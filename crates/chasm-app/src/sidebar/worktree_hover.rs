@@ -1,0 +1,170 @@
+//! Resting the pointer on a worktree's heading shows its card of
+//! processes beside the sidebar, after [`peek::DWELL`]. The shell draws
+//! the card, over everything, so the sidebar draws nothing as its numbers
+//! change; while it shows, chasmd samples the worktree often.
+
+use chasm_protocol::WorktreeRef;
+use gpui::{Context, Div, MouseMoveEvent, Pixels, Point, Stateful, Task, WeakEntity, prelude::*};
+
+use super::peek::{DWELL, SLOP};
+
+#[derive(Clone, Debug, PartialEq)]
+enum Phase {
+    Idle,
+    Dwelling {
+        worktree: WorktreeRef,
+        at: Point<Pixels>,
+    },
+    Open {
+        worktree: WorktreeRef,
+        at: Point<Pixels>,
+    },
+}
+
+/// The hover over the sidebar's worktree headings: one per window.
+pub struct WorktreeHover {
+    phase: Phase,
+    /// Opens the card once [`DWELL`] passes; dropping it cancels it.
+    timer: Option<Task<()>>,
+    /// A heading pressed under the pointer: no card until it leaves.
+    suppressed: Option<WorktreeRef>,
+}
+
+impl WorktreeHover {
+    pub fn new() -> Self {
+        Self {
+            phase: Phase::Idle,
+            timer: None,
+            suppressed: None,
+        }
+    }
+
+    /// The worktree whose card shows, and where the pointer rested.
+    pub fn shown(&self) -> Option<(&WorktreeRef, Point<Pixels>)> {
+        match &self.phase {
+            Phase::Open { worktree, at } => Some((worktree, *at)),
+            _ => None,
+        }
+    }
+
+    /// Nothing rests on a heading, nor is one pressed.
+    pub fn idle(&self) -> bool {
+        self.phase == Phase::Idle && self.suppressed.is_none()
+    }
+
+    fn moved(&mut self, worktree: &WorktreeRef, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.suppressed.as_ref() == Some(worktree) {
+            return;
+        }
+        match &mut self.phase {
+            Phase::Open { worktree: w, .. } if w == worktree => return,
+            Phase::Dwelling {
+                worktree: w,
+                at: origin,
+            } if w == worktree => {
+                let drift = (at.x - origin.x).abs().max((at.y - origin.y).abs());
+                if drift <= gpui::px(SLOP) {
+                    return;
+                }
+                *origin = at;
+            }
+            _ => {
+                if self.shown().is_some() {
+                    cx.notify();
+                }
+                self.phase = Phase::Dwelling {
+                    worktree: worktree.clone(),
+                    at,
+                };
+            }
+        }
+        self.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DWELL).await;
+            let _ = this.update(cx, |this, cx| {
+                this.timer = None;
+                if let Phase::Dwelling { worktree, at } = &this.phase {
+                    this.phase = Phase::Open {
+                        worktree: worktree.clone(),
+                        at: *at,
+                    };
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn left(&mut self, worktree: &WorktreeRef, cx: &mut Context<Self>) {
+        if self.suppressed.as_ref() == Some(worktree) {
+            self.suppressed = None;
+        }
+        let target = match &self.phase {
+            Phase::Idle => None,
+            Phase::Dwelling { worktree, .. } | Phase::Open { worktree, .. } => Some(worktree),
+        };
+        if target == Some(worktree) {
+            self.dismiss(false, cx);
+        }
+    }
+
+    /// Ends the rest or card unless its worktree's heading is `listed`:
+    /// a heading the sidebar stops drawing can't report the pointer
+    /// leaving. Whether a card stopped showing.
+    pub fn reconcile(&mut self, listed: impl Fn(&WorktreeRef) -> bool) -> bool {
+        if self.suppressed.as_ref().is_some_and(|w| !listed(w)) {
+            self.suppressed = None;
+        }
+        let target = match &self.phase {
+            Phase::Idle => return false,
+            Phase::Dwelling { worktree, .. } | Phase::Open { worktree, .. } => worktree,
+        };
+        if listed(target) {
+            return false;
+        }
+        let shown = self.shown().is_some();
+        self.timer = None;
+        self.phase = Phase::Idle;
+        shown
+    }
+
+    /// Ends the rest or card, as a scroll, click or overlay does. A
+    /// `suppress`ed heading shows no card until the pointer leaves it.
+    pub fn dismiss(&mut self, suppress: bool, cx: &mut Context<Self>) {
+        self.timer = None;
+        if suppress
+            && let Phase::Dwelling { worktree, .. } | Phase::Open { worktree, .. } = &self.phase
+        {
+            self.suppressed = Some(worktree.clone());
+        }
+        let shown = self.shown().is_some();
+        self.phase = Phase::Idle;
+        if shown {
+            cx.notify();
+        }
+    }
+}
+
+/// Wires a worktree's heading to the hover.
+pub fn hook(
+    header: Stateful<Div>,
+    hover: &WeakEntity<WorktreeHover>,
+    worktree: &WorktreeRef,
+) -> Stateful<Div> {
+    let (on_move, on_leave, on_press) = (hover.clone(), hover.clone(), hover.clone());
+    let (moved, left) = (worktree.clone(), worktree.clone());
+    header
+        .on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
+            // A drag reports no hover, so its leave would go unseen.
+            if event.pressed_button.is_some() || cx.has_active_drag() {
+                return;
+            }
+            let _ = on_move.update(cx, |h, cx| h.moved(&moved, event.position, cx));
+        })
+        .on_hover(move |hovered, _, cx| {
+            if !hovered {
+                let _ = on_leave.update(cx, |h, cx| h.left(&left, cx));
+            }
+        })
+        .on_any_mouse_down(move |_, _, cx| {
+            let _ = on_press.update(cx, |h, cx| h.dismiss(true, cx));
+        })
+}

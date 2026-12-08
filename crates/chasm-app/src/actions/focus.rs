@@ -30,6 +30,8 @@ pub enum FocusOp {
     MarkUnread,
     /// Marks it seen up to its latest turn.
     MarkRead,
+    /// Stops its idle agent's process to free its memory.
+    StopAgent,
     Undo(Undo),
 }
 
@@ -52,6 +54,7 @@ impl FocusOp {
                 session,
                 turn: None,
             },
+            Self::StopAgent => Action::StopAgent { session },
             Self::Undo(Undo::Snooze(snooze)) => Action::UndoSnooze { session, snooze },
             Self::Undo(Undo::Settle(settle)) => Action::UndoSettle { session, settle },
         }
@@ -70,6 +73,7 @@ impl FocusOp {
             Self::Restore => "restore",
             Self::MarkUnread => "mark unread",
             Self::MarkRead => "mark read",
+            Self::StopAgent => "stop the agent of",
             Self::Undo(_) => "undo",
         }
     }
@@ -271,7 +275,10 @@ impl FocusActions {
             (FocusOp::Wake | FocusOp::Restore, ActResult::Done { .. }) => {
                 self.undo.take_if(|o| o.session == session);
             }
-            (FocusOp::MarkUnread | FocusOp::MarkRead, ActResult::Done { .. }) => {}
+            (
+                FocusOp::MarkUnread | FocusOp::MarkRead | FocusOp::StopAgent,
+                ActResult::Done { .. },
+            ) => {}
             (FocusOp::Undo(undo), ActResult::Rejected { reason }) => {
                 let gone = matches!(
                     reason,
@@ -314,6 +321,9 @@ impl FocusActions {
                     }
                     (FocusOp::MarkUnread, Rejection::AlreadyResolved {}) => {
                         "its last turn didn't finish".to_owned()
+                    }
+                    (FocusOp::StopAgent, Rejection::AlreadyResolved {}) => {
+                        "its process isn't running".to_owned()
                     }
                     _ => describe(reason),
                 };

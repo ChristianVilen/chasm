@@ -405,6 +405,7 @@ pub fn rejection(reason: &Rejection) -> String {
             BusyReason::Turn {} => "the agent is working; --force interrupts it".to_owned(),
             BusyReason::Request {} => "the agent waits on a request".to_owned(),
             BusyReason::Prompt {} => "the agent has prompts queued or on their way".to_owned(),
+            BusyReason::Task {} => "a background task the agent started is running".to_owned(),
         },
         Rejection::StopPending {} => "the agent's run is still stopping; try again".to_owned(),
         Rejection::WorktreeFailed(failure) => {

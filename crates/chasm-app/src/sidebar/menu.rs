@@ -50,6 +50,13 @@ pub enum Pick {
     CloseProject(ProjectId),
     /// Focus mode on that project, going to it; or, with none, off.
     Focus(Option<ProjectId>),
+    /// Opens the Processes popover: the menu's worktree's, or every one.
+    Processes(Option<WorktreeRef>),
+    /// Stops flagging the job named by that process as running away.
+    DismissRunaway {
+        pid: i32,
+        start_us: u64,
+    },
 }
 
 /// Where a worktree opens outside Chasm.
@@ -76,6 +83,8 @@ pub enum MenuTarget {
     Project(ProjectId),
     /// The agents waiting on the user outside the focused project.
     Elsewhere(ProjectId),
+    /// A job, by the process that names it: a runaway's chip.
+    Process { pid: i32, start_us: u64 },
 }
 
 /// What besides its row decides a session's items.
@@ -214,11 +223,23 @@ fn separator() -> MenuItem<Pick> {
     item("", None, None)
 }
 
+/// What an agent's menu says of its process.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentProcess {
+    /// What stopping it frees, while it runs.
+    pub frees: Option<u64>,
+    /// Why it can't be stopped now, if it can't.
+    pub blocker: Option<String>,
+    /// Its runtime, while flagged as running away.
+    pub flagged: Option<(i32, u64)>,
+}
+
 /// An agent's menu: mark its finished turn read or unread, rename,
-/// snoozes, wake while snoozed, and settle.
+/// snoozes, wake while snoozed, stop its process, and settle.
 pub fn session_menu<Tz: TimeZone>(
     row: &AgentRow,
     cx: MenuCtx,
+    process: &AgentProcess,
     now: &DateTime<Tz>,
 ) -> Vec<MenuItem<Pick>> {
     let id = row.id;
@@ -261,6 +282,42 @@ pub fn session_menu<Tz: TimeZone>(
     items.push(separator());
     if row.snoozed() {
         items.push(entry("Wake", unavailable.map(Into::into), FocusOp::Wake));
+    }
+    let stop = Pick::Act(id, FocusOp::StopAgent);
+    items.push(match (super::has_process(row), process.frees) {
+        (false, _) => disabled(
+            "Agent not running",
+            Some("starts when you send".into()),
+            stop,
+        ),
+        (true, frees) => {
+            let label = match frees {
+                Some(b) => format!(
+                    "Stop the agent's process · frees {}",
+                    crate::resources::mem(b)
+                ),
+                None => "Stop the agent's process".to_owned(),
+            };
+            let why = (unavailable.map(str::to_owned))
+                .or_else(|| (cx.sending).then(|| "prompt queued".to_owned()))
+                .or_else(|| crate::resources::stop_blocker(row, None))
+                .or_else(|| process.blocker.clone());
+            match why {
+                None => item(label, None, Some(stop)),
+                Some(why) => disabled(label, Some(why), stop),
+            }
+        }
+    });
+    if let Some((pid, start_us)) = process.flagged {
+        let pick = Pick::DismissRunaway { pid, start_us };
+        items.push(match unavailable {
+            None => item(
+                "Don't flag its process",
+                Some("until it restarts".into()),
+                Some(pick),
+            ),
+            Some(why) => disabled("Don't flag its process", Some(why.into()), pick),
+        });
     }
     match unavailable.or_else(|| settle_blocker(row, cx.sending)) {
         None => items.push(item(
@@ -369,13 +426,18 @@ fn waiting_items<'a>(
     })
 }
 
-/// A worktree's menu: open it in the editor or reveal it in Finder. Both
-/// are the app's own, so they don't wait for chasmd.
-pub fn worktree_menu(path: &str, main: bool) -> Vec<MenuItem<Pick>> {
+/// A worktree's menu: open it in the editor or reveal it in Finder, both
+/// the app's own, so they don't wait for chasmd; its processes; remove it.
+pub fn worktree_menu(worktree: &WorktreeRef, main: bool) -> Vec<MenuItem<Pick>> {
     vec![
-        heading(super::tilde(path)),
+        heading(super::tilde(&worktree.path)),
         item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
         item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
+        item(
+            "Processes…",
+            None,
+            Some(Pick::Processes(Some(worktree.clone()))),
+        ),
         separator(),
         if main {
             disabled(
@@ -426,6 +488,49 @@ pub fn handover_menu(row: &AgentRow, harnesses: &[HarnessRow], cx: MenuCtx) -> V
         items.push(MenuItem {
             icon: Some((glyph.path().into(), 14.)),
             ..entry
+        });
+    }
+    items
+}
+
+/// A job's menu, from its runaway chip: what it is and uses, its
+/// worktree's processes, and not flagging it.
+pub fn process_menu(job: &chasm_protocol::Job, can_act: bool, now_ms: i64) -> Vec<MenuItem<Pick>> {
+    use crate::resources::{cpu, mem, processes};
+    let started = (job.start_us / 1000) as i64;
+    let mut items = vec![
+        heading(job.command.clone()),
+        disabled(
+            format!(
+                "{} · {}",
+                job.cpu5.or(job.cpu).map_or_else(|| "—".to_owned(), cpu),
+                mem(job.footprint)
+            ),
+            Some(match super::ago(started, now_ms).as_str() {
+                "now" => format!("{} · started just now", processes(job)),
+                ago => format!("{} · started {ago} ago", processes(job)),
+            }),
+            Pick::Processes(None),
+        ),
+        separator(),
+        item(
+            "Processes…",
+            None,
+            Some(Pick::Processes(job.worktree.clone())),
+        ),
+    ];
+    let pick = Pick::DismissRunaway {
+        pid: job.pid,
+        start_us: job.start_us,
+    };
+    if job.runaway.is_some() {
+        items.push(match can_act {
+            true => item(
+                "Don't flag it",
+                Some("until it restarts".into()),
+                Some(pick),
+            ),
+            false => disabled("Don't flag it", Some("chasmd isn't available".into()), pick),
         });
     }
     items
@@ -845,8 +950,19 @@ pub(crate) mod tests {
         );
         assert_eq!(removed(project(false)).map(|r| r.0), Some(true));
         assert_eq!(
-            shown(&worktree_menu("/src/acme__worktrees/fix", false)),
-            ["Open in editor", "Reveal in Finder", "Remove worktree…"]
+            shown(&worktree_menu(
+                &WorktreeRef {
+                    project: id.clone(),
+                    path: "/src/acme__worktrees/fix".into()
+                },
+                false
+            )),
+            [
+                "Open in editor",
+                "Reveal in Finder",
+                "Processes…",
+                "Remove worktree…"
+            ]
         );
     }
 
@@ -883,7 +999,7 @@ pub(crate) mod tests {
     #[test]
     fn settle_is_disabled_while_chasmd_would_refuse_it() {
         let settle = |row: &AgentRow, cx: MenuCtx| {
-            shown(&session_menu(row, cx, &now()))
+            shown(&session_menu(row, cx, &AgentProcess::default(), &now()))
                 .last()
                 .unwrap()
                 .clone()
@@ -934,7 +1050,12 @@ pub(crate) mod tests {
     #[test]
     fn snoozes_stay_while_settle_is_busy_and_wake_shows_when_snoozed() {
         let working = row(SessionStatus::Working {});
-        let items = shown(&session_menu(&working, ctx(), &now()));
+        let items = shown(&session_menu(
+            &working,
+            ctx(),
+            &AgentProcess::default(),
+            &now(),
+        ));
         assert_eq!(
             items,
             [
@@ -944,6 +1065,7 @@ pub(crate) mod tests {
                 "Tomorrow (Fri 9:00)",
                 "Next week (Mon 9:00)",
                 "Until it needs you",
+                "-Stop the agent's process (mid-turn)",
                 "-Settle (turn running)",
             ]
         );
@@ -954,7 +1076,7 @@ pub(crate) mod tests {
             }),
             ..row(SessionStatus::Idle {})
         };
-        let items = session_menu(&snoozed, ctx(), &now());
+        let items = session_menu(&snoozed, ctx(), &AgentProcess::default(), &now());
         assert!(
             items
                 .iter()
@@ -967,7 +1089,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_read_agent_is_marked_unread_and_a_finished_one_read() {
-        let first = |row: &AgentRow| session_menu(row, ctx(), &now())[0].clone();
+        let first =
+            |row: &AgentRow| session_menu(row, ctx(), &AgentProcess::default(), &now())[0].clone();
         let idle = AgentRow {
             completed: true,
             ..row(SessionStatus::Idle {})
@@ -989,7 +1112,7 @@ pub(crate) mod tests {
         assert_eq!(item.action, Some(Pick::Act(finished.id, FocusOp::MarkRead)));
         // Not while it works, waits on the user or is set aside.
         let neither = |row: &AgentRow| {
-            !shown(&session_menu(row, ctx(), &now()))
+            !shown(&session_menu(row, ctx(), &AgentProcess::default(), &now()))
                 .iter()
                 .any(|l| l.starts_with("Mark as"))
         };
@@ -1032,11 +1155,68 @@ pub(crate) mod tests {
                 ..ctx()
             },
         ] {
-            let items = session_menu(&idle, cx, &now());
+            let items = session_menu(&idle, cx, &AgentProcess::default(), &now());
             assert!(items.iter().all(|i| !i.enabled));
             // Disabled items stay items, not separators.
-            assert_eq!(shown(&items).len(), 8);
+            assert_eq!(shown(&items).len(), 9);
         }
+    }
+
+    #[test]
+    fn stop_names_what_it_frees_and_what_keeps_it_running() {
+        let stop = |row: &AgentRow, process: &AgentProcess| {
+            let items = shown(&session_menu(row, ctx(), process, &now()));
+            (items.iter())
+                .filter(|i| i.contains("process") || i.contains("not running"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let idle = row(SessionStatus::Idle {});
+        let frees = AgentProcess {
+            frees: Some(412 * 1024 * 1024),
+            ..AgentProcess::default()
+        };
+        assert_eq!(
+            stop(&idle, &frees),
+            ["Stop the agent's process · frees 412 MB"]
+        );
+        let busy = AgentProcess {
+            blocker: Some("npm test is running".into()),
+            ..frees.clone()
+        };
+        assert_eq!(
+            stop(&idle, &busy),
+            ["-Stop the agent's process · frees 412 MB (npm test is running)"]
+        );
+        let queued = AgentRow {
+            queued: 1,
+            background: None,
+            ..idle.clone()
+        };
+        assert_eq!(
+            stop(&queued, &frees),
+            ["-Stop the agent's process · frees 412 MB (prompt queued)"]
+        );
+        assert_eq!(
+            stop(&row(crate::sidebar::model::ended_status()), &frees),
+            ["-Agent not running (starts when you send)"]
+        );
+        let flagged = AgentProcess {
+            flagged: Some((7, 9)),
+            ..frees
+        };
+        let items = session_menu(&idle, ctx(), &flagged, &now());
+        let dismiss = items
+            .iter()
+            .find(|i| i.label.as_ref() == "Don't flag its process")
+            .unwrap();
+        assert_eq!(
+            dismiss.action,
+            Some(Pick::DismissRunaway {
+                pid: 7,
+                start_us: 9
+            })
+        );
     }
 
     #[test]

@@ -613,6 +613,7 @@ pub fn describe(reason: &Rejection) -> String {
             chasm_protocol::BusyReason::Turn {} => "a turn is running".into(),
             chasm_protocol::BusyReason::Request {} => "a request is waiting for you".into(),
             chasm_protocol::BusyReason::Prompt {} => "a prompt is on its way".into(),
+            chasm_protocol::BusyReason::Task {} => "a command it started is running".into(),
         },
         Rejection::StopPending {} => "its run is still stopping".into(),
         Rejection::CannotFork { reason }

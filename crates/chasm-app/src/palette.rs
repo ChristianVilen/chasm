@@ -366,6 +366,12 @@ const SPECS: &[Spec] = &[
         Group::View,
         "diff review full",
     ),
+    spec(
+        "show-processes",
+        "Show processes",
+        Group::App,
+        "memory cpu resources jobs stop",
+    ),
     toggle(
         "toggle-focus",
         "Focus on this project",

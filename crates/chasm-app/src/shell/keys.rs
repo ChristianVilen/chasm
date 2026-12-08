@@ -100,6 +100,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::NewWorktree
         | Cmd::OpenConfig
         | Cmd::CommandPalette
+        | Cmd::ShowProcesses
         | Cmd::NextAttention => OverHistory::Runs,
         _ => OverHistory::Waits,
     }
@@ -141,6 +142,7 @@ impl Shell {
         match cmd {
             Cmd::ToggleFocus => return self.toggle_focus(cx),
             Cmd::ToggleChanges => return self.toggle_changes(window, cx),
+            Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
             Cmd::CommandPalette => return self.open_palette(window, cx),
             Cmd::OpenConfig => return self.open_config(None, cx),

@@ -154,6 +154,15 @@ pub enum Action {
         worktree: WorktreeRef,
         processes: Vec<ProcessStart>,
     },
+    /// Stops the process of the session's current run to free its memory,
+    /// if nothing could need it now: rejected as `Busy` while a turn runs
+    /// or a rate limit's turn waits to be continued, a request is open, a
+    /// prompt is queued or on its way, or a background task runs; as
+    /// `StopPending` while the run is already being stopped; as
+    /// `RunUnavailable` if the run named no provider session to resume;
+    /// and as `AlreadyResolved` if no run is live. The session's next
+    /// prompt starts it again.
+    StopAgent { session: SessionId },
     /// Replaces the draft if its revision is still `base_rev`.
     SetDraft {
         session: SessionId,
@@ -757,7 +766,8 @@ pub enum Rejection {
     /// The session is settled: it takes no prompts, snooze or pane until
     /// it is restored.
     Settled {},
-    /// The session can't be settled now: `reason` is what it is busy with.
+    /// The session can't be settled, or its process stopped, now: `reason`
+    /// is what it is busy with.
     Busy {
         reason: BusyReason,
     },
@@ -780,6 +790,8 @@ pub enum BusyReason {
     Request {},
     /// A prompt is queued, or written and its turn not started yet.
     Prompt {},
+    /// A background task the agent started is running.
+    Task {},
 }
 
 /// What a removal did with the worktree's branch.

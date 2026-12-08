@@ -206,6 +206,9 @@ pub struct AgentLine<'a> {
     pub row: Option<&'a AgentRow>,
     /// The `Workspace` shows it in no tab.
     pub detached: bool,
+    /// The terminals of its tab, on the tab's first agent line only:
+    /// their runaways show on it.
+    pub beside: Vec<TerminalId>,
 }
 
 #[derive(Debug)]
@@ -331,6 +334,13 @@ impl<'a> Join<'a> {
                 Binding::Terminal { .. } => None,
             })
             .collect();
+        let mut terminals: Vec<TerminalId> = leaves
+            .iter()
+            .filter_map(|(_, b)| match b {
+                Binding::Terminal { terminal } => Some(*terminal),
+                Binding::Agent { .. } => None,
+            })
+            .collect();
         if !agents.is_empty() {
             let awake = agents
                 .into_iter()
@@ -340,17 +350,11 @@ impl<'a> Join<'a> {
                     id,
                     row: self.agents.get(&id).copied(),
                     detached: false,
+                    beside: std::mem::take(&mut terminals),
                 }))
             }));
             return;
         }
-        let terminals: Vec<TerminalId> = leaves
-            .iter()
-            .filter_map(|(_, b)| match b {
-                Binding::Terminal { terminal } => Some(*terminal),
-                Binding::Agent { .. } => None,
-            })
-            .collect();
         let target = match window.root.binding(window.selected) {
             Some(Binding::Terminal { terminal }) => *terminal,
             _ => terminals[0],
@@ -472,6 +476,7 @@ impl<'a> FocusModel<'a> {
                     id: a.id,
                     row: Some(a),
                     detached: view.is_some(),
+                    beside: Vec::new(),
                 })));
         }
 

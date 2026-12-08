@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use chasm_client::{Applied, ConnState, Desync, Event, Store, TopicHandle, View};
 use chasm_model::{ActionId, SessionId, TerminalId};
-use chasm_protocol::{ActResult, DaemonPhase, FetchBody, FetchError, FetchId, ServerMsg};
+use chasm_protocol::{ActResult, DaemonPhase, FetchBody, FetchError, FetchId, ServerMsg, Topic};
 
 #[derive(Debug)]
 pub struct SyncState {
@@ -120,7 +120,7 @@ impl SyncState {
         self.daemon_ready
     }
 
-    /// Whether actions may be sent: connected, every view current, and
+    /// Whether actions may be sent: connected, every view but jobs current, and
     /// chasmd done recovering. Otherwise the UI is read-only.
     pub fn can_act(&self) -> bool {
         self.conn == ConnState::Ready
@@ -128,7 +128,12 @@ impl SyncState {
             && self
                 .store
                 .handles()
-                .all(|h| self.store.get(h).is_some_and(|t| t.is_current()))
+                // Jobs, sampled on their own schedule, hold no action up.
+                .all(|h| {
+                    self.store
+                        .get(h)
+                        .is_some_and(|t| t.is_current() || matches!(t.topic, Topic::Jobs {}))
+                })
     }
 
     /// Whether chasmd takes actions now, whatever the views. Drafts are

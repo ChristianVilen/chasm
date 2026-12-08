@@ -694,7 +694,14 @@ impl ClientCore {
     }
 
     fn check_synced(&mut self, fx: &mut Effects) {
-        if self.state == ConnState::Synchronizing && self.topics.values().all(|m| m.synced) {
+        // Jobs are sampled on their own schedule: the first sample, slow
+        // while chasmd recovers, holds nothing else up.
+        if self.state == ConnState::Synchronizing
+            && self
+                .topics
+                .values()
+                .all(|m| m.synced || matches!(m.topic, Topic::Jobs {}))
+        {
             self.set_state(ConnState::Ready, fx);
         }
     }

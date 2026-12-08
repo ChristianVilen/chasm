@@ -42,7 +42,7 @@ impl Shell {
         // The app's own: they don't wait for chasmd.
         match cmd {
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
-            Cmd::ToggleChanges | Cmd::MaximiseChanges => return None,
+            Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
             Cmd::OpenInEditor => {
                 return self
                     .selected_worktree()

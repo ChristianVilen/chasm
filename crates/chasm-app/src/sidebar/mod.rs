@@ -9,6 +9,7 @@ pub mod menu;
 pub mod model;
 pub mod peek;
 pub mod traversal;
+pub mod worktree_hover;
 
 use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
@@ -109,6 +110,8 @@ pub struct Props<'a> {
     /// The sidebar's [`width`].
     pub width: f32,
     pub idle_stop: IdleStop,
+    /// The runaways to show.
+    pub chips: &'a crate::resources::Chips,
 }
 
 /// The window's top left, which the sidebar's first row holds.
@@ -869,6 +872,10 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
         _ if current => (style::text(), FontWeight::SEMIBOLD),
         _ => (style::text2(), FontWeight::SEMIBOLD),
     };
+    let heat = folded
+        .then(|| cx.props.chips.project(&project.group.id))
+        .flatten()
+        .map(|c| runaway(format!("heat-{}", project.group.id.0), c, true, cx).ml_auto());
     let pips = folded.then(|| {
         let terminals: Vec<_> = (project.terminal_lines())
             .filter(|l| !matches!(l.kind, LineKind::Agent(_)))
@@ -900,7 +907,9 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
         };
         // The chevron, and the gaps between it, the name, the pips and
         // the summary; a pixel spare for rounding.
-        let room = heading_room(cx.props.width) - 14. - name - summary - 3. * 8. - 1.;
+        // The chip, its gap and the summary's margin after it.
+        let heat = if heat.is_some() { 20. + 8. + 6. } else { 0. };
+        let room = heading_room(cx.props.width) - 14. - name - summary - heat - 3. * 8. - 1.;
         let marker = |hidden: usize| {
             2. * MORE_PAD
                 + text_width(
@@ -932,10 +941,14 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
             .children(terminal_pips)
             .children((hidden > 0).then(|| more_pips(project, hidden)))
     });
+    let after_heat = heat.is_some();
     let summary = summary.map(|summary| match summary {
-        HeadingSummary::NeedsYou(n) => needs_pill(project, n, cx).into_any_element(),
+        HeadingSummary::NeedsYou(n) => needs_pill(project, n, cx)
+            .when(after_heat, |d| d.ml(style::r(6.)))
+            .into_any_element(),
         HeadingSummary::Text(text, color) => div()
-            .ml_auto()
+            .when(!after_heat, |d| d.ml_auto())
+            .when(after_heat, |d| d.ml(style::r(6.)))
             .flex_none()
             .ty(style::ty::CAPTION)
             .text_color(color)
@@ -969,6 +982,7 @@ fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Statefu
         // Gives way to pips that need the user, which always show.
         .child(heading_name(&project.group.name, color, weight).flex_shrink_1())
         .children(pips)
+        .children(heat)
         .children(summary)
 }
 
@@ -1540,7 +1554,6 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         }
     });
     let group_name = SharedString::from(format!("wth-{}", group.path));
-    let tip = SharedString::from(tilde(&group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();
     let on_new = cx.on_event.clone();
@@ -1602,7 +1615,6 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .hover(|s| s.pr(style::r(strip_room)))
         .rounded(style::radius::R6)
         .cursor_pointer()
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             let event = if open_quiet {
                 SidebarEvent::OpenQuiet(select.clone())
@@ -1662,7 +1674,11 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .children(diff)
         .child(strip);
     card_frame(on, quiet)
-        .child(header)
+        .child(worktree_hover::hook(
+            header,
+            &cx.props.peek.worktree,
+            worktree,
+        ))
         .children(card.lines.iter().map(|l| line(l, cx)))
 }
 
@@ -1749,8 +1765,18 @@ pub fn has_process(row: &AgentRow) -> bool {
 
 /// Whether `row`'s agent has a process, and why not if it hasn't, in a
 /// sentence or two: its glyph's tooltip and its peek's call-out. `None`
-/// before it ever ran and while it starts.
-pub fn process_tip(row: &AgentRow, now_ms: i64, idle_stop: IdleStop) -> Option<String> {
+/// before it ever ran and while it starts. A running process says the
+/// `memory` it uses, where it is known.
+pub fn process_tip(
+    row: &AgentRow,
+    now_ms: i64,
+    idle_stop: IdleStop,
+    memory: Option<&str>,
+) -> Option<String> {
+    let running = match memory {
+        Some(m) => format!("The agent's process is running · {m}"),
+        None => "The agent's process is running".to_owned(),
+    };
     let at = |ms: i64| {
         chrono::Local
             .timestamp_millis_opt(ms)
@@ -1768,9 +1794,7 @@ pub fn process_tip(row: &AgentRow, now_ms: i64, idle_stop: IdleStop) -> Option<S
     else {
         return match row.status {
             SessionStatus::New {} | SessionStatus::Failed { .. } => None,
-            SessionStatus::Working {} | SessionStatus::Blocked {} => {
-                Some("The agent's process is running".to_owned())
-            }
+            SessionStatus::Working {} | SessionStatus::Blocked {} => Some(running),
             _ => {
                 let keeps = match (&row.background, idle_stop.0) {
                     (Some(cmd), _) => format!(" · Chasm keeps it running while {cmd} runs"),
@@ -1788,7 +1812,7 @@ pub fn process_tip(row: &AgentRow, now_ms: i64, idle_stop: IdleStop) -> Option<S
                     }
                     (None, None) => String::new(),
                 };
-                Some(format!("The agent's process is running{keeps}"))
+                Some(format!("{running}{keeps}"))
             }
         };
     };
@@ -2042,6 +2066,7 @@ fn line(line: &Line, cx: &Ctx) -> AnyElement {
                 mark,
                 w.terminals.len(),
                 close,
+                cx.props.chips.window(&w.terminals),
                 cx,
             )
             .on_click(click)
@@ -2058,6 +2083,7 @@ fn line(line: &Line, cx: &Ctx) -> AnyElement {
                 mark,
                 1,
                 Some(s.id),
+                cx.props.chips.window(&[s.id]),
                 cx,
             )
             .on_click(click)
@@ -2170,6 +2196,9 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
             cx.props.peek,
         )
     });
+    // Before the tail, which keeps it clear of the hover strip.
+    let chip = (cx.props.chips.agent(a.id, &a.beside))
+        .map(|c| runaway(format!("heat-{}", a.id), c, false, cx));
     let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected);
     let frame = match row {
         Some(_) => on_right_click(frame, a.id, cx),
@@ -2195,6 +2224,7 @@ fn agent_line(a: &AgentLine, n: Option<usize>, selected: bool, cx: &Ctx) -> Stat
                         }),
                 )
                 .children(markers)
+                .children(chip)
                 .child(tail)
                 .children(actions),
         )
@@ -2209,6 +2239,29 @@ fn marker(id: SharedString, glyph: gpui::Svg, tip: &'static str) -> Stateful<Div
         .items_center()
         .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
         .child(glyph)
+}
+
+/// A runaway's chip on a line or, `bare`, a folded heading: a click opens
+/// the agent's menu, or the job's.
+fn runaway(id: String, chip: &crate::resources::Chip, bare: bool, cx: &Ctx) -> Stateful<Div> {
+    let on_open = cx.on_event.clone();
+    let target = match chip.target {
+        crate::resources::ChipTarget::Agent(session) => menu::MenuTarget::Session(session),
+        crate::resources::ChipTarget::Job { pid, start_us } => {
+            menu::MenuTarget::Process { pid, start_us }
+        }
+    };
+    let chip = crate::resources::view::chip(id, chip, bare).on_click(
+        move |event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_open(
+                SidebarEvent::OpenMenu(target.clone(), event.position()),
+                window,
+                cx,
+            )
+        },
+    );
+    peek::quiets(chip, cx.props.peek)
 }
 
 /// A line's title, cut short with an ellipsis.
@@ -2247,6 +2300,7 @@ fn terminal_line(
     mark: Mark,
     panes: usize,
     close: Option<TerminalId>,
+    chip: Option<&crate::resources::Chip>,
     cx: &Ctx,
 ) -> Stateful<Div> {
     let live = lifecycle.as_ref().is_none_or(|l| {
@@ -2282,6 +2336,19 @@ fn terminal_line(
             }),
         )
     });
+    let chip = chip.map(|c| runaway(format!("heat-{id}"), c, false, cx));
+    // What the close button covers: as wide as it, so the chip before it
+    // stays in view under the pointer.
+    let tail = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(style::r(8.))
+        .when(covers, |d| d.min_w(style::r(21. + 2.)))
+        .children(flag.map(|f| covered(div().flex_none().child(f))))
+        .children(tag.map(|(tag, color)| covered(time_label(tag, color))))
+        .children((panes > 1).then(|| time_label(format!("{panes} panes"), style::faint())));
     line_frame(id, selected).group(group_name.clone()).child(
         l1().child(shortcut(n, selected))
             .child(tic(icon(Icon::Terminal, style::icon::I13).text_color(
@@ -2296,9 +2363,8 @@ fn terminal_line(
                         _ => style::muted(),
                     }),
             )
-            .children(flag.map(|f| covered(div().flex_none().child(f))))
-            .children(tag.map(|(tag, color)| covered(time_label(tag, color))))
-            .children((panes > 1).then(|| time_label(format!("{panes} panes"), style::faint())))
+            .children(chip)
+            .child(tail)
             .children(close),
     )
 }
@@ -2457,7 +2523,7 @@ mod tests {
     fn a_faint_ring_has_no_process_and_says_why() {
         let hour = IdleStop(Some(3600));
         let label = |r: &super::AgentRow| status_label(Some(r), true).2;
-        let tip = |r: &super::AgentRow| process_tip(r, 0, hour).unwrap();
+        let tip = |r: &super::AgentRow| process_tip(r, 0, hour, None).unwrap();
 
         let off = row(ended(RunOutcome::IdleStopped {}));
         assert_eq!(agent_glyph(Some(&off)).0, Icon::StatusIdle);
@@ -2531,7 +2597,7 @@ mod tests {
         });
         assert_eq!(agent_glyph(Some(&starting)).0, Icon::StatusRunning);
         assert_eq!(label(&starting), "Starting the agent…");
-        assert_eq!(process_tip(&starting, 0, hour), None);
+        assert_eq!(process_tip(&starting, 0, hour, None), None);
     }
 
     #[test]
@@ -2542,14 +2608,14 @@ mod tests {
         let mut idle = row(SessionStatus::Idle {});
         idle.last_activity_ms = 1;
         assert_eq!(
-            process_tip(&idle, 3 * 60_000 + 1, hour).unwrap(),
+            process_tip(&idle, 3 * 60_000 + 1, hour, None).unwrap(),
             "The agent's process is running · idle for 3m · Chasm stops it after an hour idle"
         );
         idle.background = Some("pnpm dev".into());
         assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusBackground);
         assert_eq!(status_label(Some(&idle), true).2, "Idle · pnpm dev running");
         assert_eq!(
-            process_tip(&idle, 0, hour).unwrap(),
+            process_tip(&idle, 0, hour, None).unwrap(),
             "The agent's process is running · Chasm keeps it running while pnpm dev runs"
         );
         let mut settled = row(SessionStatus::Idle {});

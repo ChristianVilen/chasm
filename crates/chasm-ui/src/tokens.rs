@@ -156,6 +156,11 @@ pub mod color {
     pub const fn fail() -> Rgba {
         rgb(0xef6b73)
     }
+    /// A process running away with CPU or memory: kept apart from the
+    /// amber of what waits on the user.
+    pub const fn hot() -> Rgba {
+        rgb(0xff8a5c)
+    }
     /// A merged pull request.
     pub const fn merged() -> Rgba {
         rgb(0xb48ef0)

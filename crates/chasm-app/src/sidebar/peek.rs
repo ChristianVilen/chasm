@@ -347,6 +347,8 @@ pub struct Surroundings {
 pub struct Hooks {
     pub peek: WeakEntity<HoverPeek>,
     pub shown: Option<Shown>,
+    /// The hover over worktree headings.
+    pub worktree: WeakEntity<super::worktree_hover::WorktreeHover>,
 }
 
 /// `el`, whose own tooltips the card would cover: the pointer on it
@@ -365,6 +367,8 @@ pub struct Shown {
     pub preview: Preview,
     /// Its line's worktree branch.
     pub branch: Option<String>,
+    /// What its agent's process uses, while it runs.
+    pub memory: Option<String>,
 }
 
 /// Whether `line` may show a card: an agent the `Index` names, not
@@ -590,11 +594,15 @@ fn card(
     // Whether its agent has a process; nothing before it ever ran.
     let running = match &row.status {
         chasm_protocol::SessionStatus::New {} => None,
-        _ if super::has_process(row) => Some("running"),
-        _ => Some("not running"),
+        _ if super::has_process(row) => Some(match &shown.memory {
+            Some(m) => format!("running · {m}"),
+            None => "running".to_owned(),
+        }),
+        _ => Some("not running".to_owned()),
     };
+    let running_shown = running.is_some();
     let off = (!super::has_process(row))
-        .then(|| super::process_tip(row, now_ms, idle_stop))
+        .then(|| super::process_tip(row, now_ms, idle_stop, None))
         .flatten();
     let meta = div()
         .flex()
@@ -611,7 +619,7 @@ fn card(
                 .child(SharedString::from(b))
         }))
         .children(activity.map(|a| div().flex_none().child(SharedString::from(a))))
-        .children(running.map(|r| div().flex_none().child(r)));
+        .children(running.map(|r| div().flex_none().child(SharedString::from(r))));
     div()
         .w(style::r(WIDTH))
         .flex()
@@ -635,7 +643,7 @@ fn card(
         .children(call(row, detail))
         .children(process_call(row, off))
         .when(
-            shown.branch.is_some() || activity_shown || running.is_some(),
+            shown.branch.is_some() || activity_shown || running_shown,
             |card| card.child(meta),
         )
 }

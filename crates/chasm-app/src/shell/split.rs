@@ -1050,7 +1050,10 @@ impl Shell {
         };
         let tip = agent.and_then(|a| {
             let idle_stop = cx.try_global().copied().unwrap_or_default();
-            sidebar::process_tip(a, sidebar::now_ms(), idle_stop)
+            let memory = crate::resources::Latest::get(cx).and_then(|s| {
+                crate::resources::runtime(&s, a.id).map(|j| crate::resources::mem(j.footprint))
+            });
+            sidebar::process_tip(a, sidebar::now_ms(), idle_stop, memory.as_deref())
         });
         let status = div()
             .id(SharedString::from(format!("header-status-{id}")))

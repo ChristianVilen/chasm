@@ -302,6 +302,7 @@ impl Cmd {
             "rename-session" => RenameSession,
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
+            "show-processes" => ShowProcesses,
             "maximise-changes" => MaximiseChanges,
             "new-worktree" => NewWorktree,
             "open-config" => OpenConfig,

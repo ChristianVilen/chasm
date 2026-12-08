@@ -1,0 +1,437 @@
+//! What Chasm's processes use, in the window: the jobs topic feeding the
+//! sidebar's chips and the status bar, a worktree's hover card, and the
+//! Processes popover. While a card or the popover shows, chasmd samples
+//! what it shows every 2 s.
+
+use std::rc::Rc;
+
+use chasm_client::View;
+use chasm_protocol::{JobsSnapshot, WorktreeRef};
+use gpui::{
+    Anchor, AnyElement, ClickEvent, Context, FocusHandle, KeyDownEvent, MouseDownEvent, Pixels,
+    Point, ScrollHandle, Window, anchored, deferred, div, point, prelude::*, px,
+};
+
+use super::Shell;
+use crate::actions::focus::FocusOp;
+use crate::resources::view::{self as res, Table};
+use crate::resources::{self, Chips, Latest};
+use crate::sidebar::menu::AgentProcess;
+use crate::sidebar::model::{AgentRow, ProjectGroup, SidebarModel, WorktreeGroup};
+use crate::sidebar::{self};
+use crate::style;
+use crate::style::Typed as _;
+
+/// The open Processes popover.
+pub struct Open {
+    /// One worktree's processes, or every worktree's.
+    pub scope: Option<WorktreeRef>,
+    /// Where it opened from: above this point for every worktree, beside
+    /// the sidebar at its height for one.
+    at: Point<Pixels>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+/// `worktree`'s project and group in `model`.
+fn find<'a>(
+    model: &'a SidebarModel,
+    worktree: &WorktreeRef,
+) -> Option<(&'a ProjectGroup, &'a WorktreeGroup)> {
+    let p = model.projects.iter().find(|p| p.id == worktree.project)?;
+    let w = p.worktrees.iter().find(|w| w.path == worktree.path)?;
+    Some((p, w))
+}
+
+impl Shell {
+    /// A new jobs snapshot: the global the tooltips and menus read, the
+    /// chips and the status bar; drawn again only where it shows.
+    pub(super) fn jobs_changed(&mut self, cx: &mut Context<Self>) {
+        let jobs = match self.hub.read(cx).view(&self.jobs) {
+            Some((View::Jobs(s), _)) => Some(Rc::new(JobsSnapshot::clone(s))),
+            _ => None,
+        };
+        let chips = jobs
+            .as_ref()
+            .map(|s| Chips::of(s, sidebar::now_ms()))
+            .unwrap_or_default();
+        cx.set_global(Latest {
+            jobs,
+            model: self.model.clone(),
+        });
+        let peeking = self.peek.read(cx).shown().is_some();
+        let showing = self.worktree_hover.read(cx).shown().is_some() || self.processes.is_some();
+        if chips != self.chips || peeking || showing {
+            self.chips = chips;
+            cx.notify();
+        }
+        self.refresh_status(cx);
+    }
+
+    /// Keeps `Latest`'s names current with the index.
+    pub(super) fn jobs_model_changed(&mut self, cx: &mut Context<Self>) {
+        let jobs = Latest::get(cx);
+        cx.set_global(Latest {
+            jobs,
+            model: self.model.clone(),
+        });
+    }
+
+    /// Asks chasmd to sample often what this window shows the numbers
+    /// of: the hovered worktree, the popover's, or every one; nothing
+    /// while the window is hidden.
+    pub(super) fn sync_jobs_watch(&mut self, cx: &mut Context<Self>) {
+        let mut want = (Vec::new(), false);
+        if self.window_visible {
+            if let Some(open) = &self.processes {
+                match &open.scope {
+                    Some(w) => want.0.push(w.clone()),
+                    None => want.1 = true,
+                }
+            }
+            if let Some((w, _)) = self.worktree_hover.read(cx).shown()
+                && !want.0.contains(w)
+            {
+                want.0.push(w.clone());
+            }
+        }
+        if want != self.jobs_watch {
+            self.jobs_watch = want.clone();
+            let owner = cx.entity_id();
+            self.hub
+                .update(cx, |hub, _| hub.watch_jobs(owner, want.0, want.1));
+        }
+    }
+
+    /// The status bar's item: the popover for every worktree, or closes
+    /// it.
+    pub(super) fn toggle_processes(
+        &mut self,
+        x: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.processes.as_ref().is_some_and(|o| o.scope.is_none()) {
+            return self.close_processes(cx);
+        }
+        let bottom =
+            window.viewport_size().height - style::height::H26.to_pixels(window.rem_size());
+        self.show_processes(None, point(x, bottom - px(8.)), window, cx);
+    }
+
+    /// The popover for every worktree from the palette or a key, or
+    /// closes it.
+    pub(super) fn toggle_all_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.processes.as_ref().is_some_and(|o| o.scope.is_none()) {
+            return self.close_processes(cx);
+        }
+        self.open_processes(None, window, cx);
+    }
+
+    /// The popover for `scope`, from a menu or the palette.
+    pub(super) fn open_processes(
+        &mut self,
+        scope: Option<WorktreeRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = match &scope {
+            // Beside the sidebar, where the worktree's menu was.
+            Some(_) => window.mouse_position(),
+            None => {
+                let rem = window.rem_size();
+                let bottom = window.viewport_size().height - style::height::H26.to_pixels(rem);
+                point(
+                    style::r(self.sidebar_width + 8.).to_pixels(rem),
+                    bottom - px(8.),
+                )
+            }
+        };
+        self.show_processes(scope, at, window, cx);
+    }
+
+    fn show_processes(
+        &mut self,
+        scope: Option<WorktreeRef>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
+        self.peek.update(cx, |p, cx| p.dismiss(false, cx));
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.processes = Some(Open {
+            scope,
+            at,
+            focus,
+            scroll: ScrollHandle::new(),
+        });
+        self.sync_jobs_watch(cx);
+        self.refresh_status(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_processes(&mut self, cx: &mut Context<Self>) {
+        if self.processes.take().is_some() {
+            self.focus_selected = true;
+            self.sync_jobs_watch(cx);
+            self.refresh_status(cx);
+            cx.notify();
+        }
+    }
+
+    /// Ends a hover whose heading the sidebar no longer draws, or that
+    /// an overlay covers or a hidden window keeps, and the popover of a worktree
+    /// that went or under an overlay that opened.
+    pub(super) fn reconcile_resources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        let overlaid = self.sheet.is_some()
+            || self.chooser.is_some()
+            || self.popup.is_some()
+            || self.renaming.is_some();
+        if let Some(open) = &self.processes
+            && (overlaid
+                || open
+                    .scope
+                    .as_ref()
+                    .is_some_and(|w| find(&self.model, w).is_none()))
+        {
+            self.processes = None;
+            self.focus_selected = true;
+            changed = true;
+        }
+        let shows = self.window_visible && !self.covered();
+        let listed: Vec<WorktreeRef> = if self.worktree_hover.read(cx).idle() {
+            Vec::new()
+        } else if shows {
+            (self.focus_model(cx).projects.iter())
+                .filter(|p| !p.folded)
+                .flat_map(|p| p.cards.iter().map(|c| c.worktree.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        changed |= self
+            .worktree_hover
+            .update(cx, |h, _| h.reconcile(|w| listed.contains(w)));
+        if changed {
+            self.sync_jobs_watch(cx);
+            self.refresh_status(cx);
+            window.refresh();
+        }
+    }
+
+    /// What an agent's menu says of its process.
+    pub(super) fn agent_process(&self, row: &AgentRow, cx: &Context<Self>) -> AgentProcess {
+        let jobs = Latest::get(cx);
+        let rt = jobs.as_ref().and_then(|s| resources::runtime(s, row.id));
+        AgentProcess {
+            frees: rt.map(|j| j.footprint),
+            blocker: resources::stop_blocker(row, jobs.as_deref())
+                .filter(|_| sidebar::has_process(row)),
+            flagged: rt
+                .filter(|j| j.runaway.is_some())
+                .map(|j| (j.pid, j.start_us)),
+        }
+    }
+
+    /// Stops each agent's process, as the popover's Stop does.
+    fn stop_agents(&mut self, sessions: &[chasm_model::SessionId], cx: &mut Context<Self>) {
+        for session in sessions {
+            self.focus_act(*session, FocusOp::StopAgent, cx);
+        }
+    }
+
+    /// The hovered worktree's card and the popover, over everything.
+    pub(super) fn resource_overlays(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let Some(s) = Latest::get(cx) else {
+            // Dismissable before chasmd's first sample comes.
+            if let Some(open) = &self.processes {
+                out.push(self.popover(open, None, window, cx));
+            }
+            return out;
+        };
+        let rem = window.rem_size();
+        let beside = style::r(self.sidebar_width + 8.).to_pixels(rem);
+        let hover = self
+            .worktree_hover
+            .read(cx)
+            .shown()
+            .map(|(w, at)| (w.clone(), at));
+        if let Some((worktree, at)) = hover
+            && !self.covered()
+            && let Some((project, group)) = find(&self.model, &worktree)
+        {
+            let table = Table {
+                snapshot: &s,
+                project,
+                group,
+                model: &self.model,
+                stop: None,
+            };
+            out.push(
+                deferred(
+                    anchored()
+                        .position(point(beside, at.y - style::r(14.).to_pixels(rem)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(res::card(&table).occlude()),
+                )
+                .with_priority(1)
+                .into_any_element(),
+            );
+        }
+        if let Some(open) = &self.processes {
+            out.push(self.popover(open, Some(&s), window, cx));
+        }
+        out
+    }
+
+    fn popover(
+        &self,
+        open: &Open,
+        s: Option<&Rc<chasm_protocol::JobsSnapshot>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let me = cx.entity().downgrade();
+        let close = me.clone();
+        let on_close = move |_: &ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+            let _ = close.update(cx, |this, cx| this.close_processes(cx));
+        };
+        let body: Vec<AnyElement> = match s {
+            Some(s) => self.popover_body(open, s, on_close, cx),
+            None => vec![
+                res::loading_head(on_close).into_any_element(),
+                div()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child("Sampling processes…")
+                    .into_any_element(),
+            ],
+        };
+        let rem = window.rem_size();
+        let viewport = window.viewport_size();
+        let bar = style::height::H26.to_pixels(rem);
+        // A press on the status bar toggles it there.
+        let dismiss = me.clone();
+        let outside = move |e: &MouseDownEvent, _: &mut Window, cx: &mut gpui::App| {
+            if e.position.y >= viewport.height - bar {
+                return;
+            }
+            let _ = dismiss.update(cx, |this, cx| this.close_processes(cx));
+        };
+        let escape = me.clone();
+        let panel = res::frame(res::POPOVER_WIDTH)
+            .id("processes")
+            .track_focus(&open.focus)
+            .on_key_down(move |e: &KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    let _ = escape.update(cx, |this, cx| this.close_processes(cx));
+                }
+            })
+            .on_mouse_down_out(outside)
+            .max_h(viewport.height - style::r(90.).to_pixels(rem))
+            .overflow_y_scroll()
+            .track_scroll(&open.scroll)
+            .occlude()
+            .children(body)
+            .child(
+                div()
+                    .flex_none()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(res::CPU_NOTE),
+            );
+        let placed = match &open.scope {
+            Some(_) => anchored().position(point(
+                style::r(self.sidebar_width + 8.).to_pixels(rem),
+                open.at.y - style::r(14.).to_pixels(rem),
+            )),
+            None => anchored().anchor(Anchor::BottomLeft).position(open.at),
+        };
+        deferred(placed.snap_to_window_with_margin(px(8.)).child(panel))
+            .with_priority(1)
+            .into_any_element()
+    }
+
+    /// The popover's head, idle line and tables, from sample `s`.
+    fn popover_body(
+        &self,
+        open: &Open,
+        s: &Rc<chasm_protocol::JobsSnapshot>,
+        on_close: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let me = cx.entity().downgrade();
+        let can_act = self.hub.read(cx).state().can_act();
+        let stop: Option<res::StopAgent> = can_act.then(|| {
+            let me = me.clone();
+            Rc::new(move |session, _: &mut Window, cx: &mut gpui::App| {
+                let _ = me.update(cx, |this, cx| this.stop_agents(&[session], cx));
+            }) as res::StopAgent
+        });
+        let groups: Vec<(&ProjectGroup, &WorktreeGroup)> = match &open.scope {
+            Some(w) => find(&self.model, w).into_iter().collect(),
+            None => res::by_memory(&self.model, s)
+                .into_iter()
+                .map(|(p, w, _)| (p, w))
+                .collect(),
+        };
+        let rows = self.model.agents().filter(|a| match &open.scope {
+            Some(w) => groups
+                .iter()
+                .any(|(p, g)| p.id == w.project && g.agents.iter().any(|x| x.id == a.id)),
+            None => true,
+        });
+        let (idle, frees) = resources::idle_agents(rows, s);
+        let on_stop_idle = can_act.then(|| {
+            let me = me.clone();
+            let idle = idle.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                let _ = me.update(cx, |this, cx| this.stop_agents(&idle, cx));
+            }
+        });
+        let [head, idle_line] = res::popover_head(
+            s,
+            open.scope.is_some(),
+            (idle.len(), frees),
+            on_close,
+            on_stop_idle,
+        );
+        let tables = groups.iter().map(|(project, group)| {
+            let table = Table {
+                snapshot: s,
+                project,
+                group,
+                model: &self.model,
+                stop: stop.clone(),
+            };
+            div()
+                .flex_none()
+                .pt(style::r(9.))
+                .border_t_1()
+                .border_color(style::border())
+                .child(table.render(open.scope.is_none()))
+        });
+        let empty = groups.is_empty().then(|| {
+            div()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child("Nothing Chasm started is running.")
+                .into_any_element()
+        });
+        let tables = tables.map(|t| t.into_any_element());
+        head.into_iter()
+            .chain(idle_line)
+            .chain(tables)
+            .chain(empty)
+            .collect()
+    }
+}

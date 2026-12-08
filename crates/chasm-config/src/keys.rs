@@ -171,6 +171,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "rename-session",
     "toggle-focus",
     "toggle-changes",
+    "show-processes",
     "maximise-changes",
     "new-worktree",
     "open-config",
