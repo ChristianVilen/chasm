@@ -372,7 +372,7 @@ impl ChatView {
 
     /// Scrolls to the prompt at `row`, [`JUMP_MARGIN`] below the top: into
     /// the space the row keeps above it.
-    fn scroll_to_prompt(&mut self, row: usize) {
+    pub(super) fn scroll_to_prompt(&mut self, row: usize) {
         let gap = self.rows.get(row).map_or(px(0.), |r| {
             super::rows::row_gap(r.gap).to_pixels(chasm_ui::tokens::REM * self.zoom)
         });

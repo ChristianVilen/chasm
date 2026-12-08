@@ -12,11 +12,13 @@ use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePl
 use chasm_ui::tip::Beside as _;
 use std::time::Duration;
 
+use chasm_model::{ItemBody, ScopeId};
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Focusable, FontWeight, KeyDownEvent, SharedString,
-    Stateful, Window, div, prelude::*, px, relative,
+    AnimationExt as _, AnyElement, ClickEvent, Context, Div, ElementId, Focusable, FontWeight,
+    KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 
+use super::model::RowKey;
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, attachments};
 use crate::actions::prompts::needs_recovery;
@@ -121,6 +123,24 @@ impl ChatView {
             _ => None,
         };
         let session = self.session;
+        let hub = self.hub.read(cx);
+        let main = self.view(hub, &ScopeId::Main {});
+        // The command each task's tool call ran, and where it writes.
+        let calls: Vec<(Option<String>, Option<String>)> = running
+            .iter()
+            .map(|task| {
+                let call = (task.item.as_ref())
+                    .and_then(|id| main.and_then(|v| v.get(id)))
+                    .map(|r| &r.item.body);
+                match call {
+                    Some(ItemBody::ToolCall { input, result, .. }) => (
+                        input["command"].as_str().map(str::to_owned),
+                        result.as_ref().and_then(|r| output_path(&r.preview)),
+                    ),
+                    _ => (None, None),
+                }
+            })
+            .collect();
         Some(
             div()
                 .flex()
@@ -130,58 +150,120 @@ impl ChatView {
                 .rounded(style::radius::R8)
                 .bg(style::panel())
                 .overflow_hidden()
-                .children(running.into_iter().enumerate().map(|(i, task)| {
-                    let busy = actions.is_busy(&Busy::Stop(session, task.id.clone()));
-                    let stop = run
-                        .filter(|_| can_act && !busy && self.harness().caps().stop_task)
-                        .map(|run| {
-                            let task_id = task.id.clone();
-                            move |this: &mut Self,
-                                  _: &ClickEvent,
-                                  _: &mut gpui::Window,
-                                  cx: &mut Context<Self>| {
-                                let action = Action::StopTask {
-                                    session,
-                                    run,
-                                    task: task_id.clone(),
-                                };
-                                this.actions.update(cx, |a, cx| {
-                                    a.act(Busy::Stop(session, task_id.clone()), action, cx)
-                                });
-                            }
+                .children(running.into_iter().zip(calls).enumerate().map(
+                    |(i, (task, (command, output)))| {
+                        let busy = actions.is_busy(&Busy::Stop(session, task.id.clone()));
+                        let stop = run
+                            .filter(|_| can_act && !busy && self.harness().caps().stop_task)
+                            .map(|run| {
+                                let task_id = task.id.clone();
+                                move |this: &mut Self,
+                                      _: &ClickEvent,
+                                      _: &mut gpui::Window,
+                                      cx: &mut Context<Self>| {
+                                    let action = Action::StopTask {
+                                        session,
+                                        run,
+                                        task: task_id.clone(),
+                                    };
+                                    this.actions.update(cx, |a, cx| {
+                                        a.act(Busy::Stop(session, task_id.clone()), action, cx)
+                                    });
+                                }
+                            });
+                        let shown = first_line(&task.description);
+                        // The command, when the description doesn't say it.
+                        let line = (command.as_deref())
+                            .map(first_line)
+                            .filter(|c| !c.is_empty() && *c != shown);
+                        // Only a call in a loaded run can be opened.
+                        let item = task.item.clone().filter(|id| {
+                            self.rows.iter().any(|r| {
+                                matches!(r.key, RowKey::Run(ScopeId::Main {}, _))
+                                    && r.members.contains(id)
+                            })
                         });
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(style::height::H28)
-                        .pl(style::space::S10)
-                        .pr(style::space::S4)
-                        .when(i > 0, |d| d.border_t_1().border_color(style::border()))
-                        .ty(style::ty::LABEL)
-                        .text_color(style::muted())
-                        .child(icon(Icon::Terminal, style::icon::I12).text_color(style::run()))
-                        .child(div().flex_none().child("Running"))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .ty(style::ty::CAPTION.mono())
-                                .text_color(style::text())
-                                .child(SharedString::from(first_line(&task.description))),
-                        )
-                        .child(
-                            text_button(
-                                format!("stop-{}", task.id.0),
-                                if busy { "Stopping…" } else { "Stop" },
-                                stop.is_some(),
+                        let tip = (command.clone(), output);
+                        let text = div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w(relative(0.6))
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .ty(style::ty::CAPTION.mono())
+                                    .text_color(style::text())
+                                    .child(SharedString::from(shown)),
                             )
-                            .when_some(stop, |b, stop| b.on_click(cx.listener(stop))),
-                        )
-                }))
+                            .when_some(line, |d, line| {
+                                d.child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .ty(style::ty::CAPTION.mono())
+                                        .text_color(style::faint())
+                                        .child(SharedString::from(line)),
+                                )
+                            });
+                        // What opens the call: all but Stop.
+                        let body = div()
+                            .id(SharedString::from(format!("task-{}", task.id.0)))
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pl(style::space::S10)
+                            .pr(style::space::S4)
+                            .when_some(item, |d, item| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(style::panel2()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.reveal_item(&item, cx)
+                                    }))
+                            })
+                            .when(tip.0.is_some() || tip.1.is_some(), |d| {
+                                d.tooltip_beside(move |_, cx| {
+                                    let (command, output) = tip.clone();
+                                    cx.new(|cx| TaskTip::new(command, output, cx)).into()
+                                })
+                            })
+                            .child(icon(Icon::Terminal, style::icon::I12).text_color(style::run()))
+                            .child(div().flex_none().child("Running"))
+                            .child(text)
+                            .when_some(task.started_ms, |d, since| {
+                                d.child(elapsed(&task.id.0, since))
+                            });
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(style::height::H28)
+                            .pr(style::space::S4)
+                            .when(i > 0, |d| d.border_t_1().border_color(style::border()))
+                            .ty(style::ty::LABEL)
+                            .text_color(style::muted())
+                            .child(body)
+                            .child(
+                                text_button(
+                                    format!("stop-{}", task.id.0),
+                                    if busy { "Stopping…" } else { "Stop" },
+                                    stop.is_some(),
+                                )
+                                .when_some(stop, |b, stop| b.on_click(cx.listener(stop))),
+                            )
+                    },
+                ))
                 .into_any_element(),
         )
     }
@@ -1392,6 +1474,189 @@ pub(super) fn duration(secs: i64) -> String {
     }
 }
 
+/// Seconds since `since_ms`, counting up each second.
+fn elapsed(id: &str, since_ms: i64) -> AnyElement {
+    let label = move || duration(((crate::sidebar::now_ms() - since_ms) / 1000).max(0));
+    div()
+        .flex_none()
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .with_animation(
+            ElementId::Name(format!("task-for-{id}").into()),
+            gpui::Animation::new(Duration::from_secs(1))
+                .repeat()
+                .with_max_fps(1.),
+            move |el, _| el.child(label()),
+        )
+        .into_any_element()
+}
+
+/// Where a background command's result says its output goes.
+fn output_path(result: &str) -> Option<String> {
+    let rest = result.split_once("Output is being written to: ")?.1;
+    let line = rest.lines().next()?;
+    // The sentence goes on after the path: "….output. You will be…".
+    let path = line.split_once(". ").map_or(line, |(path, _)| path);
+    let path = path.trim().trim_end_matches('.');
+    (path.starts_with('/')).then(|| path.to_owned())
+}
+
+/// How much of an output file's end its tail is read from.
+const TAIL_BYTES: u64 = 8 * 1024;
+
+/// The last `lines` lines of the regular file at `path`, read from its
+/// last [`TAIL_BYTES`].
+fn tail(path: &str, lines: usize) -> Option<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let end = meta.len();
+    let from = end.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(end - from).read_to_end(&mut bytes).ok()?;
+    let text = plain_output(&String::from_utf8_lossy(&bytes));
+    // A read from inside the file starts partway through a line.
+    let text = match from {
+        0 => text.as_str(),
+        _ => text
+            .split_once('\n')
+            .map_or(text.as_str(), |(_, rest)| rest),
+    };
+    let all: Vec<&str> = text.trim_end().lines().collect();
+    let kept = &all[all.len().saturating_sub(lines)..];
+    Some(kept.join("\n"))
+}
+
+/// Terminal output as its text: escape sequences dropped, and a line
+/// redrawn after a carriage return as it was drawn last.
+fn plain_output(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut line_start = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                // CSI: parameters, then a final byte in @..~.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: up to BEL or ST.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\r' => out.truncate(line_start),
+            '\n' => {
+                out.push('\n');
+                line_start = out.len();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A running command's tooltip: the whole command and its latest output,
+/// read again each second while it shows.
+struct TaskTip {
+    command: Option<String>,
+    /// The output file's tail once read, `None` inside if unreadable.
+    output: Option<Option<Option<String>>>,
+    _reading: Option<gpui::Task<()>>,
+}
+
+/// Lines of a command its tooltip shows.
+const TIP_LINES: usize = 12;
+
+impl TaskTip {
+    fn new(command: Option<String>, output: Option<String>, cx: &mut Context<Self>) -> Self {
+        let reading = output.map(|path| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let p = path.clone();
+                    let read = cx
+                        .background_executor()
+                        .spawn(async move { tail(&p, TIP_LINES) })
+                        .await;
+                    let shown = this.update(cx, |tip, cx| {
+                        tip.output = Some(Some(read));
+                        cx.notify();
+                    });
+                    if shown.is_err() {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                }
+            })
+        });
+        Self {
+            command,
+            output: reading.as_ref().map(|_| None),
+            _reading: reading,
+        }
+    }
+}
+
+impl Render for TaskTip {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        let block = |text: String, color| {
+            div()
+                .ty(style::ty::CAPTION.mono())
+                .text_color(color)
+                .whitespace_normal()
+                .max_h(style::r(200.))
+                .overflow_hidden()
+                .child(text)
+        };
+        div()
+            .max_w(style::r(560.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px(style::space::S8)
+            .py(style::space::S6)
+            .rounded(style::radius::R6)
+            .border_1()
+            .border_color(style::edge())
+            .bg(style::panel2())
+            .when_some(self.command.as_deref(), |d, c| {
+                let mut shown: String = c.lines().take(TIP_LINES).collect::<Vec<_>>().join("\n");
+                if c.lines().count() > TIP_LINES {
+                    shown.push_str("\n…");
+                }
+                d.child(block(shown, style::text2()))
+            })
+            .when_some(self.output.clone(), |d, output| {
+                d.child(
+                    div()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child("Output"),
+                )
+                .child(match output {
+                    None => block("Reading…".into(), style::faint()),
+                    Some(Some(t)) if !t.trim().is_empty() => block(t, style::muted()),
+                    Some(Some(_)) => block("Nothing yet".into(), style::faint()),
+                    Some(None) => block("Not readable".into(), style::faint()),
+                })
+            })
+    }
+}
+
 /// `text`'s first line, as a tool-call header shows a command, so a row
 /// that shows it stays one line tall.
 fn first_line(text: &str) -> String {
@@ -1663,5 +1928,40 @@ mod first_line_tests {
         assert_eq!(first_line("cd /repo\ngit worktree list"), "cd /repo");
         assert_eq!(first_line("\n  ls -la\r\npwd"), "ls -la");
         assert_eq!(first_line(""), "");
+    }
+}
+
+#[cfg(test)]
+mod task_tests {
+    use super::*;
+
+    #[test]
+    fn a_background_result_names_its_output_file() {
+        let said = "Command running in background with ID: b1. Output is being written to: \
+                    /tmp/claude/tasks/b1.output. You will be notified when it completes. To \
+                    check interim output, use Read on that file path.";
+        assert_eq!(
+            output_path(said).as_deref(),
+            Some("/tmp/claude/tasks/b1.output")
+        );
+        assert_eq!(
+            output_path("Command running in background with ID: b1."),
+            None
+        );
+    }
+
+    #[test]
+    fn the_tail_is_the_last_lines_without_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out");
+        std::fs::write(&path, "one\n\x1b[32mtwo\x1b[0m\r\nthree\n").unwrap();
+        let path = path.to_str().unwrap();
+        assert_eq!(tail(path, 2).as_deref(), Some("two\nthree"));
+        assert_eq!(tail(path, 9).as_deref(), Some("one\ntwo\nthree"));
+        assert_eq!(tail("/nonexistent/chasm-tail", 2), None);
+        assert_eq!(
+            plain_output("50%\r100%\n\x1b]8;;https://x\x07link\x1b]8;;\x07 \x1b[3~ok\r\n"),
+            "100%\nlink ok\n"
+        );
     }
 }

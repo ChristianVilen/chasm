@@ -125,6 +125,8 @@ pub struct ChatView {
     /// on the reply (`reply_hovered`) or on them (`actions_hovered`), or
     /// while the session forks from it (`forking`).
     latest_reply: Option<chasm_model::ItemId>,
+    /// The row to scroll to once the rows are projected again.
+    revealing: Option<RowKey>,
     forking: Option<chasm_model::ItemId>,
     reply_hovered: Option<chasm_model::ItemId>,
     actions_hovered: Option<chasm_model::ItemId>,
@@ -368,6 +370,7 @@ impl ChatView {
             stash_tab_hovered: false,
             composer_edge: Rc::default(),
             latest_reply: None,
+            revealing: None,
             forking: None,
             reply_hovered: None,
             actions_hovered: None,
@@ -626,6 +629,26 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Opens the main transcript's tool call `item`, and the run it is
+    /// in, and scrolls to it.
+    pub(super) fn reveal_item(&mut self, item: &chasm_model::ItemId, cx: &mut Context<Self>) {
+        let Some(run) = (self.rows.iter()).find(|r| {
+            matches!(r.key, RowKey::Run(ScopeId::Main {}, _)) && r.members.contains(item)
+        }) else {
+            return;
+        };
+        let (run_key, alone) = (run.key.clone(), run.members.len() == 1);
+        let item_key = RowKey::Item(ScopeId::Main {}, item.clone());
+        if !self.model.is_open(&run_key) {
+            self.toggle(run_key.clone(), cx);
+        }
+        if !alone && !self.model.is_open(&item_key) {
+            self.toggle(item_key.clone(), cx);
+        }
+        self.revealing = Some(if alone { run_key } else { item_key });
+        self.invalidate(cx);
+    }
+
     /// Opens or closes a row's details.
     fn toggle(&mut self, key: RowKey, cx: &mut Context<Self>) {
         // A card opened again starts where a new one does.
@@ -761,6 +784,11 @@ impl ChatView {
             .filter(|k| self.model.is_open(k) || matches!(k, RowKey::Files(_)))
             .collect();
         self.wells.retain(|(k, _), _| open.contains(k));
+        if let Some(key) = self.revealing.take()
+            && let Some(ix) = self.rows.iter().position(|r| r.key == key)
+        {
+            self.scroll_to_prompt(ix);
+        }
         let prompts = self.prompt_rows(cx);
         self.list_earlier(cx);
         self.minimap.set_prompts(prompts);
