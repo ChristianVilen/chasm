@@ -1,7 +1,9 @@
 //! Resting the pointer on a worktree's heading shows its card of
 //! processes beside the sidebar, after [`peek::DWELL`]. The shell draws
 //! the card, over everything, so the sidebar draws nothing as its numbers
-//! change; while it shows, chasmd samples the worktree often.
+//! change; while it shows, chasmd samples the worktree often. The pointer
+//! on the heading's buttons ([`controls`]) ends the card, and starts none,
+//! so a button's tooltip is the only thing floating there.
 
 use chasm_protocol::WorktreeRef;
 use gpui::{Context, Div, MouseMoveEvent, Pixels, Point, Stateful, Task, WeakEntity, prelude::*};
@@ -167,4 +169,14 @@ pub fn hook(
         .on_any_mouse_down(move |_, _, cx| {
             let _ = on_press.update(cx, |h, cx| h.dismiss(true, cx));
         })
+}
+
+/// Wires a worktree heading's buttons, inside its [`hook`]ed heading: the
+/// pointer on them ends the card and doesn't rest on the heading.
+pub fn controls(strip: Div, hover: &WeakEntity<WorktreeHover>) -> Div {
+    let hover = hover.clone();
+    strip.on_mouse_move(move |_: &MouseMoveEvent, _, cx| {
+        cx.stop_propagation();
+        let _ = hover.update(cx, |h, cx| h.dismiss(false, cx));
+    })
 }

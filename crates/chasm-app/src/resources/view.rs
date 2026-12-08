@@ -274,7 +274,7 @@ impl Table<'_> {
             .mt(style::r(-6.))
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_ellipsis()
+            .text_ellipsis_middle()
             .ty(style::ty::MICRO.mono())
             .text_color(style::faint())
             .child(SharedString::from(sidebar::tilde(&g.path)));
@@ -462,6 +462,11 @@ impl Table<'_> {
                 stop(&job, window, cx)
             }),
         )
+    }
+
+    /// Whether an agent, a window or a process is in the worktree.
+    pub fn runs_anything(&self) -> bool {
+        !self.rows().0.is_empty()
     }
 
     /// The table: a heading row, the rows and the worktree's totals, and
@@ -794,14 +799,11 @@ impl Render for TableView {
     }
 }
 
-/// A worktree's hover card: its table and what the numbers mean.
-pub fn card(table: &Table) -> Div {
-    frame(CARD_WIDTH)
-        .child(table.render(false))
-        .child(note(CPU_NOTE))
-        .child(note(
-            "Choose Processes… in the worktree's menu to stop an idle agent.",
-        ))
+/// A worktree's hover card: its table, if anything runs there.
+pub fn card(table: &Table) -> Option<Div> {
+    table
+        .runs_anything()
+        .then(|| frame(CARD_WIDTH).child(table.render(false)))
 }
 
 /// The worktrees the jobs are in, by `model`'s projects, with what they

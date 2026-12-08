@@ -1613,6 +1613,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .group_hover(group_name.clone(), |s| s.visible())
         .children(add)
         .child(more);
+    let strip = worktree_hover::controls(strip, &cx.props.peek.worktree);
     let header = div()
         .id(header_id)
         .group(group_name.clone())

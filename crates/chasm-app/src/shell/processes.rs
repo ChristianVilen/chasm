@@ -484,21 +484,21 @@ impl Shell {
         if let Some((worktree, at)) = hover
             && !self.covered()
             && let Some((project, group)) = find(&self.model, &worktree)
-        {
-            let table = Table {
+            && let Some(card) = res::card(&Table {
                 snapshot: &s,
                 project,
                 group,
                 model: &self.model,
                 stop: None,
                 links: false,
-            };
+            })
+        {
             out.push(
                 deferred(
                     anchored()
                         .position(point(beside, at.y - style::r(14.).to_pixels(rem)))
                         .snap_to_window_with_margin(px(8.))
-                        .child(res::card(&table).occlude()),
+                        .child(card.occlude()),
                 )
                 .with_priority(1)
                 .into_any_element(),
