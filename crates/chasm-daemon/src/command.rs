@@ -657,7 +657,7 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                     (_, None) => Err(Rejection::CannotFork {
                         reason: "there is no session to fork".into(),
                     }),
-                    (Harness::Claude, Some(native)) => crate::fork::claude_tip(native),
+                    (Harness::Claude, Some(native)) => crate::fork::claude_tip(shared, native),
                     // No chasm session runs it yet, so the agent's own
                     // store is all there is to check.
                     (_, Some(native)) if driver.forks_whole() => driver

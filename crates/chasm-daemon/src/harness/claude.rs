@@ -390,8 +390,12 @@ impl HarnessDriver for Claude {
         claude_jsonl::is_recorded(db, session, run)
     }
 
-    fn observer(&self) -> Option<Box<dyn Observer>> {
-        Some(Box::new(title::Transcript::new()))
+    fn observer(
+        &self,
+        source: &std::sync::Arc<dyn RunSource>,
+        session: &str,
+    ) -> Option<Box<dyn Observer>> {
+        Some(Box::new(title::Transcript::new(source.clone(), session)))
     }
 }
 
@@ -453,9 +457,14 @@ fn control_success(request: &str, response: Value) -> Vec<u8> {
 fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
     line(json!({
         "type": "control_request",
-        "request_id": format!("chasm-{:032x}", outbox::req_id(intent_id)),
+        "request_id": request_id(intent_id),
         "request": request,
     }))
+}
+
+/// The ID of the control request chasm writes for intent `intent_id`.
+pub(crate) fn request_id(intent_id: &str) -> String {
+    format!("chasm-{:032x}", outbox::req_id(intent_id))
 }
 
 /// An interrupt of a turn with `cause`. A prompt's turn is named by its
@@ -551,34 +560,17 @@ fn rule_string(rule: &chasm_model::PermissionRule) -> String {
 }
 
 /// Where Claude keeps the transcript of `sid`, a provider session of
-/// `session`: found under the config directory of the session's latest
-/// run, or put back from the latest copy if it is gone.
+/// `session` ([`claude_jsonl::locate`]), put back from the latest copy if
+/// it is gone.
 fn transcript(shared: &Shared, session: &str, sid: &str) -> Result<PathBuf, String> {
     let source = shared.engine().source().clone();
-    let runs = source
-        .runs(session)
-        .map_err(|e| format!("cannot list runs: {e}"))?;
-    for run in runs.iter().rev() {
-        let intent = source
-            .intent(session, *run)
-            .map_err(|e| format!("cannot read the intent of run {run}: {e}"))?;
-        let env = intent.map(|i| i.env).unwrap_or_default();
-        if let Some(found) = claude_jsonl::config_dir(env.get("CLAUDE_CONFIG_DIR"), env.get("HOME"))
-            .and_then(|config| claude_jsonl::find(&config, sid))
-        {
-            return Ok(found);
-        }
-    }
-    // A session chasm never ran: where chasmd's own Claude keeps
-    // transcripts.
-    let var = |key: &str| std::env::var(key).ok();
-    if runs.is_empty()
-        && let Some(found) =
-            claude_jsonl::config_dir(var("CLAUDE_CONFIG_DIR").as_ref(), var("HOME").as_ref())
-                .and_then(|config| claude_jsonl::find(&config, sid))
+    let session = Some(session).filter(|s| !s.is_empty());
+    if let Some(found) = claude_jsonl::locate(source.as_ref(), session, sid)
+        .map_err(|e| format!("cannot look for the transcript of {sid}: {e}"))?
     {
         return Ok(found);
     }
+    let session = session.unwrap_or_default();
     let copy = claude_jsonl::latest(&shared.db(), session, sid)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the transcript of {sid} is gone, and no run kept a copy"))?;

@@ -31,6 +31,7 @@ use serde_json::Value;
 use crate::Shared;
 use crate::resume::Check;
 use crate::source::RunSource;
+use std::sync::Arc;
 
 /// One harness's side of chasmd. Implementations hold no state: per-run
 /// state lives in the [`RunMapper`] and the database.
@@ -294,9 +295,10 @@ pub(crate) trait HarnessDriver: Sync {
     /// Whether [`HarnessDriver::capture`] is done for `run`.
     fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool>;
 
-    /// What reads the agent's own files beside a session's evidence, for a
-    /// harness that keeps something there its runs' output doesn't say.
-    fn observer(&self) -> Option<Box<dyn Observer>> {
+    /// What reads the agent's own files beside `session`'s evidence, which
+    /// `source` reads, for a harness that keeps something there its runs'
+    /// output doesn't say.
+    fn observer(&self, _source: &Arc<dyn RunSource>, _session: &str) -> Option<Box<dyn Observer>> {
         None
     }
 }

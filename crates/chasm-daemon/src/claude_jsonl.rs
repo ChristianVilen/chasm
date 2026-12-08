@@ -6,9 +6,11 @@
 //! compares the live file with, and what restores it if Claude's cleanup
 //! removed it.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use chasm_model::RunSeq;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -84,12 +86,10 @@ pub fn capture(
     if !is_file_name(sid) {
         return record("missing", None);
     }
-    let intent = source
-        .intent(session, run)
-        .map_err(|e| format!("cannot read the intent of run {run}: {e}"))?;
-    let env = intent.map(|i| i.env).unwrap_or_default();
-    let Some(found) = config_dir(env.get("CLAUDE_CONFIG_DIR"), env.get("HOME"))
-        .and_then(|config| find(&config, sid))
+    // Where this run's Claude kept it, or, for a run that ended before
+    // Claude reported where, an earlier run's.
+    let Some(found) = locate(source, Some(session), sid)
+        .map_err(|e| format!("cannot look for the transcript of run {run}: {e}"))?
     else {
         return record("missing", None);
     };
@@ -141,6 +141,146 @@ pub(crate) fn config_dir(config: Option<&String>, home: Option<&String>) -> Opti
         Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir)),
         _ => home.map(|home| Path::new(home).join(".claude")),
     }
+}
+
+/// How far into a run's output Claude's report of its configuration
+/// directory is looked for. Its answer to chasm's `initialize`, which every
+/// run is sent once it runs, comes early: after its hooks' frames.
+const REPORT_SCAN: u64 = 8 << 20;
+
+/// The configuration directory run `run` of `session` ran Claude with:
+/// the one Claude reported ([`reported_config`]), else the one its
+/// intent's environment names. Claude's own reading counts what chasm
+/// can't see, such as a `claude` wrapper script exporting
+/// `CLAUDE_CONFIG_DIR`, or the variable set in Claude's settings.
+pub(crate) fn run_config(
+    source: &dyn RunSource,
+    session: &str,
+    run: RunSeq,
+) -> io::Result<Option<PathBuf>> {
+    if let Some(config) = reported_config(source, session, run)? {
+        return Ok(Some(config));
+    }
+    let env = source
+        .intent(session, run)?
+        .map(|i| i.env)
+        .unwrap_or_default();
+    Ok(config_dir(env.get("CLAUDE_CONFIG_DIR"), env.get("HOME")))
+}
+
+/// The configuration directory Claude reported in the run's output: the
+/// parent of the `user_output_styles_dir` its `initialize` answer has,
+/// the `output-styles` of the configuration directory as Claude resolves
+/// it. `None` before the answer is written, or from a Claude that doesn't
+/// report it.
+fn reported_config(
+    source: &dyn RunSource,
+    session: &str,
+    run: RunSeq,
+) -> io::Result<Option<PathBuf>> {
+    // What a run reported stays so: it is read once.
+    static REPORTED: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+    let key = source.dir(session, run);
+    if let Some(config) = REPORTED.lock().unwrap().get(&key) {
+        return Ok(Some(config.clone()));
+    }
+    let config = scan_report(source, session, run)?;
+    if let Some(config) = &config {
+        REPORTED.lock().unwrap().insert(key, config.clone());
+    }
+    Ok(config)
+}
+
+/// [`reported_config`] read from the run's output.
+fn scan_report(source: &dyn RunSource, session: &str, run: RunSeq) -> io::Result<Option<PathBuf>> {
+    const KEY: &[u8] = br#""user_output_styles_dir""#;
+    let id = crate::harness::claude::request_id(&crate::outbox::IntentId::commands(
+        session,
+        &run.to_string(),
+    ));
+    let mut line = Vec::new();
+    let mut found = None;
+    let read = source.read_out(session, run, 0, None, &mut |offset, bytes| {
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            line.extend_from_slice(part);
+            if line.last() != Some(&b'\n') {
+                continue;
+            }
+            if line.windows(KEY.len()).any(|w| w == KEY) {
+                let frame: serde_json::Value = serde_json::from_slice(&line).unwrap_or_default();
+                let response = &frame["response"];
+                if frame["type"] == "control_response"
+                    && response["request_id"] == id.as_str()
+                    && response["subtype"] == "success"
+                {
+                    found = response["response"]["user_output_styles_dir"]
+                        .as_str()
+                        .map(Path::new)
+                        .filter(|styles| {
+                            styles.is_absolute()
+                                && styles.file_name() == Some("output-styles".as_ref())
+                        })
+                        .and_then(Path::parent)
+                        .map(Path::to_owned);
+                    return Err(io::Error::other(Stop));
+                }
+            }
+            line.clear();
+        }
+        if offset + bytes.len() as u64 >= REPORT_SCAN {
+            return Err(io::Error::other(Stop));
+        }
+        Ok(())
+    });
+    match read {
+        Err(e) if !e.get_ref().is_some_and(|e| e.is::<Stop>()) => return Err(e),
+        _ => {}
+    }
+    Ok(found)
+}
+
+/// Ends a read of a run's output early.
+#[derive(Debug)]
+struct Stop;
+
+impl std::fmt::Display for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stopped")
+    }
+}
+
+impl std::error::Error for Stop {}
+
+/// Where Claude keeps the transcript of `sid`: under the configuration
+/// directory of the latest run of `session` that has it ([`run_config`]),
+/// else under chasmd's own (`CLAUDE_CONFIG_DIR`, or `~/.claude`), where a
+/// session chasm never ran is.
+pub(crate) fn locate(
+    source: &dyn RunSource,
+    session: Option<&str>,
+    sid: &str,
+) -> io::Result<Option<PathBuf>> {
+    let mut looked = HashSet::new();
+    let mut look = |config: Option<PathBuf>| {
+        config
+            .filter(|config| looked.insert(config.clone()))
+            .and_then(|config| find(&config, sid))
+    };
+    if let Some(session) = session {
+        for run in source.runs(session)?.into_iter().rev() {
+            if let Some(found) = look(run_config(source, session, run)?) {
+                return Ok(Some(found));
+            }
+        }
+    }
+    Ok(look(chasmd_config()))
+}
+
+/// chasmd's own Claude configuration directory, where Claude run from its
+/// environment keeps its files.
+pub(crate) fn chasmd_config() -> Option<PathBuf> {
+    let var = |key: &str| std::env::var(key).ok();
+    config_dir(var("CLAUDE_CONFIG_DIR").as_ref(), var("HOME").as_ref())
 }
 
 /// The transcript of `sid` under `config`. Found by its name, a UUID,
@@ -216,6 +356,8 @@ fn copy_to(from: &Path, tmp: &Path) -> io::Result<(u64, Vec<u8>)> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
 
     #[test]
@@ -264,6 +406,99 @@ mod tests {
             Some(PathBuf::from("/h/.claude"))
         );
         assert_eq!(config_dir(None, None), None);
+    }
+
+    const SID: &str = "0b9c1d7e-1111-4222-8333-444455556666";
+
+    /// A channel whose session `S` has runs, under `home`.
+    fn source(home: &Path) -> crate::source::LiveDirSource {
+        let channel = chasm_core::channel::Channel::parse("test-jsonl").unwrap();
+        crate::source::LiveDirSource {
+            paths: chasm_core::channel::ChannelPaths::new(channel, home, 501),
+        }
+    }
+
+    /// Run `run` of `S`, started with `env` and writing `out`.
+    fn run(source: &crate::source::LiveDirSource, run: u32, env: Value, out: &str) {
+        let dir = source.dir("S", RunSeq(run));
+        fs::create_dir_all(&dir).unwrap();
+        let intent = json!({"session_id": "S", "run_id": run.to_string(), "channel": "test-jsonl",
+            "argv": ["claude"], "env": env});
+        fs::write(dir.join(chasm_run::session_dir::INTENT), intent.to_string()).unwrap();
+        fs::write(dir.join(chasm_run::session_dir::OUT), out).unwrap();
+    }
+
+    /// A transcript of [`SID`] under configuration directory `config`.
+    fn transcript(config: &Path) -> PathBuf {
+        let project = config.join("projects/-work-app");
+        fs::create_dir_all(&project).unwrap();
+        let path = project.join(format!("{SID}.jsonl"));
+        fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
+        path
+    }
+
+    /// Claude's output reporting `config` in its `initialize` answer.
+    fn initialized(config: &Path) -> String {
+        let hook = json!({"type": "system", "subtype": "hook_started", "hook_id": "h"});
+        let answer = |id: &str, config: &Path| {
+            json!({"type": "control_response", "response": {"subtype": "success",
+                "request_id": id, "response": {"commands": [],
+                "user_output_styles_dir": config.join("output-styles")}}})
+        };
+        // Another request's answer doesn't count.
+        let other = answer("chasm-other", Path::new("/elsewhere"));
+        let id = crate::harness::claude::request_id(&crate::outbox::IntentId::commands("S", "1"));
+        let answer = answer(&id, config);
+        let init = json!({"type": "system", "subtype": "init", "session_id": SID});
+        format!("{hook}\n{other}\n{answer}\n{init}\n")
+    }
+
+    #[test]
+    fn a_run_is_where_claude_reported_its_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = source(tmp.path());
+        // A wrapper chose the directory: the intent names none.
+        let (home, wrapped) = (tmp.path().join("home"), tmp.path().join("wrapped"));
+        let env = json!({"HOME": home});
+        run(&source, 1, env.clone(), &initialized(&wrapped));
+        assert_eq!(
+            run_config(&source, "S", RunSeq(1)).unwrap(),
+            Some(wrapped.clone())
+        );
+        let path = transcript(&wrapped);
+        assert_eq!(locate(&source, Some("S"), SID).unwrap(), Some(path.clone()));
+
+        // What it left is copied from there.
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        capture(&db, &source, "S", RunSeq(1), Some(SID)).unwrap();
+        let copy = latest(&db, "S", SID).unwrap().unwrap();
+        assert_eq!(copy.source_path, path);
+        assert_eq!(
+            digest(&copy.copy_path).unwrap(),
+            Some((copy.len, copy.sha256))
+        );
+
+        // Before its answer, or from a Claude that doesn't report it: the
+        // intent's.
+        run(
+            &source,
+            2,
+            env,
+            "{\"type\":\"system\",\"subtype\":\"hook_started\"}\n",
+        );
+        assert_eq!(
+            run_config(&source, "S", RunSeq(2)).unwrap(),
+            Some(home.join(".claude"))
+        );
+        // A run that ended before Claude reported where still has its
+        // transcript copied, from where an earlier run's Claude kept it.
+        capture(&db, &source, "S", RunSeq(2), Some(SID)).unwrap();
+        assert_eq!(latest(&db, "S", SID).unwrap().unwrap().run, "2");
+        let named = tmp.path().join("named");
+        run(&source, 3, json!({"CLAUDE_CONFIG_DIR": named}), "");
+        assert_eq!(run_config(&source, "S", RunSeq(3)).unwrap(), Some(named));
+        // An earlier run's directory still finds it.
+        assert_eq!(locate(&source, Some("S"), SID).unwrap(), Some(path));
     }
 
     #[test]

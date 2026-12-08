@@ -1213,7 +1213,9 @@ impl Actor {
             projector.warmed();
             self.io = Some(io);
         }
-        self.observer = projector.driver().observer();
+        self.observer = projector
+            .driver()
+            .observer(self.engine.source(), &self.session);
         self.projector = Some(projector);
         // A fork's timeline starts with what it copied; once a run's
         // checkpoint commits them, the cache has them.
@@ -1396,7 +1398,9 @@ impl Actor {
             Err(e) => eprintln!("chasmd: session {session}: {e}"),
         }
         projector.begin_run(run);
-        self.observer = projector.driver().observer();
+        self.observer = projector
+            .driver()
+            .observer(self.engine.source(), &self.session);
         self.settle_until = None;
         self.io = Some(RunIo::new(run));
     }

@@ -211,15 +211,24 @@ impl Past {
 
 /// Where a new session forking Claude session `native` continues from:
 /// the main chain's last reply in its transcript that waits on no tool,
-/// found where chasmd's own Claude keeps transcripts; and the model and
-/// permission mode the transcript last names.
-pub(crate) fn claude_tip(native: &str) -> Result<Past, Rejection> {
+/// found where the chasm session running it last kept it, or where chasmd's
+/// own Claude keeps transcripts ([`crate::claude_jsonl::locate`]); and the
+/// model and permission mode the transcript last names.
+pub(crate) fn claude_tip(shared: &Shared, native: &str) -> Result<Past, Rejection> {
     let cannot = |reason: String| Rejection::CannotFork { reason };
-    let var = |key: &str| std::env::var(key).ok();
-    let path =
-        crate::claude_jsonl::config_dir(var("CLAUDE_CONFIG_DIR").as_ref(), var("HOME").as_ref())
-            .and_then(|config| crate::claude_jsonl::find(&config, native))
-            .ok_or_else(|| cannot(format!("Claude has no transcript of {native}")))?;
+    let session: Option<String> = shared
+        .db()
+        .query_row(
+            "SELECT session_id FROM provider_sessions WHERE provider_session_id = ?1",
+            [native],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| cannot(format!("cannot read the provider sessions: {e}")))?;
+    let source = shared.engine().source().clone();
+    let path = crate::claude_jsonl::locate(source.as_ref(), session.as_deref(), native)
+        .map_err(|e| cannot(format!("cannot look for the transcript of {native}: {e}")))?
+        .ok_or_else(|| cannot(format!("Claude has no transcript of {native}")))?;
     let file = std::fs::File::open(&path)
         .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?;
     read_tip(std::io::BufReader::new(file))

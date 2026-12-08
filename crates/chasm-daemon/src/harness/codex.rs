@@ -545,7 +545,11 @@ impl HarnessDriver for Codex {
         crate::claude_jsonl::is_recorded(db, session, run)
     }
 
-    fn observer(&self) -> Option<Box<dyn Observer>> {
+    fn observer(
+        &self,
+        _source: &std::sync::Arc<dyn RunSource>,
+        _session: &str,
+    ) -> Option<Box<dyn Observer>> {
         Some(Box::new(Names::default()))
     }
 }

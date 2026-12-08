@@ -7,6 +7,7 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chasm_history::Adapter;
@@ -16,6 +17,7 @@ use chasm_model::LiveState;
 
 use crate::claude_jsonl;
 use crate::harness::Observer;
+use crate::source::RunSource;
 
 /// How often the transcript is looked at again.
 const EVERY: Duration = Duration::from_secs(5);
@@ -28,9 +30,11 @@ const TITLE_LINES: [&[u8]; 3] = [
     br#""type":"summary""#,
 ];
 
+/// Where the transcript of a provider session is.
+type Find = Box<dyn Fn(&str) -> Option<PathBuf> + Send>;
+
 pub(super) struct Transcript {
-    /// Claude's configuration directory, whose `projects` hold transcripts.
-    config: Option<PathBuf>,
+    find: Find,
     provider: String,
     path: Option<PathBuf>,
     /// How far the transcript is read: always to the end of a line.
@@ -42,17 +46,20 @@ pub(super) struct Transcript {
 }
 
 impl Transcript {
-    pub(super) fn new() -> Self {
-        let var = |name: &str| std::env::var(name).ok();
-        Self::at(claude_jsonl::config_dir(
-            var("CLAUDE_CONFIG_DIR").as_ref(),
-            var("HOME").as_ref(),
-        ))
+    /// The transcript of `session`'s provider session, where
+    /// [`claude_jsonl::locate`] finds it.
+    pub(super) fn new(source: Arc<dyn RunSource>, session: &str) -> Self {
+        let session = session.to_owned();
+        Self::with(Box::new(move |sid| {
+            claude_jsonl::locate(source.as_ref(), Some(&session), sid)
+                .ok()
+                .flatten()
+        }))
     }
 
-    fn at(config: Option<PathBuf>) -> Self {
+    fn with(find: Find) -> Self {
         Self {
-            config,
+            find,
             provider: String::new(),
             path: None,
             offset: 0,
@@ -66,10 +73,7 @@ impl Transcript {
     /// written is left for the next.
     fn read(&mut self) -> std::io::Result<()> {
         if self.path.is_none() {
-            self.path = self
-                .config
-                .as_deref()
-                .and_then(|config| claude_jsonl::find(config, &self.provider));
+            self.path = (self.find)(&self.provider);
         }
         let Some(path) = &self.path else {
             return Ok(());
@@ -124,9 +128,10 @@ impl Observer for Transcript {
     fn refresh(&mut self, provider: &str) -> bool {
         let before = self.parsed.title.clone();
         if self.provider != provider {
+            let find = std::mem::replace(&mut self.find, Box::new(|_| None));
             *self = Self {
                 provider: provider.to_owned(),
-                ..Self::at(self.config.take())
+                ..Self::with(find)
             };
         }
         if self.read_at.is_none_or(|at| at.elapsed() >= EVERY) {
@@ -177,6 +182,11 @@ mod tests {
         values.iter().map(|v| format!("{v}\n")).collect()
     }
 
+    /// The transcripts under configuration directory `config`.
+    fn at(config: PathBuf) -> Transcript {
+        Transcript::with(Box::new(move |sid| claude_jsonl::find(&config, sid)))
+    }
+
     fn read(t: &mut Transcript) -> Option<String> {
         t.read_at = None;
         t.refresh(SID);
@@ -188,7 +198,7 @@ mod tests {
     #[test]
     fn the_users_name_stands_over_claudes() {
         let (dir, path) = transcript();
-        let mut t = Transcript::at(Some(dir.path().to_owned()));
+        let mut t = at(dir.path().to_owned());
         assert_eq!(read(&mut t), None);
         // A prompt names nothing: the first prompt chasmd saw is the
         // session's title without one.
@@ -216,7 +226,7 @@ mod tests {
     #[test]
     fn a_line_still_being_written_waits() {
         let (dir, path) = transcript();
-        let mut t = Transcript::at(Some(dir.path().to_owned()));
+        let mut t = at(dir.path().to_owned());
         let line = lines(&[json!({ "type": "ai-title", "aiTitle": "Rename the crate" })]);
         let (head, tail) = line.split_at(20);
         append(&path, head);

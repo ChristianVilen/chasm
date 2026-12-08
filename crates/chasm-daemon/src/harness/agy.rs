@@ -349,7 +349,11 @@ impl HarnessDriver for Agy {
         crate::claude_jsonl::is_recorded(db, session, run)
     }
 
-    fn observer(&self) -> Option<Box<dyn Observer>> {
+    fn observer(
+        &self,
+        _source: &std::sync::Arc<dyn RunSource>,
+        _session: &str,
+    ) -> Option<Box<dyn Observer>> {
         Some(Box::new(Transcript {
             root: chasm_history::agy::root()?,
             ..Transcript::default()
