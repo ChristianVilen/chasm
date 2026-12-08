@@ -619,6 +619,7 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::CannotFork { reason }
         | Rejection::CannotRewind { reason }
         | Rejection::CannotDelete { reason }
+        | Rejection::CannotWriteConfig { reason }
         | Rejection::CannotHandOver { reason } => reason.clone(),
         Rejection::Internal { message } => message.clone(),
     }

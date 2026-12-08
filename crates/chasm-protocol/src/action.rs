@@ -501,6 +501,14 @@ pub enum Action {
         session: SessionId,
         mode: chasm_model::AgentMode,
     },
+    /// Makes `mode` the one new sessions of `harness` start in, writing
+    /// `agents.default_mode.<harness>` into the config file with the rest
+    /// of the file kept as it is. Rejected as `CannotWriteConfig` if the
+    /// file can't take it.
+    SetDefaultMode {
+        harness: Harness,
+        mode: chasm_model::AgentMode,
+    },
     /// Gives the session's agent the reasoning effort `effort`, one of its
     /// harness's [`efforts`](Harness::efforts), from its next turn on.
     /// Rejected as `Unsupported` for a harness without the effort.
@@ -741,6 +749,10 @@ pub enum Rejection {
     },
     /// The past session can't be deleted, for `reason`.
     CannotDelete {
+        reason: String,
+    },
+    /// The config file can't be written, for `reason`.
+    CannotWriteConfig {
         reason: String,
     },
     /// chasmd can't run sessions of `harness`, for `reason`.

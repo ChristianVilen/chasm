@@ -8,6 +8,10 @@
 //! last config read in force (the defaults, if it never could be), and its
 //! problems are published either way.
 //!
+//! chasmd writes one setting into the file, `agents.default_mode`, when
+//! the app asks ([`set_default_mode`]), keeping the rest of the file as
+//! it is, and reads it again at once.
+//!
 //! The watcher looks at the file's metadata every [`POLL`], so a save by
 //! rename, a symlink pointed elsewhere and a file created later are all
 //! seen, and reads it once it has stopped changing for [`SETTLE`].
@@ -20,7 +24,8 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use chasm_config::{Config, Diagnostic, Parsed};
-use chasm_protocol::AppConfig;
+use chasm_model::{ActionId, AgentMode, Harness};
+use chasm_protocol::{Action, AppConfig, Rejection};
 
 use crate::Shared;
 use crate::publish::global::GlobalMsg;
@@ -38,6 +43,9 @@ pub struct Settings {
     home: PathBuf,
     channel: String,
     current: Mutex<Current>,
+    /// Held while the file is read into `current` or written, so a read
+    /// begun before a write can't replace what the write read back.
+    io: Mutex<()>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -59,6 +67,7 @@ impl Settings {
                 config: Arc::new(Config::default()),
                 diagnostics: Vec::new(),
             }),
+            io: Mutex::new(()),
         };
         settings.reload();
         settings
@@ -89,13 +98,83 @@ impl Settings {
             }),
             idle_stop_secs: current.config.agents.idle_stop.map(|d| d.as_secs()),
             outside_processes: current.config.sidebar.outside_processes,
+            default_modes: current.config.agents.default_mode.clone(),
             diagnostics: current.diagnostics.clone(),
         }
+    }
+
+    /// Writes `mode` into the file as the one new sessions of `harness`
+    /// start in and reads the file again, returning whether the config in
+    /// force or the problems changed.
+    fn set_default_mode(&self, harness: Harness, mode: AgentMode) -> Result<bool, String> {
+        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        self.write_default_mode(harness, mode)?;
+        Ok(self.read())
+    }
+
+    /// Writes the edited file where a symlink at the path points, replacing
+    /// it whole so a reader never sees half of it.
+    fn write_default_mode(&self, harness: Harness, mode: AgentMode) -> Result<(), String> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let path = self
+            .path
+            .as_deref()
+            .ok_or("there is no config file without a HOME")?;
+        let target = resolve_links(path)?;
+        let text = match fs::read_to_string(&target) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("cannot read {}: {e}", target.display())),
+        };
+        let edited =
+            chasm_config::with_default_mode(&text, &self.channel, &self.home, harness, mode)?;
+        if edited == text {
+            return Ok(());
+        }
+        let cannot = |e: std::io::Error| format!("cannot write {}: {e}", target.display());
+        if let Some(dir) = target.parent() {
+            fs::create_dir_all(dir).map_err(cannot)?;
+        }
+        let perms = fs::metadata(&target).ok().map(|m| m.permissions());
+        let temp = target.with_file_name(format!(
+            ".{}.chasmd-{}",
+            file_name(&target),
+            std::process::id()
+        ));
+        let create = || {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(perms.as_ref().map_or(0o644, |p| p.mode() & 0o7777))
+                .open(&temp)
+        };
+        // One left by a chasmd that had this pid and stopped mid-write.
+        let file = create().or_else(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => fs::remove_file(&temp).and_then(|()| create()),
+            _ => Err(e),
+        });
+        let mut file = file.map_err(cannot)?;
+        let written = perms
+            .map_or(Ok(()), |perms| file.set_permissions(perms))
+            .and_then(|()| file.write_all(edited.as_bytes()))
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::rename(&temp, &target));
+        if written.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        written.map_err(cannot)
     }
 
     /// Reads the file again. Returns whether the config in force or the
     /// problems changed.
     pub fn reload(&self) -> bool {
+        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        self.read()
+    }
+
+    /// [`Self::reload`], `io` held.
+    fn read(&self) -> bool {
         let parsed = match &self.path {
             Some(path) => chasm_config::load(path, &self.channel, &self.home),
             None => Parsed::defaults(),
@@ -117,6 +196,53 @@ impl Settings {
         *current = next;
         true
     }
+}
+
+/// Makes `SetDefaultMode`'s mode the one new sessions of its harness
+/// start in, and publishes the file as read again.
+pub(crate) fn set_default_mode(
+    shared: &Arc<Shared>,
+    _: ActionId,
+    action: &Action,
+) -> Result<(), Rejection> {
+    let Action::SetDefaultMode { harness, mode } = *action else {
+        unreachable!("only SetDefaultMode comes here");
+    };
+    if !harness.modes().contains(&mode) {
+        return Err(Rejection::Unsupported {});
+    }
+    let changed = (shared.settings.set_default_mode(harness, mode))
+        .map_err(|reason| Rejection::CannotWriteConfig { reason })?;
+    if changed {
+        shared.publish(GlobalMsg::Workspace);
+    }
+    Ok(())
+}
+
+/// Where `path` leads through symlinks, the last one's target even if it
+/// doesn't exist yet, so writing there keeps the links.
+fn resolve_links(path: &Path) -> Result<PathBuf, String> {
+    let mut path = path.to_owned();
+    for _ in 0..40 {
+        match fs::read_link(&path) {
+            Ok(to) => {
+                path = path
+                    .parent()
+                    .map_or_else(|| to.clone(), |dir| dir.join(&to))
+            }
+            // Not a symlink, or nothing there.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound
+                ) =>
+            {
+                return Ok(path);
+            }
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+    Err(format!("{} is a loop of symlinks", path.display()))
 }
 
 fn file_name(path: &Path) -> &str {

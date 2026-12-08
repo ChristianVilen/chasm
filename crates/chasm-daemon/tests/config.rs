@@ -119,3 +119,112 @@ fn a_broken_file_at_startup_leaves_the_defaults() {
     assert_eq!(config.editor, None);
     assert_eq!(config.diagnostics[0].severity, Severity::Error);
 }
+
+/// Making a mode the default writes it into the file, the rest kept as it
+/// was; the app is published it, and the next new session starts in it,
+/// the agent reporting it before its first turn.
+#[test]
+fn a_default_mode_is_written_and_new_sessions_start_in_it() {
+    use chasm_model::{AgentMode, Harness};
+    use chasm_protocol::{ActResult, Action, Rejection};
+    let live = Live::with_config(&["### respond"], &[], "# mine\neditor: zed  # the editor\n");
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Workspace {});
+    wait_for(&mut app, handle, "the config", |c| c.editor.is_some());
+    let set = |mode| Action::SetDefaultMode {
+        harness: Harness::Claude,
+        mode,
+    };
+    assert!(matches!(
+        app.act(set(AgentMode::Bypass)),
+        ActResult::Done { .. }
+    ));
+    assert_eq!(
+        fs::read_to_string(live.env.config_path()).unwrap(),
+        "# mine\neditor: zed  # the editor\nagents:\n  default_mode:\n    claude: bypassPermissions\n"
+    );
+    wait_for(&mut app, handle, "the default mode", |c| {
+        c.default_modes.get(&Harness::Claude) == Some(&AgentMode::Bypass)
+    });
+    let (session, _) = live.new_session();
+    support::wait_until("the agent in the default mode", || {
+        live.live_state(&session).mode.as_deref() == Some("bypassPermissions")
+    });
+
+    // A harness without the mode, and a file whose channel entry wins.
+    let pi = Action::SetDefaultMode {
+        harness: Harness::Pi,
+        mode: AgentMode::Plan,
+    };
+    assert_eq!(
+        app.act(pi),
+        ActResult::Rejected {
+            reason: Rejection::Unsupported {}
+        }
+    );
+    let channel = live.env.paths.channel.to_string();
+    let overridden = format!(
+        "channels:\n  {channel}:\n    agents:\n      default_mode:\n        claude: plan\n"
+    );
+    live.env.write_config(&overridden);
+    wait_for(&mut app, handle, "the channel's mode", |c| {
+        c.default_modes.get(&Harness::Claude) == Some(&AgentMode::Plan)
+    });
+    assert!(matches!(
+        app.act(set(AgentMode::Bypass)),
+        ActResult::Rejected {
+            reason: Rejection::CannotWriteConfig { .. }
+        }
+    ));
+    assert_eq!(
+        fs::read_to_string(live.env.config_path()).unwrap(),
+        overridden
+    );
+}
+
+/// A config file that is a symlink, to a file not made yet, stays one: the
+/// mode is written where it points, with a private file's permissions.
+#[test]
+fn a_default_mode_is_written_through_a_dangling_symlink() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use chasm_model::{AgentMode, Harness};
+    use chasm_protocol::{ActResult, Action};
+    let live = Live::with_config(&[], &[], "editor: zed\n");
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Workspace {});
+    wait_for(&mut app, handle, "the config", |c| c.editor.is_some());
+    let path = live.env.config_path();
+    let dir = path.parent().unwrap().join("dotfiles");
+    fs::create_dir(&dir).unwrap();
+    fs::remove_file(&path).unwrap();
+    symlink("dotfiles/chasm.yaml", &path).unwrap();
+    let set = Action::SetDefaultMode {
+        harness: Harness::Claude,
+        mode: AgentMode::Plan,
+    };
+    assert!(matches!(app.act(set), ActResult::Done { .. }));
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let real = dir.join("chasm.yaml");
+    assert_eq!(
+        fs::read_to_string(&real).unwrap(),
+        "agents:\n  default_mode:\n    claude: plan\n"
+    );
+    // Written again, it keeps the permissions it was given.
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    let set = Action::SetDefaultMode {
+        harness: Harness::Claude,
+        mode: AgentMode::Bypass,
+    };
+    assert!(matches!(app.act(set), ActResult::Done { .. }));
+    let meta = fs::metadata(&real).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    wait_for(&mut app, handle, "the mode", |c| {
+        c.default_modes.get(&Harness::Claude) == Some(&AgentMode::Bypass)
+    });
+}

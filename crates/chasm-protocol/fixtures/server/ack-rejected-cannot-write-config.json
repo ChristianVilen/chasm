@@ -1,0 +1,14 @@
+{
+  "Ack": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8K2",
+    "result": {
+      "Rejected": {
+        "reason": {
+          "CannotWriteConfig": {
+            "reason": "agents.default_mode.claude is set elsewhere in the file, under channels.stable"
+          }
+        }
+      }
+    }
+  }
+}
