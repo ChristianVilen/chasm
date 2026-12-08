@@ -5,6 +5,7 @@ mod chooser;
 mod cleanup;
 mod dev_control;
 mod files;
+mod fmt;
 mod harness;
 mod history;
 mod icons;

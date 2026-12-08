@@ -49,6 +49,7 @@ use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 
 use crate::actions::Actions;
 use crate::chat::diff::{self, Prepared};
+use crate::fmt::plural;
 use crate::remove_worktree::fetch_error;
 use crate::style;
 use crate::style::Typed as _;
@@ -1567,7 +1568,7 @@ impl ChangesView {
             ActResult::Done { .. } => (
                 format!(
                     "Sent {} to {}.",
-                    plural(sending.comments.len(), "comment"),
+                    plural(sending.comments.len(), "comment", "comments"),
                     sending.to
                 ),
                 true,
@@ -1710,13 +1711,6 @@ fn whole(path: &str, lines: Vec<String>) -> Patch {
             .collect(),
     };
     ready(Prepared::capped(path, &[hunk], usize::MAX))
-}
-
-fn plural(n: usize, what: &str) -> String {
-    match n {
-        1 => format!("1 {what}"),
-        n => format!("{n} {what}s"),
-    }
 }
 
 /// Rendering.
@@ -1922,8 +1916,12 @@ impl ChangesView {
             .filter_map(|f| f.lines)
             .fold((0, 0), |(a, d), (x, y)| (a + x, d + y));
         let mut summary = match shown.len() < changes.files.len() {
-            true => format!("{} of {}", shown.len(), plural(changes.files.len(), "file")),
-            false => plural(changes.files.len(), "file"),
+            true => format!(
+                "{} of {}",
+                shown.len(),
+                plural(changes.files.len(), "file", "files")
+            ),
+            false => plural(changes.files.len(), "file", "files"),
         };
         if changes.omitted > 0 {
             summary.push_str(&format!(", {} more", changes.omitted));
@@ -2081,8 +2079,8 @@ impl ChangesView {
         let hide = self.hide_tests;
         let flask = (tests > 0).then(|| {
             let tip = match hide {
-                true => format!("Show {} hidden", plural(tests, "test file")),
-                false => format!("Hide {}", plural(tests, "test file")),
+                true => format!("Show {} hidden", plural(tests, "test file", "test files")),
+                false => format!("Hide {}", plural(tests, "test file", "test files")),
             };
             control("changes-tests", crate::icons::Icon::Flask, hide, true, tip)
                 .when(hide, |d| {
@@ -2159,7 +2157,10 @@ impl ChangesView {
                         .px(style::space::S12)
                         .ty(style::ty::CAPTION)
                         .text_color(style::faint())
-                        .child(format!("{} hidden", plural(self.tests(), "test file")))
+                        .child(format!(
+                            "{} hidden",
+                            plural(self.tests(), "test file", "test files")
+                        ))
                         .child(
                             div()
                                 .id("changes-show-tests")
@@ -3182,7 +3183,7 @@ impl ChangesView {
                     )
                     .text_color(style::faint()),
                 )
-                .child(plural(n, "comment"))
+                .child(plural(n, "comment", "comments"))
                 .when(away > 0 && !open, |d| {
                     d.child(
                         div()

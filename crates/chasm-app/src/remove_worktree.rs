@@ -18,6 +18,7 @@ use gpui::{
 };
 
 use crate::actions::draft::describe;
+use crate::fmt::plural;
 use crate::icons::{Icon, icon};
 use crate::new_worktree::modal_shadow;
 use crate::style;
@@ -769,10 +770,6 @@ fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
             .into_any_element();
     }
     el
-}
-
-pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 pub(crate) fn checking(what: &str, cx: &gpui::App) -> gpui::AnyElement {
