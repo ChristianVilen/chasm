@@ -64,10 +64,12 @@ pub const CONFIG_ENV: &str = "CHASM_CONFIG";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     /// `editor`: the command that opens a worktree in an editor, the
-    /// worktree's directory appended as its last argument, e.g. `zed` or
-    /// `code --new-window`. Default: `$VISUAL`, then `$EDITOR`, if it is a
-    /// GUI editor chasm knows, else the first of Zed, Cursor, VS Code and
-    /// Sublime Text installed.
+    /// worktree's directory appended as its last argument, e.g. `zed`,
+    /// `code --new-window` or `nvim`. A terminal editor (vim, nvim, hx,
+    /// emacs, nano, kak, micro…) opens in a new terminal tab of the
+    /// worktree, a shell once it quits. Default: the first of `$VISUAL`
+    /// and `$EDITOR` that is an editor chasm knows, else the first of Zed,
+    /// Cursor, VS Code and Sublime Text whose app is installed.
     pub editor: Option<String>,
     /// `project_roots`: the directories whose git repositories, those
     /// directly inside them, the app offers to open, e.g. `[~/code,
@@ -559,7 +561,7 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| c.editor.clone(),
-        default: "$VISUAL or $EDITOR if a GUI editor, else Zed, Cursor, VS Code or Sublime Text",
+        default: "$VISUAL or $EDITOR, a terminal editor in a new tab, else Zed, Cursor, VS Code or Sublime Text",
     },
     Key {
         path: "project_roots",

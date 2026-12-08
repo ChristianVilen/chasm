@@ -890,19 +890,66 @@ impl Shell {
         }
     }
 
-    /// Opens `path` in the editor, saying why if it can't.
+    /// Opens `path` in the editor, saying why if it can't: a terminal
+    /// editor in a new tab of the worktree at `path`, else of the selected
+    /// one.
     fn edit(&mut self, path: std::path::PathBuf, line: Option<u32>, cx: &mut Context<Self>) {
-        let editor = self.app_config(cx).and_then(|c| c.editor);
+        let config = self.app_config(cx);
+        let to_set = match config.as_ref() {
+            Some(c) => format!("Set editor in {} to the command to use.", c.path),
+            None => "Set editor in Chasm's config.yaml to the command to use.".to_owned(),
+        };
+        let launch = match open_in::choose(config.and_then(|c| c.editor)) {
+            Err(why) => return self.hint(why, cx),
+            Ok(open_in::Opener::Terminal(launch)) => {
+                return self.edit_in_terminal(&launch, &path, line, cx);
+            }
+            Ok(open_in::Opener::App(launch)) => launch,
+        };
         let (done, opened) = async_channel::bounded(1);
-        std::thread::spawn(move || {
-            done.send_blocking(open_in::open_in_editor(&path, line, editor))
-        });
+        std::thread::spawn(move || done.send_blocking(open_in::launch(&launch, &path, line)));
         cx.spawn(async move |this, cx| {
             if let Ok(Err(why)) = opened.recv().await {
-                let _ = this.update(cx, |this, cx| this.hint(why, cx));
+                let _ = this.update(cx, |this, cx| this.hint(format!("{why}. {to_set}"), cx));
             }
         })
         .detach();
+    }
+
+    /// Opens `path` with the terminal editor `launch` in a new tab, which
+    /// is a shell in the worktree once the editor quits.
+    fn edit_in_terminal(
+        &mut self,
+        launch: &open_in::Launch,
+        path: &std::path::Path,
+        line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        let at = path.to_str().and_then(|p| self.model.worktree_at(p));
+        let cwd = at.as_ref().map(|w| w.path.clone());
+        let Some(worktree) = at.or_else(|| self.selected_worktree()) else {
+            return self.hint("No worktree to open a terminal editor in.", cx);
+        };
+        let name = launch
+            .program
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        self.layout(
+            LayoutAction::Place {
+                target: workspace::target(&worktree),
+                resource: PlaceResource::Command {
+                    command: open_in::terminal_command(launch, path, line),
+                    cwd,
+                    remain_on_exit: false,
+                },
+                at: Placement::NewTab {
+                    name,
+                    activate: true,
+                },
+            },
+            cx,
+        );
+        self.select_worktree(worktree, cx);
     }
 
     /// Says `text` in the bar's place for a moment.
