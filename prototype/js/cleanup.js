@@ -6,13 +6,13 @@ const DAY = 1440;
 // why each worktree looks stale, as chasmd's candidate pass reports it. act: minutes since the latest activity; mb:
 // checkout disk usage; cache: what a top-level link to a folder outside the checkout (target, a build tool's
 // cache) points to, measured apart; chasm doesn't know which tool owns it, and removal deletes only the link;
-// lost: what removal would lose, after merge evidence; hold: a hard hold from the light pass; soft: soft holds.
+// lost: where its commits live, after merge evidence; note: evidence its group doesn't already imply; hold: a hard hold from the light pass; soft: soft holds.
 const CLEAN = {
   'b-pdf': { why: 'merged', ev: 'HEAD is the head of merged PR #476', lost: '4 commits, in merged PR #476', act: 2 * DAY, mb: 412, cache: 6250 },
-  'b-retry': { why: 'merged', ev: 'in merged PR #480; GitHub\'s Update branch added a merge on top', lost: '2 commits, in merged PR #480', act: 3 * DAY, mb: 1130, cache: 8600, soft: ['ignored: .env.local'] },
+  'b-retry': { why: 'merged', ev: 'in merged PR #480; GitHub\'s Update branch added a merge on top', lost: '2 commits, in merged PR #480', note: 'GitHub\'s Update branch added a merge on top', act: 3 * DAY, mb: 1130, cache: 8600, soft: ['ignored: .env.local'] },
   'b-dec': { why: 'merged', ev: 'HEAD is the head of merged PR #474', lost: '1 commit, in merged PR #474', act: 5 * DAY, mb: 186, cache: 3900 },
   'b-cents': { why: 'merged', ev: 'HEAD is the head of merged PR #488', lost: '1 commit, in merged PR #488', act: 95, mb: 150, cache: 2300 },
-  'b-dep': { why: 'auto', ev: 'made by Weekly dependency bump · in origin/main', lost: 'nothing beyond origin/main', act: DAY + 200, mb: 98, cache: 0 },
+  'b-dep': { why: 'auto', ev: 'made by Weekly dependency bump · in origin/main', lost: 'nothing beyond origin/main', note: 'made by Weekly dependency bump', act: DAY + 200, mb: 98, cache: 0 },
   'b-scratch': { why: 'base', ev: 'HEAD is in origin/main', lost: 'nothing beyond origin/main', act: 4 * DAY, mb: 240, cache: 2100 },
   'b-grpc': { why: 'closed', ev: 'PR #461 closed without merging', lost: '5 commits, on origin/spike/grpc-gateway', act: 9 * DAY, mb: 680, cache: 5200 },
   'b-fx': { why: 'gone', ev: 'origin/fix/fx-rate-cache was deleted · no PR', lost: '3 commits, in origin/main', act: 6 * DAY, mb: 320, cache: 4400 },
@@ -100,12 +100,12 @@ function clScopeMenu() {
   return opt('all', 'All projects', ps.reduce((n, p) => n + clCount(p.id), 0)) + '<hr>' + ps.map(p => opt(p.id, esc(p.name), clCount(p.id))).join('');
 }
 const clGroup = w => S.cl.run ? S.cl.run.g[w.id] : groupOf(w);
-// verified merged rows and automation runs are selected; their branches are deleted by default (open question 4)
+// verified merged rows and automation runs are selected, unless removing one deletes ignored files for good; their branches are deleted by default (open question 4)
 function clPreselect() {
   if (S.cl.run) return;
   for (const w of clRows()) {
     if (w.id in S.cl.sel) continue;
-    const g = groupOf(w); S.cl.sel[w.id] = CL_PRESEL.includes(g) && !softOf(w).includes('active in the last hour');
+    const g = groupOf(w); S.cl.sel[w.id] = CL_PRESEL.includes(g) && !softOf(w).some(x => x === 'active in the last hour' || x.startsWith('ignored: '));
     S.cl.br[w.id] = g === 'merged' && S.clo.brDef;
   }
 }
@@ -177,19 +177,21 @@ function renderClean() {
     const left = Object.values(R).filter(r => r.st === 'wait' || r.st === 'run').length;
     sum = `<div class="clsum"><span class="st running"></span><span>Removing ${plural(Object.keys(R).length, 'worktree')}: ${left} to go${clFreed() ? ` · freed about ${gb(clFreed())} so far` : ''}</span></div>`;
   } else {
-    sum = `<div class="clsum"><span>${plural(cands.length, 'candidate')} · <b>${sel.length} selected</b> · frees ${pend ? '…' : part + gb(mb)}</span>${cache ? `<span class="dim" title="Removing a checkout deletes its links, not what they point to">${gb(cache)} more in linked folders isn't counted${S.clo.hook ? '; pre_remove runs <span class="mono">mbx clean</span> in each' : ''}</span>` : ''}</div>`;
+    sum = `<div class="clsum"><span>${plural(cands.length, 'candidate')} · ${sel.length} selected · <b>frees ${pend ? '…' : part + gb(mb)}</b></span>${cache ? `<span class="dim" title="Removing a checkout deletes its links, not what they point to">${gb(cache)} more in linked folders isn't counted${S.clo.hook ? '; pre_remove runs <span class="mono">mbx clean</span> in each' : ''}</span>` : ''}</div>`;
   }
   const head = `<div class="auh"><h2>Clean up worktrees</h2>${picker}<span class="sp"></span><button class="ib" data-cl="close" title="Close (esc)">${mi(MI.x, 14)}</button></div>`;
-  const cols = `<div class="clcols"><span></span><span>Worktree</span><span>What removal loses</span><span>Last active</span><span class="rt">Checkout</span><span>${C.run ? 'Status' : 'Branch'}</span></div>`;
+  const cols = `<div class="clcols"><span></span><span>Worktree</span><span>Notes</span><span class="rt">Active</span><span>${C.run ? 'Status' : ''}</span><span class="rt">Size</span></div>`;
   let list = '';
   for (const [g, label] of CL_GROUPS) {
     const ws = by[g]; if (!ws.length) continue;
     const fold = g === 'other' || g === 'held', open = !fold || C.open[g], selable = ws.filter(w => groupOf(w) !== 'held' && !R);
     const allOn = selable.length && selable.every(w => C.sel[w.id]);
     const gmb = ws.reduce((n, w) => n + sizeOf(w).mb, 0);
-    list += `<div class="clg ${fold ? 'fold' : ''}">${selable.length && g !== 'other' ? `<label class="cbx"><input type="checkbox" data-clg="${g}" ${allOn ? 'checked' : ''}></label>` : '<span></span>'}`
-      + `<span class="gt" ${fold ? `data-cl="fold" data-v="${g}"` : ''}>${fold ? chev(open) : ''}${label}<span class="cn">${ws.length}</span></span>`
-      + `<span class="gs">${g === 'other' ? (open ? '' : 'not checked until you unfold it') : g === 'held' ? 'remove these one at a time, after a look' : ws.every(w => C.chk[w.id]) ? gb(gmb) : '…'}</span></div>`;
+    const hint = g === 'other' ? (open ? '' : 'not checked until you unfold it') : g === 'held' ? 'remove these one at a time, after a look' : '';
+    const lead = fold ? `<span class="gc">${chev(open)}</span>` : selable.length ? `<label class="cbx"><input type="checkbox" data-clg="${g}" ${allOn ? 'checked' : ''}></label>` : '<span></span>';
+    list += `<div class="clg ${fold ? 'fold' : ''}" ${fold ? `data-cl="fold" data-v="${g}"` : ''}>${lead}`
+      + `<span class="gt">${label}${ws.length > 1 ? `<span class="cn">${ws.length}</span>` : ''}${hint ? `<span class="gh">${hint}</span>` : ''}</span>`
+      + `<span class="gs">${fold || ws.length < 2 ? '' : ws.every(w => C.chk[w.id]) ? gb(gmb) : '…'}</span></div>`;
     if (open) list += ws.map(w => clRow(w, g)).join('');
   }
   if (!list) list = `<div class="empty">No worktrees to clean up${all ? '' : ' in ' + esc(clProjs()[0].name)}.</div>`;
@@ -206,25 +208,36 @@ function renderClean() {
 function clRow(w, g) {
   const C = S.cl, c = CLEAN[w.id] || {}, z = sizeOf(w), R = C.run && C.run.rows, r = R && R[w.id], held = g === 'held', other = g === 'other';
   const hold = held ? holdOf(w) : other && C.chk[w.id] ? holdOf(w) : '', chk = C.chk[w.id], soft = softOf(w), I = S.intent[w.id];
-  const prj = C.scope === 'all' ? `<span class="pj">${esc(projOf(w).name)} ›</span> ` : '';
+  const prj = C.scope === 'all' ? `<span class="pj">${esc(projOf(w).name)}</span>` : '';
   const prLink = w.pr ? `<a class="prl ${w.pr.state}" data-cl="pr" data-v="${w.pr.n}" title="Open PR #${w.pr.n} on GitHub">#${w.pr.n}</a>` : '';
-  const ev = other ? (w.pr ? `PR ${prLink} ${w.pr.state}` : 'no reason to remove it') : esc(c.ev || '').replace(/#(\d+)/, () => prLink);
-  const name = `<div class="cn1"><span class="mono">${prj}${esc(w.name)}</span></div><div class="cn2">${ev}${I && I.st === 'waiting' ? ' <span class="soft rom" title="Remove on merge checks again when its hold clears and gives up after 24 hours">remove on merge is waiting</span>' : ''}${soft.filter(x => !x.startsWith('ignored: ')).map(x => ` <span class="soft" title="Soft hold: shown, doesn't stop removal">${esc(x)}</span>`).join('')}</div>`;
-  const lost = hold ? `<div class="hold">${mi(MI.warn, 12)}${esc(hold)}</div>` : other && !chk && C.open.other ? '<div class="dim">checking…</div>' : `<div>${esc(!other && c.lost || 'nothing beyond its upstream')}</div>`;
-  const stops = stopsOf(w), gone = soft.filter(x => x.startsWith('ignored: ')).map(x => `<div class="gone" title="Ignored files aren't in the snapshot, so Restore can't bring them back">${esc(x.slice(9))} is deleted for good</div>`).join('');
-  const sz = !chk ? `<span class="st running"></span>` : `<div>${z.partial ? '> ' : ''}${gb(z.mb)}</div>${z.cache ? `<div class="dim" title="target is a link to a folder outside the checkout; removal deletes the link, not the folder">+ ${gb(z.cache)} linked (target)</div>` : ''}`;
+  const link = t => /#\d+/.test(t) ? t.replace(/#(\d+)/, () => prLink) : t + (prLink ? ` · PR ${prLink}` : '');
+  // line two says where the work lives; the group already says why the row is listed, and its evidence is the title
+  const where = other ? (w.pr ? `PR ${prLink} ${w.pr.state}` : 'no reason to remove it') : held ? esc(c.ev || '').replace(/#(\d+)/, () => prLink) : link(esc(c.lost || 'nothing beyond its upstream'));
+  const name = `<div class="cn1"><span class="mono">${esc(w.name)}</span>${prj}</div><div class="cn2" title="${esc(other || held ? '' : c.ev || '')}">${where}</div>`;
+  // notes: only what needs a look, so a row without any leaves the column empty
+  const stops = stopsOf(w), notes = [
+    hold && `<div class="hold">${mi(MI.warn, 12)}${esc(hold)}</div>`,
+    other && !chk && C.open.other && '<div class="dim">checking…</div>',
+    ...soft.filter(x => x.startsWith('ignored: ')).map(x => `<div class="gone" title="Ignored files aren't in the snapshot, so Restore can't bring them back">${mi(MI.warn, 12)}${esc(x.slice(9))} deleted permanently</div>`),
+    I && I.st === 'waiting' && '<div><span class="soft rom" title="Remove on merge checks again when its hold clears and gives up after 24 hours">remove on merge is waiting</span></div>',
+    ...soft.filter(x => !x.startsWith('ignored: ')).map(x => `<div><span class="soft" title="Soft hold: shown, doesn't stop removal">${esc(x)}</span></div>`),
+    c.note && `<div>${esc(c.note)}</div>`,
+    stops && `<div>${stops}</div>`,
+  ].filter(Boolean).join('');
+  const sz = !chk ? `<span class="st running"></span>` : `<span title="${z.cache ? `Checkout disk usage. Its link target points to ${gb(z.cache)} outside the checkout, which removal doesn't touch or count` : 'Checkout disk usage'}">${gb(z.mb)}${z.partial ? '+' : ''}</span>`;
+  const act = `<div class="ca">${c.act !== undefined ? fmtAgo(c.act) : '—'}</div>`;
   let cb, last;
   if (r) {
     const label = { wait: '<span class="dim">Waiting its turn</span>', run: `<span class="st running"></span>${r.steps && r.steps[r.i]}`, done: `${mi(MI.check, 12)}Removed`, kept: `${mi(MI.check, 12)}Branch kept`, changed: `${mi(MI.warn, 12)}Changed`, failed: `${mi(MI.xcirc, 12)}Failed` }[r.st];
     cb = `<span class="clst ${r.st}">${r.st === 'done' || r.st === 'kept' ? mi(MI.check, 13) : ''}</span>`;
     last = `<div class="clout ${r.st}">${label}${r.st === 'changed' ? `<button class="btn sm" data-cl="review" data-v="${w.id}">Review…</button>` : r.st === 'failed' ? `<button class="btn sm" data-cl="retry" data-v="${w.id}">Retry</button>` : ''}</div>`;
-    return `<div class="clr run ${r.st}">${cb}<div class="cn">${name}${r.msg ? `<div class="clmsg">${esc(r.msg)}</div>` : ''}</div><div class="cl">${lost}${gone}${stops ? `<div class="dim">${stops}</div>` : ''}</div><div class="ca">${c.act !== undefined ? minAgo(c.act) : '—'}</div><div class="cz">${sz}</div>${last}</div>`;
+    return `<div class="clr run ${r.st}">${cb}<div class="cn">${name}${r.msg ? `<div class="clmsg">${esc(r.msg)}</div>` : ''}</div><div class="cl">${notes}</div>${act}${last}<div class="cz">${sz}</div></div>`;
   }
   const canSel = !held && !(other && (!chk || hold));
   cb = `<label class="cbx"><input type="checkbox" data-clsel="${w.id}" ${C.sel[w.id] && canSel ? 'checked' : ''} ${canSel ? '' : 'disabled'}></label>`;
   last = held || (other && hold) ? `<div class="cb"><button class="btn sm" data-cl="review" data-v="${w.id}" title="Open the remove sheet for this worktree, with its files and processes">Review…</button></div>`
-    : `<div class="cb"><label class="cbx sm" title="${w.pr?.state === 'merged' ? 'The commits stay in the snapshot for 30 days' : 'Kept by default: the branch has no merged PR'}"><input type="checkbox" data-clbr="${w.id}" ${C.br[w.id] ? 'checked' : ''} ${canSel ? '' : 'disabled'}>Delete</label></div>`;
-  return `<div class="clr ${held || hold ? 'held' : ''} ${C.sel[w.id] && canSel ? 'on' : ''}">${cb}<div class="cn">${name}</div><div class="cl">${lost}${gone}${stops ? `<div class="dim">${stops}</div>` : ''}</div><div class="ca">${c.act !== undefined ? minAgo(c.act) : '—'}</div><div class="cz">${sz}</div>${last}</div>`;
+    : `<div class="cb"><label class="cbx sm" title="${w.pr?.state === 'merged' ? 'The commits stay in the snapshot for 30 days' : 'Kept by default: the branch has no merged PR'}"><input type="checkbox" data-clbr="${w.id}" ${C.br[w.id] ? 'checked' : ''} ${canSel ? '' : 'disabled'}>Delete branch</label></div>`;
+  return `<div class="clr ${held || hold ? 'held' : ''} ${C.sel[w.id] && canSel ? 'on' : ''}">${cb}<div class="cn">${name}</div><div class="cl">${notes}</div>${act}${last}<div class="cz">${sz}</div></div>`;
 }
 
 $('cleandlg').addEventListener('click', e => {
