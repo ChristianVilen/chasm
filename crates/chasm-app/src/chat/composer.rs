@@ -133,6 +133,9 @@ pub(super) struct Completing {
     _searching: Option<Task<()>>,
 }
 
+/// How tall the composer's open pasted text grows before it scrolls.
+const DRAFT_PASTED_MAX: f32 = 200.;
+
 impl Completing {
     /// Whether the menu shows: with choices, or once it is known there
     /// are none.
@@ -874,36 +877,85 @@ impl ChatView {
             return None;
         }
         let chat = cx.entity().downgrade();
+        let open = (self.draft_pasted.as_ref()).filter(|b| list.iter().any(|a| a.blob() == *b));
         let mut chips: Vec<_> = list
             .iter()
             .enumerate()
             .map(|(ix, a)| {
-                let chat = chat.clone();
-                let attachment = a.clone();
+                let (opener, chat) = (chat.clone(), chat.clone());
+                let (blob, attachment) = (a.blob().clone(), a.clone());
                 attachments::chip(
                     ix,
                     a,
+                    open == Some(a.blob()),
+                    move |cx| {
+                        opener
+                            .update(cx, |this, cx| this.toggle_draft_pasted(&blob, cx))
+                            .ok();
+                    },
                     move |cx| {
                         chat.update(cx, |this, cx| this.detach(&attachment, cx))
                             .ok();
                     },
                     cx,
                 )
+                .into_any_element()
             })
             .collect();
+        let panel = open.cloned().map(|blob| {
+            let shown = attachments::shown_text(&blob, cx);
+            let select = chasm_ui::selectable::Select {
+                state: self.draft_pasted_selection.clone(),
+                key: (0, 0),
+                color: chasm_ui::theme::Palette::dark().selection,
+                registry: None,
+            };
+            let body = chasm_ui::selectable::area(&self.draft_pasted_selection, cx)
+                .id("draft-pasted")
+                .max_h(style::r(DRAFT_PASTED_MAX))
+                .overflow_y_scroll()
+                .track_scroll(&self.draft_pasted_scroll)
+                .child(attachments::pasted_body(shown.as_ref(), Some(select)));
+            div()
+                .px(style::r(10.))
+                .pt(style::space::S6)
+                .child(attachments::pasted_panel(
+                    "draft-pasted-copy".into(),
+                    &blob,
+                    shown.as_ref(),
+                    body.into_any_element(),
+                ))
+        });
         if importing {
-            chips.push(attachments::attaching());
+            chips.push(attachments::attaching().into_any_element());
         }
         Some(
             div()
                 .flex()
-                .flex_wrap()
-                .gap(style::space::S6)
-                .px(style::r(10.))
-                .pt(style::r(10.))
-                .children(chips)
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(style::space::S6)
+                        .px(style::r(10.))
+                        .pt(style::r(10.))
+                        .children(chips),
+                )
+                .children(panel)
                 .into_any_element(),
         )
+    }
+
+    /// Opens pasted text `blob` of the draft under its chip, or closes it.
+    fn toggle_draft_pasted(&mut self, blob: &chasm_model::BlobId, cx: &mut Context<Self>) {
+        self.draft_pasted = match self.draft_pasted.as_ref() == Some(blob) {
+            true => None,
+            false => Some(blob.clone()),
+        };
+        self.draft_pasted_scroll.set_offset(gpui::Point::default());
+        (self.draft_pasted_selection).update(cx, |s, cx| s.reset(cx));
+        cx.notify();
     }
 
     pub(super) fn draft_text(&self, cx: &App) -> String {

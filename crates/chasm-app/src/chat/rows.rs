@@ -636,7 +636,23 @@ impl ChatView {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let thumbnails = super::attachments::thumbnails(attachments, cx);
+        let me = cx.entity().downgrade();
+        let opened = |i: usize| self.pasted.contains(&(key.clone(), i));
+        let toggled = key.clone();
+        let thumbnails = super::attachments::thumbnails(
+            attachments,
+            &opened,
+            move |i, cx| {
+                me.update(cx, |this, cx| {
+                    if !this.dragged(cx) {
+                        this.toggle_pasted(toggled.clone(), i, cx)
+                    }
+                })
+                .ok();
+            },
+            cx,
+        );
+        let pasted = self.pasted_panels(key, attachments, ix, cx);
         // A heartbeat's prompt shows the agent's own words as the body,
         // between the line that says which wake it is and the one that says
         // how to end it.
@@ -778,9 +794,47 @@ impl ChatView {
             .gap(style::space::S6)
             .children(sender)
             .children(thumbnails)
+            .children(pasted)
             .children(bubble)
             .children(actions)
             .into_any_element()
+    }
+
+    /// The contents of the prompt's pasted texts that are open, each under
+    /// the chips, its text paragraph of body 1 of row `ix`.
+    fn pasted_panels(
+        &mut self,
+        key: &RowKey,
+        attachments: &[chasm_model::Attachment],
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        for (i, a) in attachments.iter().enumerate() {
+            if !self.pasted.contains(&(key.clone(), i)) {
+                continue;
+            }
+            let shown = super::attachments::shown_text(a.blob(), cx);
+            let body = self.select_body(ix, 1);
+            let select = Select {
+                state: body.state,
+                key: (body.body, i),
+                color: body.color,
+                registry: None,
+            };
+            let text = super::attachments::pasted_body(shown.as_ref(), Some(select));
+            let text = self.capped(key, Well::Pasted(i), text, false, cx);
+            out.push(
+                super::attachments::pasted_panel(
+                    ElementId::Name(format!("pasted-copy-{i}").into()),
+                    a.blob(),
+                    shown.as_ref(),
+                    text,
+                )
+                .into_any_element(),
+            );
+        }
+        out
     }
 
     /// Edit from here, under a prompt, shown while the pointer is on it:
@@ -2064,6 +2118,8 @@ impl ChatView {
 pub(super) enum Well {
     Input,
     Output,
+    /// A sent prompt's pasted text, by its index among the attachments.
+    Pasted(usize),
     /// A file of a files row, by its path's hash.
     File(u64),
 }

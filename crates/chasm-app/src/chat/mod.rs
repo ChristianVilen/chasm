@@ -175,6 +175,14 @@ pub struct ChatView {
     mono: gpui::SharedString,
     /// Where each open tool card's wells are scrolled to.
     wells: HashMap<(RowKey, rows::Well), ScrollHandle>,
+    /// The pasted texts of sent prompts shown under their chips, by the
+    /// prompt's row and the attachment's index.
+    pasted: HashSet<(RowKey, usize)>,
+    /// The composer's pasted text shown under its chip.
+    draft_pasted: Option<chasm_model::BlobId>,
+    /// The selection and the scroll of the composer's open pasted text.
+    draft_pasted_selection: Entity<TextSelection>,
+    draft_pasted_scroll: ScrollHandle,
     /// Which well the current scroll gesture belongs to.
     latch: latch::Latch,
     /// The transcript's stretch past its ends.
@@ -339,6 +347,14 @@ impl ChatView {
         // Its highlight is painted from the selection, which changes
         // without the chat otherwise drawing again.
         cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        let draft_pasted_scroll = ScrollHandle::new();
+        let draft_pasted_selection = cx.new(|cx| {
+            let mut selection = TextSelection::new(cx);
+            selection.set_scroller(Some(Scroller::Handle(draft_pasted_scroll.clone())));
+            selection
+        });
+        cx.observe(&draft_pasted_selection, |_, _, cx| cx.notify())
+            .detach();
         Self::watch_quotes(&selection, cx);
         // What find found (`mark.fm`), and the match it is at (`.cur`).
         selection.update(cx, |s, _| {
@@ -398,6 +414,10 @@ impl ChatView {
             zoom,
             mono: style::code_mono(),
             wells: HashMap::new(),
+            pasted: HashSet::new(),
+            draft_pasted: None,
+            draft_pasted_selection,
+            draft_pasted_scroll,
             latch: latch::Latch::default(),
             bounce: Rc::default(),
             selection,
@@ -662,6 +682,22 @@ impl ChatView {
         self.invalidate(cx);
     }
 
+    /// Opens or closes pasted text `i` of the prompt on row `key`.
+    pub(super) fn toggle_pasted(&mut self, key: RowKey, i: usize, cx: &mut Context<Self>) {
+        let which = (key.clone(), i);
+        self.wells
+            .retain(|(k, w), _| !(*k == key && *w == rows::Well::Pasted(i)));
+        if !self.pasted.remove(&which) {
+            self.pasted.insert(which);
+        }
+        if let Some(ix) = self.rows.iter().position(|row| row.key == key) {
+            self.selection
+                .update(cx, |s, _| s.forget_body(ix * 2..ix * 2 + 2));
+            self.list.remeasure_items(ix..ix + 1);
+        }
+        cx.notify();
+    }
+
     /// Shows the session forking from reply `at`, or no longer forking.
     pub fn set_forking(&mut self, at: Option<chasm_model::ItemId>, cx: &mut Context<Self>) {
         if self.forking != at {
@@ -783,7 +819,10 @@ impl ChatView {
             .map(|r| &r.key)
             .filter(|k| self.model.is_open(k) || matches!(k, RowKey::Files(_)))
             .collect();
-        self.wells.retain(|(k, _), _| open.contains(k));
+        self.wells.retain(|(k, w), _| match w {
+            rows::Well::Pasted(i) => self.pasted.contains(&(k.clone(), *i)),
+            _ => open.contains(k),
+        });
         if let Some(key) = self.revealing.take()
             && let Some(ix) = self.rows.iter().position(|r| r.key == key)
         {

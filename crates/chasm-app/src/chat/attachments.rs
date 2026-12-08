@@ -1,6 +1,7 @@
 //! A prompt's attachments in the app: taking pasted and dropped images and
 //! large pastes into the channel's attachment store, the composer's chips
-//! for them, and the sent images' thumbnails in the transcript.
+//! for them, the sent images' thumbnails in the transcript, and a pasted
+//! text's contents under its chip.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -9,9 +10,10 @@ use std::sync::Arc;
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{Attachment, BlobId};
+use chasm_ui::selectable::Select;
 use gpui::{
-    AnyElement, App, Div, Global, Image, ImageFormat, ObjectFit, Pixels, SharedString, div, img,
-    prelude::*,
+    AnyElement, App, ClipboardItem, Div, ElementId, Global, Image, ImageFormat, ObjectFit, Pixels,
+    SharedString, Stateful, div, img, prelude::*,
 };
 use image::metadata::Orientation;
 use image::{GenericImageView, ImageDecoder, ImageFormat as Format, ImageReader};
@@ -32,6 +34,9 @@ const MAX_EDGE: u32 = 1568;
 /// The largest image file read, to scale down.
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// The most of a pasted text its open chip shows; Copy copies all of it.
+const SHOWN_BYTES: usize = 64 * 1024;
+
 /// The channel's paths, for the attachment store.
 struct Store(ChannelPaths);
 
@@ -42,6 +47,20 @@ impl Global for Store {}
 struct Images(HashMap<BlobId, Arc<Image>>);
 
 impl Global for Images {}
+
+/// Pasted texts read from the store, as shown, by blob.
+#[derive(Default)]
+struct Texts(HashMap<BlobId, Shown>);
+
+impl Global for Texts {}
+
+/// What an open chip shows of a pasted text.
+#[derive(Clone)]
+pub struct Shown {
+    pub text: SharedString,
+    /// Whether the text goes on past [`SHOWN_BYTES`].
+    pub cut: bool,
+}
 
 pub fn init(paths: ChannelPaths, cx: &mut App) {
     cx.set_global(Store(paths));
@@ -362,13 +381,199 @@ fn picture(a: &Attachment, w: f32, h: f32, radius: Pixels, cx: &mut App) -> AnyE
     }
 }
 
-/// A composer chip (`.chip`) for `a`, its × removing it.
+/// A pasted text's whole contents, as UTF-8 with any invalid bytes
+/// replaced; `None` once its file is gone.
+fn pasted_text(blob: &BlobId, cx: &App) -> Option<String> {
+    let paths = paths(cx)?;
+    let bytes = std::fs::read(chasm_core::attachments::path(&paths, blob.as_str())).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What an open chip shows of pasted text `blob`: up to
+/// [`SHOWN_BYTES`] of it, ending on a line where it can.
+pub fn shown_text(blob: &BlobId, cx: &mut App) -> Option<Shown> {
+    if let Some(cached) = cx.try_global::<Texts>().and_then(|t| t.0.get(blob)) {
+        return Some(cached.clone());
+    }
+    let text = pasted_text(blob, cx)?;
+    let shown = shown(text);
+    cx.default_global::<Texts>()
+        .0
+        .insert(blob.clone(), shown.clone());
+    Some(shown)
+}
+
+fn shown(mut text: String) -> Shown {
+    let cut = text.len() > SHOWN_BYTES;
+    if cut {
+        let mut end = SHOWN_BYTES;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let end = text[..end].rfind('\n').unwrap_or(end);
+        text.truncate(end);
+    }
+    let text = text.trim_end_matches('\n').to_owned();
+    Shown {
+        text: text.into(),
+        cut,
+    }
+}
+
+/// Copies the whole of pasted text `blob`.
+pub fn copy_pasted(blob: &BlobId, cx: &mut App) {
+    if let Some(text) = pasted_text(blob, cx) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+}
+
+/// What a pasted text is in a chip: its glyph, title and size.
+fn text_parts(bytes: u64, lines: u32) -> (AnyElement, String, String) {
+    (
+        icon(Icon::Paste, style::icon::I12)
+            .text_color(style::faint())
+            .into_any_element(),
+        "Pasted text".to_owned(),
+        format!("{} lines · {}", thousands(lines), kilobytes(bytes)),
+    )
+}
+
+/// The chevron of a pasted text's chip, which opens its contents below.
+fn opener(open: bool) -> AnyElement {
+    let glyph = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    icon(glyph, style::icon::I11)
+        .text_color(style::faint())
+        .into_any_element()
+}
+
+/// A pasted text's contents under its chip: a header with Copy over
+/// `body`, whose text is [`pasted_body`]. One whose file is gone says so.
+pub fn pasted_panel(id: ElementId, blob: &BlobId, shown: Option<&Shown>, body: AnyElement) -> Div {
+    let blob = blob.clone();
+    let copy = div()
+        .id(id)
+        .flex_none()
+        .px(style::space::S7)
+        .py(style::r(3.))
+        .rounded(style::radius::R5)
+        .ty(style::ty::CAPTION)
+        .text_color(style::muted())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            copy_pasted(&blob, cx)
+        })
+        .child("Copy");
+    let header = div()
+        .flex()
+        .items_center()
+        .h(style::height::H26)
+        .pl(style::space::S10)
+        .pr(style::space::S4)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .child("Pasted text")
+        .child(div().flex_1())
+        .children(shown.is_some().then_some(copy));
+    let cut = shown.is_some_and(|s| s.cut);
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R8)
+        .overflow_hidden()
+        .child(header)
+        .child(body)
+        .children(cut.then(|| {
+            div()
+                .px(style::space::S10)
+                .py(style::space::S5)
+                .border_t_1()
+                .border_color(style::border())
+                .bg(style::panel())
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child("Later lines not shown · Copy copies all of it")
+        }))
+}
+
+/// The text of a pasted text's panel, in the code face, its paragraph
+/// `select`'s; or why there is none.
+pub fn pasted_body(shown: Option<&Shown>, select: Option<Select>) -> Div {
+    let body = div()
+        .border_t_1()
+        .border_color(style::border())
+        .bg(style::well())
+        .pt(style::space::S8)
+        .pb(style::space::S9)
+        .pl(style::space::S10)
+        .pr(style::space::S12);
+    match shown {
+        Some(shown) => body
+            .ty(style::ty::CAPTION.code())
+            .text_color(style::text2())
+            .child(
+                chasm_ui::inline_text::InlineText::new(vec![chasm_ui::inline_text::Segment {
+                    text: shown.text.clone(),
+                    ..Default::default()
+                }])
+                .selectable(select),
+            ),
+        None => body
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child("The pasted text's file is gone from Chasm's store."),
+    }
+}
+
+/// A sent pasted text's chip, which opens its contents below on a click.
+pub fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div> {
+    let (lead, title, detail) = text_parts(bytes, lines);
+    div()
+        .id(id)
+        .flex_none()
+        .h(style::height::H26)
+        .pl(style::r(9.))
+        .pr(style::r(7.))
+        .flex()
+        .items_center()
+        .gap(style::r(7.))
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R6)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(style::text2())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::panel2()))
+        .child(lead)
+        .child(SharedString::from(title))
+        .child(
+            div()
+                .text_color(style::faint())
+                .child(SharedString::from(detail)),
+        )
+        .child(opener(open))
+}
+
+/// A composer chip (`.chip`) for `a`, its × removing it. A pasted text's
+/// opens its contents on a click, `open` if they show.
 pub fn chip(
     id: usize,
     a: &Attachment,
+    open: bool,
+    on_open: impl Fn(&mut App) + 'static,
     on_remove: impl Fn(&mut App) + 'static,
     cx: &mut App,
-) -> Div {
+) -> Stateful<Div> {
     let (lead, title, detail): (AnyElement, String, String) = match a {
         Attachment::Image {
             width,
@@ -384,15 +589,11 @@ pub fn chip(
             name.clone().unwrap_or_else(|| "Image".to_owned()),
             format!("{width}×{height} · {}", kilobytes(*bytes)),
         ),
-        Attachment::Text { bytes, lines, .. } => (
-            icon(Icon::Paste, style::icon::I12)
-                .text_color(style::faint())
-                .into_any_element(),
-            "Pasted text".to_owned(),
-            format!("{} lines · {}", thousands(*lines), kilobytes(*bytes)),
-        ),
+        Attachment::Text { bytes, lines, .. } => text_parts(*bytes, *lines),
     };
+    let text = matches!(a, Attachment::Text { .. });
     div()
+        .id(("attachment", id))
         .flex_none()
         .max_w(style::r(260.))
         .h(style::height::H26)
@@ -422,6 +623,12 @@ pub fn chip(
                 .text_color(style::faint())
                 .child(SharedString::from(detail)),
         )
+        .when(text, |chip| {
+            chip.cursor_pointer()
+                .hover(|s| s.bg(style::panel2()))
+                .child(div().flex_none().child(opener(open)))
+                .on_click(move |_, _, cx| on_open(cx))
+        })
         .child(
             div()
                 .id(("attachment-remove", id))
@@ -431,7 +638,10 @@ pub fn chip(
                 .cursor_pointer()
                 .hover(|s| s.bg(style::panel2()))
                 .child(icon(Icon::X, style::icon::I11).text_color(style::muted()))
-                .on_click(move |_, _, cx| on_remove(cx)),
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    on_remove(cx)
+                }),
         )
 }
 
@@ -452,8 +662,14 @@ pub fn attaching() -> Div {
 }
 
 /// The images of a sent prompt, as thumbnails above its text, and a chip
-/// for each pasted text.
-pub fn thumbnails(attachments: &[Attachment], cx: &mut App) -> Option<AnyElement> {
+/// for each pasted text, which `on_open` opens or closes by its index,
+/// open if `open` says so.
+pub fn thumbnails(
+    attachments: &[Attachment],
+    open: &dyn Fn(usize) -> bool,
+    on_open: impl Fn(usize, &mut App) + Clone + 'static,
+    cx: &mut App,
+) -> Option<AnyElement> {
     if attachments.is_empty() {
         return None;
     }
@@ -461,7 +677,8 @@ pub fn thumbnails(attachments: &[Attachment], cx: &mut App) -> Option<AnyElement
     const MAX_H: f32 = 160.;
     let items: Vec<AnyElement> = attachments
         .iter()
-        .map(|a| match a {
+        .enumerate()
+        .map(|(i, a)| match a {
             Attachment::Image { width, height, .. } => {
                 let (w, h) = (*width.max(&1) as f32, *height.max(&1) as f32);
                 let scale = (MAX_W / w).min(MAX_H / h).min(1.);
@@ -474,31 +691,12 @@ pub fn thumbnails(attachments: &[Attachment], cx: &mut App) -> Option<AnyElement
                     .child(picture(a, w, h, style::radius::R7, cx))
                     .into_any_element()
             }
-            Attachment::Text { bytes, lines, .. } => div()
-                .flex_none()
-                .h(style::height::H26)
-                .px(style::r(9.))
-                .flex()
-                .items_center()
-                .gap(style::r(7.))
-                .border_1()
-                .border_color(style::border())
-                .rounded(style::radius::R6)
-                .bg(style::panel())
-                .ty(style::ty::CAPTION)
-                .text_color(style::text2())
-                .child(icon(Icon::Paste, style::icon::I12).text_color(style::faint()))
-                .child("Pasted text")
-                .child(
-                    div()
-                        .text_color(style::faint())
-                        .child(SharedString::from(format!(
-                            "{} lines · {}",
-                            thousands(*lines),
-                            kilobytes(*bytes)
-                        ))),
-                )
-                .into_any_element(),
+            Attachment::Text { bytes, lines, .. } => {
+                let on_open = on_open.clone();
+                sent_chip(("pasted", i).into(), *bytes, *lines, open(i))
+                    .on_click(move |_, _, cx| on_open(i, cx))
+                    .into_any_element()
+            }
         })
         .collect();
     Some(
@@ -528,6 +726,17 @@ mod tests {
             .write_to(&mut Cursor::new(&mut out), Format::Png)
             .unwrap();
         out
+    }
+
+    #[test]
+    fn a_long_paste_shows_its_start_up_to_a_line_and_a_short_one_whole() {
+        let short = shown("a\nb\n".to_owned());
+        assert_eq!((short.text.as_ref(), short.cut), ("a\nb", false));
+        let line = format!("{}\n", "é".repeat(99));
+        let long = shown(line.repeat(SHOWN_BYTES / line.len() + 2));
+        assert!(long.cut);
+        assert!(long.text.len() <= SHOWN_BYTES);
+        assert!(long.text.lines().all(|l| l == line.trim_end()));
     }
 
     #[test]
