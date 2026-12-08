@@ -86,7 +86,7 @@ fn prompt_chunks(text: &str) -> Vec<&str> {
 
 /// [`parse`], with where each block and run of text came from in
 /// `markdown`.
-pub fn parse_mapped(markdown: &str) -> (Document, SourceMap) {
+fn parse_mapped(markdown: &str) -> (Document, SourceMap) {
     Walk::new(markdown, true, "\n").document()
 }
 

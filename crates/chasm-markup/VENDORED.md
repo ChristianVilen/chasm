@@ -59,5 +59,5 @@ same commit.
 
 The GitHub parser builds its blocks together with a source map, so
 `source_map.rs` stays whole. Nothing in Chasm reads the maps yet:
-`github::parse_mapped`, `parse_file_mapped`, `toggle_task` and
+`github::parse_file_mapped`, `toggle_task` and
 `SourceMap::locate` served draftmux's review and editable checkboxes.

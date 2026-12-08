@@ -442,7 +442,9 @@ pub fn render(
 pub type Decorate<'a> = &'a dyn Fn(&str) -> Option<Vec<Segment>>;
 
 /// [`render`] with runs of plain text shown as `decorate` says, and the
-/// text in its parent's color, as [`render_in_parent_color`] has it.
+/// text in its parent's color, for a body on a surface whose text color
+/// changes, such as a highlighted row. Bullets, links and other marks keep
+/// the style's colors.
 pub fn render_decorated(
     doc: &Document,
     style: &MarkupStyle,
@@ -534,22 +536,6 @@ pub fn ends_in_text(block: &Block, part: Part) -> bool {
         (_, Block::Table(table)) => !table.header.is_empty(),
         (_, Block::Rule) => false,
     }
-}
-
-/// [`render`] with the text in its parent's color, for a body on a surface
-/// whose text color changes, such as a highlighted row. Bullets, links and
-/// other marks keep the style's colors.
-pub fn render_in_parent_color(
-    doc: &Document,
-    style: &MarkupStyle,
-    id: impl Into<ElementId>,
-) -> AnyElement {
-    let mut renderer = Renderer::new(style, None);
-    let blocks = renderer.body(doc);
-    uncolored_root(style)
-        .id(id)
-        .children(blocks)
-        .into_any_element()
 }
 
 /// The body's container, in the style's text settings.

@@ -194,13 +194,6 @@ impl TerminalView {
         self.screen.as_ref()
     }
 
-    pub fn set_screen(&mut self, screen: Screen, cx: &mut Context<Self>) {
-        self.screen = Some(screen);
-        self.grid.mark_all();
-        self.sync_scroll(Vec::new(), true, cx);
-        cx.notify();
-    }
-
     /// Applies a frame from the shim; on [`OutOfSync`] the screen is
     /// unchanged and the caller asks for a full frame.
     pub fn apply_frame(&mut self, frame: &Frame, cx: &mut Context<Self>) -> Result<(), OutOfSync> {

@@ -238,11 +238,6 @@ impl TerminalPane {
         }));
     }
 
-    /// Whether the pane's frames are stopped while hidden.
-    pub fn is_parked(&self) -> bool {
-        self.parked
-    }
-
     /// Stops frames while hidden, keeping the last screen and where the
     /// view is, and drops what the view holds only to paint. A shim that
     /// can't stop them keeps sending.

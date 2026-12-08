@@ -512,7 +512,6 @@ pub mod radius {
 
     pub const R1: Pixels = px(1.);
     pub const R1_5: Pixels = px(1.5);
-    pub const R2: Pixels = px(2.);
     pub const R3: Pixels = px(3.);
     pub const R4: Pixels = px(4.);
     pub const R5: Pixels = px(5.);
@@ -523,8 +522,6 @@ pub mod radius {
     pub const R10: Pixels = px(10.);
     pub const R11: Pixels = px(11.);
     pub const R12: Pixels = px(12.);
-    pub const R13: Pixels = px(13.);
-    pub const R16: Pixels = px(16.);
 }
 
 /// Gaps and padding, the prototype's most used `gap` and `padding` steps.
@@ -593,7 +590,6 @@ pub mod icon {
     pub const I12: Rems = r(12.);
     pub const I13: Rems = r(13.);
     pub const I14: Rems = r(14.);
-    pub const I15: Rems = r(15.);
 }
 
 /// Durations of the prototype's transitions and animations.
