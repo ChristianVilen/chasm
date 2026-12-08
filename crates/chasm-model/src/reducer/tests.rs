@@ -137,7 +137,6 @@ fn run_started(run: u32) -> CanonicalEvent {
     CanonicalEvent::RunStarted {
         run: RunSeq(run),
         provider_session: Some(format!("ps-{run}")),
-        resumed_from: None,
     }
 }
 
@@ -941,7 +940,6 @@ fn a_run_without_a_recorded_end_closes_when_the_next_starts() {
     f.ev(CanonicalEvent::RunStarted {
         run: RunSeq(2),
         provider_session: None,
-        resumed_from: None,
     });
     assert_eq!(f.live().run, RunState::Running { run: RunSeq(2) });
     assert_eq!(f.live().provider_session.as_deref(), Some("ps-1"));

@@ -1,11 +1,6 @@
 {
   "RunStarted": {
     "run": 2,
-    "provider_session": "891de892-ff69-4ae5-b30f-ce26e342ad11",
-    "resumed_from": {
-      "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
-      "item": "msg:msg_02:0",
-      "provider_uuid": "0584b689-39d9-4df7-a61f-afcaaa0315d2"
-    }
+    "provider_session": "891de892-ff69-4ae5-b30f-ce26e342ad11"
   }
 }

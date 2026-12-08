@@ -150,7 +150,6 @@ fn session_new_reply_names_the_session_and_its_model() {
             CanonicalEvent::RunStarted {
                 run: RunSeq(1),
                 provider_session: Some(S.into()),
-                resumed_from: None,
             },
             handshake_ready(S),
             CanonicalEvent::Context {

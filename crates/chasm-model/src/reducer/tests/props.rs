@@ -154,7 +154,6 @@ impl Interp {
                 self.push(CanonicalEvent::RunStarted {
                     run: RunSeq(self.run),
                     provider_session: (self.run % 2 == 1).then(|| format!("ps{}", self.run)),
-                    resumed_from: None,
                 });
             }
             Op::EndRun(o) => {

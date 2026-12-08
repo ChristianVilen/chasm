@@ -1232,7 +1232,6 @@ impl Mapper {
         out.push(CanonicalEvent::RunStarted {
             run: self.run,
             provider_session: session.map(str::to_owned),
-            resumed_from: None,
         });
     }
 

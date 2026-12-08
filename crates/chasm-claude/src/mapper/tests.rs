@@ -68,7 +68,6 @@ fn unknown_frames_are_kept_raw_and_a_late_session_is_reported() {
             CanonicalEvent::RunStarted {
                 run: RunSeq(1),
                 provider_session: None,
-                resumed_from: None,
             },
             CanonicalEvent::Raw {
                 at: SpoolPos {
@@ -82,7 +81,6 @@ fn unknown_frames_are_kept_raw_and_a_late_session_is_reported() {
             CanonicalEvent::RunStarted {
                 run: RunSeq(1),
                 provider_session: Some(SESSION.into()),
-                resumed_from: None,
             },
             model("claude-haiku-5-5"),
         ]

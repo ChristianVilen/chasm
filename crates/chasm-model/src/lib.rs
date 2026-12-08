@@ -72,8 +72,6 @@ pub mod reducer;
 mod spool;
 mod title;
 
-use serde::{Deserialize, Serialize};
-
 pub use attachment::*;
 pub use event::*;
 pub use harness::*;
@@ -84,13 +82,3 @@ pub use model_name::*;
 pub use preview::*;
 pub use spool::*;
 pub use title::*;
-
-/// A point in a session's history, such as where a resume or fork starts.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Anchor {
-    pub session: SessionId,
-    pub item: ItemId,
-    /// The provider's message UUID at this point, for resuming there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_uuid: Option<String>,
-}

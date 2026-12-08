@@ -230,7 +230,6 @@ impl State {
         if let CanonicalEvent::RunStarted {
             run,
             provider_session,
-            resumed_from: _,
         } = event
         {
             if run == ev.pos.run {

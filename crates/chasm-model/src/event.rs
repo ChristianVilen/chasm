@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::Anchor;
 use crate::id::{ActionId, ItemId, RequestId, RunSeq, ScopeId, TaskId, TurnId};
 use crate::item::{Item, ItemKind, Todo, TodoStatus, ToolResult};
 use crate::live::{RateLimitInfo, TaskState, UsageSnapshot};
@@ -20,8 +19,6 @@ pub enum CanonicalEvent {
         /// resume uses the latest one recorded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         provider_session: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        resumed_from: Option<Anchor>,
     },
     TurnStarted {
         turn: TurnId,

@@ -622,7 +622,6 @@ mod tests {
                     out.push(CanonicalEvent::RunStarted {
                         run: RunSeq(self.run),
                         provider_session: None,
-                        resumed_from: None,
                     });
                 }
                 match ev {
