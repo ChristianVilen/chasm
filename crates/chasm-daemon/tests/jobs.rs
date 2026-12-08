@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use chasm_client::View;
 use chasm_daemon::ctl::{Request as Ctl, Response};
-use chasm_model::{Harness, RunSeq};
+use chasm_model::{Harness, RunSeq, TaskKind, TaskStatus};
 use chasm_protocol::{
     ActResult, Action, Created, Job, JobOwner, JobRole, JobsSnapshot, SendMode, Topic, WorktreeRef,
 };
@@ -337,6 +337,16 @@ fn a_claude_background_task_is_stopped_by_claude_and_not_noted() {
         job.is_some()
     });
     let job = job.unwrap();
+    // The command may run before Claude reports its task; stopped before
+    // chasmd heard of the task, it would be signalled and noted.
+    let handle = app.subscribe(Topic::Live { session });
+    app.wait("Claude's background task", |app| {
+        app.live(handle).is_some_and(|l| {
+            l.state.tasks.iter().any(|t| {
+                t.kind == TaskKind::Bash && t.backgrounded && t.status == TaskStatus::Running
+            })
+        })
+    });
     assert_eq!(
         app.act(Action::StopJob {
             pid: job.pid,
