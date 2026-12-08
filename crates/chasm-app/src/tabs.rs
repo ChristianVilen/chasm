@@ -40,6 +40,8 @@ pub enum TabEvent {
     /// Closes the tab with the panes it showed.
     Close(WindowId, Vec<PaneId>),
     Rename(WindowId),
+    /// Opens the menu of the session the tab shows, at that point.
+    Menu(WindowId, gpui::Point<gpui::Pixels>),
     NewShell,
     TogglePopup,
 }
@@ -288,6 +290,7 @@ fn tab_element(
         );
     let on_select = on_event.clone();
     let on_rename = on_event.clone();
+    let on_menu = on_event.clone();
     div()
         .id(SharedString::from(format!("tab-{id}")))
         .group("tab")
@@ -319,6 +322,14 @@ fn tab_element(
                 } else {
                     on_select(TabEvent::Select(id), window, cx);
                 }
+            },
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            move |event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.prevent_default();
+                on_menu(TabEvent::Menu(id, event.position), window, cx);
             },
         )
         .children(tab.active.then(|| {

@@ -170,6 +170,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "remove-worktree",
     "clean-up-worktrees",
     "rename-session",
+    "copy-debug-info",
     "toggle-focus",
     "toggle-changes",
     "show-processes",

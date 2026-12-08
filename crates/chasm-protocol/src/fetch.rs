@@ -114,6 +114,8 @@ pub enum FetchReq {
     /// What rewinding `session` to its prompt `to` would do, for the
     /// dialog that asks; see [`Action::Rewind`](crate::Action::Rewind).
     RewindPreview { session: SessionId, to: ItemId },
+    /// What chasmd knows of `session` for a bug report.
+    SessionInfo { session: SessionId },
     /// The files `scope` changes in `worktree`, and with `turns_of` the
     /// turns of that session there, to review. git is read off chasmd's
     /// locks, within a deadline.
@@ -226,6 +228,9 @@ pub enum FetchBody {
     },
     RewindPreview {
         preview: RewindPreview,
+    },
+    SessionInfo {
+        info: Box<crate::SessionInfo>,
     },
     Changes {
         changes: Changes,

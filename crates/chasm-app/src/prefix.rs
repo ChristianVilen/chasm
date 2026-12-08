@@ -110,6 +110,9 @@ pub enum Cmd {
     /// Edits the shown session's name in its pane's header, as its menu's
     /// "Rename" does.
     RenameSession,
+    /// Copies what chasmd knows of the shown session for a bug report, as
+    /// its menu's "Copy debug info" does.
+    CopyDebugInfo,
     /// Lists only the current project in the sidebar, or every project
     /// again.
     ToggleFocus,

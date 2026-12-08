@@ -70,7 +70,7 @@ impl ChatView {
             }
             RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, ix, cx),
             RowKey::Status => match self.status {
-                Some(status) => status_line(status),
+                Some(status) => status_line(status, cx),
                 None => div().into_any_element(),
             },
             RowKey::Part(scope, id, n) => {
@@ -1637,7 +1637,7 @@ enum Rewind {
 /// The status row: what the running turn is doing, with how long it has
 /// run, or how the latest turn ended. Every state is one height, so the
 /// rows above stay where they are as it changes.
-fn status_line(status: Status) -> AnyElement {
+fn status_line(status: Status, cx: &gpui::App) -> AnyElement {
     let row = div()
         .flex()
         .items_center()
@@ -1665,7 +1665,8 @@ fn status_line(status: Status) -> AnyElement {
                         ))
                     },
                 );
-            row.child(ui::spinner(style::icon::I11, style::run()))
+            let spinner = ui::spinner(style::icon::I11, style::run());
+            row.child(crate::icons::beside_text(spinner, style::ty::LABEL, cx))
                 .child(ui::shimmer("Working"))
                 .child(div().flex_1())
                 .child(elapsed)

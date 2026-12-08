@@ -738,7 +738,7 @@ pub(super) mod tests {
         let snapshot = |seq: u64, ui_state: &str, text_size: u8| {
             let body = TopicSnapshot::Workspace {
                 ui_state: Some(ui_state.to_owned()),
-                config: Some(AppConfig {
+                config: Some(Box::new(AppConfig {
                     path: "/c.yaml".into(),
                     editor: None,
                     text_size,
@@ -747,8 +747,9 @@ pub(super) mod tests {
                     interaction: Default::default(),
                     idle_stop_secs: None,
                     outside_processes: Default::default(),
+                    default_modes: Default::default(),
                     diagnostics: Vec::new(),
-                }),
+                })),
                 rows: Vec::new(),
             };
             let sub = SubId(2);

@@ -322,6 +322,12 @@ const SPECS: &[Spec] = &[
         "title name agent",
     ),
     spec(
+        "copy-debug-info",
+        "Copy session debug info",
+        Group::Agents,
+        "bug report diagnostics ids paths transcript",
+    ),
+    spec(
         "search",
         "Search past sessions",
         Group::Agents,

@@ -172,10 +172,10 @@ impl DeleteHistory {
         cx.notify();
     }
 
-    fn body(&self) -> gpui::AnyElement {
+    fn body(&self, cx: &gpui::App) -> gpui::AnyElement {
         match &self.stage {
-            Stage::Checking(_) => checking("Looking at what it would delete…"),
-            Stage::Deleting(_) => checking("Moving it to the Trash…"),
+            Stage::Checking(_) => checking("Looking at what it would delete…", cx),
+            Stage::Deleting(_) => checking("Moving it to the Trash…", cx),
             Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
             Stage::Review { deletion, error } => {
                 if let Some(refused) = &deletion.refused {
@@ -276,7 +276,7 @@ impl Render for DeleteHistory {
         } else {
             self.hit.title.clone()
         };
-        let body = self.body();
+        let body = self.body(cx);
         sheet(
             KEY_CONTEXT,
             &self.focus,

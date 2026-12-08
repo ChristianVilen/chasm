@@ -11,6 +11,7 @@ mod command_popup;
 mod commands;
 mod config_banner;
 mod crash_banner;
+mod debug_info;
 mod keys;
 mod marks;
 mod processes;
@@ -67,7 +68,7 @@ use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::status_bar::{self, StatusBar};
 use crate::style;
 use crate::style::Typed as _;
-use crate::sync::{Acked, Lease, SyncHub};
+use crate::sync::{Acked, Fetched, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TextSize};
 use crate::titlebar;
@@ -412,6 +413,8 @@ pub struct Shell {
     menu: Option<OpenMenu>,
     /// How many menus were opened, each one's panel state its own.
     menus_opened: usize,
+    /// The session debug info asked for, to copy once it comes.
+    debug_info: Option<chasm_protocol::FetchId>,
     /// Sessions restored here, shown once the Index has them back.
     restoring: HashSet<SessionId>,
     /// Focus to give back once rendered.
@@ -451,6 +454,10 @@ impl Shell {
         let hub = SyncHub::global(cx);
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
+        })
+        .detach();
+        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
+            this.debug_info_fetched(fetched, cx)
         })
         .detach();
         let focus = cx.focus_handle();
@@ -644,6 +651,7 @@ impl Shell {
             stopping_jobs: Vec::new(),
             menu: None,
             menus_opened: 0,
+            debug_info: None,
             restoring: HashSet::new(),
             refocus: None,
             sidebar: None,
@@ -1303,7 +1311,29 @@ impl Shell {
             TabEvent::Rename(_) => {}
             TabEvent::NewShell => self.new_shell(worktree, cx),
             TabEvent::TogglePopup => self.toggle_popup(window, cx),
+            TabEvent::Menu(id, at) => {
+                if let Some(session) = self.tab_session(&worktree, id, cx) {
+                    self.sidebar_event(
+                        SidebarEvent::OpenMenu(MenuTarget::Session(session), at),
+                        cx,
+                    );
+                }
+            }
         }
+    }
+
+    /// The session tab `id` is named after: its first agent pane's, as
+    /// [`workspace::tab_name`] takes it.
+    fn tab_session(&self, worktree: &WorktreeRef, id: WindowId, cx: &App) -> Option<SessionId> {
+        let Some((View::Workspace(view), _)) = self.hub.read(cx).view(&self.workspace) else {
+            return None;
+        };
+        let tab = view.layouts.get(worktree)?.window(id)?;
+        let agent = |binding: Option<&Binding>| match binding {
+            Some(Binding::Agent { session }) => Some(*session),
+            _ => None,
+        };
+        (tab.root.leaves().into_iter()).find_map(|(_, binding)| agent(Some(binding)))
     }
 
     fn start_rename(
@@ -1794,6 +1824,7 @@ impl Shell {
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),
                         menu::Pick::Rename(session) => this.start_session_rename(session, cx),
+                        menu::Pick::CopyDebugInfo(session) => this.copy_debug_info(session, cx),
                         menu::Pick::OpenIn(how) => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
                                 this.open_worktree(&worktree.path, how, cx);

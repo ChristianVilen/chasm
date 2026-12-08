@@ -71,6 +71,7 @@ mod live;
 mod msg;
 pub mod queue;
 mod schedule;
+mod session_info;
 mod topic;
 pub mod wire;
 
@@ -85,6 +86,7 @@ pub use jobs::*;
 pub use live::*;
 pub use msg::*;
 pub use schedule::*;
+pub use session_info::*;
 pub use topic::*;
 
 /// Version of this protocol, exchanged in `Hello` and `Welcome`.
@@ -117,5 +119,6 @@ pub use topic::*;
 /// ports jobs listen on and the removed worktrees strays work in, version
 /// 37 stopping a job, version 38 the policy a worktree's removal is
 /// checked by and cleanup's candidates, version 39 which processes
-/// outside chasm the sidebar lists, version 40 a worktree's size.
-pub const PROTOCOL: u16 = 40;
+/// outside chasm the sidebar lists, version 40 a worktree's size, version
+/// 41 a session's debug info.
+pub const PROTOCOL: u16 = 41;
