@@ -364,10 +364,12 @@ function paneKey(e) {
 
 // ⌃F arms a tmux-style prefix: the next key acts on panes and is never typed. The keys follow tmux with vim-style
 // splits: v puts the new pane beside, s below; a sends ⌃F itself on. Any other key, or a click, disarms it.
-function setPrefix(on) { S.prefix = on; $('prefix').classList.toggle('on', on); }
+function setPrefix(on) { S.prefix = on; hintShow(on); }
 function prefixKey(e, L) {
   if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return true;
-  e.preventDefault(); setPrefix(false);
+  e.preventDefault();
+  if (e.key === '?' && !POP && !('?' in KEYS.prefix)) return hintAll(), true;
+  setPrefix(false);
   if (POP) { if (e.key === 'p' && POP.kind === 'term') popHide(); else if (e.key === 'a') sendCtrlF(); return true; }
   if (keysTake(e, 'prefix')) return true;
   // c is tmux's new-window, in this worktree; ⌃O (or C) asks where

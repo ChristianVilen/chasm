@@ -65,7 +65,7 @@ function palSub(k) { PAL.sub = k; PAL.i = 0; $('palQ').value = ''; renderPal(); 
 
 // The built-in keys, as chasm-config's tables have them: after the prefix, and without it. The prototype runs these
 // keys through its own handlers; a key the config file sets runs through runCmd.
-const KEYS_PREFIX = [['c', 'new-shell-tab'], ['ctrl-o', 'new-shell-in'], ['shift-c', 'new-shell-in'], ['t', 'new-agent-tab'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['shift-v', 'split-agent-right'], ['shift-s', 'split-agent-down'], ['n', 'next-tab'], ['shift-n', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['(', 'prev-line'], [')', 'next-line'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['<', 'resize-left'], ['>', 'resize-right'], ['-', 'resize-up'], ['+', 'resize-down'], ['p', 'toggle-popup'], ['f', 'popup files'], ['space', 'next-attention'], ['shift-f', 'toggle-focus'], ['e', 'open-in-editor'], ['shift-a', 'automations'], ['shift-x', 'clean-worktrees'], ['d', 'toggle-changes'], ['shift-d', 'maximise-changes'], [':', 'command-palette']];
+const KEYS_PREFIX = [['{', 'swap-prev'], ['}', 'swap-next'], ['shift-h', 'swap-left'], ['shift-j', 'swap-down'], ['shift-k', 'swap-up'], ['shift-l', 'swap-right'], ['c', 'new-shell-tab'], ['ctrl-o', 'new-shell-in'], ['shift-c', 'new-shell-in'], ['t', 'new-agent-tab'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['shift-v', 'split-agent-right'], ['shift-s', 'split-agent-down'], ['n', 'next-tab'], ['shift-n', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['(', 'prev-line'], [')', 'next-line'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['<', 'resize-left'], ['>', 'resize-right'], ['-', 'resize-up'], ['+', 'resize-down'], ['p', 'toggle-popup'], ['f', 'popup files'], ['space', 'next-attention'], ['shift-f', 'toggle-focus'], ['e', 'open-in-editor'], ['shift-a', 'automations'], ['shift-x', 'clean-worktrees'], ['d', 'toggle-changes'], ['shift-d', 'maximise-changes'], [':', 'command-palette']];
 const KEYS_DIRECT = [['shift-cmd-p', 'command-palette'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'next-pane'], ['cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['shift-ctrl-cmd-h', 'resize-left'], ['shift-ctrl-cmd-j', 'resize-down'], ['shift-ctrl-cmd-k', 'resize-up'], ['shift-ctrl-cmd-l', 'resize-right'], ['cmd-w', 'close-terminal'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['cmd-p', 'switch-profile'], ['alt-cmd-a', 'automations'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
 const PANE_KEYS = ['cmd-v', 'cmd-c', 'cmd-x', 'cmd-a', 'cmd-z', 'shift-cmd-z'];
 
@@ -126,22 +126,23 @@ const NAMES = [...new Set([...KEYS_PREFIX, ...KEYS_DIRECT].map(([, n]) => n).con
 // edit distance, to suggest the command a misspelt name meant
 function lev(a, b) { const d = [...Array(b.length + 1).keys()]; for (let i = 1; i <= a.length; i++) { let p = d[0]; d[0] = i; for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j] + 1, d[j - 1] + 1, p + (a[i - 1] !== b[j - 1])); p = t; } } return d[b.length]; }
 function keysRead(text) {
-  const K = { prefixKey: 'ctrl-f', prefix: {}, direct: {}, src: {}, diags: [] }, popups = new Set();
+  const K = { prefixKey: 'ctrl-f', prefix: {}, direct: {}, src: {}, popups: {}, diags: [] }, popups = new Set();
   const diag = (sev, line, key, msg) => K.diags.push({ sev, line, key, msg });
-  let top = '', sec = '', seen = {};
+  let top = '', sec = '', pop = '', seen = {};
   text.split('\n').forEach((raw, n) => {
     const line = n + 1, s = raw.replace(/\s+#.*$/, ''), ind = s.search(/\S/); if (ind < 0) return;
     const m = s.trim().match(/^("[^"]*"|[^:]+):\s*(.*)$/); if (!m) return;
     const key = m[1].replace(/^"|"$/g, ''), val = m[2];
     if (ind === 0) { top = key; sec = ''; return; }
-    if (top === 'popups' && ind === 2) return popups.add(key);
+    if (top === 'popups' && ind === 2) { pop = key; K.popups[key] = {}; return popups.add(key); }
+    if (top === 'popups' && ind === 4 && pop && (key === 'command' || key === 'title')) return void (K.popups[pop][key] = val.trim().replace(/^"(.*)"$/, '$1'));
     if (top !== 'keys') return;
     if (ind === 2) { sec = key; if (key === 'prefix_key') K.prefixKey = val; else if (key !== 'prefix' && key !== 'direct') diag('warn', line, `keys.${key}`, 'unknown key'); return; }
     if (ind !== 4 || !sec || !val) return;
     const shown = `keys.${sec}.${key}`, direct = sec === 'direct';
     let c; try { c = keyParse(key); } catch (e) { return diag('err', line, shown, e); }
     let b = val.trim();
-    if (b.startsWith('popup ')) { if (!popups.has(b.slice(6).trim())) return diag('err', line, shown, `no popup named ${JSON.stringify(b.slice(6).trim())}`); }
+    if (b.startsWith('popup ')) { const name = b.slice(6).trim().split(/\s+/)[0]; if (!popups.has(name)) return diag('err', line, shown, `no popup named ${JSON.stringify(name)}`); }
     else if (b !== 'none' && !NAMES.includes(b)) {
       const near = NAMES.map(x => [lev(b, x), x]).sort((p, q) => p[0] - q[0])[0];
       return diag('err', line, shown, `expected a command, \`popup <name>\` or \`none\`, not ${JSON.stringify(b)}` + (near[0] <= 3 ? `; did you mean ${near[1]}?` : ''));
@@ -180,7 +181,8 @@ function keysLost(id) {
 // runs what a key the file bound names; the built-in keys keep their own handlers
 function runCmd(name) {
   if (name === 'command-palette') return palOpen();
-  const c = CMDS.find(x => x.id === name); if (!c) return;
+  // the prototype has one popup, the file picker, which every `popup <name> <args>` opens
+  const c = CMDS.find(x => x.id === (name.startsWith('popup ') ? 'popup files' : name)); if (!c) return;
   const why = c.why && c.why(); if (why) return toast(palTitle(c), why);
   c.run();
 }

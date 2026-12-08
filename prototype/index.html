@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="css/composer.css">
 <link rel="stylesheet" href="css/session-ui.css">
 <link rel="stylesheet" href="css/cleanup.css">
+<link rel="stylesheet" href="css/prefix-hints.css">
 </head>
 <body class="work">
 <!-- Antigravity's colour mark (lobe-icons, MIT), drawn once and reused by every agy icon -->
@@ -75,7 +76,9 @@
   </div>
   <div class="status" id="status"></div>
   <div class="popup" id="popup"><div class="popup-box" id="popupBox"></div></div>
-  <div class="prefix" id="prefix"><b>⌃F</b><span><kbd>v</kbd>split right</span><span><kbd>s</kbd>split down</span><span><kbd>c</kbd>new window</span><span><kbd>t</kbd>new agent</span><span><kbd>V</kbd><kbd>S</kbd>agent split</span><span><kbd>⌃O</kbd>window in…</span><span><kbd>n</kbd><kbd>N</kbd><kbd>1</kbd>–<kbd>9</kbd><kbd>⇥</kbd>windows</span><span><kbd>w</kbd>choose</span><span><kbd>:</kbd>commands</span><span><kbd>Space</kbd>needs you</span><span><kbd>F</kbd>focus project</span><span><kbd>d</kbd>changes</span><span><kbd>D</kbd>maximise changes</span><span><kbd>,</kbd>rename</span><span><kbd>&amp;</kbd>close window</span><span><kbd>(</kbd><kbd>)</kbd>worktree</span><span><kbd>p</kbd>popup</span><span><kbd>f</kbd>files</span><span><kbd>h</kbd><kbd>j</kbd><kbd>k</kbd><kbd>l</kbd>move</span><span><kbd>z</kbd>zoom</span><span><kbd>x</kbd>close</span><span><kbd>o</kbd>next</span><span><kbd>&lt;</kbd><kbd>&gt;</kbd><kbd>+</kbd><kbd>-</kbd>resize</span><span class="sp"></span><span><kbd>a</kbd>send ⌃F</span><span><kbd>esc</kbd>cancel</span></div>
+  <div class="prefix" id="prefix"></div>
+  <div class="hcard" id="hintCard"></div>
+  <div class="htoggle" id="hintToggle"></div>
 </div>
 <div class="recon" id="recon"><div class="st running" style="width:14px;height:14px"></div><div id="reconText"></div></div>
 </div>
@@ -148,6 +151,7 @@
 <script src="js/autocomplete.js"></script>
 <script src="js/changes.js"></script>
 <script src="js/palette.js"></script>
+<script src="js/prefix-hints.js"></script>
 <script src="js/quote.js"></script>
 <script src="js/sidebar-events.js"></script>
 <script src="js/keyboard.js"></script>
