@@ -19,7 +19,7 @@ use chasm_client::{
 use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_daemon::singleton::SOCKET;
-use chasm_model::{Item, ItemStatus, RunState, ScopeId, SessionId, TurnState};
+use chasm_model::{Item, ItemBody, ItemStatus, RunState, ScopeId, SessionId, TurnState};
 use chasm_protocol::{
     ActResult, Action, ClientKind, ClientMsg, FetchBody, FetchError, FetchId, FetchReq, ItemRev,
     Key, LiveSnapshot, Op, PROTOCOL, Refusal, Rejection, Row, ServerMsg, SessionStatus, Topic,
@@ -401,6 +401,7 @@ fn a_store_under_random_resubscribes_matches_a_fresh_snapshot() {
 fn text_floods_do_not_touch_the_index() {
     const DELTAS: usize = 2000;
     let live = Live::new(&[&script(1, DELTAS, 20)]);
+    let flood: String = (0..DELTAS).map(|d| format!("w{d}é ")).collect();
     let (session, _) = live.new_session();
     let sid = sid_of(&session);
     let (client, events) = client(&live, ClientKind::Ctl);
@@ -440,17 +441,25 @@ fn text_floods_do_not_touch_the_index() {
         let View::Index(rows) = &store.get(index).unwrap().view else {
             continue;
         };
-        let done = matches!(
+        let idle = matches!(
             rows.get(&Key::Session { id: sid }),
             Some(Row::Session(s)) if s.status == SessionStatus::Idle {}
                 && s.attention.is_some()
         );
-        if done {
+        // How many appends carry the text depends on how far this client
+        // falls behind: its queue merges them, and the completed item
+        // replaces those not yet sent.
+        let View::Timeline(view) = &store.get(tl).unwrap().view else {
+            continue;
+        };
+        let streamed = view.rows.values().any(
+            |r| matches!(&r.item.body, ItemBody::AssistantText { text, .. } if *text == flood),
+        );
+        if idle && streamed {
             break;
         }
     }
     eprintln!("{appends} appends, {index_ops} session upserts");
-    assert!(appends > 10, "the text streamed in appends: {appends}");
     assert!(
         index_ops <= 6,
         "the index changed {index_ops} times for one turn"
