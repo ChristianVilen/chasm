@@ -160,9 +160,16 @@ pub enum Action {
     /// prompt is queued or on its way, or a background task runs; as
     /// `StopPending` while the run is already being stopped; as
     /// `RunUnavailable` if the run named no provider session to resume;
-    /// and as `AlreadyResolved` if no run is live. The session's next
-    /// prompt starts it again.
-    StopAgent { session: SessionId },
+    /// and as `AlreadyResolved` if no run is live, or the live one isn't
+    /// `expected_run` where that is given. The session's next prompt starts
+    /// it again.
+    StopAgent {
+        session: SessionId,
+        /// The run whose process the caller saw idle: a run that started
+        /// since is not stopped.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_run: Option<RunSeq>,
+    },
     /// Replaces the draft if its revision is still `base_rev`.
     SetDraft {
         session: SessionId,

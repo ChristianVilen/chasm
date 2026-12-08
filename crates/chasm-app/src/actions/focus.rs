@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, RunSeq, SessionId};
 use chasm_protocol::{ActResult, Action, Created, Rejection, SnoozeUntil};
 
 use super::draft::{Readiness, describe};
@@ -30,8 +30,9 @@ pub enum FocusOp {
     MarkUnread,
     /// Marks it seen up to its latest turn.
     MarkRead,
-    /// Stops its idle agent's process to free its memory.
-    StopAgent,
+    /// Stops its idle agent's process to free its memory: that of the
+    /// run given, if one is, as the user saw it idle.
+    StopAgent(Option<RunSeq>),
     Undo(Undo),
 }
 
@@ -54,7 +55,10 @@ impl FocusOp {
                 session,
                 turn: None,
             },
-            Self::StopAgent => Action::StopAgent { session },
+            Self::StopAgent(expected_run) => Action::StopAgent {
+                session,
+                expected_run,
+            },
             Self::Undo(Undo::Snooze(snooze)) => Action::UndoSnooze { session, snooze },
             Self::Undo(Undo::Settle(settle)) => Action::UndoSettle { session, settle },
         }
@@ -73,7 +77,7 @@ impl FocusOp {
             Self::Restore => "restore",
             Self::MarkUnread => "mark unread",
             Self::MarkRead => "mark read",
-            Self::StopAgent => "stop the agent of",
+            Self::StopAgent(_) => "stop the agent of",
             Self::Undo(_) => "undo",
         }
     }
@@ -276,7 +280,7 @@ impl FocusActions {
                 self.undo.take_if(|o| o.session == session);
             }
             (
-                FocusOp::MarkUnread | FocusOp::MarkRead | FocusOp::StopAgent,
+                FocusOp::MarkUnread | FocusOp::MarkRead | FocusOp::StopAgent(_),
                 ActResult::Done { .. },
             ) => {}
             (FocusOp::Undo(undo), ActResult::Rejected { reason }) => {
@@ -322,8 +326,8 @@ impl FocusActions {
                     (FocusOp::MarkUnread, Rejection::AlreadyResolved {}) => {
                         "its last turn didn't finish".to_owned()
                     }
-                    (FocusOp::StopAgent, Rejection::AlreadyResolved {}) => {
-                        "its process isn't running".to_owned()
+                    (FocusOp::StopAgent(_), Rejection::AlreadyResolved {}) => {
+                        "the process it ran has ended".to_owned()
                     }
                     _ => describe(reason),
                 };

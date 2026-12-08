@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use chasm_model::{SessionId, TerminalId};
+use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     Job, JobOwner, JobRole, JobsSnapshot, RunawayKind, SessionStatus, WorktreeRef,
 };
@@ -154,7 +154,7 @@ fn note(text: impl Into<SharedString>) -> Div {
 }
 
 /// What stops an agent's process from the table, where it can be.
-pub type StopAgent = Rc<dyn Fn(SessionId, &mut Window, &mut App)>;
+pub type StopAgent = Rc<dyn Fn(SessionId, Option<RunSeq>, &mut Window, &mut App)>;
 
 /// What a worktree's table draws from.
 pub struct Table<'a> {
@@ -452,7 +452,7 @@ impl Table<'_> {
 
 /// An agent's Stop, with what it frees on hover.
 fn stop_button(a: &AgentRow, rt: &Job, stop: StopAgent) -> Stateful<Div> {
-    let id = a.id;
+    let (id, run) = (a.id, rt.run);
     let tip = SharedString::from(format!(
         "Stop the agent's process · frees {}",
         mem(rt.footprint)
@@ -478,7 +478,7 @@ fn stop_button(a: &AgentRow, rt: &Job, stop: StopAgent) -> Stateful<Div> {
         .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            stop(id, window, cx)
+            stop(id, run, window, cx)
         })
         .child("Stop")
 }

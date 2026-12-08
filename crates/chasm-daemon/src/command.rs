@@ -321,7 +321,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::Wake { session }
         | Action::UndoSnooze { session, .. }
         | Action::Settle { session }
-        | Action::StopAgent { session }
+        | Action::StopAgent { session, .. }
         | Action::UndoSettle { session, .. }
         | Action::Restore { session }
         | Action::RenameSession { session, .. }
@@ -833,7 +833,7 @@ fn execute_with(
         _ => known,
     };
     if let Action::Settle { session }
-    | Action::StopAgent { session }
+    | Action::StopAgent { session, .. }
     | Action::Rewind { session, .. } = action
     {
         prepared.resuming = shared.resuming(&session.to_string());
@@ -1893,9 +1893,19 @@ fn decide(
             done()
         }
         Action::Settle { session } => settle(tx, st, action_id, *session, live, resuming, now, fx)?,
-        Action::StopAgent { session } => {
-            stop_agent(tx, st, *session, live, stop_seen, resuming, now, fx)?
-        }
+        Action::StopAgent {
+            session,
+            expected_run,
+        } => stop_agent(
+            tx,
+            st,
+            (*session, *expected_run),
+            live,
+            stop_seen,
+            resuming,
+            now,
+            fx,
+        )?,
         Action::DiscardUntouched {} => {
             fx.discarded = crate::discard::discard_all(tx)?;
             done()
@@ -2180,7 +2190,7 @@ fn quiet(
 fn stop_agent(
     tx: &Connection,
     st: &State,
-    id: SessionId,
+    (id, expected): (SessionId, Option<chasm_model::RunSeq>),
     live: &LiveState,
     seen: Option<StopAgentSeen>,
     resuming: bool,
@@ -2193,6 +2203,13 @@ fn stop_agent(
     }
     if crate::rewind::stepping(tx, &session)? || crate::removal::holds_session(tx, &session)? {
         return Ok(rejected(Rejection::WorktreeBusy {}));
+    }
+    // The run the caller saw is over, whatever runs now.
+    if let Some(expected) = expected {
+        let current = session_row(tx, &session)?.and_then(|(_, run)| run);
+        if current.as_deref().and_then(crate::source::parse_run) != Some(expected) {
+            return Ok(rejected(Rejection::AlreadyResolved {}));
+        }
     }
     let (current, running) = match quiet(tx, st, &session, live, resuming)? {
         Ok(found) => found,

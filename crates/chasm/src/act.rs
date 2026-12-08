@@ -297,7 +297,12 @@ enum Command {
     DismissRunaway { pid: i32, start_us: u64 },
     /// Stop an idle agent's process to free its memory; its next prompt
     /// starts it again
-    StopAgent { session: SessionId },
+    StopAgent {
+        session: SessionId,
+        /// Only if its live run is this one
+        #[arg(long)]
+        run: Option<u32>,
+    },
     /// Snooze a session until a time or until an urgent cause arises
     Snooze {
         session: SessionId,
@@ -599,7 +604,10 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::CloseTerminal { terminal } => Action::CloseTerminal { terminal },
         Command::DismissRunaway { pid, start_us } => Action::DismissRunaway { pid, start_us },
-        Command::StopAgent { session } => Action::StopAgent { session },
+        Command::StopAgent { session, run } => Action::StopAgent {
+            session,
+            expected_run: run.map(RunSeq),
+        },
         Command::ReopenTerminal {
             terminal,
             run,

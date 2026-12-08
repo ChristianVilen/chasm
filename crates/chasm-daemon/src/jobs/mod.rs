@@ -30,7 +30,7 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_model::{SessionId, TerminalId};
+use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     Host, Job, JobOwner, JobProc, JobRole, JobsSnapshot, MemoryPressure, SubId, TopicSnapshot,
     WorktreeRef,
@@ -140,6 +140,8 @@ struct Worker {
     /// The strays the last full sample found: pid, start, worktree.
     strays: Vec<(i32, u64, WorktreeRef)>,
     owners: Owners,
+    /// Each agent's attached run, as the last sample read them.
+    runs: HashMap<SessionId, RunSeq>,
     latest: Option<JobsSnapshot>,
     cpus: u32,
     memory: u64,
@@ -165,6 +167,7 @@ impl Worker {
             args: ArgsReader::new().ok(),
             strays: Vec::new(),
             owners: Owners::default(),
+            runs: HashMap::new(),
             latest: None,
             cpus,
             memory,
@@ -380,19 +383,24 @@ impl Worker {
         {
             self.owners = owners;
         }
-        let runs: Vec<(String, ShimKind, i32, Option<u64>)> = shared
+        let runs: Vec<(String, String, ShimKind, i32, Option<u64>)> = shared
             .state()
             .runs
             .values()
             .filter_map(|r| match (r.kind, &r.state) {
-                (Some(kind), RunState::Attached { child_pid }) => {
-                    Some((r.session_id.clone(), kind, *child_pid, r.child_start_us))
-                }
+                (Some(kind), RunState::Attached { child_pid }) => Some((
+                    r.session_id.clone(),
+                    r.run_id.clone(),
+                    kind,
+                    *child_pid,
+                    r.child_start_us,
+                )),
                 _ => None,
             })
             .collect();
         let mut roots = Vec::new();
-        for (owner, kind, child, start_us) in runs {
+        self.runs.clear();
+        for (owner, run, kind, child, start_us) in runs {
             let root = match kind {
                 ShimKind::Agent => {
                     let Some((session, cwd, _)) = self
@@ -403,6 +411,9 @@ impl Worker {
                     else {
                         continue;
                     };
+                    if let Some(run) = crate::source::parse_run(&run) {
+                        self.runs.insert(*session, run);
+                    }
                     Root {
                         owner: JobOwner::Agent { session: *session },
                         shell: false,
@@ -496,10 +507,15 @@ impl Worker {
         let ran = self.counters.advance(&readings, track.last_us);
         let figures = track.sample(now, ran, footprint, spared, &self.limits);
         let command = self.command(anchor, g.role);
+        let run = match &g.owner {
+            JobOwner::Agent { session } => self.runs.get(session).copied(),
+            _ => None,
+        };
         Some(Job {
             owner: g.owner.clone(),
             worktree: g.worktree.clone(),
             role: g.role,
+            run,
             pid: anchor.pid,
             start_us: anchor.start_us,
             pgid: anchor.pgid,

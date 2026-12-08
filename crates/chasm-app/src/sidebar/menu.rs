@@ -8,7 +8,7 @@
 //! chasmd still decides, and its refusals show as a notice.
 
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
-use chasm_model::{Harness, SessionId};
+use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::{
     AttentionRank, Disposition, HarnessRow, ProjectId, RunStop, SessionStatus, SnoozeUntil,
     StopState, WorktreeRef,
@@ -232,6 +232,8 @@ pub struct AgentProcess {
     pub blocker: Option<String>,
     /// Its runtime, while flagged as running away.
     pub flagged: Option<(i32, u64)>,
+    /// The run whose process was sampled: the one a stop stops.
+    pub run: Option<RunSeq>,
 }
 
 /// An agent's menu: mark its finished turn read or unread, rename,
@@ -283,7 +285,7 @@ pub fn session_menu<Tz: TimeZone>(
     if row.snoozed() {
         items.push(entry("Wake", unavailable.map(Into::into), FocusOp::Wake));
     }
-    let stop = Pick::Act(id, FocusOp::StopAgent);
+    let stop = Pick::Act(id, FocusOp::StopAgent(process.run));
     items.push(match (super::has_process(row), process.frees) {
         (false, _) => disabled(
             "Agent not running",

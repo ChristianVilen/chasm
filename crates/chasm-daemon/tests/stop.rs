@@ -315,8 +315,27 @@ fn stopping_an_idle_agent_ends_its_run_and_nothing_else() {
         r.status == SessionStatus::Idle {}
     });
 
+    // A stop of a run other than the live one stops nothing.
+    let seq = RunSeq(run.parse().unwrap());
     assert_eq!(
-        app.act(Action::StopAgent { session: sa }),
+        app.act(Action::StopAgent {
+            session: sa,
+            expected_run: Some(RunSeq(seq.0 + 1)),
+        }),
+        ActResult::Rejected {
+            reason: Rejection::AlreadyResolved {}
+        }
+    );
+    assert!(
+        pids.iter().all(|p| alive(*p)),
+        "a stop of another run ended it"
+    );
+
+    assert_eq!(
+        app.act(Action::StopAgent {
+            session: sa,
+            expected_run: Some(seq),
+        }),
         ActResult::Done {
             created: None,
             draft_rev: None
@@ -337,7 +356,10 @@ fn stopping_an_idle_agent_ends_its_run_and_nothing_else() {
     }
     // Nothing runs to stop now.
     assert_eq!(
-        app.act(Action::StopAgent { session: sa }),
+        app.act(Action::StopAgent {
+            session: sa,
+            expected_run: None,
+        }),
         ActResult::Rejected {
             reason: Rejection::AlreadyResolved {}
         }

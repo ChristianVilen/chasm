@@ -233,13 +233,19 @@ impl Shell {
             flagged: rt
                 .filter(|j| j.runaway.is_some())
                 .map(|j| (j.pid, j.start_us)),
+            run: rt.and_then(|j| j.run),
         }
     }
 
-    /// Stops each agent's process, as the popover's Stop does.
-    fn stop_agents(&mut self, sessions: &[chasm_model::SessionId], cx: &mut Context<Self>) {
-        for session in sessions {
-            self.focus_act(*session, FocusOp::StopAgent, cx);
+    /// Stops each agent's process, of the run sampled, as the popover's
+    /// Stop does.
+    fn stop_agents(
+        &mut self,
+        agents: &[(chasm_model::SessionId, Option<chasm_model::RunSeq>)],
+        cx: &mut Context<Self>,
+    ) {
+        for (session, run) in agents {
+            self.focus_act(*session, FocusOp::StopAgent(*run), cx);
         }
     }
 
@@ -373,8 +379,8 @@ impl Shell {
         let can_act = self.hub.read(cx).state().can_act();
         let stop: Option<res::StopAgent> = can_act.then(|| {
             let me = me.clone();
-            Rc::new(move |session, _: &mut Window, cx: &mut gpui::App| {
-                let _ = me.update(cx, |this, cx| this.stop_agents(&[session], cx));
+            Rc::new(move |session, run, _: &mut Window, cx: &mut gpui::App| {
+                let _ = me.update(cx, |this, cx| this.stop_agents(&[(session, run)], cx));
             }) as res::StopAgent
         });
         let groups: Vec<(&ProjectGroup, &WorktreeGroup)> = match &open.scope {

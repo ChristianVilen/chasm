@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use chasm_client::View;
 use chasm_daemon::ctl::{Request as Ctl, Response};
-use chasm_model::Harness;
+use chasm_model::{Harness, RunSeq};
 use chasm_protocol::{
     ActResult, Action, Created, Job, JobOwner, JobRole, JobsSnapshot, SendMode, Topic, WorktreeRef,
 };
@@ -121,8 +121,11 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
         .expect("the agent's runtime");
     assert_eq!(runtime.worktree.as_ref(), Some(&worktree));
     assert!(runtime.footprint > 0, "{runtime:?}");
+    // The new session's first run: what a stop of it names.
+    assert_eq!(runtime.run, Some(RunSeq(1)));
     let command = find(&s, JobRole::Command {}, "sleep 31").unwrap();
     assert_eq!(command.owner, agent);
+    assert_eq!(command.run, Some(RunSeq(1)));
     assert_eq!(command.worktree.as_ref(), Some(&worktree));
     assert!(
         !command.procs.iter().any(|p| p.pid == runtime.pid),

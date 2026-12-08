@@ -11,7 +11,7 @@ pub mod view;
 
 use std::rc::Rc;
 
-use chasm_model::{SessionId, TerminalId};
+use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     Job, JobOwner, JobRole, JobsSnapshot, MemoryPressure, ProjectId, RunawayKind, WorktreeRef,
 };
@@ -356,7 +356,7 @@ pub fn stop_blocker(row: &AgentRow, s: Option<&JobsSnapshot>) -> Option<String> 
 pub fn idle_agents<'a>(
     rows: impl IntoIterator<Item = &'a AgentRow>,
     s: &JobsSnapshot,
-) -> (Vec<SessionId>, u64) {
+) -> (Vec<(SessionId, Option<RunSeq>)>, u64) {
     let mut ids = Vec::new();
     let mut frees = 0;
     for row in rows {
@@ -366,7 +366,7 @@ pub fn idle_agents<'a>(
         if row.disposition.is_some() || row.needs_you || stop_blocker(row, Some(s)).is_some() {
             continue;
         }
-        ids.push(row.id);
+        ids.push((row.id, rt.run));
         frees += rt.footprint;
     }
     (ids, frees)
@@ -396,6 +396,7 @@ mod tests {
             owner,
             worktree: None,
             role,
+            run: None,
             pid,
             start_us: 1,
             pgid: pid,
@@ -540,7 +541,7 @@ mod tests {
             None,
         );
         assert_eq!(stop_blocker(&idle, Some(&s)), None);
-        assert_eq!(idle_agents([&idle], &s), (vec![idle.id], 300 * MB));
+        assert_eq!(idle_agents([&idle], &s), (vec![(idle.id, None)], 300 * MB));
         let working = AgentRow {
             status: SessionStatus::Working {},
             ..idle.clone()

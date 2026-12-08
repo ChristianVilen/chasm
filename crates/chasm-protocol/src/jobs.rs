@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{SessionId, TerminalId, WorktreeRef};
+use crate::{RunSeq, SessionId, TerminalId, WorktreeRef};
 
 /// Every job chasmd found at its latest sample, and the host's memory.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +53,10 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeRef>,
     pub role: JobRole,
+    /// For an agent's job, the run of the agent it belongs to: what a
+    /// stop of the agent the job shows names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunSeq>,
     /// The process that names the job: the agent's CLI, the shell, or the
     /// leader of the command, foreground job or stray.
     pub pid: i32,
