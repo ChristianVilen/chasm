@@ -409,6 +409,12 @@ const SPECS: &[Spec] = &[
         "sidebar filter",
     ),
     spec(
+        "switch-profile",
+        "Switch profile…",
+        Group::App,
+        "account work personal accounts",
+    ),
+    spec(
         "open-config",
         "Open config file",
         Group::App,

@@ -132,6 +132,8 @@ pub enum Cmd {
     OpenConfig,
     /// Lists every command with its keys, to run one.
     CommandPalette,
+    /// Opens the profile switcher.
+    SwitchProfile,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     /// A key kept for a later feature: it only says so.
@@ -1152,12 +1154,12 @@ mod tests {
             assert_eq!(keymap.command(&key), Some(cmd), "{key:?}");
         }
         assert!(matches!(keymap.command(&ks("f")), Some(Reserved(_))));
+        assert_eq!(keymap.command(&ks("ctrl-p")), Some(SwitchProfile));
     }
 
     #[test]
     fn other_keys_run_nothing() {
         for key in [
-            "ctrl-p",
             "shift-p",
             "escape",
             "q",

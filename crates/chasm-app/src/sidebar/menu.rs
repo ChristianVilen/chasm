@@ -839,6 +839,8 @@ pub(crate) mod tests {
             title: "agent".into(),
             titled: true,
             cwd: "/a".into(),
+            profile: String::new(),
+            elsewhere: None,
             status,
             open_request: None,
             unseen: false,

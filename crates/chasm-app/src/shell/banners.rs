@@ -19,11 +19,11 @@ impl Shell {
     ) {
         self.cancel_prefix(window, cx);
         self.menu = None;
-        if self.chooser.take().is_some() {
+        if self.chooser.take().is_some() | self.switcher.take().is_some() {
             self.focus_selected = true;
         }
         if let Selection::Terminal(id) = target
-            && let Some(popup) = self.model.popups.iter().find(|p| p.id == id)
+            && let Some(popup) = self.all.popups.iter().find(|p| p.id == id)
         {
             let worktree = popup.worktree.clone();
             if self.popup.as_ref().is_some_and(|p| p.worktree == worktree) {
@@ -39,12 +39,13 @@ impl Shell {
         }
         self.hide_popup(cx);
         match target {
-            Selection::Agent(session) => match self.model.agent(session) {
+            // Every profile's: another's shows once its profile does.
+            Selection::Agent(session) => match self.all.agent(session) {
                 None => self.hint("That agent is gone", cx),
                 Some(agent) if agent.settled() => self.hint("That agent is settled", cx),
                 Some(_) => self.show(target, cx),
             },
-            Selection::Terminal(id) => match self.model.shell(id) {
+            Selection::Terminal(id) => match self.all.shell(id) {
                 None => self.hint("That shell is gone", cx),
                 Some(_) => self.show(target, cx),
             },

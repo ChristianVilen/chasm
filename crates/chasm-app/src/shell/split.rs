@@ -185,6 +185,7 @@ impl Shell {
         let overlay = self.sheet.is_some()
             || self.popup.is_some()
             || self.chooser.is_some()
+            || self.switcher.is_some()
             || self.renaming.is_some();
         let mode = chat::Mode::of(true, overlay);
         for (pane, binding) in &leaves {
@@ -1038,7 +1039,8 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Div {
         let can_act = self.hub.read(cx).state().can_act();
-        let agent = self.model.agent(id);
+        // A tab may hold another profile's agent.
+        let agent = self.model.agent(id).or_else(|| self.all.agent(id));
         let title = sidebar::model::agent_name(agent);
         let (glyph, glyph_color, label, label_color) = sidebar::status_label(agent, self.loaded);
         let sep = || {

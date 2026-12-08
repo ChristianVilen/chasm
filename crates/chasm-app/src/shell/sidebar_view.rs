@@ -70,6 +70,8 @@ pub(super) struct SidebarInputs {
     pub strays: crate::resources::Strays,
     /// What the agent whose hover card shows uses, while it runs.
     pub peek_memory: Option<String>,
+    /// The profile button, with two profiles or more.
+    pub profile: Option<crate::switcher::ButtonState>,
 }
 
 /// What the sidebar shows of [`Actions`].
@@ -425,6 +427,7 @@ impl Shell {
             ports: self.ports.clone(),
             strays: self.strays.clone(),
             peek_memory,
+            profile: self.profile_button(),
         }
     }
 
@@ -506,6 +509,7 @@ impl Render for SidebarView {
                 // Run as ⌘K is, so the same states hold it back.
                 sidebar::SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
                 sidebar::SidebarEvent::History => this.open_history(window, cx),
+                sidebar::SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
                 event => this.sidebar_event(event, cx),
             });
         });
@@ -528,6 +532,7 @@ impl Render for SidebarView {
                 .then_some(shell.paths.channel.as_str()),
             drag: &shell.drag,
             can_act: inputs.can_act,
+            profile: inputs.profile.as_ref(),
         };
         let toast = Shell::undo_toast(&self.shell, inputs.actions.undo.as_ref(), cx);
         let sidebar = sidebar::render(

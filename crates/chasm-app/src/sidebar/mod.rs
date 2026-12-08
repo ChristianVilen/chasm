@@ -73,6 +73,8 @@ pub enum SidebarEvent {
     ToggleSnoozed,
     /// Turns focus mode on or off, as ⌃F F.
     ToggleFocus,
+    /// The profile button: opens the switcher, or closes it.
+    ToggleProfileSwitcher,
     /// Turns focus mode off.
     ShowAllProjects,
     /// A new agent in a new tab, as ⌃F t.
@@ -132,6 +134,8 @@ pub struct TopRow<'a> {
     pub drag: &'a titlebar::Drag,
     /// Agents can be started.
     pub can_act: bool,
+    /// The profile button, with two profiles or more.
+    pub profile: Option<&'a crate::switcher::ButtonState>,
 }
 
 /// What a click in the sidebar does: [`SidebarEvent`]s go to it.
@@ -460,6 +464,13 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
                 .pr(style::r(8.))
                 .flex()
                 .items_center()
+                .gap(style::r(8.))
+                .children(top.profile.map(|state| {
+                    let on_event = on_event.clone();
+                    crate::switcher::button(state, move |window, cx| {
+                        on_event(SidebarEvent::ToggleProfileSwitcher, window, cx)
+                    })
+                }))
                 .children(top.channel.map(|channel| {
                     div()
                         .min_w_0()

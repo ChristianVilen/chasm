@@ -195,6 +195,20 @@ pub(super) fn agent_line(
             "In no window; select it to open one",
         )
     });
+    // One of the profile shown's, working in another profile's project.
+    let elsewhere = row
+        .and_then(|r| r.elsewhere.as_ref())
+        .map(|(project, label)| {
+            let tip = SharedString::from(format!("Works in {project}, a {label} project"));
+            div()
+                .id(SharedString::from(format!("elsewhere-{}", a.id)))
+                .flex_none()
+                .whitespace_nowrap()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .child(SharedString::from(format!("· {label} project")))
+        });
     // The stop tag and time, which the hover strip covers: as wide as the
     // strip, so the markers before it stay in view under the pointer.
     let strip = style::r(21. * buttons as f32 + 2.);
@@ -208,13 +222,14 @@ pub(super) fn agent_line(
         .min_w(strip)
         .children(stop)
         .children(time);
-    let markers = (draft.is_some() || no_window.is_some()).then(|| {
+    let markers = (draft.is_some() || no_window.is_some() || elsewhere.is_some()).then(|| {
         peek::quiets(
             div()
                 .flex_none()
                 .flex()
                 .items_center()
                 .gap(style::r(8.))
+                .children(elsewhere)
                 .children(draft)
                 .children(no_window),
             cx.props.peek,

@@ -341,12 +341,14 @@ impl<'a> Join<'a> {
     /// Snoozed and settled agents have none, so a tab of them has none.
     fn window(&self, window: &Window, out: &mut Vec<Line<'a>>) {
         let leaves = window.root.leaves();
+        // Another profile's agents aren't listed.
         let agents: Vec<SessionId> = leaves
             .iter()
             .filter_map(|(_, b)| match b {
                 Binding::Agent { session } => Some(*session),
                 Binding::Terminal { .. } => None,
             })
+            .filter(|id| !self.model.hidden.sessions.contains(id))
             .collect();
         let mut terminals: Vec<TerminalId> = leaves
             .iter()
@@ -367,6 +369,9 @@ impl<'a> Join<'a> {
                     beside: std::mem::take(&mut terminals),
                 }))
             }));
+            return;
+        }
+        if terminals.is_empty() {
             return;
         }
         let target = match window.root.binding(window.selected) {
@@ -417,11 +422,16 @@ impl<'a> FocusModel<'a> {
             shells: model.shells().map(|s| (s.id, s)).collect(),
             model,
         };
-        let layouts = view.map(|v| &v.layouts);
+        // Another profile's tabs aren't listed.
+        let hidden = &model.hidden;
+        let layouts: Vec<&WorktreeLayout> = (view.map(|v| &v.layouts).into_iter())
+            .flat_map(|l| l.values())
+            .filter(|l| !hidden.projects.contains(&l.worktree.project))
+            .collect();
         // The project of the tab each agent is in, which decides its place.
         let mut bound_agents: HashMap<SessionId, &ProjectId> = HashMap::new();
         let mut bound_terminals = HashSet::new();
-        for layout in layouts.into_iter().flat_map(|l| l.values()) {
+        for layout in layouts.iter().copied() {
             for binding in layout.bindings() {
                 match binding {
                     Binding::Agent { session } => {
@@ -452,9 +462,7 @@ impl<'a> FocusModel<'a> {
         // What no tab shows, by where it goes, in order.
         let mut unbound: HashMap<Bucket, Vec<Line<'a>>> = HashMap::new();
         // Tabs of worktrees no longer listed keep their lines.
-        let mut orphans: Vec<&WorktreeLayout> = layouts
-            .into_iter()
-            .flat_map(|l| l.values())
+        let mut orphans: Vec<&WorktreeLayout> = (layouts.iter().copied())
             .filter(|l| !listed(&l.worktree))
             .collect();
         orphans.sort_by_key(|l| (&l.worktree.path, &l.worktree.project));
@@ -506,7 +514,8 @@ impl<'a> FocusModel<'a> {
                             project: group.id.clone(),
                             path: w.path.clone(),
                         };
-                        let layout = layouts.and_then(|l| l.get(&worktree));
+                        // A listed worktree is the profile shown's.
+                        let layout = view.and_then(|v| v.layouts.get(&worktree));
                         let mut lines = Vec::new();
                         join.layout(layout, &mut lines);
                         lines.extend(

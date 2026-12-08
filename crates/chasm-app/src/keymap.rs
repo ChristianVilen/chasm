@@ -311,6 +311,7 @@ impl Cmd {
             "new-worktree" => NewWorktree,
             "open-config" => OpenConfig,
             "command-palette" => CommandPalette,
+            "switch-profile" => SwitchProfile,
             _ => return None,
         })
     }
@@ -351,11 +352,16 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
     // ⌘ and ⌃ shortcuts and the prefix don't run while the prefix is armed,
     // its next key being its own, or while the chooser is open.
     let guarded = format!(
+        "Shell && !{} && !{} && !{}",
+        crate::prefix::KEY_CONTEXT,
+        crate::chooser::KEY_CONTEXT,
+        crate::switcher::KEY_CONTEXT
+    );
+    let anywhere = format!(
         "Shell && !{} && !{}",
         crate::prefix::KEY_CONTEXT,
-        crate::chooser::KEY_CONTEXT
+        crate::switcher::KEY_CONTEXT
     );
-    let anywhere = format!("Shell && !{}", crate::prefix::KEY_CONTEXT);
     let history_field = format!("{} > Editor", crate::history::KEY_CONTEXT);
     let not_terminal = format!("{guarded} && !{}", chasm_terminal_view::KEY_CONTEXT);
     let contexts = |reach: Reach| -> Vec<String> {

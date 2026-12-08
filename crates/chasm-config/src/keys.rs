@@ -180,6 +180,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "new-worktree",
     "open-config",
     "command-palette",
+    "switch-profile",
 ];
 
 /// The keys the armed prefix takes by default, and what each runs. A
@@ -244,6 +245,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("d", "toggle-changes"),
     ("shift-d", "maximise-changes"),
     (":", "command-palette"),
+    ("ctrl-p", "switch-profile"),
 ];
 
 /// The keys that run a command without the prefix. Each has ⌘, which a

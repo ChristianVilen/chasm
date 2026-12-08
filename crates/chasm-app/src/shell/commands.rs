@@ -29,6 +29,9 @@ impl Shell {
         match cmd {
             Cmd::Reserved(text) => return why(text),
             Cmd::SendPrefix | Cmd::Popup(_) | Cmd::CommandPalette => return None,
+            Cmd::SwitchProfile => {
+                return (!self.all.multi()).then(|| "There is only one profile.".into());
+            }
             Cmd::TogglePopup => {
                 return self.selected_worktree().is_none().then(|| {
                     "A popup shell opens in a worktree, and this selection has none.".into()
@@ -112,7 +115,7 @@ impl Shell {
                 }
             }
             Cmd::NextAttention => {
-                let agents = self.model.agents().chain(&self.model.settled);
+                let agents = self.all.agents().chain(&self.all.settled);
                 let step = traversal::step(&mut None, agents, self.selected());
                 matches!(step, Step::Empty).then(|| NOTHING_NEEDS_YOU.into())
             }
@@ -222,12 +225,12 @@ impl Shell {
                 command: job.command.clone(),
                 owner: match &job.owner {
                     JobOwner::Agent { session } => {
-                        crate::sidebar::model::agent_name(self.model.agent(*session))
+                        crate::sidebar::model::agent_name(self.all.agent(*session))
                     }
                     // A shell's title is its command's; its worktree tells
                     // it apart.
                     JobOwner::Terminal { .. } => (job.worktree.as_ref())
-                        .and_then(|w| super::processes::find(&self.model, w))
+                        .and_then(|w| super::processes::find(&self.all, w))
                         .map_or_else(|| "shell".to_owned(), |(_, g)| g.label.clone()),
                     JobOwner::Stray {} => "outside Chasm".to_owned(),
                 },
@@ -252,7 +255,7 @@ impl Shell {
                     n => format!("{n} processes, group {}", job.pgid),
                 };
                 let place = (job.worktree.as_ref())
-                    .and_then(|w| super::processes::find(&self.model, w))
+                    .and_then(|w| super::processes::find(&self.all, w))
                     .map(|(p, g)| format!("{} › {}", p.name, g.label));
                 palette::JobItem {
                     pid: job.pid,
@@ -289,10 +292,14 @@ impl Shell {
             project_focus: self.focus_model(cx).focused,
         };
         let popups: Vec<String> = self.interaction.popups.keys().cloned().collect();
-        let items = palette::items(&self.keymap, &popups, &state, |run| match run {
+        let mut items = palette::items(&self.keymap, &popups, &state, |run| match run {
             Chosen::Cmd(cmd) => self.blocked(*cmd, cx),
             Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
         });
+        // Profiles aren't named until there are two.
+        if !self.all.multi() {
+            items.retain(|i| i.run != Chosen::Cmd(crate::prefix::Cmd::SwitchProfile));
+        }
         let file = self.app_config(cx).map_or_else(
             || "config.yaml".to_owned(),
             |c| {

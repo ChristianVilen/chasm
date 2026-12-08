@@ -26,6 +26,7 @@ mod shell;
 mod sidebar;
 mod status_bar;
 mod style;
+mod switcher;
 mod sync;
 mod tabs;
 mod text_size;

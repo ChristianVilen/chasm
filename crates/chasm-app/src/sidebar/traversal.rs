@@ -136,6 +136,8 @@ mod tests {
             title: format!("agent {n}"),
             titled: true,
             cwd: "/a".into(),
+            profile: String::new(),
+            elsewhere: None,
             status: SessionStatus::Idle {},
             open_request: None,
             unseen: false,

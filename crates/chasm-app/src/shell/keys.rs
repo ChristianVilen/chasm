@@ -102,6 +102,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::NewWorktree
         | Cmd::OpenConfig
         | Cmd::CommandPalette
+        | Cmd::SwitchProfile
         | Cmd::ShowProcesses
         | Cmd::OpenPort
         | Cmd::StopProcess
@@ -156,6 +157,7 @@ impl Shell {
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
             Cmd::CommandPalette => return self.open_palette(None, window, cx),
+            Cmd::SwitchProfile => return self.toggle_switcher(window, cx),
             Cmd::OpenPort => return self.open_palette(Some(List::Ports), window, cx),
             Cmd::StopProcess => return self.open_palette(Some(List::Jobs), window, cx),
             Cmd::OpenConfig => return self.open_config(None, cx),
@@ -443,7 +445,8 @@ impl Shell {
         // Showing it ends the cursor, as other navigation does; this one
         // is kept.
         let mut cursor = self.traversal.take();
-        let agents = self.model.agents().chain(&self.model.settled);
+        // Every profile's: one of another shows once its profile does.
+        let agents = self.all.agents().chain(&self.all.settled);
         match traversal::step(&mut cursor, agents, shown) {
             Step::Empty => self.hint(super::commands::NOTHING_NEEDS_YOU, cx),
             Step::Stay => {}

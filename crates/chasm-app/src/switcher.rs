@@ -1,0 +1,543 @@
+//! The profile switcher: the sidebar's profile button, and the menu under
+//! it that picks whose projects and sessions the window shows. Neither
+//! shows with fewer than two profiles.
+
+use chasm_protocol::{Availability, ProfileRow};
+use chasm_ui::tip::Beside as _;
+use gpui::{
+    App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, Pixels, Rgba, SharedString, Stateful, Window, div, prelude::*, px,
+};
+
+use crate::icons::{Icon, icon};
+use crate::paths::tilde;
+use crate::sidebar::SidebarModel;
+use crate::style;
+use crate::style::Typed as _;
+use crate::titlebar;
+
+/// The switcher's key context: while it has the keys, no shortcut runs.
+pub const KEY_CONTEXT: &str = "ProfileSwitcher";
+
+/// One profile as the switcher lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub id: String,
+    pub label: String,
+    /// `#rrggbb`.
+    pub color: String,
+    /// Its roots, `~` for the home directory.
+    pub roots: Vec<String>,
+    /// Its agents waiting on the user.
+    pub needs: usize,
+    /// Its agents not settled.
+    pub live: usize,
+    /// What its row's tooltip says.
+    pub tip: String,
+}
+
+/// The profiles of `all`, every profile's rows, as the switcher lists
+/// them.
+pub fn entries(all: &SidebarModel) -> Vec<Entry> {
+    (all.profiles.iter())
+        .map(|p| {
+            let (needs, live) = all.counts(&p.id);
+            Entry {
+                id: p.id.clone(),
+                label: p.label.clone(),
+                color: p.color.clone(),
+                roots: p.roots.iter().map(|r| tilde(r)).collect(),
+                needs,
+                live,
+                tip: tip(p),
+            }
+        })
+        .collect()
+}
+
+/// Where profile `p`'s projects are, and the harnesses it can't start.
+fn tip(p: &ProfileRow) -> String {
+    let mut tip = match p.roots.as_slice() {
+        [] => "Projects outside every other profile's directories.".to_owned(),
+        roots => {
+            let roots: Vec<_> = roots.iter().map(|r| tilde(r)).collect();
+            format!("Projects under {}.", roots.join(", "))
+        }
+    };
+    for h in &p.harnesses {
+        if let Availability::Unavailable { reason } = &h.availability {
+            tip.push_str(&format!(" {}: {reason}.", h.harness.display_name()));
+        }
+    }
+    tip
+}
+
+/// Which row is highlighted, of `len` rows with `active`'s the current.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwitcherState {
+    len: usize,
+    pub active: usize,
+    pub highlighted: usize,
+}
+
+impl SwitcherState {
+    /// The next profile highlighted first, so opening it and confirming
+    /// flips between two.
+    pub fn new(len: usize, active: usize) -> Self {
+        let len = len.max(1);
+        Self {
+            len,
+            active,
+            highlighted: (active + 1) % len,
+        }
+    }
+
+    pub fn next(&mut self) {
+        self.highlighted = (self.highlighted + 1) % self.len;
+    }
+
+    pub fn prev(&mut self) {
+        self.highlighted = (self.highlighted + self.len - 1) % self.len;
+    }
+
+    pub fn hover(&mut self, at: usize) {
+        if at < self.len {
+            self.highlighted = at;
+        }
+    }
+}
+
+/// What the menu asks of the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SwitcherEvent {
+    /// Show profile `id`'s rows; the key that chose it, if a key did.
+    Chose(String, Option<&'static str>),
+    Dismissed(Option<&'static str>),
+}
+
+/// The open menu, which has the keys.
+pub struct Switcher {
+    focus: FocusHandle,
+    entries: Vec<Entry>,
+    state: SwitcherState,
+    /// Its left edge: the profile button's.
+    left: Pixels,
+}
+
+impl Switcher {
+    pub fn new(
+        entries: Vec<Entry>,
+        active: &str,
+        left: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let at = entries.iter().position(|e| e.id == active).unwrap_or(0);
+        Self {
+            focus,
+            state: SwitcherState::new(entries.len(), at),
+            entries,
+            left,
+        }
+    }
+
+    /// Moves the highlight to the next profile, as ⌃P does while open.
+    pub fn next(&mut self, cx: &mut Context<Self>) {
+        self.state.next();
+        cx.notify();
+    }
+
+    /// Lists `entries` instead, the same profile highlighted if it is
+    /// still listed.
+    pub fn set_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
+        if entries == self.entries {
+            return;
+        }
+        let id = |at: usize| self.entries.get(at).map(|e| e.id.clone());
+        let (active, highlighted) = (id(self.state.active), id(self.state.highlighted));
+        let at = |id: Option<String>| entries.iter().position(|e| Some(&e.id) == id.as_ref());
+        let mut state = SwitcherState::new(entries.len(), at(active).unwrap_or(0));
+        if let Some(h) = at(highlighted) {
+            state.hover(h);
+        }
+        self.state = state;
+        self.entries = entries;
+        cx.notify();
+    }
+
+    fn choose(&mut self, at: usize, key: Option<&'static str>, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entries.get(at) {
+            cx.emit(SwitcherEvent::Chose(entry.id.clone(), key));
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        let plain = !m.control && !m.alt && !m.platform && !m.shift;
+        match k.key.as_str() {
+            "p" if m.control && !m.alt && !m.platform => self.next(cx),
+            "n" if m.control && !m.alt && !m.platform => self.next(cx),
+            "down" if plain => self.next(cx),
+            "up" if plain => {
+                self.state.prev();
+                cx.notify();
+            }
+            "enter" if plain => self.choose(self.state.highlighted, Some("enter"), cx),
+            "escape" => cx.emit(SwitcherEvent::Dismissed(Some("escape"))),
+            _ => {}
+        }
+    }
+
+    fn row(&self, at: usize, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
+        let current = at == self.state.active;
+        let highlighted = at == self.state.highlighted;
+        let count = if entry.needs > 0 {
+            div()
+                .flex()
+                .items_center()
+                .gap(style::r(5.))
+                .text_color(style::wait())
+                .child(dot(style::wait(), 6.))
+                .child(SharedString::from(format!(
+                    "{} need{} you",
+                    entry.needs,
+                    if entry.needs == 1 { "s" } else { "" }
+                )))
+        } else {
+            div()
+                .text_color(style::faint())
+                .child(SharedString::from(format!("{} live", entry.live)))
+        };
+        let end = div()
+            .flex_none()
+            .w(style::r(20.))
+            .flex()
+            .justify_end()
+            .when(current, |d| {
+                d.child(icon(Icon::Check, style::icon::I12).text_color(style::muted()))
+            })
+            .when(!current && highlighted, |d| d.child(keycap("↵")));
+        let tip = SharedString::from(entry.tip.clone());
+        div()
+            .id(("profile", at))
+            .h(style::r(44.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::r(10.))
+            .pl(style::r(10.))
+            .pr(style::r(8.))
+            .rounded(style::radius::R6)
+            .cursor_pointer()
+            .when(highlighted, |d| d.bg(style::sel()))
+            .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered && this.state.highlighted != at {
+                    this.state.hover(at);
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose(at, None, cx)))
+            .child(dot(color(&entry.color), 8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .ty(style::ty::LABEL)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if current || highlighted {
+                                style::text()
+                            } else {
+                                style::text2()
+                            })
+                            .child(SharedString::from(entry.label.clone())),
+                    )
+                    .when(!entry.roots.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .truncate()
+                                .ty(style::ty::MICRO.mono())
+                                .text_color(style::faint())
+                                .child(SharedString::from(entry.roots.join("  "))),
+                        )
+                    }),
+            )
+            .child(count.flex_none().ty(style::ty::CAPTION).whitespace_nowrap())
+            .child(end)
+    }
+}
+
+impl EventEmitter<SwitcherEvent> for Switcher {}
+
+impl Focusable for Switcher {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Switcher {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows: Vec<_> = (self.entries.iter().enumerate())
+            .map(|(at, e)| self.row(at, e, cx))
+            .collect();
+        // Under the profile button, which the top row centres.
+        let top = px(titlebar::ROW_HEIGHT / 2.) + style::r(19.).to_pixels(window.rem_size());
+        div()
+            .id("profile-switcher-backdrop")
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .occlude()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Dismissed(None))),
+            )
+            .child(
+                div()
+                    .id("profile-switcher")
+                    .occlude()
+                    .absolute()
+                    .top(top)
+                    .left(self.left)
+                    .w(style::r(272.))
+                    .flex()
+                    .flex_col()
+                    .bg(style::panel2())
+                    .border_1()
+                    .border_color(style::edge())
+                    .rounded(style::radius::R9)
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .id("profile-rows")
+                            .p(style::r(5.))
+                            .flex()
+                            .flex_col()
+                            .gap(style::r(2.))
+                            .max_h(style::r(320.))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .px(style::r(13.))
+                            .py(style::r(7.))
+                            .border_t_1()
+                            .border_color(style::border())
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .whitespace_nowrap()
+                            .child("⌃P next   ↑ ↓ move   esc close"),
+                    ),
+            )
+    }
+}
+
+/// What the profile button shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ButtonState {
+    pub label: String,
+    /// `#rrggbb`.
+    pub color: String,
+    /// The other profiles with agents waiting on the user, and how many.
+    pub away: Vec<(String, usize)>,
+    /// Whether its menu is open.
+    pub open: bool,
+}
+
+impl ButtonState {
+    /// The button over `all`'s profiles with `active`'s shown, if there
+    /// are profiles to switch between.
+    pub fn of(all: &SidebarModel, active: Option<&str>, open: bool) -> Option<Self> {
+        if !all.multi() {
+            return None;
+        }
+        let shown = all.profile(active?)?;
+        let away = (all.profiles.iter())
+            .filter(|p| p.id != shown.id)
+            .map(|p| (p.label.clone(), all.counts(&p.id).0))
+            .filter(|(_, needs)| *needs > 0)
+            .collect();
+        Some(Self {
+            label: shown.label.clone(),
+            color: shown.color.clone(),
+            away,
+            open,
+        })
+    }
+
+    fn tip(&self) -> String {
+        let mut tip = "Switch profile (⌃F ⌃P)".to_owned();
+        if !self.away.is_empty() {
+            let needs: usize = self.away.iter().map(|(_, n)| n).sum();
+            let labels: Vec<_> = self.away.iter().map(|(l, _)| l.as_str()).collect();
+            tip.push_str(&format!(
+                " · {needs} need{} you in {}",
+                if needs == 1 { "s" } else { "" },
+                labels.join(", ")
+            ));
+        }
+        tip
+    }
+}
+
+/// The sidebar's profile button, which opens the switcher on `on_click`;
+/// an amber badge says another profile has an agent waiting.
+pub fn button(
+    state: &ButtonState,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let tip = SharedString::from(state.tip());
+    let open = state.open;
+    div()
+        .id("profile-button")
+        .group("profile-button")
+        .relative()
+        .flex_none()
+        .min_w_0()
+        .max_w(style::r(150.))
+        .h(style::r(26.))
+        .pl(style::r(9.))
+        .pr(style::r(7.))
+        .flex()
+        .items_center()
+        .gap(style::r(7.))
+        .border_1()
+        .rounded(style::radius::R6)
+        .cursor_pointer()
+        .when(open, |d| d.bg(style::sel()).border_color(style::edge()))
+        .when(!open, |d| {
+            d.border_color(style::border())
+                .hover(|s| s.bg(style::hover()).border_color(style::edge()))
+        })
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
+        .child(dot(color(&state.color), 7.))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .ty(style::ty::LABEL)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(style::text())
+                .child(SharedString::from(state.label.clone())),
+        )
+        .child(
+            icon(Icon::ChevronDown, style::icon::I10)
+                .flex_none()
+                .text_color(if open { style::muted() } else { style::faint() })
+                .when(!open, |i| {
+                    i.group_hover("profile-button", |s| s.text_color(style::muted()))
+                }),
+        )
+        .when(!state.away.is_empty(), |d| {
+            d.child(
+                // An 8px dot in a 2px ring of the sidebar's colour.
+                div()
+                    .absolute()
+                    .top(style::r(-6.))
+                    .right(style::r(-6.))
+                    .size(style::r(12.))
+                    .rounded_full()
+                    .bg(style::wait())
+                    .border(style::r(2.))
+                    .border_color(style::panel()),
+            )
+        })
+}
+
+fn dot(color: Rgba, size: f32) -> Div {
+    div()
+        .flex_none()
+        .size(style::r(size))
+        .rounded_full()
+        .bg(color)
+}
+
+fn keycap(key: &'static str) -> Div {
+    div()
+        .min_w(style::r(17.))
+        .px(style::r(4.))
+        .flex()
+        .justify_center()
+        .rounded(style::radius::R4)
+        .border_1()
+        .border_color(style::edge())
+        .bg(style::panel2())
+        .ty(style::ty::MICRO)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(style::muted())
+        .child(key)
+}
+
+/// A profile's `#rrggbb`, or the accent if it can't be read.
+fn color(hex: &str) -> Rgba {
+    hex.strip_prefix('#')
+        .filter(|h| h.len() == 6)
+        .and_then(|h| u32::from_str_radix(h, 16).ok())
+        .map_or_else(style::accent, gpui::rgb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_profile_is_highlighted_first_and_moves_wrap() {
+        let mut s = SwitcherState::new(3, 1);
+        assert_eq!(s.highlighted, 2);
+        s.next();
+        assert_eq!(s.highlighted, 0);
+        s.prev();
+        s.prev();
+        assert_eq!(s.highlighted, 1);
+        s.hover(7);
+        assert_eq!(s.highlighted, 1);
+        assert_eq!(SwitcherState::new(2, 1).highlighted, 0);
+    }
+
+    fn profile(id: &str) -> ProfileRow {
+        ProfileRow {
+            id: id.into(),
+            label: id.to_uppercase(),
+            color: "#7aa2f7".into(),
+            roots: vec!["/r".into()],
+            default: false,
+            harnesses: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_button_shows_only_with_two_profiles() {
+        let mut all = SidebarModel {
+            profiles: vec![profile("home")],
+            ..SidebarModel::default()
+        };
+        assert_eq!(ButtonState::of(&all, Some("home"), false), None);
+        all.profiles.push(profile("work"));
+        let button = ButtonState::of(&all, Some("work"), false).unwrap();
+        assert_eq!(button.label, "WORK");
+        assert!(button.away.is_empty());
+        assert_eq!(button.tip(), "Switch profile (⌃F ⌃P)");
+        assert_eq!(entries(&all)[0].tip, "Projects under /r.");
+    }
+
+    #[test]
+    fn colors_fall_back_to_the_accent() {
+        assert_eq!(color("#ff0000"), gpui::rgb(0xff0000));
+        assert_eq!(color("red"), style::accent());
+    }
+}

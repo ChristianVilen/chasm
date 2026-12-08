@@ -2,14 +2,14 @@
 //! GPUI: projects, their worktrees, and one row per live agent and per
 //! shell in each.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use chasm_model::{ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProjectId,
-    PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind, TerminalLifecycle,
-    TerminalRow, WorktreeRef, WorktreeRow,
+    AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProfileRow,
+    ProjectId, PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind,
+    TerminalLifecycle, TerminalRow, WorktreeRef, WorktreeRow,
 };
 
 use crate::paths::basename;
@@ -32,8 +32,23 @@ pub struct SidebarModel {
     /// none of them.
     pub settled: Vec<AgentRow>,
     pub daemon: Option<DaemonPhase>,
-    /// Whether chasmd can start each harness's agents.
+    /// Whether chasmd can start each harness's agents, in the profile shown.
     pub harnesses: Vec<HarnessRow>,
+    /// The profiles config.yaml sets, in its order.
+    pub profiles: Vec<ProfileRow>,
+    /// The profile whose rows alone it holds ([`Self::scoped`]); `None`
+    /// when it holds every profile's.
+    pub scope: Option<String>,
+    /// The other profiles' projects and sessions it leaves out, which the
+    /// `Workspace`'s tabs may still show.
+    pub hidden: Hidden,
+}
+
+/// What a scoped model leaves out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hidden {
+    pub projects: BTreeSet<ProjectId>,
+    pub sessions: BTreeSet<SessionId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +58,8 @@ pub struct ProjectGroup {
     pub root: String,
     /// The harness of its latest new session, if it had one.
     pub last_harness: Option<Harness>,
+    /// Its profile; `None` until one is chosen for it.
+    pub profile: Option<String>,
     /// The main worktree first, then by name.
     pub worktrees: Vec<WorktreeGroup>,
     /// The project's agents in no listed worktree, such as one whose
@@ -133,6 +150,12 @@ pub struct AgentRow {
     /// forked or handed over with.
     pub titled: bool,
     pub cwd: String,
+    /// The profile whose accounts it runs with; empty without profiles.
+    pub profile: String,
+    /// Where it works when that is another profile's project, which a
+    /// scoped model doesn't list: the project's name and the profile's
+    /// label.
+    pub elsewhere: Option<(String, String)>,
     pub status: SessionStatus,
     /// The oldest open request, in one line.
     pub open_request: Option<String>,
@@ -192,6 +215,8 @@ impl AgentRow {
             title,
             titled: s.title.as_deref().is_some_and(|t| !t.trim().is_empty()),
             cwd: s.cwd.clone(),
+            profile: s.profile.clone(),
+            elsewhere: None,
             status: s.status.clone(),
             open_request: s.open_request.clone(),
             unseen: s.unseen,
@@ -263,6 +288,7 @@ impl SidebarModel {
         let mut command_popups: Vec<ShellRow> = Vec::new();
         let mut daemon = None;
         let mut harnesses = Vec::new();
+        let mut profiles = Vec::new();
         for row in rows {
             match row {
                 Row::Project(p) => {
@@ -273,6 +299,7 @@ impl SidebarModel {
                             name: p.name.clone(),
                             root: p.root.clone(),
                             last_harness: p.last_harness,
+                            profile: p.profile.clone(),
                             worktrees: Vec::new(),
                             loose: Vec::new(),
                             loose_shells: Vec::new(),
@@ -289,6 +316,7 @@ impl SidebarModel {
                 Row::Daemon(d) => {
                     daemon = Some(d.phase.clone());
                     harnesses = d.harnesses.clone();
+                    profiles = d.profiles.clone();
                 }
                 _ => {}
             }
@@ -394,7 +422,126 @@ impl SidebarModel {
             settled,
             daemon,
             harnesses,
+            profiles,
+            scope: None,
+            hidden: Hidden::default(),
         }
+    }
+
+    /// Whether there are profiles to tell apart: the app names none with
+    /// fewer than two.
+    pub fn multi(&self) -> bool {
+        self.profiles.len() > 1
+    }
+
+    /// The rows of profile `active` alone, as the sidebar lists them: the
+    /// projects that are its or have no profile yet, with their worktrees
+    /// and shells, and its sessions. One of its sessions in another
+    /// profile's project is listed outside every project, saying whose
+    /// project it is. Its harnesses are those `active` can start.
+    pub fn scoped(&self, active: &str) -> Self {
+        let mine = |a: &&AgentRow| a.profile.is_empty() || a.profile == active;
+        let ours = |p: &ProjectGroup| p.profile.as_deref().is_none_or(|id| id == active);
+        let mut other: Vec<AgentRow> = self.other.iter().filter(mine).cloned().collect();
+        let mut projects = Vec::new();
+        for project in &self.projects {
+            if ours(project) {
+                let mut project = project.clone();
+                for w in &mut project.worktrees {
+                    w.agents.retain(|a| mine(&a));
+                }
+                project.loose.retain(|a| mine(&a));
+                projects.push(project);
+                continue;
+            }
+            let owner = project.profile.as_deref().unwrap_or_default();
+            let label = self.profile(owner).map_or(owner, |p| p.label.as_str());
+            let agents = (project.worktrees.iter())
+                .flat_map(|w| &w.agents)
+                .chain(&project.loose)
+                .filter(mine);
+            for agent in agents {
+                other.push(AgentRow {
+                    project: None,
+                    worktree: None,
+                    elsewhere: Some((project.name.clone(), label.to_owned())),
+                    ..agent.clone()
+                });
+            }
+        }
+        other.sort_by_key(|a| (a.created_ms, a.id));
+        let hidden = Hidden {
+            projects: (self.projects.iter())
+                .filter(|p| !ours(p))
+                .map(|p| p.id.clone())
+                .collect(),
+            sessions: (self.agents().chain(&self.settled))
+                .filter(|a| !mine(a))
+                .map(|a| a.id)
+                .collect(),
+        };
+        let listed = |worktree: &WorktreeRef| {
+            projects.iter().any(|p| p.id == worktree.project)
+                || !self.projects.iter().any(|p| p.id == worktree.project)
+        };
+        let shells = |rows: &[ShellRow]| -> Vec<ShellRow> {
+            rows.iter()
+                .filter(|s| listed(&s.worktree))
+                .cloned()
+                .collect()
+        };
+        Self {
+            popups: shells(&self.popups),
+            command_popups: shells(&self.command_popups),
+            other_shells: self.other_shells.clone(),
+            settled: self.settled.iter().filter(mine).cloned().collect(),
+            daemon: self.daemon.clone(),
+            harnesses: self
+                .profile(active)
+                .map_or_else(|| self.harnesses.clone(), |p| p.harnesses.clone()),
+            profiles: self.profiles.clone(),
+            scope: Some(active.to_owned()),
+            hidden,
+            projects,
+            other,
+        }
+    }
+
+    /// The configured profile `id`.
+    pub fn profile(&self, id: &str) -> Option<&ProfileRow> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    /// The profile whose rows hold `selection`: an agent's own, a shell's
+    /// project's. `None` when no profile is known for it.
+    pub fn profile_of(&self, selection: Selection) -> Option<&str> {
+        match selection {
+            Selection::Agent(id) => {
+                Some(self.agent(id)?.profile.as_str()).filter(|p| !p.is_empty())
+            }
+            Selection::Terminal(id) => {
+                let shell = (self.shell(id))
+                    .or_else(|| self.popups.iter().find(|p| p.id == id))
+                    .or_else(|| self.command_popup(id))?;
+                self.worktree_profile(&shell.worktree)
+            }
+        }
+    }
+
+    /// The profile of the project holding `worktree`, if it has one.
+    pub fn worktree_profile(&self, worktree: &WorktreeRef) -> Option<&str> {
+        let project = self.projects.iter().find(|p| p.id == worktree.project)?;
+        project.profile.as_deref()
+    }
+
+    /// Profile `id`'s agents that wait on the user, as the Dock counts
+    /// them, and its agents not settled.
+    pub fn counts(&self, id: &str) -> (usize, usize) {
+        let agents = || self.agents().filter(|a| a.profile == id);
+        let needs = agents()
+            .filter(|a| a.disposition.is_none() && a.needs_you)
+            .count();
+        (needs, agents().count())
     }
 
     /// Every agent row, in display order.
@@ -634,6 +781,112 @@ pub(crate) mod tests {
             created_ms: i64::from(n),
             last_activity_ms: 0,
         })
+    }
+
+    fn of(profile: &str, row: Row) -> Row {
+        match row {
+            Row::Project(p) => Row::Project(ProjectRow {
+                profile: Some(profile.into()),
+                ..p
+            }),
+            Row::Session(s) => Row::Session(SessionSummary {
+                profile: profile.into(),
+                ..s
+            }),
+            row => row,
+        }
+    }
+
+    fn profile_row(id: &str, label: &str) -> ProfileRow {
+        ProfileRow {
+            id: id.into(),
+            label: label.into(),
+            color: "#7aa2f7".into(),
+            roots: Vec::new(),
+            default: false,
+            harnesses: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_scoped_model_lists_one_profiles_rows() {
+        let waiting = |row: Row| match row {
+            Row::Session(s) => Row::Session(SessionSummary {
+                effective_attention: Some(chasm_protocol::EffectiveAttention {
+                    rank: AttentionRank::NeedsYou,
+                    reason: chasm_protocol::AttentionReason::Question {},
+                    cause_id: "q".into(),
+                    cause_ms: 1,
+                }),
+                ..s
+            }),
+            row => row,
+        };
+        let rows = [
+            Row::Daemon(DaemonRow {
+                profiles: vec![profile_row("home", "Home"), profile_row("work", "Work")],
+                phase: DaemonPhase::Ready {},
+                harnesses: Vec::new(),
+                usage: Vec::new(),
+                plugin_problem: None,
+            }),
+            of("home", project("p1", "alpha", "/a")),
+            worktree("p1", "/a", Some("main"), true),
+            of("work", project("p2", "beta", "/b")),
+            worktree("p2", "/b", Some("main"), true),
+            project("p3", "gamma", "/c"),
+            worktree("p3", "/c", Some("main"), true),
+            of("home", session(1, "/a", Some("p1"), SessionStatus::Idle {})),
+            of(
+                "work",
+                waiting(session(2, "/b", Some("p2"), SessionStatus::Idle {})),
+            ),
+            // Home's, in Work's project.
+            of("home", session(3, "/b", Some("p2"), SessionStatus::Idle {})),
+            of("work", session(4, "/x", None, SessionStatus::Idle {})),
+            terminal(5, "p2", "/b", TerminalKind::Shell),
+            terminal(6, "p2", "/b", TerminalKind::Popup),
+            terminal(7, "p1", "/a", TerminalKind::Popup),
+        ];
+        let all = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        assert!(all.multi());
+        assert_eq!(all.counts("work"), (1, 2));
+        assert_eq!(all.counts("home"), (0, 2));
+        assert_eq!(all.profile_of(Agent(id(2))), Some("work"));
+        assert_eq!(all.profile_of(Terminal(tid(5))), Some("work"));
+        assert_eq!(all.profile_of(Terminal(tid(7))), Some("home"));
+
+        let home = all.scoped("home");
+        let names: Vec<_> = home.projects.iter().map(|p| p.name.as_str()).collect();
+        // A project with no profile yet shows in every profile.
+        assert_eq!(names, ["alpha", "gamma"]);
+        assert_eq!(titles(&home.projects[0].worktrees[0].agents), [id(1)]);
+        assert_eq!(titles(&home.other), [id(3)]);
+        let elsewhere = &home.other[0];
+        assert_eq!(elsewhere.project, None);
+        assert_eq!(
+            elsewhere.elsewhere,
+            Some(("beta".to_owned(), "Work".to_owned()))
+        );
+        assert!(home.shell(tid(5)).is_none());
+        assert_eq!(shells(&home.popups), [tid(7)]);
+        assert_eq!(home.scope.as_deref(), Some("home"));
+        assert_eq!(
+            home.hidden.projects.iter().collect::<Vec<_>>(),
+            [&ProjectId("p2".into())]
+        );
+        assert_eq!(
+            home.hidden.sessions.iter().copied().collect::<Vec<_>>(),
+            [id(2), id(4)]
+        );
+
+        let work = all.scoped("work");
+        let names: Vec<_> = work.projects.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["beta", "gamma"]);
+        assert_eq!(titles(&work.projects[0].worktrees[0].agents), [id(2)]);
+        assert_eq!(titles(&work.other), [id(4)]);
+        assert!(work.shell(tid(5)).is_some());
+        assert_eq!(shells(&work.popups), [tid(6)]);
     }
 
     fn tid(n: u8) -> TerminalId {

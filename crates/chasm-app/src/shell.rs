@@ -19,6 +19,7 @@ mod open_close;
 mod popup;
 mod prefix_mode;
 mod processes;
+mod profiles;
 mod rename;
 mod replay;
 mod sidebar_view;
@@ -106,9 +107,10 @@ const TEXT_SIZE_KEYS: [&str; 4] = ["cmd-=", "cmd-+", "cmd--", "cmd-0"];
 /// terminal.
 pub fn init(cx: &mut App) {
     let shell = format!(
-        "Shell && !{} && !{}",
+        "Shell && !{} && !{} && !{}",
         prefix::KEY_CONTEXT,
-        crate::chooser::KEY_CONTEXT
+        crate::chooser::KEY_CONTEXT,
+        crate::switcher::KEY_CONTEXT
     );
     // Over the editor's own uses of them in the composer and History's
     // search field.
@@ -234,8 +236,18 @@ pub struct Shell {
     index: Lease,
     workspace: Lease,
     /// Shared with what the sidebar lists, which keeps the model it was
-    /// found from.
+    /// found from: the rows of the profile shown alone.
     model: Rc<SidebarModel>,
+    /// Every profile's rows, as the `Index` has them.
+    all: Rc<SidebarModel>,
+    /// The profile shown, as of the latest `Workspace`.
+    profile: Option<String>,
+    /// The profile switcher, while open.
+    switcher: Option<profiles::OpenSwitcher>,
+    /// A `SetActiveProfile` on its way, and its profile.
+    switching: Option<(ActionId, String)>,
+    /// What to show once the window shows its profile.
+    pending_jump: Option<profiles::PendingJump>,
     /// The `Index` view arrived at least once.
     loaded: bool,
     /// The `Workspace` view arrived at least once.
@@ -568,6 +580,11 @@ impl Shell {
             index,
             workspace,
             model: Rc::default(),
+            all: Rc::default(),
+            profile: None,
+            switcher: None,
+            switching: None,
+            pending_jump: None,
             loaded: false,
             workspace_loaded: false,
             worktree: None,
@@ -697,10 +714,7 @@ impl Shell {
         // The model keeps only what the app shows or acts on: a change to
         // nothing else, as a terminal's last output time, draws nothing.
         let seen = (current, snapshot);
-        if self.loaded
-            && self.index_seen == seen
-            && self.restoring.is_empty()
-            && model == *self.model
+        if self.loaded && self.index_seen == seen && self.restoring.is_empty() && model == *self.all
         {
             // The selection may have moved since; its run is the baseline
             // for the next one.
@@ -711,8 +725,10 @@ impl Shell {
         }
         self.index_seen = seen;
         self.sidebar_rev += 1;
-        self.model = Rc::new(model);
+        self.all = Rc::new(model);
+        self.model = self.scoped();
         self.jobs_model_changed(cx);
+        self.refresh_switcher(cx);
         self.loaded = true;
         if let Some(open) = &self.history {
             let model = self.model.clone();
@@ -721,11 +737,12 @@ impl Shell {
         if current {
             // Only chasmd's current word removes a shell: a stale view may
             // miss one created since, and its shim still answers.
+            // Every profile's: the others' keep theirs while hidden.
             let runs: HashMap<TerminalId, RunSeq> = self
-                .model
+                .all
                 .shells()
-                .chain(self.model.popups.iter().filter(|p| p.is_live()))
-                .chain(self.model.command_popups.iter())
+                .chain(self.all.popups.iter().filter(|p| p.is_live()))
+                .chain(self.all.command_popups.iter())
                 .map(|s| (s.id, s.run))
                 .collect();
             self.terminals
@@ -737,7 +754,11 @@ impl Shell {
             // there that is settled, isn't shown.
             let gone = match self.loose {
                 Some(Selection::Terminal(id)) => self.model.shell(id).is_none(),
-                Some(Selection::Agent(id)) => self.model.agent(id).is_some_and(AgentRow::settled),
+                // Or of another profile now.
+                Some(Selection::Agent(id)) => {
+                    self.model.hidden.sessions.contains(&id)
+                        || self.model.agent(id).is_some_and(AgentRow::settled)
+                }
                 None => false,
             };
             if gone {
@@ -772,6 +793,10 @@ impl Shell {
         }
         self.selected_run = run;
         self.update_marks(current, snapshot);
+        // The project shown went to another profile: it stops showing.
+        if (self.worktree.as_ref()).is_some_and(|w| !self.in_scope(&w.project)) {
+            self.workspace_changed(cx);
+        }
         self.refresh_status(cx);
         cx.notify();
     }
@@ -825,7 +850,7 @@ impl Shell {
     /// selected.
     fn selected_terminal_run(&self) -> Option<(TerminalId, RunSeq)> {
         let id = self.selected()?.terminal()?;
-        Some((id, self.model.shell(id)?.run))
+        Some((id, self.all.shell(id)?.run))
     }
 
     /// Follows the shells' bells and finished commands, marking those not
@@ -838,7 +863,7 @@ impl Shell {
         let fresh = snapshot != self.index_snapshot;
         self.index_snapshot = snapshot;
         let in_view = self.in_view();
-        for shell in self.model.shells() {
+        for shell in self.all.shells() {
             let visible = in_view.contains(&shell.id);
             self.seen
                 .entry(shell.id)
@@ -934,8 +959,22 @@ impl Shell {
             cx.notify();
             return;
         };
-        let worktree = workspace::selected_worktree(view).cloned();
-        let recorded = workspace::selected_place(view);
+        // The first profile learned is no switch from another.
+        let reprofiled = self.profile.is_some() && view.profile != self.profile;
+        let rescoped = view.profile != self.profile;
+        if rescoped {
+            self.profile = view.profile.clone();
+            self.model = self.scoped();
+        }
+        let mut worktree = workspace::selected_worktree(view).cloned();
+        let mut recorded = workspace::selected_place(view);
+        // A selection in a project another profile took since isn't shown.
+        if let Some(w) = &worktree
+            && !self.in_scope(&w.project)
+        {
+            worktree = None;
+            recorded = None;
+        }
         let mut place = recorded.clone();
         let mut tab = worktree.as_ref().and_then(|w| {
             let layout = view.layouts.get(w)?;
@@ -977,8 +1016,9 @@ impl Shell {
             .map(|c| (*c.interaction).clone())
             .unwrap_or_default();
         let new_keys = (interaction != self.interaction).then_some(interaction);
-        if self.ui_state_seen.as_ref() != Some(&view.ui_state) {
-            let first = self.ui_state_seen.is_none();
+        if self.ui_state_seen.as_ref() != Some(&view.ui_state) || reprofiled {
+            // Another profile's are another's entirely.
+            let first = self.ui_state_seen.is_none() || reprofiled;
             self.ui_state_seen = Some(view.ui_state.clone());
             if first || (self.ui_sent.is_none() && !self.ui_dirty) {
                 self.folds = Folds::parse(view.ui_state.as_deref());
@@ -999,6 +1039,9 @@ impl Shell {
         // giving way, takes the main area back from a loose selection.
         let moved = worktree != self.worktree || recorded != self.recorded;
         let left = worktree != self.worktree;
+        if reprofiled {
+            self.left_profile(cx);
+        }
         // chasmd moved on, the app's doing or not: it shows what chasmd
         // selected. A selection sent before the loose pick doesn't undo
         // the pick.
@@ -1027,8 +1070,10 @@ impl Shell {
                 self.hide_popup(cx);
             }
         }
-        // chasmd moved, the app's doing or not: its project opens.
+        // chasmd moved, the app's doing or not: its project opens. Another
+        // profile's selection shows its folds as they were.
         if moved
+            && !reprofiled
             && self.workspace_loaded
             && let Some(w) = &worktree
         {
@@ -1062,7 +1107,11 @@ impl Shell {
             self.renaming = None;
             self.focus_selected = true;
         }
+        if rescoped {
+            self.jobs_model_changed(cx);
+        }
         self.send_layout(cx);
+        self.run_pending_jump(cx);
         self.refresh_status(cx);
         cx.notify();
     }
@@ -1148,6 +1197,9 @@ impl Shell {
         shows: Option<Selection>,
         cx: &mut Context<Self>,
     ) {
+        if self.switch_pending() {
+            return;
+        }
         self.close_history(cx);
         self.traversal = None;
         self.commit_rename(cx);
@@ -1178,6 +1230,10 @@ impl Shell {
     /// Shows an agent or shell: the pane that shows it, else a new tab of
     /// its worktree. One outside every worktree shows by itself.
     fn show(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        // Another profile's shows once the window shows that profile.
+        if self.jump_elsewhere(selection, cx) || self.switch_pending() {
+            return;
+        }
         self.close_history(cx);
         self.traversal = None;
         self.commit_rename(cx);
@@ -1185,6 +1241,8 @@ impl Shell {
             Some((View::Workspace(view), _)) => workspace::find(view, selection),
             _ => None,
         };
+        // A tab of another profile's project isn't this profile's to show.
+        let found = found.filter(|place| self.in_scope(&place.worktree.project));
         if let Some(place) = found {
             // The pane shown takes focus again now; another once it shows.
             let shown = self.loose.is_none() && self.place.as_ref() == Some(&place);
@@ -1341,7 +1399,10 @@ impl Shell {
             SidebarEvent::ShowAllProjects => self.set_focused(false, cx),
             SidebarEvent::NewAgent => self.new_agent(cx),
             // It needs the window, so it is taken where it arrives.
-            SidebarEvent::OpenProject | SidebarEvent::Search | SidebarEvent::History => {}
+            SidebarEvent::OpenProject
+            | SidebarEvent::Search
+            | SidebarEvent::History
+            | SidebarEvent::ToggleProfileSwitcher => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             SidebarEvent::OpenMenu(target, at) => {
                 self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
@@ -1864,6 +1925,10 @@ impl Shell {
         }
         // A conflict it sends again.
         self.send_layout(cx);
+        if self.is_switch(acked.id) {
+            self.switched(&acked.result, cx);
+            return;
+        }
         if self.ui_sent == Some(acked.id) {
             self.ui_sent = None;
             if let ActResult::Rejected { reason } = &acked.result {
@@ -2089,6 +2154,7 @@ impl Shell {
             || self.prefix.is_armed()
             || self.menu.is_some()
             || self.processes.is_some()
+            || self.switcher.is_some()
         {
             return;
         }
@@ -2165,6 +2231,7 @@ impl Shell {
             || self.prefix.is_armed()
             || self.renaming.is_some()
             || self.menu.is_some()
+            || self.switcher.is_some()
     }
 
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -2632,13 +2699,17 @@ impl Shell {
         if self.popup.is_none()
             && self.sheet.is_none()
             && self.chooser.is_none()
+            && self.switcher.is_none()
             && !self.prefix.is_armed()
             && let Some(handle) = self.refocus.take()
         {
             window.focus(&handle, cx);
         }
-        // After the menu's focus came back, which the rename takes over.
-        self.open_pending_rename(window, cx);
+        // After the menu's focus came back, which the rename takes over;
+        // not while the switcher has the keys.
+        if self.switcher.is_none() {
+            self.open_pending_rename(window, cx);
+        }
         self.focus_selection(window, cx);
         let selected = self.selected();
         let state = self.hub.read(cx).state();
@@ -2784,6 +2855,7 @@ impl Shell {
             .children(self.popup_overlay(window, cx))
             .children(resources)
             .children(self.chooser.as_ref().map(|open| open.view.clone()))
+            .children(self.switcher.as_ref().map(|open| open.view.clone()))
             .children(
                 self.hint
                     .as_ref()

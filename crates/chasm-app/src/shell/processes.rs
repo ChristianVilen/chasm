@@ -282,6 +282,7 @@ impl Shell {
         let mut changed = false;
         let overlaid = self.sheet.is_some()
             || self.chooser.is_some()
+            || self.switcher.is_some()
             || self.popup.is_some()
             || self.renaming.is_some();
         if let Some(open) = &self.processes
