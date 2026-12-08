@@ -232,6 +232,9 @@ impl Shell {
             .map(|job| {
                 let what = match job.procs.len() {
                     0 | 1 => format!("pid {}", job.pid),
+                    n if job.owner == (chasm_protocol::JobOwner::Stray {}) => {
+                        format!("{n} processes")
+                    }
                     n => format!("{n} processes, group {}", job.pgid),
                 };
                 let place = (job.worktree.as_ref())

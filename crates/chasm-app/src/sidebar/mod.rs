@@ -2488,7 +2488,8 @@ fn ports_badge(id: &str, ports: &[crate::resources::LinePort], cx: &Ctx) -> Opti
 }
 
 /// A process Chasm didn't start, at the end of its worktree's card: its
-/// command, faint, and its ports or runaway chip. A click opens its menu.
+/// command, faint, how many processes it started, and its ports or runaway
+/// chip. A click opens its menu.
 fn stray_line(stray: &crate::resources::StrayLine, cx: &Ctx) -> Stateful<Div> {
     let id = format!("stray-{}-{}", stray.pid, stray.start_us);
     let target = menu::MenuTarget::Process {
@@ -2531,6 +2532,10 @@ fn stray_line(stray: &crate::resources::StrayLine, cx: &Ctx) -> Stateful<Div> {
                     title(stray.command.clone())
                         .ty(style::ty::CAPTION.mono())
                         .text_color(style::faint()),
+                )
+                .children(
+                    (stray.more > 0)
+                        .then(|| time_label(format!("+{}", stray.more), style::faint())),
                 )
                 .children(chip)
                 .children(ports)

@@ -57,7 +57,7 @@ use chasm_run::listen::ListenReader;
 use chasm_run::sample::{self, ArgsReader, Pressure, Proc};
 use chasm_shim_protocol::ShimKind;
 
-use self::classify::{Grouped, Root, Table};
+use self::classify::{Grouped, Never, Root, Table};
 use self::usage::{Counters, Now, Reading, Thresholds, Track};
 use crate::Shared;
 use crate::ctl::RunState;
@@ -302,6 +302,9 @@ struct Worker {
     args: Option<ArgsReader>,
     /// The strays the last full sample found: pid, start, worktree.
     strays: Vec<(i32, u64, WorktreeRef)>,
+    /// The processes the last full sample found are never strays nor
+    /// part of one, by pid and start.
+    never: Vec<(i32, u64)>,
     owners: Owners,
     /// Each agent's attached run, as the last sample read them.
     runs: HashMap<SessionId, RunSeq>,
@@ -354,6 +357,7 @@ impl Worker {
             commands: HashMap::new(),
             args: ArgsReader::new().ok(),
             strays: Vec::new(),
+            never: Vec::new(),
             owners: Owners::default(),
             runs: HashMap::new(),
             terminal_runs: HashMap::new(),
@@ -588,8 +592,7 @@ impl Worker {
             self.find_strays(&table, &claimed);
             self.list_gone();
         }
-        let (seeds, stray_worktrees) = classify::stray_seeds(&self.strays, &table);
-        grouped.extend(classify::strays(&table, &claimed, &seeds, &stray_worktrees));
+        grouped.extend(self.stray_jobs(&table, &claimed));
 
         let alive = |pid: i32, start: u64| table.get(pid).is_some_and(|p| p.start_us == start);
         self.counters.prune(&alive);
@@ -819,8 +822,7 @@ impl Worker {
             return Resolved::Gone;
         }
         let (mut grouped, claimed) = classify::group(&table, &roots, sample::sid);
-        let (seeds, worktrees) = classify::stray_seeds(&self.strays, &table);
-        grouped.extend(classify::strays(&table, &claimed, &seeds, &worktrees));
+        grouped.extend(self.stray_jobs(&table, &claimed));
         // chasmd and what runs it; the shims it runs are among the roots.
         let me = std::process::id() as i32;
         let mut protected: HashSet<i32> = HashSet::from([me]);
@@ -840,6 +842,9 @@ impl Worker {
                 }
             }
         }
+        // What is never a stray, such as a terminal's shell a stray's
+        // process runs below.
+        protected.extend(self.never_in(&table));
         let Some(g) = grouped.iter().find(|g| g.members.contains(&pid)) else {
             return Resolved::Unknown;
         };
@@ -884,7 +889,10 @@ impl Worker {
             .map(|j| j.command.clone());
         let command = match shown {
             Some(command) => command,
-            None => self.command(anchor, g.role),
+            None => {
+                let names = g.names.and_then(|n| table.get(n)).unwrap_or(anchor);
+                self.command(names, g.role)
+            }
         };
         Resolved::Job(Target {
             owner: g.owner.clone(),
@@ -901,15 +909,34 @@ impl Worker {
         })
     }
 
+    /// The strays the last full sample found, as they run in `table`,
+    /// short of the processes `claimed` and those never part of one.
+    fn stray_jobs(&self, table: &Table, claimed: &HashSet<i32>) -> Vec<Grouped> {
+        let (seeds, worktrees) = classify::stray_seeds(&self.strays, table);
+        let mut taken = claimed.clone();
+        taken.extend(self.never_in(table));
+        classify::strays(table, &taken, &seeds, &worktrees)
+    }
+
+    /// Those of [`Self::never`] still running in `table`.
+    fn never_in<'a>(&'a self, table: &'a Table) -> impl Iterator<Item = i32> + 'a {
+        (self.never.iter())
+            .filter(|&&(pid, start)| table.get(pid).is_some_and(|p| p.start_us == start))
+            .map(|&(pid, _)| pid)
+    }
+
     /// Looks for processes chasm didn't start working in its worktrees:
-    /// this user's, not chasmd's own nor its ancestors'.
+    /// this user's, not chasmd's own nor its ancestors', nor tmux's and
+    /// workmux's own ([`classify::never_stray`]).
     fn find_strays(&mut self, table: &Table, claimed: &HashSet<i32>) {
         self.strays.clear();
+        self.never.clear();
         self.orphaned.clear();
         if self.owners.worktrees.is_empty() {
             return;
         }
         let mut beside: Option<Vec<(PathBuf, ProjectId)>> = None;
+        let mut never = Vec::new();
         let me = std::process::id() as i32;
         let mut spared: HashSet<i32> = table.tree(me).into_iter().collect();
         let mut up = table.get(me).map(|p| p.ppid);
@@ -936,10 +963,19 @@ impl Worker {
                     }
                 }
             }
-            if let Some(w) = w {
-                self.strays.push((p.pid, p.start_us, w));
+            let Some(w) = w else { continue };
+            let args = &mut self.args;
+            match classify::never_stray(p, || args.as_mut().and_then(|r| r.args(p.pid))) {
+                None => self.strays.push((p.pid, p.start_us, w)),
+                Some(Never::Itself) => never.push(p.pid),
+                Some(Never::Tree) => never.extend(table.tree(p.pid)),
             }
         }
+        let never: HashSet<i32> = never.into_iter().collect();
+        self.strays.retain(|(pid, _, _)| !never.contains(pid));
+        self.never = (never.into_iter())
+            .filter_map(|pid| table.get(pid).map(|p| (pid, p.start_us)))
+            .collect();
     }
 
     /// Where each project's removed worktrees would be: inside its live
@@ -1015,7 +1051,8 @@ impl Worker {
         let track = self.tracks.entry(key).or_default();
         let ran = self.counters.advance(&readings, track.last_us);
         let figures = track.sample(now, ran, footprint, spared, &self.limits);
-        let command = self.command(anchor, g.role);
+        let names = g.names.and_then(|n| table.get(n)).unwrap_or(anchor);
+        let command = self.command(names, g.role);
         let run = match &g.owner {
             JobOwner::Agent { session } => self.runs.get(session).copied(),
             _ => None,

@@ -34,7 +34,8 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     let live = Live::with_config(
         &[],
         &[],
-        "editor: zed\nui: { text_size: 16 }\nterminal: { cursor_blink: true }\n",
+        "editor: zed\nui: { text_size: 16 }\nterminal: { cursor_blink: true }\n\
+         sidebar: { outside_processes: all }\n",
     );
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::Workspace {});
@@ -45,6 +46,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert_eq!(first.path, live.env.config_path().display().to_string());
     assert_eq!(first.text_size, 16);
     assert!(first.cursor_blink);
+    assert_eq!(first.outside_processes, chasm_config::OutsideProcesses::All);
 
     // A save by rename with a bad value: the rest applies.
     live.env

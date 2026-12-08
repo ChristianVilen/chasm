@@ -88,6 +88,7 @@ impl Settings {
                 popup_sizes: current.config.popup_sizes.clone(),
             }),
             idle_stop_secs: current.config.agents.idle_stop.map(|d| d.as_secs()),
+            outside_processes: current.config.sidebar.outside_processes,
             diagnostics: current.diagnostics.clone(),
         }
     }

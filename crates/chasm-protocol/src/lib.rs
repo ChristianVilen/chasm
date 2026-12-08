@@ -116,5 +116,6 @@ pub use topic::*;
 /// worktree, version 35 stopping an idle agent's process, version 36 the
 /// ports jobs listen on and the removed worktrees strays work in, version
 /// 37 stopping a job, version 38 the policy a worktree's removal is
-/// checked by and cleanup's candidates.
-pub const PROTOCOL: u16 = 38;
+/// checked by and cleanup's candidates, version 39 which processes
+/// outside chasm the sidebar lists.
+pub const PROTOCOL: u16 = 39;

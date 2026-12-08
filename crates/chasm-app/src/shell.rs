@@ -375,6 +375,8 @@ pub struct Shell {
     strays: crate::resources::Strays,
     /// What of [`Self::strays`] decides the sidebar's cards.
     stray_shape: crate::resources::StrayShape,
+    /// `sidebar.outside_processes`: which of them get a line.
+    outside_processes: chasm_config::OutsideProcesses,
     /// The hover over worktree headings, whose card the shell draws.
     worktree_hover: Entity<WorktreeHover>,
     /// The Processes popover, while open.
@@ -621,6 +623,7 @@ impl Shell {
             ports: crate::resources::Ports::default(),
             strays: crate::resources::Strays::default(),
             stray_shape: Default::default(),
+            outside_processes: Default::default(),
             worktree_hover,
             processes: None,
             jobs_watch: (Vec::new(), false, false),
@@ -963,6 +966,9 @@ impl Shell {
         let blink =
             chasm_terminal_view::CursorBlink(view.config.as_ref().is_some_and(|c| c.cursor_blink));
         let idle_stop = sidebar::IdleStop(view.config.as_ref().and_then(|c| c.idle_stop_secs));
+        let outside_processes = (view.config.as_ref())
+            .map(|c| c.outside_processes)
+            .unwrap_or_default();
         let interaction = (view.config.as_ref())
             .map(|c| (*c.interaction).clone())
             .unwrap_or_default();
@@ -1038,6 +1044,10 @@ impl Shell {
             cx.set_global(blink);
         }
         cx.set_global(idle_stop);
+        if outside_processes != self.outside_processes {
+            self.outside_processes = outside_processes;
+            self.jobs_changed(cx);
+        }
         chasm_ui::theme::set_terminal_font(terminal_font, cx);
         if let Some(interaction) = new_keys {
             self.keymap = Keymap::new(&interaction);

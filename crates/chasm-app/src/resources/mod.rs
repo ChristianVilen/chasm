@@ -13,6 +13,7 @@ pub mod view;
 
 use std::rc::Rc;
 
+use chasm_config::OutsideProcesses;
 use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     GoneWorktree, Job, JobOwner, JobRole, JobsSnapshot, MemoryPressure, ProjectId, RunawayKind,
@@ -167,10 +168,15 @@ pub fn to_stop(s: &JobsSnapshot) -> Vec<&Job> {
 }
 
 /// What stopping `job` says it stops, and the processes that are: its
-/// command and pid, or its command and its children by their group.
+/// command and pid, or its command and its children by their group, or
+/// for a process outside chasm, a tree of any groups, by their number.
 pub fn stop_parts(job: &Job) -> (String, String) {
     match job.procs.len() {
         0 | 1 => (format!("Stop {}", job.command), format!("pid {}", job.pid)),
+        _ if job.owner == (JobOwner::Stray {}) => (
+            format!("Stop {} and what it started", job.command),
+            processes(job),
+        ),
         _ => (
             format!("Stop {} and its children", job.command),
             format!("group {}", job.pgid),
@@ -457,13 +463,17 @@ pub struct StrayLine {
     pub pid: i32,
     pub start_us: u64,
     pub command: String,
+    /// The processes it started, which count with it.
+    pub more: usize,
     pub ports: Vec<LinePort>,
     /// Its runaway, which takes its ports' place.
     pub chip: Option<Chip>,
 }
 
-/// The lines of processes Chasm didn't start: at the end of their live
-/// worktree's card, or in a card of their removed one.
+/// The lines of processes Chasm didn't start, those
+/// `sidebar.outside_processes` lists: at the end of their live worktree's
+/// card, or, unless it lists none, every one in a card of their removed
+/// one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Strays {
     live: Vec<(WorktreeRef, Vec<StrayLine>)>,
@@ -471,20 +481,30 @@ pub struct Strays {
 }
 
 impl Strays {
-    pub fn of(s: &JobsSnapshot, now_ms: i64) -> Self {
+    pub fn of(s: &JobsSnapshot, now_ms: i64, listed: OutsideProcesses) -> Self {
         let mut strays = Self::default();
         for job in &s.jobs {
             let (JobOwner::Stray {}, Some(w)) = (&job.owner, &job.worktree) else {
                 continue;
             };
+            let gone = s.removed.iter().find(|g| g.worktree == *w);
+            // A removed worktree's shows: nothing else does.
+            let shown = match gone {
+                Some(_) => listed != OutsideProcesses::None,
+                None => lists(listed, job),
+            };
+            if !shown {
+                continue;
+            }
             let line = StrayLine {
                 pid: job.pid,
                 start_us: job.start_us,
                 command: job.command.clone(),
+                more: job.procs.len().saturating_sub(1),
                 ports: ordered(line_ports(job).collect()),
                 chip: Chip::of(s, job, now_ms),
             };
-            let lines = match s.removed.iter().find(|g| g.worktree == *w) {
+            let lines = match gone {
                 Some(gone) => match strays.removed.iter_mut().find(|(g, _)| g == gone) {
                     Some((_, lines)) => lines,
                     None => &mut strays.removed.push_mut((gone.clone(), Vec::new())).1,
@@ -534,6 +554,16 @@ impl Strays {
             self.live.iter().map(|(w, _)| w.clone()).collect(),
             self.removed.iter().map(|(g, _)| g.clone()).collect(),
         )
+    }
+}
+
+/// Whether a process outside Chasm gets a line of its own where
+/// `sidebar.outside_processes` is `listed`.
+pub fn lists(listed: OutsideProcesses, job: &Job) -> bool {
+    match listed {
+        OutsideProcesses::Notable => job.notable(),
+        OutsideProcesses::All => true,
+        OutsideProcesses::None => false,
     }
 }
 
@@ -763,7 +793,7 @@ mod tests {
         assert_eq!(numbers(ports.agent(session, &[])), [6006, 9229]);
         assert_eq!(numbers(ports.window(&[terminal])), [3000, 6006]);
         assert!(ports.agent(session, &[terminal])[0].opens());
-        let strays = Strays::of(&s, 0);
+        let strays = Strays::of(&s, 0, OutsideProcesses::All);
         assert_eq!(strays.of_worktree(&wt("/a"))[0].pid, 4);
         assert_eq!(
             numbers(strays.of_worktree(&wt("/a"))[0].ports.clone()),
@@ -778,6 +808,66 @@ mod tests {
         // Every port once per job, for the palette.
         let every: Vec<u16> = Ports::every(&s).iter().map(|(p, _)| p.port).collect();
         assert_eq!(every, [6006, 3000, 6006, 8000, 9229]);
+    }
+
+    #[test]
+    fn only_notable_processes_outside_chasm_get_lines_by_default() {
+        let wt = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/a".into(),
+        };
+        let stray = |pid| {
+            let mut j = job(JobOwner::Stray {}, JobRole::Stray {}, pid, MB);
+            j.worktree = Some(wt.clone());
+            j
+        };
+        let mut server = stray(1);
+        server.ports = vec![chasm_protocol::Port {
+            port: 8000,
+            web: None,
+        }];
+        let hot = runaway(stray(2), RunawayKind::Cpu {}, 2.);
+        // An agent with two servers below it.
+        let mut quiet = stray(3);
+        quiet.procs = (3..6)
+            .map(|pid| chasm_protocol::JobProc {
+                pid,
+                name: "node".into(),
+                footprint: MB,
+            })
+            .collect();
+        assert_eq!(
+            stop_parts(&quiet),
+            ("Stop cmd3 and what it started".into(), "3 processes".into())
+        );
+        // In a removed worktree, which shows nowhere else.
+        let mut left = stray(7);
+        left.worktree = Some(WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/old".into(),
+        });
+        let mut s = snapshot(vec![server, hot, quiet, left], None);
+        s.removed = vec![chasm_protocol::GoneWorktree {
+            worktree: WorktreeRef {
+                project: ProjectId("p".into()),
+                path: "/old".into(),
+            },
+            branch: None,
+        }];
+        let notable = Strays::of(&s, 0, OutsideProcesses::Notable);
+        assert_eq!(notable.of_removed(&s.removed[0])[0].pid, 7);
+        let pids = |listed| -> Vec<(i32, usize)> {
+            let strays = Strays::of(&s, 0, listed);
+            (strays.of_worktree(&wt).iter())
+                .map(|l| (l.pid, l.more))
+                .collect()
+        };
+        assert_eq!(pids(OutsideProcesses::Notable), [(1, 0), (2, 0)]);
+        assert_eq!(pids(OutsideProcesses::All), [(1, 0), (2, 0), (3, 2)]);
+        assert!(pids(OutsideProcesses::None).is_empty());
+        // A worktree with none listed gets no card of its own for them.
+        let none = Strays::of(&s, 0, OutsideProcesses::None);
+        assert!(none.shape().0.is_empty() && none.shape().1.is_empty());
     }
 
     #[test]

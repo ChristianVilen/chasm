@@ -746,6 +746,7 @@ pub(super) mod tests {
                     terminal_font: Default::default(),
                     interaction: Default::default(),
                     idle_stop_secs: None,
+                    outside_processes: Default::default(),
                     diagnostics: Vec::new(),
                 }),
                 rows: Vec::new(),

@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use chasm_config::OutsideProcesses;
 use chasm_model::{RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     Job, JobOwner, JobRole, JobsSnapshot, RunawayKind, SessionStatus, WorktreeRef,
@@ -131,12 +132,12 @@ fn name(text: impl Into<SharedString>, mono: bool) -> Div {
         .child(text.into())
 }
 
-fn tag(text: &'static str, color: Rgba) -> Div {
+fn tag(text: impl Into<SharedString>, color: Rgba) -> Div {
     div()
         .flex_none()
         .ty(style::ty::MICRO)
         .text_color(color)
-        .child(text)
+        .child(text.into())
 }
 
 fn lead(glyph: impl IntoElement) -> Div {
@@ -220,6 +221,10 @@ pub struct Table<'a> {
     pub stop: Option<Stops>,
     /// Its web pages open on a click, in the popover.
     pub links: bool,
+    /// `sidebar.outside_processes`, in the hover card: the processes
+    /// outside Chasm it gives no line count in one row. `None` lists every
+    /// one, in the popover.
+    pub listed: Option<OutsideProcesses>,
 }
 
 impl Table<'_> {
@@ -429,18 +434,49 @@ impl Table<'_> {
                     .into_any_element(),
             );
         }
-        for j in jobs.iter().filter(|j| j.owner == JobOwner::Stray {}) {
+        let strays = jobs
+            .iter()
+            .copied()
+            .filter(|j| j.owner == JobOwner::Stray {});
+        let (listed, counted): (Vec<&Job>, Vec<&Job>) =
+            strays.partition(|j| self.listed.is_none_or(|l| super::lists(l, j)));
+        for j in listed {
             rows.push(
                 row()
                     .child(lead(
                         icon(Icon::Process, style::icon::I12).text_color(style::muted()),
                     ))
                     .child(name(j.command.clone(), true))
+                    .when(j.procs.len() > 1, |r| {
+                        r.child(tag(format!("+{}", j.procs.len() - 1), style::faint()))
+                    })
                     .child(tag("outside Chasm", style::faint()))
                     .child(div().flex_1())
                     .children(self.stop_job(j))
-                    .children(ports([*j], self.links))
+                    .children(ports([j], self.links))
                     .children(numbers(s, Some(j), j.cpu, j.footprint))
+                    .into_any_element(),
+            );
+        }
+        if !counted.is_empty() {
+            let share = counted.iter().filter_map(|j| j.cpu).reduce(|a, b| a + b);
+            let bytes = counted.iter().map(|j| j.footprint).sum();
+            rows.push(
+                row()
+                    .child(lead(
+                        icon(Icon::Process, style::icon::I12).text_color(style::muted()),
+                    ))
+                    .child(
+                        name(outside_count(counted.len()), false)
+                            .flex_1()
+                            .text_color(style::faint()),
+                    )
+                    .children(numbers(
+                        s,
+                        super::worst(counted.iter().copied()),
+                        share,
+                        bytes,
+                    ))
                     .into_any_element(),
             );
         }
@@ -773,6 +809,7 @@ impl Render for TableView {
             model: &w.model,
             stop: w.stop.clone(),
             links: true,
+            listed: None,
         };
         let (height, parent) = (self.height.clone(), self.parent);
         let content = div()
@@ -796,6 +833,14 @@ impl Render for TableView {
                 .inset_0(),
             );
         crate::icons::spin_scope(cx.entity_id(), content).into_any_element()
+    }
+}
+
+/// The hover card's row for the processes outside Chasm it doesn't list.
+fn outside_count(n: usize) -> String {
+    match n {
+        1 => "1 process outside Chasm".to_owned(),
+        n => format!("{n} processes outside Chasm"),
     }
 }
 

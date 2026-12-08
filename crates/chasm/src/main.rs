@@ -517,6 +517,9 @@ fn jobs_lines(s: &chasm_protocol::JobsSnapshot) -> String {
         if j.dismissed {
             let _ = write!(out, " dismissed=true");
         }
+        if j.owner == (chasm_protocol::JobOwner::Stray {}) && j.notable() {
+            let _ = write!(out, " notable=true");
+        }
         if !j.ports.is_empty() {
             let ports: Vec<String> = (j.ports.iter())
                 .map(|p| {

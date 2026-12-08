@@ -79,6 +79,7 @@ pub struct Config {
     pub terminal: Terminal,
     pub worktree: Worktree,
     pub ui: Ui,
+    pub sidebar: Sidebar,
     pub agents: Agents,
     pub power: Power,
     pub history: History,
@@ -222,6 +223,47 @@ pub struct Ui {
     /// scale with it too, from `terminal.font_size` at 14. ⌘= and ⌘-
     /// change the size from this, and ⌘0 goes back to it. Default 14.
     pub text_size: u8,
+}
+
+/// `sidebar`: what the app's sidebar lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sidebar {
+    /// `sidebar.outside_processes`: which processes chasm didn't start,
+    /// found working in a worktree, get a line in its card. A process and
+    /// what it started are one, named by the process, or by what it runs
+    /// if it is a shell. tmux, interactive shells such as a tmux pane's
+    /// or a terminal tab's (what they run counts on its own) and
+    /// workmux's own helpers are never among them. The worktree's hover
+    /// card counts those without a line, and the Processes popover and
+    /// Stop process… list them all. Those in a removed worktree get a
+    /// line unless it is `none`. Default `notable`.
+    pub outside_processes: OutsideProcesses,
+}
+
+/// The values of `sidebar.outside_processes`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OutsideProcesses {
+    /// `notable`: those listening on a port or running away.
+    #[default]
+    Notable,
+    /// `all`: every one.
+    All,
+    /// `none`: none.
+    None,
+}
+
+impl OutsideProcesses {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Notable => "notable",
+            Self::All => "all",
+            Self::None => "none",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// `agents`: how new sessions' agents start, and what chasmd does with
@@ -372,6 +414,7 @@ impl Default for Config {
             ui: Ui {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
             },
+            sidebar: Sidebar::default(),
             agents: Agents::default(),
             power: Power::default(),
             history: History::default(),
@@ -806,6 +849,21 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.titles.model.clone()),
+        default: "",
+    },
+    Key {
+        path: "sidebar.outside_processes",
+        set: |c, n, _| {
+            let text = scalar(n, "notable, all or none")?;
+            c.sidebar.outside_processes = match text.trim() {
+                "notable" => OutsideProcesses::Notable,
+                "all" => OutsideProcesses::All,
+                "none" => OutsideProcesses::None,
+                _ => return Err(format!("expected notable, all or none, not {text:?}")),
+            };
+            Ok(())
+        },
+        get: |c| Some(c.sidebar.outside_processes.as_str().to_owned()),
         default: "",
     },
     Key {

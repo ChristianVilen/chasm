@@ -78,7 +78,7 @@ impl Shell {
         let chips = jobs.as_ref().map(|s| Chips::of(s, now)).unwrap_or_default();
         let ports = jobs.as_deref().map(Ports::of).unwrap_or_default();
         let strays = (jobs.as_ref())
-            .map(|s| Strays::of(s, now))
+            .map(|s| Strays::of(s, now, self.outside_processes))
             .unwrap_or_default();
         cx.set_global(Latest {
             jobs: jobs.clone(),
@@ -491,6 +491,7 @@ impl Shell {
                 model: &self.model,
                 stop: None,
                 links: false,
+                listed: Some(self.outside_processes),
             })
         {
             out.push(

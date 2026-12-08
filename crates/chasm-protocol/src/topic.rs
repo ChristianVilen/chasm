@@ -119,6 +119,13 @@ pub struct AppConfig {
     /// before chasm stops its process; `None` when it never does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop_secs: Option<u64>,
+    /// `sidebar.outside_processes`, which processes outside chasm get a
+    /// line in the sidebar.
+    #[serde(
+        default,
+        skip_serializing_if = "chasm_config::OutsideProcesses::is_default"
+    )]
+    pub outside_processes: chasm_config::OutsideProcesses,
     /// The file's problems as of its last reading, for the app to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<chasm_config::Diagnostic>,

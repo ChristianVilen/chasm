@@ -7,8 +7,9 @@
 //! descendant in another session leads, with everything below it, one
 //! `command`. Under a shell, the terminal's foreground group is the
 //! `foreground` job, another group a background `command`, and the rest
-//! the `shell`. A stray is found by its working directory; those of one
-//! process group in one worktree are one job, with their descendants.
+//! the `shell`. A stray is found by its working directory; a process tree
+//! working in one worktree is one job, with the trees whose tops share its
+//! process group.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -92,6 +93,9 @@ pub(crate) struct Grouped {
     pub role: JobRole,
     /// The process naming the job.
     pub anchor: i32,
+    /// The process whose command names it, if not the anchor: what a
+    /// stray's shell runs.
+    pub names: Option<i32>,
     /// Its live processes, the anchor first if live, then by pid.
     pub members: Vec<i32>,
 }
@@ -127,6 +131,7 @@ pub(crate) fn group(
             worktree: root.worktree.clone(),
             role,
             anchor,
+            names: None,
             members,
         };
         if root.shell {
@@ -228,6 +233,9 @@ fn order(table: &Table, job: &mut Grouped) {
         .retain(|&pid| table.get(pid).is_some_and(|p| !p.zombie));
     job.members.sort_unstable();
     job.members.dedup();
+    if job.names.is_some_and(|n| !job.members.contains(&n)) {
+        job.names = None;
+    }
     if !job.members.contains(&job.anchor) {
         let pgid = table.get(job.anchor).map_or(job.anchor, |p| p.pgid);
         job.anchor = leader(table, pgid, &job.members);
@@ -239,39 +247,72 @@ fn order(table: &Table, job: &mut Grouped) {
 }
 
 /// The strays among `seeds`, each a process found working in worktree
-/// `worktrees[i]`: one job per worktree and process group, with the
-/// descendants of its seeds no other job holds.
+/// `worktrees[i]`: one job per process tree, named by its top and the
+/// trees led by others of the top's process group joined to it. A tree's
+/// top is the eldest ancestor working in the same worktree; it holds the
+/// descendants no other job holds, short of those working in another
+/// worktree. A job whose top is a shell is named by what the shell runs.
 pub(crate) fn strays(
     table: &Table,
     claimed: &HashSet<i32>,
     seeds: &[(i32, usize)],
     worktrees: &[WorktreeRef],
 ) -> Vec<Grouped> {
-    let mut groups: BTreeMap<(usize, i32), Vec<i32>> = BTreeMap::new();
-    let mut taken: HashSet<i32> = claimed.clone();
-    let seeded: HashSet<i32> = seeds.iter().map(|&(pid, _)| pid).collect();
-    for &(pid, wt) in seeds {
-        let Some(p) = table.get(pid) else { continue };
-        if taken.contains(&pid) || p.zombie {
+    let seeded: HashMap<i32, usize> = seeds
+        .iter()
+        .copied()
+        .filter(|(pid, _)| !claimed.contains(pid))
+        .collect();
+    let mut found: HashSet<(usize, i32)> = HashSet::new();
+    for (&pid, &wt) in &seeded {
+        if table.get(pid).is_none_or(|p| p.zombie) {
             continue;
         }
-        let members = groups.entry((wt, p.pgid)).or_default();
-        // A seeded descendant leads its own directory's group, with what
-        // is below it.
-        for d in table.tree_until(pid, |d| seeded.contains(&d) || taken.contains(&d)) {
+        let mut top = pid;
+        let mut seen = HashSet::from([pid]);
+        while let Some(parent) = table.get(top).map(|p| p.ppid)
+            && seeded.get(&parent) == Some(&wt)
+            && table.get(parent).is_some_and(|p| !p.zombie)
+            && seen.insert(parent)
+        {
+            top = parent;
+        }
+        found.insert((wt, top));
+    }
+    // Elder tops first, so a top below another's tree is taken by it.
+    let mut tops: Vec<(usize, i32)> = found.iter().copied().collect();
+    tops.sort_by_key(|&(_, pid)| (table.get(pid).map_or(u64::MAX, |p| p.start_us), pid));
+    let mut groups: BTreeMap<(usize, i32), Vec<i32>> = BTreeMap::new();
+    let mut taken: HashSet<i32> = claimed.clone();
+    for (wt, top) in tops {
+        if taken.contains(&top) {
+            continue;
+        }
+        // A pipeline's commands are one job, led by its group's leader.
+        let pgid = table.get(top).map_or(top, |p| p.pgid);
+        let lead = if found.contains(&(wt, pgid)) {
+            pgid
+        } else {
+            top
+        };
+        let elsewhere = |d: i32| seeded.get(&d).is_some_and(|&w| w != wt);
+        let tree = table.tree_until(top, |d| elsewhere(d) || taken.contains(&d));
+        let members = groups.entry((wt, lead)).or_default();
+        for d in tree {
             if taken.insert(d) {
                 members.push(d);
             }
         }
     }
     let mut out = Vec::new();
-    for ((wt, pgid), members) in groups {
-        let anchor = leader(table, pgid, &members);
+    for ((wt, lead), members) in groups {
+        let names = runs(table, lead, &members);
         let mut job = Grouped {
             owner: JobOwner::Stray {},
             worktree: worktrees.get(wt).cloned(),
             role: JobRole::Stray {},
-            anchor,
+            anchor: lead,
+            names: (names != lead).then_some(names),
             members,
         };
         order(table, &mut job);
@@ -280,6 +321,66 @@ pub(crate) fn strays(
         }
     }
     out
+}
+
+/// What names a tree topped by `top`: below a shell, what it runs in the
+/// foreground, else the eldest it started, down to a process that is no
+/// shell or starts nothing.
+fn runs(table: &Table, top: i32, members: &[i32]) -> i32 {
+    let members: HashSet<i32> = members.iter().copied().collect();
+    let mut at = top;
+    let mut seen = HashSet::from([top]);
+    while let Some(p) = table.get(at).filter(|p| is_shell(&p.name)) {
+        let next = (table.children(at).iter())
+            .map(|&c| &table.procs[c])
+            .filter(|c| !c.zombie && members.contains(&c.pid))
+            .min_by_key(|c| (c.pgid != p.tpgid, c.start_us))
+            .map(|c| c.pid);
+        match next {
+            Some(next) if seen.insert(next) => at = next,
+            _ => break,
+        }
+    }
+    at
+}
+
+/// What of a process tree is never a stray.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Never {
+    /// The process; what it runs is looked at on its own.
+    Itself,
+    /// The process and everything below it.
+    Tree,
+}
+
+/// Whether a process is never a stray, whatever its directory, by the
+/// arguments `args` reads, if it needs them: tmux, and an interactive
+/// shell, such as a tmux pane's or a terminal tab's, whose jobs are looked
+/// at on their own, and its prompt's workers; or one of workmux's
+/// internal commands, with what it runs.
+pub(crate) fn never_stray(p: &Proc, args: impl FnOnce() -> Option<Vec<String>>) -> Option<Never> {
+    if p.name == "tmux" {
+        return Some(Never::Itself);
+    }
+    if !is_shell(&p.name) && p.name != "workmux" {
+        return None;
+    }
+    let args = args()?;
+    if is_shell(&p.name) {
+        return interactive(&args).then_some(Never::Itself);
+    }
+    let internal = args.iter().skip(1).find(|a| !a.starts_with('-'));
+    internal
+        .is_some_and(|a| a.starts_with('_'))
+        .then_some(Never::Tree)
+}
+
+/// Whether a shell's arguments start it to read commands from the user:
+/// options alone, none of them `-c`.
+fn interactive(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .all(|a| a.starts_with('-') && !is_c_flag(a) && a != "-")
 }
 
 /// The seeds and worktrees for [`strays`] from processes found working in
@@ -628,6 +729,125 @@ mod tests {
             ]
         );
         assert_eq!(jobs[1].worktree, Some(docs));
+    }
+
+    fn named(mut p: Proc, name: &str) -> Proc {
+        p.name = name.to_owned();
+        p
+    }
+
+    #[test]
+    fn tmux_interactive_shells_and_workmux_helpers_are_never_strays() {
+        let never =
+            |name: &str, a: &[&str]| never_stray(&named(p(10, 1, 10), name), || Some(args(a)));
+        assert_eq!(never("tmux", &["tmux", "-L", "x"]), Some(Never::Itself));
+        // A pane's or a terminal tab's shell, and its prompt's workers.
+        assert_eq!(never("zsh", &["-zsh"]), Some(Never::Itself));
+        assert_eq!(never("zsh", &["zsh", "-l"]), Some(Never::Itself));
+        assert_eq!(
+            never("bash", &["/bin/bash", "--login", "-i"]),
+            Some(Never::Itself)
+        );
+        // A shell running a script or a command is looked at.
+        assert_eq!(never("zsh", &["zsh", "-lc", "npm run dev"]), None);
+        assert_eq!(never("bash", &["bash", "build.sh"]), None);
+        assert_eq!(never("sh", &["sh", "-"]), None);
+        assert_eq!(
+            never("workmux", &["workmux", "_sidebar-run"]),
+            Some(Never::Tree)
+        );
+        assert_eq!(
+            never("workmux", &["workmux", "--quiet", "_x"]),
+            Some(Never::Tree)
+        );
+        assert_eq!(never("workmux", &["workmux", "add", "x"]), None);
+        assert_eq!(
+            never("claude", &["claude", "--dangerously-skip-permissions"]),
+            None
+        );
+        // Unreadable arguments: looked at.
+        assert_eq!(never_stray(&named(p(10, 1, 10), "zsh"), || None), None);
+    }
+
+    #[test]
+    fn an_agent_and_its_servers_are_one_stray_named_by_the_agent() {
+        // A pane's claude (its shell never a seed), its MCP servers in
+        // groups of their own, one of them working elsewhere; and an idle
+        // shell's background server, alone.
+        let table = Table::new(vec![
+            named(p(10, 1, 10), "tmux"),
+            named(p(11, 10, 11), "zsh"),
+            named(p(12, 11, 12), "claude"),
+            named(p(13, 12, 13), "node"),
+            named(p(14, 13, 13), "node"),
+            named(p(15, 12, 15), "uv"),
+            named(p(20, 10, 20), "zsh"),
+            named(p(21, 20, 21), "node"),
+        ]);
+        let seeds = [(12, 0), (13, 0), (14, 0), (21, 0)];
+        let jobs = strays(&table, &HashSet::new(), &seeds, &[wt("/code/web")]);
+        assert_eq!(
+            summary(&jobs),
+            vec![
+                (JobRole::Stray {}, 12, vec![12, 13, 14, 15]),
+                (JobRole::Stray {}, 21, vec![21]),
+            ]
+        );
+        assert_eq!(jobs[0].names, None);
+    }
+
+    #[test]
+    fn a_shell_s_stray_is_named_by_what_it_runs() {
+        // `zsh -c 'cd …; npm run dev'` starts npm in its own group, which
+        // starts node; the shell's other child is older but in the
+        // background. The shell stays the job's anchor.
+        let mut sh = named(p(30, 1, 30), "zsh");
+        sh.tpgid = 32;
+        let mut old = named(p(31, 30, 31), "sleep");
+        old.start_us = 1;
+        let table = Table::new(vec![
+            sh,
+            old,
+            named(p(32, 30, 32), "npm"),
+            named(p(33, 32, 32), "node"),
+            named(p(40, 1, 40), "zsh"),
+        ]);
+        let seeds = [(30, 0), (32, 0), (33, 0), (40, 0)];
+        let jobs = strays(&table, &HashSet::new(), &seeds, &[wt("/code/web")]);
+        assert_eq!(
+            summary(&jobs),
+            vec![
+                (JobRole::Stray {}, 30, vec![30, 31, 32, 33]),
+                (JobRole::Stray {}, 40, vec![40]),
+            ]
+        );
+        assert_eq!(jobs[0].names, Some(32));
+        // A shell running nothing names itself.
+        assert_eq!(jobs[1].names, None);
+    }
+
+    #[test]
+    fn a_pipeline_is_one_stray_and_strangers_sharing_a_group_are_not() {
+        // A pane's `make | tee` (its shell never a seed); and two servers
+        // an editor elsewhere started in its own group.
+        let table = Table::new(vec![
+            named(p(11, 1, 11), "zsh"),
+            named(p(12, 11, 12), "make"),
+            named(p(13, 11, 12), "tee"),
+            named(p(20, 1, 20), "editor"),
+            named(p(21, 20, 20), "lsp"),
+            named(p(22, 20, 20), "watcher"),
+        ]);
+        let seeds = [(12, 0), (13, 0), (21, 0), (22, 0)];
+        let jobs = strays(&table, &HashSet::new(), &seeds, &[wt("/code/web")]);
+        assert_eq!(
+            summary(&jobs),
+            vec![
+                (JobRole::Stray {}, 12, vec![12, 13]),
+                (JobRole::Stray {}, 21, vec![21]),
+                (JobRole::Stray {}, 22, vec![22]),
+            ]
+        );
     }
 
     fn args(a: &[&str]) -> Vec<String> {

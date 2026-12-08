@@ -870,6 +870,26 @@ fn idle_stop_auto_continue_and_keep_awake_are_on_by_default() {
 }
 
 #[test]
+fn the_sidebar_lists_notable_outside_processes_by_default() {
+    use crate::OutsideProcesses;
+    let c = Config::default();
+    assert_eq!(c.sidebar.outside_processes, OutsideProcesses::Notable);
+    for (text, want) in [
+        ("all", OutsideProcesses::All),
+        ("none", OutsideProcesses::None),
+        ("notable", OutsideProcesses::Notable),
+    ] {
+        let c = config(&format!("sidebar: {{ outside_processes: {text} }}\n"));
+        assert_eq!(c.sidebar.outside_processes, want);
+    }
+    let parsed = parse("sidebar: { outside_processes: some }\n");
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:1: sidebar.outside_processes: expected notable, all or none, not \"some\""]
+    );
+}
+
+#[test]
 fn hidden_sources_default_to_consult_llm_and_read_both_harness_forms() {
     let home = Path::new(HOME);
     let none = |_: &str| None;
