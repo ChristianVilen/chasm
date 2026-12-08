@@ -137,6 +137,9 @@ impl Seen {
 #[derive(Debug)]
 pub(crate) struct Pending {
     goal: Goal,
+    /// Steps pressed since, `older` or not, taken in order from where
+    /// `goal` lands.
+    then: Vec<bool>,
     /// The screen when it was asked.
     at: Option<Seen>,
     /// Its answer, numbered for a screen still to come.
@@ -151,7 +154,7 @@ enum Settle {
     /// Highlight these and show the match, if any.
     Show(Hits, Option<FindMatch>),
     /// Ask again, to land as the goal says.
-    Ask(Goal),
+    Ask(Goal, Vec<bool>),
 }
 
 /// Query IDs, unique across every bar, so an answer to a closed bar's
@@ -215,16 +218,25 @@ impl Search {
                 return if now_gen == pending.at.and_then(|s| s.history_gen) {
                     Settle::Wait
                 } else {
-                    Settle::Ask(pending.goal)
+                    Settle::Ask(pending.goal, pending.then.clone())
                 };
             }
-            let Pending { goal, at, held } = self.pending.take().expect("pending");
+            let Pending {
+                goal,
+                then,
+                at,
+                held,
+            } = self.pending.take().expect("pending");
             let found = held.expect("held");
             self.error = found.error.map(Into::into);
             self.truncated = found.truncated;
             let same = |s: Option<Seen>| s.map(Seen::frame);
             self.answered_at = (same(at) == same(now)).then(|| same(now)).flatten();
-            let (active, show) = pick(&found.matches, goal);
+            let (mut active, mut show) = pick(&found.matches, goal);
+            for older in then {
+                let from = active.map(|i| start(&found.matches[i]));
+                (active, show) = pick(&found.matches, Goal::Step { older, from });
+            }
             let shown = active.filter(|_| show).map(|i| found.matches[i]);
             let hits = Hits {
                 history_gen: found.history_gen,
@@ -236,7 +248,7 @@ impl Search {
         }
         match &self.hits {
             Some(hits) if now_gen.is_some() && Some(hits.history_gen) != now_gen => {
-                Settle::Ask(Goal::Keep { from: self.from() })
+                Settle::Ask(Goal::Keep { from: self.from() }, Vec::new())
             }
             _ => Settle::Wait,
         }
@@ -244,10 +256,13 @@ impl Search {
 
     /// What to ask for once attached again: whatever was on its way when
     /// the connection went, else the matches, numbered anew.
-    fn reattached(&self) -> Option<Goal> {
+    fn reattached(&self) -> Option<(Goal, Vec<bool>)> {
         match &self.pending {
-            Some(p) => Some(p.goal),
-            None => self.hits.as_ref().map(|_| Goal::Keep { from: self.from() }),
+            Some(p) => Some((p.goal, p.then.clone())),
+            None => self
+                .hits
+                .as_ref()
+                .map(|_| (Goal::Keep { from: self.from() }, Vec::new())),
         }
     }
 
@@ -282,7 +297,14 @@ impl FindBar {
 
     /// Asks `viewer` for the query's matches, to land as `goal` says. An
     /// empty query clears them. Returns the highlights to show now.
-    fn ask(&mut self, goal: Goal, at: Option<Seen>, viewer: &Viewer, cx: &App) -> Option<Hits> {
+    fn ask(
+        &mut self,
+        goal: Goal,
+        then: Vec<bool>,
+        at: Option<Seen>,
+        viewer: &Viewer,
+        cx: &App,
+    ) -> Option<Hits> {
         let query = self.editor.read(cx).text().to_owned();
         self.error = None;
         self.pending = None;
@@ -303,6 +325,7 @@ impl FindBar {
         };
         let pending = Some(Pending {
             goal,
+            then,
             at,
             held: None,
         });
@@ -359,15 +382,15 @@ impl TerminalPane {
     /// The query changed: asks for its matches from the view's bottom.
     fn find_edited(&mut self, cx: &mut Context<Self>) {
         let bottom = self.view.read(cx).bottom_line();
-        self.ask_find(Goal::Start { bottom }, cx);
+        self.ask_find(Goal::Start { bottom }, Vec::new(), cx);
     }
 
-    fn ask_find(&mut self, goal: Goal, cx: &mut Context<Self>) {
+    fn ask_find(&mut self, goal: Goal, then: Vec<bool>, cx: &mut Context<Self>) {
         let seen = self.seen(cx);
         let Some(bar) = &mut self.find else {
             return;
         };
-        let hits = bar.ask(goal, seen, &self.viewer, cx);
+        let hits = bar.ask(goal, then, seen, &self.viewer, cx);
         self.view.update(cx, |view, cx| view.set_hits(hits, cx));
         cx.notify();
     }
@@ -377,12 +400,12 @@ impl TerminalPane {
         let Some(bar) = &mut self.find else {
             return;
         };
-        let from = bar.from();
         // Steps while an answer is on its way go from where it lands.
         if let Some(pending) = &mut bar.pending {
-            pending.goal = Goal::Step { older, from };
+            pending.then.push(older);
             return;
         }
+        let from = bar.from();
         let current = bar.answered_at.is_some() && bar.answered_at == now;
         match &mut bar.hits {
             Some(hits) if current => {
@@ -398,7 +421,7 @@ impl TerminalPane {
                 });
                 cx.notify();
             }
-            _ => self.ask_find(Goal::Step { older, from }, cx),
+            _ => self.ask_find(Goal::Step { older, from }, Vec::new(), cx),
         }
     }
 
@@ -446,12 +469,12 @@ impl TerminalPane {
         let Some(bar) = &mut self.find else {
             return;
         };
-        if reattached && let Some(goal) = bar.reattached() {
-            return self.ask_find(goal, cx);
+        if reattached && let Some((goal, then)) = bar.reattached() {
+            return self.ask_find(goal, then, cx);
         }
         match bar.settle(found, now) {
             Settle::Wait => {}
-            Settle::Ask(goal) => self.ask_find(goal, cx),
+            Settle::Ask(goal, then) => self.ask_find(goal, then, cx),
             Settle::Show(hits, shown) => {
                 self.view.update(cx, |view, cx| {
                     view.set_hits(Some(hits), cx);
@@ -660,6 +683,7 @@ mod tests {
             asked: 7,
             pending: Some(Pending {
                 goal,
+                then: Vec::new(),
                 at,
                 held: None,
             }),
@@ -709,7 +733,7 @@ mod tests {
         let mut search = asked(goal, seen(1, 1));
         assert_eq!(
             search.settle(found(7, 1, vec![m(5, 0)]), seen(2, 2)),
-            Settle::Ask(goal)
+            Settle::Ask(goal, Vec::new())
         );
         // Matches the screen has been numbered anew under are kept, asked
         // for again once.
@@ -723,9 +747,25 @@ mod tests {
         };
         let keep = Goal::Keep { from: Some((5, 0)) };
         assert_eq!(search.settle(None, seen(1, 1)), Settle::Wait);
-        assert_eq!(search.settle(None, seen(2, 2)), Settle::Ask(keep));
-        assert_eq!(search.reattached(), Some(keep));
-        assert_eq!(asked(goal, None).reattached(), Some(goal));
+        assert_eq!(
+            search.settle(None, seen(2, 2)),
+            Settle::Ask(keep, Vec::new())
+        );
+        assert_eq!(search.reattached(), Some((keep, Vec::new())));
+        assert_eq!(asked(goal, None).reattached(), Some((goal, Vec::new())));
+    }
+
+    #[test]
+    fn steps_pressed_while_waiting_go_in_turn_from_where_the_answer_lands() {
+        let ms = vec![m(5, 0), m(5, 9), m(40, 2), m(90, 0)];
+        let mut search = asked(Goal::Start { bottom: 50 }, seen(1, 1));
+        // Two older steps and one newer: from the match at line 40, to
+        // (5, 9), to (5, 0), and back to (5, 9).
+        search.pending.as_mut().unwrap().then = vec![true, true, false];
+        let Settle::Show(hits, shown) = search.settle(found(7, 1, ms), seen(1, 1)) else {
+            panic!()
+        };
+        assert_eq!((hits.active, shown), (Some(1), Some(m(5, 9))));
     }
 
     #[test]
