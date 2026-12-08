@@ -40,6 +40,8 @@ use chasm_protocol::{
 };
 use rusqlite::{Connection, OpenFlags};
 
+use crate::profile::Profile;
+
 /// How often the indexer looks for changed transcripts.
 const INTERVAL: Duration = Duration::from_secs(5);
 /// Threads reading transcripts while indexing.
@@ -57,7 +59,11 @@ fn no_fork(harness: chasm_model::Harness) -> Option<String> {
     if crate::harness::driver(harness).is_err() {
         return Some(format!("chasm doesn't run {name} sessions yet"));
     }
-    match crate::harness::startable(harness) {
+    let profile = match Profile::default_of(&crate::profile::current_config()) {
+        Ok(profile) => profile,
+        Err(reason) => return Some(reason),
+    };
+    match crate::harness::startable(harness, &profile) {
         Err(unavailable) => Some(unavailable.reason),
         Ok(driver) if !driver.forks_whole() => Some(format!("{name} sessions can't be forked")),
         Ok(_) => None,

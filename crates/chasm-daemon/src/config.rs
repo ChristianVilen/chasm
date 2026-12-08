@@ -190,6 +190,7 @@ impl Settings {
                 .map_or_else(|| current.config.clone(), Arc::new),
             diagnostics: parsed.diagnostics,
         };
+        crate::profile::note_config(&next.config);
         if next == *current {
             return false;
         }

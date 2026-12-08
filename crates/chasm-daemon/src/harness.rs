@@ -29,6 +29,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::Shared;
+use crate::profile::Profile;
 use crate::resume::Check;
 use crate::source::RunSource;
 use std::sync::Arc;
@@ -487,24 +488,27 @@ pub(crate) fn driver(harness: Harness) -> Result<&'static dyn HarnessDriver, Una
 }
 
 /// The driver of `harness`, if a new session of it can run on this
-/// machine: its agent is installed, say.
-pub(crate) fn startable(harness: Harness) -> Result<&'static dyn HarnessDriver, Unavailable> {
+/// machine in `profile`: its agent is installed, say, and the profile
+/// has what it needs.
+pub(crate) fn startable(
+    harness: Harness,
+    profile: &Profile,
+) -> Result<&'static dyn HarnessDriver, Unavailable> {
     let driver = driver(harness)?;
-    let env = crate::launch::child_env(
-        crate::launch::DEFAULT_PROFILE,
-        None,
-        std::env::vars_os(),
-        |k| driver.inherits(k),
-    )
-    .map_err(|reason| Unavailable { harness, reason })?;
+    if let Some(reason) = profile.unavailable(harness) {
+        return Err(Unavailable { harness, reason });
+    }
+    let env = crate::launch::child_env(profile, None, std::env::vars_os(), |k| driver.inherits(k))
+        .map_err(|reason| Unavailable { harness, reason })?;
     match driver.unavailable(&env) {
         None => Ok(driver),
         Some(reason) => Err(Unavailable { harness, reason }),
     }
 }
 
-/// Whether chasmd can start `harness`'s agents, for clients to say.
-pub(crate) fn availability(harness: Harness) -> Availability {
+/// Whether chasmd can start `harness`'s agents in `profile`, for clients
+/// to say.
+pub(crate) fn availability(harness: Harness, profile: &Profile) -> Availability {
     if driver(harness).is_err() {
         return Availability::NotBuilt {};
     }
@@ -513,20 +517,24 @@ pub(crate) fn availability(harness: Harness) -> Availability {
     {
         return demo;
     }
-    match startable(harness) {
+    match startable(harness, profile) {
         Ok(_) => Availability::Ready {},
         Err(_) => Availability::Missing {},
     }
 }
 
 /// The driver of the harness `session` runs, if chasmd can start its
-/// agents now.
+/// agents now, with the session's profile, which they start in.
 pub(crate) fn session_launcher(
     db: &Connection,
+    config: &chasm_config::Config,
     session: &str,
-) -> Result<&'static dyn HarnessDriver, String> {
+) -> Result<(&'static dyn HarnessDriver, Profile), String> {
     let harness = session_harness(db, session).map_err(|e| e.to_string())?;
-    startable(harness).map_err(|e| format!("session {session}: {e}"))
+    let profile = crate::profile::of_session(db, config, session)
+        .map_err(|e| format!("session {session}: {e}"))?;
+    let driver = startable(harness, &profile).map_err(|e| format!("session {session}: {e}"))?;
+    Ok((driver, profile))
 }
 
 /// The harness `session` runs. A session without a row, which chasmd

@@ -276,7 +276,9 @@ pub(crate) fn target(
     if !known {
         return Err(Rejection::NotFound {});
     }
-    let driver = crate::harness::session_launcher(&shared.db(), &id).map_err(internal)?;
+    let (driver, _) =
+        crate::harness::session_launcher(&shared.db(), &shared.settings.config(), &id)
+            .map_err(internal)?;
     let live = shared.engine().live(&id).map_err(internal)?;
     let items = crate::fork::timeline(shared, &id)?;
     let at = items

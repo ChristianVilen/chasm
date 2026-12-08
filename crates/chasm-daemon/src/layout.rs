@@ -445,10 +445,11 @@ pub(crate) fn resolve_target(
 /// A resource a `Place` creates, as [`prepare`] made it ready.
 pub(crate) enum Fresh {
     /// A session [`allocate`](crate::command::allocate)d, with its
-    /// canonical working directory, the harness it runs, whether its
+    /// canonical working directory, its profile, the harness it runs, whether its
     /// agent asks before it runs a tool and the mode it starts in.
     Agent(
         SessionId,
+        String,
         String,
         Harness,
         bool,
@@ -547,12 +548,18 @@ pub(crate) fn prepare(
         None => None,
     };
     Ok(Some(if let Some((harness, ask)) = agent {
-        if let Err(unavailable) = crate::harness::startable(harness) {
+        let profile = match crate::profile::for_new(shared, Path::new(&dir)) {
+            Ok(profile) => profile,
+            Err(reason) => {
+                return Ok(Some(Err(Rejection::HarnessUnavailable { harness, reason })));
+            }
+        };
+        if let Err(unavailable) = crate::harness::startable(harness, &profile) {
             return Ok(Some(Err(unavailable.into())));
         }
         let mode = crate::command::default_mode(shared, harness);
-        crate::command::allocate(shared, &dir)
-            .map(|(session, cwd)| Fresh::Agent(session, cwd, harness, ask, mode))
+        crate::command::allocate(shared, &dir, &profile)
+            .map(|(session, cwd, profile)| Fresh::Agent(session, cwd, profile, harness, ask, mode))
     } else {
         Ok(Fresh::Terminal(dir, command, remain))
     }))
@@ -791,8 +798,16 @@ fn create(
     Ok(Ok(
         match fresh.expect("a resolved worktree's resource is prepared") {
             Err(reason) => return Ok(Err(reason)),
-            Ok(Fresh::Agent(session, cwd, harness, ask_approvals, mode)) => {
-                crate::command::insert_session(tx, session, &cwd, harness, ask_approvals, now)?;
+            Ok(Fresh::Agent(session, cwd, profile, harness, ask_approvals, mode)) => {
+                crate::command::insert_session(
+                    tx,
+                    session,
+                    &profile,
+                    &cwd,
+                    harness,
+                    ask_approvals,
+                    now,
+                )?;
                 crate::discard::mark(tx, session)?;
                 crate::command::start_mode(tx, session, harness, ask_approvals, mode)?;
                 (Binding::Agent { session }, Placed::Agent { session })
@@ -1605,8 +1620,16 @@ mod tests {
         );
         crate::seal::record_failed(&conn, &exited.to_string(), "1", "gone", 0).unwrap();
         let session = SessionId(ulid::Ulid::generate());
-        crate::command::insert_session(&conn, session, "/w", chasm_model::Harness::Claude, false, 0)
-            .unwrap();
+        crate::command::insert_session(
+            &conn,
+            session,
+            "default",
+            "/w",
+            chasm_model::Harness::Claude,
+            false,
+            0,
+        )
+        .unwrap();
         let mut effects = Vec::new();
         let act = |action: LayoutAction, effects: &mut Vec<terminal::Effect>| {
             let discarded = &mut Vec::new();

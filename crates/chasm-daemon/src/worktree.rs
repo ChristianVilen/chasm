@@ -62,7 +62,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::command::{self, allocate, internal, rejected};
-use crate::launch::{DEFAULT_PROFILE, child_env, shell_inherits};
+use crate::launch::{child_env, shell_inherits};
+use crate::profile::Profile;
 use crate::publish::catalog::{Load, Loaded};
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
@@ -701,7 +702,9 @@ fn plan(
         ));
     };
     let fail = |message: String| store_rejection(shared, action_id, hash, plan_failure(message));
-    let tools = tools().map_err(fail)?;
+    let tools = crate::profile::of_project(shared, project_id)
+        .and_then(|profile| tools_for(&profile))
+        .map_err(fail)?;
     let mut request = Request::default();
     let plan = match action {
         Action::CreateWorktree {
@@ -717,9 +720,15 @@ fn plan(
             let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
             // Only a worktree with an agent needs its harness to start.
             if *agent || prompt.is_some() {
-                let driver = crate::harness::startable(*harness).map_err(|unavailable| {
-                    store_rejection(shared, action_id, hash, rejected(unavailable.into()))
-                })?;
+                let driver = crate::profile::of_project(shared, project_id)
+                    .map_err(|reason| Rejection::HarnessUnavailable {
+                        harness: *harness,
+                        reason,
+                    })
+                    .and_then(|profile| {
+                        crate::harness::startable(*harness, &profile).map_err(Rejection::from)
+                    })
+                    .map_err(|reason| store_rejection(shared, action_id, hash, rejected(reason)))?;
                 if let Some(text) = &prompt
                     && !crate::harness::prompt_fits(
                         driver,
@@ -1303,12 +1312,28 @@ pub(crate) fn pending(db: &Connection, action_id: ActionId) -> rusqlite::Result<
     .optional()
 }
 
-/// git and worktree hooks as chasmd runs them, with a child's environment
-/// and `XDG_CONFIG_HOME`, where the global workmux configuration may be.
+/// git as chasmd runs it for itself: [`tools_for`] the implicit profile,
+/// or, once profiles are configured, with no profile's accounts or
+/// credentials, as git needs none.
 pub(crate) fn tools() -> Result<Tools, String> {
-    let env = child_env(DEFAULT_PROFILE, None, std::env::vars_os(), shell_inherits)?;
+    let bare = crate::profile::configured_now();
+    tools_with(&Profile::implicit(), bare)
+}
+
+/// git, `gh` and worktree hooks as chasmd runs them for a project of
+/// `profile`, with its child's environment and `XDG_CONFIG_HOME`, where
+/// the global workmux configuration may be.
+pub(crate) fn tools_for(profile: &Profile) -> Result<Tools, String> {
+    tools_with(profile, false)
+}
+
+fn tools_with(profile: &Profile, bare: bool) -> Result<Tools, String> {
+    let env = child_env(profile, None, std::env::vars_os(), |key| {
+        !bare && shell_inherits(key)
+    })?;
+    let own = env.contains_key(XDG_CONFIG_HOME);
     let mut env: Vec<_> = env.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
-    if let Some(dir) = std::env::var_os(XDG_CONFIG_HOME) {
+    if let Some(dir) = std::env::var_os(XDG_CONFIG_HOME).filter(|_| !own) {
         env.push((XDG_CONFIG_HOME.into(), dir));
     }
     Ok(Tools {
@@ -1348,7 +1373,8 @@ fn run(
     progress: &Arc<Progress>,
     namer: Option<Namer>,
 ) {
-    let outcome = match tools() {
+    let outcome = match crate::profile::of_project(shared, &op.project).and_then(|p| tools_for(&p))
+    {
         Ok(tools) => steps(shared, op, &tools, stop, progress, namer),
         Err(e) => Outcome::Failed {
             step: op.from,
@@ -1961,13 +1987,16 @@ fn reopen(
 ) -> ActResult {
     let path_text = path.to_string_lossy().into_owned();
     let made = match prompt {
-        Some(_) => match allocate(shared, &working_dir.to_string_lossy()) {
+        Some(_) => match crate::profile::for_new(shared, working_dir)
+            .map_err(|reason| Rejection::HarnessUnavailable { harness, reason })
+            .and_then(|profile| allocate(shared, &working_dir.to_string_lossy(), &profile))
+        {
             Ok(made) => Some(made),
             Err(reason) => return store_rejection(shared, action_id, hash, rejected(reason)),
         },
         None => None,
     };
-    let owner = made.as_ref().and_then(|(_, cwd)| {
+    let owner = made.as_ref().and_then(|(_, cwd, _)| {
         crate::layout::owner_of_dir(shared, Path::new(cwd)).unwrap_or_else(|e| {
             eprintln!("chasmd: no tab for the session in {cwd}: {e}");
             None
@@ -1981,8 +2010,9 @@ fn reopen(
             .map_err(internal)?;
         decided(&tx, shared, action_id, hash)?;
         let now = now_ms();
-        if let (Some((session, cwd)), Some((text, from))) = (&made, prompt) {
-            command::insert_session(&tx, *session, cwd, harness, false, now).map_err(internal)?;
+        if let (Some((session, cwd, profile)), Some((text, from))) = (&made, prompt) {
+            command::insert_session(&tx, *session, profile, cwd, harness, false, now)
+                .map_err(internal)?;
             command::start_mode(&tx, *session, harness, false, mode).map_err(internal)?;
             if let Some(owner) = &owner {
                 crate::layout::place_new_session(&tx, owner, *session).map_err(internal)?;
@@ -2004,7 +2034,7 @@ fn reopen(
         let result = ActResult::Done {
             created: Some(Created::Worktree {
                 path: path_text.clone(),
-                session: made.as_ref().map(|(s, _)| *s),
+                session: made.as_ref().map(|(s, ..)| *s),
                 existing: true,
             }),
             draft_rev: None,
@@ -2015,7 +2045,7 @@ fn reopen(
     })();
     match stored {
         Ok(result) => {
-            if let Some((session, _)) = made {
+            if let Some((session, ..)) = made {
                 shared.publish(GlobalMsg::Session(session));
                 shared.publish(GlobalMsg::Workspace);
                 shared.publish(GlobalMsg::Projects);
@@ -2038,8 +2068,9 @@ fn attach(
 ) -> Result<SessionId, String> {
     // The Index lists the new worktree, so the session gets a tab in it.
     refresh(shared, &plan.main_root);
-    let (session, cwd) =
-        allocate(shared, &plan.working_dir().to_string_lossy()).map_err(|reason| match reason {
+    let profile = crate::profile::of_project(shared, &op.project)?;
+    let (session, cwd, profile) = allocate(shared, &plan.working_dir().to_string_lossy(), &profile)
+        .map_err(|reason| match reason {
             Rejection::Internal { message } => message,
             other => format!("{other:?}"),
         })?;
@@ -2053,7 +2084,7 @@ fn attach(
         let mut db = shared.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
-        command::insert_session(&tx, session, &cwd, harness, false, now)?;
+        command::insert_session(&tx, session, &profile, &cwd, harness, false, now)?;
         command::start_mode(&tx, session, harness, false, mode)?;
         if let Some(owner) = &owner {
             crate::layout::place_new_session(&tx, owner, session)?;
@@ -2104,16 +2135,21 @@ fn namer(shared: &Shared, op: &Op) -> Option<Namer> {
     }
     let prompt = op.request.prompt.clone()?;
     let dir = shared.paths.data_dir.join("naming");
+    let profile = crate::profile::of_project(shared, &op.project);
     thread::Builder::new()
         .name("chasmd-naming".into())
-        .spawn(move || ask_name(&prompt, &dir))
+        .spawn(move || ask_name(profile?, &prompt, &dir))
         .ok()
 }
 
 /// Asks `claude`, or what [`NAMING_BIN_ENV`] names, for a branch name for
-/// `prompt`, in the empty directory `dir`.
-fn ask_name(prompt: &str, dir: &Path) -> Result<String, String> {
-    let tools = tools()?;
+/// `prompt`, in the empty directory `dir`, with the Claude account of the
+/// project's `profile`: a prompt stays with the account its project is in.
+fn ask_name(profile: Profile, prompt: &str, dir: &Path) -> Result<String, String> {
+    if let Some(reason) = profile.unavailable(Harness::Claude) {
+        return Err(reason);
+    }
+    let tools = tools_for(&profile)?;
     let env: std::collections::BTreeMap<String, String> = tools
         .env
         .iter()
@@ -2160,7 +2196,8 @@ fn name_branch(
         Some(namer) => namer,
         None => {
             let (prompt, dir) = (prompt.clone(), shared.paths.data_dir.join("naming"));
-            thread::spawn(move || ask_name(&prompt, &dir))
+            let profile = crate::profile::of_project(shared, &op.project);
+            thread::spawn(move || ask_name(profile?, &prompt, &dir))
         }
     };
     // The answer is waited for until a stop; the model's run then ends at
@@ -2471,7 +2508,9 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
     let project = project_of(shared, project_id)
         .map_err(internal)?
         .ok_or(FetchError::NotFound {})?;
-    let tools = tools().map_err(internal)?;
+    let tools = crate::profile::of_project(shared, project_id)
+        .and_then(|profile| tools_for(&profile))
+        .map_err(internal)?;
     match what {
         FetchReq::InspectWorktree { worktree } => {
             let found =

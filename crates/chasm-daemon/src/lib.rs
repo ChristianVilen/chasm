@@ -53,6 +53,7 @@ mod merge_removal;
 pub mod outbox;
 pub mod plugin;
 pub mod power;
+pub(crate) mod profile;
 pub mod projector;
 pub mod prompts;
 pub mod prune;
@@ -281,10 +282,11 @@ impl Daemon {
         let source = Arc::new(LiveDirSource {
             paths: paths.clone(),
         });
+        // Read first: the engine and History resolve profiles from it.
+        let settings = config::Settings::load(paths.channel.as_str());
         let engine = Engine::start(paths.clone(), source)
             .map_err(|e| other("cannot start the session engine", &e))?;
         let history = history::History::start(&paths);
-        let settings = config::Settings::load(paths.channel.as_str());
         let shared = Arc::new(Shared {
             paths,
             epoch,

@@ -68,7 +68,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::command::rejected;
 use crate::ctl::{RunState, RunStatus};
-use crate::launch::{self, DEFAULT_PROFILE};
+use crate::launch;
 use crate::publish::global::GlobalMsg;
 use crate::recovery;
 use crate::seal;
@@ -847,8 +847,9 @@ fn start(
     }
     let shim = launch::shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
+    let profile = crate::profile::for_new(shared, cwd)?;
     let mut env = launch::child_env(
-        DEFAULT_PROFILE,
+        &profile,
         Some(&run_token),
         std::env::vars_os(),
         launch::shell_inherits,
@@ -870,7 +871,7 @@ fn start(
         cwd: Some(cwd.to_owned()),
         env: env
             .iter()
-            .filter(|(key, _)| !launch::is_secret(key))
+            .filter(|(key, _)| !launch::is_secret(key) && !profile.sets(key))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         size: Some(SIZE),

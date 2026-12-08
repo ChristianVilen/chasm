@@ -454,6 +454,12 @@ impl Engine {
         &self.source
     }
 
+    /// The profile of `session` ([`crate::profile::of_session`]).
+    pub(crate) fn profile_of(&self, session: &str) -> Result<crate::profile::Profile, String> {
+        let config = crate::profile::current_config();
+        crate::profile::of_session(&self.db.lock().unwrap(), &config, session)
+    }
+
     /// The configuration directory a Claude run in `cwd`, or in its
     /// repository, last reported ([`crate::claude_jsonl::reported_for`]).
     pub(crate) fn claude_config_for(&self, cwd: &Path) -> Option<PathBuf> {

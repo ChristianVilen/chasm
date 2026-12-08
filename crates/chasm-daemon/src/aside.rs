@@ -170,6 +170,8 @@ pub(crate) fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, a
 /// What the fork starts from.
 struct Context {
     cwd: String,
+    /// The session's profile, which the aside runs in.
+    profile: crate::profile::Profile,
     harness: Harness,
     model: Option<String>,
     mid_turn: bool,
@@ -227,8 +229,11 @@ fn context(shared: &Shared, session: chasm_model::SessionId) -> Result<Context, 
     let provider = last
         .filter(|_| !unanchored)
         .and(live.provider_session.clone());
+    let profile = crate::profile::of_session_now(shared, &id)
+        .map_err(|reason| Rejection::HarnessUnavailable { harness, reason })?;
     Ok(Context {
         cwd,
+        profile,
         harness,
         model: model.or(live.model.clone()),
         mid_turn,
@@ -265,7 +270,7 @@ fn ask(
         }
     }
     let ctx = context(shared, session)?;
-    let driver = crate::harness::startable(ctx.harness).map_err(Rejection::from)?;
+    let driver = crate::harness::startable(ctx.harness, &ctx.profile).map_err(Rejection::from)?;
     if !ctx.harness.caps().asides {
         return Err(Rejection::Unsupported {});
     }
@@ -377,7 +382,7 @@ fn start(
     session: String,
     id: u64,
 ) -> Result<(Fork, Arc<Mutex<Box<dyn RunMapper>>>), String> {
-    let env = crate::launch::agent_env(driver, None)?;
+    let env = crate::launch::agent_env(&ctx.profile, driver, None)?;
     let argv = driver.aside_argv(
         &env,
         AsideLaunch {

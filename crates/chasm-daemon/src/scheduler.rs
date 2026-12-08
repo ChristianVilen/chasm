@@ -1376,7 +1376,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         .last()
         .copied();
     let run = RunSeq(last.map_or(1, |r| r.0 + 1));
-    let (resume, fork_at, driver) = {
+    let (resume, fork_at, (driver, profile)) = {
         let db = shared.db();
         let (resume, fork_at): (Option<String>, Option<String>) = db
             .query_row(
@@ -1390,7 +1390,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         (
             resume,
             fork_at,
-            crate::harness::session_launcher(&db, session)?,
+            crate::harness::session_launcher(&db, &shared.settings.config(), session)?,
         )
     };
     // The source's transcript may have been cleaned up since the fork was
@@ -1410,6 +1410,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
     let ask_approvals = launch::asks_approvals(&shared.db(), session)?;
     let agent = launch::Agent {
         driver,
+        profile: &profile,
         resume: resume.as_deref(),
         fork_at: fork_at.as_deref().map(crate::harness::ForkAt::stored),
         ask_approvals,
@@ -1471,7 +1472,7 @@ mod tests {
             ("agy-unstarted", Harness::Agy),
         ] {
             let id = SessionId(ulid::Ulid::generate());
-            crate::command::insert_session(&db, id, "/", harness, false, 0).unwrap();
+            crate::command::insert_session(&db, id, "default", "/", harness, false, 0).unwrap();
             sessions.insert(name, id.to_string());
         }
         for name in ["claude", "agy-running", "agy-ended"] {

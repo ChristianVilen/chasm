@@ -42,6 +42,7 @@ use chasm_shim_protocol::ShimKind;
 
 use crate::ctl::RunState;
 use crate::harness::HarnessDriver;
+use crate::profile::Profile;
 use crate::{Shared, now_ms};
 use crate::{recovery, seal};
 
@@ -59,9 +60,6 @@ pub const WORKTREE_ENV: &str = "CHASM_WORKTREE";
 /// to: what `chasm agent` run by the agent marks as the caller, and names as
 /// the sender of the prompts it sends.
 pub const SESSION_ENV: &str = "CHASM_SESSION";
-/// The only profile: the environment of the user who runs chasmd.
-pub const DEFAULT_PROFILE: &str = "default";
-
 /// Variables every child takes from chasmd's environment, besides `LC_*`:
 /// what a shell session, git, ssh and an agent's network settings need,
 /// and the demo's clock, which the shim stamps output with. A
@@ -94,6 +92,8 @@ const INHERITED: &[&str] = &[
 #[derive(Clone, Copy)]
 pub(crate) struct Agent<'a> {
     pub driver: &'a dyn HarnessDriver,
+    /// The profile whose accounts it runs with: its session's.
+    pub profile: &'a Profile,
     pub resume: Option<&'a str>,
     /// Where in `resume` a forked session's first run continues from.
     pub fork_at: Option<crate::harness::ForkAt<'a>>,
@@ -137,26 +137,29 @@ pub(crate) fn shell_inherits(key: &str) -> bool {
         || crate::harness::codex::inherits(key)
 }
 
-/// The environment of a child of `profile_id`, built from `parent`, chasmd's
-/// own: the [`INHERITED`] variables and those `provider` admits, then a run's token, if it is for one,
-/// as [`RUN_TOKEN_ENV`], and `WORKMUX_DISABLE_SET_WINDOW_STATUS=1`, since the
-/// agent runs in no terminal multiplexer pane whose status workmux hooks
-/// could set.
+/// The environment of a child of `profile`, built from `parent`, chasmd's
+/// own: the [`INHERITED`] variables, then, for the implicit profile, those
+/// `provider` admits (an agent's login and API settings), and for a
+/// configured one its [`overlay`](Profile::overlay) instead, so none of
+/// chasmd's own credentials reach it. Then a run's token, if it is for one,
+/// as [`RUN_TOKEN_ENV`], and `WORKMUX_DISABLE_SET_WINDOW_STATUS=1`, since
+/// the agent runs in no terminal multiplexer pane whose status workmux
+/// hooks could set.
 /// Variables chasmd doesn't take are skipped whatever their encoding; one
 /// it takes that isn't UTF-8 is an error.
-pub fn child_env(
-    profile_id: &str,
+pub(crate) fn child_env(
+    profile: &Profile,
     run_token: Option<&str>,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
     provider: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<String, String>, String> {
-    if profile_id != DEFAULT_PROFILE {
-        return Err(format!("unknown profile {profile_id:?}"));
-    }
+    let configured = profile.is_configured();
     let mut env = BTreeMap::new();
     for (key, value) in parent {
         let Some(key) = key.to_str() else { continue };
-        if !(INHERITED.contains(&key) || key.starts_with("LC_") || provider(key)) {
+        let admitted =
+            INHERITED.contains(&key) || key.starts_with("LC_") || (!configured && provider(key));
+        if !admitted {
             continue;
         }
         let value = value
@@ -164,6 +167,7 @@ pub fn child_env(
             .map_err(|_| format!("${key} is not UTF-8"))?;
         env.insert(key.to_owned(), value);
     }
+    env.extend(profile.overlay());
     if let Some(token) = run_token {
         env.insert(RUN_TOKEN_ENV.to_owned(), token.to_owned());
     }
@@ -174,14 +178,15 @@ pub fn child_env(
     Ok(env)
 }
 
-/// The environment `driver`'s agent starts with, before [`managed_env`]:
-/// chasmd's [`child_env`] with the run's token, if it is for a run, and the
-/// variables the harness sets ([`HarnessDriver::env`]).
+/// The environment `driver`'s agent starts with in `profile`, before
+/// [`managed_env`]: its [`child_env`] with the run's token, if it is for
+/// a run, and the variables the harness sets ([`HarnessDriver::env`]).
 pub(crate) fn agent_env(
+    profile: &Profile,
     driver: &dyn HarnessDriver,
     run_token: Option<&str>,
 ) -> Result<BTreeMap<String, String>, String> {
-    let mut env = child_env(DEFAULT_PROFILE, run_token, std::env::vars_os(), |key| {
+    let mut env = child_env(profile, run_token, std::env::vars_os(), |key| {
         driver.inherits(key)
     })?;
     env.extend(
@@ -298,10 +303,11 @@ pub(crate) fn new_session(
     harness: Harness,
     ask_approvals: bool,
 ) -> Result<(String, String, RunState), String> {
-    let driver = crate::harness::startable(harness).map_err(|e| e.to_string())?;
     if !cwd.is_absolute() {
         return Err(format!("{} is not an absolute path", cwd.display()));
     }
+    let profile = crate::profile::for_new(shared, cwd)?;
+    let driver = crate::harness::startable(harness, &profile).map_err(|e| e.to_string())?;
     let cwd = fs::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
     if !cwd.is_dir() {
         return Err(format!("{} is not a directory", cwd.display()));
@@ -319,6 +325,7 @@ pub(crate) fn new_session(
     let ask_approvals = crate::command::starts_asking(harness, ask_approvals, mode);
     let agent = Agent {
         driver,
+        profile: &profile,
         resume: None,
         fork_at: None,
         ask_approvals,
@@ -329,7 +336,7 @@ pub(crate) fn new_session(
              ask_approvals) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             rusqlite::params![
                 session,
-                DEFAULT_PROFILE,
+                profile.id,
                 cwd_str,
                 run.to_string(),
                 now_ms(),
@@ -423,6 +430,7 @@ pub(crate) fn launch_run(
 ) -> Result<String, NotStarted> {
     let Agent {
         driver,
+        profile,
         resume,
         fork_at,
         ask_approvals,
@@ -437,7 +445,7 @@ pub(crate) fn launch_run(
     gate()?;
     let shim = shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
-    let mut env = agent_env(driver, Some(&run_token))?;
+    let mut env = agent_env(profile, driver, Some(&run_token))?;
     // The rules the session's earlier runs were allowed; a new session,
     // not recorded yet, has none.
     let allow_rules = match shared.engine().live(session) {
@@ -472,7 +480,7 @@ pub(crate) fn launch_run(
         cwd: Some(cwd),
         env: env
             .iter()
-            .filter(|(key, _)| !is_secret(key))
+            .filter(|(key, _)| !is_secret(key) && !profile.sets(key))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         sync_markers: driver.sync_markers(),
@@ -706,6 +714,65 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_profile_sets_its_dirs_and_env_and_takes_no_credentials() {
+        let home = tempfile::tempdir().unwrap();
+        let mut work = crate::profile::tests::profile("work", home.path(), true);
+        work.env
+            .insert("ANTHROPIC_API_KEY".into(), "work-key".into());
+        work.env.insert("SSH_AUTH_SOCK".into(), "/work.sock".into());
+        work.gh_config_dir = Some(home.path().join("gh-work"));
+        let personal = crate::profile::tests::profile("personal", home.path(), true);
+        let parent = [
+            ("HOME", "/h"),
+            ("PATH", "/bin"),
+            ("SSH_AUTH_SOCK", "/shared.sock"),
+            ("ANTHROPIC_API_KEY", "ambient"),
+            ("OPENAI_API_KEY", "ambient"),
+            ("AWS_SECRET_ACCESS_KEY", "ambient"),
+            ("GITHUB_TOKEN", "ambient"),
+            ("CLAUDE_CONFIG_DIR", "/ambient/.claude"),
+            ("CODEX_HOME", "/ambient/.codex"),
+        ]
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let dir = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let env = |p: &chasm_config::Profile| {
+            child_env(
+                &Profile::configured(p.clone()),
+                None,
+                parent.clone(),
+                shell_inherits,
+            )
+            .unwrap()
+        };
+        let e = env(&work);
+        assert_eq!(e["CLAUDE_CONFIG_DIR"], dir(&work.claude_dir));
+        assert_eq!(e["PI_CODING_AGENT_DIR"], dir(&work.pi_dir));
+        assert_eq!(e["CODEX_HOME"], dir(&work.codex_dir));
+        assert_eq!(e["GH_CONFIG_DIR"], dir(&home.path().join("gh-work")));
+        assert_eq!(e["CHASM_PROFILE"], "work");
+        // The profile's env wins over what every child shares.
+        assert_eq!(e["ANTHROPIC_API_KEY"], "work-key");
+        assert_eq!(e["SSH_AUTH_SOCK"], "/work.sock");
+        for key in ["OPENAI_API_KEY", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN"] {
+            assert!(!e.contains_key(key), "{key}");
+        }
+        let p = env(&personal);
+        assert_eq!(p["CLAUDE_CONFIG_DIR"], dir(&personal.claude_dir));
+        assert_eq!(p["CHASM_PROFILE"], "personal");
+        assert_eq!(p["SSH_AUTH_SOCK"], "/shared.sock");
+        assert!(!p.contains_key("GH_CONFIG_DIR"));
+        for key in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN"] {
+            assert!(!p.contains_key(key), "{key}");
+        }
+        // The implicit profile is chasmd's own environment, as ever.
+        let implicit =
+            child_env(&Profile::implicit(), None, parent.clone(), shell_inherits).unwrap();
+        assert_eq!(implicit["ANTHROPIC_API_KEY"], "ambient");
+        assert_eq!(implicit["CLAUDE_CONFIG_DIR"], "/ambient/.claude");
+        assert!(!implicit.contains_key("CHASM_PROFILE"));
+    }
+
+    #[test]
     fn child_env_is_built_from_an_allowlist() {
         let parent = [
             ("HOME", "/h"),
@@ -724,9 +791,10 @@ mod tests {
             .into_iter()
             .chain([(OsString::from("OTHER"), latin1()), (latin1(), latin1())]);
         let parent: Vec<_> = parent.collect();
-        let untokened = child_env(DEFAULT_PROFILE, None, parent.clone(), shell_inherits).unwrap();
+        let untokened =
+            child_env(&Profile::implicit(), None, parent.clone(), shell_inherits).unwrap();
         assert!(!untokened.contains_key("CHASM_RUN_ID"), "{untokened:?}");
-        let env = child_env(DEFAULT_PROFILE, Some("tok"), parent, shell_inherits).unwrap();
+        let env = child_env(&Profile::implicit(), Some("tok"), parent, shell_inherits).unwrap();
         let keys: Vec<&str> = env.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
@@ -741,9 +809,8 @@ mod tests {
         );
         assert_eq!(env["CHASM_RUN_ID"], "tok");
         assert_eq!(env["WORKMUX_DISABLE_SET_WINDOW_STATUS"], "1");
-        assert!(child_env("other", Some("tok"), [], shell_inherits).is_err());
         let path = [(OsString::from("PATH"), latin1())];
-        assert!(child_env(DEFAULT_PROFILE, Some("tok"), path, shell_inherits).is_err());
+        assert!(child_env(&Profile::implicit(), Some("tok"), path, shell_inherits).is_err());
     }
 
     #[test]

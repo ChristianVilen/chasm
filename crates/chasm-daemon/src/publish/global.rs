@@ -2098,13 +2098,17 @@ fn run_approvals(
     }))
 }
 
-/// Whether chasmd can start each harness's agents.
+/// Whether chasmd can start each harness's agents in the default profile.
 fn harnesses() -> Vec<HarnessRow> {
+    let profile = crate::profile::Profile::default_of(&crate::profile::current_config());
     Harness::ALL
         .into_iter()
         .map(|harness| HarnessRow {
             harness,
-            availability: crate::harness::availability(harness),
+            availability: match &profile {
+                Ok(profile) => crate::harness::availability(harness, profile),
+                Err(_) => chasm_protocol::Availability::Missing {},
+            },
         })
         .collect()
 }

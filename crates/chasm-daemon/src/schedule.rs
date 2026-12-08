@@ -371,6 +371,7 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         let text = wake_text(&beat, run, now);
         let queued = crate::command::queue_system_prompt(
             &tx,
+            &shared.settings.config(),
             &shared.paths,
             session_id,
             ActionId(ulid::Ulid::generate()),

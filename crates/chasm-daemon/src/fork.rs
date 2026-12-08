@@ -41,6 +41,9 @@ use crate::Shared;
 /// What a fork is made of, found before its transaction.
 pub(crate) struct Fork {
     pub cwd: String,
+    /// The source's profile, whose harness directory holds the
+    /// conversation the fork continues.
+    pub profile: crate::profile::Profile,
     pub harness: Harness,
     pub ask_approvals: bool,
     /// The source's agent session the first run forks.
@@ -72,7 +75,8 @@ pub(crate) fn prepare(shared: &Shared, source: SessionId, at: &ItemId) -> Result
     }
     let harness = crate::harness::session_harness(&shared.db(), &session)
         .map_err(|e| internal(e.to_string()))?;
-    let driver = crate::harness::startable(harness).map_err(Rejection::from)?;
+    let profile = crate::profile::of_session_now(shared, &session).map_err(cannot)?;
+    let driver = crate::harness::startable(harness, &profile).map_err(Rejection::from)?;
     let live = shared.engine().live(&session).map_err(internal)?;
     let items = timeline(shared, &session)?;
     let end = items
@@ -119,6 +123,7 @@ pub(crate) fn prepare(shared: &Shared, source: SessionId, at: &ItemId) -> Result
     });
     Ok(Fork {
         cwd,
+        profile,
         harness,
         ask_approvals,
         provider,
@@ -481,7 +486,7 @@ mod tests {
         let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
         let [owner, a, b] = [(); 3].map(|()| {
             let id = SessionId(ulid::Ulid::generate());
-            crate::command::insert_session(&db, id, "/", Harness::Pi, false, 0).unwrap();
+            crate::command::insert_session(&db, id, "default", "/", Harness::Pi, false, 0).unwrap();
             id
         });
         db.execute(
@@ -529,7 +534,8 @@ mod tests {
         let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
         let [source, fork] = [(); 2].map(|()| {
             let id = SessionId(ulid::Ulid::generate());
-            crate::command::insert_session(&db, id, "/", Harness::Claude, false, 0).unwrap();
+            crate::command::insert_session(&db, id, "default", "/", Harness::Claude, false, 0)
+                .unwrap();
             id
         });
         db.execute(
@@ -540,6 +546,7 @@ mod tests {
         .unwrap();
         let made = Fork {
             cwd: "/".into(),
+            profile: crate::profile::Profile::implicit(),
             harness: Harness::Claude,
             ask_approvals: false,
             provider: "p".into(),

@@ -14,6 +14,7 @@
 //! gets the list it had, marked pending, and its actor is told once the new
 //! one is in. At most [`WORKERS`] probes run at once.
 
+use crate::profile::Profile;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -76,7 +77,9 @@ pub(crate) enum Read {
     Failed(String),
 }
 
-type Key = (Harness, PathBuf);
+/// A list's harness, directory and profile, whose directories hold the
+/// harness's commands.
+type Key = (Harness, PathBuf, Profile);
 
 #[derive(Default)]
 struct Entry {
@@ -121,7 +124,12 @@ impl Slash {
         if !driver.lists_commands() {
             return None;
         }
-        let key = (harness, cwd.to_owned());
+        let profile = engine.upgrade()?.profile_of(session).ok()?;
+        // A harness its profile can't start isn't probed for its commands.
+        if profile.unavailable(harness).is_some() {
+            return None;
+        }
+        let key = (harness, cwd.to_owned(), profile);
         let now = Instant::now();
         let due = {
             let mut entries = self.entries.lock().unwrap();
@@ -137,8 +145,8 @@ impl Slash {
         // Off the lock: it reads the disk.
         let stamped = match due {
             true => {
-                let env = crate::launch::agent_env(driver, None).ok()?;
-                let env = reader_env(engine, harness, env, cwd);
+                let env = crate::launch::agent_env(&key.2, driver, None).ok()?;
+                let env = reader_env(engine, &key.2, harness, env, cwd);
                 Some(stamp(&driver.command_sources(&env, cwd)))
             }
             false => None,
@@ -214,12 +222,12 @@ impl Slash {
     /// Reads the list of `job`'s key and tells the sessions that asked for
     /// it.
     fn work(&self, job: Job) {
-        let (harness, cwd) = &job.key;
+        let (harness, cwd, profile) = &job.key;
         let listed = crate::harness::driver(*harness)
             .map_err(|e| e.to_string())
             .and_then(|driver| {
-                let env = crate::launch::agent_env(driver, None)?;
-                let reader = reader_env(&job.engine, *harness, env.clone(), cwd);
+                let env = crate::launch::agent_env(profile, driver, None)?;
+                let reader = reader_env(&job.engine, profile, *harness, env.clone(), cwd);
                 let stamp = stamp(&driver.command_sources(&reader, cwd));
                 Ok((list(driver, &job.paths, env, &reader, cwd), stamp))
             });
@@ -289,18 +297,21 @@ fn bound(commands: &mut Vec<AgentCommand>) {
     }
 }
 
-/// `env`, the environment an agent of `harness` starts with, as what
-/// reads its files in `cwd` without running it takes it: for Claude, with
-/// the configuration directory a Claude run there last reported, which a
-/// `claude` wrapper or Claude's settings may have chosen out of chasm's
-/// sight. The agent itself still starts with `env`.
+/// `env`, the environment an agent of `harness` starts with in `profile`,
+/// as what reads its files in `cwd` without running it takes it. For
+/// Claude in the implicit profile, with the configuration directory a
+/// Claude run there last reported, which a `claude` wrapper or Claude's
+/// settings may have chosen out of chasm's sight; a configured profile
+/// names it. The agent itself still starts with `env`.
 fn reader_env(
     engine: &Weak<Engine>,
+    profile: &Profile,
     harness: Harness,
     mut env: BTreeMap<String, String>,
     cwd: &Path,
 ) -> BTreeMap<String, String> {
     if harness == Harness::Claude
+        && !profile.is_configured()
         && let Some(engine) = engine.upgrade()
         && let Some(config) = engine.claude_config_for(cwd)
         && let Some(config) = config.to_str()

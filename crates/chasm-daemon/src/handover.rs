@@ -25,6 +25,8 @@ use crate::Shared;
 /// What a handover is made of, found before its transaction.
 pub(crate) struct HandOver {
     pub cwd: String,
+    /// The source's profile, which the new session carries on in.
+    pub profile: crate::profile::Profile,
     /// The source's harness.
     pub from: Harness,
     pub ask_approvals: bool,
@@ -100,7 +102,8 @@ pub(crate) fn prepare(
     if from == to {
         return Err(cannot(format!("it runs {} already", to.display_name())));
     }
-    crate::harness::startable(to).map_err(Rejection::from)?;
+    let profile = crate::profile::of_session_now(shared, &session).map_err(cannot)?;
+    crate::harness::startable(to, &profile).map_err(Rejection::from)?;
     if !Path::new(&cwd).is_dir() {
         return Err(cannot(format!("{cwd} is gone")));
     }
@@ -145,6 +148,7 @@ pub(crate) fn prepare(
     });
     Ok(HandOver {
         cwd,
+        profile,
         from,
         ask_approvals,
         items,

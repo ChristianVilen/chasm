@@ -100,7 +100,13 @@ fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, Strin
         return Ok(None);
     }
     let driver = crate::harness::driver(Harness::Claude).map_err(|e| e.to_string())?;
-    let env = crate::launch::agent_env(driver, None)?;
+    // The session's own account writes its title, if its profile can run
+    // Claude.
+    let profile = crate::profile::of_session(&shared.db(), &config, session)?;
+    if profile.unavailable(Harness::Claude).is_some() {
+        return Ok(None);
+    }
+    let env = crate::launch::agent_env(&profile, driver, None)?;
     let program = match std::env::var_os(TITLE_BIN_ENV) {
         Some(bin) if bin.is_empty() => return Ok(None),
         Some(bin) => crate::harness::find_bin("claude", Some(&bin), &env)?,

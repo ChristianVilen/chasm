@@ -69,8 +69,8 @@ use sha2::{Digest, Sha256};
 use crate::attach;
 use crate::ctl::RunState as RunPhase;
 use crate::harness::{HarnessDriver, Reply};
-use crate::launch::DEFAULT_PROFILE;
 use crate::outbox::{self, EnqueueError, IntentId};
+use crate::profile::Profile;
 use crate::publish::SessionFacts;
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::Conn;
@@ -556,7 +556,7 @@ struct Prepared {
     /// `NewSession`'s directory.
     owner: Option<WorktreeRef>,
     /// A `NewSession`'s, `ForkSession`'s or `HandOver`'s session.
-    allocated: Option<Result<(SessionId, String), Rejection>>,
+    allocated: Option<Result<Allocated, Rejection>>,
     /// What a `ForkSession` copies.
     fork: Option<crate::fork::Fork>,
     /// What a `HandOver` carries on.
@@ -584,6 +584,8 @@ struct Prepared {
     /// A `StopAgent`'s writes to the agent as of before its state was
     /// read, and whether chasm continues turns a rate limit failed.
     stop_agent: Option<StopAgentSeen>,
+    /// The config in force, for the profiles sessions start in.
+    config: std::sync::Arc<chasm_config::Config>,
 }
 
 /// What a `StopAgent` saw before its transaction.
@@ -600,7 +602,7 @@ impl Prepared {
     /// The session it allocated a directory for.
     fn session(&self) -> Option<SessionId> {
         match (&self.allocated, &self.fresh) {
-            (Some(Ok((session, _))), _) => Some(*session),
+            (Some(Ok((session, ..))), _) => Some(*session),
             (_, Some(Ok(fresh))) => fresh.session(),
             _ => None,
         }
@@ -616,7 +618,10 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         _ => None,
     };
     let worktree = worktree.map(|w| terminal::resolve(shared, w)).transpose()?;
-    let mut prepared = Prepared::default();
+    let mut prepared = Prepared {
+        config: shared.settings.config(),
+        ..Prepared::default()
+    };
     if matches!(
         action,
         Action::NewSession { .. } | Action::SetHarness { .. }
@@ -642,7 +647,17 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             fork,
             ..
         } => {
-            let driver = match crate::harness::startable(*harness) {
+            let profile = match crate::profile::for_new(shared, Path::new(cwd)) {
+                Ok(profile) => profile,
+                Err(reason) => {
+                    prepared.allocated = Some(Err(Rejection::HarnessUnavailable {
+                        harness: *harness,
+                        reason,
+                    }));
+                    return Ok(prepared);
+                }
+            };
+            let driver = match crate::harness::startable(*harness, &profile) {
                 Ok(driver) => driver,
                 Err(unavailable) => {
                     prepared.allocated = Some(Err(unavailable.into()));
@@ -681,12 +696,12 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             }
             // Before allocating, which leaves a directory to remove.
             prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
-            prepared.allocated = Some(allocate(shared, cwd));
+            prepared.allocated = Some(allocate(shared, cwd, &profile));
         }
         Action::ForkSession { session, at } => match crate::fork::prepare(shared, *session, at) {
             Ok(fork) => {
                 prepared.owner = crate::layout::owner_of_new(shared, Path::new(&fork.cwd))?;
-                prepared.allocated = Some(allocate(shared, &fork.cwd));
+                prepared.allocated = Some(allocate(shared, &fork.cwd, &fork.profile));
                 prepared.fork = Some(fork);
             }
             Err(reason) => prepared.allocated = Some(Err(reason)),
@@ -694,7 +709,7 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         Action::HandOver { session, to } => match crate::handover::prepare(shared, *session, *to) {
             Ok(handover) => {
                 prepared.owner = crate::layout::owner_of_new(shared, Path::new(&handover.cwd))?;
-                prepared.allocated = Some(allocate(shared, &handover.cwd));
+                prepared.allocated = Some(allocate(shared, &handover.cwd, &handover.profile));
                 prepared.handover = Some(handover);
             }
             Err(reason) => prepared.allocated = Some(Err(reason)),
@@ -804,7 +819,7 @@ fn execute_with(
         &tx,
         action,
         match &prepared.allocated {
-            Some(Ok((_, cwd))) => Some(cwd.as_str()),
+            Some(Ok((_, cwd, _))) => Some(cwd.as_str()),
             _ => None,
         },
         match &prepared.worktree {
@@ -938,6 +953,22 @@ pub(crate) fn store_receipt(
 
 /// The driver of `session`'s harness, or the rejection of an action on a
 /// session of a harness chasmd can't drive.
+/// Whether a run of `session` can start now, in its profile.
+fn startable_now(
+    tx: &Connection,
+    config: &chasm_config::Config,
+    session: &str,
+) -> rusqlite::Result<Result<(), Rejection>> {
+    let harness = crate::harness::session_harness(tx, session)?;
+    Ok(crate::profile::of_session(tx, config, session)
+        .map_err(|reason| Rejection::HarnessUnavailable { harness, reason })
+        .and_then(|profile| {
+            crate::harness::startable(harness, &profile)
+                .map(drop)
+                .map_err(Rejection::from)
+        }))
+}
+
 fn driver_of(
     tx: &Connection,
     session: &str,
@@ -998,6 +1029,7 @@ fn fork_owner(
 pub(crate) fn insert_session(
     tx: &Connection,
     session: SessionId,
+    profile: &str,
     cwd: &str,
     harness: Harness,
     ask_approvals: bool,
@@ -1009,7 +1041,7 @@ pub(crate) fn insert_session(
          VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6)",
         params![
             session.to_string(),
-            DEFAULT_PROFILE,
+            profile,
             cwd,
             now,
             harness.as_str(),
@@ -1133,10 +1165,18 @@ fn session_row(
     .optional()
 }
 
-/// A new session's ID and canonical working directory, with its runs
-/// directory made so its actor can start. A crash before the commit leaves
-/// an empty directory no row names.
-pub(crate) fn allocate(shared: &Shared, cwd: &str) -> Result<(SessionId, String), Rejection> {
+/// What [`allocate`] made: a session's ID, canonical working directory
+/// and profile.
+pub(crate) type Allocated = (SessionId, String, String);
+
+/// A new session's ID, canonical working directory and profile,
+/// `profile`'s ID, with its runs directory made so its actor can start. A
+/// crash before the commit leaves an empty directory no row names.
+pub(crate) fn allocate(
+    shared: &Shared,
+    cwd: &str,
+    profile: &Profile,
+) -> Result<Allocated, Rejection> {
     let path = Path::new(cwd);
     if !path.is_absolute() {
         return Err(Rejection::NotFound {});
@@ -1154,7 +1194,7 @@ pub(crate) fn allocate(shared: &Shared, cwd: &str) -> Result<(SessionId, String)
     crate::launch::create_dir_synced(runs).map_err(|e| Rejection::Internal {
         message: format!("cannot create {}: {e}", runs.display()),
     })?;
-    Ok((session, cwd))
+    Ok((session, cwd, profile.id.clone()))
 }
 
 /// Whether a run can be written to.
@@ -1238,6 +1278,7 @@ fn decide(
         undo: put_back,
         default_modes,
         stop_agent: stop_seen,
+        config: prepared_config,
     } = prepared;
     let target = target.as_ref();
     let default_live = LiveState::default();
@@ -1284,14 +1325,14 @@ fn decide(
             }
             // A removal that ended since it was prepared took its
             // directory; one still running is fenced above.
-            Ok((_, cwd)) if !Path::new(&cwd).is_dir() => rejected(match fork_tip {
+            Ok((_, cwd, _)) if !Path::new(&cwd).is_dir() => rejected(match fork_tip {
                 Some(_) => Rejection::CannotFork {
                     reason: format!("{cwd} is gone"),
                 },
                 None => Rejection::NotFound {},
             }),
-            Ok((session, cwd)) => {
-                insert_session(tx, session, &cwd, *harness, *ask_approvals, now)?;
+            Ok((session, cwd, profile)) => {
+                insert_session(tx, session, &profile, &cwd, *harness, *ask_approvals, now)?;
                 start_mode(
                     tx,
                     session,
@@ -1328,7 +1369,7 @@ fn decide(
         } => match (allocated.expect("allocated before deciding"), fork) {
             // A removal that ended since it was prepared took its
             // directory; one still running is fenced above.
-            (Ok((_, cwd)), Some(_)) if !Path::new(&cwd).is_dir() => {
+            (Ok((_, cwd, _)), Some(_)) if !Path::new(&cwd).is_dir() => {
                 rejected(Rejection::CannotFork {
                     reason: format!("{cwd} is gone"),
                 })
@@ -1338,8 +1379,16 @@ fn decide(
             (Ok(_), Some(_)) if crate::rewind::stepping(tx, &source.to_string())? => {
                 rejected(Rejection::WorktreeBusy {})
             }
-            (Ok((session, cwd)), Some(fork)) => {
-                insert_session(tx, session, &cwd, fork.harness, fork.ask_approvals, now)?;
+            (Ok((session, cwd, profile)), Some(fork)) => {
+                insert_session(
+                    tx,
+                    session,
+                    &profile,
+                    &cwd,
+                    fork.harness,
+                    fork.ask_approvals,
+                    now,
+                )?;
                 crate::fork::record(tx, session, *source, &fork, action_id)?;
                 if let Some(owner) = &owner {
                     crate::layout::place_new_session(tx, owner, session)?;
@@ -1358,7 +1407,7 @@ fn decide(
         } => match (allocated.expect("allocated before deciding"), handover) {
             // A removal that ended since it was prepared took its
             // directory; one still running is fenced above.
-            (Ok((_, cwd)), Some(_)) if !Path::new(&cwd).is_dir() => {
+            (Ok((_, cwd, _)), Some(_)) if !Path::new(&cwd).is_dir() => {
                 rejected(Rejection::CannotHandOver {
                     reason: format!("{cwd} is gone"),
                 })
@@ -1373,8 +1422,16 @@ fn decide(
                     reason: BusyReason::Prompt {},
                 })
             }
-            (Ok((session, cwd)), Some(handover)) => {
-                insert_session(tx, session, &cwd, *to, handover.ask_approvals, now)?;
+            (Ok((session, cwd, profile)), Some(handover)) => {
+                insert_session(
+                    tx,
+                    session,
+                    &profile,
+                    &cwd,
+                    *to,
+                    handover.ask_approvals,
+                    now,
+                )?;
                 crate::handover::record(tx, session, *source, &handover, action_id)?;
                 fx.schedule = true;
                 if let Some(owner) = &owner {
@@ -1541,11 +1598,9 @@ fn decide(
             };
             // A prompt to a session with no live run starts one.
             if !matches!(live.run, RunState::Running { .. })
-                && let Err(unavailable) = crate::harness::startable(
-                    crate::harness::session_harness(tx, &session.to_string())?,
-                )
+                && let Err(reason) = startable_now(tx, &prepared_config, &session.to_string())?
             {
-                return Ok(rejected(unavailable.into()));
+                return Ok(rejected(reason));
             }
             let content = match content.expect("prepared before deciding") {
                 Ok(content) => content,
@@ -2011,8 +2066,16 @@ fn decide(
             if resumes {
                 return Ok(rejected(Rejection::Unsupported {}));
             }
-            if let Err(unavailable) = crate::harness::startable(*harness) {
-                return Ok(rejected(unavailable.into()));
+            let started = crate::profile::of_session(tx, &prepared_config, &id)
+                .map_err(|reason| Rejection::HarnessUnavailable {
+                    harness: *harness,
+                    reason,
+                })
+                .and_then(|profile| {
+                    crate::harness::startable(*harness, &profile).map_err(Rejection::from)
+                });
+            if let Err(reason) = started {
+                return Ok(rejected(reason));
             }
             let was = crate::harness::session_harness(tx, &id)?;
             // Another harness's choices mean nothing to it, its approvals
@@ -2830,6 +2893,7 @@ pub(crate) fn queue(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn queue_system_prompt(
     tx: &Connection,
+    config: &chasm_config::Config,
     paths: &chasm_core::channel::ChannelPaths,
     session: SessionId,
     action_id: ActionId,
@@ -2847,10 +2911,9 @@ pub(crate) fn queue_system_prompt(
         Err(reason) => return Ok(Err(reason)),
     };
     if !matches!(live.run, RunState::Running { .. })
-        && let Err(unavailable) =
-            crate::harness::startable(crate::harness::session_harness(tx, &id)?)
+        && let Err(reason) = startable_now(tx, config, &id)?
     {
-        return Ok(Err(unavailable.into()));
+        return Ok(Err(reason));
     }
     let content = attach::content(paths, text, &[]);
     if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE) {
@@ -3282,7 +3345,7 @@ mod tests {
         let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
         let session = |harness, at| {
             let id = SessionId(ulid::Ulid::generate());
-            insert_session(&db, id, "/", harness, false, at).unwrap();
+            insert_session(&db, id, "default", "/", harness, false, at).unwrap();
             db.execute(
                 "INSERT OR REPLACE INTO provider_sessions (provider_session_id, session_id) \
                  VALUES ('n', ?1)",
@@ -3314,7 +3377,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
         let session = SessionId(ulid::Ulid::generate());
-        insert_session(&db, session, "/", Harness::Claude, false, 0).unwrap();
+        insert_session(&db, session, "default", "/", Harness::Claude, false, 0).unwrap();
         for native in ["before", "after"] {
             db.execute(
                 "INSERT INTO provider_sessions (provider_session_id, session_id) \
@@ -3418,6 +3481,7 @@ mod tests {
             Prepared {
                 fork: Some(crate::fork::Fork {
                     cwd: gone.clone(),
+                    profile: Profile::implicit(),
                     harness: Harness::Claude,
                     ask_approvals: false,
                     provider: "p".into(),
@@ -3448,7 +3512,11 @@ mod tests {
         );
         for (action, prepared) in [chat, history] {
             let prepared = Prepared {
-                allocated: Some(Ok((SessionId(ulid::Ulid::generate()), gone.clone()))),
+                allocated: Some(Ok((
+                    SessionId(ulid::Ulid::generate()),
+                    gone.clone(),
+                    "default".to_owned(),
+                ))),
                 ..prepared
             };
             let result = decide(
@@ -3485,7 +3553,7 @@ mod tests {
         let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
         let start = |harness, ask, default| {
             let id = SessionId(ulid::Ulid::generate());
-            insert_session(&db, id, "/", harness, ask, 0).unwrap();
+            insert_session(&db, id, "default", "/", harness, ask, 0).unwrap();
             start_mode(&db, id, harness, ask, default).unwrap();
             let (mode, asks): (Option<String>, bool) = db
                 .query_row(
