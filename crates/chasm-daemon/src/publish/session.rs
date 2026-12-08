@@ -913,11 +913,13 @@ fn chunk(text: &str, offset: u64, max: u32) -> FetchBody {
     }
 }
 
-/// The output of tool call `tool_use_id` in a provider line: Pi's event
-/// or Codex's notification ending it, or Claude's `tool_result` block.
+/// The output of tool call `tool_use_id` in a provider line: Pi's event,
+/// Codex's notification or an ACP agent's update ending it, or Claude's
+/// `tool_result` block.
 fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
     if let Some(output) = chasm_pi::tool_output(line, tool_use_id)
         .or_else(|| chasm_codex::tool_output(line, tool_use_id))
+        .or_else(|| chasm_acp::tool_output(line, tool_use_id))
     {
         return Some(output);
     }

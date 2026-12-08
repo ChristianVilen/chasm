@@ -452,6 +452,26 @@ fn tool_calls_are_items_revised_by_updates_and_ended_by_their_result() {
 }
 
 #[test]
+fn a_cut_output_is_read_back_from_the_line_it_points_at() {
+    let mut f = Feed::new();
+    f.session();
+    f.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "kind": "read"}));
+    let whole = "x".repeat(chasm_model::PREVIEW_MAX + 1);
+    let update = json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+        "sessionId": S, "update": {"sessionUpdate": "tool_call_update",
+        "toolCallId": "c1", "status": "completed", "rawOutput": whole}}});
+    let line = format!("{update}\n");
+    let ev = f.out_line(&line);
+    let Some(CanonicalEvent::ItemResult { result, .. }) = ev.first() else {
+        panic!("{ev:?}")
+    };
+    assert!(result.full.is_some());
+    assert_eq!(crate::tool_output(line.as_bytes(), "c1"), Some(whole));
+    assert_eq!(crate::tool_output(line.as_bytes(), "c2"), None);
+    assert_eq!(crate::tool_output(b"{}", "c1"), None);
+}
+
+#[test]
 fn a_tool_that_fails_after_a_cancel_was_interrupted() {
     let mut f = Feed::new();
     f.session();

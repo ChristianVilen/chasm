@@ -813,16 +813,17 @@ impl<D: Dialect> AcpMapper<D> {
         tool.done = true;
         // The final update's output, else what an earlier one reported.
         let call = std::mem::take(&mut tool.call);
-        let output = Some(tool_output(update))
-            .filter(|o| !o.is_empty())
-            .unwrap_or_else(|| tool_output(&call));
+        let own = tool_output(update);
+        // Only the final update's own output can be read back from its line.
+        let readable = !own.is_empty();
+        let output = if readable { own } else { tool_output(&call) };
         let (preview, cut) = preview(&output);
         out.push(CanonicalEvent::ItemResult {
             id: id.clone(),
             result: ToolResult {
                 outcome,
                 preview: preview.to_owned(),
-                full: cut.then(|| self.pos(at)),
+                full: (cut && readable).then(|| self.pos(at)),
                 patch: Vec::new(),
             },
         });
@@ -1065,6 +1066,18 @@ fn tool_output(update: &Value) -> String {
         .filter_map(|c| c["path"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The whole output of tool call `call_id`, if `line` is the update
+/// ending it. A tool's result item points at that line when its preview
+/// is cut short.
+pub fn line_tool_output(line: &[u8], call_id: &str) -> Option<String> {
+    let msg: Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
+    let update = &msg["params"]["update"];
+    (msg["method"] == "session/update"
+        && update["toolCallId"] == call_id
+        && matches!(update["status"].as_str(), Some("completed" | "failed")))
+    .then(|| tool_output(update))
 }
 
 #[cfg(test)]
