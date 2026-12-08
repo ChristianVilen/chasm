@@ -21,8 +21,8 @@ use chasm_model::WindowId;
 use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq, PullRequest, Repo, WorktreeRef};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, Rgba, ScrollHandle, SharedString, Subscription, Window, actions, div, font,
-    prelude::*, px,
+    MouseButton, MouseDownEvent, Rgba, ScrollHandle, SharedString, Subscription, Window, actions,
+    div, font, prelude::*, px,
 };
 
 use crate::icons::{Icon, icon};
@@ -32,7 +32,10 @@ use crate::style::Typed as _;
 use crate::sync::{Fetched, SyncHub};
 use crate::workspace;
 
-actions!(chooser, [Next, Previous, Confirm, Dismiss, Complete]);
+actions!(
+    chooser,
+    [Next, Previous, Confirm, ConfirmOther, Dismiss, Complete]
+);
 
 /// The chooser's key context.
 pub const KEY_CONTEXT: &str = "Chooser";
@@ -47,6 +50,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("up", Previous, ctx),
             KeyBinding::new("ctrl-p", Previous, ctx),
             KeyBinding::new("enter", Confirm, ctx),
+            KeyBinding::new("cmd-enter", ConfirmOther, ctx),
             KeyBinding::new("escape", Dismiss, ctx),
             KeyBinding::new("tab", Complete, ctx),
         ]);
@@ -485,16 +489,42 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
 }
 
 /// What ended the chooser, with the key that did, if one did: it is
-/// still down when the chooser goes.
+/// still down when the chooser goes. A project picked is opened in a
+/// shell or an agent; the window chooser's choices say [`Opens::Shell`].
+#[derive(Debug)]
 pub enum ChooserEvent {
-    Chose(Target, Option<&'static str>),
+    Chose(Target, Opens, Option<&'static str>),
     Dismissed(Option<&'static str>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Windows,
-    NewShell,
+    /// The project picker: ↵ opens the project in this, ⌘↵ in the other.
+    Projects(Opens),
+}
+
+/// What the project picker starts in the project it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    Shell,
+    Agent,
+}
+
+impl Opens {
+    fn other(self) -> Self {
+        match self {
+            Self::Shell => Self::Agent,
+            Self::Agent => Self::Shell,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shell => "open shell",
+            Self::Agent => "open agent",
+        }
+    }
 }
 
 /// What the project picker lists besides the registered projects.
@@ -512,7 +542,7 @@ struct Picker {
 pub struct Chooser {
     mode: Mode,
     rows: Vec<Row>,
-    /// The project picker's sources, in [`Mode::NewShell`].
+    /// The project picker's sources, in [`Mode::Projects`].
     picker: Option<Picker>,
     query: Entity<Editor>,
     /// The rows that match, by index.
@@ -572,13 +602,14 @@ impl Chooser {
     pub fn projects(
         hub: Entity<SyncHub>,
         model: Rc<SidebarModel>,
+        opens: Opens,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let now_ms = sidebar::now_ms();
         let repos = hub.read(cx).repos().map(<[Repo]>::to_vec);
         let rows = project_rows(&model, repos.as_deref(), "", now_ms);
-        let mut this = Self::new(Mode::NewShell, rows, window, cx);
+        let mut this = Self::new(Mode::Projects(opens), rows, window, cx);
         this.selected = 0;
         this.scroll.scroll_to_item(0);
         this.shown = rank(&this.rows, "");
@@ -676,9 +707,23 @@ impl Chooser {
         cx.notify();
     }
 
-    fn choose(&mut self, at: usize, key: Option<&'static str>, cx: &mut Context<Self>) {
+    /// Chooses the row shown `at`, to open as ↵ does, or with `other` as
+    /// ⌘↵ does: in the project picker, in the other of a shell and an
+    /// agent.
+    fn choose(
+        &mut self,
+        at: usize,
+        other: bool,
+        key: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        let opens = match self.mode {
+            Mode::Windows => Opens::Shell,
+            Mode::Projects(opens) if other => opens.other(),
+            Mode::Projects(opens) => opens,
+        };
         if let Some(row) = self.shown.get(at).and_then(|ix| self.rows.get(*ix)) {
-            cx.emit(ChooserEvent::Chose(row.target.clone(), key));
+            cx.emit(ChooserEvent::Chose(row.target.clone(), opens, key));
         }
     }
 
@@ -746,9 +791,9 @@ impl Chooser {
             .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.choose(at, None, cx);
+                    this.choose(at, e.modifiers.platform, None, cx);
                 }),
             )
             .when(tab, |d| {
@@ -910,15 +955,20 @@ pub(crate) fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoEl
 
 impl Render for Chooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (placeholder, enter, empty) = match self.mode {
+        let (placeholder, enter, other, empty) = match self.mode {
             Mode::Windows => (
                 "Choose a window: project, branch, tab or path",
                 "show",
+                None,
                 "No window or worktree matches.",
             ),
-            Mode::NewShell => (
-                "Open project…  name, branch or ~/path",
-                "open shell",
+            Mode::Projects(opens) => (
+                match opens {
+                    Opens::Shell => "Open project…  name, branch or ~/path",
+                    Opens::Agent => "Open agent in project…  name, branch or ~/path",
+                },
+                opens.label(),
+                Some(opens.other().label()),
                 "No project matches.",
             ),
         };
@@ -942,11 +992,12 @@ impl Render for Chooser {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(
-                cx.listener(|this, _: &Confirm, _, cx| {
-                    this.choose(this.selected, Some("enter"), cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| {
+                this.choose(this.selected, false, Some("enter"), cx)
+            }))
+            .on_action(cx.listener(|this, _: &ConfirmOther, _, cx| {
+                this.choose(this.selected, true, Some("enter"), cx)
+            }))
             .on_action(
                 cx.listener(|_, _: &Dismiss, _, cx| {
                     cx.emit(ChooserEvent::Dismissed(Some("escape")))
@@ -1072,6 +1123,7 @@ impl Render for Chooser {
                             .text_color(style::faint())
                             .child(key_hint(&["↑", "↓"], "choose"))
                             .child(key_hint(&["↵"], enter))
+                            .children(other.map(|other| key_hint(&["⌘↵"], other)))
                             .when(self.picker.is_some(), |d| {
                                 d.child(key_hint(&["⇥"], "complete path"))
                             })
@@ -1443,10 +1495,17 @@ mod tests {
     fn open_picker(
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<Chooser>, &mut gpui::VisualTestContext) {
+        open_picker_for(Opens::Shell, cx)
+    }
+
+    fn open_picker_for(
+        opens: Opens,
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Chooser>, &mut gpui::VisualTestContext) {
         let model = Rc::new(SidebarModel::build(&[], |c: &str| PathBuf::from(c)));
         let (chooser, cx) = cx.add_window_view(|window, cx| {
             let hub = SyncHub::global(cx);
-            Chooser::projects(hub, model, window, cx)
+            Chooser::projects(hub, model, opens, window, cx)
         });
         cx.run_until_parked();
         (chooser, cx)
@@ -1535,5 +1594,37 @@ mod tests {
             assert_eq!(titles(&c.rows, &c.shown), ["alpha", "beta"]);
             assert!(c.picker.as_ref().unwrap().error.is_none());
         });
+    }
+
+    #[gpui::test]
+    fn the_picker_opens_in_a_shell_or_an_agent_by_the_key(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        for (opens, enter, cmd_enter) in [
+            (Opens::Shell, Opens::Shell, Opens::Agent),
+            (Opens::Agent, Opens::Agent, Opens::Shell),
+        ] {
+            let (chooser, vcx) = open_picker_for(opens, cx);
+            answer(vec![repo("/code/alpha", None, None)], vcx);
+            let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let seen = chosen.clone();
+            vcx.update(|_, cx| {
+                cx.subscribe(&chooser, move |_, event: &ChooserEvent, _| {
+                    if let ChooserEvent::Chose(target, opens, key) = event {
+                        seen.borrow_mut().push((target.clone(), *opens, *key));
+                    }
+                })
+                .detach()
+            });
+            vcx.simulate_keystrokes("enter");
+            vcx.simulate_keystrokes("cmd-enter");
+            let alpha = Target::OpenRepo("/code/alpha".into());
+            assert_eq!(
+                *chosen.borrow(),
+                [
+                    (alpha.clone(), enter, Some("enter")),
+                    (alpha, cmd_enter, Some("enter")),
+                ]
+            );
+        }
     }
 }

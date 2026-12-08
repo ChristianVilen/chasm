@@ -147,6 +147,12 @@ const SPECS: &[Spec] = &[
         "terminal tab worktree project",
     ),
     spec(
+        "new-agent-in",
+        "Open agent in project…",
+        Group::Windows,
+        "session tab worktree project new",
+    ),
+    spec(
         "choose-window",
         "Choose a window",
         Group::Windows,

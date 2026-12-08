@@ -17,7 +17,7 @@ use gpui::{
 use super::{PendingSheet, Shell};
 use crate::actions::Actions;
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
-use crate::chooser::{self, Chooser, ChooserEvent, Target};
+use crate::chooser::{self, Chooser, ChooserEvent, Opens, Target};
 use crate::history::{HistoryBrowser, HistoryEvent};
 use crate::open_in;
 use crate::prefix::{Cmd, Held};
@@ -90,6 +90,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         Cmd::ToggleFocus
         | Cmd::OpenInEditor
         | Cmd::NewShellIn
+        | Cmd::NewAgentIn
         | Cmd::ChooseWindow
         | Cmd::Search
         | Cmd::StepLine { .. }
@@ -158,7 +159,8 @@ impl Shell {
             }
             Cmd::NewAgentTab => self.new_agent(cx),
             Cmd::NewWorktree => self.new_worktree(window, cx),
-            Cmd::NewShellIn => self.open_chooser(chooser::Mode::NewShell, window, cx),
+            Cmd::NewShellIn => self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx),
+            Cmd::NewAgentIn => self.open_chooser(chooser::Mode::Projects(Opens::Agent), window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
             Cmd::Search => self.open_search(window, cx),
             Cmd::StepLine { forward } => self.step_line(forward, cx),
@@ -421,7 +423,7 @@ impl Shell {
         if self.chooser.is_some() {
             return;
         }
-        self.open_chooser(chooser::Mode::NewShell, window, cx);
+        self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx);
     }
 
     fn open_chooser(&mut self, mode: chooser::Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -436,36 +438,41 @@ impl Shell {
                 let rows = chooser::window_rows(&self.model, view, current.as_ref());
                 cx.new(|cx| Chooser::new(mode, rows, window, cx))
             }
-            chooser::Mode::NewShell => {
+            chooser::Mode::Projects(opens) => {
                 let hub = self.hub.clone();
                 let model = self.model.clone();
-                cx.new(|cx| Chooser::projects(hub, model, window, cx))
+                cx.new(|cx| Chooser::projects(hub, model, opens, window, cx))
             }
         };
-        let events = cx.subscribe(&entity, |this, _, event: &ChooserEvent, cx| {
-            let Some(open) = this.chooser.take() else {
-                return;
-            };
-            let (ChooserEvent::Chose(_, key) | ChooserEvent::Dismissed(key)) = event;
-            // The key that ended it is still down: its repeats aren't
-            // for what gets focus next.
-            if let Some(key) = key {
-                this.prefix.held = Some(Held::new(key, Modifiers::default()));
-            }
-            match event {
-                ChooserEvent::Chose(target, _) => this.chose(target.clone(), cx),
-                ChooserEvent::Dismissed(_) => {
-                    // Focus goes back where it was, unless the selection
-                    // moved meanwhile.
-                    match open.restore.filter(|_| open.over == this.selected()) {
-                        Some(handle) => this.refocus = Some(handle),
-                        None => this.focus_selected = true,
+        let events = cx.subscribe_in(
+            &entity,
+            window,
+            |this, _, event: &ChooserEvent, window, cx| {
+                let Some(open) = this.chooser.take() else {
+                    return;
+                };
+                let (ChooserEvent::Chose(_, _, key) | ChooserEvent::Dismissed(key)) = event;
+                // The key that ended it is still down: its repeats aren't
+                // for what gets focus next. With ⌘ down, no release of it
+                // comes; letting go of ⌘ ends it.
+                if let Some(key) = key {
+                    this.prefix.held = Some(Held::new(key, window.modifiers()));
+                }
+                match event {
+                    ChooserEvent::Chose(target, opens, _) => this.chose(target.clone(), *opens, cx),
+                    ChooserEvent::Dismissed(_) => {
+                        // Focus goes back where it was, unless the selection
+                        // moved meanwhile.
+                        match open.restore.filter(|_| open.over == this.selected()) {
+                            Some(handle) => this.refocus = Some(handle),
+                            None => this.focus_selected = true,
+                        }
                     }
                 }
-            }
-            this.mark_seen();
-            cx.notify();
-        });
+                this.mark_seen();
+                cx.notify();
+            },
+        );
         self.chooser = Some(Open {
             view: entity.into(),
             restore,
@@ -801,14 +808,14 @@ impl Shell {
         }
     }
 
-    fn chose(&mut self, target: Target, cx: &mut Context<Self>) {
+    fn chose(&mut self, target: Target, opens: Opens, cx: &mut Context<Self>) {
         self.focus_selected = true;
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; the layout can't change now.", cx);
         }
         match target {
-            Target::NewShell(worktree) => self.new_shell(worktree, cx),
-            Target::OpenRepo(path) => self.open_repo(path, cx),
+            Target::NewShell(worktree) => self.open_in(worktree, opens, cx),
+            Target::OpenRepo(path) => self.open_repo(path, opens, cx),
             Target::Worktree(worktree) => self.select_worktree(worktree, cx),
             Target::Tab(worktree, window) => self.select_tab_of(worktree, window, cx),
         }

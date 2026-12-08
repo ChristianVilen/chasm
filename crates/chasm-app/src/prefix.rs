@@ -36,6 +36,8 @@ pub enum Cmd {
     NewShellIn,
     /// A new agent tab in this worktree.
     NewAgentTab,
+    /// A new agent tab in a worktree picked from a list.
+    NewAgentIn,
     /// A new shell, or agent, beside the selected pane: right of it or
     /// below it.
     Split {

@@ -111,6 +111,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "new-shell-tab",
     "new-shell-in",
     "new-agent-tab",
+    "new-agent-in",
     "split-right",
     "split-down",
     "split-agent-right",

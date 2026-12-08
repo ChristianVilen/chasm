@@ -260,6 +260,7 @@ impl Cmd {
             "new-shell-tab" => NewShellTab,
             "new-shell-in" => NewShellIn,
             "new-agent-tab" => NewAgentTab,
+            "new-agent-in" => NewAgentIn,
             "split-right" => split(false, Axis::LeftRight),
             "split-down" => split(false, Axis::TopBottom),
             "split-agent-right" => split(true, Axis::LeftRight),
@@ -454,6 +455,10 @@ mod tests {
             .keys
             .prefix
             .insert("f".into(), KeyBinding::Command("toggle-zoom".into()));
+        config
+            .keys
+            .prefix
+            .insert("a".into(), KeyBinding::Command("new-agent-in".into()));
         let keymap = Keymap::new(&config);
         let popup = keymap.command(&ks("ctrl-f")).unwrap();
         assert_eq!(
@@ -465,6 +470,7 @@ mod tests {
         );
         assert_eq!(keymap.command(&ks("x")), None);
         assert_eq!(keymap.command(&ks("f")), Some(Cmd::ToggleZoom));
+        assert_eq!(keymap.command(&ks("a")), Some(Cmd::NewAgentIn));
         // The rest is as built in.
         assert_eq!(keymap.command(&ks("c")), Some(Cmd::NewShellTab));
     }
