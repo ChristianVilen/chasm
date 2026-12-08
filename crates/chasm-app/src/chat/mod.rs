@@ -129,6 +129,9 @@ pub struct ChatView {
     pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
     tasks: tasks::TaskDock,
+    /// Where the composer, or its preview, starts, as last painted: its
+    /// top edge, across the chat's width.
+    composer_edge: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     live: Held,
     /// The `Index`, for what [`Facts`] says of the session.
     index: Held,
@@ -357,6 +360,7 @@ impl ChatView {
             completing: composer::Completing::default(),
             stash_open: false,
             stash_tab_hovered: false,
+            composer_edge: Rc::default(),
             latest_reply: None,
             forking: None,
             reply_hovered: None,
@@ -436,6 +440,12 @@ impl ChatView {
             (View::Live(live), _) => live.as_deref(),
             _ => None,
         }
+    }
+
+    /// Where the composer starts, as last painted: its top edge, across
+    /// the chat's width.
+    pub fn composer_edge(&self) -> Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> {
+        self.composer_edge.clone()
     }
 
     /// The composer's focus, while the chat is active.
@@ -1094,12 +1104,15 @@ impl Render for ChatView {
             .children(self.unavailable_banner(cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(self.setup_card(cx));
+        // Of no height, right above the composer.
+        let edge = crate::shell::edge(self.composer_edge.clone());
         let pane = match self.mode {
             Mode::Active => pane
                 .capture_key_down(cx.listener(Self::pick_key))
                 .capture_key_down(cx.listener(Self::quote_key))
                 .children(self.dock(cx))
                 .children(self.aside_panel(window, cx))
+                .child(edge)
                 .child(self.composer(window, cx)),
             // Shown as it was, but nothing under the overlay takes a click.
             Mode::Suspended => pane.child(
@@ -1110,6 +1123,7 @@ impl Render for ChatView {
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .children(self.dock(cx))
                     .children(self.aside_panel(window, cx))
+                    .child(edge)
                     .child(self.composer(window, cx)),
             ),
             // A click anywhere asks for focus and goes on to what it hit.
@@ -1119,6 +1133,7 @@ impl Render for ChatView {
                         cx.emit(FocusRequested);
                     }
                 }))
+                .child(edge)
                 .child(self.composer_preview(window, cx)),
         };
         // A cached chat keeps its ink while its host draws again without

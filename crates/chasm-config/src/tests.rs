@@ -380,7 +380,7 @@ fn durations_format_in_their_largest_whole_unit() {
 #[test]
 fn keys_popups_and_sizes_are_read() {
     let parsed = parse(
-        "popups:\n  files:\n    command: chasm-file-picker\n    size: 60%\n  add:\n    command: aven tui\n    size: { width: 120, height: 30% }\n    dir: worktree\n    paste: typed\n  big:\n    command: top\n    size: large\n\
+        "popups:\n  files:\n    command: chasm-file-picker\n    size: 60%\n  add:\n    command: aven tui\n    size: { width: 120, height: 30% }\n    dir: worktree\n    paste: typed\n    title: add a task\n  big:\n    command: top\n    size: large\n\
          popup_sizes:\n  large: 70%\n  wide: { width: 100, height: 20 }\n\
          keys:\n  prefix_key: ctrl-space\n  prefix:\n    ctrl-f: popup files --zoxide\n    x: none\n    c: toggle-zoom\n  direct:\n    cmd-shift-e: popup add\n",
     );
@@ -410,6 +410,8 @@ fn keys_popups_and_sizes_are_read() {
     );
     assert_eq!(add.dir, Dir::Worktree);
     assert_eq!(add.paste, Paste::Typed);
+    assert_eq!(add.title.as_deref(), Some("add a task"));
+    assert_eq!(files.title, None);
     assert_eq!(c.popups["big"].size, SizeSpec::Preset("large".into()));
     assert_eq!(c.popup_sizes["large"], Dims::percent(70));
 }

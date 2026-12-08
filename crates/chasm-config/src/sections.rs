@@ -266,6 +266,7 @@ impl Merge<'_> {
             dir: Dir::Pane,
             size: SizeSpec::default(),
             paste: Paste::Paste,
+            title: None,
         };
         for field in fields {
             let shown = format!("{label}.{}", field.key);
@@ -286,6 +287,10 @@ impl Merge<'_> {
                     Ok(())
                 }),
                 "size" => size(value, true).map(|s| popup.size = s),
+                "title" => scalar(value, "a title").map(|text| {
+                    let text = text.trim();
+                    popup.title = (!text.is_empty()).then(|| text.to_owned());
+                }),
                 "paste" => scalar(value, "paste or typed").and_then(|text| {
                     popup.paste = match text.trim() {
                         "paste" => Paste::Paste,

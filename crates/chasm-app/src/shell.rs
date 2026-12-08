@@ -29,7 +29,7 @@ use chasm_config::Ui;
 use chasm_core::channel::ChannelPaths;
 use chasm_editor::Editor;
 use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
-use chasm_protocol::layout::{LayoutAction, LayoutRev, PlaceResource, Placement};
+use chasm_protocol::layout::{Binding, LayoutAction, LayoutRev, PlaceResource, Placement};
 use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, Refusal,
     Rejection, Row, TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
@@ -412,6 +412,9 @@ pub struct Shell {
     fullscreen: bool,
     /// The sidebar's width as last drawn, in design px.
     sidebar_width: f32,
+    /// The top edge of the tabs' column, across its width, as last
+    /// painted; `None` while the changes panel covers it.
+    main_edge: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
     /// Counts the `Index` and `Workspace` views taken in.
     sidebar_rev: u64,
     /// The window's bottom bar, drawn only when what it shows changes.
@@ -629,6 +632,7 @@ impl Shell {
             pane_replay: replay::ReplayGuard::default(),
             fullscreen: false,
             sidebar_width: sidebar::WIDTH,
+            main_edge: Rc::default(),
             sidebar_rev: 0,
             status_bar,
             status_reset: None,
@@ -2572,6 +2576,116 @@ impl Shell {
         cx.notify();
     }
 
+    /// Where the armed prefix's keys act, for its card.
+    fn prefix_here(&self, cx: &App) -> prefix::Here {
+        // History, or the changes panel maximised, covers the panes.
+        if self.history.is_some() || self.changes_maximised() {
+            return prefix::Here::default();
+        }
+        let title = |binding: Option<&Binding>| match binding {
+            Some(Binding::Terminal { terminal }) => Some(
+                self.model
+                    .shell(*terminal)
+                    .map_or("shell", |s| s.name())
+                    .to_owned(),
+            ),
+            Some(Binding::Agent { .. }) => Some("this chat".to_owned()),
+            None => None,
+        };
+        if let Some(loose) = self.loose {
+            let binding = match loose {
+                Selection::Terminal(terminal) => Binding::Terminal { terminal },
+                Selection::Agent(session) => Binding::Agent { session },
+            };
+            return prefix::Here {
+                title: title(Some(&binding)),
+                panes: 1,
+                window: None,
+                closes: loose.terminal().is_some(),
+            };
+        }
+        let Some(tab) = &self.tab else {
+            return prefix::Here::default();
+        };
+        let layout = match (self.hub.read(cx).view(&self.workspace), &self.worktree) {
+            (Some((View::Workspace(view), _)), Some(worktree)) => view.layouts.get(worktree),
+            _ => None,
+        };
+        let window = layout.and_then(|layout| {
+            let at = layout.windows.iter().position(|w| w.id == tab.window.id)?;
+            Some((at + 1, layout.windows.len()))
+        });
+        prefix::Here {
+            title: title(tab.window.root.binding(tab.window.selected)),
+            panes: tab.window.root.leaves().len(),
+            window,
+            closes: true,
+        }
+    }
+
+    /// The card of every key `?` opens while the prefix is armed, over the
+    /// tabs' column under its strip, stopping above a composer under it.
+    /// It is laid out once the panes are, in this frame, so it goes by
+    /// where they are now.
+    fn prefix_card(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.prefix.card_open() || self.popup.is_some() {
+            return None;
+        }
+        let rem = window.rem_size();
+        let main = self.main_edge.clone();
+        let visible = self.visible_chats();
+        let composers: Vec<_> = (self.loose_chat.iter())
+            .chain(self.slots.values().filter_map(|s| s.chat.as_ref()))
+            .filter(|chat| visible.contains(&chat.entity_id()))
+            .map(|chat| chat.read(cx).composer_edge())
+            .collect();
+        let sidebar = style::r(self.sidebar_width).to_pixels(rem);
+        let keymap = self.keymap.clone();
+        let popups = self.interaction.popups.clone();
+        let here = self.prefix_here(cx);
+        let cancel = cx.listener(|this, _: &MouseDownEvent, window, cx| {
+            this.cancel_prefix(window, cx);
+        });
+        let place = move |_, window: &mut Window, cx: &mut App| {
+            let rem = window.rem_size();
+            let viewport = window.viewport_size();
+            let (left, width) = main.get().map_or((sidebar, viewport.width - sidebar), |e| {
+                (e.left(), e.size.width)
+            });
+            // Under the tab strip and banners, else clear of the title bar.
+            let top = main.get().map_or(px(0.), |e| e.top());
+            let margin = style::r(12.).to_pixels(rem);
+            let gap = style::r(8.).to_pixels(rem);
+            let (left, width) = (left + margin, (width - margin * 2.).max(px(0.)));
+            let top = if top > px(0.) {
+                top
+            } else {
+                px(titlebar::ROW_HEIGHT)
+            } + gap;
+            let mut bottom = viewport.height - style::height::H26.to_pixels(rem);
+            for composer in composers.iter().filter_map(|c| c.get()) {
+                if composer.left() < left + width && composer.right() > left {
+                    bottom = bottom.min(composer.top());
+                }
+            }
+            let inner = width - style::r(32.).to_pixels(rem);
+            let mut card = prefix::card(&keymap, &popups, &here, prefix::card_columns(inner, rem))
+                .w(width)
+                .max_h((bottom - gap - top).max(px(0.)))
+                .occlude()
+                .capture_any_mouse_down(cancel)
+                .into_any_element();
+            let space = gpui::size(width.into(), gpui::AvailableSpace::MinContent);
+            card.prepaint_as_root(gpui::point(left, top), space, window, cx);
+            card
+        };
+        Some(
+            gpui::canvas(place, |_, mut card, window, cx| card.paint(window, cx))
+                .absolute()
+                .size_0(),
+        )
+    }
+
     /// Disarms the prefix, giving focus back to where it was armed.
     fn cancel_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(origin) = self.prefix.disarm() {
@@ -2600,6 +2714,15 @@ impl Shell {
     fn prefix_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if event.is_held {
+            return;
+        }
+        // `?` shows every key and leaves the prefix armed for one.
+        if self.prefix.is_armed()
+            && self.popup.is_none()
+            && prefix::asks_for_card(&self.keymap, &event.keystroke)
+        {
+            self.prefix.show_card();
+            cx.notify();
             return;
         }
         let Some(origin) = self.prefix.disarm() else {
@@ -3112,6 +3235,7 @@ impl Shell {
         if self.changes_maximised()
             && let Some(changes) = self.shown_changes()
         {
+            self.main_edge.set(None);
             return div().flex_1().min_w_0().h_full().child(changes.clone());
         }
         let main = self.main_area(window, cx);
@@ -3144,13 +3268,15 @@ impl Shell {
             return area
                 .children(self.crash_banner(cx))
                 .children(self.banner(cx))
+                .child(edge(self.main_edge.clone()))
                 .child(div().flex_1().min_h_0().child(open.view.clone()));
         }
         let worktree = self.worktree.clone().filter(|_| self.loose.is_none());
         let area = area
             .children(worktree.as_ref().map(|w| self.tab_strip(w, window, cx)))
             .children(self.crash_banner(cx))
-            .children(self.banner(cx));
+            .children(self.banner(cx))
+            .child(edge(self.main_edge.clone()));
         if let Some(loose) = self.loose {
             return area.child(self.loose_leaf(loose, cx));
         }
@@ -3646,13 +3772,20 @@ impl Shell {
                     .map(|(text, _)| prefix::hint(text.clone())),
             )
             .children(self.prefix.is_armed().then(|| {
+                let over = match &self.popup {
+                    Some(popup) => prefix::Over::Popup {
+                        shell: popup.command.is_none(),
+                    },
+                    None => prefix::Over::Panes,
+                };
                 // It covers what's under it, so it disarms on its own.
-                prefix::bar(&self.keymap)
+                prefix::strip(&self.keymap, over, self.prefix.card_open())
                     .occlude()
                     .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
                         this.cancel_prefix(window, cx)
                     }))
             }))
+            .children(self.prefix_card(window, cx))
             .child(
                 div()
                     .absolute()
@@ -3683,6 +3816,14 @@ impl Shell {
             spinners.update(cx, |spinners, _| spinners.set_scopes(scopes));
         }
     }
+}
+
+/// An element of no height that keeps where it was last painted in
+/// `cell`: the top edge of what follows it, across its parent's width.
+pub(crate) fn edge(cell: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>) -> impl IntoElement {
+    gpui::canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
+        .w_full()
+        .h_0()
 }
 
 impl Render for Shell {

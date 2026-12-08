@@ -5,12 +5,16 @@
 //! popups:
 //!   files:
 //!     command: chasm-file-picker
+//!     title: files
 //!     size: 60%
 //!   aven-add:
 //!     command: aven tui --add-task-only
 //!     size: { width: 120, height: 30 }
 //!     dir: worktree
 //! ```
+//!
+//! `title` is how the ⌃F card names the popup; it defaults to the popup's
+//! name.
 
 use std::collections::BTreeMap;
 
@@ -29,6 +33,9 @@ pub struct Popup {
     pub size: SizeSpec,
     /// `paste`. Default [`Paste::Paste`].
     pub paste: Paste,
+    /// `title`: what the ⌃F card calls it; `None` shows its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// Where a popup's command runs.
