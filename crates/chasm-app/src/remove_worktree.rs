@@ -7,9 +7,10 @@ use std::collections::HashMap;
 use chasm_client::View;
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, Key, ProjectId,
-    Rejection, RemovedBranch, RemovedWorktree, Row, Topic, WorktreeAgentState, WorktreeFailure,
-    WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef, WorktreeStage,
+    ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, Key, ProcessStart,
+    ProjectId, Rejection, RemovedBranch, RemovedWorktree, Row, Topic, WorktreeAgentState,
+    WorktreeFailure, WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef,
+    WorktreeStage,
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -72,6 +73,11 @@ pub struct RemoveWorktree {
     delete_branch: bool,
     /// Remove it with processes Chasm didn't start still running there.
     allow_processes: bool,
+    /// `StopProcesses` actions not yet answered, with the processes each
+    /// stops by pid and start time.
+    stopping: Vec<(ActionId, Vec<ProcessStart>)>,
+    /// Why processes weren't stopped.
+    stop_errors: Vec<String>,
     stage: Stage,
     focus: FocusHandle,
 }
@@ -114,6 +120,8 @@ impl RemoveWorktree {
             titles,
             delete_branch: false,
             allow_processes: false,
+            stopping: Vec::new(),
+            stop_errors: Vec::new(),
             stage: Stage::Unavailable(String::new()),
             focus,
         };
@@ -155,6 +163,7 @@ impl RemoveWorktree {
         };
         if inspection.locked.is_some()
             || (!inspection.processes.is_empty() && !self.allow_processes)
+            || !self.stopping.is_empty()
         {
             return;
         }
@@ -175,7 +184,49 @@ impl RemoveWorktree {
         cx.notify();
     }
 
+    /// Stops `processes` with what each started; the worktree is checked
+    /// again once every stop is answered.
+    fn stop(&mut self, processes: Vec<ProcessStart>, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            self.stop_errors = vec!["chasmd isn't connected.".into()];
+            cx.notify();
+            return;
+        }
+        let processes: Vec<ProcessStart> = processes
+            .into_iter()
+            .filter(|p| !self.is_stopping(p))
+            .collect();
+        if processes.is_empty() {
+            return;
+        }
+        self.stop_errors.clear();
+        let action = Action::StopProcesses {
+            worktree: self.worktree.clone(),
+            processes: processes.clone(),
+        };
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.stopping.push((id, processes));
+        cx.notify();
+    }
+
+    fn is_stopping(&self, p: &ProcessStart) -> bool {
+        self.stopping.iter().any(|(_, ps)| ps.contains(p))
+    }
+
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        if let Some(at) = self.stopping.iter().position(|(id, _)| *id == acked.id) {
+            self.stopping.remove(at);
+            if let ActResult::Rejected { reason } = &acked.result {
+                self.stop_errors
+                    .push(format!("Not stopped: {}", describe(reason)));
+            }
+            if self.stopping.is_empty() && matches!(self.stage, Stage::Review { .. }) {
+                self.allow_processes = false;
+                self.check(cx);
+            }
+            cx.notify();
+            return;
+        }
         let Stage::Removing(id) = self.stage else {
             return;
         };
@@ -383,24 +434,75 @@ impl RemoveWorktree {
                     ));
                 }
                 if !inspection.processes.is_empty() {
+                    let start = |p: &WorktreeProcess| ProcessStart {
+                        pid: p.pid,
+                        start_us: p.start_us,
+                    };
                     let rows = inspection
                         .processes
                         .iter()
-                        .map(|p| {
+                        .enumerate()
+                        .map(|(ix, p)| {
                             let rel = p
                                 .cwd
                                 .strip_prefix(&inspection.path)
                                 .unwrap_or(&p.cwd)
                                 .trim_start_matches('/');
-                            line("▶", style::ask(), p.name.clone(), process_detail(p, rel))
+                            let group = SharedString::from(format!("remove-proc-{ix}"));
+                            let (detail, stop) = if self.is_stopping(&start(p)) {
+                                ("stopping…".to_owned(), None)
+                            } else if p.kept {
+                                (process_detail(p, rel), None)
+                            } else {
+                                let target = vec![start(p)];
+                                let stop = small_action(("remove-stop", ix), "Stop")
+                                    .invisible()
+                                    .group_hover(group.clone(), |s| s.visible())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.stop(target.clone(), cx)
+                                    }));
+                                (process_detail(p, rel), Some(stop))
+                            };
+                            line("▶", style::ask(), p.name.clone(), detail)
+                                .group(group)
+                                .children(stop)
                         })
                         .collect();
-                    c = c.child(block(
+                    let targets: Vec<ProcessStart> = inspection
+                        .processes
+                        .iter()
+                        .filter(|p| !p.kept && !self.is_stopping(&start(p)))
+                        .map(start)
+                        .collect();
+                    let all = match (self.stopping.is_empty(), targets.is_empty()) {
+                        (false, _) => {
+                            Some(small_action(("remove-stop-all", 0), "Stopping…").cursor_default())
+                        }
+                        (true, false) => Some(
+                            small_action(
+                                ("remove-stop-all", 0),
+                                if targets.len() == 1 {
+                                    "Stop it"
+                                } else {
+                                    "Stop these"
+                                },
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.stop(targets.clone(), cx)),
+                            ),
+                        ),
+                        (true, true) => None,
+                    };
+                    c = c.child(block_with(
                         Icon::Warn,
                         "Not started by chasm: these keep running".into(),
                         style::ask(),
                         rows,
+                        all.map(IntoElement::into_any_element),
                     ));
+                    for e in &self.stop_errors {
+                        c = c.child(note(e, style::fail()));
+                    }
                     c = c.child(
                         checkbox(
                             "remove-allow",
@@ -598,6 +700,17 @@ pub(crate) fn block(
     color: gpui::Rgba,
     rows: Vec<gpui::Div>,
 ) -> gpui::AnyElement {
+    block_with(glyph, heading, color, rows, None)
+}
+
+/// A [`block`] with `action` at the right of its heading.
+fn block_with(
+    glyph: Icon,
+    heading: String,
+    color: gpui::Rgba,
+    rows: Vec<gpui::Div>,
+    action: Option<gpui::AnyElement>,
+) -> gpui::AnyElement {
     let ok = matches!(glyph, Icon::Check);
     div()
         .flex()
@@ -625,10 +738,26 @@ pub(crate) fn block(
                 } else {
                     color
                 }))
-                .child(SharedString::from(heading)),
+                .child(div().flex_1().child(SharedString::from(heading)))
+                .children(action),
         )
         .children(rows)
         .into_any_element()
+}
+
+/// A small text button, as a block's heading or row has.
+fn small_action(id: (&'static str, usize), label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(style::r(6.))
+        .rounded(style::radius::R6)
+        .ty(style::ty::CAPTION)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(style::text2())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::panel2()).text_color(style::text()))
+        .child(label)
 }
 
 /// A row of a [`block`]: a one-character kind, what, and a note on the
@@ -850,7 +979,7 @@ impl Render for RemoveWorktree {
             } else {
                 "Remove".into()
             };
-            let blocked = locked || (outside && !self.allow_processes);
+            let blocked = locked || (outside && !self.allow_processes) || !self.stopping.is_empty();
             buttons = buttons.child(
                 button("remove-confirm", label, Look::Danger)
                     .when(blocked, |b| b.opacity(0.45).cursor_default())
@@ -1172,6 +1301,8 @@ mod tests {
     fn a_process_row_says_its_tree_and_where_below_the_root() {
         let p = |children| WorktreeProcess {
             pid: 42,
+            start_us: 1,
+            kept: false,
             name: "claude".into(),
             cwd: "/w".into(),
             children,

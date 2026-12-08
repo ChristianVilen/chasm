@@ -273,6 +273,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::DismissWorktreeOp { .. }
         | Action::OpenProject { .. }
         | Action::DismissRunaway { .. }
+        | Action::StopProcesses { .. }
         | Action::SetUiState { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
@@ -1280,6 +1281,7 @@ fn decide(
         | Action::DismissWorktreeOp { .. } => unreachable!("decided by crate::worktree"),
         Action::OpenProject { .. } => unreachable!("decided by open_project"),
         Action::DismissRunaway { .. } => unreachable!("decided by dismiss_runaway"),
+        Action::StopProcesses { .. } => unreachable!("decided by removal::stop_processes"),
         Action::Layout(layout) => {
             let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
             crate::layout::decide(
@@ -2703,6 +2705,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     if let Action::DismissRunaway { pid, start_us } = action {
         return dismiss_runaway(shared, conn, action_id, *pid, *start_us);
+    }
+    if let Action::StopProcesses { .. } = action {
+        return crate::removal::stop_processes(shared, conn, action_id, action);
     }
     let (result, fx) = execute(shared, action_id, action);
     // A pane closed, or a popup replaced, closes terminals: a replaced

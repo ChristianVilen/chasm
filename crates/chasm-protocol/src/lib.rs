@@ -112,5 +112,6 @@ pub use topic::*;
 /// the configured keys and popups and one-shot command popups, version 30
 /// heartbeats, version 31 why an ended session's agent has no process,
 /// version 32 ending a heartbeat by its id alone, version 33 what jobs use
-/// and dismissing a runaway.
-pub const PROTOCOL: u16 = 33;
+/// and dismissing a runaway, version 34 stopping a process working in a
+/// worktree.
+pub const PROTOCOL: u16 = 34;

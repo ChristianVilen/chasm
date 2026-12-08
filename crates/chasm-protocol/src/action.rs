@@ -144,6 +144,16 @@ pub enum Action {
     /// `start_us` as running away, until that process ends. Kept until
     /// chasmd exits; succeeds even if there is no such job.
     DismissRunaway { pid: i32, start_us: u64 },
+    /// Stops each of `processes` working inside `worktree` that is still
+    /// the process that started then, with its descendants: SIGTERM, or
+    /// SIGHUP to a tmux pane's shell, then SIGKILL to what is left after a
+    /// few seconds. Done once it is over, also for those already gone;
+    /// `Unsupported` if one is listed as `kept` by an inspection;
+    /// `Internal` naming those still running after it all.
+    StopProcesses {
+        worktree: WorktreeRef,
+        processes: Vec<ProcessStart>,
+    },
     /// Replaces the draft if its revision is still `base_rev`.
     SetDraft {
         session: SessionId,
@@ -614,6 +624,15 @@ pub enum Created {
     /// A `Settle`'s session went instead: a blank tab's, never sent
     /// anything and with no draft. There is nothing to undo.
     Discarded {},
+}
+
+/// A process by its pid and when it started, which together name it even
+/// after the pid is reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessStart {
+    pub pid: i32,
+    /// Microseconds since the epoch.
+    pub start_us: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

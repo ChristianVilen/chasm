@@ -381,19 +381,288 @@ pub(crate) fn inspection(shared: &Shared, found: Inspection) -> Result<WorktreeI
         },
         agents,
         terminals,
-        // A process tree is one row: an agent's tool servers go with it.
-        processes: chasm_worktree::procs::trees(&others, chasm_worktree::procs::parent)
-            .into_iter()
-            .map(|(p, children)| WorktreeProcess {
-                pid: p.pid,
-                name: p.name.clone(),
-                cwd: p.cwd.to_string_lossy().into_owned(),
-                children: children as u32,
-            })
-            .collect(),
+        processes: processes(shared, &others),
         processes_incomplete: !found.processes_complete,
         token: token.encode(),
     })
+}
+
+/// `others` as the dialog lists them: a process tree is one row, as an
+/// agent's tool servers go with it, but never below a process that is
+/// [`kept`], so a tmux pane's shell gets its own row.
+fn processes(shared: &Shared, others: &[chasm_worktree::procs::Process]) -> Vec<WorktreeProcess> {
+    let kept: HashMap<i32, bool> = others
+        .iter()
+        .map(|p| (p.pid, kept(shared, p.pid)))
+        .collect();
+    let is_kept = |pid| kept.get(&pid).copied().unwrap_or(false);
+    let parent = |pid| match is_kept(pid) {
+        true => None,
+        false => chasm_worktree::procs::parent(pid).filter(|up| !is_kept(*up)),
+    };
+    let mut panes = TmuxPanes::default();
+    chasm_worktree::procs::trees(others, parent)
+        .into_iter()
+        .map(|(p, children)| {
+            let name = match tmux(p.pid) {
+                Some(server) => match server {
+                    true => "tmux server".to_owned(),
+                    false => "tmux".to_owned(),
+                },
+                None => panes
+                    .window(p.pid)
+                    .map_or_else(|| p.name.clone(), |w| format!("tmux window {w}")),
+            };
+            WorktreeProcess {
+                pid: p.pid,
+                start_us: p.start_us,
+                name,
+                cwd: p.cwd.to_string_lossy().into_owned(),
+                children: children as u32,
+                kept: is_kept(p.pid),
+            }
+        })
+        .collect()
+}
+
+/// Whether process `pid` isn't to be stopped from the dialog: it is this
+/// channel's, or tmux, whose server holds sessions that work elsewhere.
+fn kept(shared: &Shared, pid: i32) -> bool {
+    tmux(pid).is_some() || procs::of_channel(&shared.paths, pid)
+}
+
+/// Whether process `pid` runs tmux, and if so whether as a server, which
+/// runs on its own under launchd.
+fn tmux(pid: i32) -> Option<bool> {
+    procs::exe_path(pid)
+        .filter(|exe| exe.file_name() == Some("tmux".as_ref()))
+        .map(|_| procs::proc_info(pid).is_some_and(|p| p.ppid == 1))
+}
+
+/// How long a tmux server gets to list its panes.
+const TMUX_WAIT: Duration = Duration::from_secs(1);
+
+/// The windows of the panes of tmux servers, asked once per server.
+#[derive(Default)]
+struct TmuxPanes {
+    /// By server pid: its panes' shells' pids and their windows' names.
+    servers: HashMap<i32, Vec<(i32, String)>>,
+}
+
+impl TmuxPanes {
+    /// The name of the window whose pane process `pid` is the shell of,
+    /// if a tmux server of this user started it.
+    fn window(&mut self, pid: i32) -> Option<String> {
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let tmpdir = std::env::var_os("TMUX_TMPDIR")
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| "/tmp".into());
+        self.window_in(pid, &[Path::new(&tmpdir).join(format!("tmux-{uid}"))])
+    }
+
+    /// [`Self::window`], with the server's socket named by the pane's
+    /// environment or else found in `dirs`: macOS withholds the
+    /// environment of its own shells.
+    fn window_in(&mut self, pid: i32, dirs: &[PathBuf]) -> Option<String> {
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let server = procs::proc_info(pid)?.ppid;
+        if tmux(server) != Some(true) || procs::proc_info(server)?.uid != uid {
+            return None;
+        }
+        let panes = self.servers.entry(server).or_insert_with(|| {
+            // TMUX is `socket,server pid,session`.
+            let named = procs::env_var(pid, "TMUX")
+                .and_then(|v| v.split(',').next().map(PathBuf::from))
+                .into_iter();
+            let found = dirs
+                .iter()
+                .flat_map(std::fs::read_dir)
+                .flatten()
+                .flatten()
+                .map(|e| e.path());
+            named
+                .chain(found)
+                .find_map(|socket| tmux_panes(server, &socket))
+                .unwrap_or_default()
+        });
+        panes
+            .iter()
+            .find(|(pane, _)| *pane == pid)
+            .map(|(_, window)| window.clone())
+            .filter(|w| !w.is_empty())
+    }
+}
+
+/// The panes of the tmux server `server` listening on `socket`, by their
+/// shells' pids, with their windows' names; `None` if another server or
+/// none answers there within [`TMUX_WAIT`].
+fn tmux_panes(server: i32, socket: &Path) -> Option<Vec<(i32, String)>> {
+    use std::io::Read as _;
+    let mut child = std::process::Command::new(procs::exe_path(server)?)
+        .env_remove("TMUX")
+        .arg("-S")
+        .arg(socket)
+        .args([
+            "list-panes",
+            "-a",
+            "-F",
+            "#{pid} #{pane_pid} #{window_name}",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut out = String::new();
+        stdout.read_to_string(&mut out).map(|_| out)
+    });
+    let deadline = Instant::now() + TMUX_WAIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let out = reader.join().ok()?.ok()?;
+    if !status?.success() {
+        return None;
+    }
+    let mut panes = Vec::new();
+    for line in out.lines() {
+        let mut fields = line.splitn(3, ' ');
+        if fields.next()? != server.to_string() {
+            return None;
+        }
+        let pane = fields.next()?.parse().ok()?;
+        panes.push((pane, fields.next().unwrap_or_default().to_owned()));
+    }
+    Some(panes)
+}
+
+/// Answers `StopProcesses`, on its own thread, as stopping waits up to
+/// [`procs::STOP_GRACE`] and the connection's other actions shouldn't.
+/// A replay gets the receipt, or waits for the stop it repeats.
+pub(crate) fn stop_processes(
+    shared: &Arc<Shared>,
+    conn: &Arc<crate::publish::out::Conn>,
+    action_id: chasm_model::ActionId,
+    action: &Action,
+) {
+    type Slot = Arc<(
+        std::sync::Mutex<Option<chasm_protocol::ActResult>>,
+        std::sync::Condvar,
+    )>;
+    static RUNNING: std::sync::Mutex<Vec<(chasm_model::ActionId, Slot)>> =
+        std::sync::Mutex::new(Vec::new());
+    let ack = move |conn: &crate::publish::out::Conn, result| {
+        conn.push_global(chasm_protocol::ServerMsg::Ack { action_id, result });
+    };
+    let hash = crate::command::hash(action);
+    match crate::command::receipt(&shared.db(), action_id, &hash) {
+        Ok(Some(result)) => return ack(conn, result),
+        Ok(None) => {}
+        Err(e) => return ack(conn, crate::command::internal(e)),
+    }
+    let (shared, conn, action) = (shared.clone(), conn.clone(), action.clone());
+    let mut running = RUNNING.lock().expect("not poisoned");
+    if let Some((_, slot)) = running.iter().find(|(id, _)| *id == action_id) {
+        let slot = slot.clone();
+        thread::spawn(move || {
+            let (result, done) = &*slot;
+            let result = done
+                .wait_while(result.lock().expect("not poisoned"), |r| r.is_none())
+                .expect("not poisoned");
+            ack(&conn, result.clone().expect("set"));
+        });
+        return;
+    }
+    let slot: Slot = Default::default();
+    running.push((action_id, slot.clone()));
+    drop(running);
+    thread::spawn(move || {
+        let result = match stop(&shared, &action) {
+            Ok(()) => chasm_protocol::ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+            Err(reason) => crate::command::rejected(reason),
+        };
+        let stored =
+            shared.with_db(|db| crate::command::store_receipt(db, action_id, &hash, &result));
+        if let Err(e) = stored {
+            eprintln!("chasmd: cannot store the receipt of stopping processes: {e}");
+        }
+        let (cell, done) = &*slot;
+        *cell.lock().expect("not poisoned") = Some(result.clone());
+        done.notify_all();
+        RUNNING
+            .lock()
+            .expect("not poisoned")
+            .retain(|(id, _)| *id != action_id);
+        ack(&conn, result);
+    });
+}
+
+/// Stops what `StopProcesses` names, as it says.
+fn stop(shared: &Shared, action: &Action) -> Result<(), chasm_protocol::Rejection> {
+    use chasm_protocol::Rejection;
+    let Action::StopProcesses {
+        worktree,
+        processes,
+    } = action
+    else {
+        unreachable!("only StopProcesses comes here");
+    };
+    let internal = |message: String| Rejection::Internal { message };
+    let catalog = crate::worktree::catalog_of(shared, &worktree.project, None)
+        .map_err(internal)?
+        .ok_or(Rejection::NotFound {})?;
+    let dir = std::fs::canonicalize(&worktree.path).map_err(|_| Rejection::NotFound {})?;
+    if !catalog.worktrees.iter().any(|w| w.path == dir) {
+        return Err(Rejection::NotFound {});
+    }
+    // Only what an inspection would list: working inside it, not chasm's.
+    let (inside, _) = chasm_worktree::procs::working_in(&dir);
+    let mut roots = Vec::new();
+    for target in processes {
+        if !inside
+            .iter()
+            .any(|p| p.pid == target.pid && p.start_us == target.start_us)
+        {
+            continue;
+        }
+        if kept(shared, target.pid) {
+            return Err(Rejection::Unsupported {});
+        }
+        let pane = TmuxPanes::default().window(target.pid).is_some();
+        roots.push(procs::Stop {
+            pid: target.pid,
+            start_us: target.start_us,
+            ask: if pane { libc::SIGHUP } else { libc::SIGTERM },
+        });
+    }
+    let spare = |p: &procs::ProcInfo| kept(shared, p.pid);
+    let (_, left) = procs::stop_trees(&roots, spare, procs::STOP_GRACE)
+        .map_err(|e| internal(format!("cannot list processes: {e}")))?;
+    match left.as_slice() {
+        [] => Ok(()),
+        left => Err(internal(format!(
+            "still running after SIGKILL: {}",
+            left.iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
 }
 
 fn busy(state: WorktreeAgentState) -> bool {
@@ -659,6 +928,67 @@ fn drain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tmux_panes_shell_is_named_by_its_window() {
+        let Ok(exe) = which_tmux() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let sockets = dir.path().join("sockets");
+        std::fs::create_dir(&sockets).unwrap();
+        let socket = sockets.join("private");
+        let run = |args: &[&str]| {
+            std::process::Command::new(&exe)
+                .env_remove("TMUX")
+                .env_remove("TMUX_PANE")
+                .arg("-S")
+                .arg(&socket)
+                .args(["-f", "/dev/null"])
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let made = run(&[
+            "new-session",
+            "-d",
+            "-s",
+            "t",
+            "-n",
+            "builds",
+            "/bin/sh -c 'sleep 60'",
+        ]);
+        assert!(made.status.success(), "{made:?}");
+        let field = |format: &str| -> i32 {
+            let out = run(&["display-message", "-p", "-t", "t", format]);
+            String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse()
+                .unwrap_or(0)
+        };
+        let (pane, server) = (field("#{pane_pid}"), field("#{pid}"));
+        let named = TmuxPanes::default().window_in(pane, std::slice::from_ref(&sockets));
+        let elsewhere = TmuxPanes::default().window_in(pane, &[dir.path().join("none")]);
+        let (as_server, as_pane) = (tmux(server), tmux(pane));
+        run(&["kill-server"]);
+        assert_eq!(named.as_deref(), Some("builds"));
+        assert_eq!(elsewhere, None, "no socket of its server to ask");
+        assert_eq!((as_server, as_pane), (Some(true), None));
+        let me = std::process::id() as i32;
+        assert_eq!(TmuxPanes::default().window_in(me, &[sockets]), None);
+    }
+
+    fn which_tmux() -> Result<PathBuf, ()> {
+        [
+            "/opt/homebrew/bin/tmux",
+            "/usr/local/bin/tmux",
+            "/usr/bin/tmux",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.exists())
+        .ok_or(())
+    }
 
     #[test]
     fn a_reopen_through_a_link_into_a_worktree_being_removed_starts_in_it() {

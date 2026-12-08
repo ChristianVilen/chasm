@@ -14,7 +14,7 @@
 //!   but macOS withholds the environment of platform binaries
 //!   (`/bin/sleep`, `/bin/zsh`) even from the same user.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr};
 use std::io;
 use std::mem::{MaybeUninit, size_of};
 use std::os::unix::ffi::OsStrExt;
@@ -166,6 +166,201 @@ pub fn signal_stray(stray: &ProcInfo, sig: i32) -> bool {
     };
     // SAFETY: no preconditions.
     unsafe { libc::kill(target, sig) == 0 }
+}
+
+/// How long [`stop_trees`] gives processes to end before killing them.
+pub const STOP_GRACE: Duration = Duration::from_secs(3);
+
+/// How long [`stop_trees`] waits for killed processes to be gone.
+const KILL_WAIT: Duration = Duration::from_secs(1);
+
+/// A process [`stop_trees`] stops: `pid` while it is the process that
+/// started at `start_us`, asked to end with `ask`.
+#[derive(Clone, Copy, Debug)]
+pub struct Stop {
+    pub pid: i32,
+    pub start_us: u64,
+    pub ask: i32,
+}
+
+/// Stops each of `roots` that is still this user's process that started
+/// then, with its descendants: none for which `spare` holds, nor any
+/// below one. Each gets its root's `ask`, and those left after `grace`
+/// SIGKILL, with what they started meanwhile. Every process is checked by
+/// its start time just before each signal, so a pid reused meanwhile is
+/// left alone; a root's descendants are only signalled if it is still the
+/// same process once they are listed. Returns the pids of the roots found,
+/// and of the processes still there after all.
+pub fn stop_trees(
+    roots: &[Stop],
+    spare: impl Fn(&ProcInfo) -> bool,
+    grace: Duration,
+) -> io::Result<(Vec<i32>, Vec<i32>)> {
+    // SAFETY: no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let same = |p: &ProcInfo| {
+        proc_info(p.pid).is_some_and(|now| now.start_us == p.start_us && !now.zombie)
+    };
+    let table = user_table(uid)?;
+    let mut found = Vec::new();
+    let mut members: Vec<(ProcInfo, i32)> = Vec::new();
+    for root in roots {
+        let Some(info) = table
+            .iter()
+            .find(|p| p.pid == root.pid && p.start_us == root.start_us && !p.zombie)
+            .filter(|p| p.pid > 1 && !spare(p))
+        else {
+            continue;
+        };
+        let tree = subtree(&table, info, &spare);
+        if !same(info) {
+            continue;
+        }
+        found.push(root.pid);
+        for p in tree {
+            if !members.iter().any(|(m, _)| m.pid == p.pid) {
+                members.push((p, root.ask));
+            }
+        }
+    }
+    for (p, ask) in &members {
+        signal_same(p, *ask);
+    }
+    let deadline = Instant::now() + grace;
+    while members.iter().any(|(p, _)| same(p)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // What those left started since.
+    let table = user_table(uid)?;
+    let left: Vec<ProcInfo> = members
+        .iter()
+        .map(|(p, _)| *p)
+        .filter(|p| same(p))
+        .collect();
+    let mut doomed = left.clone();
+    for p in &left {
+        for q in subtree(&table, p, &spare) {
+            if !doomed.iter().any(|d| d.pid == q.pid) {
+                doomed.push(q);
+            }
+        }
+    }
+    for p in &doomed {
+        signal_same(p, libc::SIGKILL);
+    }
+    let deadline = Instant::now() + KILL_WAIT;
+    while doomed.iter().any(&same) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let survivors = doomed.iter().filter(|p| same(p)).map(|p| p.pid).collect();
+    Ok((found, survivors))
+}
+
+/// This user's processes.
+fn user_table(uid: u32) -> io::Result<Vec<ProcInfo>> {
+    Ok(all_pids()?
+        .into_iter()
+        .filter(|&pid| pid > 1)
+        .filter_map(proc_info)
+        .filter(|p| p.uid == uid)
+        .collect())
+}
+
+/// `root` and its live descendants in `table`, leaving out those `spare`
+/// holds for and everything below them.
+fn subtree(
+    table: &[ProcInfo],
+    root: &ProcInfo,
+    spare: &impl Fn(&ProcInfo) -> bool,
+) -> Vec<ProcInfo> {
+    let mut tree = vec![*root];
+    let mut parents = vec![root.pid];
+    while let Some(parent) = parents.pop() {
+        for p in table.iter().filter(|p| p.ppid == parent) {
+            if tree.iter().any(|t| t.pid == p.pid) || spare(p) {
+                continue;
+            }
+            parents.push(p.pid);
+            tree.push(*p);
+        }
+    }
+    tree.retain(|p| !p.zombie);
+    tree
+}
+
+/// Whether process `pid` is this channel's: chasmd, one carrying the
+/// channel in its environment or naming its data or runtime directory, or
+/// one below such a process.
+pub fn of_channel(paths: &ChannelPaths, pid: i32) -> bool {
+    let me = std::process::id() as i32;
+    let Ok(argmax) = argmax() else {
+        return false;
+    };
+    let mut buf = vec![0; argmax];
+    let mut pid = pid;
+    // A bound, in case of a cycle in a stale table.
+    for _ in 0..64 {
+        if pid == me {
+            return true;
+        }
+        if pid <= 1 {
+            return false;
+        }
+        if procargs(pid, &mut buf)
+            .and_then(split_procargs)
+            .is_some_and(|(args, env)| marks_channel(paths, &args, &env))
+        {
+            return true;
+        }
+        let Some(info) = proc_info(pid) else {
+            return false;
+        };
+        pid = info.ppid;
+    }
+    false
+}
+
+/// Whether a process with `args` and `env` is one of `paths`' channel's.
+fn marks_channel(paths: &ChannelPaths, args: &[&[u8]], env: &[&[u8]]) -> bool {
+    let entry = format!("{CHANNEL_ENV}={}", paths.channel);
+    // `/tmp` and `/var` are `/private/tmp` and `/private/var`.
+    let unprivate =
+        |path: &[u8]| -> Vec<u8> { path.strip_prefix(b"/private").unwrap_or(path).to_vec() };
+    let dirs = [
+        unprivate(paths.data_dir.as_os_str().as_bytes()),
+        unprivate(paths.runtime_dir.as_os_str().as_bytes()),
+    ];
+    let inside = |arg: &[u8]| {
+        let arg = unprivate(arg);
+        dirs.iter().any(|dir| {
+            arg.strip_prefix(dir.as_slice())
+                .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+        })
+    };
+    env.contains(&entry.as_bytes()) || args.iter().any(|a| inside(a))
+}
+
+/// The value of `name` in process `pid`'s environment, if it can be
+/// read: macOS withholds that of its platform binaries.
+pub fn env_var(pid: i32, name: &str) -> Option<String> {
+    let mut buf = vec![0; argmax().ok()?];
+    let (_, env) = procargs(pid, &mut buf).and_then(split_procargs)?;
+    env.iter().find_map(|entry| {
+        let value = entry.strip_prefix(name.as_bytes())?.strip_prefix(b"=")?;
+        Some(String::from_utf8_lossy(value).into_owned())
+    })
+}
+
+/// The executable process `pid` runs.
+pub fn exe_path(pid: i32) -> Option<std::path::PathBuf> {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buf` is valid for its length.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    buf.truncate(n as usize);
+    Some(std::path::PathBuf::from(OsStr::from_bytes(&buf)))
 }
 
 /// Every pid on the system.
@@ -399,21 +594,6 @@ pub fn channel_processes(paths: &ChannelPaths) -> io::Result<Vec<ProcInfo>> {
     {
         spared.push(parent);
     }
-    let entry = format!("{CHANNEL_ENV}={}", paths.channel);
-    // `/tmp` and `/var` are `/private/tmp` and `/private/var`.
-    let unprivate =
-        |path: &[u8]| -> Vec<u8> { path.strip_prefix(b"/private").unwrap_or(path).to_vec() };
-    let dirs = [
-        unprivate(paths.data_dir.as_os_str().as_bytes()),
-        unprivate(paths.runtime_dir.as_os_str().as_bytes()),
-    ];
-    let inside = |arg: &[u8]| {
-        let arg = unprivate(arg);
-        dirs.iter().any(|dir| {
-            arg.strip_prefix(dir.as_slice())
-                .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
-        })
-    };
     let mut buf = vec![0; argmax()?];
     let mut found: Vec<i32> = Vec::new();
     for p in procs
@@ -423,7 +603,7 @@ pub fn channel_processes(paths: &ChannelPaths) -> io::Result<Vec<ProcInfo>> {
         let Some((args, env)) = procargs(p.pid, &mut buf).and_then(split_procargs) else {
             continue;
         };
-        if env.contains(&entry.as_bytes()) || args.iter().any(|a| inside(a)) {
+        if marks_channel(paths, &args, &env) {
             found.push(p.pid);
         }
     }
@@ -628,6 +808,92 @@ mod tests {
             &procargs2("/bin/x", 0, &["x", "y"], &[])[..12],
             entry
         ));
+    }
+
+    /// A shell that ignores SIGTERM, with a child; its pid.
+    fn stubborn() -> i32 {
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "sh -c 'trap \"\" TERM; sleep 30 & wait' >/dev/null 2>&1 & echo $!",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+    }
+
+    fn gone(p: &ProcInfo) -> bool {
+        (0..100).any(|_| {
+            let there =
+                proc_info(p.pid).is_some_and(|now| now.start_us == p.start_us && !now.zombie);
+            if there {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !there
+        })
+    }
+
+    fn with_child(pid: i32) -> (ProcInfo, ProcInfo) {
+        for _ in 0..100 {
+            if let Some(kid) = descendants(pid).unwrap().first() {
+                return (proc_info(pid).unwrap(), *kid);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no child of {pid}");
+    }
+
+    #[test]
+    fn a_tree_is_stopped_only_if_it_is_the_process_that_started_then() {
+        let (root, kid) = with_child(stubborn());
+        let stop = |start_us| Stop {
+            pid: root.pid,
+            start_us,
+            ask: libc::SIGTERM,
+        };
+        let (found, _) = stop_trees(&[stop(root.start_us + 1)], |_| false, STOP_GRACE).unwrap();
+        assert!(found.is_empty(), "another start time");
+        let spared = |p: &ProcInfo| p.pid == root.pid;
+        let (found, _) = stop_trees(&[stop(root.start_us)], spared, STOP_GRACE).unwrap();
+        assert!(found.is_empty(), "spared");
+        assert!(proc_info(root.pid).is_some_and(|p| !p.zombie), "left alone");
+        let began = Instant::now();
+        let (found, left) = stop_trees(
+            &[stop(root.start_us)],
+            |_| false,
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert_eq!(found, [root.pid]);
+        assert!(left.is_empty(), "{left:?}");
+        assert!(
+            began.elapsed() >= Duration::from_millis(300),
+            "it ignored TERM"
+        );
+        assert!(
+            gone(&root) && gone(&kid),
+            "killed after the grace, with its child"
+        );
+        let (found, _) = stop_trees(&[stop(root.start_us)], |_| false, STOP_GRACE).unwrap();
+        assert!(found.is_empty(), "gone");
+    }
+
+    #[test]
+    fn what_is_spared_keeps_what_runs_below_it() {
+        let (root, kid) = with_child(stubborn());
+        let stop = Stop {
+            pid: root.pid,
+            start_us: root.start_us,
+            ask: libc::SIGKILL,
+        };
+        let spared = |p: &ProcInfo| p.pid == kid.pid;
+        let (found, _) = stop_trees(&[stop], spared, STOP_GRACE).unwrap();
+        assert_eq!(found, [root.pid]);
+        assert!(gone(&root));
+        let kept = proc_info(kid.pid).is_some_and(|p| p.start_us == kid.start_us && !p.zombie);
+        // SAFETY: the sleep this test started, checked by start time above.
+        unsafe { libc::kill(kid.pid, libc::SIGKILL) };
+        assert!(kept, "the spared child runs on");
     }
 
     #[test]

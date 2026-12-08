@@ -1,0 +1,23 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "StopProcesses": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/fix-sidebar"
+        },
+        "processes": [
+          {
+            "pid": 4242,
+            "start_us": 1796731320000000
+          },
+          {
+            "pid": 4250,
+            "start_us": 1796731320700000
+          }
+        ]
+      }
+    }
+  }
+}

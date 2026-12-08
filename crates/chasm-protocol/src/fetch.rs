@@ -474,7 +474,7 @@ impl WorktreeInspection {
     pub fn commits_kept(&self) -> String {
         match &self.branch {
             Some(branch) if self.unpushed_count > 0 => format!("{branch} keeps its commits"),
-            _ => "every commit is on another branch, a tag or a remote".into(),
+            _ => "no commit exists only here".into(),
         }
     }
 }
@@ -503,12 +503,21 @@ pub enum WorktreeUpstream {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeProcess {
     pub pid: i32,
-    /// The name it was run by.
+    /// Microseconds since the epoch; with `pid`, what `StopProcesses`
+    /// takes.
+    pub start_us: u64,
+    /// The name it was run by, or for a tmux pane's shell `tmux window
+    /// NAME`.
     pub name: String,
     pub cwd: String,
     /// How many of the processes working inside it descend from it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub children: u32,
+    /// Not to be stopped from here, as `StopProcesses` refuses: one of
+    /// this channel's own, such as its chasmd or a shim, or tmux, whose
+    /// server holds sessions working elsewhere too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub kept: bool,
 }
 
 /// A chasm agent whose directory is in a worktree being inspected.
