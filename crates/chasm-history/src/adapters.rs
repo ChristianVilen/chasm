@@ -31,6 +31,10 @@ pub struct LineState {
     /// replace that name.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub named: bool,
+    /// Claude: a title line was read, so a `summary` line, which ranks
+    /// below every other title, no longer sets one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub titled: bool,
     /// Claude: the IDs of the latest tool calls indexed, so a streamed
     /// message repeating one is skipped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -561,16 +565,19 @@ impl Adapter for Claude {
             Some("custom-title") => {
                 if let Some(t) = l.custom_title.filter(|t| !t.trim().is_empty()) {
                     state.named = true;
+                    state.titled = true;
                     out.title = Some(t);
                 }
             }
             Some("ai-title") if !state.named => {
                 if let Some(t) = l.ai_title.filter(|t| !t.trim().is_empty()) {
+                    state.titled = true;
                     out.title = Some(t);
                 }
             }
-            Some("summary") if !state.named && out.title.is_none() => {
+            Some("summary") if !state.titled => {
                 out.title = l.summary.filter(|t| !t.trim().is_empty());
+                state.titled = out.title.is_some();
             }
             Some("user") if !l.is_sidechain && !l.is_meta => {
                 let Some(content) = l.message.and_then(|m| m.content) else {

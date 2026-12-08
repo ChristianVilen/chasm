@@ -85,6 +85,34 @@ fn a_name_the_user_gave_outlasts_generated_titles() {
 }
 
 #[test]
+fn a_summary_never_replaces_a_title_read_in_an_earlier_append() {
+    let c = Claude::at(PathBuf::new());
+    let source = Source {
+        harness: Harness::Claude,
+        path: PathBuf::new(),
+        compressed: false,
+        native_id: None,
+    };
+    let mut state = LineState::default();
+    let mut first = Parsed::default();
+    c.line(
+        &source,
+        br#"{"type":"ai-title","aiTitle":"Generated"}"#,
+        &mut state,
+        &mut first,
+    );
+    let mut second = Parsed::default();
+    c.line(
+        &source,
+        br#"{"type":"summary","summary":"Older"}"#,
+        &mut state,
+        &mut second,
+    );
+    assert_eq!(first.title.as_deref(), Some("Generated"));
+    assert_eq!(second.title, None);
+}
+
+#[test]
 fn pi_reads_its_header_name_and_text_blocks() {
     let pi = Pi::at(PathBuf::new());
     let p = parse(
