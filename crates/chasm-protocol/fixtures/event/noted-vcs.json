@@ -1,0 +1,11 @@
+{
+  "Noted": {
+    "notice": {
+      "Vcs": {
+        "kind": "push",
+        "branch": "feature/login",
+        "cwd": "/work/acme"
+      }
+    }
+  }
+}
