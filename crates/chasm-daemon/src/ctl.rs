@@ -286,24 +286,13 @@ pub fn item_text(seq: u64, item: &Item) -> String {
     out
 }
 
-/// Output lines of a run, read from its `out.bin`, with the counts of what
-/// chasmd's sink received.
+/// Output lines of a run, read from its `out.bin`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TailSnapshot {
     pub run_id: String,
     pub lines: Vec<TailLine>,
     /// Where the next request continues: just past the last line returned.
     pub next_offset: u64,
-    /// Lines no longer kept.
-    #[serde(default)]
-    pub dropped: u64,
-    /// Lines the sink received twice or out of order; never more than 0.
-    #[serde(default)]
-    pub duplicates: u64,
-    /// Lines the sink received after a hole in the output; never more than
-    /// 0.
-    #[serde(default)]
-    pub gaps: u64,
     /// How the run ended, once every line up to its end is returned.
     #[serde(default)]
     pub ended: Option<RunState>,

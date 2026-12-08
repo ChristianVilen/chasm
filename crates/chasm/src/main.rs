@@ -698,12 +698,6 @@ fn tail(paths: &ChannelPaths, session: &str, follow: bool, mut from: u64) -> Res
             stdout.write_all(&line.bytes)?;
         }
         stdout.flush()?;
-        if tail.duplicates > 0 || tail.gaps > 0 {
-            eprintln!(
-                "chasm: the sink got {} duplicate and {} out-of-order lines",
-                tail.duplicates, tail.gaps
-            );
-        }
         let more = tail.next_offset > from;
         from = tail.next_offset;
         run = Some(tail.run_id.clone());

@@ -175,17 +175,6 @@ struct Backlog {
     behind: AtomicBool,
 }
 
-/// Per-run counts of lines a correct feed never delivers, for `ctl tail`.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Counts {
-    /// Where the next line should start.
-    next: u64,
-    /// Lines that started before `next`: delivered again.
-    pub duplicates: u64,
-    /// Lines that started after `next`: output was skipped.
-    pub gaps: u64,
-}
-
 pub struct Engine {
     this: Weak<Engine>,
     paths: ChannelPaths,
@@ -196,7 +185,6 @@ pub struct Engine {
     cache: Mutex<Connection>,
     db: Mutex<Connection>,
     actors: Mutex<HashMap<String, Mailbox>>,
-    counts: Mutex<HashMap<RunKey, Counts>>,
     /// The cache's, for item revisions and page cursors.
     projection_epoch: u64,
     /// Where actors report their sessions' facts.
@@ -247,7 +235,6 @@ impl Engine {
             cache: Mutex::new(reader),
             db: Mutex::new(db),
             actors: Mutex::default(),
-            counts: Mutex::default(),
             projection_epoch,
             global: OnceLock::new(),
             scheduler: OnceLock::new(),
@@ -545,16 +532,6 @@ impl Engine {
     pub fn live(&self, session: &str) -> Result<LiveState, String> {
         self.ask(session, Msg::Live)?
     }
-
-    /// The counts of `run` since this process started feeding it.
-    pub fn counts(&self, run: &RunKey) -> Counts {
-        self.counts
-            .lock()
-            .unwrap()
-            .get(run)
-            .copied()
-            .unwrap_or_default()
-    }
 }
 
 impl RunSink for Engine {
@@ -577,27 +554,10 @@ impl RunSink for Engine {
             Some(c) if c.run == seq => c.offset,
             _ => 0,
         };
-        self.counts.lock().unwrap().insert(
-            run.clone(),
-            Counts {
-                next: offset,
-                ..Counts::default()
-            },
-        );
         Some(offset)
     }
 
     fn line(&self, run: &RunKey, offset: u64, line: &[u8]) {
-        {
-            let mut counts = self.counts.lock().unwrap();
-            let counts = counts.entry(run.clone()).or_default();
-            if offset < counts.next {
-                counts.duplicates += 1;
-            } else if offset > counts.next {
-                counts.gaps += 1;
-            }
-            counts.next = offset + line.len() as u64;
-        }
         if let Some((_, seq)) = projected(run) {
             self.send(
                 &run.0,

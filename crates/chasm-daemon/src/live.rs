@@ -344,7 +344,6 @@ pub(crate) fn tail(
         Some(run) => run,
         None => current_run(shared, session)?,
     };
-    let key = (session.to_owned(), run.clone());
     let dir = chasm_run::run_dir(&shared.paths, session, &run);
     if !dir.is_dir() {
         return Err(format!("session {session} has no run {run}"));
@@ -384,7 +383,6 @@ pub(crate) fn tail(
         Err(e) if e.kind() == io::ErrorKind::NotFound => Some(from_offset),
         Err(e) => return Err(format!("cannot read {OUT} of run {run}: {e}")),
     };
-    let counts = shared.engine.counts(&key);
     // Reported once every line is out, so a follower stops after the last.
     let ended = end.zip(final_offset);
     Ok(TailSnapshot {
@@ -393,9 +391,6 @@ pub(crate) fn tail(
             .last()
             .map_or(from_offset, |l| l.offset + l.bytes.len() as u64),
         lines,
-        dropped: 0,
-        duplicates: counts.duplicates,
-        gaps: counts.gaps,
         ended: ended.map(|(end, _)| RunState::from(end)),
         final_offset: ended.map(|(_, offset)| offset),
     })
