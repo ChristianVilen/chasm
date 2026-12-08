@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
@@ -89,16 +89,12 @@ impl Live {
         }
         // child_env passes no FAKE_CLAUDE_DIR, so a wrapper sets it.
         let claude = env.home.path().join("claude");
-        fs::write(
+        link_fake(
             &claude,
-            format!(
-                "#!/bin/sh\nFAKE_CLAUDE_DIR='{}' exec '{}' \"$@\"\n",
-                fake.path().display(),
-                scenario::fake_claude().display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+            "FAKE_CLAUDE_DIR",
+            fake.path(),
+            scenario::fake_claude(),
+        );
         Self {
             env,
             fake,
@@ -191,17 +187,16 @@ impl Live {
             fs::write(dir.join(format!("script-{n}")), script).unwrap();
         }
         let wrapper = self.env.home.path().join(name);
-        fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\n{dir_var}='{}' exec '{}' \"$@\"\n",
-                dir.display(),
-                fake.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        link_fake(&wrapper, dir_var, dir, fake);
         wrapper
+    }
+
+    /// Makes `claude` run `script`, a shell script of the test's own.
+    pub fn replace_claude(&self, script: &str) {
+        // A link to the wrapper other tests share: replaced, not written.
+        fs::remove_file(&self.claude).unwrap();
+        fs::write(&self.claude, script).unwrap();
+        fs::set_permissions(&self.claude, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     /// Where fake-agy finds its scripts and leaves its records.
@@ -453,4 +448,31 @@ pub fn now_ns() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos()
+}
+
+/// Makes `link` run `fake` with `dir_var` set to `dir`, through a wrapper
+/// beside `fake` that every test shares. macOS assesses each executable
+/// file the first time it runs, which takes seconds on a busy machine and
+/// queues behind every other assessment; a wrapper written for each test
+/// would be assessed in each. `link` is a hard link, so the wrapper finds
+/// `dir` beside the path it was started as even if that path is resolved.
+fn link_fake(link: &Path, dir_var: &str, dir: &Path, fake: &Path) {
+    let script = format!(
+        "#!/bin/sh\nIFS= read -r dir < \"$0.dir\"\n{dir_var}=\"$dir\" exec '{}' \"$@\"\n",
+        fake.display()
+    );
+    let mut name = fake.file_name().unwrap().to_owned();
+    name.push(".wrapper");
+    let wrapper = fake.with_file_name(name);
+    // Rewritten only when it changes: a new file is assessed again.
+    if fs::read_to_string(&wrapper).ok().as_deref() != Some(script.as_str()) {
+        let tmp = wrapper.with_extension(format!("{}.tmp", std::process::id()));
+        fs::write(&tmp, &script).unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&tmp, &wrapper).unwrap();
+    }
+    let mut record = link.as_os_str().to_owned();
+    record.push(".dir");
+    fs::write(record, format!("{}\n", dir.display())).unwrap();
+    fs::hard_link(&wrapper, link).unwrap();
 }

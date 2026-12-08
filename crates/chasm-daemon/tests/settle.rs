@@ -8,7 +8,6 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -77,19 +76,14 @@ fn git(dir: &Path, args: &[&str]) {
 fn live(go: &Path) -> Live {
     let live = Live::with_config(&[&script(go)], &[], "terminal: { shell: /bin/sh }\n");
     let fake = live.fake.path().display();
-    fs::write(
-        &live.claude,
-        format!(
-            "#!/bin/sh\n\
+    live.replace_claude(&format!(
+        "#!/bin/sh\n\
              trap '' TERM\n\
              sleep 600 &\n\
              echo $! >> '{fake}/'\"$CHASM_RUN_ID\".pids\n\
              FAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
-            scenario::fake_claude().display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&live.claude, fs::Permissions::from_mode(0o755)).unwrap();
+        scenario::fake_claude().display()
+    ));
     live
 }
 

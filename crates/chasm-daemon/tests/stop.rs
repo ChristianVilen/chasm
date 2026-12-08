@@ -8,7 +8,6 @@
 mod support;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
 
 use chasm_claude_rpc::scenario;
@@ -42,21 +41,16 @@ fn live() -> Live {
     )
     .unwrap();
     let fake = live.fake.path().display();
-    fs::write(
-        &live.claude,
-        format!(
-            "#!/bin/sh\n\
+    live.replace_claude(&format!(
+        "#!/bin/sh\n\
              trap '' TERM\n\
              sleep 600 &\n\
              echo $! >> '{fake}/'\"$CHASM_RUN_ID\".pids\n\
              perl -e 'setpgrp(0, 0); sleep 600' &\n\
              echo $! >> '{fake}/'\"$CHASM_RUN_ID\".pids\n\
              FAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
-            scenario::fake_claude().display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&live.claude, fs::Permissions::from_mode(0o755)).unwrap();
+        scenario::fake_claude().display()
+    ));
     live
 }
 
