@@ -71,8 +71,6 @@ pub enum Action {
         cwd: String,
         /// The agent its runs run. chasmd rejects one it has no driver for.
         harness: Harness,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        project: Option<ProjectId>,
         /// A session of `harness` its agent continues (`claude --resume`):
         /// the chasm session then stands for it in search.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -732,9 +730,19 @@ pub struct ProcessStart {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rejection {
-    /// chasmd is still recovering; retry after `DaemonReady`. Not stored as
-    /// the action's receipt.
+    /// chasmd is recovering or stopping and takes no actions yet. Recovery
+    /// ends with `DaemonReady`; a client keeps the action and sends it
+    /// again then. Not stored as the action's receipt.
     NotReady {},
+    /// chasmd failed to recover or lost a database or shim connection it
+    /// needs, and takes no actions until it is restarted. Its phase,
+    /// [`crate::index::DaemonPhase::Failed`], says why. Not stored as the action's
+    /// receipt.
+    DaemonFailed {},
+    /// An earlier send of this action is still being carried out; once it
+    /// ends, sending the action again returns its result. Not stored as the
+    /// action's receipt.
+    InProgress {},
     /// The run it targets can't take a write now: chasmd isn't attached to
     /// it, or the session is blocked. Unlike `NotReady`, it concerns that
     /// run alone and is the action's result; try again with a new action.
@@ -886,6 +894,9 @@ pub enum BusyReason {
     Prompt {},
     /// A background task the agent started is running.
     Task {},
+    /// The session has had a run, which a change that only a session never
+    /// run can take refuses, however idle it is now.
+    AlreadyRan {},
 }
 
 /// What a removal did with the worktree's branch.

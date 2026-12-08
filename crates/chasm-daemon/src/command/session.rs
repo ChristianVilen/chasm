@@ -251,7 +251,7 @@ pub(super) fn decide(
             )?;
             if run.is_some() || prompts > 0 {
                 let reason = if run.is_some() {
-                    BusyReason::Turn {}
+                    BusyReason::AlreadyRan {}
                 } else {
                     BusyReason::Prompt {}
                 };

@@ -37,11 +37,7 @@ pub enum Continue {
     /// Chasm runs it: show that session.
     Show(chasm_model::SessionId),
     /// A new chasm session resuming Claude session `native_id` in `cwd`.
-    Claude {
-        native_id: String,
-        cwd: String,
-        project: Option<chasm_protocol::ProjectId>,
-    },
+    Claude { native_id: String, cwd: String },
     /// A new tab of `worktree` running `command` in `cwd`, which is in it
     /// unless `None`; then `command` changes to the session's directory
     /// first.
@@ -98,7 +94,6 @@ pub fn continuation(
             Ok(Continue::Claude {
                 native_id: native_id.clone(),
                 cwd,
-                project: holder.map(|(w, ..)| w.project),
             })
         }
         HistoryResume::Command { command } => Ok(match holder {
@@ -842,7 +837,6 @@ mod tests {
             Ok(Continue::Claude {
                 native_id: "c".into(),
                 cwd: "/tmp/x".into(),
-                project: None,
             })
         );
         assert!(continuation(&m, &hit(None, claude), None).is_err());

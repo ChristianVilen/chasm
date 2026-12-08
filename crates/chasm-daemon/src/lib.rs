@@ -239,6 +239,21 @@ impl State {
         blockers
     }
 
+    /// Why no action is taken now, if none is: the rejection to answer it
+    /// with. Some exactly when [`Self::global_blockers`] isn't empty.
+    fn rejection(&self) -> Option<chasm_protocol::Rejection> {
+        use chasm_protocol::Rejection;
+        if self.stopping {
+            Some(Rejection::NotReady {})
+        } else if !self.errors.is_empty() {
+            Some(Rejection::DaemonFailed {})
+        } else if !self.recovered {
+            Some(Rejection::NotReady {})
+        } else {
+            None
+        }
+    }
+
     /// What keeps `session` from taking new work: the global blockers and
     /// its blocked runs.
     fn session_blockers(&self, session: &str) -> Vec<String> {
@@ -594,6 +609,10 @@ impl Shared {
             DaemonPhase::ShuttingDown {}
         } else if st.global_blockers().is_empty() {
             DaemonPhase::Ready {}
+        } else if !st.errors.is_empty() {
+            DaemonPhase::Failed {
+                errors: st.errors.clone(),
+            }
         } else {
             DaemonPhase::Recovering { done: 0, total: 0 }
         }

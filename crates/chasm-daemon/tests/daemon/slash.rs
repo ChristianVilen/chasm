@@ -15,7 +15,6 @@ fn new_session(live: &Live, app: &mut App, harness: Harness, cwd: &Path) -> Sess
     match app.act(Action::NewSession {
         harness,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,

@@ -1201,7 +1201,7 @@ pub(crate) fn put_back(
         // This undo, sent again while it is under way or left to roll
         // back: it answers once that is done.
         if step(&tx, action)?.is_some() {
-            return Ok(Err(Rejection::NotReady {}));
+            return Ok(Err(Rejection::InProgress {}));
         }
         if stepping(&tx, &id)? {
             return Ok(Err(Rejection::WorktreeBusy {}));

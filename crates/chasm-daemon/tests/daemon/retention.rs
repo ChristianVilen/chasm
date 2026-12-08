@@ -196,7 +196,6 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
     let session = match app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,

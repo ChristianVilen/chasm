@@ -189,7 +189,6 @@ fn a_place_outside_the_roots_is_chosen_for() {
         app.act(Action::NewSession {
             cwd: deep.clone(),
             harness: chasm_model::Harness::Claude,
-            project: None,
             resume: None,
             fork: false,
             ask_approvals: false,

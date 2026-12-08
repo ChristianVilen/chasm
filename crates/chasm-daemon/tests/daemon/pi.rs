@@ -37,7 +37,6 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
     match app.act(Action::NewSession {
         harness: Harness::Pi,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -631,7 +630,6 @@ fn pi_not_installed_gets_no_session() {
     let refused = app.act(Action::NewSession {
         harness: Harness::Pi,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -691,7 +689,6 @@ fn a_claude_session_handed_over_to_pi_carries_its_conversation() {
     } = app.act(Action::NewSession {
         harness: Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,

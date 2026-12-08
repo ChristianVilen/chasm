@@ -38,7 +38,6 @@ fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
     match app.act(Action::NewSession {
         harness: Harness::Codex,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals,
@@ -711,7 +710,6 @@ fn codex_not_installed_gets_no_session() {
     let refused = app.act(Action::NewSession {
         harness: Harness::Codex,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -740,7 +738,6 @@ fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
     } = app.act(Action::NewSession {
         harness: Harness::Pi,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,

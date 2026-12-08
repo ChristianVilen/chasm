@@ -595,7 +595,8 @@ fn ack(shared: &Shared, conn: &Reply, action_id: ActionId, result: ActResult) {
 }
 
 /// In a transaction: the receipt `action_id` already has, or a
-/// `PayloadMismatch` if a run holds its ID, or `NotReady`.
+/// `PayloadMismatch` if a run holds its ID, or the rejection while chasmd
+/// takes no actions.
 fn decided(
     tx: &Connection,
     shared: &Shared,
@@ -614,8 +615,8 @@ fn decided(
             rejected(Rejection::PayloadMismatch {})
         });
     }
-    if !shared.state().global_blockers().is_empty() {
-        return Err(rejected(Rejection::NotReady {}));
+    if let Some(reason) = shared.state().rejection() {
+        return Err(rejected(reason));
     }
     Ok(())
 }

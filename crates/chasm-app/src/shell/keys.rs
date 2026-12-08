@@ -765,11 +765,9 @@ impl Shell {
         if self.new_agent.is_some() {
             return;
         }
-        let project = search::worktree_holding(&self.model, &cwd).map(|(w, ..)| w.project);
         let action = Action::NewSession {
             cwd,
             harness: hit.harness,
-            project,
             resume: Some(hit.native_id.clone()),
             fork: true,
             ask_approvals: false,
@@ -799,18 +797,13 @@ impl Shell {
         match search::continuation(&self.model, hit, fallback) {
             Err(why) => self.hint(why, cx),
             Ok(Continue::Show(session)) => self.show(Selection::Agent(session), cx),
-            Ok(Continue::Claude {
-                native_id,
-                cwd,
-                project,
-            }) => {
+            Ok(Continue::Claude { native_id, cwd }) => {
                 if self.new_agent.is_some() {
                     return;
                 }
                 let action = Action::NewSession {
                     cwd,
                     harness: Harness::Claude,
-                    project,
                     resume: Some(native_id),
                     fork: false,
                     ask_approvals: false,

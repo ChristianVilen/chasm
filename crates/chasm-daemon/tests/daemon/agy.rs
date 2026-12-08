@@ -40,7 +40,6 @@ fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
     match app.act(Action::NewSession {
         harness: Harness::Agy,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals,
@@ -682,7 +681,6 @@ fn agy_not_installed_gets_no_session() {
     let refused = app.act(Action::NewSession {
         harness: Harness::Agy,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,

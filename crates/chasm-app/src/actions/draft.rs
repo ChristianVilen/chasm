@@ -577,6 +577,10 @@ impl DraftMachine {
 pub fn describe(reason: &Rejection) -> String {
     match reason {
         Rejection::NotReady {} => "chasmd isn't ready yet".into(),
+        Rejection::DaemonFailed {} => {
+            "chasmd hit errors and needs a restart: `chasm ctl restart`".into()
+        }
+        Rejection::InProgress {} => "it is still under way; try again once it is done".into(),
         Rejection::RunUnavailable {} => {
             "the agent can't take this right now; try again once it reconnects".into()
         }
@@ -616,6 +620,9 @@ pub fn describe(reason: &Rejection) -> String {
             chasm_protocol::BusyReason::Request {} => "a request is waiting for you".into(),
             chasm_protocol::BusyReason::Prompt {} => "a prompt is on its way".into(),
             chasm_protocol::BusyReason::Task {} => "a command it started is running".into(),
+            chasm_protocol::BusyReason::AlreadyRan {} => {
+                "the session has already run, so it can't change this".into()
+            }
         },
         Rejection::StopPending {} => "its run is still stopping".into(),
         Rejection::CannotFork { reason }

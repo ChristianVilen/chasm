@@ -34,7 +34,6 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
     match app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -702,7 +701,6 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     } = app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: Some(native_id),
         fork: false,
         ask_approvals: false,
@@ -719,7 +717,6 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     let again = app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: Some(SID.to_owned()),
         fork: false,
         ask_approvals: false,
@@ -741,7 +738,6 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     let refused = app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: Some("--help".into()),
         fork: false,
         ask_approvals: false,
@@ -902,7 +898,6 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
     let resumed = app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: Some(B.to_owned()),
         fork: false,
         ask_approvals: false,
@@ -1073,7 +1068,6 @@ fn a_past_claude_session_forks_at_its_last_reply() {
     let fork = |harness| Action::NewSession {
         harness,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: Some(SID.to_owned()),
         fork: true,
         ask_approvals: false,
@@ -1349,7 +1343,6 @@ fn a_turns_changes_run_between_its_checkpoints() {
     } = app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -1509,7 +1502,6 @@ fn a_steer_that_starts_a_turn_can_be_rewound_to() {
     } = app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -1580,7 +1572,6 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     } = app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -1642,7 +1633,6 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     } = app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -2033,7 +2023,6 @@ fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
     } = app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -2171,7 +2160,6 @@ impl Rewinding {
         } = app.act(Action::NewSession {
             harness: chasm_model::Harness::Claude,
             cwd: cwd.to_str().unwrap().to_owned(),
-            project: None,
             resume: None,
             fork: false,
             ask_approvals: false,
@@ -2691,7 +2679,6 @@ fn a_session_putting_files_back_is_neither_settled_nor_forked() {
         Action::NewSession {
             harness: chasm_model::Harness::Claude,
             cwd: elsewhere.to_str().unwrap().to_owned(),
-            project: None,
             resume: Some(SID.to_owned()),
             fork: true,
             ask_approvals: false,
@@ -3265,7 +3252,6 @@ fn only_a_recorded_new_session_keeps_a_directory() {
     let action = Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: cwd.clone(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -3285,7 +3271,6 @@ fn only_a_recorded_new_session_keeps_a_directory() {
     let other = Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: format!("{cwd}/."),
-        project: Some(chasm_protocol::ProjectId("p".into())),
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -3311,7 +3296,6 @@ fn a_harness_that_cannot_start_gets_no_session() {
     let refused = app.act(Action::NewSession {
         harness: chasm_model::Harness::Codex,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
@@ -3796,7 +3780,6 @@ fn session_in_a_project(live: &Live) -> (App, chasm_client::TopicHandle, Session
     let session = match app.act(Action::NewSession {
         harness: chasm_model::Harness::Claude,
         cwd: repo.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,

@@ -389,6 +389,10 @@ impl<'a> Ctx<'a> {
 pub fn rejection(reason: &Rejection) -> String {
     match reason {
         Rejection::NotReady {} => "chasmd is still starting; try again".to_owned(),
+        Rejection::DaemonFailed {} => {
+            "chasmd hit errors and needs a restart: `chasm ctl restart`".to_owned()
+        }
+        Rejection::InProgress {} => "it is still under way; try again once it is done".to_owned(),
         Rejection::RunUnavailable {} => "the agent's run can't take it now; try again".to_owned(),
         Rejection::NotFound {} => "not found: the request or agent is gone".to_owned(),
         Rejection::AlreadyResolved {} => "already answered or done".to_owned(),
@@ -408,6 +412,9 @@ pub fn rejection(reason: &Rejection) -> String {
             BusyReason::Request {} => "the agent waits on a request".to_owned(),
             BusyReason::Prompt {} => "the agent has prompts queued or on their way".to_owned(),
             BusyReason::Task {} => "a background task the agent started is running".to_owned(),
+            BusyReason::AlreadyRan {} => {
+                "the agent has already run, so it can't change this".to_owned()
+            }
         },
         Rejection::StopPending {} => "the agent's run is still stopping; try again".to_owned(),
         Rejection::WorktreeFailed(failure) => {
@@ -988,7 +995,6 @@ fn new(
     let created = ctx.act(Action::NewSession {
         cwd: target.path.clone(),
         harness,
-        project: Some(ProjectId(target.project.0.clone())),
         resume: None,
         fork: false,
         ask_approvals: false,

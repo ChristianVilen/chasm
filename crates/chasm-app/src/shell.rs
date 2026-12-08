@@ -1658,7 +1658,6 @@ impl Shell {
         let action = Action::NewSession {
             cwd: target.cwd,
             harness: self.new_harness(target.project.as_ref()),
-            project: target.project,
             resume: None,
             fork: false,
             ask_approvals: false,
@@ -2273,7 +2272,20 @@ impl Shell {
             );
         }
         let state = self.hub.read(cx).state();
+        let failed = match &self.model.daemon {
+            Some(DaemonPhase::Failed { errors }) => Some(errors.join("; ")),
+            _ => None,
+        };
         let (tone, message, retry) = match state.conn() {
+            ConnState::Ready if failed.is_some() => (
+                style::fail(),
+                format!(
+                    "chasmd hit errors and takes no actions until it is restarted (`chasm ctl \
+                     restart`): {}",
+                    failed.unwrap_or_default()
+                ),
+                false,
+            ),
             ConnState::Ready if state.daemon_ready() => {
                 return match held {
                     Some(held) => Some(strip(style::wait(), held, None).into_any_element()),

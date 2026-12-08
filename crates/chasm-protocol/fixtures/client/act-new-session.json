@@ -4,8 +4,7 @@
     "action": {
       "NewSession": {
         "cwd": "/Users/me/code/my project",
-        "harness": "Claude",
-        "project": "p-chasm"
+        "harness": "Claude"
       }
     }
   }

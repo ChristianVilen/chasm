@@ -1,0 +1,16 @@
+{
+  "Welcome": {
+    "protocol": 1,
+    "instance": "01JEB6PZZZZZZZZZZZZZZZZZZZ",
+    "build_id": "b3f1c2",
+    "build_seq": 1764800000,
+    "projection_epoch": 4,
+    "phase": {
+      "Failed": {
+        "errors": [
+          "cannot attach to run 01JEB6Q8Z3M4N5P6Q7R8S9T0VW: connection refused"
+        ]
+      }
+    }
+  }
+}

@@ -6,8 +6,9 @@
 //! ID returns its stored result and reusing one with another payload is
 //! rejected; then its preconditions are checked and its rows written, and
 //! its result is stored as its receipt. A rejection stores nothing else:
-//! what deciding it wrote is rolled back. Only `NotReady` and internal
-//! failures are left unstored, so they can be retried.
+//! what deciding it wrote is rolled back. Only `NotReady`, `DaemonFailed`,
+//! `InProgress`, `StopPending` and internal failures are left unstored, so
+//! they can be retried.
 //!
 //! Preconditions on evidence (open requests, the current turn, running
 //! tasks) are read from the session's actor before the transaction, which
@@ -508,6 +509,21 @@ struct Effects {
     discarded: Vec<SessionId>,
 }
 
+/// Whether `result` is left unstored as a receipt, so sending the action
+/// again decides it anew.
+fn retryable(result: &ActResult) -> bool {
+    matches!(
+        result,
+        ActResult::Rejected {
+            reason: Rejection::NotReady {}
+                | Rejection::DaemonFailed {}
+                | Rejection::InProgress {}
+                | Rejection::StopPending {}
+                | Rejection::Internal { .. }
+        }
+    )
+}
+
 /// Decides and commits `action`.
 fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult, Effects) {
     let hash = hash(action);
@@ -517,8 +533,8 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
         Ok(None) => {}
         Err(e) => return (internal(e), Effects::default()),
     }
-    if !shared.state().global_blockers().is_empty() {
-        return (rejected(Rejection::NotReady {}), Effects::default());
+    if let Some(reason) = shared.state().rejection() {
+        return (rejected(reason), Effects::default());
     }
     // Asks git and touches the file system, so outside the transaction and
     // state lock.
@@ -892,8 +908,8 @@ fn execute_with(
     {
         prepared.resuming = shared.resuming(&session.to_string());
     }
-    let result = if !st.global_blockers().is_empty() {
-        Ok(rejected(Rejection::NotReady {}))
+    let result = if let Some(reason) = st.rejection() {
+        Ok(rejected(reason))
     } else if !known {
         Ok(rejected(Rejection::NotFound {}))
     } else {
@@ -924,13 +940,7 @@ fn execute_with(
     if matches!(result, ActResult::Rejected { .. }) {
         fx = Effects::default();
     }
-    let retryable = matches!(
-        result,
-        ActResult::Rejected {
-            reason: Rejection::NotReady {} | Rejection::StopPending {} | Rejection::Internal { .. }
-        }
-    );
-    if retryable {
+    if retryable(&result) {
         // Nothing of it is committed.
         return (result, Effects::default());
     }
@@ -1689,6 +1699,16 @@ pub(crate) fn act_detached(
         conn.push_global(ServerMsg::Ack { action_id, result });
     };
     let hash = hash(action);
+    // Through the global actor, behind the rows the work published.
+    let queue_ack = move |shared: &Shared, conn: &Arc<Conn>, result| {
+        let (done, _) = mpsc::channel();
+        shared.publish(GlobalMsg::Ack(Ack {
+            conn: conn.clone(),
+            msg: ServerMsg::Ack { action_id, result },
+            done,
+            disposition: None,
+        }));
+    };
     let (shared, conn, action) = (shared.clone(), conn.clone(), action.clone());
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, ran, slot)) = running.iter().find(|(id, ..)| *id == action_id) {
@@ -1703,8 +1723,10 @@ pub(crate) fn act_detached(
                 .wait_while(result.lock().unwrap_or_else(|e| e.into_inner()), |r| {
                     r.is_none()
                 })
-                .unwrap_or_else(|e| e.into_inner());
-            ack(&conn, result.clone().expect("set"));
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .expect("set");
+            queue_ack(&shared, &conn, result);
         });
         return;
     }
@@ -1712,6 +1734,9 @@ pub(crate) fn act_detached(
         Ok(Some(result)) => return ack(&conn, result),
         Ok(None) => {}
         Err(e) => return ack(&conn, internal(e)),
+    }
+    if let Some(reason) = shared.state().rejection() {
+        return ack(&conn, rejected(reason));
     }
     let slot: Slot = Default::default();
     running.push((action_id, hash.clone(), slot.clone()));
@@ -1728,31 +1753,23 @@ pub(crate) fn act_detached(
             Ok(Err(reason)) => rejected(reason),
             Err(_) => internal("the action panicked".to_string()),
         };
-        let stored = shared.with_db(|db| store_receipt(db, action_id, &hash, &result));
-        if let Err(e) = stored {
-            eprintln!("chasmd: cannot store the receipt of {action_id}: {e}");
+        if !retryable(&result) {
+            let stored = shared.with_db(|db| store_receipt(db, action_id, &hash, &result));
+            if let Err(e) = stored {
+                eprintln!("chasmd: cannot store the receipt of {action_id}: {e}");
+            }
         }
         let (cell, done) = &*slot;
         *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
         done.notify_all();
         // After the receipt is stored, so a replay finds one or the other.
         (RUNNING.lock().unwrap_or_else(|e| e.into_inner())).retain(|(id, ..)| *id != action_id);
-        // Through the global actor, behind the rows the work published.
-        let (done, _) = mpsc::channel();
-        shared.publish(GlobalMsg::Ack(Ack {
-            conn: conn.clone(),
-            msg: ServerMsg::Ack { action_id, result },
-            done,
-            disposition: None,
-        }));
+        queue_ack(&shared, &conn, result);
     });
 }
 
-/// Registers the repository holding `path` through the catalog, whose
-/// rows reach the global actor ahead of the `Ack` queued behind them. No
-/// receipt is kept: registering again finds the same project.
 /// Acknowledged once the connection has the snapshot that shows the job
-/// dismissed.
+/// dismissed: the jobs actor queues the `Ack` behind it.
 fn dismiss_runaway(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
@@ -1760,14 +1777,23 @@ fn dismiss_runaway(
     pid: i32,
     start_us: u64,
 ) {
-    shared.jobs(crate::jobs::JobsMsg::Dismiss { pid, start_us });
-    let result = ActResult::Done {
-        created: None,
-        draft_rev: None,
-    };
-    conn.push_global(ServerMsg::Ack { action_id, result });
+    if let Some(reason) = shared.state().rejection() {
+        conn.push_global(ServerMsg::Ack {
+            action_id,
+            result: rejected(reason),
+        });
+        return;
+    }
+    shared.jobs(crate::jobs::JobsMsg::Dismiss {
+        pid,
+        start_us,
+        ack: (conn.clone(), action_id),
+    });
 }
 
+/// Registers the repository holding `path` through the catalog, whose
+/// rows reach the global actor ahead of the `Ack` queued behind them. No
+/// receipt is kept: registering again finds the same project.
 fn open_project(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, path: &str) {
     let result = match crate::worktree::refresh(shared, Path::new(path)) {
         Some(Ok((row, _))) => ActResult::Done {
@@ -2006,7 +2032,6 @@ mod tests {
             Action::NewSession {
                 harness: Harness::Claude,
                 cwd: gone.clone(),
-                project: None,
                 resume: Some("p".into()),
                 fork: true,
                 ask_approvals: false,

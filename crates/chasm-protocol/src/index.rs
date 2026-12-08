@@ -610,5 +610,10 @@ pub enum DaemonPhase {
         total: u64,
     },
     Ready {},
+    /// Recovery found errors, or one arose since, that only a restart of
+    /// chasmd retries; it takes no actions. One line per error.
+    Failed {
+        errors: Vec<String>,
+    },
     ShuttingDown {},
 }

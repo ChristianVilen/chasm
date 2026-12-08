@@ -20,7 +20,10 @@ pub enum ClientMsg {
         /// Release ordinal of the build; its compile time in dev builds.
         build_seq: u64,
     },
-    /// `sub` is chosen by the client and unique on its connection.
+    /// `sub` is chosen by the client and never used again on its
+    /// connection, not even after an `Unsubscribe`: chasmd drops the
+    /// subscription asynchronously, so a reused ID could delete the new one.
+    /// chasmd closes a connection that reuses one.
     Subscribe {
         sub: SubId,
         topic: Topic,

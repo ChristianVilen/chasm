@@ -21,7 +21,6 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
     match app.act(Action::NewSession {
         harness: Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,

@@ -5,7 +5,7 @@
 
 use chasm_client::ConnState;
 use chasm_model::{Harness, PlanSpan, PlanWindow};
-use chasm_protocol::{HarnessUsage, PullRequest, WorktreeRef};
+use chasm_protocol::{DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AppContext, Context, Div, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
@@ -53,6 +53,8 @@ pub enum Conn {
     Syncing,
     /// Connected while chasmd recovers its sessions.
     Recovering,
+    /// Connected, but chasmd failed and takes no actions until restarted.
+    Failed,
     /// Lost after it was up; the app tries again on its own.
     Reconnecting,
     /// Refused, or never reached.
@@ -83,6 +85,7 @@ impl Conn {
             Self::Connected => "Daemon connected",
             Self::Syncing => "Daemon syncing · read-only",
             Self::Recovering => "Daemon recovering · read-only",
+            Self::Failed => "Daemon failed · restart it",
             Self::Reconnecting => "Daemon disconnected · reconnecting… · read-only",
             Self::Unavailable => "Daemon unavailable · read-only",
         }
@@ -93,7 +96,7 @@ impl Conn {
             Self::Connected => style::run(),
             Self::Connecting => style::faint(),
             Self::Syncing | Self::Recovering | Self::Reconnecting => style::wait(),
-            Self::Unavailable => style::fail(),
+            Self::Failed | Self::Unavailable => style::fail(),
         }
     }
 }
@@ -163,7 +166,10 @@ pub struct Inputs<'a> {
 pub fn derive(i: &Inputs) -> BarState {
     let pr = (i.model.zip(i.worktree)).and_then(|(model, w)| model.worktree_pr(w).cloned());
     BarState {
-        conn: Conn::of(i.sync),
+        conn: match (Conn::of(i.sync), i.model.and_then(|m| m.daemon.as_ref())) {
+            (Conn::Connected | Conn::Recovering, Some(DaemonPhase::Failed { .. })) => Conn::Failed,
+            (conn, _) => conn,
+        },
         channel: (i.channel != "stable" && !i.channel.starts_with("demo-"))
             .then(|| i.channel.to_owned()),
         live: i.model.map(|m| m.agents().count()),
@@ -582,7 +588,7 @@ pub(crate) mod tests {
 
     use chasm_client::{Event, Incompatible};
     use chasm_model::{PlanSpan, PlanUsage};
-    use chasm_protocol::{DaemonPhase, PrState, ProjectId, Refusal, Row, SessionStatus};
+    use chasm_protocol::{PrState, ProjectId, Refusal, Row, SessionStatus};
 
     use super::*;
     use crate::sidebar::model::tests::{project, session, worktree};

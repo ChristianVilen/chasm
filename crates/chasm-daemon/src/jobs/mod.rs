@@ -48,10 +48,10 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_model::{RunSeq, SessionId, TerminalId};
+use chasm_model::{ActionId, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
-    GoneWorktree, Host, Job, JobOwner, JobProc, JobRole, JobsSnapshot, MemoryPressure, Port,
-    ProjectId, SubId, TopicSnapshot, WorktreeRef,
+    ActResult, GoneWorktree, Host, Job, JobOwner, JobProc, JobRole, JobsSnapshot, MemoryPressure,
+    Port, ProjectId, ServerMsg, SubId, TopicSnapshot, WorktreeRef,
 };
 use chasm_run::listen::ListenReader;
 use chasm_run::sample::{self, ArgsReader, Pressure, Proc};
@@ -108,6 +108,9 @@ pub enum JobsMsg {
     Dismiss {
         pid: i32,
         start_us: u64,
+        /// The action's connection and ID: it is answered once the
+        /// snapshot showing the job dismissed is queued on it.
+        ack: (Arc<Conn>, ActionId),
     },
     /// The latest snapshot, after sampling every job first if `fresh`;
     /// `None` before the first sample.
@@ -487,7 +490,11 @@ impl Worker {
                     self.next_ports = Instant::now();
                 }
             }
-            JobsMsg::Dismiss { pid, start_us } => {
+            JobsMsg::Dismiss {
+                pid,
+                start_us,
+                ack: (conn, action_id),
+            } => {
                 self.dismissed.insert((pid, start_us));
                 if let Some(latest) = &mut self.latest {
                     for job in &mut latest.jobs {
@@ -498,6 +505,13 @@ impl Worker {
                     }
                     self.publish();
                 }
+                conn.push_global(ServerMsg::Ack {
+                    action_id,
+                    result: ActResult::Done {
+                        created: None,
+                        draft_rev: None,
+                    },
+                });
             }
             JobsMsg::Latest { fresh, reply } => {
                 if fresh {

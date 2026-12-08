@@ -427,7 +427,6 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?
                 .to_owned(),
             harness,
-            project: None,
             resume,
             fork: false,
             ask_approvals,

@@ -816,7 +816,7 @@ fn remove(shared: &Arc<Shared>, intent: &Intent, inspection: WorktreeInspection)
             reason: Rejection::WorktreeChanged { changes, .. },
         }) => hold(shared, intent, &changes.join(", "), None),
         Ok(ActResult::Rejected {
-            reason: Rejection::WorktreeBusy {} | Rejection::NotReady {},
+            reason: Rejection::WorktreeBusy {} | Rejection::NotReady {} | Rejection::DaemonFailed {},
         }) => hold(shared, intent, "another operation was running on it", None),
         // The failed operation shows why.
         Ok(ActResult::Rejected {

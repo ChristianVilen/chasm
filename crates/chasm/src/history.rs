@@ -450,7 +450,6 @@ pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()
             let created = match ctx.chasmd.act(Action::NewSession {
                 cwd: cwd.to_owned(),
                 harness: Harness::Claude,
-                project: None,
                 resume: Some(native_id),
                 fork: false,
                 ask_approvals: false,

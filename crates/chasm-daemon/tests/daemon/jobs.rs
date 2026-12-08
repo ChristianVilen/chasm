@@ -69,7 +69,6 @@ fn project_and_agent(live: &Live, app: &mut App) -> (WorktreeRef, chasm_model::S
     let session = match app.act(Action::NewSession {
         harness: Harness::Claude,
         cwd: path.clone(),
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,

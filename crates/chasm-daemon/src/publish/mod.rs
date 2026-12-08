@@ -555,6 +555,10 @@ enum Route {
     Global,
     Session(String),
     Jobs,
+    /// Unsubscribed. The owning actor drops the subscription from the
+    /// connection's queue later, so the ID stays taken: a new subscription
+    /// under it could be dropped by that late unsubscribe.
+    Gone,
 }
 
 fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
@@ -642,7 +646,7 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
         .into_values()
         .filter_map(|r| match r {
             Route::Session(session) => Some(session),
-            Route::Global | Route::Jobs => None,
+            Route::Global | Route::Jobs | Route::Gone => None,
         })
         .collect();
     for session in sessions {
@@ -693,11 +697,14 @@ fn handle(
                     .subscribe(&session, conn.clone(), sub, topic);
             }
         },
-        ClientMsg::Unsubscribe { sub } => match routes.remove(&sub) {
+        ClientMsg::Unsubscribe { sub } => match routes.insert(sub, Route::Gone) {
             Some(Route::Global) => shared.publish(GlobalMsg::Unsubscribe { conn: conn.id, sub }),
             Some(Route::Session(session)) => shared.engine().unsubscribe(&session, conn, sub),
             Some(Route::Jobs) => shared.jobs(JobsMsg::Unsubscribe { conn: conn.id, sub }),
-            None => {}
+            Some(Route::Gone) => {}
+            None => {
+                routes.remove(&sub);
+            }
         },
         ClientMsg::LoadOlder { sub, cursor } => {
             if let Some(Route::Session(session)) = routes.get(&sub) {

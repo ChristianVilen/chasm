@@ -11,7 +11,8 @@
 //!   [`ClientCore::discard`]. They are sent while chasmd is ready and sent
 //!   again, under the same ID, on every connection until acknowledged;
 //!   chasmd's receipts make that idempotent. `Rejected { NotReady }` keeps an
-//!   action pending until `DaemonReady`.
+//!   action pending, to be sent again on the next `DaemonReady`; it doesn't
+//!   change whether chasmd is ready, which only its phase does.
 //! - A handle whose view desyncs is unsubscribed at once and subscribed
 //!   again: at once the first time, then after a delay that doubles with
 //!   each desync that follows its resubscribe within [`RESYNC_HEALTHY`],
@@ -377,8 +378,9 @@ impl ClientCore {
                     reason: Rejection::NotReady {},
                 } = result
                 {
-                    // Sent again on `DaemonReady`.
-                    self.daemon_ready = false;
+                    // Kept, and sent again on `DaemonReady`. Whether
+                    // chasmd accepts actions is what its phase says, not
+                    // one action's answer.
                     return fx;
                 }
                 self.pending.remove(ix);
@@ -954,7 +956,24 @@ mod tests {
             },
         });
         assert!(fx.events.is_empty());
-        assert_eq!(acts(&c.on_msg(ServerMsg::DaemonReady {})), [id(1)]);
+        assert_eq!(c.pending().len(), 1);
+    }
+
+    #[test]
+    fn a_not_ready_answer_doesnt_stop_later_actions() {
+        let mut c = core();
+        c.connected();
+        c.on_msg(welcome(1, DaemonPhase::Ready {}));
+        assert_eq!(acts(&c.act(id(1), send(1))), [id(1)]);
+        let fx = c.on_msg(ServerMsg::Ack {
+            action_id: id(1),
+            result: ActResult::Rejected {
+                reason: Rejection::NotReady {},
+            },
+        });
+        assert!(fx.events.is_empty());
+        assert!(c.daemon_ready());
+        assert_eq!(acts(&c.act(id(2), send(2))), [id(2)]);
     }
 
     #[test]

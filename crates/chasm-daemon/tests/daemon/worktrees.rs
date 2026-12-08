@@ -1219,7 +1219,6 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
     busy(app.act(Action::NewSession {
         cwd: path.clone(),
         harness: chasm_model::Harness::Claude,
-        project: None,
         resume: None,
         fork: false,
         ask_approvals: false,
