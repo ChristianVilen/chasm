@@ -11,7 +11,8 @@ use chasm_protocol::{
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{Ctx, me, now_ms, parse_duration, prompt};
+use super::{Ctx, me, parse_duration, prompt};
+use chasm_core::clock::now_ms;
 
 #[derive(Subcommand)]
 pub enum HeartbeatCmd {

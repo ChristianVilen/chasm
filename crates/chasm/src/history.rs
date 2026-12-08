@@ -21,7 +21,8 @@ use serde_json::json;
 
 use crate::agent::address::{Agents, handle};
 use crate::agent::digest::{age, one_line};
-use crate::agent::{Ctx, now_ms, rejection};
+use crate::agent::{Ctx, rejection};
+use chasm_core::clock::now_ms;
 
 #[derive(Args)]
 pub struct HistoryCmd {

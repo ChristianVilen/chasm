@@ -14,10 +14,11 @@ use chasm_client::{TopicHandle, View};
 use chasm_model::{ActionId, ItemBody, ScopeId, SessionId, TurnId, TurnState};
 use chasm_protocol::{AttentionReason, LiveSnapshot, OutboxStatus, Row, SessionStatus, Topic};
 
+use super::Ctx;
 use super::address::{Agent, Agents};
 use super::digest::State;
 use super::chasmd::Chasmd;
-use super::{Ctx, now_ms};
+use chasm_core::clock::now_ms;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Outcome {

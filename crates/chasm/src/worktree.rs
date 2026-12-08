@@ -108,9 +108,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             if snapshots.is_empty() {
                 eprintln!("chasm: no removed worktrees in the last 30 days");
             }
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as i64);
+            let now_ms = chasm_core::clock::now_ms();
             for s in snapshots {
                 let name = s.snapshot.trim_start_matches(SNAPSHOT_PREFIX);
                 let branch = s.branch.as_deref().unwrap_or("(detached)");

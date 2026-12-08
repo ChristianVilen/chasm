@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use chasm_core::channel::ChannelPaths;
+use chasm_core::clock::now_ms;
 use chasm_daemon::ctl::{self, Response};
 use chasm_model::{ActionId, Harness, RequestId, SessionId, TurnState};
 use chasm_protocol::{
@@ -255,12 +256,6 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
         _ => return Err(format!("{s:?} is not a duration: use s, m, h or d")),
     };
     Ok(Duration::from_secs(secs))
-}
-
-pub fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// The calling agent's own session, if chasm runs it.
