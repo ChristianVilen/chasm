@@ -62,7 +62,7 @@ impl ChatView {
             RowKey::Pending(_) => {
                 faint_line("Loading the subagent's transcript…").into_any_element()
             }
-            RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, cx),
+            RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, ix, cx),
             RowKey::Status => match self.status {
                 Some(status) => status_line(status),
                 None => div().into_any_element(),
@@ -142,7 +142,7 @@ impl ChatView {
                 };
                 match (&row.key, items.as_slice()) {
                     (_, []) => div().into_any_element(),
-                    (RowKey::Run(..), [one]) => self.tool(&row.key, one, cx),
+                    (RowKey::Run(..), [one]) => self.tool(&row.key, one, ix, cx),
                     (RowKey::Run(..), members) => {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
                         self.run(&row.key, &refs, cx)
@@ -222,7 +222,7 @@ impl ChatView {
                     .and_then(|id| self.wake_up_row(id, cx))
                 {
                     Some(row) => row,
-                    None => self.tool(key, row, cx),
+                    None => self.tool(key, row, ix, cx),
                 }
             }
             ItemBody::Subagent {
@@ -435,7 +435,7 @@ impl ChatView {
                         .child("Unrecognized event"),
                 )
                 .child(
-                    pre(last_lines(preview, 12).1)
+                    pre(last_lines(preview, 12).1, self.select_at(ix, 0))
                         .pl(style::r(10.))
                         .pb(style::r(9.))
                         .text_color(style::faint()),
@@ -604,14 +604,8 @@ impl ChatView {
         let mut after_quote = false;
         let mut runs = Vec::new();
         for (n, run) in markup::quote::prompt_runs(&shown).into_iter().enumerate() {
-            let body = self.select_body(ix, 0);
-            let text =
-                InlineText::new(self.prompt_segments(&run.text, cx)).selectable(Some(Select {
-                    state: body.state,
-                    key: (body.body, n),
-                    color: body.color,
-                    registry: None,
-                }));
+            let text = InlineText::new(self.prompt_segments(&run.text, cx))
+                .selectable(Some(self.select_at(ix, n)));
             runs.push(match run.quote {
                 true => div()
                     .mt(style::r(if after_quote { 8. - 6. } else { 1. }))
@@ -904,6 +898,23 @@ impl ChatView {
         }
     }
 
+    /// Paragraph `n` of row `ix`'s first body in the transcript's selection.
+    pub(super) fn select_at(&self, ix: usize, n: usize) -> Select {
+        let body = self.select_body(ix, 0);
+        Select {
+            state: body.state,
+            key: (body.body, n),
+            color: body.color,
+            registry: None,
+        }
+    }
+
+    /// Whether the press now ending was a drag, which a click on a header
+    /// then doesn't fold.
+    pub(super) fn dragged(&self, cx: &App) -> bool {
+        self.selection.read(cx).moved()
+    }
+
     fn markdown(&mut self, item: &Item, text: &str, ix: usize) -> AnyElement {
         let streaming = item.status == ItemStatus::Streaming;
         let parsed = self.markdown.get(&item.id, text, streaming);
@@ -1052,8 +1063,15 @@ impl ChatView {
         )
     }
 
-    /// One tool call as a card; open, it shows its output.
-    fn tool(&mut self, key: &RowKey, row: &TimelineRow, cx: &mut Context<Self>) -> AnyElement {
+    /// A tool call's card; open, its header's argument and its wells are
+    /// paragraphs of row `ix`'s selection.
+    fn tool(
+        &mut self,
+        key: &RowKey,
+        row: &TimelineRow,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let item = &row.item;
         let ItemBody::ToolCall {
             tool,
@@ -1111,7 +1129,19 @@ impl ChatView {
             .on_click(cx.listener(toggle(key)))
             .child(ui::chevron(open, style::icon::I12))
             .child(tool_name(name))
-            .child(tool_summary(*tool, input))
+            .child(if open {
+                // Clipped rather than ellipsized, as selectable text is.
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::muted())
+                    .child(plain(tool_arg(*tool, input)).selectable(Some(self.select_at(ix, 0))))
+            } else {
+                tool_summary(*tool, input)
+            })
             .child(annotation.flex_none().ty(style::ty::CAPTION));
         let mut card = div()
             .flex()
@@ -1122,7 +1152,7 @@ impl ChatView {
             .overflow_hidden()
             .child(header);
         if open {
-            card = card.children(self.tool_details(key, &edit, state, cx));
+            card = card.children(self.tool_details(key, &edit, state, ix, cx));
         }
         card.into_any_element()
     }
@@ -1268,7 +1298,11 @@ fn toggle(
     key: &RowKey,
 ) -> impl Fn(&mut ChatView, &ClickEvent, &mut Window, &mut Context<ChatView>) + 'static {
     let key = key.clone();
-    move |this, _, _, cx| this.toggle(key.clone(), cx)
+    move |this, _, _, cx| {
+        if !this.dragged(cx) {
+            this.toggle(key.clone(), cx)
+        }
+    }
 }
 
 /// The space a row keeps above its content, inside the row.
@@ -1448,8 +1482,19 @@ pub(crate) fn ellipsis(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn pre(text: impl Into<SharedString>) -> Div {
-    div().ty(style::ty::CAPTION.code()).child(text.into())
+/// Tool text in code type, selectable as `select`.
+fn pre(text: impl Into<SharedString>, select: Select) -> Div {
+    div()
+        .ty(style::ty::CAPTION.code())
+        .child(plain(text).selectable(Some(select)))
+}
+
+/// `text` as one paragraph in the surrounding style.
+fn plain(text: impl Into<SharedString>) -> InlineText {
+    InlineText::new(vec![Segment {
+        text: text.into(),
+        ..Segment::default()
+    }])
 }
 
 /// The last `n` lines of `text`, and how many came before them.
@@ -1596,6 +1641,7 @@ impl ChatView {
         key: &RowKey,
         edit: &Edit,
         state: ToolState,
+        ix: usize,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (tool, input, result) = (edit.tool, edit.input, edit.result);
@@ -1619,8 +1665,15 @@ impl ChatView {
                 .pl(style::space::S10)
                 .pr(style::space::S12)
         };
+        // The header's argument is paragraph 0; the input's paragraphs follow,
+        // then the output's.
+        let mut next = 1;
         let input_well = match tool {
-            _ if diffed => Some(self.diff_well(edit, cx)),
+            _ if diffed => {
+                let rows = self.diff_rows(edit, Some(&self.select_at(ix, next)), cx);
+                next += rows.len();
+                Some(super::diff::well(rows))
+            }
             ToolKind::Bash
             | ToolKind::Read
             | ToolKind::Glob
@@ -1632,7 +1685,9 @@ impl ChatView {
                     Some(questions) => Some(well().child(questions_list(&questions))),
                     None => {
                         let json = serde_json::to_string_pretty(input).unwrap_or_default();
-                        Some(well().child(pre(json).text_color(style::muted())))
+                        let select = self.select_at(ix, next);
+                        next += 1;
+                        Some(well().child(pre(json, select).text_color(style::muted())))
                     }
                 }
             }
@@ -1661,7 +1716,8 @@ impl ChatView {
                 } else {
                     style::muted()
                 };
-                let output = well().child(pre(text.to_owned()).text_color(color));
+                let pre = pre(text.to_owned(), self.select_at(ix, next));
+                let output = well().child(pre.text_color(color));
                 out.push(self.capped(key, Well::Output, output, !partial, cx));
             }
             ToolState::Interrupted => out.push(note(
@@ -1687,17 +1743,17 @@ impl ChatView {
         out
     }
 
-    /// An edit's diff in a well whose rows run edge to edge.
-    pub(super) fn diff_well(&mut self, edit: &Edit, cx: &mut Context<Self>) -> Div {
-        let rows = self.diff_rows(edit, cx);
-        super::diff::well(rows)
-    }
-
-    /// An edit's rows, highlighted in the chat's code colours.
-    pub(super) fn diff_rows(&mut self, edit: &Edit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// An edit's rows, highlighted in the chat's code colours, their code
+    /// paragraphs of `select`'s body from its key on.
+    pub(super) fn diff_rows(
+        &mut self,
+        edit: &Edit,
+        select: Option<&Select>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let view = cx.entity_id();
         let colors = self.markup.syntax.clone();
-        self.diffs.rows(edit, colors.as_ref(), view, cx)
+        self.diffs.rows(edit, colors.as_ref(), view, select, cx)
     }
 
     /// `well` at most [`WELL_MAX`] tall, scrolled by the wheel over it, at

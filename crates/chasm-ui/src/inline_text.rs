@@ -424,8 +424,9 @@ impl Element for InlineText {
                     .map_or(0, |laid| index_at(laid, bounds, point))
             });
             let text = self.text();
+            let shown = bounds.intersect(&window.content_mask().bounds);
             select.state.update(cx, |state, _| {
-                state.register(select.key, text, bounds, hit);
+                state.register(select.key, text, bounds, shown, hit);
             });
             hitboxes.text = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
         }

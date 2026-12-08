@@ -25,6 +25,7 @@ use chasm_markup_view::{Lookup, SyntaxColors, highlight_lookup};
 use chasm_model::{ItemBody, ItemId, ScopeId, ToolKind, ToolResult, TurnId};
 use chasm_protocol::{ItemRev, TimelineRow};
 use chasm_ui::inline_text::{InlineText, Segment};
+use chasm_ui::selectable::Select;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, EntityId, Rgba, SharedString, div, prelude::*,
 };
@@ -471,17 +472,28 @@ impl DiffCache {
 
     /// `edit`'s rows, highlighted when known, with a note under them for
     /// rows not shown.
+    /// Each row's code is a paragraph of `select`'s body, from its key on.
     pub fn rows(
         &mut self,
         edit: &Edit,
         colors: Option<&SyntaxColors>,
         view: EntityId,
+        select: Option<&Select>,
         cx: &mut App,
     ) -> Vec<AnyElement> {
         let prepared = self.get(edit);
         let segments = prepared.segments(0..prepared.rows.len(), colors, view, cx);
         let mut out: Vec<AnyElement> = (prepared.rows.iter().zip(segments.iter()))
-            .map(|(row, code)| draw_row(row, code))
+            .enumerate()
+            .map(|(i, (row, code))| {
+                // A gap between hunks has no text to copy.
+                let select = (!matches!(row, Row::Gap)).then_some(select).flatten();
+                let select = select.map(|select| Select {
+                    key: (select.key.0, select.key.1 + i),
+                    ..select.clone()
+                });
+                draw_row(row, code, select)
+            })
             .collect();
         if prepared.hidden > 0 {
             out.push(
@@ -498,8 +510,9 @@ impl DiffCache {
     }
 }
 
-/// One row: the number in 4ch, a space, the sign in 2ch, then the code.
-pub(crate) fn draw_row(row: &Row, code: &[Segment]) -> AnyElement {
+/// One row: the number in 4ch, a space, the sign in 2ch, then the code,
+/// which alone is selectable.
+pub(crate) fn draw_row(row: &Row, code: &[Segment], select: Option<Select>) -> AnyElement {
     let (sign, number) = match row {
         Row::Gap => (Sign::Same, None),
         Row::Line { sign, number, .. } => (*sign, *number),
@@ -520,9 +533,10 @@ pub(crate) fn draw_row(row: &Row, code: &[Segment]) -> AnyElement {
         color: Some(gutter.into()),
         ..Segment::default()
     };
-    let mut segments = vec![tinted(number), tinted(sign.to_owned())];
-    segments.extend(code.iter().cloned());
+    let gutter = InlineText::new(vec![tinted(number), tinted(sign.to_owned())]);
+    let code = InlineText::new(code.to_vec()).selectable(select);
     div()
+        .flex()
         .pl(style::space::S8)
         .pr(style::space::S12)
         .border_l_2()
@@ -531,7 +545,8 @@ pub(crate) fn draw_row(row: &Row, code: &[Segment]) -> AnyElement {
         .text_color(style::text2())
         .ty(style::ty::CAPTION.code())
         .whitespace_nowrap()
-        .child(InlineText::new(segments))
+        .child(div().flex_none().child(gutter))
+        .child(div().flex_none().child(code))
         .into_any_element()
 }
 
@@ -703,9 +718,12 @@ impl ChatView {
         key: &RowKey,
         turn: TurnId,
         members: &[ItemId],
+        ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rows = self.member_rows(members, cx);
+        // The files' diff rows are paragraphs of the row's selection.
+        let mut next = 0;
         let edits = edits(&rows);
         let files = by_file(&rows, &edits);
         let counts: Vec<(usize, usize)> = (files.iter())
@@ -779,8 +797,13 @@ impl ChatView {
                     .cursor_pointer()
                     .hover(|s| s.bg(style::panel()))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.dragged(cx) {
+                            return;
+                        }
                         // A file opened again starts at its top.
                         this.wells.remove(&(RowKey::Files(turn), which));
+                        this.selection
+                            .update(cx, |s, _| s.forget_body(ix * 2..ix * 2 + 2));
                         this.model.toggle_file(turn, &toggle_path);
                         this.invalidate(cx);
                     }))
@@ -808,9 +831,11 @@ impl ChatView {
             if open {
                 let mut body = Vec::new();
                 for edit in edits {
-                    let rows = self.diff_rows(edit, cx);
+                    let select = self.select_at(ix, next);
+                    let rows = self.diff_rows(edit, Some(&select), cx);
+                    next += rows.len();
                     if !body.is_empty() && !rows.is_empty() {
-                        body.push(draw_row(&Row::Gap, &[]));
+                        body.push(draw_row(&Row::Gap, &[], None));
                     }
                     body.extend(rows);
                 }

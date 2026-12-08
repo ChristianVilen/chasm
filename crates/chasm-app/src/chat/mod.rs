@@ -655,6 +655,10 @@ impl ChatView {
             self.list.splice(splice.old.clone(), splice.count);
         }
         for range in &patch.remeasure {
+            // A row drawn again, such as a tool card that turned into a run
+            // or a diff that shrank, registers its paragraphs anew.
+            self.selection
+                .update(cx, |s, _| s.forget_body(range.start * 2..range.end * 2));
             self.list.remeasure_items(range.clone());
         }
         if let Some((key, shown)) = below_older

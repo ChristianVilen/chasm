@@ -39,6 +39,8 @@ actions!(selectable, [CopySelection, SelectAllText]);
 pub const KEY_CONTEXT: &str = "SelectableText";
 /// How often a drag past the edge scrolls.
 const AUTOSCROLL_TICK: Duration = Duration::from_millis(16);
+/// How far the pointer moves with the button down before a press is a drag.
+const DRAG_SLOP: Pixels = px(3.);
 /// The most a drag past the edge scrolls in one tick.
 const AUTOSCROLL_MAX_STEP: Pixels = px(40.);
 
@@ -169,6 +171,10 @@ pub struct TextSelection {
     pressed: Option<Pos>,
     /// The clicks of the press that started the selection being made.
     clicks: usize,
+    /// Where the last press landed, and whether the pointer has since moved
+    /// far enough from it, with the button down, to be a drag.
+    press: Point<Pixels>,
+    moved: bool,
 }
 
 /// What a search found in the surface's text.
@@ -189,6 +195,9 @@ struct Found {
 struct Painted {
     key: Key,
     bounds: Bounds<Pixels>,
+    /// The part of `bounds` not clipped, such as by a box scrolled inside
+    /// the surface.
+    shown: Bounds<Pixels>,
     hit: Rc<dyn Fn(Point<Pixels>) -> usize>,
 }
 
@@ -233,6 +242,8 @@ impl TextSelection {
             sticky: false,
             pressed: None,
             clicks: 0,
+            press: Point::default(),
+            moved: false,
         }
     }
 
@@ -471,10 +482,16 @@ impl TextSelection {
         key: Key,
         text: SharedString,
         bounds: Bounds<Pixels>,
+        shown: Bounds<Pixels>,
         hit: Rc<dyn Fn(Point<Pixels>) -> usize>,
     ) {
         self.texts.insert(key, text);
-        self.painted.push(Painted { key, bounds, hit });
+        self.painted.push(Painted {
+            key,
+            bounds,
+            shown,
+            hit,
+        });
     }
 
     pub(crate) fn painted_selection(&mut self, key: Key, rect: Bounds<Pixels>) {
@@ -490,6 +507,12 @@ impl TextSelection {
     /// Whether the mouse button is down on a selection being made.
     pub fn is_dragging(&self) -> bool {
         self.dragging.is_some()
+    }
+
+    /// Whether the last press dragged rather than clicked, until the next
+    /// press; a control in the surface can ignore a click that ends one.
+    pub fn moved(&self) -> bool {
+        self.moved
     }
 
     /// The selected start and end, in reading order; `None` when nothing is
@@ -536,31 +559,49 @@ impl TextSelection {
 
     /// Where `point` falls in the painted paragraphs: in the one whose
     /// lines it is level with, else at the end of the nearest one above it,
-    /// else at the start of the first.
+    /// else at the start of the first. Only lines that show count, so text
+    /// scrolled out of a box inside the surface doesn't take the point from
+    /// what shows there; lines past the surface's viewport do, so a drag
+    /// past its edge reaches them as it scrolls.
     fn pos_at(&self, point: Point<Pixels>) -> Option<Pos> {
-        let mut painted: Vec<&Painted> = self.painted.iter().collect();
-        painted.sort_by_key(|p| p.key);
+        let viewport = self.scroller.as_ref().map(Scroller::viewport);
+        let mut painted: Vec<(&Painted, Pixels, Pixels)> = (self.painted.iter())
+            .map(|p| {
+                let (mut top, mut bottom) = (p.shown.top(), p.shown.bottom());
+                if let Some(viewport) = viewport {
+                    if top <= viewport.top() {
+                        top = p.bounds.top();
+                    }
+                    if bottom >= viewport.bottom() {
+                        bottom = p.bounds.bottom();
+                    }
+                }
+                (p, top, bottom.min(p.bounds.bottom()))
+            })
+            .filter(|(_, top, bottom)| top < bottom)
+            .collect();
+        painted.sort_by_key(|(p, ..)| p.key);
         let level = painted
             .iter()
-            .filter(|p| p.bounds.top() <= point.y && point.y < p.bounds.bottom())
-            .min_by(|a, b| {
+            .filter(|(_, top, bottom)| *top <= point.y && point.y < *bottom)
+            .min_by(|(a, ..), (b, ..)| {
                 distance_x(a.bounds, point.x)
                     .partial_cmp(&distance_x(b.bounds, point.x))
                     .unwrap_or(std::cmp::Ordering::Equal)
             });
-        if let Some(p) = level {
+        if let Some((p, ..)) = level {
             return Some(Pos {
                 key: p.key,
                 offset: (p.hit)(point),
             });
         }
-        let above = painted.iter().rev().find(|p| p.bounds.top() <= point.y);
+        let above = painted.iter().rev().find(|(_, top, _)| *top <= point.y);
         match above {
-            Some(p) => Some(Pos {
+            Some((p, ..)) => Some(Pos {
                 key: p.key,
                 offset: self.texts.get(&p.key).map_or(0, |text| text.len()),
             }),
-            None => painted.first().map(|p| Pos {
+            None => painted.first().map(|(p, ..)| Pos {
                 key: p.key,
                 offset: 0,
             }),
@@ -568,6 +609,9 @@ impl TextSelection {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.press = event.position;
+        self.pointer = event.position;
+        self.moved = false;
         let Some(pos) = self.pos_at(event.position) else {
             self.clear(cx);
             return;
@@ -604,6 +648,10 @@ impl TextSelection {
             return;
         };
         self.pointer = point;
+        let (dx, dy) = (point.x - self.press.x, point.y - self.press.y);
+        if dx.abs() > DRAG_SLOP || dy.abs() > DRAG_SLOP {
+            self.moved = true;
+        }
         if !self.autoscrolling && self.autoscroll_step() != px(0.) {
             self.autoscrolling = true;
             cx.spawn(async move |this, cx| {
@@ -861,7 +909,66 @@ fn floor_boundary(text: &str, mut offset: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::word_at;
+    use super::*;
+
+    /// A box scrolled inside the surface paints its text past its clip; a
+    /// point beside what shows lands in what shows, not in the hidden text.
+    #[gpui::test]
+    fn text_scrolled_out_of_a_box_takes_no_point(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(TextSelection::new);
+        let at = |y: f32, h: f32| Bounds::new(point(px(0.), px(y)), gpui::size(px(100.), px(h)));
+        state.update(cx, |s, _| {
+            // A well 100 tall showing 20..40 of output that runs 0..200.
+            s.register(
+                (0, 0),
+                "output".into(),
+                at(0., 200.),
+                at(20., 20.),
+                Rc::new(|_| 1),
+            );
+            // A reply below the well.
+            s.register(
+                (2, 0),
+                "reply".into(),
+                at(60., 20.),
+                at(60., 20.),
+                Rc::new(|_| 2),
+            );
+        });
+        state.read_with(cx, |s, _| {
+            let pos = |y: f32| s.pos_at(point(px(10.), px(y)));
+            assert_eq!(
+                pos(30.),
+                Some(Pos {
+                    key: (0, 0),
+                    offset: 1
+                })
+            );
+            assert_eq!(
+                pos(70.),
+                Some(Pos {
+                    key: (2, 0),
+                    offset: 2
+                })
+            );
+            // Between them, the end of the output above.
+            assert_eq!(
+                pos(50.),
+                Some(Pos {
+                    key: (0, 0),
+                    offset: 6
+                })
+            );
+            // Above both, the start of the first.
+            assert_eq!(
+                pos(10.),
+                Some(Pos {
+                    key: (0, 0),
+                    offset: 0
+                })
+            );
+        });
+    }
 
     #[test]
     fn word_at_finds_words_and_punctuation_runs() {
