@@ -436,6 +436,29 @@ pub fn render(
     root(style).id(id).children(blocks).into_any_element()
 }
 
+/// What shows a run of plain text in place of its words, such as chips
+/// for the files it mentions; `None` shows it as it reads. The segments'
+/// text may differ from the run's.
+pub type Decorate<'a> = &'a dyn Fn(&str) -> Option<Vec<Segment>>;
+
+/// [`render`] with runs of plain text shown as `decorate` says, and the
+/// text in its parent's color, as [`render_in_parent_color`] has it.
+pub fn render_decorated(
+    doc: &Document,
+    style: &MarkupStyle,
+    id: impl Into<ElementId>,
+    select: Option<SelectBody>,
+    decorate: Decorate,
+) -> AnyElement {
+    let mut renderer = Renderer::new(style, select);
+    renderer.decorate = Some(decorate);
+    let blocks = renderer.body(doc);
+    uncolored_root(style)
+        .id(id)
+        .children(blocks)
+        .into_any_element()
+}
+
 /// Part `part` of `block`, block `index` of its document, which follows
 /// `prev`, as [`render`] would show it there, with `trailing` after its
 /// last text if [`ends_in_text`] says it ends in text.
@@ -562,6 +585,7 @@ struct Renderer<'a> {
     /// The leaf, counting from 1, that `trailing` follows.
     trail_at: Option<usize>,
     trailing: Option<Trailing>,
+    decorate: Option<Decorate<'a>>,
 }
 
 impl<'a> Renderer<'a> {
@@ -577,6 +601,7 @@ impl<'a> Renderer<'a> {
             leaves: 0,
             trail_at: None,
             trailing: None,
+            decorate: None,
         }
     }
 
@@ -1062,6 +1087,19 @@ impl<'a> Renderer<'a> {
                         });
                     }
                 };
+                if let Some(decorated) = self.decorate.and_then(|d| d(&span.text)) {
+                    for segment in decorated {
+                        match segment.chip.is_none() && segment.color.is_none() {
+                            true => plain(&mut segments, &segment.text),
+                            false => segments.push(Segment {
+                                weight: base.weight,
+                                italic: base.italic,
+                                ..segment
+                            }),
+                        }
+                    }
+                    continue;
+                }
                 let mut at = 0;
                 let cited = files.into_iter().flat_map(|files| {
                     markup::file_links::candidates(&span.text)

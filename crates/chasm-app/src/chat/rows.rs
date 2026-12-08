@@ -11,6 +11,7 @@ use gpui::{
     relative,
 };
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use super::ChatView;
@@ -40,6 +41,8 @@ impl ChatView {
         let Some(row) = self.rows.get(ix).cloned() else {
             return div().into_any_element();
         };
+        // A prompt drawn here sets the text it was typed as.
+        (self.selection).update(cx, |s, _| s.set_source(ix * 2, None));
         let content = match &row.key {
             RowKey::Older(ScopeId::Main {}) => {
                 // Drawn means measured or near the viewport; the page loads
@@ -599,27 +602,20 @@ impl ChatView {
             Some(shown) => shown,
             None => text.to_owned(),
         };
-        // Runs of `> ` lines draw as quotes (`.user .uq`), each run a
-        // paragraph of the selection.
-        let mut after_quote = false;
-        let mut runs = Vec::new();
-        for (n, run) in markup::quote::prompt_runs(&shown).into_iter().enumerate() {
-            let text = InlineText::new(self.prompt_segments(&run.text, cx))
-                .selectable(Some(self.select_at(ix, n)));
-            runs.push(match run.quote {
-                true => div()
-                    .mt(style::r(if after_quote { 8. - 6. } else { 1. }))
-                    .mb(style::space::S6)
-                    .pl(style::space::S10)
-                    .border_l(style::border::RULE)
-                    .border_color(style::edge())
-                    .text_color(style::muted())
-                    .child(text)
-                    .into_any_element(),
-                false => text.into_any_element(),
-            });
-            after_quote = run.quote;
-        }
+        let body = (!full.is_empty()).then(|| {
+            // Copying the whole prompt copies it as typed.
+            let source = SharedString::from(shown.clone());
+            (self.selection).update(cx, |s, _| s.set_source(ix * 2, Some(source)));
+            let doc = self.prompt_docs.get(&shown);
+            let decorations = self.prompt_decorations(&doc, cx);
+            chasm_markup_view::render_decorated(
+                &doc,
+                &self.markup_prompt,
+                ElementId::Name("prompt".into()),
+                Some(self.select_body(ix, 0)),
+                &|text: &str| decorations.get(&text.as_ptr()).cloned(),
+            )
+        });
         let kind = match &from {
             Some(Sender::Agent(_)) => Bubble::Agent,
             Some(Sender::Chasm(_)) => Bubble::Chasm,
@@ -637,7 +633,7 @@ impl ChatView {
         };
         let bubble = prompt_bubble(kind)
             .children(head.map(|head| aside(head, true)))
-            .children(runs)
+            .children(body)
             .children(foot.map(|foot| aside(foot, false)))
             .children(long.then(|| {
                 div()
@@ -809,11 +805,44 @@ impl ChatView {
         seen
     }
 
+    /// How the runs of plain text in prompt `doc` that mention files or
+    /// commands show, by the address of their text in `doc`, which tells
+    /// apart runs that read the same.
+    pub(super) fn prompt_decorations(
+        &self,
+        doc: &markup::Document,
+        cx: &mut Context<Self>,
+    ) -> HashMap<*const u8, Vec<Segment>> {
+        let mut runs = Vec::new();
+        super::markdown::plain_runs(&doc.blocks, &mut runs);
+        // A command is only one at the start of the prompt.
+        let first = match doc.blocks.first() {
+            Some(markup::Block::Paragraph(spans)) => spans.first().map(|s| s.text.as_ptr()),
+            _ => None,
+        };
+        let mut out = HashMap::new();
+        for run in runs {
+            let command = first == Some(run.as_ptr());
+            if !super::mentions::tokens(run).is_empty() {
+                out.insert(run.as_ptr(), self.prompt_segments(run, command, cx));
+            }
+        }
+        out
+    }
+
     /// A sent prompt's text: a mention of a file or folder that exists as
     /// a chip naming it, and a command the agent has in its color.
-    pub(super) fn prompt_segments(&self, text: &str, cx: &mut Context<Self>) -> Vec<Segment> {
+    /// Without `command`, the text isn't the prompt's start, where a
+    /// command would be.
+    pub(super) fn prompt_segments(
+        &self,
+        text: &str,
+        command: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<Segment> {
         use super::mentions::{self, Token};
-        let found = mentions::tokens(text);
+        let mut found = mentions::tokens(text);
+        found.retain(|t| command || !matches!(t.kind, Token::Command(_)));
         if found.is_empty() {
             return vec![Segment {
                 text: SharedString::from(text.to_owned()),

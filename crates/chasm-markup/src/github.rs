@@ -21,6 +21,69 @@ pub fn parse(markdown: &str) -> Document {
     Walk::new(markdown, false, "\n").document().0
 }
 
+/// [`parse`] for a prompt a person typed or pasted, which is often not
+/// markdown at all (shell output, logs, paths), so it formats only what
+/// was surely meant as markdown and shows everything else as typed:
+///
+/// - every source character shows: escapes keep their backslash,
+///   character references and HTML comments stay as written, and lines
+///   that only define link references show as text;
+/// - headings and thematic breaks show as the text they were typed as;
+/// - tables, strikethrough and alerts aren't recognized;
+/// - emphasis needs a space or the text's edge (past any punctuation)
+///   on its outer sides, so `*` and `_` inside words and paths stay;
+/// - a quote is only `>` lines, each `>` alone or followed by a space,
+///   so a line typed under a quote answers it and `>out` stays as typed;
+/// - a single newline is a line break, and the lines of a top-level
+///   paragraph keep their indentation.
+pub fn parse_prompt(markdown: &str) -> Document {
+    let mut blocks = Vec::new();
+    for chunk in prompt_chunks(markdown) {
+        let mut walk = Walk::new(chunk, false, "\n");
+        walk.prompt = true;
+        blocks.extend(walk.document().0.blocks);
+    }
+    Document { blocks }
+}
+
+/// `text` cut before each line that markdown would continue a top-level
+/// quote with though it has no `>`, outside fenced code.
+fn prompt_chunks(text: &str) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    let (mut start, mut at) = (0, 0);
+    let mut fence: Option<(char, usize)> = None;
+    let mut quoted = false;
+    for line in text.split_inclusive('\n') {
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        let body = line[indent..].trim_end_matches(['\n', '\r']);
+        let top = indent <= 3;
+        let run = |c: char| body.len() - body.trim_start_matches(c).len();
+        match fence {
+            Some((c, n)) => {
+                if top && run(c) >= n && body.trim_start_matches(c).trim().is_empty() {
+                    fence = None;
+                }
+            }
+            None if top && (run('`') >= 3 || run('~') >= 3) => {
+                let c = if run('`') >= 3 { '`' } else { '~' };
+                fence = Some((c, run(c)));
+                quoted = false;
+            }
+            None => {
+                let quote = top && body.starts_with('>');
+                if quoted && !quote && !body.trim().is_empty() {
+                    chunks.push(&text[start..at]);
+                    start = at;
+                }
+                quoted = quote;
+            }
+        }
+        at += line.len();
+    }
+    chunks.push(&text[start..]);
+    chunks
+}
+
 /// [`parse`], with where each block and run of text came from in
 /// `markdown`.
 pub fn parse_mapped(markdown: &str) -> (Document, SourceMap) {
@@ -54,13 +117,14 @@ pub fn toggle_task(markdown: &str, path: &[usize]) -> Option<(Range<usize>, &'st
     Some((range, replacement))
 }
 
-fn options() -> Options<'static> {
+fn options(prompt: bool) -> Options<'static> {
     let mut options = Options::default();
-    options.extension.table = true;
+    options.extension.table = !prompt;
     options.extension.tasklist = true;
-    options.extension.strikethrough = true;
+    options.extension.strikethrough = !prompt;
     options.extension.autolink = true;
-    options.extension.alerts = true;
+    options.extension.alerts = !prompt;
+    options.parse.escaped_char_spans = prompt;
     options
 }
 
@@ -71,7 +135,9 @@ struct Walk<'s> {
     mapped: bool,
     /// What a single newline inside a paragraph renders as.
     soft_break: &'static str,
-    /// Byte offset of each line's start.
+    /// Parsing as [`parse_prompt`] does.
+    prompt: bool,
+    /// Byte offset of each line's start, when mapped or a prompt.
     lines: Vec<usize>,
     /// Character references decoded so far.
     entities: RefCell<HashMap<String, Option<String>>>,
@@ -86,27 +152,112 @@ struct Inline {
 
 impl<'s> Walk<'s> {
     fn new(source: &'s str, mapped: bool, soft_break: &'static str) -> Self {
-        let lines = if mapped {
-            std::iter::once(0)
-                .chain(source.match_indices('\n').map(|(ix, _)| ix + 1))
-                .collect()
-        } else {
-            Vec::new()
-        };
         Walk {
             source,
             mapped,
             soft_break,
-            lines,
+            prompt: false,
+            lines: Vec::new(),
             entities: RefCell::default(),
         }
     }
 
-    fn document(&self) -> (Document, SourceMap) {
+    fn document(&mut self) -> (Document, SourceMap) {
+        if self.mapped || self.prompt {
+            self.lines = std::iter::once(0)
+                .chain(self.source.match_indices('\n').map(|(ix, _)| ix + 1))
+                .collect();
+        }
         let arena = Arena::new();
-        let root = parse_document(&arena, self.source, &options());
+        let root = parse_document(&arena, self.source, &options(self.prompt));
+        if self.prompt {
+            return (
+                Document {
+                    blocks: self.prompt_blocks(root),
+                },
+                SourceMap::default(),
+            );
+        }
         let (blocks, nodes) = self.blocks(root);
         (Document { blocks }, SourceMap { blocks: nodes })
+    }
+
+    /// The top-level blocks of a prompt, with any source between them that
+    /// shows nothing, such as a link reference definition, as text.
+    fn prompt_blocks<'a>(&self, root: &'a AstNode<'a>) -> Vec<Block> {
+        let mut blocks = Vec::new();
+        let mut at = 0;
+        let gap = |blocks: &mut Vec<Block>, range: Range<usize>| {
+            let text = self.source[range].trim_matches(['\n', '\r']);
+            if !text.trim().is_empty() {
+                blocks.push(Block::Paragraph(vec![plain(text.to_owned())]));
+            }
+        };
+        for node in root.children() {
+            let range = self.range(node);
+            if range.start > at {
+                gap(&mut blocks, at..range.start);
+            }
+            // Text shown as typed, such as a heading's, stays on the line
+            // after the paragraph it follows, as typed.
+            let between = &self.source[at.min(range.start)..range.start];
+            let blank =
+                (between.rfind(|c: char| !c.is_whitespace())).map_or(between, |ix| &between[ix..]);
+            let next_line = blank.matches('\n').count() < 2;
+            at = at.max(range.end);
+            match (blocks.last_mut(), self.block(node)) {
+                (Some(Block::Paragraph(spans)), Some((Block::Paragraph(more), _))) if next_line => {
+                    push_span(spans, "\n", SpanStyle::default(), None);
+                    for span in more {
+                        push_span(spans, &span.text, span.style, span.link.as_deref());
+                    }
+                }
+                (_, block) => blocks.extend(block.map(|(block, _)| block)),
+            }
+        }
+        gap(&mut blocks, at..self.source.len());
+        blocks
+    }
+
+    /// Whether quote or list `node` of a prompt shows its text as typed: a
+    /// quote's lines start with `>` alone or followed by a space (or the
+    /// `>` of a quote inside it), an ordered list's items are numbered
+    /// `1.`, `2.` and so on from the first, and no quote or item loses
+    /// its text to a link reference definition.
+    fn as_typed<'a>(&self, node: &'a AstNode<'a>) -> bool {
+        let source = &self.source[self.range(node)];
+        // Whether `node`, which starts with `marker`, shows its text: it
+        // has some, or its line has none after the marker.
+        let kept = |node: &'a AstNode<'a>, marker: &str| {
+            let line = self.source[self.range(node).start..].lines().next();
+            node.children().next().is_some()
+                || line.is_none_or(|l| l.get(marker.len()..).is_none_or(|l| l.trim().is_empty()))
+        };
+        match &node.data().value {
+            NodeValue::BlockQuote => {
+                let spaced = source.lines().all(|line| {
+                    let line = line.trim_start_matches(' ');
+                    let rest = line.strip_prefix('>').unwrap_or(" ");
+                    rest.is_empty() || rest.starts_with([' ', '\t', '>', '\r'])
+                });
+                spaced && kept(node, ">")
+            }
+            NodeValue::List(list) => node.children().enumerate().all(|(ix, item)| {
+                let typed = &self.source[self.range(item)];
+                let marker = typed.split_whitespace().next().unwrap_or("");
+                let numbered = list.list_type != ListType::Ordered
+                    || marker == format!("{}.", list.start + ix);
+                let task = matches!(item.data().value, NodeValue::TaskItem(_));
+                numbered && (task || kept(item, marker))
+            }),
+            _ => true,
+        }
+    }
+
+    /// The source of `node` as typed, as a paragraph.
+    fn literal<'a>(&self, node: &'a AstNode<'a>) -> Block {
+        let text = self.source[self.range(node)].trim_end();
+        Block::Paragraph(vec![plain(text.to_owned())])
     }
 
     fn blocks<'a>(&self, parent: &'a AstNode<'a>) -> (Vec<Block>, Vec<Node>) {
@@ -122,11 +273,28 @@ impl<'s> Walk<'s> {
             ..Node::default()
         };
         let block = match &node.data().value {
+            // Inline positions are off in a paragraph that starts with link
+            // reference definitions, which also show nothing.
+            NodeValue::Paragraph if self.prompt && !self.positions_hold(node) => self.literal(node),
             NodeValue::Paragraph => {
-                let inline = self.spans(node, None);
+                let mut inline = self.spans(node, None);
+                if self.prompt && is_top_level(node) {
+                    let start = self.range(node).start;
+                    let line = self.source[..start].rfind('\n').map_or(0, |ix| ix + 1);
+                    let indent = &self.source[line..start];
+                    if !indent.is_empty() && indent.trim().is_empty() {
+                        match inline.spans.first_mut() {
+                            Some(first) if *first == plain(first.text.clone()) => {
+                                first.text.insert_str(0, indent)
+                            }
+                            _ => inline.spans.insert(0, plain(indent.to_owned())),
+                        }
+                    }
+                }
                 map.pieces = inline.pieces.pieces;
                 Block::Paragraph(inline.spans)
             }
+            NodeValue::Heading(_) | NodeValue::ThematicBreak if self.prompt => self.literal(node),
             NodeValue::Heading(heading) => {
                 let inline = self.spans(node, None);
                 map.pieces = inline.pieces.pieces;
@@ -134,6 +302,9 @@ impl<'s> Walk<'s> {
                     level: heading.level,
                     spans: inline.spans,
                 }
+            }
+            NodeValue::BlockQuote | NodeValue::List(_) if self.prompt && !self.as_typed(node) => {
+                self.literal(node)
             }
             NodeValue::List(list) => {
                 let (items, nodes) = node.children().map(|item| self.list_item(item)).unzip();
@@ -213,7 +384,9 @@ impl<'s> Walk<'s> {
                 })
             }
             NodeValue::ThematicBreak => Block::Rule,
-            NodeValue::HtmlBlock(html) if is_html_comment(&html.literal) => return None,
+            NodeValue::HtmlBlock(html) if !self.prompt && is_html_comment(&html.literal) => {
+                return None;
+            }
             NodeValue::HtmlBlock(html) => {
                 let text = html.literal.trim_end();
                 let first = node.data().sourcepos.start.line;
@@ -274,6 +447,33 @@ impl<'s> Walk<'s> {
     ) {
         for node in parent.children() {
             match &node.data().value {
+                // As typed, its character references undecoded; the
+                // paragraph's positions were checked to hold.
+                NodeValue::Text(_) if self.prompt => {
+                    push_span(&mut out.spans, &self.source[self.range(node)], style, link);
+                }
+                NodeValue::Escaped if self.prompt => {
+                    push_span(&mut out.spans, "\\", style, link);
+                    self.collect_spans(node, style, link, cell, out)
+                }
+                NodeValue::LineBreak if self.prompt => {
+                    let typed = &self.source[self.range(node)];
+                    let text = if typed.starts_with('\\') {
+                        "\\\n"
+                    } else {
+                        "\n"
+                    };
+                    push_span(&mut out.spans, text, style, link);
+                    push_span(&mut out.spans, self.indent_after(node), style, link);
+                }
+                NodeValue::SoftBreak if self.prompt => {
+                    push_span(&mut out.spans, "\n", style, link);
+                    push_span(&mut out.spans, self.indent_after(node), style, link);
+                }
+                NodeValue::Emph | NodeValue::Strong if self.prompt && !self.flanked(node) => {
+                    let typed = &self.source[self.range(node)];
+                    push_span(&mut out.spans, typed, style, link);
+                }
                 NodeValue::Text(text) => {
                     push_span(&mut out.spans, text, style, link);
                     if self.mapped {
@@ -309,7 +509,7 @@ impl<'s> Walk<'s> {
                         self.code_span(&code.literal, code.num_backticks, source, cell, out);
                     }
                 }
-                NodeValue::HtmlInline(html) if is_html_comment(html) => {}
+                NodeValue::HtmlInline(html) if !self.prompt && is_html_comment(html) => {}
                 NodeValue::HtmlInline(html) => {
                     push_span(&mut out.spans, html, style, link);
                     if self.mapped {
@@ -347,6 +547,78 @@ impl<'s> Walk<'s> {
                 _ => self.collect_spans(node, style, link, cell, out),
             }
         }
+    }
+
+    /// `typed` with its character references decoded.
+    fn decoded(&self, typed: &str) -> String {
+        let mut out = String::new();
+        let mut rest = typed;
+        while let Some(amp) = rest.find('&') {
+            out.push_str(&rest[..amp]);
+            rest = &rest[amp..];
+            let decoded = (rest.bytes().take(33).position(|b| b == b';'))
+                .and_then(|end| Some((self.decode(&rest[..=end])?, end)));
+            match decoded {
+                Some((text, end)) => {
+                    out.push_str(&text);
+                    rest = &rest[end + 1..];
+                }
+                None => {
+                    out.push('&');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// Whether the source positions of the text in `node` point at it.
+    fn positions_hold<'a>(&self, node: &'a AstNode<'a>) -> bool {
+        node.descendants().all(|n| match &n.data().value {
+            NodeValue::Text(text) => self
+                .source
+                .get(self.range(n))
+                .is_some_and(|typed| **text == *typed || self.decoded(typed) == **text),
+            _ => true,
+        })
+    }
+
+    /// The indentation of the line after a line break in a top-level
+    /// paragraph of a prompt, which markdown would drop.
+    fn indent_after<'a>(&self, node: &'a AstNode<'a>) -> &'s str {
+        let paragraph = node
+            .ancestors()
+            .find(|n| matches!(n.data().value, NodeValue::Paragraph));
+        if !paragraph.is_some_and(is_top_level) {
+            return "";
+        }
+        let Some(&start) = self.lines.get(node.data().sourcepos.end.line) else {
+            return "";
+        };
+        let line = &self.source[start..];
+        &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+    }
+
+    /// Whether emphasis `node` of a prompt has a space or the text's edge
+    /// outside each delimiter, past any punctuation, so it was surely
+    /// meant: `*` and `_` inside words and paths are left as typed.
+    fn flanked<'a>(&self, node: &'a AstNode<'a>) -> bool {
+        let range = self.range(node);
+        let edge = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        const OPEN: &[char] = &['(', '[', '{', '"', '\'', '*', '_'];
+        const CLOSE: &[char] = &[
+            '.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'', '*', '_',
+        ];
+        let before = self.source[..range.start]
+            .trim_end_matches(OPEN)
+            .chars()
+            .next_back();
+        let after = self.source[range.end..]
+            .trim_start_matches(CLOSE)
+            .chars()
+            .next();
+        edge(before) && edge(after)
     }
 
     /// Maps a code span's text to the source between its backticks, with
@@ -448,7 +720,7 @@ impl<'s> Walk<'s> {
 
     /// The byte range of `node` in the source.
     fn range<'a>(&self, node: &'a AstNode<'a>) -> Range<usize> {
-        if !self.mapped {
+        if !self.mapped && !self.prompt {
             return 0..0;
         }
         self.position_range(node.data().sourcepos)
@@ -462,7 +734,10 @@ impl<'s> Walk<'s> {
                 .map_or(self.source.len(), |start| start + column)
                 .min(self.source.len())
         };
-        let start = offset(position.start.line, position.start.column.saturating_sub(1));
+        let mut start = offset(position.start.line, position.start.column.saturating_sub(1));
+        while !self.source.is_char_boundary(start) {
+            start -= 1;
+        }
         // The end column is the last byte of the node's last character.
         let mut end = offset(position.end.line, position.end.column).max(start);
         while !self.source.is_char_boundary(end) {
@@ -564,6 +839,11 @@ fn alignment(alignment: &TableAlignment) -> Alignment {
         TableAlignment::Center => Alignment::Center,
         TableAlignment::Right => Alignment::Right,
     }
+}
+
+fn is_top_level<'a>(node: &'a AstNode<'a>) -> bool {
+    node.parent()
+        .is_some_and(|p| matches!(p.data().value, NodeValue::Document))
 }
 
 fn is_html_comment(html: &str) -> bool {

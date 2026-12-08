@@ -23,7 +23,7 @@
 //! [`TextsChanged`] tells when there is other text to search.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -136,6 +136,9 @@ pub struct TextSelection {
     /// The text of every paragraph registered since the content was last
     /// reset, including ones scrolled out of a list since.
     texts: BTreeMap<Key, SharedString>,
+    /// The text bodies were typed as, by body, which a selection of a whole
+    /// body copies in place of its paragraphs.
+    sources: HashMap<usize, SharedString>,
     /// Paragraphs painted in the current frame, in paint order.
     painted: Vec<Painted>,
     /// Where the current frame painted the selection, one rectangle per
@@ -225,6 +228,7 @@ impl TextSelection {
         Self {
             focus: cx.focus_handle(),
             texts: BTreeMap::new(),
+            sources: HashMap::new(),
             painted: Vec::new(),
             rects: Vec::new(),
             anchor: None,
@@ -263,6 +267,7 @@ impl TextSelection {
     /// paragraphs reuse the old keys.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.texts.clear();
+        self.sources.clear();
         self.flash = None;
         self.tracked.clear();
         self.found.ranges.clear();
@@ -474,6 +479,16 @@ impl TextSelection {
     /// those it draws register again as they prepaint.
     pub fn forget_body(&mut self, bodies: Range<usize>) {
         self.texts.retain(|key, _| !bodies.contains(&key.0));
+        self.sources.retain(|body, _| !bodies.contains(body));
+    }
+
+    /// Sets the text body `body` was typed as, such as a prompt's markdown,
+    /// which copying the whole body copies; `None` copies what it shows.
+    pub fn set_source(&mut self, body: usize, source: Option<SharedString>) {
+        match source {
+            Some(source) => self.sources.insert(body, source),
+            None => self.sources.remove(&body),
+        };
     }
 
     /// Called by a selectable paragraph as it prepaints.
@@ -538,8 +553,33 @@ impl TextSelection {
         let Some((start, end)) = self.range() else {
             return String::new();
         };
+        // Whether the selection takes all of `body`'s paragraphs.
+        let whole = |body: usize| {
+            let mut paragraphs = self.texts.range((body, 0)..=(body, usize::MAX));
+            let first = paragraphs.next();
+            let last = paragraphs.next_back().or(first);
+            first.zip(last).is_some_and(|((first, _), (last, text))| {
+                start
+                    <= Pos {
+                        key: *first,
+                        offset: 0,
+                    }
+                    && Pos {
+                        key: *last,
+                        offset: text.len(),
+                    } <= end
+            })
+        };
         let mut out = Vec::new();
+        let mut sourced = None;
         for (key, text) in self.texts.range(start.key..=end.key) {
+            if let Some(source) = self.sources.get(&key.0).filter(|_| whole(key.0)) {
+                if sourced != Some(key.0) {
+                    sourced = Some(key.0);
+                    out.push(source.as_ref());
+                }
+                continue;
+            }
             if let Some(range) = self.range_in(*key, text.len()) {
                 let range = floor_boundary(text, range.start)..floor_boundary(text, range.end);
                 out.push(&text[range]);
@@ -968,6 +1008,30 @@ mod tests {
                 })
             );
         });
+    }
+
+    #[gpui::test]
+    fn a_whole_body_copies_its_source(cx: &mut gpui::TestAppContext) {
+        let selection = cx.new(TextSelection::new);
+        let pos = |key, offset| Pos { key, offset };
+        let copied = |start, end, cx: &mut gpui::TestAppContext| {
+            selection.update(cx, |s, cx| {
+                s.select(start, end, cx);
+                s.selected_text()
+            })
+        };
+        selection.update(cx, |s, cx| {
+            let texts = [((0, 1), "ls"), ((2, 1), "run"), ((2, 2), "ls *.rs")];
+            let texts = texts.into_iter().map(|(k, t)| (k, SharedString::from(t)));
+            s.set_texts(texts.collect(), cx);
+            s.set_source(2, Some("run\n```\nls *.rs\n```".into()));
+        });
+        assert_eq!(
+            copied(pos((0, 1), 0), pos((2, 2), 7), cx),
+            "ls\nrun\n```\nls *.rs\n```"
+        );
+        // Part of it copies what shows.
+        assert_eq!(copied(pos((2, 1), 0), pos((2, 2), 2), cx), "run\nls");
     }
 
     #[test]

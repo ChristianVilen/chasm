@@ -26,9 +26,8 @@ use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
     HistoryMessage, HistoryResume, WorktreeRef,
 };
-use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::menu::{MenuItem, menu_panel};
-use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
+use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent,
@@ -144,6 +143,7 @@ struct Preview {
     rows: Vec<Shown>,
     list: ListState,
     docs: HashMap<i64, Rc<Document>>,
+    prompt_docs: crate::chat::PromptDocs,
     /// Prompts unfolded to their whole text and runs of calls opened, by
     /// their first message's ID.
     open: Vec<i64>,
@@ -227,7 +227,9 @@ pub struct HistoryBrowser {
     selected: Option<Key>,
     preview: Option<Preview>,
     markup: Rc<chasm_markup_view::MarkupStyle>,
-    /// The text zoom and mono family `markup` is for.
+    /// For prompts' bubbles.
+    prompt_markup: Rc<chasm_markup_view::MarkupStyle>,
+    /// The text zoom and mono family the markup styles are for.
     zoom: f32,
     mono: SharedString,
     debounce: Option<Task<()>>,
@@ -340,6 +342,7 @@ impl HistoryBrowser {
             selected: None,
             preview: None,
             markup: Rc::new(style::chat_markup(true, zoom)),
+            prompt_markup: Rc::new(style::prompt_markup(zoom)),
             zoom,
             mono: style::code_mono(),
             debounce: None,
@@ -641,6 +644,7 @@ impl HistoryBrowser {
                 rows: Vec::new(),
                 list,
                 docs: HashMap::new(),
+                prompt_docs: Default::default(),
                 open: Vec::new(),
                 selection,
                 _selection,
@@ -713,6 +717,9 @@ impl HistoryBrowser {
             Some(at) => _ = p.open.remove(at),
             None => p.open.push(id),
         }
+        // A prompt drawn shorter leaves no paragraphs behind to select.
+        let body = id as usize;
+        p.selection.update(cx, |s, _| s.forget_body(body..body + 1));
         // Its line moves as earlier messages load.
         if let Some(at) = p.rows.iter().position(|r| p.first_id(r) == id) {
             p.list.splice(at + 1..at + 2, 1);
@@ -1586,6 +1593,7 @@ impl HistoryBrowser {
     /// Line `ix` of the preview: what comes before the messages, then each.
     fn message(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let markup = self.markup.clone();
+        let prompt_markup = self.prompt_markup.clone();
         let Some(preview) = &mut self.preview else {
             return div().into_any_element();
         };
@@ -1685,16 +1693,22 @@ impl HistoryBrowser {
                 Some(f) => f,
                 None => m.text.clone(),
             };
-            let text = InlineText::new(vec![Segment {
-                text: SharedString::from(shown),
-                ..Segment::default()
-            }])
-            .selectable(Some(Select {
-                state: preview.selection.clone(),
-                key: (m.id as usize, 0),
-                color,
-                registry: None,
-            }));
+            // Copying the whole prompt copies it as typed.
+            let source = SharedString::from(shown.clone());
+            (preview.selection).update(cx, |s, _| s.set_source(m.id as usize, Some(source)));
+            let doc = preview.prompt_docs.get(&shown);
+            let text = chasm_markup_view::render_decorated(
+                &doc,
+                &prompt_markup,
+                ElementId::Name(format!("history-prompt-{}", m.id).into()),
+                Some(SelectBody {
+                    state: preview.selection.clone(),
+                    body: m.id as usize,
+                    color,
+                    registry: None,
+                }),
+                &|_| None,
+            );
             div()
                 .w_full()
                 .flex()
@@ -1794,6 +1808,7 @@ impl Render for HistoryBrowser {
             self.zoom = zoom;
             self.mono = mono;
             self.markup = Rc::new(style::chat_markup(true, zoom));
+            self.prompt_markup = Rc::new(style::prompt_markup(zoom));
             if let Some(preview) = &self.preview {
                 preview.list.remeasure();
             }

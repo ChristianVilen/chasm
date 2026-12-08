@@ -272,6 +272,98 @@ impl MarkdownCache {
     }
 }
 
+/// Prompts kept before the least recently used is dropped: enough for a
+/// search to go through a long transcript's prompts, folded and whole,
+/// without parsing them again.
+const PROMPTS: usize = 4000;
+
+/// Prompts as [`markup::github::parse_prompt`] reads them, by their text,
+/// so a prompt parses once however often it is drawn.
+#[derive(Default)]
+pub struct PromptDocs {
+    docs: HashMap<u64, (Rc<Document>, u64)>,
+    clock: u64,
+    /// Prompts parsed, for tests.
+    parses: usize,
+}
+
+impl PromptDocs {
+    pub fn get(&mut self, text: &str) -> Rc<Document> {
+        self.clock += 1;
+        let key = hash(text);
+        if let Some((doc, used)) = self.docs.get_mut(&key) {
+            *used = self.clock;
+            return doc.clone();
+        }
+        if self.docs.len() >= PROMPTS
+            && let Some(oldest) = (self.docs.iter())
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(key, _)| *key)
+        {
+            self.docs.remove(&oldest);
+        }
+        self.parses += 1;
+        let doc = Rc::new(markup::github::parse_prompt(text));
+        self.docs.insert(key, (doc.clone(), self.clock));
+        doc
+    }
+}
+
+/// The text of each run of plain text in `blocks`: not code, not a link.
+pub fn plain_runs<'a>(blocks: &'a [Block], out: &mut Vec<&'a str>) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(spans) | Block::Heading { spans, .. } => out.extend(
+                (spans.iter())
+                    .filter(|s| !s.style.code && s.link.is_none())
+                    .map(|s| s.text.as_str()),
+            ),
+            Block::List(list) => {
+                for item in &list.items {
+                    plain_runs(&item.blocks, out);
+                }
+            }
+            Block::Quote(blocks) | Block::Alert { blocks, .. } => plain_runs(blocks, out),
+            _ => {}
+        }
+    }
+}
+
+/// `blocks` with each run of plain text that `shown` has text for in that
+/// text.
+pub fn reword(blocks: &[Block], shown: &dyn Fn(&str) -> Option<String>) -> Vec<Block> {
+    let spans = |spans: &[markup::Span]| -> Vec<markup::Span> {
+        (spans.iter())
+            .map(
+                |s| match (s.style.code || s.link.is_some(), shown(&s.text)) {
+                    (false, Some(text)) => markup::Span { text, ..s.clone() },
+                    _ => s.clone(),
+                },
+            )
+            .collect()
+    };
+    (blocks.iter())
+        .map(|block| match block {
+            Block::Paragraph(s) => Block::Paragraph(spans(s)),
+            Block::Heading { level, spans: s } => Block::Heading {
+                level: *level,
+                spans: spans(s),
+            },
+            Block::List(list) => Block::List(markup::List {
+                items: (list.items.iter())
+                    .map(|item| markup::ListItem {
+                        task: item.task,
+                        blocks: reword(&item.blocks, shown),
+                    })
+                    .collect(),
+                ..list.clone()
+            }),
+            Block::Quote(blocks) => Block::Quote(reword(blocks, shown)),
+            other => other.clone(),
+        })
+        .collect()
+}
+
 fn hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
@@ -392,6 +484,28 @@ fn is_list_marker(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_parses_once() {
+        let mut docs = PromptDocs::default();
+        let first = docs.get("run\n```\nls\n```");
+        let again = docs.get("run\n```\nls\n```");
+        assert!(Rc::ptr_eq(&first, &again));
+        assert_eq!(docs.parses, 1);
+        docs.get("other");
+        assert_eq!(docs.parses, 2);
+    }
+
+    #[test]
+    fn rewording_keeps_code_and_links() {
+        let doc = markup::github::parse_prompt("see @a and `@a`\n- @a [x](@a)");
+        let mut runs = Vec::new();
+        plain_runs(&doc.blocks, &mut runs);
+        assert_eq!(runs, ["see @a and ", "@a "]);
+        let blocks = reword(&doc.blocks, &|run| Some(run.replace("@a", "a")));
+        let texts = chasm_markup_view::doc_texts(&Document { blocks });
+        assert_eq!(texts, ["see a and @a", "a x"]);
+    }
 
     fn parts(text: &str) -> Vec<&str> {
         chunks(text).into_iter().map(|r| &text[r]).collect()

@@ -201,3 +201,134 @@ fn rule_and_html() {
 fn empty_document() {
     insta::assert_snapshot!(snapshot(""));
 }
+
+/// The text of a prompt's blocks, one per line, as it reads.
+fn prompt(text: &str) -> String {
+    outline(&github::parse_prompt(text))
+}
+
+#[test]
+fn prompt_fenced_code() {
+    assert_eq!(
+        prompt("look:\n```sh\nls *.rs\n```\nafter"),
+        "paragraph\n  \"look:\"\ncode lang=Some(\"sh\") \"ls *.rs\"\nparagraph\n  \"after\"\n"
+    );
+    assert_eq!(
+        prompt("run\n\n    cargo test\n\n`x` too"),
+        "paragraph\n  \"run\"\ncode lang=None \"cargo test\"\nparagraph\n  \"x\" code\n  \" too\"\n"
+    );
+}
+
+#[test]
+fn prompt_keeps_line_breaks_and_indentation() {
+    assert_eq!(
+        prompt("error: boom\n  at a (x.js:1)\n    at b"),
+        "paragraph\n  \"error: boom\\n  at a (x.js:1)\\n    at b\"\n"
+    );
+    assert_eq!(
+        prompt("  indented\nnext"),
+        "paragraph\n  \"  indented\\nnext\"\n"
+    );
+}
+
+#[test]
+fn prompt_keeps_every_character() {
+    for text in [
+        "see src/*.rs, lib/*.rs and __init__.py or foo_bar_baz",
+        "x*y*z and a_b_c and **/node_modules or **/dist",
+        "make \\\nall",
+        "\\*not em\\* &amp; &lt;div&gt; <b>tag</b> <!-- note -->",
+        "a ~b~ c ~~d~~",
+        "| a | b |\n|---|---|\n| 1 | 2 |",
+    ] {
+        assert_eq!(prompt(text), format!("paragraph\n  {text:?}\n"), "{text}");
+    }
+}
+
+#[test]
+fn prompt_shows_what_markdown_would_hide() {
+    // Headings, rules, comments and link reference definitions.
+    assert_eq!(
+        prompt("# title\n\n---\n\n<!-- c -->\n\n[1]: https://x.y\ntext\n\n[a]: b"),
+        "paragraph\n  \"# title\"\nparagraph\n  \"---\"\nhtml \"<!-- c -->\"\n\
+         paragraph\n  \"[1]: https://x.y\\ntext\"\nparagraph\n  \"[a]: b\"\n"
+    );
+    assert_eq!(prompt("setext\n==="), "paragraph\n  \"setext\\n===\"\n");
+}
+
+#[test]
+fn prompt_formats_what_was_meant() {
+    assert_eq!(
+        prompt("**bold**: *em*, (_x_). [link](http://x)"),
+        "paragraph\n  \"bold\" strong\n  \": \"\n  \"em\" emph\n  \", (\"\n  \"x\" emph\n  \"). \"\n  \"link\" -> http://x\n"
+    );
+    assert_eq!(
+        prompt("- one *two*\n- three\n\n> quoted"),
+        "list bullet tight\n  item\n    paragraph\n      \"one \"\n      \"two\" emph\n  item\n    paragraph\n      \"three\"\nquote\n  paragraph\n    \"quoted\"\n"
+    );
+}
+
+#[test]
+fn prompt_answers_under_a_quote_are_not_quoted() {
+    assert_eq!(
+        prompt("> q\n> more\nanswer\n\n> r\n\nok"),
+        "quote\n  paragraph\n    \"q\\nmore\"\nparagraph\n  \"answer\"\n\
+         quote\n  paragraph\n    \"r\"\nparagraph\n  \"ok\"\n"
+    );
+}
+
+#[test]
+fn prompt_lines_shown_as_typed_stay_on_their_lines() {
+    assert_eq!(
+        prompt("log:\n# comment\nmore\n---\n\nnext"),
+        "paragraph\n  \"log:\\n# comment\\nmore\\n---\"\nparagraph\n  \"next\"\n"
+    );
+}
+
+#[test]
+fn prompt_quotes_need_a_space() {
+    assert_eq!(
+        prompt(">not a quote\n>out.txt"),
+        "paragraph\n  \">not a quote\\n>out.txt\"\n"
+    );
+    assert_eq!(
+        prompt(">\n> a\n>> b"),
+        "quote\n  paragraph\n    \"a\"\n  quote\n    paragraph\n      \"b\"\n"
+    );
+}
+
+#[test]
+fn prompt_blank_lines_part_paragraphs() {
+    let parted = "paragraph\n  \"a\"\nparagraph\n  \"b\"\n";
+    assert_eq!(prompt("a\r\n\r\nb"), parted);
+    assert_eq!(prompt("a\n   \nb"), parted);
+}
+
+#[test]
+fn prompt_fenced_quotes_stay_code() {
+    assert_eq!(prompt("```\n> x\ny\n```"), "code lang=None \"> x\\ny\"\n");
+}
+
+#[test]
+fn prompt_positions_off_by_a_definition_keep_the_text() {
+    assert_eq!(
+        prompt("[1]: https://x.y\n🎉 *a*"),
+        "paragraph\n  \"[1]: https://x.y\\n🎉 *a*\"\n"
+    );
+}
+
+#[test]
+fn prompt_lists_and_quotes_keep_their_text() {
+    for text in [
+        "> [id]: https://x.y",
+        "- [id]: https://x.y",
+        "008) got it\n005) next",
+        "2. b\n1. a",
+    ] {
+        assert_eq!(prompt(text), format!("paragraph\n  {text:?}\n"), "{text}");
+    }
+    assert_eq!(
+        prompt("1. a\n2. b"),
+        "list ordered start=1 tight\n  item\n    paragraph\n      \"a\"\n  item\n    paragraph\n      \"b\"\n"
+    );
+}

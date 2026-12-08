@@ -1,13 +1,10 @@
-//! Quoting rendered markup back as Markdown, and finding the quotes in a
-//! prompt.
+//! Quoting rendered markup back as Markdown.
 //!
 //! A renderer draws a block's text as selectable paragraphs, its
 //! [`leaves`], whose text has no Markdown syntax left. [`markdown`] turns a
 //! selection of them back into Markdown-ish text: paragraphs stay apart,
 //! list items keep their markers and inline code its backticks.
 //! [`blockquote`] makes that a quote and [`append`] adds it to a draft.
-//! [`prompt_runs`] splits a sent prompt into the quotes and the text
-//! around them.
 
 use std::ops::Range;
 
@@ -275,64 +272,6 @@ pub fn append(draft: &str, quote: &str) -> (Range<usize>, String) {
     (kept..draft.len(), format!("{before}{quote}\n\n"))
 }
 
-/// A run of a prompt's lines.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Run {
-    /// Whether its lines were quoted, `> ` lines, now shown without the
-    /// `> `.
-    pub quote: bool,
-    pub text: String,
-}
-
-/// `text` cut into quotes, runs of lines that are `>` or start with `> `,
-/// and the text between them. A blank line after a quote is dropped,
-/// since a quote is drawn apart from what follows it; other text stays
-/// as it is.
-pub fn prompt_runs(text: &str) -> Vec<Run> {
-    fn bare(line: &str) -> &str {
-        line.strip_suffix('\r').unwrap_or(line)
-    }
-    let quoted = |line: &str| {
-        let line = bare(line);
-        line == ">" || line.starts_with("> ")
-    };
-    if !text.split('\n').any(quoted) {
-        return vec![Run {
-            quote: false,
-            text: text.to_owned(),
-        }];
-    }
-    let mut runs: Vec<Run> = Vec::new();
-    let mut after_quote = false;
-    // A quote after a dropped blank line is another quote.
-    let mut apart = false;
-    for line in text.split('\n') {
-        let quote = quoted(line);
-        if after_quote && !quote && bare(line).is_empty() {
-            after_quote = false;
-            apart = true;
-            continue;
-        }
-        after_quote = quote;
-        let shown = match quote {
-            true => bare(line).strip_prefix("> ").unwrap_or(""),
-            false => line,
-        };
-        let split = std::mem::take(&mut apart);
-        match runs.last_mut() {
-            Some(run) if run.quote == quote && !split => {
-                run.text.push('\n');
-                run.text.push_str(shown);
-            }
-            _ => runs.push(Run {
-                quote,
-                text: shown.to_owned(),
-            }),
-        }
-    }
-    runs
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,36 +426,5 @@ mod tests {
             "> one\n\nyes\n\n> two\n\n> three\n\n"
         );
         assert_eq!(apply("  \n", "> q"), "> q\n\n");
-    }
-
-    #[test]
-    fn a_prompt_splits_into_quotes_and_answers() {
-        let run = |quote, text: &str| Run {
-            quote,
-            text: text.to_owned(),
-        };
-        assert_eq!(
-            prompt_runs("plain\n\ntext\n"),
-            [run(false, "plain\n\ntext\n")]
-        );
-        assert_eq!(prompt_runs(">not a quote"), [run(false, ">not a quote")]);
-        assert_eq!(
-            prompt_runs("> one\n>\n> two\n\nyes\n\n> three\n\n> four\n\nno"),
-            [
-                run(true, "one\n\ntwo"),
-                run(false, "yes\n"),
-                run(true, "three"),
-                run(true, "four"),
-                run(false, "no"),
-            ]
-        );
-        assert_eq!(
-            prompt_runs("see:\n> q\nafter"),
-            [run(false, "see:"), run(true, "q"), run(false, "after")]
-        );
-        assert_eq!(
-            prompt_runs("> a\r\n>\r\n> b\r\n\r\nyes"),
-            [run(true, "a\n\nb"), run(false, "yes")]
-        );
     }
 }

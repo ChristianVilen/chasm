@@ -67,6 +67,7 @@ use crate::style;
 use crate::sync::{Lease, SyncHub};
 use facts::Facts;
 use markdown::MarkdownCache;
+pub(crate) use markdown::PromptDocs;
 use model::{ChatModel, Row, RowKey, Tail, diff};
 
 pub use activation::Mode;
@@ -140,12 +141,15 @@ pub struct ChatView {
     /// A topic or the user changed what the rows should be.
     dirty: bool,
     markdown: MarkdownCache,
+    prompt_docs: markdown::PromptDocs,
     /// Edits drawn as diffs.
     diffs: diff::DiffCache,
     setup_acted: Option<setup::SetupActed>,
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
     markup_plain: Rc<MarkupStyle>,
+    /// For prompts' bubbles.
+    markup_prompt: Rc<MarkupStyle>,
     /// The worktree and the listing of its files (by address) the markup
     /// styles link cited files by.
     links_for: Option<(String, String, usize)>,
@@ -359,10 +363,12 @@ impl ChatView {
             list,
             dirty: true,
             markdown: MarkdownCache::default(),
+            prompt_docs: markdown::PromptDocs::default(),
             diffs: diff::DiffCache::default(),
             setup_acted: None,
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
+            markup_prompt: Rc::new(style::prompt_markup(zoom)),
             links_for: None,
             zoom,
             mono: style::code_mono(),

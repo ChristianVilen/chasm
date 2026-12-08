@@ -79,3 +79,24 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     }
     s.zoomed(zoom)
 }
+
+/// Markdown in a prompt's bubble: [`chat_markup`] on the bubble's fill,
+/// with code set off from it, tighter gaps, and no language strip over
+/// code, as the text was typed rather than written as a document.
+pub fn prompt_markup(zoom: f32) -> chasm_markup_view::MarkupStyle {
+    let mut s = chat_markup(true, 1.);
+    s.background = panel2().into();
+    s.block_gap = design_px(space::S8);
+    s.text_gap = design_px(space::S8);
+    s.inline_code.chip.background = bg().into();
+    s.code_background = bg().into();
+    s.code_header = None;
+    s.code_inset = Some((
+        design_px(space::S8),
+        design_px(space::S10),
+        design_px(space::S8),
+    ));
+    s.radius = radius::R6;
+    s.quote_padding = design_px(space::S10);
+    s.zoomed(zoom)
+}

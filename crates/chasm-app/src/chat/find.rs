@@ -435,37 +435,51 @@ impl ChatView {
         };
         let streaming = item.item.status == ItemStatus::Streaming;
         match &item.item.body {
-            ItemBody::UserMessage { text, .. } => {
-                let text = text.clone();
+            ItemBody::UserMessage { text, source, .. } => {
+                // A heartbeat's bubble shows only the agent's words as text.
+                let text = match source {
+                    Some(chasm_model::PromptSource::Chasm {
+                        reason: chasm_model::ChasmSource::Heartbeat { .. },
+                    }) => super::heartbeats::wake_parts(text).1.to_owned(),
+                    _ => text.clone(),
+                };
                 let text = text.as_str();
-                let joined = |segments: Vec<chasm_ui::inline_text::Segment>| {
-                    segments.iter().map(|s| s.text.as_ref()).collect::<String>()
+                let open = self.model.is_open(&row.key);
+                // The paragraphs as the bubble draws them, with its
+                // mentions' chips.
+                let mut paras = |text: &str| -> Vec<String> {
+                    let doc = self.prompt_docs.get(text);
+                    let shown = self.prompt_decorations(&doc, cx);
+                    if shown.is_empty() {
+                        return chasm_markup_view::doc_texts(&doc);
+                    }
+                    let blocks = super::markdown::reword(&doc.blocks, &|run| {
+                        let segments = shown.get(&run.as_ptr())?;
+                        Some(segments.iter().map(|s| s.text.as_ref()).collect())
+                    });
+                    chasm_markup_view::doc_texts(&markup::Document { blocks })
                 };
-                // Each run of quoted lines or text between them is a
-                // paragraph, as the bubble draws it.
-                let mut runs = |text: &str| -> Vec<String> {
-                    (markup::quote::prompt_runs(text).into_iter())
-                        .map(|run| joined(self.prompt_segments(&run.text, cx)))
-                        .collect()
-                };
-                let full = runs(text);
+                let full = paras(text);
                 // Where the folded text ends: its last paragraph and that
                 // paragraph's length.
-                let folded = (!self.model.is_open(&row.key))
+                let folded = (!open)
                     .then(|| super::rows::folded_prompt(text))
                     .flatten()
                     .map(|shown| {
-                        let shown = runs(&shown);
-                        (
-                            shown.len().saturating_sub(1),
-                            shown.last().map_or(0, String::len),
-                        )
+                        let shown = paras(&shown);
+                        // Markup cut by the fold can read differently from
+                        // the whole text; any match then opens the prompt.
+                        let prefix = shown.split_last().is_some_and(|(last, rest)| {
+                            full.starts_with(rest)
+                                && full.get(rest.len()).is_some_and(|p| p.starts_with(last))
+                        });
+                        match prefix {
+                            true => (shown.len(), shown.last().map_or(0, String::len)),
+                            false => (0, 0),
+                        }
                     });
                 RowText {
-                    paras: (full.into_iter().enumerate())
-                        .filter(|(_, t)| !t.is_empty())
-                        .map(|(n, t)| (0, n, t))
-                        .collect(),
+                    paras: numbered(0, full),
                     folded,
                     prompt: true,
                     ..RowText::default()
@@ -963,6 +977,47 @@ pub(super) mod tests {
         assert_eq!((rows.len(), current), (1, Some(0)));
         let key = chat.read_with(cx, |c, _| c.rows[rows[0]].key.clone());
         assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
+    }
+
+    #[gpui::test]
+    fn a_match_after_markup_the_fold_cuts_opens_the_prompt(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let long: String = (0..11).map(|_| "x\n").collect();
+        let mut rows = turns(0, 3, &[]);
+        rows.push(prompt(6, &format!("{long}**bold\nzebra** and more\nlast")));
+        serve(cx, rows, None);
+        let chat = &chats[0];
+
+        find(chat, "zebra", cx);
+        let (rows, current, _) = found(chat, cx);
+        assert_eq!((rows.len(), current), (1, Some(0)));
+        let key = chat.read_with(cx, |c, _| c.rows[rows[0]].key.clone());
+        assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
+    }
+
+    #[gpui::test]
+    fn a_prompt_is_searched_as_its_bubble_shows_it(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows = turns(0, 3, &[]);
+        rows.push(prompt(6, "look:\n```sh\nzebra *.rs\n```\n**bold** zebra"));
+        serve(cx, rows, None);
+        let chat = &chats[0];
+        let hits = |query: &str, cx: &mut VisualTestContext| {
+            find(chat, query, cx);
+            chat.read_with(cx, |c, _| {
+                let hits = &c.find.as_ref().unwrap().hits;
+                hits.iter()
+                    .map(|h| (h.para.1, h.range.clone()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // The paragraph, the code and the paragraph after it.
+        assert_eq!(hits("zebra", cx), [(2, 0..5), (3, 5..10)]);
+        assert_eq!(hits("```", cx), []);
+        assert_eq!(hits("**", cx), []);
+        assert_eq!(hits("*.rs", cx), [(2, 6..10)]);
     }
 
     #[test]

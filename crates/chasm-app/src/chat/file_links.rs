@@ -54,6 +54,7 @@ impl ChatView {
         };
         self.markup = styled(false);
         self.markup_plain = styled(true);
+        self.markup_prompt = Rc::new(style::prompt_markup(self.zoom));
         true
     }
 
