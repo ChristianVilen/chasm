@@ -96,6 +96,9 @@ pub enum Cmd {
     Search,
     /// Opens the selected worktree in the user's editor.
     OpenInEditor,
+    /// Asks to remove the selected worktree, as its menu's "Remove
+    /// worktree…" does.
+    RemoveWorktree,
     /// Lists only the current project in the sidebar, or every project
     /// again.
     ToggleFocus,
@@ -172,6 +175,7 @@ const HINTS: &[Hint] = &[
     hint_of(&["prev-line", "next-line"], &["(", ")"], "line"),
     hint_of(&["toggle-popup"], &["p"], "popup"),
     hint_of(&["open-in-editor"], &["e"], "editor"),
+    hint_of(&["remove-worktree"], &["X"], "remove worktree"),
     hint_of(&["toggle-changes"], &["d"], "changes"),
     hint_of(&["maximise-changes"], &["D"], "maximise changes"),
     hint_of(
@@ -480,6 +484,7 @@ mod tests {
             (typed("c", shift, Some("C")), NewShellIn),
             (typed("o", ctrl, None), NewShellIn),
             (typed("t", none, Some("t")), NewAgentTab),
+            (typed("x", shift, Some("X")), RemoveWorktree),
             (typed("v", none, Some("v")), split(false, Axis::LeftRight)),
             (typed("%", none, Some("%")), split(false, Axis::LeftRight)),
             (typed("s", none, Some("s")), split(false, Axis::TopBottom)),

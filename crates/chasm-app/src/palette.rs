@@ -340,6 +340,12 @@ const SPECS: &[Spec] = &[
         Group::Worktrees,
         "zed code vscode",
     ),
+    spec(
+        "remove-worktree",
+        "Remove worktree…",
+        Group::Worktrees,
+        "delete branch",
+    ),
     toggle(
         "toggle-changes",
         "Show changes",
@@ -925,7 +931,10 @@ impl Palette {
             .children(item.blocked.clone().map(|why| {
                 div()
                     .flex_none()
-                    .child(SharedString::from(format!("{why}.")))
+                    .child(match why.ends_with(['.', '?', '!']) {
+                        true => why,
+                        false => SharedString::from(format!("{why}.")),
+                    })
             }))
             .child(source.min_w_0().overflow_hidden().whitespace_nowrap())
     }
@@ -1312,6 +1321,23 @@ mod tests {
         // Hidden words match but mark nothing.
         let m = matches(split, "vertical").unwrap();
         assert!(m.highlight.is_empty());
+    }
+
+    #[test]
+    fn remove_worktree_is_found_by_remove_delete_and_worktree() {
+        let items = listed(never);
+        for query in ["remove", "delete", "worktree", "remove wo"] {
+            let list = names(&items, &lines(&items, query, &[]));
+            assert!(
+                list.contains(&"remove-worktree".to_owned()),
+                "{query}: {list:?}"
+            );
+        }
+        let item = items.iter().find(|i| i.name == "remove-worktree").unwrap();
+        assert_eq!(item.run, Run::Cmd(Cmd::RemoveWorktree));
+        assert_eq!(item.title, "Remove worktree…");
+        assert_eq!(item.group, Group::Worktrees);
+        assert_eq!(item.keys[0].key, "shift-x");
     }
 
     #[test]

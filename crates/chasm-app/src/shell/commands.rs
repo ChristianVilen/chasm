@@ -71,6 +71,20 @@ impl Shell {
                 (in_view.is_none() && self.model.new_worktree_project(self.selected()).is_none())
                     .then(|| "No project to create a worktree in.".into())
             }
+            Cmd::RemoveWorktree => {
+                let Some(w) = self.selected_worktree() else {
+                    return why("No worktree is selected to remove.");
+                };
+                let listed = (self.model.projects.iter())
+                    .filter(|p| p.id == w.project)
+                    .flat_map(|p| &p.worktrees)
+                    .find(|t| t.path == w.path);
+                match listed {
+                    None => why("The selected worktree is no longer listed."),
+                    Some(t) if t.main => why("The main worktree can't be removed."),
+                    Some(_) => None,
+                }
+            }
             Cmd::NextAttention => {
                 let agents = self.model.agents().chain(&self.model.settled);
                 let step = traversal::step(&mut None, agents, self.selected());

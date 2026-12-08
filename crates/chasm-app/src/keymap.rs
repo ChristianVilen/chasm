@@ -298,6 +298,7 @@ impl Cmd {
             "next-attention" => NextAttention,
             "search" => Search,
             "open-in-editor" => OpenInEditor,
+            "remove-worktree" => RemoveWorktree,
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
             "maximise-changes" => MaximiseChanges,
