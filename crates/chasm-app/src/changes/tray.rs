@@ -1,7 +1,58 @@
 //! The tray under the diff: the comments waiting to be sent, who gets
 //! them and the send button.
 
+use gpui::{Div, Stateful};
+
 use super::*;
+
+/// A row of the tray's list.
+fn listed(id: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(style::space::S8)
+        .h(style::height::H26)
+        .ty(style::ty::LABEL)
+}
+
+/// Why a comment's lines aren't in the diff now.
+fn away_tag(why: &'static str) -> Div {
+    div()
+        .flex_none()
+        .ty(style::ty::CAPTION)
+        .text_color(style::wait())
+        .child(why)
+}
+
+/// The file and lines a comment is on, which go to them when clicked.
+fn goes_to(path: &str, range: &str) -> Div {
+    div()
+        .flex_none()
+        .max_w(relative(0.4))
+        .overflow_hidden()
+        .text_ellipsis()
+        .ty(style::ty::CAPTION.mono())
+        .text_color(style::accent())
+        .cursor_pointer()
+        .hover(|d| d.underline())
+        .child(format!("{}:{range}", basename(path)))
+}
+
+/// The one-line text of a comment, clipped to its row.
+fn summary(text: String) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(text)
+}
+
+fn remove_glyph() -> impl IntoElement {
+    crate::icons::icon(crate::icons::Icon::X, style::icon::I11).text_color(style::faint())
+}
 
 impl ChangesView {
     /// The comments, folded to one row: they are on their lines already.
@@ -18,35 +69,6 @@ impl ChangesView {
         if pending.is_empty() && draft_away.is_none() && self.outcome.is_none() {
             return None;
         }
-        let place = |path: &str, range: &str| format!("{}:{range}", basename(path));
-        let row = |id: SharedString| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(style::space::S8)
-                .h(style::height::H26)
-                .ty(style::ty::LABEL)
-        };
-        let tag = |why: &'static str| {
-            div()
-                .flex_none()
-                .ty(style::ty::CAPTION)
-                .text_color(style::wait())
-                .child(why)
-        };
-        let goes = |text: String| {
-            div()
-                .flex_none()
-                .max_w(relative(0.4))
-                .overflow_hidden()
-                .text_ellipsis()
-                .ty(style::ty::CAPTION.mono())
-                .text_color(style::accent())
-                .cursor_pointer()
-                .hover(|d| d.underline())
-                .child(text)
-        };
         let mut list = div()
             .id("changes-comments")
             .flex()
@@ -59,147 +81,18 @@ impl ChangesView {
             .border_b_1()
             .border_color(style::border());
         if let Some((drafting, why)) = draft_away {
-            let text = self.editor.read(cx).text();
-            let text = match text.trim() {
-                "" => "Unfinished comment".to_owned(),
-                text => format!("Unfinished comment: {}", text.replace('\n', " ")),
-            };
-            let (path, anchor) = (drafting.path.clone(), drafting.anchor.clone());
-            list = list.child(
-                row("changes-unfinished".into())
-                    .child(
-                        div()
-                            .id("changes-go-draft")
-                            .child(goes(place(&drafting.path, &drafting.anchor.range)))
-                            .tooltip_beside(|_, cx| crate::tabs::tip("Go to it", cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.go(path.clone(), anchor.clone(), cx)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .italic()
-                            .text_color(style::muted())
-                            .child(text),
-                    )
-                    .children(why.map(tag))
-                    .child(
-                        div()
-                            .id("changes-drop-draft")
-                            .flex_none()
-                            .cursor_pointer()
-                            .tooltip_beside(|_, cx| crate::tabs::tip("Discard it", cx))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.cancel_comment(window, cx)),
-                            )
-                            .child(
-                                crate::icons::icon(crate::icons::Icon::X, style::icon::I11)
-                                    .text_color(style::faint()),
-                            ),
-                    ),
-            );
+            list = list.child(self.unfinished_entry(drafting, why, cx));
         }
         if self.tray_open {
             for comment in pending {
-                let (id, path, anchor) = (comment.id, comment.path.clone(), comment.anchor.clone());
-                let title = comment.place();
-                list = list.child(
-                    row(format!("changes-listed-{id}").into())
-                        .child(
-                            div()
-                                .id(("changes-go", id as usize))
-                                .child(goes(place(&comment.path, &comment.anchor.range)))
-                                .tooltip_beside(move |_, cx| crate::tabs::tip(title.clone(), cx))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.go(path.clone(), anchor.clone(), cx)
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_color(style::text())
-                                .child(comment.text.replace('\n', " ")),
-                        )
-                        .children(self.away(&comment.path, &comment.anchor).map(tag))
-                        .child(
-                            div()
-                                .id(("changes-unlist", id as usize))
-                                .cursor_pointer()
-                                .tooltip_beside(|_, cx| crate::tabs::tip("Remove", cx))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.remove_comment(id, cx)),
-                                )
-                                .child(
-                                    crate::icons::icon(crate::icons::Icon::X, style::icon::I11)
-                                        .text_color(style::faint()),
-                                ),
-                        ),
-                );
+                list = list.child(self.comment_entry(comment, cx));
             }
         }
         let n = pending.len();
         let away = (pending.iter())
             .filter(|c| self.away(&c.path, &c.anchor).is_some())
             .count();
-        let open = self.tray_open;
-        let toggle = (n > 0).then(|| {
-            div()
-                .id("changes-tray")
-                .flex()
-                .items_center()
-                .gap(style::space::S6)
-                .h(style::height::H26)
-                .px(style::space::S6)
-                .rounded(style::radius::R6)
-                .ty(style::ty::LABEL)
-                .text_color(style::text2())
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .hover(|d| d.bg(style::hover()).text_color(style::text()))
-                .tooltip_beside(move |_, cx| {
-                    crate::tabs::tip(
-                        if open {
-                            "Hide the comments"
-                        } else {
-                            "List the comments"
-                        },
-                        cx,
-                    )
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.tray_open = !this.tray_open;
-                    cx.notify();
-                }))
-                .child(
-                    crate::icons::icon(
-                        if open {
-                            crate::icons::Icon::ChevronDown
-                        } else {
-                            crate::icons::Icon::ChevronUp
-                        },
-                        style::icon::I11,
-                    )
-                    .text_color(style::faint()),
-                )
-                .child(plural(n, "comment", "comments"))
-                .when(away > 0 && !open, |d| {
-                    d.child(
-                        div()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::wait())
-                            .child(format!("{away} out of view")),
-                    )
-                })
-        });
+        let toggle = (n > 0).then(|| self.toggle(n, away, cx));
         let outcome = self.outcome.as_ref().map(|(text, ok)| {
             div()
                 .flex_1()
@@ -211,38 +104,7 @@ impl ChangesView {
                 .text_color(if *ok { style::done() } else { style::fail() })
                 .child(SharedString::from(text.clone()))
         });
-        let send = (n > 0).then(|| {
-            let sending = self.sending.is_some();
-            let to = self.recipient.as_ref().map(|r| r.title.clone());
-            let label = match (&to, sending) {
-                (_, true) => "Sending…".to_owned(),
-                (Some(to), false) => format!("Send to {}", short(to, 34)),
-                (None, false) => "Send to agent".to_owned(),
-            };
-            let enabled = to.is_some() && !sending;
-            let tip = match (&to, self.recipient.as_ref().is_some_and(|r| r.working)) {
-                (None, _) => "No agent works in this worktree".to_owned(),
-                (Some(to), busy) => format!(
-                    "Send the {} to {to} as one prompt{}",
-                    if n == 1 { "comment" } else { "comments" },
-                    if busy {
-                        ", queued until it finishes"
-                    } else {
-                        ""
-                    }
-                ),
-            };
-            crate::chat::ui::button(
-                "changes-send",
-                label,
-                crate::chat::ui::Tone::Primary,
-                enabled,
-            )
-            .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
-            .when(enabled, |b| {
-                b.on_click(cx.listener(|this, _, _, cx| this.send(cx)))
-            })
-        });
+        let send = (n > 0).then(|| self.send_button(n, cx));
         Some(
             div()
                 .flex_none()
@@ -267,5 +129,161 @@ impl ChangesView {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// The row of the comment being written when its lines are out of
+    /// view: where it goes, what it says so far and a way to discard it.
+    fn unfinished_entry(
+        &self,
+        drafting: &Drafting,
+        why: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let text = self.editor.read(cx).text();
+        let text = match text.trim() {
+            "" => "Unfinished comment".to_owned(),
+            text => format!("Unfinished comment: {}", text.replace('\n', " ")),
+        };
+        let (path, anchor) = (drafting.path.clone(), drafting.anchor.clone());
+        listed("changes-unfinished".into())
+            .child(
+                div()
+                    .id("changes-go-draft")
+                    .child(goes_to(&drafting.path, &drafting.anchor.range))
+                    .tooltip_beside(|_, cx| crate::tabs::tip("Go to it", cx))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.go(path.clone(), anchor.clone(), cx)
+                        }),
+                    ),
+            )
+            .child(summary(text).italic().text_color(style::muted()))
+            .children(why.map(away_tag))
+            .child(
+                div()
+                    .id("changes-drop-draft")
+                    .flex_none()
+                    .cursor_pointer()
+                    .tooltip_beside(|_, cx| crate::tabs::tip("Discard it", cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel_comment(window, cx)))
+                    .child(remove_glyph()),
+            )
+    }
+
+    /// The row of a pending comment in the open list: where it goes, what
+    /// it says and a way to remove it.
+    fn comment_entry(&self, comment: &Comment, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (id, path, anchor) = (comment.id, comment.path.clone(), comment.anchor.clone());
+        let title = comment.place();
+        listed(format!("changes-listed-{id}").into())
+            .child(
+                div()
+                    .id(("changes-go", id as usize))
+                    .child(goes_to(&comment.path, &comment.anchor.range))
+                    .tooltip_beside(move |_, cx| crate::tabs::tip(title.clone(), cx))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.go(path.clone(), anchor.clone(), cx)
+                        }),
+                    ),
+            )
+            .child(summary(comment.text.replace('\n', " ")).text_color(style::text()))
+            .children(self.away(&comment.path, &comment.anchor).map(away_tag))
+            .child(
+                div()
+                    .id(("changes-unlist", id as usize))
+                    .cursor_pointer()
+                    .tooltip_beside(|_, cx| crate::tabs::tip("Remove", cx))
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_comment(id, cx)))
+                    .child(remove_glyph()),
+            )
+    }
+
+    /// The count of comments that opens and closes the list, and how many
+    /// of them are out of view while it is closed.
+    fn toggle(&self, n: usize, away: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let open = self.tray_open;
+        div()
+            .id("changes-tray")
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .h(style::height::H26)
+            .px(style::space::S6)
+            .rounded(style::radius::R6)
+            .ty(style::ty::LABEL)
+            .text_color(style::text2())
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|d| d.bg(style::hover()).text_color(style::text()))
+            .tooltip_beside(move |_, cx| {
+                crate::tabs::tip(
+                    if open {
+                        "Hide the comments"
+                    } else {
+                        "List the comments"
+                    },
+                    cx,
+                )
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tray_open = !this.tray_open;
+                cx.notify();
+            }))
+            .child(
+                crate::icons::icon(
+                    if open {
+                        crate::icons::Icon::ChevronDown
+                    } else {
+                        crate::icons::Icon::ChevronUp
+                    },
+                    style::icon::I11,
+                )
+                .text_color(style::faint()),
+            )
+            .child(plural(n, "comment", "comments"))
+            .when(away > 0 && !open, |d| {
+                d.child(
+                    div()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::wait())
+                        .child(format!("{away} out of view")),
+                )
+            })
+    }
+
+    /// The button that sends the `n` comments to the agent working in the
+    /// worktree, and says why it can't.
+    fn send_button(&self, n: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let sending = self.sending.is_some();
+        let to = self.recipient.as_ref().map(|r| r.title.clone());
+        let label = match (&to, sending) {
+            (_, true) => "Sending…".to_owned(),
+            (Some(to), false) => format!("Send to {}", short(to, 34)),
+            (None, false) => "Send to agent".to_owned(),
+        };
+        let enabled = to.is_some() && !sending;
+        let tip = match (&to, self.recipient.as_ref().is_some_and(|r| r.working)) {
+            (None, _) => "No agent works in this worktree".to_owned(),
+            (Some(to), busy) => format!(
+                "Send the {} to {to} as one prompt{}",
+                if n == 1 { "comment" } else { "comments" },
+                if busy {
+                    ", queued until it finishes"
+                } else {
+                    ""
+                }
+            ),
+        };
+        crate::chat::ui::button(
+            "changes-send",
+            label,
+            crate::chat::ui::Tone::Primary,
+            enabled,
+        )
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .when(enabled, |b| {
+            b.on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+        })
     }
 }
