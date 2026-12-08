@@ -147,9 +147,15 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
         }
         HeartbeatCmd::Rm { heartbeat, agent } => {
             let session = target(ctx, agent.as_deref())?;
+            // The daemon ends a heartbeat by its ID alone; a name is
+            // resolved here, to the live one that has it now.
+            let beats = heartbeats(ctx, session)?;
+            let id = resolve(&beats, &heartbeat)
+                .ok_or_else(|| anyhow!("no live heartbeat {heartbeat}"))?
+                .to_owned();
             ctx.act(Action::RemoveHeartbeat {
                 session,
-                heartbeat: heartbeat.clone(),
+                heartbeat: id,
             })
             .map_err(|e| match e.to_string().starts_with("not found") {
                 true => anyhow!("no live heartbeat {heartbeat}"),
@@ -159,6 +165,15 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The ID of the live heartbeat `which` names, by ID or name.
+fn resolve<'a>(beats: &'a [Heartbeat], which: &str) -> Option<&'a str> {
+    let live = || beats.iter().filter(|b| b.ended.is_none());
+    live()
+        .find(|b| b.id == which)
+        .or_else(|| live().find(|b| b.name.as_deref() == Some(which)))
+        .map(|b| b.id.as_str())
 }
 
 fn heartbeats(ctx: &mut Ctx<'_>, session: SessionId) -> Result<Vec<Heartbeat>> {
@@ -277,6 +292,36 @@ fn local_after(dt: NaiveDateTime, now: DateTime<Local>) -> Option<DateTime<Local
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_name_resolves_to_the_live_heartbeat_that_has_it() {
+        use super::*;
+        let beat = |id: &str, name: Option<&str>, ended: bool| Heartbeat {
+            id: id.into(),
+            name: name.map(str::to_owned),
+            prompt: "p".into(),
+            cadence: HeartbeatCadence::Every { every_ms: 60_000 },
+            created_ms: 0,
+            next_ms: None,
+            pending_ms: None,
+            runs: 0,
+            max_runs: None,
+            expires_ms: None,
+            last_coalesced_ms: None,
+            ended: ended.then_some((chasm_protocol::HeartbeatEnd::Removed {}, 1)),
+            wake: None,
+        };
+        let beats = [
+            beat("aaaaaa", Some("ci"), true),
+            beat("bbbbbb", Some("ci"), false),
+            beat("cccccc", None, false),
+        ];
+        // The ended one that had the name isn't the one it names now.
+        assert_eq!(resolve(&beats, "ci"), Some("bbbbbb"));
+        assert_eq!(resolve(&beats, "cccccc"), Some("cccccc"));
+        assert_eq!(resolve(&beats, "aaaaaa"), None);
+        assert_eq!(resolve(&beats, "nope"), None);
+    }
+
     use super::*;
 
     fn at(s: &str) -> DateTime<Local> {

@@ -4821,6 +4821,8 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
     );
     let ended = heartbeats(&mut app, session);
     assert_eq!(ended[0].runs, 1);
+    // Its turn has run: the wake is no longer on its way.
+    assert_eq!(ended[0].wake, None);
     assert_eq!(ended[0].pending_ms, None);
     assert!(matches!(ended[0].ended, Some((HeartbeatEnd::Fired {}, _))));
     // Over: nothing more however late.
@@ -4936,10 +4938,20 @@ fn removing_or_settling_cancels_a_pending_wake() {
     assert_eq!(beat.pending_ms, Some(first));
     assert!(beat.last_coalesced_ms.is_some());
 
-    assert_eq!(
+    // Only the ID ends a heartbeat: its name doesn't.
+    assert!(matches!(
         app.act(Action::RemoveHeartbeat {
             session,
             heartbeat: "ci".into()
+        }),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    ));
+    assert_eq!(
+        app.act(Action::RemoveHeartbeat {
+            session,
+            heartbeat: beat.id.clone()
         }),
         done(None)
     );
@@ -4949,7 +4961,7 @@ fn removing_or_settling_cancels_a_pending_wake() {
     assert!(matches!(
         app.act(Action::RemoveHeartbeat {
             session,
-            heartbeat: "ci".into()
+            heartbeat: beat.id.clone()
         }),
         ActResult::Rejected {
             reason: Rejection::NotFound {}
@@ -4982,4 +4994,51 @@ fn removing_or_settling_cancels_a_pending_wake() {
         all.iter()
             .any(|b| matches!(b.ended, Some((HeartbeatEnd::Settled {}, _))))
     );
+}
+
+/// A Cancel that reaches chasmd after its heartbeat ended must not end
+/// another heartbeat that has come to carry the first one's ID as a name.
+#[test]
+fn a_removal_by_id_never_ends_another_heartbeat() {
+    use chasm_protocol::HeartbeatCadence;
+    let live = Live::new(&[&wake_script()]);
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let every = HeartbeatCadence::Every { every_ms: 600_000 };
+    assert!(matches!(
+        app.act(heartbeat(session, every)),
+        ActResult::Done { .. }
+    ));
+    let first = heartbeats(&mut app, session).remove(0).id;
+    assert_eq!(
+        app.act(Action::RemoveHeartbeat {
+            session,
+            heartbeat: first.clone()
+        }),
+        done(None)
+    );
+    // The second one is named as the first was known.
+    let mut named = heartbeat(session, every);
+    if let Action::AddHeartbeat { name, .. } = &mut named {
+        *name = Some(first.clone());
+    }
+    assert!(matches!(app.act(named), ActResult::Done { .. }));
+    let remove = Action::RemoveHeartbeat {
+        session,
+        heartbeat: first.clone(),
+    };
+    assert!(matches!(
+        app.act(remove),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    ));
+    let live_ones: Vec<_> = heartbeats(&mut app, session)
+        .into_iter()
+        .filter(|b| b.ended.is_none())
+        .collect();
+    assert_eq!(live_ones.len(), 1);
+    assert_eq!(live_ones[0].name.as_deref(), Some(first.as_str()));
 }

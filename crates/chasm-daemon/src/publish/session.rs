@@ -315,7 +315,12 @@ impl SessionPub {
 
     fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> LiveSnapshot {
         self.read_control(db);
-        let control = self.control.clone().expect("read");
+        let mut control = self.control.clone().expect("read");
+        if let Err(e) =
+            crate::schedule::started(db, &self.session.to_string(), &mut control.heartbeats, live)
+        {
+            eprintln!("chasmd: session {}: {e}", self.session);
+        }
         LiveSnapshot {
             state: live.clone(),
             draft: control.draft(),

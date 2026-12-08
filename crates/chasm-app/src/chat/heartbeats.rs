@@ -3,8 +3,10 @@
 //! a prompt a heartbeat sent reads.
 
 use chrono::{Local, TimeZone};
-use chasm_model::{ItemBody, LiveState, ToolKind, ToolOutcome, TurnState};
-use chasm_protocol::{Action, Heartbeat, HeartbeatCadence, HeartbeatEnd};
+use chasm_model::{
+    ChasmSource, ItemBody, LiveState, PromptSource, ScopeId, ToolKind, ToolOutcome, TurnState,
+};
+use chasm_protocol::{Action, Heartbeat, HeartbeatCadence, HeartbeatEnd, WakeState};
 use gpui::{
     AnyElement, App, Context, Div, ElementId, SharedString, WeakEntity, anchored, deferred, div,
     prelude::*, px,
@@ -454,6 +456,25 @@ impl ChatView {
     /// The row where the agent set the wake-up `id`: when it comes, and
     /// Cancel while it hasn't; once over, that it woke the agent or was
     /// cancelled. `None` while the snapshot doesn't list it.
+    /// Whether the transcript shows the turn that heartbeat `id`'s wake
+    /// prompt started.
+    fn wake_started(&self, id: &str, cx: &App) -> bool {
+        let Some(view) = self.view(self.hub.read(cx), &ScopeId::Main {}) else {
+            return false;
+        };
+        view.rows.values().rev().any(|row| {
+            matches!(
+                &row.item.body,
+                ItemBody::UserMessage {
+                    source: Some(PromptSource::Chasm {
+                        reason: ChasmSource::Heartbeat { id: beat, .. },
+                    }),
+                    ..
+                } if beat == id
+            )
+        })
+    }
+
     pub(super) fn wake_up_row(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = crate::sidebar::now_ms();
         let beat = self.heartbeats(cx).iter().find(|b| b.id == id)?.clone();
@@ -461,8 +482,26 @@ impl ChatView {
             return None;
         };
         let over = beat.ended.is_some();
+        // The wake prompt was queued when the wake-up fired: only the turn
+        // it starts is the agent waking.
+        let started = self.wake_started(&beat.id, cx);
         let state = match beat.ended {
-            Some((HeartbeatEnd::Fired {}, at)) => format!("Woke the agent at {}", clock(at, now)),
+            Some((HeartbeatEnd::Fired {}, at)) if started => {
+                format!("Woke the agent at {}", clock(at, now))
+            }
+            Some((HeartbeatEnd::Fired {}, _)) => match beat.wake {
+                Some(WakeState::Queued {}) => format!(
+                    "Due at {} · waiting for the current turn",
+                    clock(at_ms, now)
+                ),
+                Some(WakeState::Sent {}) => {
+                    format!("Due at {} · waking the agent", clock(at_ms, now))
+                }
+                None => format!(
+                    "The wake due at {} never reached the agent",
+                    clock(at_ms, now)
+                ),
+            },
             Some((HeartbeatEnd::Removed {}, at)) => format!("Cancelled at {}", clock(at, now)),
             Some((HeartbeatEnd::Settled {}, at)) => {
                 format!("Never woke the agent: it was settled at {}", clock(at, now))

@@ -178,6 +178,7 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     pruned.prompts = prompts;
     pruned.resume_attempts = db(&mut |tx| resume_attempts(tx, cutoff))?;
     db(&mut |tx| crate::schedule::prune(tx, cutoff))?;
+    db(&mut |tx| blank_wake_prompts(tx, cutoff))?;
     let (copies, bytes) = transcript_copies(shared).map_err(|e| e.to_string())?;
     pruned.transcript_copies = copies;
     pruned.file_bytes += bytes;
@@ -289,6 +290,29 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
         tx.execute("DELETE FROM outbox WHERE intent_id = ?1", [intent])?;
     }
     Ok((intents.len(), prompts))
+}
+
+/// Blanks the text of the prompts chasm sent on its own, written to the
+/// agent before `cutoff`: a heartbeat's prompt is the user's own words, and
+/// the transcript, not this row, is where it stays. The row itself stays
+/// (nothing else holds its `source`, and the outbox row that points at it
+/// is kept for as long as it is). A prompt that carries attachments, a
+/// catch-up or a rewind checkpoint keeps its text: those read it back.
+fn blank_wake_prompts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        &format!(
+            "UPDATE prompts SET text = '' WHERE seq IN (SELECT p.seq FROM prompts p \
+             WHERE p.status = 'dispatched' AND p.text <> '' AND p.queued_at < ?1 \
+             AND p.source LIKE '{{\"Chasm\":%' AND p.attachments = '[]' \
+             AND p.catch_up IS NULL \
+             AND EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = p.intent_id \
+               AND o.status = 'written') \
+             AND NOT EXISTS (SELECT 1 FROM turn_checkpoints c \
+               WHERE c.session_id = p.session_id AND c.action_id = p.action_id) \
+             LIMIT {BATCH})"
+        ),
+        [cutoff],
+    )
 }
 
 fn resume_attempts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
@@ -642,6 +666,61 @@ mod tests {
         .unwrap();
         assert_eq!(outbox(&db, 500).unwrap(), (1, 1));
         assert_eq!(ids(&db, "SELECT action_id FROM prompts"), ["a"]);
+    }
+
+    #[test]
+    fn a_wake_prompt_loses_its_text_after_the_cutoff_and_keeps_its_row() {
+        let (_dir, db) = db();
+        db.execute_batch(
+            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES ('s', '1', 'exited', 0);",
+        )
+        .unwrap();
+        for name in ["old", "new", "checked", "agent", "user"] {
+            prompt(
+                &db,
+                "1",
+                name,
+                "written",
+                true,
+                if name == "new" { 900 } else { 10 },
+            );
+        }
+        let chasm = r#"{"Chasm":{"reason":{"Heartbeat":{"id":"k3x9ab","once":true,"run":1}}}}"#;
+        for name in ["old", "new", "checked"] {
+            db.execute(
+                "UPDATE prompts SET source = ?1 WHERE action_id = ?2",
+                [chasm, name],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "UPDATE prompts SET source = '{\"Agent\":{\"session\":\"x\"}}' WHERE action_id = 'agent'",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO turn_checkpoints (session_id, action_id, status, created_at) \
+             SELECT session_id, action_id, 'ok', 0 FROM prompts WHERE action_id = 'checked'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(blank_wake_prompts(&db, 500).unwrap(), 1);
+        let text = |name: &str| -> String {
+            db.query_row(
+                "SELECT text FROM prompts WHERE action_id = ?1",
+                [name],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(text("old"), "");
+        // Too recent, rewindable, another agent's, the user's: untouched.
+        for name in ["new", "checked", "agent", "user"] {
+            assert_ne!(text(name), "", "{name}");
+        }
+        assert_eq!(count(&db, "prompts"), 5);
+        assert_eq!(blank_wake_prompts(&db, 500).unwrap(), 0);
     }
 
     #[test]

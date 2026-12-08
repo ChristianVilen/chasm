@@ -34,6 +34,16 @@ pub enum HeartbeatEnd {
     Settled {},
 }
 
+/// Where the latest wake prompt of a heartbeat is on its way to the agent,
+/// until the turn it starts shows in the transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WakeState {
+    /// Queued, behind a running turn or the session's start.
+    Queued {},
+    /// Written, or being written, to the agent; its turn hasn't begun.
+    Sent {},
+}
+
 /// A session's heartbeat, as `FetchReq::Heartbeats` lists it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Heartbeat {
@@ -63,6 +73,11 @@ pub struct Heartbeat {
     /// How and when it ended, if it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<(HeartbeatEnd, i64)>,
+    /// Its latest wake prompt, while that hasn't started a turn. A wake
+    /// that is neither here nor in the transcript was dropped: the session
+    /// settled, or the prompt was discarded, before it reached the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<WakeState>,
 }
 
 /// An interval as `10m`, `2h`, `1d` or `90s`.

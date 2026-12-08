@@ -102,8 +102,10 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
     },
-    /// Ends one of `session`'s live heartbeats, by id or name, and cancels
-    /// its pending wake. A turn it already started isn't interrupted.
+    /// Ends one of `session`'s live heartbeats, by its id, and cancels its
+    /// pending wake. A turn it already started isn't interrupted. An id
+    /// that has ended, or never was, is `NotFound`: no other heartbeat is
+    /// ended in its place.
     RemoveHeartbeat {
         session: SessionId,
         heartbeat: String,

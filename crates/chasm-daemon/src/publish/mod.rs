@@ -740,7 +740,15 @@ fn handle(
             what: FetchReq::Heartbeats { session },
         } => {
             let body = if shared.engine().exists(&session.to_string()) {
-                crate::schedule::list(&shared.db(), &session.to_string())
+                let id = session.to_string();
+                let db = shared.db();
+                crate::schedule::list(&db, &id)
+                    .and_then(|mut heartbeats| {
+                        if let Ok(live) = shared.engine().live(&id) {
+                            crate::schedule::started(&db, &id, &mut heartbeats, &live)?;
+                        }
+                        Ok(heartbeats)
+                    })
                     .map(|heartbeats| FetchBody::Heartbeats { heartbeats })
                     .map_err(|e| FetchError::Internal {
                         message: e.to_string(),

@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, TimeZone};
 use chasm_model::{ActionId, ChasmSource, LiveState, PromptSource, RunState, SessionId, TurnState};
-use chasm_protocol::{Heartbeat, HeartbeatCadence, HeartbeatEnd};
+use chasm_protocol::{Heartbeat, HeartbeatCadence, HeartbeatEnd, WakeState};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::command::{Writable, writable};
@@ -483,6 +483,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Heartbeat> {
         expires_ms: r.get(9)?,
         last_coalesced_ms: r.get(10)?,
         ended: ended.as_deref().and_then(parse_end).zip(ended_ms),
+        wake: None,
     })
 }
 
@@ -502,7 +503,68 @@ pub(crate) fn list(db: &Connection, session: &str) -> rusqlite::Result<Vec<Heart
         "SELECT {COLUMNS} FROM schedules WHERE kind = 'heartbeat' AND session_id = ?1 \
          ORDER BY ended IS NOT NULL, COALESCE(next_ms, pending_ms, 0), ended_ms DESC, id"
     ))?;
-    stmt.query_map([session], from_row)?.collect()
+    let mut beats: Vec<Heartbeat> = stmt
+        .query_map([session], from_row)?
+        .collect::<Result<_, _>>()?;
+    for beat in beats.iter_mut().filter(|b| b.runs > 0) {
+        beat.wake = wake_state(db, session, &beat.id)?;
+    }
+    Ok(beats)
+}
+
+/// Drops the `Sent` of wakes whose turn has begun: a prompt written while
+/// the session was idle is on its way only until a turn later than the
+/// one it waited behind starts.
+pub(crate) fn started(
+    db: &Connection,
+    session: &str,
+    beats: &mut [Heartbeat],
+    live: &chasm_model::LiveState,
+) -> rusqlite::Result<()> {
+    let latest = crate::command::turn_key(live.last_turn);
+    for beat in beats
+        .iter_mut()
+        .filter(|b| b.wake == Some(WakeState::Sent {}))
+    {
+        let source = format!("%\"Heartbeat\":{{\"id\":\"{}\"%", beat.id);
+        let waited: Option<Option<String>> = db
+            .query_row(
+                "SELECT wait_turn FROM prompts WHERE session_id = ?1 AND source LIKE ?2 \
+                 ORDER BY seq DESC LIMIT 1",
+                params![session, source],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if waited.flatten().is_some_and(|w| w != latest) {
+            beat.wake = None;
+        }
+    }
+    Ok(())
+}
+
+/// How far the latest wake prompt of heartbeat `id` has got, before it
+/// starts a turn: a prompt whose write failed or was never made is no
+/// longer on its way. Whether a written one has started its turn is
+/// [`started`]'s to say.
+fn wake_state(db: &Connection, session: &str, id: &str) -> rusqlite::Result<Option<WakeState>> {
+    // `id` is a generated token of letters and digits.
+    let source = format!("%\"Heartbeat\":{{\"id\":\"{id}\"%");
+    let latest: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT p.status, o.status FROM prompts p \
+             LEFT JOIN outbox o ON o.intent_id = p.intent_id \
+             WHERE p.session_id = ?1 AND p.source LIKE ?2 ORDER BY p.seq DESC LIMIT 1",
+            params![session, source],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(match latest {
+        Some((status, _)) if status == "queued" => Some(WakeState::Queued {}),
+        Some((_, Some(out))) if matches!(out.as_str(), "pending" | "written") => {
+            Some(WakeState::Sent {})
+        }
+        _ => None,
+    })
 }
 
 /// The most live heartbeats a live snapshot carries.
@@ -651,26 +713,21 @@ pub(crate) fn add(
     Ok(Err("cannot find a free ID".into()))
 }
 
-/// Ends the live heartbeat of `session` that `which` names, by ID or name:
-/// whether there was one.
-pub(crate) fn remove(
-    tx: &Connection,
-    session: &str,
-    which: &str,
-    now: i64,
-) -> rusqlite::Result<bool> {
-    let id: Option<String> = tx
-        .query_row(
-            "SELECT id FROM schedules WHERE session_id = ?1 AND ended IS NULL \
-             AND kind = 'heartbeat' AND (id = ?2 OR name = ?2) ORDER BY id = ?2 DESC LIMIT 1",
-            [session, which],
-            |r| r.get(0),
-        )
-        .optional()?;
-    match id {
-        Some(id) => end(tx, &id, HeartbeatEnd::Removed {}, now).map(|()| true),
-        None => Ok(false),
+/// Ends the live heartbeat `id` of `session`: whether there was one. Only
+/// the ID names a heartbeat here: a name can come to belong to another one
+/// once the first has ended, so a client that knows a heartbeat by name
+/// resolves it to its ID when it asks.
+pub(crate) fn remove(tx: &Connection, session: &str, id: &str, now: i64) -> rusqlite::Result<bool> {
+    let live: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM schedules WHERE session_id = ?1 AND id = ?2 \
+         AND ended IS NULL AND kind = 'heartbeat')",
+        [session, id],
+        |r| r.get(0),
+    )?;
+    if live {
+        end(tx, id, HeartbeatEnd::Removed {}, now)?;
     }
+    Ok(live)
 }
 
 /// Wall-clock `ms` in the Mac's local zone, as `HH:MM`, with the date when
@@ -752,6 +809,60 @@ mod tests {
         );
     }
 
+    /// Runs with the Mac's zone set to New York (one process per test under
+    /// nextest, so the variable is the test's own).
+    fn in_new_york() {
+        // SAFETY: nothing else in this process reads the environment
+        // concurrently.
+        unsafe { std::env::set_var("TZ", "America/New_York") };
+    }
+
+    fn at(date: &str) -> i64 {
+        chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M")
+            .unwrap()
+            .and_local_timezone(Local)
+            .earliest()
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn a_daily_interval_is_a_day_of_elapsed_time_across_a_dst_change() {
+        in_new_york();
+        let day = 86_400_000;
+        // Spring forward on 2026-03-08: 09:00 EST's next slot is 10:00 EDT.
+        let anchor = at("2026-03-07 09:00");
+        let slot = next_slot(anchor, day as u64, anchor);
+        assert_eq!(slot - anchor, day);
+        assert_eq!(local(slot, slot), "10:00");
+        // Asleep through the change: the next slot after now is still on the
+        // anchor's grid.
+        let later = at("2026-03-09 12:00");
+        assert_eq!((next_slot(anchor, day as u64, later) - anchor) % day, 0);
+        // Fall back on 2026-11-01: 09:00 EDT's next slot is 08:00 EST.
+        let anchor = at("2026-10-31 09:00");
+        let slot = next_slot(anchor, day as u64, anchor);
+        assert_eq!(slot - anchor, day);
+        assert_eq!(local(slot, slot), "08:00");
+    }
+
+    #[test]
+    fn a_short_interval_runs_through_the_repeated_hour_without_a_repeat_or_a_gap() {
+        in_new_york();
+        // 01:00 to 02:00 happens twice on 2026-11-01; slots every 30 minutes
+        // are 30 minutes apart in elapsed time throughout.
+        let every = 1_800_000;
+        let mut at_ms = at("2026-11-01 00:00");
+        let start = at_ms;
+        for _ in 0..8 {
+            let next = next_slot(start, every as u64, at_ms);
+            assert_eq!(next - at_ms, every);
+            at_ms = next;
+        }
+        // Four hours of elapsed time: 00:00 EDT to 03:00 EST.
+        assert_eq!(local(at_ms, at_ms), "03:00");
+    }
+
     #[test]
     fn slots_stay_on_the_anchor_and_skip_what_is_past() {
         let every = 600_000;
@@ -792,6 +903,67 @@ mod tests {
         assert_eq!(chasm_protocol::every_text(90_000), "90s");
     }
 
+    #[test]
+    fn a_wake_is_queued_then_sent_until_its_turn_starts_and_never_when_dropped() {
+        use chasm_model::{LiveState, RunSeq, TurnId};
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let session = "01HZY3J9Q4K8M2N5P7R9T1V3W5";
+        let source = serde_json::to_string(&PromptSource::Chasm {
+            reason: ChasmSource::Heartbeat {
+                id: "k3x9ab".into(),
+                name: None,
+                once: true,
+                run: 1,
+            },
+        })
+        .unwrap();
+        let heartbeat = |db: &Connection| {
+            db.execute(
+                "INSERT OR IGNORE INTO schedules (id, kind, session_id, prompt, cadence, \
+                 created_ms, anchor_ms, runs, ended, ended_ms) \
+                 VALUES ('k3x9ab', 'heartbeat', ?1, 'p', '{\"At\":{\"at_ms\":5}}', 0, 0, 1, \
+                 'fired', 5)",
+                [session],
+            )
+            .unwrap();
+            list(db, session).unwrap().remove(0)
+        };
+        // Fired, but no prompt is anywhere: dropped.
+        assert_eq!(heartbeat(&db).wake, None);
+        db.execute(
+            "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, source) \
+             VALUES ('a1', ?1, 'wake', 'queue', 'queued', 5, ?2)",
+            params![session, source],
+        )
+        .unwrap();
+        assert_eq!(heartbeat(&db).wake, Some(WakeState::Queued {}));
+        // Written while idle after turn 1.
+        db.execute(
+            "INSERT INTO outbox (intent_id, session_id, run_id, req_id, kind, payload, status, \
+             created_at) VALUES ('i1', ?1, '1', zeroblob(16), 'prompt', x'', 'written', 6)",
+            [session],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE prompts SET status = 'dispatched', run = '1', intent_id = 'i1', \
+             wait_turn = '1.1'",
+            [],
+        )
+        .unwrap();
+        let live = |n| LiveState {
+            last_turn: Some(TurnId { run: RunSeq(1), n }),
+            ..LiveState::default()
+        };
+        let mut beats = vec![heartbeat(&db)];
+        assert_eq!(beats[0].wake, Some(WakeState::Sent {}));
+        started(&db, session, &mut beats, &live(1)).unwrap();
+        assert_eq!(beats[0].wake, Some(WakeState::Sent {}));
+        // A later turn has started: it is on its way no more.
+        started(&db, session, &mut beats, &live(2)).unwrap();
+        assert_eq!(beats[0].wake, None);
+    }
+
     fn beat(cadence: HeartbeatCadence) -> Heartbeat {
         Heartbeat {
             id: "k3x9ab".into(),
@@ -806,6 +978,7 @@ mod tests {
             expires_ms: None,
             last_coalesced_ms: None,
             ended: None,
+            wake: None,
         }
     }
 
