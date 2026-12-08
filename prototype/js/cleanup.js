@@ -4,7 +4,8 @@
 // same hold check again under the removal fence, so a row that changed after you looked comes back instead of going.
 const DAY = 1440;
 // why each worktree looks stale, as chasmd's candidate pass reports it. act: minutes since the latest activity; mb:
-// checkout disk usage; cache: a linked mbx build cache (target is a link into mbx's cache, measured apart);
+// checkout disk usage; cache: what a top-level link to a folder outside the checkout (target, a build tool's
+// cache) points to, measured apart; chasm doesn't know which tool owns it, and removal deletes only the link;
 // lost: what removal would lose, after merge evidence; hold: a hard hold from the light pass; soft: soft holds.
 const CLEAN = {
   'b-pdf': { why: 'merged', ev: 'HEAD is the head of merged PR #476', lost: '4 commits, in merged PR #476', act: 2 * DAY, mb: 412, cache: 6250 },
@@ -26,7 +27,7 @@ const CLEAN = {
 const CL_GROUPS = [['merged', 'PR merged'], ['auto', 'Automation runs, nothing changed'], ['base', 'Nothing beyond base'], ['closed', 'PR closed'], ['gone', 'Remote branch gone'], ['idle', 'Idle for 14 days or more'], ['held', 'Held'], ['other', 'Other worktrees']];
 const CL_PRESEL = ['merged', 'auto'];
 // the prototype's answers to the design's open questions, switched from Simulate › Worktree cleanup
-S.clo = { cache: 'stay', idle: true, unseen: 'hold', brDef: true, fail: true };
+S.clo = { hook: false, idle: true, unseen: 'hold', brDef: true, fail: true };
 S.rom = {}; S.intent = {};
 // removed worktrees' snapshots, as the refs under refs/chasm/removed/ record them, with their Chasm-Reason trailer
 const RMMETA = { 'b-sqlx': ['merged', DAY, 'nothing beyond merged PR #471'], 'b-ledger': ['manual', 3 * DAY, '3 changed files, 2 commits'], 'b-tax': ['cleanup', 6 * DAY, 'nothing beyond merged PR #455'], 'c-flags': ['cleanup', 2 * DAY, 'nothing beyond merged PR #1151'], 'w-zellij': ['manual', 12 * DAY, '1 untracked file'], 'a-tz': ['merged', 4 * DAY, 'nothing beyond merged PR #88'] };
@@ -35,7 +36,7 @@ for (const [id, [why, ago, kept]] of Object.entries(RMMETA)) WORKTREES.find(w =>
 const minAgo = m => m < 1 ? 'just now' : fmtAgo(m) + ' ago';
 const plural = (n, t, ts = t + 's') => `${n} ${n === 1 ? t : ts}`;
 const gb = fmtMem;
-// a worktree's checkout disk usage and linked build cache; ones without sample numbers get a stable made-up size
+// a worktree's checkout disk usage and what its links point to; ones without sample numbers get a stable made-up size
 const sizeOf = w => CLEAN[w.id] || { mb: hashN(w.id, 90, 900), cache: projOf(w).id === 'billing' ? hashN(w.id + 'c', 2000, 7000) : 0 };
 const linksOf = w => projOf(w).id === 'billing' ? ['history', 'target'] : ['history'];
 const lossOf = w => LOSS[w.id] || { files: w.diff && w.diff[0] ? [['M', 'src/lib.rs', `+${w.diff[0]} −${w.diff[1]}`]] : [], ahead: [] };
@@ -155,7 +156,7 @@ function clAdvance() {
   if (!ent.some(([, r]) => r.st === 'wait' || r.st === 'run')) C.run.done = true;
   render(); if (C.on) renderClean();
 }
-const clFreed = () => Object.entries(S.cl.run.rows).filter(([, r]) => r.st === 'done' || r.st === 'kept').reduce((n, [id]) => { const z = sizeOf(WORKTREES.find(w => w.id === id)); return n + z.mb + (S.clo.cache === 'drop' ? z.cache || 0 : 0); }, 0);
+const clFreed = () => Object.entries(S.cl.run.rows).filter(([, r]) => r.st === 'done' || r.st === 'kept').reduce((n, [id]) => n + sizeOf(WORKTREES.find(w => w.id === id)).mb, 0);
 
 function renderClean() {
   const C = S.cl; if (!C) return;
@@ -163,7 +164,7 @@ function renderClean() {
   const by = Object.fromEntries(CL_GROUPS.map(([g]) => [g, rows.filter(w => clGroup(w) === g)]));
   const cands = rows.filter(w => !['held', 'other'].includes(groupOf(w))), sel = C.run ? [] : clSelected();
   const pend = sel.filter(w => !C.chk[w.id]).length;
-  const mb = sel.reduce((n, w) => n + sizeOf(w).mb + (S.clo.cache === 'drop' ? sizeOf(w).cache || 0 : 0), 0), cache = sel.reduce((n, w) => n + (sizeOf(w).cache || 0), 0);
+  const mb = sel.reduce((n, w) => n + sizeOf(w).mb, 0), cache = sel.reduce((n, w) => n + (sizeOf(w).cache || 0), 0);
   const part = sel.some(w => sizeOf(w).partial && C.chk[w.id]) ? 'more than ' : 'about ';
   // one button for the scope, however many projects the profile has; its menu lists them with their candidates
   const scopeName = all ? 'All projects' : esc(clProjs()[0].name);
@@ -176,7 +177,7 @@ function renderClean() {
     const left = Object.values(R).filter(r => r.st === 'wait' || r.st === 'run').length;
     sum = `<div class="clsum"><span class="st running"></span><span>Removing ${plural(Object.keys(R).length, 'worktree')}: ${left} to go${clFreed() ? ` · freed about ${gb(clFreed())} so far` : ''}</span></div>`;
   } else {
-    sum = `<div class="clsum"><span>${plural(cands.length, 'candidate')} · <b>${sel.length} selected</b> · frees ${pend ? '…' : part + gb(mb)}</span>${cache && S.clo.cache === 'stay' ? `<span class="dim">${gb(cache)} of linked build caches stay for mbx to collect</span>` : cache ? `<span class="dim">including ${gb(cache)} of build caches, which pre_remove asks mbx to drop</span>` : ''}</div>`;
+    sum = `<div class="clsum"><span>${plural(cands.length, 'candidate')} · <b>${sel.length} selected</b> · frees ${pend ? '…' : part + gb(mb)}</span>${cache ? `<span class="dim" title="Removing a checkout deletes its links, not what they point to">${gb(cache)} more in linked folders isn't counted${S.clo.hook ? '; pre_remove runs <span class="mono">mbx clean</span> in each' : ''}</span>` : ''}</div>`;
   }
   const head = `<div class="auh"><h2>Clean up worktrees</h2>${picker}<span class="sp"></span><button class="ib" data-cl="close" title="Close (esc)">${mi(MI.x, 14)}</button></div>`;
   const cols = `<div class="clcols"><span></span><span>Worktree</span><span>What removal loses</span><span>Last active</span><span class="rt">Checkout</span><span>${C.run ? 'Status' : 'Branch'}</span></div>`;
@@ -211,7 +212,7 @@ function clRow(w, g) {
   const name = `<div class="cn1"><span class="mono">${prj}${esc(w.name)}</span></div><div class="cn2">${ev}${I && I.st === 'waiting' ? ' <span class="soft rom" title="Remove on merge checks again when its hold clears and gives up after 24 hours">remove on merge is waiting</span>' : ''}${soft.filter(x => !x.startsWith('ignored: ')).map(x => ` <span class="soft" title="Soft hold: shown, doesn't stop removal">${esc(x)}</span>`).join('')}</div>`;
   const lost = hold ? `<div class="hold">${mi(MI.warn, 12)}${esc(hold)}</div>` : other && !chk && C.open.other ? '<div class="dim">checking…</div>' : `<div>${esc(!other && c.lost || 'nothing beyond its upstream')}</div>`;
   const stops = stopsOf(w), gone = soft.filter(x => x.startsWith('ignored: ')).map(x => `<div class="gone" title="Ignored files aren't in the snapshot, so Restore can't bring them back">${esc(x.slice(9))} is deleted for good</div>`).join('');
-  const sz = !chk ? `<span class="st running"></span>` : `<div>${z.partial ? '> ' : ''}${gb(z.mb)}</div>${z.cache ? `<div class="dim" title="target is a link into mbx's build cache, measured apart">+ ${gb(z.cache)} build cache (mbx)</div>` : ''}`;
+  const sz = !chk ? `<span class="st running"></span>` : `<div>${z.partial ? '> ' : ''}${gb(z.mb)}</div>${z.cache ? `<div class="dim" title="target is a link to a folder outside the checkout; removal deletes the link, not the folder">+ ${gb(z.cache)} linked (target)</div>` : ''}`;
   let cb, last;
   if (r) {
     const label = { wait: '<span class="dim">Waiting its turn</span>', run: `<span class="st running"></span>${r.steps && r.steps[r.i]}`, done: `${mi(MI.check, 12)}Removed`, kept: `${mi(MI.check, 12)}Branch kept`, changed: `${mi(MI.warn, 12)}Changed`, failed: `${mi(MI.xcirc, 12)}Failed` }[r.st];

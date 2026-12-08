@@ -39,7 +39,7 @@ function menuHtml(m) {
   if (m.kind === 'sim') return '<div class="mh">Simulate</div>' + (SESSIONS.some(y => y.unatt && !y.unatt.taken && lastMsg(y).until) ? row('simUnatt', 'Run out the unattended wait', 'chasm denies the request') : '') + (SESSIONS.some(y => wakes(y).length) ? row('simWake', 'Bring the next wake-up forward', 'it wakes its agent now') : '') + row('simRestart', 'Restart the UI', 'everything comes back') + row('simOffline', 'Lose the daemon connection', 'read-only for a few seconds') + row('simReboot', 'Reboot the machine', 'processes end, layout stays') + row('simPressure', `Memory pressure: ${S.pressure ? 'on' : 'off'}`, 'turn it ' + (S.pressure ? 'off' : 'on')) + row('simAgyProf', `agy in ${PROFILES[S.profile].label}: ${PROFILES[S.profile].agy ? 'on' : 'off'}`, 'turn it ' + (PROFILES[S.profile].agy ? 'off' : 'on')) + row('simDir', `Pi's directory in ${PROFILES[S.profile].label}: ${PROFILES[S.profile].missing === 'pi' ? 'missing' : 'exists'}`, PROFILES[S.profile].missing === 'pi' ? 'create it' : 'a typo in config.yaml') + row('simAgy', `agy: ${S.agyBin === 'ok' ? 'installed' : S.agyBin === 'old' ? 'too old' : 'not installed'}`, 'switch to ' + (S.agyBin === 'ok' ? 'not installed' : S.agyBin === 'missing' ? 'too old' : 'installed'))
     // the worktree cleanup design's open questions, with the recommended answer first
     + '<hr><div class="mh">Worktree cleanup</div>' + row('clMerge', 'Merge PR #488 (fix/cents-display)', S.rom.billing ? 'remove on merge is on' : 'remove on merge is off')
-    + row('clUnseen', `Unread output on merge: ${S.clo.unseen === 'hold' ? 'wait for it' : 'remove anyway'}`, 'open question 3') + row('clCache', `mbx build cache: ${S.clo.cache === 'stay' ? 'stays' : 'dropped too'}`, 'open question 1')
+    + row('clUnseen', `Unread output on merge: ${S.clo.unseen === 'hold' ? 'wait for it' : 'remove anyway'}`, 'open question 3') + row('clCache', `Project's pre_remove: ${S.clo.hook ? 'mbx clean' : 'none'}`, 'open question 1')
     + row('clIdle', `Idle worktrees: ${S.clo.idle ? 'listed after 14 days' : 'not listed'}`, 'open question 2') + row('clBr', `Merged branches: ${S.clo.brDef ? 'deleted' : 'kept'} by default`, 'open question 4')
     + row('clFail', `Cleanup failures: ${S.clo.fail ? 'on' : 'off'}`, 'a changed row, a failed hook');
   if (m.kind === 'proj') {
@@ -141,7 +141,7 @@ function menuAct(act, v) {
   if (act === 'clMerge') return simMerge();
   if (act === 'clScope') { S.cl.scope = v; clPreselect(); return renderClean(); }
   if (['clUnseen', 'clCache', 'clIdle', 'clFail', 'clBr'].includes(act)) {
-    const o = S.clo; ({ clUnseen: () => o.unseen = o.unseen === 'hold' ? 'remove' : 'hold', clCache: () => o.cache = o.cache === 'stay' ? 'drop' : 'stay', clIdle: () => o.idle = !o.idle, clFail: () => o.fail = !o.fail,
+    const o = S.clo; ({ clUnseen: () => o.unseen = o.unseen === 'hold' ? 'remove' : 'hold', clCache: () => o.hook = !o.hook, clIdle: () => o.idle = !o.idle, clFail: () => o.fail = !o.fail,
       clBr: () => { o.brDef = !o.brDef; if (S.cl && !S.cl.run) WORKTREES.forEach(w => { if (groupOf(w) === 'merged') S.cl.br[w.id] = o.brDef; }); } })[act]();
     if (S.cl && S.cl.on) { clPreselect(); renderClean(); } return render();
   }
