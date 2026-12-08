@@ -332,6 +332,9 @@ pub(crate) fn target(
     else {
         return Err(cannot("chasm has no record of sending that prompt"));
     };
+    if text.is_empty() {
+        return Err(cannot("the text of that prompt has been pruned"));
+    }
     if !started_turn || status != "dispatched" {
         return Err(cannot("that prompt didn't start a turn"));
     }

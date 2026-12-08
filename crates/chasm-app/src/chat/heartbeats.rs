@@ -453,9 +453,6 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The row where the agent set the wake-up `id`: when it comes, and
-    /// Cancel while it hasn't; once over, that it woke the agent or was
-    /// cancelled. `None` while the snapshot doesn't list it.
     /// Whether the transcript shows the turn that heartbeat `id`'s wake
     /// prompt started.
     fn wake_started(&self, id: &str, cx: &App) -> bool {
@@ -475,6 +472,9 @@ impl ChatView {
         })
     }
 
+    /// The row where the agent set the wake-up `id`: when it comes, and
+    /// Cancel while it hasn't; once over, that it woke the agent or was
+    /// cancelled. `None` while the snapshot doesn't list it.
     pub(super) fn wake_up_row(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = crate::sidebar::now_ms();
         let beat = self.heartbeats(cx).iter().find(|b| b.id == id)?.clone();
@@ -510,6 +510,11 @@ impl ChatView {
             None => {
                 let at = beat.next_ms.unwrap_or(at_ms);
                 match until(at, now) {
+                    // Due, and held back until the session can take it.
+                    _ if beat.pending_ms.is_some() => format!(
+                        "Due at {} · waiting for the current turn",
+                        clock(beat.pending_ms.unwrap_or(at), now)
+                    ),
                     Some(left) if beat.pending_ms.is_none() => {
                         format!("Wakes the agent at {} · {left}", clock(at, now))
                     }

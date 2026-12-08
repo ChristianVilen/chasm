@@ -302,11 +302,11 @@ fn blank_wake_prompts(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
     tx.execute(
         &format!(
             "UPDATE prompts SET text = '' WHERE seq IN (SELECT p.seq FROM prompts p \
-             WHERE p.status = 'dispatched' AND p.text <> '' AND p.queued_at < ?1 \
+             WHERE p.status = 'dispatched' AND p.text <> '' \
              AND p.source LIKE '{{\"Chasm\":%' AND p.attachments = '[]' \
              AND p.catch_up IS NULL \
              AND EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = p.intent_id \
-               AND o.status = 'written') \
+               AND o.status = 'written' AND o.created_at < ?1) \
              AND NOT EXISTS (SELECT 1 FROM turn_checkpoints c \
                WHERE c.session_id = p.session_id AND c.action_id = p.action_id) \
              LIMIT {BATCH})"

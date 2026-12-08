@@ -530,13 +530,17 @@ pub(crate) fn started(
         let waited: Option<Option<String>> = db
             .query_row(
                 "SELECT wait_turn FROM prompts WHERE session_id = ?1 AND source LIKE ?2 \
-                 ORDER BY seq DESC LIMIT 1",
+                 ORDER BY action_id DESC LIMIT 1",
                 params![session, source],
                 |r| r.get(0),
             )
             .optional()?;
-        if waited.flatten().is_some_and(|w| w != latest) {
-            beat.wake = None;
+        // A prompt written into a running turn (a steer) has no turn of its
+        // own to wait for, and one whose run is over never will start one.
+        let over = !matches!(live.run, RunState::Running { .. });
+        match waited {
+            Some(Some(w)) if w == latest && !over => {}
+            _ => beat.wake = None,
         }
     }
     Ok(())
@@ -553,7 +557,7 @@ fn wake_state(db: &Connection, session: &str, id: &str) -> rusqlite::Result<Opti
         .query_row(
             "SELECT p.status, o.status FROM prompts p \
              LEFT JOIN outbox o ON o.intent_id = p.intent_id \
-             WHERE p.session_id = ?1 AND p.source LIKE ?2 ORDER BY p.seq DESC LIMIT 1",
+             WHERE p.session_id = ?1 AND p.source LIKE ?2 ORDER BY p.action_id DESC LIMIT 1",
             params![session, source],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -952,6 +956,7 @@ mod tests {
         )
         .unwrap();
         let live = |n| LiveState {
+            run: chasm_model::RunState::Running { run: RunSeq(1) },
             last_turn: Some(TurnId { run: RunSeq(1), n }),
             ..LiveState::default()
         };
@@ -962,6 +967,23 @@ mod tests {
         // A later turn has started: it is on its way no more.
         started(&db, session, &mut beats, &live(2)).unwrap();
         assert_eq!(beats[0].wake, None);
+        // The run ended before a turn began: it never will.
+        let mut beats = vec![heartbeat(&db)];
+        let ended = LiveState {
+            run: chasm_model::RunState::NotStarted {},
+            ..live(1)
+        };
+        started(&db, session, &mut beats, &ended).unwrap();
+        assert_eq!(beats[0].wake, None);
+        // A resend moved first in the queue, below every `seq`, is the wake,
+        // not the failed attempt before it.
+        db.execute(
+            "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, \
+             source, seq) VALUES ('a2', ?1, 'wake', 'steer', 'queued', 9, ?2, -5)",
+            params![session, source],
+        )
+        .unwrap();
+        assert_eq!(heartbeat(&db).wake, Some(WakeState::Queued {}));
     }
 
     fn beat(cadence: HeartbeatCadence) -> Heartbeat {

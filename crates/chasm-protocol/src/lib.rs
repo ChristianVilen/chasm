@@ -108,5 +108,6 @@ pub use topic::*;
 /// handing a session over to another harness, version 27 waiting for a
 /// worktree's files to change, version 28 ending such a wait, version 29
 /// the configured keys and popups and one-shot command popups, version 30
-/// heartbeats, version 31 why an ended session's agent has no process.
-pub const PROTOCOL: u16 = 31;
+/// heartbeats, version 31 why an ended session's agent has no process,
+/// version 32 ending a heartbeat by its id alone.
+pub const PROTOCOL: u16 = 32;

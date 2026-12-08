@@ -741,11 +741,13 @@ fn handle(
         } => {
             let body = if shared.engine().exists(&session.to_string()) {
                 let id = session.to_string();
+                // The session's actor answers before the database is held.
+                let live = shared.engine().live(&id).ok();
                 let db = shared.db();
                 crate::schedule::list(&db, &id)
                     .and_then(|mut heartbeats| {
-                        if let Ok(live) = shared.engine().live(&id) {
-                            crate::schedule::started(&db, &id, &mut heartbeats, &live)?;
+                        if let Some(live) = &live {
+                            crate::schedule::started(&db, &id, &mut heartbeats, live)?;
                         }
                         Ok(heartbeats)
                     })

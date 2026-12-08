@@ -169,10 +169,14 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
 
 /// The ID of the live heartbeat `which` names, by ID or name.
 fn resolve<'a>(beats: &'a [Heartbeat], which: &str) -> Option<&'a str> {
-    let live = || beats.iter().filter(|b| b.ended.is_none());
-    live()
-        .find(|b| b.id == which)
-        .or_else(|| live().find(|b| b.name.as_deref() == Some(which)))
+    // An ID that names a heartbeat settles it, ended or not: it never falls
+    // through to a live heartbeat that came to carry it as a name.
+    if let Some(by_id) = beats.iter().find(|b| b.id == which) {
+        return by_id.ended.is_none().then_some(by_id.id.as_str());
+    }
+    beats
+        .iter()
+        .find(|b| b.ended.is_none() && b.name.as_deref() == Some(which))
         .map(|b| b.id.as_str())
 }
 
@@ -318,7 +322,12 @@ mod tests {
         // The ended one that had the name isn't the one it names now.
         assert_eq!(resolve(&beats, "ci"), Some("bbbbbb"));
         assert_eq!(resolve(&beats, "cccccc"), Some("cccccc"));
+        // The ended one's ID doesn't reach the live one named like it.
+        let mut beats = beats.to_vec();
+        beats[1].name = Some("aaaaaa".into());
         assert_eq!(resolve(&beats, "aaaaaa"), None);
+        assert_eq!(resolve(&beats, "ci"), None);
+        assert_eq!(resolve(&beats[1..], "aaaaaa"), Some("bbbbbb"));
         assert_eq!(resolve(&beats, "nope"), None);
     }
 
