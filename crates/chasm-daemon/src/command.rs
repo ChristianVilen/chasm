@@ -201,29 +201,40 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
             }))
         })
         .collect::<rusqlite::Result<_>>()?;
-    let seen = db
-        .query_row(
-            "SELECT run, turn FROM seen_marks WHERE session_id = ?1",
-            [session],
-            |r| {
-                Ok(TurnId {
-                    run: chasm_model::RunSeq(r.get(0)?),
-                    n: r.get(1)?,
-                })
-            },
-        )
-        .optional()?;
     Ok(Control {
         draft,
         queued,
         stash: stash(db, session)?,
-        seen,
+        seen: seen(db, session)?,
         stopped: crate::stop::stopped_runs(db, session)?,
         resume_blocked: resume_blocked(db, session)?,
         heartbeats: crate::schedule::recent(db, session)?,
         resuming: resuming(db, session)?,
         titles: titles(db, session)?,
     })
+}
+
+/// The latest turn the user has seen of the session, if any.
+pub fn seen(db: &Connection, session: &str) -> rusqlite::Result<Option<TurnId>> {
+    db.query_row(
+        "SELECT run, turn FROM seen_marks WHERE session_id = ?1",
+        [session],
+        |r| {
+            Ok(TurnId {
+                run: chasm_model::RunSeq(r.get(0)?),
+                n: r.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// The actions that queued the session's queued prompts.
+pub fn queued_actions(db: &Connection, session: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = db.prepare_cached(
+        "SELECT action_id FROM prompts WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
+    )?;
+    stmt.query_map([session], |r| r.get(0))?.collect()
 }
 
 fn resuming(db: &Connection, session: &str) -> rusqlite::Result<Vec<chasm_model::RunSeq>> {

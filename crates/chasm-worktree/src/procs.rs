@@ -47,28 +47,39 @@ pub fn working_in(dir: &Path) -> (Vec<Process>, bool) {
         if !cwd.starts_with(dir) {
             continue;
         }
-        // The name it was run by: a process can retitle itself, as
-        // Claude Code does to its version.
-        let name = argv0(pid).unwrap_or_else(|| {
-            // SAFETY: pbi_name is a NUL-terminated array.
-            let name = unsafe { CStr::from_ptr(info.pbi_name.as_ptr()) };
-            let name = if name.is_empty() {
-                // SAFETY: as above.
-                unsafe { CStr::from_ptr(info.pbi_comm.as_ptr()) }
-            } else {
-                name
-            };
-            name.to_string_lossy().into_owned()
-        });
-        found.push(Process {
-            pid,
-            start_us: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
-            name,
-            cwd,
-        });
+        found.push(described(pid, &info, cwd));
     }
     found.sort();
     (found, complete)
+}
+
+/// Live process `pid`, wherever it works; `None` if it is gone or a
+/// zombie. Its `cwd` is empty if it can't be read.
+pub fn read(pid: i32) -> Option<Process> {
+    let info = bsd_info(pid).filter(|i| i.pbi_status != libc::SZOMB)?;
+    Some(described(pid, &info, cwd(pid).unwrap_or_default()))
+}
+
+fn described(pid: i32, info: &libc::proc_bsdinfo, cwd: PathBuf) -> Process {
+    // The name it was run by: a process can retitle itself, as Claude
+    // Code does to its version.
+    let name = argv0(pid).unwrap_or_else(|| {
+        // SAFETY: pbi_name is a NUL-terminated array.
+        let name = unsafe { CStr::from_ptr(info.pbi_name.as_ptr()) };
+        let name = if name.is_empty() {
+            // SAFETY: as above.
+            unsafe { CStr::from_ptr(info.pbi_comm.as_ptr()) }
+        } else {
+            name
+        };
+        name.to_string_lossy().into_owned()
+    });
+    Process {
+        pid,
+        start_us: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+        name,
+        cwd,
+    }
 }
 
 /// `processes`, each that has none of the others among its ancestors,

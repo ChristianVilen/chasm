@@ -51,7 +51,9 @@ pub struct Inspection {
     pub processes: Vec<Process>,
     /// Whether every process could be read.
     pub processes_complete: bool,
-    pub token: Token,
+    /// What to remove it by; none while it has merge conflicts, which a
+    /// snapshot can't keep.
+    pub token: Option<Token>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,7 +155,6 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
     let head = git::maybe(tools, &path, ["rev-parse", "--verify", "--quiet", "HEAD"])?;
     let mut status = status(tools, &path)?;
     status.ignored.retain(|p| !leaves_nothing(&path, p));
-    let (index_tree, work_tree) = trees(tools, &path, &status.conflicted)?;
     let (unpushed, unpushed_count) = match &head {
         Some(_) => unpushed(tools, &path, branch.as_deref())?,
         None => (Vec::new(), 0),
@@ -162,8 +163,14 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         Some(branch) => upstream(tools, &path, branch)?,
         None => Upstream::Detached,
     };
+    // Hashed before the process scan, so a process that starts working
+    // in it meanwhile is found.
+    let trees = match status.conflicted.is_empty() {
+        true => Some(crate::checkpoint::Scratch::new(tools, &path)?.trees(tools)?),
+        false => None,
+    };
     let (processes, processes_complete) = procs::working_in(&path);
-    let token = Token {
+    let token = trees.map(|(index_tree, work_tree)| Token {
         path: path.clone(),
         head: head.clone(),
         branch: branch.clone(),
@@ -172,7 +179,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         ignored: status.ignored.clone(),
         processes: processes.iter().map(|p| (p.pid, p.start_us)).collect(),
         unpushed_count,
-    };
+    });
     Ok(Inspection {
         handle: path
             .file_name()
@@ -240,19 +247,6 @@ fn status(tools: &Tools, path: &Path) -> Result<Status, String> {
         }
     }
     Ok(status)
-}
-
-/// The index as a tree, and every file git doesn't ignore as a tree,
-/// both through a copy of the index.
-fn trees(tools: &Tools, path: &Path, conflicted: &[String]) -> Result<(String, String), String> {
-    if !conflicted.is_empty() {
-        return Err(format!(
-            "{} has merge conflicts ({}); resolve them first",
-            path.display(),
-            conflicted.join(", ")
-        ));
-    }
-    crate::checkpoint::Scratch::new(tools, path)?.trees(tools)
 }
 
 /// Whether the ignored `entry` of the worktree at `root` holds nothing

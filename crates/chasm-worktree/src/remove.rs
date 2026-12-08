@@ -27,6 +27,9 @@ use crate::hooks::{self, StepCtx, StepError};
 use crate::inspect::{self, Inspection, Token};
 use crate::snapshot::{self, Snapshot};
 
+/// The change a removal reports when merge conflicts appeared.
+pub const CONFLICTED: &str = "it has merge conflicts";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemoveStep {
     /// Inspect again and compare with the token.
@@ -230,11 +233,12 @@ impl RemovePlan {
 
     /// Whether the worktree is as `kept` holds it, on the same branch.
     fn matches(&self, tools: &Tools, kept: &Snapshot) -> bool {
-        inspect::inspect(tools, &self.project(), &self.path).is_ok_and(|now| {
-            now.token.head == kept.head
-                && now.token.branch == kept.branch
-                && now.token.work_tree == kept.work_tree
-                && now.token.index_tree == kept.index_tree
+        let now = inspect::inspect(tools, &self.project(), &self.path);
+        now.ok().and_then(|now| now.token).is_some_and(|now| {
+            now.head == kept.head
+                && now.branch == kept.branch
+                && now.work_tree == kept.work_tree
+                && now.index_tree == kept.index_tree
         })
     }
 
@@ -262,7 +266,10 @@ impl RemovePlan {
                 RemoveStep::Check => {
                     let now = inspect::inspect(tools, &project, &self.path)
                         .map_err(|e| failed(StepError::failed(e), &None))?;
-                    let changes = token.changes(&now.token);
+                    let changes = match &now.token {
+                        Some(now) => token.changes(now),
+                        None => vec![CONFLICTED.to_owned()],
+                    };
                     if !changes.is_empty() {
                         return Err(RemoveError::Changed {
                             changes,
@@ -313,28 +320,35 @@ impl RemovePlan {
                     let kept = snapshot.as_ref().expect("taken before the hooks");
                     let now = inspect::inspect(tools, &project, &self.path)
                         .map_err(|e| failed(StepError::failed(e), &snapshot))?;
+                    let Some(now_token) = now.token.clone() else {
+                        return Err(RemoveError::Changed {
+                            changes: vec![CONFLICTED.to_owned()],
+                            inspection: Box::new(now),
+                            snapshot: snapshot.map(Box::new),
+                        });
+                    };
                     let mut changes = Vec::new();
-                    if now.token.head != kept.head
+                    if now_token.head != kept.head
                         || now.branch != inspection.as_ref().and_then(|i| i.branch.clone())
                     {
                         changes.push("HEAD moved since the snapshot".to_owned());
                     }
-                    for process in &now.token.processes {
+                    for process in &now_token.processes {
                         if !token.processes.contains(process) {
                             changes.push(format!("process {} started in it", process.0));
                         }
                     }
                     // The snapshot keeps no ignored file: one a hook made
                     // would be lost unshown.
-                    for path in &now.token.ignored {
+                    for path in &now_token.ignored {
                         if !token.ignored.contains(path) {
                             changes.push(format!("ignored {path} appeared"));
                         }
                     }
                     let trees = [kept.work_tree.as_str(), kept.index_tree.as_str()];
                     for (tree, what) in [
-                        (&now.token.work_tree, "files"),
-                        (&now.token.index_tree, "the index"),
+                        (&now_token.work_tree, "files"),
+                        (&now_token.index_tree, "the index"),
                     ] {
                         let ok = inspect::covered(tools, &self.path, tree, &trees)
                             .map_err(|e| failed(StepError::failed(e), &snapshot))?;

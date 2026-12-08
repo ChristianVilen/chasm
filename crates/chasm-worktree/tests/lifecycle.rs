@@ -363,6 +363,26 @@ fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
 }
 
 #[test]
+fn a_conflicted_worktree_is_inspected_without_a_token() {
+    let sb = Sandbox::new("");
+    let wt = sb.created("work");
+    fs::write(wt.join("README"), "theirs\n").unwrap();
+    sb.git(&wt, &["commit", "-q", "-am", "theirs"]);
+    fs::write(sb.root.join("README"), "ours\n").unwrap();
+    sb.git(&sb.root, &["commit", "-q", "-am", "ours"]);
+    let merged = std::process::Command::new("git")
+        .current_dir(&wt)
+        .args(["merge", "-q", "main"])
+        .output()
+        .unwrap();
+    assert!(!merged.status.success(), "the merge conflicts");
+
+    let found = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert_eq!(found.conflicted, ["README"]);
+    assert!(found.token.is_none(), "a snapshot can't keep conflicts");
+}
+
+#[test]
 fn inspection_finds_what_removal_would_lose() {
     let sb = Sandbox::new("");
     let remote = sb.base().join("remote.git");
@@ -397,7 +417,10 @@ fn inspection_finds_what_removal_would_lose() {
     assert_eq!(dirty.ignored, ["debug.log"]);
     assert_eq!(dirty.unpushed_count, 1);
     assert_eq!(dirty.unpushed[0].subject, "unpushed work");
-    assert_ne!(dirty.token.work_tree, clean.token.work_tree);
+    assert_ne!(
+        dirty.token.as_ref().unwrap().work_tree,
+        clean.token.as_ref().unwrap().work_tree
+    );
     // The worktree's own index is untouched.
     assert_eq!(sb.git(&wt, &["diff", "--cached", "--name-only"]), "");
 
@@ -449,10 +472,21 @@ fn commits_another_branch_has_are_not_lost() {
     sb.git(&wt, &["tag", "-d", "v1"]);
     let alone = inspect::inspect(&sb.tools, &project, &wt).unwrap();
     assert_eq!(
-        kept.token.changes(&alone.token),
+        kept.token
+            .as_ref()
+            .unwrap()
+            .changes(alone.token.as_ref().unwrap()),
         ["a commit is no longer on another branch, a tag or a remote"]
     );
-    assert!(alone.token.changes(&kept.token).is_empty(), "fewer is fine");
+    assert!(
+        alone
+            .token
+            .as_ref()
+            .unwrap()
+            .changes(kept.token.as_ref().unwrap())
+            .is_empty(),
+        "fewer is fine"
+    );
 
     // Detached, only the branches count.
     sb.git(&wt, &["checkout", "-q", "--detach"]);
@@ -544,11 +578,20 @@ fn a_process_working_inside_is_found_and_changes_the_token() {
             .any(|p| p.pid == pid && p.name == "sleep")
     );
     assert_eq!(
-        before.token.changes(&after.token),
+        before
+            .token
+            .as_ref()
+            .unwrap()
+            .changes(after.token.as_ref().unwrap()),
         [format!("process {pid} started in it")]
     );
     assert!(
-        after.token.changes(&before.token).is_empty(),
+        after
+            .token
+            .as_ref()
+            .unwrap()
+            .changes(before.token.as_ref().unwrap())
+            .is_empty(),
         "one that went is no change"
     );
 }
@@ -590,7 +633,7 @@ fn a_snapshot_restores_staged_unstaged_untracked_and_unpushed_work() {
     let status_before = sb.git(&wt, &["status", "--porcelain"]);
 
     let found = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    let removed = sb.remove(&wt, &found.token, true).unwrap();
+    let removed = sb.remove(&wt, found.token.as_ref().unwrap(), true).unwrap();
     assert!(!wt.exists());
     assert_eq!(
         removed.branch,
@@ -678,7 +721,7 @@ fn removal_stops_for_a_file_written_after_the_inspection() {
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
     // Written again: the same path is still just "modified".
     fs::write(wt.join("README"), "dirtier\n").unwrap();
-    match sb.remove(&wt, &shown.token, false) {
+    match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
         Err(RemoveError::Changed {
             changes,
             inspection,
@@ -694,12 +737,14 @@ fn removal_stops_for_a_file_written_after_the_inspection() {
     assert!(snapshot::list(&sb.tools, &sb.root).unwrap().is_empty());
 
     fs::write(wt.join("later.txt"), "new\n").unwrap();
-    match sb.remove(&wt, &shown.token, false) {
+    match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
         Err(RemoveError::Changed { changes, .. }) => assert_eq!(changes, ["files changed"]),
         other => panic!("{other:?}"),
     }
     let fresh = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    let removed = sb.remove(&wt, &fresh.token, false).unwrap();
+    let removed = sb
+        .remove(&wt, fresh.token.as_ref().unwrap(), false)
+        .unwrap();
     assert_eq!(removed.branch, BranchOutcome::Kept);
     assert!(!wt.exists());
     assert_eq!(sb.git(&sb.root, &["branch", "--list", "raced"]), "raced");
@@ -720,7 +765,9 @@ fn pre_remove_runs_and_new_work_it_leaves_stops_the_removal() {
 
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
     assert_eq!(shown.ignored, ["node_modules/"]);
-    let removed = sb.remove(&wt, &shown.token, false).unwrap();
+    let removed = sb
+        .remove(&wt, shown.token.as_ref().unwrap(), false)
+        .unwrap();
     assert!(!wt.exists(), "deleting ignored files in the hook is fine");
     assert!(
         sb.record()
@@ -741,7 +788,7 @@ fn pre_remove_runs_and_new_work_it_leaves_stops_the_removal() {
     let wt = sb.created("hooked2");
     fs::write(wt.join("write-me"), "").unwrap();
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    match sb.remove(&wt, &shown.token, true) {
+    match sb.remove(&wt, shown.token.as_ref().unwrap(), true) {
         Err(RemoveError::Changed {
             changes, snapshot, ..
         }) => {
@@ -763,7 +810,7 @@ fn a_failing_pre_remove_hook_keeps_a_snapshot_only_of_what_it_changed() {
     let wt = sb.created("failing");
     fs::write(wt.join("README"), "dirty\n").unwrap();
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    match sb.remove(&wt, &shown.token, false) {
+    match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
         Err(RemoveError::Failed { snapshot, .. }) => assert!(snapshot.is_none()),
         other => panic!("{other:?}"),
     }
@@ -772,7 +819,7 @@ fn a_failing_pre_remove_hook_keeps_a_snapshot_only_of_what_it_changed() {
 
     fs::write(wt.join("edit-me"), "").unwrap();
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    match sb.remove(&wt, &shown.token, false) {
+    match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
         Err(RemoveError::Failed { snapshot, .. }) => assert!(snapshot.is_some()),
         other => panic!("{other:?}"),
     }
@@ -784,7 +831,7 @@ fn a_failing_pre_remove_hook_keeps_a_snapshot_only_of_what_it_changed() {
     let sb = Sandbox::new("pre_remove:\n  - git switch -q -c renamed\n  - exit 3\n");
     let wt = sb.created("switching");
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    match sb.remove(&wt, &shown.token, false) {
+    match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
         Err(RemoveError::Failed { snapshot, .. }) => assert!(snapshot.is_some()),
         other => panic!("{other:?}"),
     }
@@ -806,7 +853,7 @@ fn a_locked_worktree_is_refused_before_its_hooks_run() {
         ],
     );
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    match sb.remove(&wt, &shown.token, false) {
+    match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
         Err(RemoveError::Failed {
             step: 0,
             error,
@@ -825,7 +872,7 @@ fn a_process_started_during_pre_remove_stops_the_removal() {
     let sb = Sandbox::new("pre_remove:\n  - sleep 30 >/dev/null 2>&1 & echo $! > ../daemon.pid\n");
     let wt = sb.created("spawner");
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    let result = sb.remove(&wt, &shown.token, false);
+    let result = sb.remove(&wt, shown.token.as_ref().unwrap(), false);
     let pid: i32 = fs::read_to_string(wt.parent().unwrap().join("daemon.pid"))
         .unwrap()
         .trim()
@@ -906,7 +953,9 @@ fn a_worktree_named_unlike_a_ref_is_snapshotted_under_a_safe_name() {
         ],
     );
     let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
-    let removed = sb.remove(&wt, &shown.token, false).unwrap();
+    let removed = sb
+        .remove(&wt, shown.token.as_ref().unwrap(), false)
+        .unwrap();
     assert!(
         removed
             .snapshot

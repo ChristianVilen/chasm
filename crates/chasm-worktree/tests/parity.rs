@@ -546,7 +546,12 @@ impl Side {
             on_spawn: &mut |_| {},
         };
         let removed = plan
-            .run(&found.token, 1_796_563_845_000, &mut ctx, &mut |_| {})
+            .run(
+                found.token.as_ref().unwrap(),
+                1_796_563_845_000,
+                &mut ctx,
+                &mut |_| {},
+            )
             .map_err(|e| format!("{e:?}"))?;
         assert_eq!(removed.config_error, None);
         assert!(

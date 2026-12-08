@@ -161,6 +161,9 @@ impl RemoveWorktree {
         let Stage::Review { inspection, .. } = &self.stage else {
             return;
         };
+        let Some(token) = inspection.token.clone() else {
+            return;
+        };
         if inspection.locked.is_some()
             || (!inspection.processes.is_empty() && !self.allow_processes)
             || !self.stopping.is_empty()
@@ -176,7 +179,7 @@ impl RemoveWorktree {
         }
         let action = Action::RemoveWorktree {
             worktree: self.worktree.clone(),
-            token: inspection.token.clone(),
+            token,
             delete_branch: self.delete_branch,
             allow_processes: self.allow_processes,
         };
@@ -320,14 +323,18 @@ impl RemoveWorktree {
         };
         let mut rows = Vec::new();
         for a in &inspection.agents {
-            match a.state {
-                WorktreeAgentState::Working {} => {
-                    rows.push((agent(&a.session), "agent, mid-turn".into()))
-                }
-                WorktreeAgentState::Waiting {} => {
-                    rows.push((agent(&a.session), "agent, waiting for you".into()))
-                }
-                WorktreeAgentState::Idle {} => {}
+            let mut what = match a.state {
+                WorktreeAgentState::Working {} => vec!["agent, mid-turn".to_owned()],
+                WorktreeAgentState::Waiting {} => vec!["agent, waiting for you".to_owned()],
+                WorktreeAgentState::Idle {} if a.queued > 0 => vec!["agent".to_owned()],
+                WorktreeAgentState::Idle {} => Vec::new(),
+            };
+            if a.queued > 0 {
+                let queued = plural(a.queued as usize, "queued prompt", "queued prompts");
+                what.push(format!("{queued} dropped"));
+            }
+            if !what.is_empty() {
+                rows.push((agent(&a.session), what.join(" · ")));
             }
             for task in &a.tasks {
                 rows.push((task.clone(), "started by an agent".into()));
@@ -418,7 +425,26 @@ impl RemoveWorktree {
                         style::fail(),
                     ));
                 }
-                c = c.child(loss(inspection, self.delete_branch));
+                if !inspection.conflicted.is_empty() {
+                    let mut rows: Vec<_> = (inspection.conflicted.iter().take(PATHS_SHOWN))
+                        .map(|path| line("U", style::fail(), path.clone(), "conflicted".into()))
+                        .collect();
+                    let more = inspection.conflicted.len().saturating_sub(PATHS_SHOWN);
+                    if more > 0 {
+                        let more = format!("and {more} more");
+                        rows.push(line("U", style::fail(), more, String::new()));
+                    }
+                    c = c.child(block(
+                        Icon::Warn,
+                        "Merge conflicts: resolve them first, as a snapshot can't keep them".into(),
+                        style::fail(),
+                        rows,
+                    ));
+                }
+                // "Nothing to lose" isn't said of a checkout with conflicts.
+                if inspection.conflicted.is_empty() || risky(inspection, self.delete_branch) {
+                    c = c.child(loss(inspection, self.delete_branch));
+                }
                 if !running.is_empty() {
                     c = c.child(block(
                         Icon::Warn,
@@ -941,7 +967,7 @@ impl Render for RemoveWorktree {
                 risky(inspection, self.delete_branch),
                 self.running(inspection).len(),
                 !inspection.processes.is_empty(),
-                inspection.locked.is_some(),
+                inspection.locked.is_some() || inspection.token.is_none(),
             )),
             _ => None,
         };
@@ -961,8 +987,8 @@ impl Render for RemoveWorktree {
             )
             .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
         );
-        if let Some((risky, running, outside, locked)) = review {
-            if risky || outside {
+        if let Some((risky, running, outside, unremovable)) = review {
+            if risky || outside || unremovable {
                 buttons = buttons.child(
                     button("remove-terminal", "", Look::Plain)
                         .child(icon(Icon::Terminal, style::icon::I13).text_color(style::muted()))
@@ -979,7 +1005,14 @@ impl Render for RemoveWorktree {
             } else {
                 "Remove".into()
             };
-            let blocked = locked || (outside && !self.allow_processes) || !self.stopping.is_empty();
+            let blocked =
+                unremovable || (outside && !self.allow_processes) || !self.stopping.is_empty();
+            if unremovable {
+                buttons = buttons.child(
+                    button("remove-again", "Check again", Look::Plain)
+                        .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
+                );
+            }
             buttons = buttons.child(
                 button("remove-confirm", label, Look::Danger)
                     .when(blocked, |b| b.opacity(0.45).cursor_default())

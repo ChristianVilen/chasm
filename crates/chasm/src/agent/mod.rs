@@ -1131,6 +1131,12 @@ fn remove(
     if let Some(why) = &inspection.locked {
         bail!("git has {name} locked, so it isn't removed: {why}");
     }
+    let Some(token) = inspection.token.clone() else {
+        bail!(
+            "{name} has merge conflicts ({}), which a snapshot can't keep; resolve them first",
+            inspection.conflicted.join(", ")
+        );
+    };
     let branch = match (&inspection.branch, delete_branch) {
         (Some(branch), false) => format!("branch {branch} is kept"),
         (Some(branch), true) => format!("branch {branch} is deleted too"),
@@ -1158,7 +1164,7 @@ fn remove(
     }
     let action = Action::RemoveWorktree {
         worktree,
-        token: inspection.token.clone(),
+        token,
         delete_branch,
         allow_processes,
     };
@@ -1193,10 +1199,15 @@ fn remove(
                 "not removed: it changed since it was checked: {}",
                 changes.join(", ")
             );
-            if let Some(inspection) = inspection {
-                print!("{}", review(&ctx.agents, &inspection, delete_branch).text);
+            match inspection {
+                Some(inspection) => {
+                    print!("{}", review(&ctx.agents, &inspection, delete_branch).text);
+                    if inspection.token.is_some() {
+                        println!("run it again to remove it as it is now");
+                    }
+                }
+                None => println!("run it again to remove it as it is now"),
             }
-            println!("run it again to remove it as it is now");
             Ok(false)
         }
         ActResult::Rejected { reason } => bail!("not removed: {}", rejection(&reason)),
@@ -1237,7 +1248,15 @@ fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection, delete_branch
         ));
     }
     let risky = !parts.is_empty();
+    if !i.conflicted.is_empty() {
+        let _ = writeln!(
+            text,
+            "merge conflicts, which a snapshot can't keep; resolve them to remove it: {}",
+            i.conflicted.join(", ")
+        );
+    }
     match risky {
+        false if !i.conflicted.is_empty() => {}
         false => {
             let _ = writeln!(
                 text,
@@ -1289,6 +1308,10 @@ fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection, delete_branch
             }
             chasm_protocol::WorktreeAgentState::Idle {} => {}
         }
+        if a.queued > 0 {
+            let queued = plural(a.queued as usize, "queued prompt", "queued prompts");
+            running.push(format!("{name} ({queued}, dropped)"));
+        }
         for task in &a.tasks {
             running.push(format!("{task} (started by an agent)"));
         }
@@ -1304,7 +1327,11 @@ fn review(agents: &Agents, i: &chasm_protocol::WorktreeInspection, delete_branch
     let idle: Vec<String> = i
         .agents
         .iter()
-        .filter(|a| a.state == chasm_protocol::WorktreeAgentState::Idle {} && a.tasks.is_empty())
+        .filter(|a| {
+            a.state == chasm_protocol::WorktreeAgentState::Idle {}
+                && a.tasks.is_empty()
+                && a.queued == 0
+        })
         .map(|a| agents.name(a.session))
         .collect();
     if !idle.is_empty() {

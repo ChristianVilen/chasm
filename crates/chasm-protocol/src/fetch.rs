@@ -430,6 +430,10 @@ pub struct WorktreeInspection {
     /// `/`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored: Vec<String>,
+    /// Paths with merge conflicts, which a snapshot can't keep: it isn't
+    /// removed until they are resolved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicted: Vec<String>,
     /// Commits on HEAD that no remote-tracking branch, tag or other local
     /// branch has, newest first; at most a few, of `unpushed_count`. With
     /// a branch, only deleting it loses them.
@@ -454,8 +458,10 @@ pub struct WorktreeInspection {
     /// Some process couldn't be read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub processes_incomplete: bool,
-    /// Opaque; passed back in `RemoveWorktree`.
-    pub token: String,
+    /// Opaque; passed back in `RemoveWorktree`. None while it has merge
+    /// conflicts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 impl WorktreeInspection {
@@ -528,6 +534,12 @@ pub struct WorktreeAgent {
     /// Its background tasks still running, by description.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<String>,
+    /// Prompts queued for it, which removing it drops.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub queued: u32,
+    /// Its latest turn has output the user hasn't seen.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unseen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -544,8 +556,8 @@ pub enum WorktreeAgentState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeTerminal {
     pub terminal: TerminalId,
-    /// What runs in it besides its shell, by process name; empty for an
-    /// idle shell.
+    /// What its run has running besides its shell, wherever it works, by
+    /// process name; empty for an idle shell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<String>,
 }

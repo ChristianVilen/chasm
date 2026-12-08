@@ -171,13 +171,17 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
                 None => return Ok(false),
             };
             eprintln!("{}", serde_json::to_string_pretty(&inspection)?);
+            let Some(token) = inspection.token else {
+                eprintln!("chasm: not removed; resolve its merge conflicts first");
+                return Ok(false);
+            };
             if !yes {
                 eprintln!("chasm: not removed; run again with --yes to remove it");
                 return Ok(false);
             }
             let action = Action::RemoveWorktree {
                 worktree,
-                token: inspection.token,
+                token,
                 delete_branch,
                 allow_processes,
             };

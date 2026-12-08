@@ -16,15 +16,17 @@
 //! An inspection's processes are split by run identity
 //! ([`chasm_run::procs::run_members`]): those of the current runs of the
 //! worktree's agents and terminals are theirs, shown with them and
-//! stopped with them; the rest are left running and listed apart. The
+//! stopped with them; the rest are left running and listed apart. A
+//! terminal's commands are every member of its run but the shell,
+//! wherever they work. The
 //! token a client passes back is [`RemoveToken`]: the git token with only
 //! those other processes, and the agents and terminals shown. So a
 //! process of chasm's left after they are stopped is new to the check
 //! that follows, and stops the removal.
 //!
 //! Before stopping anything, the removal compares the worktree's agents
-//! and terminals with the token: one that appeared, or an agent that got
-//! busy, asks again. Files aren't compared then: an agent mid-turn writes
+//! and terminals with the token: one that appeared, an agent that got
+//! busy or had a prompt queued, asks again. Files aren't compared then: an agent mid-turn writes
 //! them until it is stopped, and the check after it compares them.
 
 use std::collections::HashMap;
@@ -148,11 +150,23 @@ pub(crate) struct RemoveToken {
     /// With only the processes that aren't the worktree's agents' or
     /// terminals'.
     pub git: Token,
-    /// The agents shown, whether each was busy, and its running tasks.
-    pub agents: Vec<(SessionId, bool, Vec<String>)>,
+    /// The agents shown, as each was.
+    pub agents: Vec<ShownAgent>,
     /// The terminals shown, and the commands running in each, by pid and
     /// start time.
     pub terminals: Vec<(TerminalId, Vec<(i32, u64)>)>,
+}
+
+/// An agent as an inspection showed it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ShownAgent {
+    pub session: SessionId,
+    /// Mid-turn or waiting on a request.
+    pub busy: bool,
+    /// Its running tasks.
+    pub tasks: Vec<String>,
+    /// The actions that queued its queued prompts.
+    pub queued: Vec<String>,
 }
 
 impl RemoveToken {
@@ -275,17 +289,28 @@ fn owners(shared: &Shared, inv: &Inventory) -> HashMap<i32, Owner> {
 }
 
 /// `found` as the remove dialog shows it, with its agents and terminals
-/// and the token to remove it by.
+/// and the token to remove it by: none while it has merge conflicts.
 pub(crate) fn inspection(shared: &Shared, found: Inspection) -> Result<WorktreeInspection, String> {
     let inv = shared
         .with_db(|db| inventory(db, &found.path))
         .map_err(|e| e.to_string())?;
     let owners = owners(shared, &inv);
     let mut agents = Vec::new();
+    // Each agent's queued prompts, by the action that queued them.
+    let mut queues = Vec::new();
     for agent in inv.agents.iter().filter(|a| !a.settled) {
+        let id = agent.session.to_string();
         let live = shared
             .engine()
-            .live(&agent.session.to_string())
+            .live(&id)
+            .map_err(|e| format!("cannot read agent {}: {e}", agent.session))?;
+        let (queued, seen) = shared
+            .with_db(|db| {
+                Ok::<_, rusqlite::Error>((
+                    crate::command::queued_actions(db, &id)?,
+                    crate::command::seen(db, &id)?,
+                ))
+            })
             .map_err(|e| format!("cannot read agent {}: {e}", agent.session))?;
         let state = if !live.open_requests.is_empty() {
             WorktreeAgentState::Waiting {}
@@ -304,7 +329,10 @@ pub(crate) fn inspection(shared: &Shared, found: Inspection) -> Result<WorktreeI
             session: agent.session,
             state,
             tasks,
+            queued: queued.len() as u32,
+            unseen: crate::publish::unseen(live.last_turn, seen),
         });
+        queues.push(queued);
     }
     let mut terminals: Vec<WorktreeTerminal> = inv
         .terminals
@@ -315,38 +343,57 @@ pub(crate) fn inspection(shared: &Shared, found: Inspection) -> Result<WorktreeI
             running: Vec::new(),
         })
         .collect();
-    let mut others = Vec::new();
+    // What a terminal's run has running besides its shell, wherever it
+    // works: `ssh host` or `cd /tmp && vim` is busy too.
     let mut commands: HashMap<TerminalId, Vec<(i32, u64)>> = HashMap::new();
-    for process in &found.processes {
-        match owners.get(&process.pid) {
-            Some(Owner::Agent) | Some(Owner::Terminal(_, true)) => {}
-            Some(Owner::Terminal(id, false)) => {
-                if let Some(t) = terminals.iter_mut().find(|t| t.terminal == *id) {
-                    commands
-                        .entry(*id)
-                        .or_default()
-                        .push((process.pid, process.start_us));
-                    if !t.running.contains(&process.name) {
-                        t.running.push(process.name.clone());
-                    }
-                }
-            }
-            None => others.push(process.clone()),
+    let mut members: Vec<(i32, TerminalId)> = owners
+        .iter()
+        .filter_map(|(pid, owner)| match owner {
+            Owner::Terminal(id, false) => Some((*pid, *id)),
+            _ => None,
+        })
+        .collect();
+    members.sort_unstable();
+    for (pid, id) in members {
+        let Some(t) = terminals.iter_mut().find(|t| t.terminal == id) else {
+            continue;
+        };
+        let Some(process) = chasm_worktree::procs::read(pid) else {
+            continue;
+        };
+        commands
+            .entry(id)
+            .or_default()
+            .push((process.pid, process.start_us));
+        if !t.running.contains(&process.name) {
+            t.running.push(process.name);
         }
     }
-    let mut git = found.token.clone();
-    git.processes = others.iter().map(|p| (p.pid, p.start_us)).collect();
-    let token = RemoveToken {
-        git,
-        agents: agents
-            .iter()
-            .map(|a| (a.session, busy(a.state), a.tasks.clone()))
-            .collect(),
-        terminals: terminals
-            .iter()
-            .map(|t| (t.terminal, commands.remove(&t.terminal).unwrap_or_default()))
-            .collect(),
-    };
+    let others: Vec<_> = (found.processes.iter())
+        .filter(|p| !owners.contains_key(&p.pid))
+        .cloned()
+        .collect();
+    let token = found.token.clone().map(|mut git| {
+        git.processes = others.iter().map(|p| (p.pid, p.start_us)).collect();
+        RemoveToken {
+            git,
+            agents: agents
+                .iter()
+                .zip(queues)
+                .map(|(a, queued)| ShownAgent {
+                    session: a.session,
+                    busy: busy(a.state),
+                    tasks: a.tasks.clone(),
+                    queued,
+                })
+                .collect(),
+            terminals: terminals
+                .iter()
+                .map(|t| (t.terminal, commands.remove(&t.terminal).unwrap_or_default()))
+                .collect(),
+        }
+        .encode()
+    });
     Ok(WorktreeInspection {
         path: found.path.to_string_lossy().into_owned(),
         branch: found.branch,
@@ -356,6 +403,7 @@ pub(crate) fn inspection(shared: &Shared, found: Inspection) -> Result<WorktreeI
         changed: found.changed,
         untracked: found.untracked,
         ignored: found.ignored,
+        conflicted: found.conflicted,
         unpushed: found
             .unpushed
             .into_iter()
@@ -383,7 +431,7 @@ pub(crate) fn inspection(shared: &Shared, found: Inspection) -> Result<WorktreeI
         terminals,
         processes: processes(shared, &others),
         processes_incomplete: !found.processes_complete,
-        token: token.encode(),
+        token,
     })
 }
 
@@ -692,12 +740,15 @@ pub(crate) fn changes_before_stop(
     if now.head.is_none() {
         return Err("it has no commit yet, so it couldn't be restored".into());
     }
-    let now_token = RemoveToken::decode(&now.token)?;
+    let Some(now_token) = &now.token else {
+        return Ok(vec![chasm_worktree::remove::CONFLICTED.to_owned()]);
+    };
+    let now_token = RemoveToken::decode(now_token)?;
     let mut changes = Vec::new();
     let at_work = now_token
         .agents
         .iter()
-        .any(|(_, busy, tasks)| *busy || !tasks.is_empty())
+        .any(|a| a.busy || !a.tasks.is_empty())
         || now_token
             .terminals
             .iter()
@@ -708,15 +759,19 @@ pub(crate) fn changes_before_stop(
         git.processes = shown.git.processes.clone();
         changes.extend(shown.git.changes(&git));
     }
-    for (session, busy, tasks) in &now_token.agents {
-        match shown.agents.iter().find(|(s, ..)| s == session) {
+    for agent in &now_token.agents {
+        match shown.agents.iter().find(|s| s.session == agent.session) {
             None => changes.push("an agent started in it".to_owned()),
-            Some((_, was, shown_tasks)) => {
-                if *busy && !was {
+            Some(was) => {
+                if agent.busy && !was.busy {
                     changes.push("an agent got busy".to_owned());
                 }
-                if tasks.iter().any(|t| !shown_tasks.contains(t)) {
+                if agent.tasks.iter().any(|t| !was.tasks.contains(t)) {
                     changes.push("an agent started a task".to_owned());
+                }
+                // Settling it would drop the prompt.
+                if agent.queued.iter().any(|q| !was.queued.contains(q)) {
+                    changes.push("a prompt was queued for an agent".to_owned());
                 }
             }
         }

@@ -399,7 +399,7 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
     assert_eq!(
         app.act(Action::RemoveWorktree {
             worktree: fx.worktree("fail-a"),
-            token: shown.token,
+            token: shown.token.unwrap(),
             delete_branch: false,
             allow_processes: false,
         }),
@@ -738,7 +738,7 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
         let shown = inspect(&mut app, worktree.clone());
         let action = Action::RemoveWorktree {
             worktree: worktree.clone(),
-            token: shown.token,
+            token: shown.token.unwrap(),
             delete_branch: false,
             allow_processes: false,
         };
@@ -772,7 +772,7 @@ fn a_restart_mid_removal_forgets_it_so_it_is_inspected_again() {
     let shown = inspect(&mut app, worktree.clone());
     let removed = app.act(Action::RemoveWorktree {
         worktree,
-        token: shown.token,
+        token: shown.token.unwrap(),
         delete_branch: false,
         allow_processes: false,
     });
@@ -818,7 +818,7 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
         allow_processes: false,
     };
     // The stale removal answers with a new inspection to confirm instead.
-    let shown = match app.act(remove(shown.token.clone())) {
+    let shown = match app.act(remove(shown.token.clone().unwrap())) {
         ActResult::Rejected {
             reason:
                 Rejection::WorktreeChanged {
@@ -837,7 +837,7 @@ fn removal_checks_the_inspection_snapshots_and_restores() {
     assert!(wt.join("late.txt").exists());
 
     let id = chasm_client::new_action_id();
-    let removed = app.act_as(id, remove(shown.token));
+    let removed = app.act_as(id, remove(shown.token.unwrap()));
     let ActResult::Done {
         created:
             Some(Created::Removed {
@@ -1148,7 +1148,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         delete_branch: false,
         allow_processes: false,
     };
-    let (changes, shown) = changed(app.act(remove(shown.token)));
+    let (changes, shown) = changed(app.act(remove(shown.token.unwrap())));
     assert_eq!(changes, ["a terminal opened in it"]);
     assert!(!settled(&fx, session), "nothing was stopped");
     assert_eq!(shown.terminals.len(), 1);
@@ -1160,7 +1160,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
     );
 
     let id = chasm_client::new_action_id();
-    app.client.act_with_id(id, remove(shown.token));
+    app.client.act_with_id(id, remove(shown.token.unwrap()));
     let hook = wait_for_pid(
         "the pre_remove hook to hold the removal",
         &fx.dir.join("remove.pid"),
@@ -1321,14 +1321,153 @@ fn processes_chasm_did_not_start_are_left_running_only_when_allowed() {
         delete_branch: false,
         allow_processes,
     };
-    let (changes, shown) = changed(app.act(remove(shown.token, false)));
+    let (changes, shown) = changed(app.act(remove(shown.token.unwrap(), false)));
     assert_eq!(changes, ["processes chasm didn't start are running in it"]);
     assert!(wt.exists());
-    removed(&app.act(remove(shown.token, true)));
+    removed(&app.act(remove(shown.token.unwrap(), true)));
     assert!(!wt.exists());
     assert!(alive(pid), "left running");
     // SAFETY: the sleep this test started.
     unsafe { libc::kill(pid, libc::SIGKILL) };
+}
+
+#[test]
+fn a_prompt_queued_after_the_inspection_asks_again() {
+    let script = mid_turn();
+    let fx = Fixture::with_scripts(30_000, &[&script]);
+    let mut app = App::new(&fx.live);
+    let made = app.act(Action::CreateWorktree {
+        project: fx.project.clone(),
+        name: "queued".into(),
+        base: None,
+        pr: None,
+        prompt: Some("one".into()),
+        agent: true,
+        harness: chasm_model::Harness::Claude,
+        from: None,
+    });
+    let (path, session) = created(&made);
+    let session = session.expect("an agent");
+    let worktree = fx.worktree("queued");
+    let mut shown = inspect(&mut app, worktree.clone());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !matches!(
+        shown.agents.first().map(|a| a.state),
+        Some(WorktreeAgentState::Working {})
+    ) {
+        assert!(Instant::now() < deadline, "the agent never worked");
+        std::thread::sleep(Duration::from_millis(100));
+        shown = inspect(&mut app, worktree.clone());
+    }
+    let queue = |app: &mut App, text: &str| {
+        let id = chasm_client::new_action_id();
+        done(&app.act_as(
+            id,
+            Action::Send {
+                session,
+                text: text.into(),
+                attachments: Vec::new(),
+                mode: SendMode::Queue,
+                consumes_draft_rev: None,
+                from: None,
+            },
+        ));
+        id
+    };
+    let two = queue(&mut app, "two");
+    let shown = inspect(&mut app, worktree.clone());
+    assert_eq!(shown.agents[0].queued, 1);
+    // Another prompt in its place is no less new.
+    done(&app.act(Action::RemoveQueued {
+        session,
+        prompt: two,
+    }));
+    queue(&mut app, "three");
+    let (changes, now) = changed(app.act(Action::RemoveWorktree {
+        worktree: worktree.clone(),
+        token: shown.token.unwrap(),
+        delete_branch: false,
+        allow_processes: false,
+    }));
+    assert_eq!(changes, ["a prompt was queued for an agent"]);
+    assert_eq!(now.agents[0].queued, 1);
+    assert!(!settled(&fx, session), "nothing was stopped");
+    assert!(Path::new(&path).exists());
+}
+
+#[test]
+fn a_terminals_command_counts_wherever_it_works() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("away", false)));
+    let wt = fx.path("away");
+    let worktree = fx.worktree("away");
+    let popup = match app.act(Action::RunPopup {
+        worktree: worktree.clone(),
+        command: "cd /tmp && sleep 60; true".into(),
+        cwd: wt.to_str().unwrap().into(),
+        env: Vec::new(),
+    }) {
+        ActResult::Done {
+            created: Some(Created::Terminal { terminal }),
+            ..
+        } => terminal,
+        other => panic!("{other:?}"),
+    };
+    let mut shown = inspect(&mut app, worktree.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !shown
+        .terminals
+        .iter()
+        .any(|t| t.terminal == popup && t.running.iter().any(|r| r == "sleep"))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the sleep in /tmp isn't the terminal's: {shown:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        shown = inspect(&mut app, worktree.clone());
+    }
+    assert_eq!(shown.processes, [], "{shown:?}");
+    removed(&app.act(Action::RemoveWorktree {
+        worktree,
+        token: shown.token.unwrap(),
+        delete_branch: false,
+        allow_processes: false,
+    }));
+    assert!(!wt.exists());
+}
+
+#[test]
+fn a_conflicted_worktree_is_shown_but_not_removed() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("conflict", false)));
+    let wt = fx.path("conflict");
+    fs::write(wt.join("README"), "theirs\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "theirs"]);
+    fs::write(fx.root.join("README"), "ours\n").unwrap();
+    git(&fx.root, &["commit", "-q", "-am", "ours"]);
+    let before = inspect(&mut app, fx.worktree("conflict"));
+    let merge = Command::new("git")
+        .current_dir(&wt)
+        .args(["merge", "-q", "main"])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let shown = inspect(&mut app, fx.worktree("conflict"));
+    assert_eq!(shown.conflicted, ["README"]);
+    assert_eq!(shown.token, None);
+    // A token from before the conflict asks again, showing it.
+    let (changes, now) = changed(app.act(Action::RemoveWorktree {
+        worktree: fx.worktree("conflict"),
+        token: before.token.unwrap(),
+        delete_branch: false,
+        allow_processes: false,
+    }));
+    assert_eq!(changes, ["it has merge conflicts"]);
+    assert_eq!(now.conflicted, ["README"]);
+    assert!(wt.exists());
 }
 
 #[test]
@@ -1361,7 +1500,7 @@ fn a_locked_worktree_fails_before_its_terminals_are_closed() {
     assert_eq!(shown.locked.as_deref(), Some("on a stick"));
     let failed = failure(app.act(Action::RemoveWorktree {
         worktree,
-        token: shown.token,
+        token: shown.token.unwrap(),
         delete_branch: false,
         allow_processes: false,
     }));
@@ -1487,7 +1626,7 @@ fn removal_waits_for_a_rewind_putting_files_back() {
         allow_processes: false,
     };
     assert_eq!(
-        app.act(remove(shown.token)),
+        app.act(remove(shown.token.unwrap())),
         ActResult::Rejected {
             reason: Rejection::WorktreeBusy {}
         }
@@ -1499,5 +1638,5 @@ fn removal_waits_for_a_rewind_putting_files_back() {
         .execute("DELETE FROM rewind_files", [])
         .unwrap();
     let shown = inspect(&mut app, fx.worktree("rewound"));
-    removed(&app.act(remove(shown.token)));
+    removed(&app.act(remove(shown.token.unwrap())));
 }

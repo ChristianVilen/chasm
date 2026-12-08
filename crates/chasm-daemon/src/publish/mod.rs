@@ -255,9 +255,7 @@ impl SessionFacts {
         if let SessionStatus::Ended { lost, .. } = &mut self.status {
             *lost = self.causes.iter().any(Cause::is_run_lost);
         }
-        self.unseen = live
-            .last_turn
-            .is_some_and(|last| control.seen.is_none_or(|seen| last > seen));
+        self.unseen = unseen(live.last_turn, control.seen);
         if let (Some(seen), Some(end)) = (control.seen, &live.last_turn_end)
             && end.turn <= seen
         {
@@ -442,6 +440,12 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
         }
     }
     causes
+}
+
+/// Whether the session's latest turn, `last`, is after the latest the
+/// user has seen.
+pub(crate) fn unseen(last: Option<chasm_model::TurnId>, seen: Option<chasm_model::TurnId>) -> bool {
+    last.is_some_and(|last| seen.is_none_or(|seen| last > seen))
 }
 
 /// The legacy attention of `causes`: the first that isn't a rate limit.
