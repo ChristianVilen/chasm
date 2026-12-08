@@ -37,6 +37,14 @@ pub fn system_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// Microseconds since the epoch on the system clock, for revisions that must
+/// rise across restarts.
+pub fn system_us() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64)
+}
+
 fn demo_ms() -> Option<i64> {
     static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     static LAST: Mutex<Option<(Instant, Option<i64>)>> = Mutex::new(None);

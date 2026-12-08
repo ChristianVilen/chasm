@@ -47,9 +47,7 @@ struct Watch {
 
 impl Default for Watches {
     fn default() -> Self {
-        let start = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(1, |d| d.as_millis() as u64);
+        let start = (chasm_core::clock::system_ms() as u64).max(1);
         Self {
             state: Mutex::new(State {
                 clock: start,

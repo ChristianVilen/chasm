@@ -186,9 +186,7 @@ pub struct SessionPub {
 
 impl SessionPub {
     pub fn new(session: SessionId, epoch: u64) -> Self {
-        let base = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_micros() as u64);
+        let base = chasm_core::clock::system_us();
         Self {
             session,
             epoch,
@@ -508,9 +506,7 @@ impl SessionPub {
         let Some(tails) = self.paused.take() else {
             return;
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_micros() as u64);
+        let now = chasm_core::clock::system_us();
         self.base = now.max(self.rev + 1);
         self.rev = self.base;
         if let Err(e) = self.counts(items) {
