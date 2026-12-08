@@ -745,17 +745,22 @@ fn follow(
     recover_run(shared, session, run, dir);
 }
 
-/// Handles a run whose lock is free: decides how it ended, settles its
-/// pending rows as dead and seals it. A run already recorded with nothing
-/// pending is not read again.
 /// Why a run whose shim never recorded a child failed, when nothing more
 /// is known.
 const NEVER_STARTED: &str = "the shim never started the child";
 
+/// Handles a run whose lock is free: decides how it ended, settles its
+/// pending rows as dead and removes its shim's stale socket. A run already
+/// recorded with nothing pending is not read again.
 fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &SessionLock) {
     let result = (|| -> Result<RunStatus, String> {
         fn err(name: &str) -> impl Fn(io::Error) -> String + '_ {
             move |e| format!("cannot read {name}: {e}")
+        }
+        // A shim killed outright leaves its socket. The run's lock, held
+        // here, is what a shim takes before it binds.
+        if let Ok(socket) = shared.paths.shim_socket_path(session, run) {
+            let _ = fs::remove_file(socket);
         }
         let (ended, pending) = {
             let db = shared.db();
@@ -834,11 +839,6 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
         }
         // The sink reads the end recorded.
         live::finish(shared, &key, dir, end, None)?;
-        // A shim killed outright leaves its socket. The run's lock, held
-        // here, is what a shim takes before it binds.
-        if let Ok(socket) = shared.paths.shim_socket_path(session, run) {
-            let _ = fs::remove_file(socket);
-        }
         Ok(RunStatus {
             signaled,
             spool_broken_at,
