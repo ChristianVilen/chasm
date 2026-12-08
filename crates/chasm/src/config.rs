@@ -52,7 +52,14 @@ pub fn run(paths: &ChannelPaths, cmd: ConfigCmd) -> Result<bool> {
             println!("{}", file.path.display());
             Ok(true)
         }
-        ConfigCmd::Check => Ok(check(&file.path, &file.load(paths))),
+        ConfigCmd::Check => {
+            let parsed = file.load(paths);
+            let ok = check(&file.path, &parsed);
+            if let Some(config) = &parsed.config {
+                owners(paths, config);
+            }
+            Ok(ok)
+        }
         ConfigCmd::Show => show(paths, &file),
         ConfigCmd::Edit => {
             edit(&file.path)?;
@@ -75,6 +82,16 @@ fn check(path: &Path, parsed: &Parsed) -> bool {
         }
     }
     !parsed.has_errors()
+}
+
+/// Warns of the channel's rows owned by a profile `config` doesn't have.
+fn owners(paths: &ChannelPaths, config: &chasm_config::Config) {
+    let db = paths.data_dir.join(chasm_daemon::db::DB_FILE);
+    if let Some(unknown) = chasm_daemon::ownership::unknown_at(&db, config)
+        && !unknown.is_empty()
+    {
+        println!("warning: {}", chasm_daemon::ownership::describe(&unknown));
+    }
 }
 
 fn show(paths: &ChannelPaths, file: &File) -> Result<bool> {

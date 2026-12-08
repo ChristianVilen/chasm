@@ -467,15 +467,16 @@ impl HarnessDriver for Codex {
     /// ([`fork_point`]). Codex itself checks that the thread has the turn.
     fn fork_check(
         &self,
-        shared: &Shared,
-        session: &str,
+        _shared: &Shared,
+        profile: &crate::profile::Profile,
+        _session: &str,
         native: &str,
         _at: ForkAt<'_>,
     ) -> Result<(), String> {
         if !self.valid_native_id(native) {
             return Err(format!("{native:?} is not a Codex thread ID"));
         }
-        let env = crate::profile::of_session_now(shared, session)?.harness_env();
+        let env = profile.harness_env();
         rollout(&env, native)
             .map(drop)
             .ok_or_else(|| format!("Codex has no rollout of thread {native}"))
@@ -497,7 +498,8 @@ impl HarnessDriver for Codex {
         native: &str,
         prompt: &Prompt<'_>,
     ) -> Result<Option<String>, String> {
-        self.fork_check(shared, session, native, ForkAt::Whole)?;
+        let profile = crate::profile::of_session_now(shared, session)?;
+        self.fork_check(shared, &profile, session, native, ForkAt::Whole)?;
         let id = rpc_id(prompt.intent);
         let (turn, joined) = turn_of(shared, session, prompt.run, &id)
             .map_err(|e| format!("cannot read run {}: {e}", prompt.run))?

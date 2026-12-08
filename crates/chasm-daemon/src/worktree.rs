@@ -466,10 +466,11 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
                 Joined::No => {}
             }
             match planned {
-                Ok(Planned::Op(op)) => admit(shared, &running, *op),
+                Ok(Planned::Op(profile, op)) => admit(shared, &running, *op, &profile),
                 Ok(Planned::Reopen {
                     path,
                     working_dir,
+                    owner,
                     prompt,
                     from,
                     harness,
@@ -481,6 +482,7 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
                     Reopened {
                         path: &path,
                         working_dir: &working_dir,
+                        planned: &owner,
                         prompt: prompt.as_deref().map(|text| (text, from)),
                         harness,
                     },
@@ -666,16 +668,37 @@ fn plan_failure(message: impl Into<String>) -> ActResult {
 
 /// What an action that starts comes to.
 enum Planned {
-    Op(Box<Op>),
+    /// An operation planned in a profile, by ID.
+    Op(String, Box<Op>),
     /// A pull request's worktree is there already; an agent for `prompt`
     /// starts in `working_dir`.
     Reopen {
         path: PathBuf,
         working_dir: PathBuf,
+        owner: Box<Owner>,
         prompt: Option<String>,
         from: Option<SessionId>,
         harness: Harness,
     },
+}
+
+/// The project a reopened worktree is of, and the profile its plan was
+/// made in.
+struct Owner {
+    project: ProjectId,
+    profile: crate::profile::Profile,
+}
+
+/// Whether `project` is in profile `profile`.
+fn still_in(db: &Connection, project: &ProjectId, profile: &str) -> rusqlite::Result<bool> {
+    let id: Option<Option<String>> = db
+        .query_row(
+            "SELECT profile_id FROM projects WHERE project_id = ?1",
+            [&project.0],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(id.flatten().as_deref() == Some(profile))
 }
 
 /// Plans a new operation, or returns the action's result.
@@ -704,9 +727,10 @@ fn plan(
         ));
     };
     let fail = |message: String| store_rejection(shared, action_id, hash, plan_failure(message));
-    let tools = crate::profile::of_project(shared, project_id)
-        .and_then(|profile| tools_for(&profile))
-        .map_err(fail)?;
+    // One profile for the whole plan; admission checks the project is
+    // still in it.
+    let profile = crate::profile::of_project(shared, project_id).map_err(fail)?;
+    let tools = tools_for(&profile).map_err(fail)?;
     let mut request = Request::default();
     let plan = match action {
         Action::CreateWorktree {
@@ -722,12 +746,6 @@ fn plan(
             let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
             // Only a worktree with an agent needs its harness to start.
             if *agent || prompt.is_some() {
-                let profile = crate::profile::of_project(shared, project_id)
-                    .map_err(|reason| Rejection::HarnessUnavailable {
-                        harness: *harness,
-                        reason,
-                    })
-                    .map_err(|reason| store_rejection(shared, action_id, hash, rejected(reason)))?;
                 let driver = crate::harness::startable(*harness, &profile).map_err(|reason| {
                     store_rejection(shared, action_id, hash, rejected(Rejection::from(reason)))
                 })?;
@@ -766,6 +784,10 @@ fn plan(
                         return Ok(Planned::Reopen {
                             path,
                             working_dir,
+                            owner: Box::new(Owner {
+                                project: project_id.clone(),
+                                profile,
+                            }),
                             prompt: request.prompt,
                             from: request.from,
                             harness: *harness,
@@ -827,18 +849,21 @@ fn plan(
         }
         _ => unreachable!(),
     };
-    Ok(Planned::Op(Box::new(Op {
-        id: action_id,
-        kind,
-        project: project_id.clone(),
-        plan,
-        request,
-        action: action_id,
-        hash: hash.to_vec(),
-        from: 0,
-        started_ms: now_ms(),
-        session: None,
-    })))
+    Ok(Planned::Op(
+        profile.id,
+        Box::new(Op {
+            id: action_id,
+            kind,
+            project: project_id.clone(),
+            plan,
+            request,
+            action: action_id,
+            hash: hash.to_vec(),
+            from: 0,
+            started_ms: now_ms(),
+            session: None,
+        }),
+    ))
 }
 
 /// Whether an operation runs on the worktree at `dir`, one in it, or one
@@ -897,7 +922,12 @@ fn held(db: &Connection, path: &Path) -> rusqlite::Result<bool> {
 
 /// Records a planned operation as running, unless another run holds its
 /// worktree.
-fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Result<Op, ActResult> {
+fn admit(
+    shared: &Shared,
+    running: &HashMap<ActionId, Waiters>,
+    op: Op,
+    profile: &str,
+) -> Result<Op, ActResult> {
     let (action_id, hash, kind) = (op.id, op.hash.clone(), op.kind);
     let hash = hash.as_slice();
     let held =
@@ -919,6 +949,14 @@ fn admit(shared: &Shared, running: &HashMap<ActionId, Waiters>, op: Op) -> Resul
     // write between its copy of the files and its restore.
     if crate::rewind::stepping_in(&tx, op.path()).map_err(internal)? {
         let result = rejected(Rejection::WorktreeBusy {});
+        command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+        tx.commit().map_err(internal)?;
+        return Err(result);
+    }
+    // Planned in a profile the project moved out of since: its steps
+    // would run in another.
+    if !still_in(&tx, &op.project, profile).map_err(internal)? {
+        let result = plan_failure("the project moved to another profile; try again");
         command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
         tx.commit().map_err(internal)?;
         return Err(result);
@@ -1978,6 +2016,8 @@ fn reopen_admitted(
 struct Reopened<'a> {
     path: &'a Path,
     working_dir: &'a Path,
+    /// The project's, and the profile the create was planned in.
+    planned: &'a Owner,
     prompt: Option<(&'a str, Option<SessionId>)>,
     harness: Harness,
 }
@@ -1989,15 +2029,13 @@ fn reopen(shared: &Shared, action_id: ActionId, hash: &[u8], agent: Reopened<'_>
     let Reopened {
         path,
         working_dir,
+        planned,
         prompt,
         harness,
     } = agent;
     let path_text = path.to_string_lossy().into_owned();
     let made = match prompt {
-        Some(_) => match crate::profile::for_new(shared, working_dir)
-            .map_err(|reason| Rejection::HarnessUnavailable { harness, reason })
-            .and_then(|profile| allocate(shared, &working_dir.to_string_lossy(), &profile))
-        {
+        Some(_) => match allocate(shared, &working_dir.to_string_lossy(), &planned.profile) {
             Ok(made) => Some(made),
             Err(reason) => return store_rejection(shared, action_id, hash, rejected(reason)),
         },
@@ -2016,6 +2054,14 @@ fn reopen(shared: &Shared, action_id: ActionId, hash: &[u8], agent: Reopened<'_>
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(internal)?;
         decided(&tx, shared, action_id, hash)?;
+        if made.is_some()
+            && !still_in(&tx, &planned.project, &planned.profile.id).map_err(internal)?
+        {
+            let result = plan_failure("the project moved to another profile; try again");
+            command::store_receipt(&tx, action_id, hash, &result).map_err(internal)?;
+            tx.commit().map_err(internal)?;
+            return Err(result);
+        }
         let now = now_ms();
         if let (Some((session, cwd, profile)), Some((text, from))) = (&made, prompt) {
             command::insert_session(&tx, *session, profile, cwd, harness, false, now)

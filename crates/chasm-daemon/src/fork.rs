@@ -100,6 +100,7 @@ pub(crate) fn prepare(shared: &Shared, source: SessionId, at: &ItemId) -> Result
     driver
         .fork_check(
             shared,
+            &profile,
             &session,
             &provider,
             crate::harness::ForkAt::Reply(resume_at),
@@ -220,7 +221,11 @@ impl Past {
 /// own Claude keeps transcripts ([`crate::claude_jsonl::locate`]), or in
 /// the other directories History lists Claude sessions of; and the model
 /// and permission mode the transcript last names.
-pub(crate) fn claude_tip(shared: &Shared, native: &str) -> Result<Past, Rejection> {
+pub(crate) fn claude_tip(
+    shared: &Shared,
+    native: &str,
+    profile: &crate::profile::Profile,
+) -> Result<Past, Rejection> {
     let cannot = |reason: String| Rejection::CannotFork { reason };
     let session: Option<String> = shared
         .db()
@@ -232,9 +237,6 @@ pub(crate) fn claude_tip(shared: &Shared, native: &str) -> Result<Past, Rejectio
         .optional()
         .map_err(|e| cannot(format!("cannot read the provider sessions: {e}")))?;
     let source = shared.engine().source().clone();
-    // A session chasm never ran is the default profile's.
-    let profile = crate::profile::of_session_now(shared, session.as_deref().unwrap_or_default())
-        .map_err(cannot)?;
     let own = profile.claude_dir();
     let located = crate::claude_jsonl::locate(source.as_ref(), session.as_deref(), native, &own)
         .map_err(|e| cannot(format!("cannot look for the transcript of {native}: {e}")))?;

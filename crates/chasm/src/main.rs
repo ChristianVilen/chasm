@@ -155,6 +155,9 @@ enum Ctl {
     /// Manage the projects shown in the sidebar
     #[command(subcommand)]
     Project(Project),
+    /// See and change which profile owns each project and place
+    #[command(subcommand)]
+    Profile(ProfileCmd),
     /// Subscribe to a topic and print its snapshots and deltas as JSON lines
     Watch {
         /// `index`, `workspace`, `live:<session>` or `timeline:<session>`
@@ -188,6 +191,20 @@ enum Project {
     Add { path: PathBuf },
     /// Read every project's worktrees again
     Refresh,
+}
+
+#[derive(Subcommand)]
+enum ProfileCmd {
+    /// List the profiles, each project's and place's profile, and rows of
+    /// profiles the config no longer has
+    List,
+    /// Move the project holding a path to another profile; its sessions
+    /// keep theirs. Refused while an agent of it works, or a shell or
+    /// worktree operation of it is open
+    Move { path: PathBuf, profile: String },
+    /// Choose the profile of a directory outside every profile's roots,
+    /// or of a project yet to have one
+    Place { path: PathBuf, profile: String },
 }
 
 #[derive(Subcommand)]
@@ -450,6 +467,40 @@ fn main() -> Result<ExitCode> {
             Response::Done => {}
             other => bail!(crate::unexpected("response", other)),
         },
+        Ctl::Profile(ProfileCmd::List) => match request(&paths, ctl::Request::Profiles)? {
+            Response::Profiles(report) => print_profiles(&report),
+            other => bail!("unexpected response {other:?}"),
+        },
+        Ctl::Profile(ProfileCmd::Move { path, profile }) => {
+            let path = std::path::absolute(&path)?;
+            match request(&paths, ctl::Request::ProfileMove { path, profile })? {
+                Response::ProfileMoved(moved) => println!(
+                    "{}: {} -> {}",
+                    moved.root,
+                    moved.from.as_deref().unwrap_or("(none)"),
+                    moved.to
+                ),
+                other => bail!("unexpected response {other:?}"),
+            }
+        }
+        Ctl::Profile(ProfileCmd::Place { path, profile }) => {
+            let path = std::path::absolute(&path)?;
+            match request(
+                &paths,
+                ctl::Request::ProfilePlace {
+                    path,
+                    profile: profile.clone(),
+                },
+            )? {
+                Response::ProfilePlaced(chasm_daemon::ownership::Placed::Project { root }) => {
+                    println!("project {root}: {profile}")
+                }
+                Response::ProfilePlaced(chasm_daemon::ownership::Placed::Place { path }) => {
+                    println!("{path}: {profile}")
+                }
+                other => bail!("unexpected response {other:?}"),
+            }
+        }
         Ctl::Watch { topic, scope, tail } => watch::run(&paths, &topic, &scope, tail)?,
         Ctl::Act(a) => {
             if !act::run(&paths, a)? {
@@ -557,6 +608,27 @@ fn jobs_lines(s: &chasm_protocol::JobsSnapshot) -> String {
         );
     }
     out
+}
+
+/// Prints `chasm ctl profile list`.
+fn print_profiles(report: &chasm_daemon::ownership::Report) {
+    if report.profiles.is_empty() {
+        println!("no profiles are configured");
+    } else {
+        println!("profiles: {}", report.profiles.join(", "));
+    }
+    for (root, profile) in &report.projects {
+        println!(
+            "project {root}: {}",
+            profile.as_deref().unwrap_or("(to choose)")
+        );
+    }
+    for (path, profile) in &report.places {
+        println!("place {path}: {profile}");
+    }
+    if !report.unknown.is_empty() {
+        println!("{}", chasm_daemon::ownership::describe(&report.unknown));
+    }
 }
 
 fn request(paths: &ChannelPaths, request: ctl::Request) -> Result<Response> {

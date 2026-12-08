@@ -205,6 +205,25 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             shared.publish(GlobalMsg::Refresh);
             Response::Done
         }
+        Request::Profiles => {
+            let config = shared.settings.config();
+            match crate::ownership::report(&shared.db(), &config) {
+                Ok(report) => Response::Profiles(report),
+                Err(e) => Response::Error(e.to_string()),
+            }
+        }
+        Request::ProfileMove { path, profile } => {
+            match crate::ownership::move_project(shared, &path, &profile) {
+                Ok(moved) => Response::ProfileMoved(moved),
+                Err(e) => Response::Error(e),
+            }
+        }
+        Request::ProfilePlace { path, profile } => {
+            match crate::ownership::place(shared, &path, &profile) {
+                Ok(placed) => Response::ProfilePlaced(placed),
+                Err(e) => Response::Error(e),
+            }
+        }
         Request::StopRun { session_id, run_id } => {
             let requested = stop::commit_request(&mut shared.db(), &session_id, &run_id, now_ms());
             match requested {

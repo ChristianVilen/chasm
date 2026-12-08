@@ -16,8 +16,10 @@
 //! active, for lookups not tried for a while that aren't backing off.
 //!
 //! A failed read keeps the last answer and is retried with backoff. With no
-//! `gh`, or `gh` not signed in, no lookup runs for a while and worktrees
-//! show no pull request, which is not an error, until `gh` answers again.
+//! `gh`, no lookup runs for a while and worktrees show no pull request,
+//! which is not an error, until `gh` answers again. With `gh` not signed in
+//! to a profile's account on a host, the same holds for that profile's
+//! lookups on that host only.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -110,6 +112,9 @@ struct Entry {
     /// Not read before this, even with other lookups: a push takes GitHub
     /// a moment to show.
     hold: Option<Instant>,
+    /// Not read before this, nor brought forward: `gh` isn't signed in to
+    /// the lookup's account.
+    paused: Option<Instant>,
 }
 
 impl<K: Clone + Eq + Hash> Default for Schedule<K> {
@@ -140,6 +145,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
                     failures: 0,
                     tried: now.checked_sub(age),
                     hold: None,
+                    paused: None,
                 }
             }
             None => Entry {
@@ -149,6 +155,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
                 failures: 0,
                 tried: None,
                 hold: None,
+                paused: None,
             },
         });
     }
@@ -171,6 +178,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         self.entries
             .iter()
             .filter(|(_, e)| e.due <= by && e.hold.is_none_or(|h| h <= now))
+            .filter(|(_, e)| e.paused.is_none_or(|p| p <= now))
             .map(|(k, _)| k.clone())
             .collect()
     }
@@ -180,7 +188,12 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         let due = self
             .entries
             .values()
-            .map(|e| e.hold.map_or(e.due, |h| h.max(e.due)))
+            .map(|e| {
+                [e.hold, e.paused]
+                    .into_iter()
+                    .flatten()
+                    .fold(e.due, Instant::max)
+            })
             .min()?;
         Some(self.paused_until.map_or(due, |p| p.max(due)))
     }
@@ -202,6 +215,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         e.failures = 0;
         e.tried = Some(now);
         e.hold = None;
+        e.paused = None;
         self.paused_until = None;
         changed
     }
@@ -221,6 +235,39 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         self.paused_until = Some(now + PAUSE);
         for e in self.entries.values_mut() {
             e.tried = Some(now);
+        }
+    }
+
+    /// No key `which` accepts is read before `PAUSE` from `now`.
+    pub fn pause_some(&mut self, now: Instant, mut which: impl FnMut(&K) -> bool) {
+        for (_, e) in self.entries.iter_mut().filter(|(k, _)| which(k)) {
+            e.paused = Some(now + PAUSE);
+            e.tried = Some(now);
+        }
+    }
+
+    /// The answers for the keys `which` accepts are unknown.
+    pub fn forget(&mut self, mut which: impl FnMut(&K) -> bool) {
+        for (_, e) in self.entries.iter_mut().filter(|(k, _)| which(k)) {
+            e.known = None;
+        }
+    }
+
+    /// The keys failing to be read are due now, afresh.
+    pub fn retry_failing(&mut self, now: Instant) {
+        for e in self.entries.values_mut().filter(|e| e.failures > 0) {
+            e.due = now;
+            e.failures = 0;
+        }
+    }
+
+    /// The keys `which` accepts are due now, afresh.
+    pub fn renew(&mut self, now: Instant, mut which: impl FnMut(&K) -> bool) {
+        for (_, e) in self.entries.iter_mut().filter(|(k, _)| which(k)) {
+            e.due = now;
+            e.failures = 0;
+            e.paused = None;
+            e.hold = None;
         }
     }
 
@@ -258,6 +305,13 @@ pub enum PrMsg {
     /// An agent pushed from, or published a pull request of, the worktree
     /// holding `path`: its refs are read now and its pull request shortly.
     Changed { path: PathBuf },
+    /// A project moved to another profile: what the other's accounts
+    /// found is forgotten, and its pull requests are read again now with
+    /// this one's.
+    Moved { project: ProjectId },
+    /// The config changed: lookups failing, as for a project with no
+    /// profile, are read again now.
+    Reconfigured,
 }
 
 /// A lookup, for one project.
@@ -283,15 +337,53 @@ struct Worker {
     projects: HashMap<ProjectId, Project>,
     /// The last failure logged, so a repeated one isn't.
     logged: Option<String>,
-    /// `gh` is missing or not signed in: no worktree shows a pull request.
-    unavailable: bool,
+}
+
+/// Where `gh` can't answer, as the poller last found: missing, or not
+/// signed in to a profile's account on a host, by profile and host. A
+/// lookup it can't answer shows no pull request, and its stored answer
+/// isn't evidence for removing anything meanwhile.
+struct Unavailable {
+    missing: bool,
+    signed_out: Vec<(String, String)>,
+}
+
+static UNAVAILABLE: std::sync::Mutex<Unavailable> = std::sync::Mutex::new(Unavailable {
+    missing: false,
+    signed_out: Vec::new(),
+});
+
+fn unavailable() -> std::sync::MutexGuard<'static, Unavailable> {
+    UNAVAILABLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The profile of `project`, whose accounts `gh` reads its pull requests
+/// with; `None` for one with none yet.
+fn account(db: &Connection, project: &ProjectId) -> Option<String> {
+    db.query_row(
+        "SELECT profile_id FROM projects WHERE project_id = ?1",
+        [&project.0],
+        |r| r.get(0),
+    )
+    .ok()
+    .flatten()
+}
+
+/// Whether `gh` can't answer `project`'s lookups on `host`
+/// ([`Unavailable`]).
+fn answers_unavailable(db: &Connection, project: &ProjectId, host: &str) -> bool {
+    let (missing, signed_out) = {
+        let unavailable = unavailable();
+        (unavailable.missing, unavailable.signed_out.clone())
+    };
+    missing
+        || (signed_out.iter().any(|(_, h)| h == host)
+            && account(db, project).is_some_and(|a| signed_out.contains(&(a, host.to_owned()))))
 }
 
 /// Starts the PR thread, which reads and writes `chasm.sqlite` at `db_path`.
-/// Whether `gh` is missing or signed out, as the poller last found: its
-/// stored answers aren't evidence for removing anything meanwhile.
-static UNAVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<PrMsg> {
     let (tx, rx) = mpsc::channel::<PrMsg>();
     thread::spawn(move || {
@@ -316,7 +408,6 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<PrMsg> {
             schedule: Schedule::default(),
             projects: HashMap::new(),
             logged: None,
-            unavailable: false,
         };
         loop {
             let now = Instant::now();
@@ -368,6 +459,18 @@ impl Worker {
                 self.probe(&project, true);
             }
             PrMsg::Changed { path } => self.changed(&path),
+            PrMsg::Moved { project } => {
+                self.schedule.renew(Instant::now(), |(p, _)| *p == project);
+                self.schedule.forget(|(p, _)| *p == project);
+                if let Err(e) = self.db.execute(
+                    "DELETE FROM pull_requests WHERE project_id = ?1",
+                    [&project.0],
+                ) {
+                    eprintln!("chasmd: cannot forget a moved project's pull requests: {e}");
+                }
+                self.publish(&project, |_| true);
+            }
+            PrMsg::Reconfigured => self.schedule.retry_failing(Instant::now()),
             PrMsg::Focused => {
                 let now = Instant::now();
                 self.schedule.focused(now);
@@ -512,7 +615,8 @@ impl Worker {
             .iter()
             .filter(|(path, _)| which(path))
             .map(|(path, branch)| {
-                let pr = project.targets.get(path).filter(|_| !self.unavailable);
+                let pr = (project.targets.get(path))
+                    .filter(|(_, t)| !answers_unavailable(&self.db, id, &t.lookup.head.host));
                 let pr = pr.and_then(|(_, t)| {
                     self.schedule
                         .known(&(id.clone(), t.lookup.clone()))
@@ -537,6 +641,14 @@ impl Worker {
         }
     }
 
+    /// The projects in profile `account` chasm polls.
+    fn projects_of(&self, profile: &str) -> Vec<ProjectId> {
+        (self.projects.keys())
+            .filter(|id| account(&self.db, id).as_deref() == Some(profile))
+            .cloned()
+            .collect()
+    }
+
     /// The object ID of `lookup`'s tracking ref in `id`, as last probed.
     fn oid(&self, id: &ProjectId, lookup: &Lookup) -> Option<String> {
         let project = self.projects.get(id)?;
@@ -556,6 +668,8 @@ impl Worker {
         }
         let soon = self.schedule.due(now, now + PIGGYBACK);
         let mut by_project: HashMap<ProjectId, Vec<Lookup>> = HashMap::new();
+        // Profiles and hosts `gh` was found signed out of this time.
+        let mut signed_out: Vec<(String, String)> = Vec::new();
         for (project, lookup) in soon {
             if due.iter().any(|(p, _)| *p == project) {
                 by_project.entry(project).or_default().push(lookup);
@@ -566,12 +680,12 @@ impl Worker {
             // `gh` runs with the accounts of the project's profile; without
             // profiles, with chasmd's own, its tokens included.
             let config = crate::profile::current_config();
-            let tools = match crate::profile::of_project_in(&self.db, &config, &project).and_then(
-                |profile| match profile.is_configured() {
-                    true => crate::worktree::tools_for(&profile),
-                    false => Ok(self.tools.clone()),
-                },
-            ) {
+            let profile = crate::profile::of_project_in(&self.db, &config, &project);
+            let account = profile.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+            let tools = match profile.and_then(|profile| match profile.is_configured() {
+                true => crate::worktree::tools_for(&profile),
+                false => Ok(self.tools.clone()),
+            }) {
                 Ok(tools) => tools,
                 Err(e) => {
                     self.log(&e);
@@ -587,20 +701,47 @@ impl Worker {
                 .chunk_by(|a, b| a.head.host == b.head.host)
                 .flat_map(|same| same.chunks(BATCH));
             for batch in batches {
+                let host = &batch[0].head.host;
+                if signed_out.iter().any(|(a, h)| *a == account && h == host) {
+                    continue;
+                }
                 let answers = github::pull_requests(&tools, &self.gh, batch, GH_TIMEOUT);
                 let now = Instant::now();
                 let answers = match answers {
                     Ok(answers) => answers,
                     Err(e) => {
                         self.log(&e.to_string());
-                        if matches!(e, GhError::Missing | GhError::Unauthenticated) {
+                        if matches!(e, GhError::Missing) {
                             self.schedule.pause(now);
-                            UNAVAILABLE.store(true, std::sync::atomic::Ordering::Relaxed);
-                            if !self.unavailable {
-                                self.unavailable = true;
+                            if !std::mem::replace(&mut unavailable().missing, true) {
                                 self.publish_all();
                             }
                             return;
+                        }
+                        // Only this profile's account on this host is signed
+                        // out: its lookups there wait, and the others read
+                        // on.
+                        if matches!(e, GhError::Unauthenticated) {
+                            let host = host.clone();
+                            signed_out.push((account.clone(), host.clone()));
+                            let ids = self.projects_of(&account);
+                            self.schedule
+                                .pause_some(now, |(p, l)| l.head.host == host && ids.contains(p));
+                            let first = {
+                                let mut unavailable = unavailable();
+                                let signed_out = (account.clone(), host);
+                                let first = !unavailable.signed_out.contains(&signed_out);
+                                if first {
+                                    unavailable.signed_out.push(signed_out);
+                                }
+                                first
+                            };
+                            if first {
+                                for id in &ids {
+                                    self.publish(id, |_| true);
+                                }
+                            }
+                            continue;
                         }
                         for lookup in batch {
                             self.schedule
@@ -610,8 +751,25 @@ impl Worker {
                     }
                 };
                 self.logged = None;
-                let recovered = std::mem::take(&mut self.unavailable);
-                UNAVAILABLE.store(false, std::sync::atomic::Ordering::Relaxed);
+                let (missing, signed_in) = {
+                    let mut unavailable = unavailable();
+                    let before = unavailable.signed_out.len();
+                    unavailable
+                        .signed_out
+                        .retain(|(a, h)| *a != account || h != host);
+                    (
+                        std::mem::take(&mut unavailable.missing),
+                        unavailable.signed_out.len() != before,
+                    )
+                };
+                // Signed in again: the account's other lookups there are
+                // read now, not when their pause ends.
+                if signed_in {
+                    let ids = self.projects_of(&account);
+                    self.schedule
+                        .renew(now, |(p, l)| l.head.host == *host && ids.contains(p));
+                }
+                let recovered = missing || signed_in;
                 let mut changed = Vec::new();
                 for (lookup, answer) in batch.iter().zip(answers) {
                     let key = (project.clone(), lookup.clone());
@@ -688,9 +846,9 @@ fn convert(pr: github::PullRequest) -> PullRequest {
 }
 
 /// The pull request last found for `lookup` of `project`, as stored;
-/// none while `gh` is unavailable.
+/// none while `gh` can't answer for it.
 pub(crate) fn answer(db: &Connection, project: &ProjectId, lookup: &Lookup) -> Option<PullRequest> {
-    if UNAVAILABLE.load(std::sync::atomic::Ordering::Relaxed) {
+    if answers_unavailable(db, project, &lookup.head.host) {
         return None;
     }
     stored(db, &(project.clone(), lookup.clone()))?.0
@@ -877,6 +1035,27 @@ mod tests {
         s.focused(t + S(120));
         assert!(s.due(t + S(120), t + S(120)).is_empty());
         assert_eq!(s.due(t + S(600), t + S(600)).len(), 2);
+    }
+
+    #[test]
+    fn a_signed_out_account_pauses_only_its_own_lookups() {
+        let t = Instant::now();
+        let mut s = Schedule::default();
+        for k in ["work", "personal"] {
+            s.track(k, t, || None);
+        }
+        s.pause_some(t, |k| *k == "work");
+        assert_eq!(s.due(t, t), vec!["personal"]);
+        s.answered(&"personal", None, t);
+        // Neither a push nor focus reads it before the pause ends.
+        s.pushed(&"work", t + S(10));
+        s.focused(t + S(120));
+        assert!(!s.due(t + S(599), t + S(599)).contains(&"work"));
+        assert!(s.due(t + S(600), t + S(600)).contains(&"work"));
+        // A move to another account reads it now.
+        s.pause_some(t, |k| *k == "work");
+        s.renew(t + S(1), |k| *k == "work");
+        assert_eq!(s.due(t + S(1), t + S(1)), vec!["work"]);
     }
 
     #[test]

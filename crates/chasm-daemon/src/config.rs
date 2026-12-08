@@ -301,6 +301,8 @@ pub(crate) fn watch(shared: Weak<Shared>) {
                     shared.publish(GlobalMsg::Workspace);
                     // A project worktree.remove_on_merge newly names arms.
                     shared.publish(GlobalMsg::Rearm);
+                    // A profile or root added may own what had none.
+                    shared.profiles_changed();
                 }
             }
         });

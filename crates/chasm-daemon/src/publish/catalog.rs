@@ -141,7 +141,7 @@ pub fn spawn(
                 }
                 continue;
             }
-            let loaded = match register(&db, &tools, &path) {
+            let loaded = match register(&db, &tools, &path, &crate::profile::current_config()) {
                 Ok((row, worktrees, catalog)) => {
                     let present: Vec<&Worktree> = catalog
                         .worktrees
@@ -284,19 +284,22 @@ fn checked_out(i: usize, worktree: &Worktree) -> bool {
     !worktree.bare && (i == 0 || (worktree.prunable.is_none() && worktree.path.is_dir()))
 }
 
-/// Registers the project containing `path`, if not yet registered, and
-/// reads its worktrees. Their rows have no diff stats yet.
+/// Registers the project containing `path`, if not yet registered, in
+/// the profile its root is in under `config` ([`crate::profile::seed`]),
+/// and reads its worktrees. Their rows have no diff stats yet.
 fn register(
     db: &Connection,
     tools: &Tools,
     path: &Path,
+    config: &chasm_config::Config,
 ) -> Result<(ProjectRow, Vec<WorktreeRow>, Catalog), String> {
     let catalog = Catalog::load(tools, path).map_err(|e| e.to_string())?;
     let git_dir = catalog.project.git_dir.to_string_lossy().into_owned();
     let root = catalog.project.root.to_string_lossy().into_owned();
+    let profile = crate::profile::seed(db, config, &catalog.project.root)?;
     db.execute(
-        "INSERT INTO projects (project_id, common_git_dir, root, name, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5) \
+        "INSERT INTO projects (project_id, common_git_dir, root, name, created_at, profile_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
          ON CONFLICT (common_git_dir) DO UPDATE SET root = excluded.root, name = excluded.name \
          WHERE root IS NOT excluded.root OR name IS NOT excluded.name",
         params![
@@ -304,7 +307,8 @@ fn register(
             git_dir,
             root,
             catalog.project.name(),
-            crate::now_ms()
+            crate::now_ms(),
+            profile
         ],
     )
     .map_err(|e| e.to_string())?;

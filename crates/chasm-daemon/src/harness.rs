@@ -239,13 +239,15 @@ pub(crate) trait HarnessDriver: Sync {
         native: &str,
     ) -> Result<(Check, String, Option<u64>), String>;
 
-    /// Whether a new run can fork the agent's session `native` of chasm
-    /// session `session` (empty for one chasm never ran) at `at`; restores
-    /// what the fork needs if it can. `Err` says why not. A harness that
-    /// can't fork there refuses.
+    /// Whether a new run in `profile` can fork the agent's session
+    /// `native` of chasm session `session` (empty for one chasm never ran)
+    /// at `at`, the profile's harness files holding it; restores what the
+    /// fork needs if it can. `Err` says why not. A harness that can't fork
+    /// there refuses.
     fn fork_check(
         &self,
         _shared: &Shared,
+        _profile: &crate::profile::Profile,
         _session: &str,
         _native: &str,
         at: ForkAt<'_>,

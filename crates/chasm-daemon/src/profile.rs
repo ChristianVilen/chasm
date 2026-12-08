@@ -13,6 +13,7 @@ use std::sync::{Arc, RwLock};
 
 use chasm_config::Config;
 use chasm_model::Harness;
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// A profile resolved from the config in force.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,11 +180,10 @@ impl Profile {
 /// started in, whose accounts its runs use. A session chasm doesn't know
 /// yet is in the default profile.
 pub(crate) fn of_session(
-    db: &rusqlite::Connection,
+    db: &Connection,
     config: &Config,
     session: &str,
 ) -> Result<Profile, String> {
-    use rusqlite::OptionalExtension;
     let id: Option<String> = db
         .query_row(
             "SELECT profile_id FROM sessions WHERE session_id = ?1",
@@ -202,6 +202,27 @@ pub(crate) fn of_session(
 pub(crate) fn of_session_now(shared: &crate::Shared, session: &str) -> Result<Profile, String> {
     let config = shared.settings.config();
     of_session(&shared.db(), &config, session)
+}
+
+/// The profile of the chasm session that ran `harness`'s own session
+/// `native`, whose files hold it; `None` for one chasm never ran.
+pub(crate) fn of_native(
+    shared: &crate::Shared,
+    harness: chasm_model::Harness,
+    native: &str,
+) -> Result<Option<Profile>, String> {
+    let session: Option<String> = shared
+        .db()
+        .query_row(
+            "SELECT p.session_id FROM provider_sessions p \
+             JOIN sessions s ON s.session_id = p.session_id \
+             WHERE p.provider_session_id = ?1 AND s.harness = ?2",
+            params![native, harness.as_str()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("cannot read the provider sessions: {e}"))?;
+    session.map(|s| of_session_now(shared, &s)).transpose()
 }
 
 /// Where the harness of run `run` of `session` keeps its files, as it
@@ -230,16 +251,243 @@ pub(crate) fn of_project(
     shared: &crate::Shared,
     project: &chasm_protocol::ProjectId,
 ) -> Result<Profile, String> {
-    of_project_in(&shared.db(), &shared.settings.config(), project)
+    let config = shared.settings.config();
+    of_project_in(&shared.db(), &config, project)
 }
 
 /// [`of_project`], read from `db` in `config`.
 pub(crate) fn of_project_in(
-    _db: &rusqlite::Connection,
+    db: &Connection,
     config: &Config,
-    _project: &chasm_protocol::ProjectId,
+    project: &chasm_protocol::ProjectId,
 ) -> Result<Profile, String> {
-    Profile::default_of(config)
+    let row: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT root, profile_id FROM projects WHERE project_id = ?1",
+            [&project.0],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("cannot read the project's profile: {e}"))?;
+    let (root, id) = row.ok_or_else(|| format!("no project {}", project.0))?;
+    project_profile(db, config, &project.0, Path::new(&root), id)
+}
+
+/// The profile of the project `project` rooted at `root`, which has
+/// profile `id`. One the user is yet to choose a profile for takes the
+/// one its root is in now, if any, from then on.
+fn project_profile(
+    db: &Connection,
+    config: &Config,
+    project: &str,
+    root: &Path,
+    id: Option<String>,
+) -> Result<Profile, String> {
+    if let Some(id) = id {
+        return Profile::resolve(config, &id);
+    }
+    let Some(profiles) = &config.profiles else {
+        return Ok(Profile::implicit());
+    };
+    let id = placed(db, profiles, root)?.ok_or_else(|| ask(root))?;
+    let profile = Profile::resolve(config, &id)?;
+    let set = db
+        .execute(
+            "UPDATE projects SET profile_id = ?1 WHERE project_id = ?2 AND profile_id IS NULL",
+            params![id, project],
+        )
+        .map_err(|e| format!("cannot record the project's profile: {e}"))?;
+    if set == 1 {
+        return Ok(profile);
+    }
+    // Chosen meanwhile, as by `chasm ctl profile place`.
+    let id: Option<String> = db
+        .query_row(
+            "SELECT profile_id FROM projects WHERE project_id = ?1",
+            [project],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("cannot read the project's profile: {e}"))?;
+    Profile::resolve(config, &id.ok_or_else(|| ask(root))?)
+}
+
+/// A directory as placement reads it: canonical, with the common git
+/// directory of the repository holding it. Read before the database is
+/// locked, as it asks the file system.
+pub(crate) struct Spot {
+    dir: PathBuf,
+    common: Option<PathBuf>,
+}
+
+impl Spot {
+    pub(crate) fn of(dir: &Path) -> Self {
+        let dir = canonical(dir);
+        let common = common_git_dir(&dir);
+        Self { dir, common }
+    }
+}
+
+/// The profile a new session or terminal in `dir` starts in ([`place`]).
+pub(crate) fn for_new(shared: &crate::Shared, dir: &Path) -> Result<Profile, String> {
+    let config = shared.settings.config();
+    if config.profiles.is_none() {
+        return Ok(Profile::implicit());
+    }
+    let spot = Spot::of(dir);
+    place(&shared.db(), &config, &spot)
+}
+
+/// The profile of `spot`: its project's, for a directory in a project
+/// chasm knows; else, as [`placed`] says, that of where chasm registers the
+/// repository holding it, its main checkout, or of the directory itself
+/// outside a repository. `Err` says to choose one, as more than one could
+/// be meant.
+pub(crate) fn place(db: &Connection, config: &Config, spot: &Spot) -> Result<Profile, String> {
+    let Some(profiles) = &config.profiles else {
+        return Ok(Profile::implicit());
+    };
+    if let Some(common) = &spot.common {
+        let project: Option<(String, String, Option<String>)> = db
+            .query_row(
+                "SELECT project_id, root, profile_id FROM projects WHERE common_git_dir = ?1",
+                [common.to_string_lossy()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("cannot read the projects: {e}"))?;
+        if let Some((project, root, id)) = project {
+            return project_profile(db, config, &project, Path::new(&root), id);
+        }
+    }
+    let at = main_checkout(spot.common.as_deref()).unwrap_or(&spot.dir);
+    let id = placed(db, profiles, at)?.ok_or_else(|| ask(at))?;
+    Profile::resolve(config, &id)
+}
+
+/// The main checkout of the repository whose common git directory is
+/// `common`, where chasm registers it: the directory holding it, for one
+/// named `.git`.
+pub(crate) fn main_checkout(common: Option<&Path>) -> Option<&Path> {
+    common
+        .filter(|c| c.file_name() == Some(".git".as_ref()))
+        .and_then(Path::parent)
+}
+
+/// The profile a new project at `root` is registered in, as [`placed`]
+/// says; `None` while the user is yet to choose one.
+pub(crate) fn seed(
+    db: &Connection,
+    config: &Config,
+    root: &Path,
+) -> Result<Option<String>, String> {
+    match &config.profiles {
+        None => Ok(Some(chasm_config::IMPLICIT_PROFILE.to_owned())),
+        Some(profiles) => {
+            Ok(placed(db, profiles, root)?.filter(|id| profiles.iter().any(|p| p.id == *id)))
+        }
+    }
+}
+
+/// The profile of `dir`: that whose roots hold it most closely; else, if
+/// none does or two do as closely, that the user chose for the closest
+/// place holding it ([`chosen`]); else the only one.
+pub(crate) fn placed(
+    db: &Connection,
+    profiles: &[chasm_config::Profile],
+    dir: &Path,
+) -> Result<Option<String>, String> {
+    if let Some(Some(id)) = by_roots(profiles, dir) {
+        return Ok(Some(id.to_owned()));
+    }
+    if let Some((_, id)) = chosen(db, dir)? {
+        return Ok(Some(id));
+    }
+    Ok(match profiles {
+        [only] => Some(only.id.clone()),
+        _ => None,
+    })
+}
+
+/// The place the user chose a profile for that holds `dir` most closely,
+/// and the profile.
+pub(crate) fn chosen(db: &Connection, dir: &Path) -> Result<Option<(PathBuf, String)>, String> {
+    for place in dir.ancestors() {
+        let id: Option<String> = db
+            .query_row(
+                "SELECT profile_id FROM place_profiles WHERE path = ?1",
+                [place.to_string_lossy()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("cannot read the places' profiles: {e}"))?;
+        if let Some(id) = id {
+            return Ok(Some((place.to_owned(), id)));
+        }
+    }
+    Ok(None)
+}
+
+/// The profile whose roots hold `dir` most closely, component by
+/// component: `Some(None)` when roots of two profiles hold it as closely,
+/// `None` when none does.
+pub(crate) fn by_roots<'a>(
+    profiles: &'a [chasm_config::Profile],
+    dir: &Path,
+) -> Option<Option<&'a str>> {
+    let mut best: Option<(usize, &str, bool)> = None;
+    for p in profiles {
+        for root in &p.roots {
+            let root = canonical(root);
+            if !dir.starts_with(&root) {
+                continue;
+            }
+            let depth = root.components().count();
+            best = match best {
+                Some((d, _, _)) if d > depth => best,
+                Some((d, id, tie)) if d == depth => Some((d, id, tie || id != p.id)),
+                _ => Some((depth, &p.id, false)),
+            };
+        }
+    }
+    best.map(|(_, id, tie)| (!tie).then_some(id))
+}
+
+/// Why `dir` has no profile yet: no profile's roots decide it.
+pub(crate) fn ask(dir: &Path) -> String {
+    format!(
+        "{} has no profile; choose one: chasm ctl profile place {} <profile>",
+        tilde(dir),
+        dir.display()
+    )
+}
+
+/// `path`, canonical if it can be.
+pub(crate) fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// The common git directory of the repository holding `dir`, found from
+/// its `.git` without running git: that directory, or, for a linked
+/// worktree, the one its git directory's `commondir` names. Canonical, as
+/// `projects.common_git_dir` is.
+pub(crate) fn common_git_dir(dir: &Path) -> Option<PathBuf> {
+    for ancestor in dir.ancestors() {
+        let dot_git = ancestor.join(".git");
+        let Ok(meta) = std::fs::metadata(&dot_git) else {
+            continue;
+        };
+        if meta.is_dir() {
+            return Some(canonical(&dot_git));
+        }
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let git_dir = ancestor.join(text.strip_prefix("gitdir:")?.trim());
+        let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+            Ok(common) => git_dir.join(common.trim()),
+            Err(_) => git_dir,
+        };
+        return Some(canonical(&common));
+    }
+    None
 }
 
 /// The config in force, as last read, for what resolves a profile
@@ -274,11 +522,6 @@ pub(crate) fn current_config() -> Arc<Config> {
 /// chasmd starts takes its own credentials.
 pub(crate) fn configured_now() -> bool {
     current_config().profiles.is_some()
-}
-
-/// The profile a new session or terminal in `dir` starts in.
-pub(crate) fn for_new(shared: &crate::Shared, _dir: &Path) -> Result<Profile, String> {
-    Profile::default_of(&shared.settings.config())
 }
 
 /// What says where a harness keeps its files.
@@ -416,5 +659,255 @@ pub(crate) mod tests {
         for harness in Harness::ALL {
             assert_eq!(Profile::implicit().unavailable(harness), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::tests::profile;
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = chasm_core::spawn::status(
+            std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args),
+        )
+        .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A repository at `root` with one commit.
+    fn repo(root: &Path) {
+        std::fs::create_dir_all(root).unwrap();
+        git(root, &["init", "-q", "-b", "main"]);
+        git(
+            root,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "x",
+            ],
+        );
+    }
+
+    struct Fx {
+        _tmp: tempfile::TempDir,
+        base: PathBuf,
+        db: Connection,
+        config: Config,
+    }
+
+    /// Profiles `work`, its root `base/work`, and `personal`, its roots
+    /// `base/code` and `base/code/clients/acme/personal`; and `acme`, its
+    /// root `base/code/clients/acme`.
+    fn fx() -> Fx {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let mut work = profile("work", &base, false);
+        work.roots = vec![base.join("work")];
+        let mut personal = profile("personal", &base, false);
+        personal.roots = vec![base.join("code"), base.join("code/clients/acme/personal")];
+        let mut acme = profile("acme", &base, false);
+        acme.roots = vec![base.join("code/clients/acme")];
+        let db = crate::db::open(&base.join("chasm.sqlite")).unwrap();
+        Fx {
+            _tmp: tmp,
+            base,
+            db,
+            config: Config {
+                profiles: Some(vec![work, personal, acme]),
+                ..Config::default()
+            },
+        }
+    }
+
+    fn placed_id(fx: &Fx, dir: &Path) -> Result<String, String> {
+        place(&fx.db, &fx.config, &Spot::of(dir)).map(|p| p.id)
+    }
+
+    fn register(fx: &Fx, root: &Path) -> String {
+        let id = format!("p-{}", root.file_name().unwrap().to_string_lossy());
+        let seeded = seed(&fx.db, &fx.config, root).unwrap();
+        fx.db
+            .execute(
+                "INSERT INTO projects (project_id, common_git_dir, root, name, created_at, \
+                 profile_id) VALUES (?1, ?2, ?3, 'x', 0, ?4)",
+                params![
+                    id,
+                    root.join(".git").to_string_lossy(),
+                    root.to_string_lossy(),
+                    seeded
+                ],
+            )
+            .unwrap();
+        id
+    }
+
+    #[test]
+    fn the_closest_root_wins_by_whole_components() {
+        let fx = fx();
+        let profiles = fx.config.profiles.as_deref().unwrap();
+        let b = &fx.base;
+        assert_eq!(by_roots(profiles, &b.join("work/x")), Some(Some("work")));
+        assert_eq!(
+            by_roots(profiles, &b.join("code/x")),
+            Some(Some("personal"))
+        );
+        // Nested roots: the deeper one, then deeper again.
+        assert_eq!(
+            by_roots(profiles, &b.join("code/clients/acme/x")),
+            Some(Some("acme"))
+        );
+        assert_eq!(
+            by_roots(profiles, &b.join("code/clients/acme/personal/x")),
+            Some(Some("personal"))
+        );
+        // A sibling sharing a root's name as a prefix isn't in it.
+        assert_eq!(by_roots(profiles, &b.join("workshop/x")), None);
+        assert_eq!(
+            by_roots(profiles, &b.join("code/clients/acme-other")),
+            Some(Some("personal"))
+        );
+    }
+
+    #[test]
+    fn two_profiles_with_the_same_root_leave_the_choice_to_the_user() {
+        let mut fx = fx();
+        let shared = fx.base.join("shared");
+        for p in fx.config.profiles.as_mut().unwrap().iter_mut().take(2) {
+            p.roots.push(shared.clone());
+        }
+        let profiles = fx.config.profiles.as_deref().unwrap();
+        assert_eq!(by_roots(profiles, &shared.join("x")), Some(None));
+        std::fs::create_dir_all(shared.join("x")).unwrap();
+        let asked = placed_id(&fx, &shared.join("x")).unwrap_err();
+        assert!(asked.contains("chasm ctl profile place"), "{asked}");
+        fx.db
+            .execute(
+                "INSERT INTO place_profiles VALUES (?1, 'personal', 0)",
+                [shared.to_string_lossy()],
+            )
+            .unwrap();
+        assert_eq!(placed_id(&fx, &shared.join("x")).unwrap(), "personal");
+    }
+
+    #[test]
+    fn a_place_outside_the_roots_takes_the_profile_chosen_for_it_or_the_only_one() {
+        let mut fx = fx();
+        let scratch = fx.base.join("scratch/deep");
+        std::fs::create_dir_all(&scratch).unwrap();
+        assert!(placed_id(&fx, &scratch).is_err());
+        fx.db
+            .execute(
+                "INSERT INTO place_profiles VALUES (?1, 'work', 0)",
+                [fx.base.join("scratch").to_string_lossy()],
+            )
+            .unwrap();
+        assert_eq!(placed_id(&fx, &scratch).unwrap(), "work");
+        // With a single profile there's nothing to choose.
+        fx.config.profiles.as_mut().unwrap().truncate(1);
+        fx.db.execute("DELETE FROM place_profiles", []).unwrap();
+        assert_eq!(placed_id(&fx, &scratch).unwrap(), "work");
+        // Without profiles, every place is the implicit profile's.
+        fx.config.profiles = None;
+        assert_eq!(placed_id(&fx, &scratch).unwrap(), "default");
+    }
+
+    #[test]
+    fn a_project_s_worktrees_follow_it_wherever_they_are() {
+        let fx = fx();
+        let root = fx.base.join("work/app");
+        repo(&root);
+        let elsewhere = fx.base.join("code/app-wt");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "wt",
+                elsewhere.to_str().unwrap(),
+            ],
+        );
+        // Before chasm knows the repository, a linked worktree is placed
+        // where its main checkout is.
+        assert_eq!(placed_id(&fx, &elsewhere).unwrap(), "work");
+        let project = register(&fx, &root);
+        assert_eq!(
+            of_project_in(
+                &fx.db,
+                &fx.config,
+                &chasm_protocol::ProjectId(project.clone())
+            )
+            .unwrap()
+            .id,
+            "work"
+        );
+        // A moved project takes its worktrees along, wherever they are.
+        fx.db
+            .execute(
+                "UPDATE projects SET profile_id = 'acme' WHERE project_id = ?1",
+                [&project],
+            )
+            .unwrap();
+        assert_eq!(placed_id(&fx, &elsewhere).unwrap(), "acme");
+        assert_eq!(placed_id(&fx, &root.join("src")).unwrap(), "acme");
+    }
+
+    #[test]
+    fn a_project_outside_the_roots_waits_for_a_choice_until_a_root_holds_it() {
+        let mut fx = fx();
+        let root = fx.base.join("elsewhere/tool");
+        repo(&root);
+        let project = chasm_protocol::ProjectId(register(&fx, &root));
+        let asked = of_project_in(&fx.db, &fx.config, &project).unwrap_err();
+        assert!(asked.contains("chasm ctl profile place"), "{asked}");
+        assert!(placed_id(&fx, &root).is_err());
+        // Once a root holds it, the project is that profile's for good.
+        fx.config.profiles.as_mut().unwrap()[0]
+            .roots
+            .push(fx.base.join("elsewhere"));
+        assert_eq!(
+            of_project_in(&fx.db, &fx.config, &project).unwrap().id,
+            "work"
+        );
+        fx.config.profiles.as_mut().unwrap()[0].roots.pop();
+        assert_eq!(
+            of_project_in(&fx.db, &fx.config, &project).unwrap().id,
+            "work"
+        );
+    }
+
+    #[test]
+    fn rows_of_a_profile_the_config_lacks_are_counted() {
+        let fx = fx();
+        for (id, profile) in [("a", "work"), ("b", "gone"), ("c", "default")] {
+            fx.db
+                .execute(
+                    "INSERT INTO projects (project_id, common_git_dir, root, name, created_at, \
+                     profile_id) VALUES (?1, ?1, ?1, 'x', 0, ?2)",
+                    [id, profile],
+                )
+                .unwrap();
+        }
+        fx.db
+            .execute("INSERT INTO place_profiles VALUES ('/p', 'gone', 0)", [])
+            .unwrap();
+        let unknown = crate::ownership::unknown(&fx.db, &fx.config).unwrap();
+        assert_eq!(
+            (unknown.projects, unknown.places, unknown.sessions),
+            (2, 1, 0)
+        );
+        assert_eq!(unknown.ids, ["default", "gone"]);
+        let implicit = crate::ownership::unknown(&fx.db, &Config::default()).unwrap();
+        assert_eq!((implicit.projects, implicit.places), (2, 1));
     }
 }

@@ -54,6 +54,7 @@ mod live;
 pub(crate) mod merge;
 mod merge_removal;
 pub mod outbox;
+pub mod ownership;
 pub mod plugin;
 pub mod power;
 pub(crate) mod profile;
@@ -516,6 +517,22 @@ impl Shared {
         if let Some(publisher) = self.publisher.get() {
             let _ = (publisher.catalog).send(publish::catalog::Load::path(path.clone()));
             let _ = (publisher.prs).send(publish::pr::PrMsg::Changed { path });
+        }
+    }
+
+    /// `project` moved to another profile: its pull requests are read
+    /// again with that profile's accounts.
+    pub(crate) fn project_moved(&self, project: chasm_protocol::ProjectId) {
+        if let Some(publisher) = self.publisher.get() {
+            let _ = publisher.prs.send(publish::pr::PrMsg::Moved { project });
+        }
+    }
+
+    /// The profiles changed: pull requests that couldn't be read are
+    /// read again now.
+    pub(crate) fn profiles_changed(&self) {
+        if let Some(publisher) = self.publisher.get() {
+            let _ = publisher.prs.send(publish::pr::PrMsg::Reconfigured);
         }
     }
 

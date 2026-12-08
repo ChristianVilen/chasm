@@ -326,12 +326,13 @@ impl HarnessDriver for Claude {
     fn fork_check(
         &self,
         shared: &Shared,
+        profile: &crate::profile::Profile,
         session: &str,
         native: &str,
         at: ForkAt<'_>,
     ) -> Result<(), String> {
         use std::io::BufRead;
-        let path = transcript(shared, session, native)?;
+        let path = transcript(shared, profile, session, native)?;
         let ForkAt::Reply(at) = at else {
             return Ok(());
         };
@@ -364,7 +365,12 @@ impl HarnessDriver for Claude {
     ) -> Result<Option<String>, String> {
         use std::io::BufRead;
         let prompt = &prompt.action.user_uuid();
-        let path = transcript(shared, session, native)?;
+        let path = transcript(
+            shared,
+            &crate::profile::of_session_now(shared, session)?,
+            session,
+            native,
+        )?;
         let file = std::fs::File::open(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         for line in std::io::BufReader::new(file).lines() {
@@ -576,11 +582,16 @@ fn rule_string(rule: &chasm_model::PermissionRule) -> String {
 }
 
 /// Where Claude keeps the transcript of `sid`, a provider session of
-/// `session` ([`claude_jsonl::locate`]), put back from the latest copy if
-/// it is gone.
-fn transcript(shared: &Shared, session: &str, sid: &str) -> Result<PathBuf, String> {
+/// `session` in `profile` ([`claude_jsonl::locate`]), put back from the
+/// latest copy if it is gone.
+fn transcript(
+    shared: &Shared,
+    profile: &crate::profile::Profile,
+    session: &str,
+    sid: &str,
+) -> Result<PathBuf, String> {
     let source = shared.engine().source().clone();
-    let own = crate::profile::of_session_now(shared, session)?.claude_dir();
+    let own = profile.claude_dir();
     let session = Some(session).filter(|s| !s.is_empty());
     if let Some(found) = claude_jsonl::locate(source.as_ref(), session, sid, &own)
         .map_err(|e| format!("cannot look for the transcript of {sid}: {e}"))?

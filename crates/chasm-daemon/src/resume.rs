@@ -208,9 +208,11 @@ fn resume_from(
             .flatten(),
     };
 
+    // A fork is in its source's profile, or, of an agent's session chasm
+    // never ran, the one it started in: its files hold what it forks.
     let (check, detail, live_len) = match &provider {
         Some(sid) if let Some(Continue::Fork { at, .. }) = &rewound => {
-            match driver.fork_check(shared, session, sid, ForkAt::Reply(at)) {
+            match driver.fork_check(shared, &profile, session, sid, ForkAt::Reply(at)) {
                 Ok(()) => (
                     Check::Match,
                     "the agent goes on from before the prompt rewound to".to_owned(),
@@ -226,7 +228,13 @@ fn resume_from(
             None,
         ),
         Some(sid) if let Some(fork) = &fork => {
-            match driver.fork_check(shared, &fork.source, sid, ForkAt::stored(&fork.resume_at)) {
+            match driver.fork_check(
+                shared,
+                &profile,
+                &fork.source,
+                sid,
+                ForkAt::stored(&fork.resume_at),
+            ) {
                 Ok(()) => (
                     Check::Match,
                     "the fork starts again from where it forked".to_owned(),

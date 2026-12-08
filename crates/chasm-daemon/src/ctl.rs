@@ -116,6 +116,19 @@ pub enum Request {
     },
     /// Read every registered project's worktrees again.
     ProjectRefresh,
+    /// The profiles, and which projects and places are whose.
+    Profiles,
+    /// Move the project holding `path` to profile `profile`.
+    ProfileMove {
+        path: PathBuf,
+        profile: String,
+    },
+    /// Choose profile `profile` for `path`, a place outside every
+    /// profile's roots, or a project yet to have one.
+    ProfilePlace {
+        path: PathBuf,
+        profile: String,
+    },
     /// Stop run `run_id`, the current run of agent session `session_id`,
     /// and what it left running ([`crate::stop`]). Asking again for the
     /// same run changes nothing.
@@ -200,6 +213,12 @@ pub enum Response {
     StopRequested(crate::stop::Requested),
     /// The jobs snapshot; `None` before the first sample.
     Jobs(Option<Box<chasm_protocol::JobsSnapshot>>),
+    /// What `Profiles` asked for.
+    Profiles(crate::ownership::Report),
+    /// What a `ProfileMove` changed.
+    ProfileMoved(crate::ownership::Moved),
+    /// What a `ProfilePlace` changed.
+    ProfilePlaced(crate::ownership::Placed),
     /// The request was accepted.
     Done,
     /// The request was refused or failed.

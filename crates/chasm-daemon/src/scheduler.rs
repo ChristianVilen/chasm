@@ -1419,6 +1419,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
     if let (Some(sid), Some(fork)) = (&resume, pending)
         && let Err(reason) = driver.fork_check(
             shared,
+            &profile,
             &fork.source,
             sid,
             crate::harness::ForkAt::stored(&fork.resume_at),

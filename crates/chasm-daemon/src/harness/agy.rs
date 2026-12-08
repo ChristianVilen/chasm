@@ -269,6 +269,7 @@ impl HarnessDriver for Agy {
     fn fork_check(
         &self,
         _shared: &Shared,
+        _profile: &crate::profile::Profile,
         _session: &str,
         _native: &str,
         at: ForkAt<'_>,

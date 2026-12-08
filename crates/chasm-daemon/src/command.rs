@@ -657,16 +657,23 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             fork,
             ..
         } => {
-            let profile = match crate::profile::for_new(shared, Path::new(cwd)) {
-                Ok(profile) => profile,
-                Err(reason) => {
-                    prepared.allocated = Some(Err(Rejection::HarnessUnavailable {
-                        harness: *harness,
-                        reason,
-                    }));
-                    return Ok(prepared);
-                }
+            // An agent's session chasm ran goes on in the profile whose
+            // files hold it; any other starts in its directory's.
+            let known = match resume {
+                Some(native) => crate::profile::of_native(shared, *harness, native).transpose(),
+                None => None,
             };
+            let profile =
+                match known.unwrap_or_else(|| crate::profile::for_new(shared, Path::new(cwd))) {
+                    Ok(profile) => profile,
+                    Err(reason) => {
+                        prepared.allocated = Some(Err(Rejection::HarnessUnavailable {
+                            harness: *harness,
+                            reason,
+                        }));
+                        return Ok(prepared);
+                    }
+                };
             let driver = match crate::harness::startable(*harness, &profile) {
                 Ok(driver) => driver,
                 Err(unavailable) => {
@@ -685,11 +692,13 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                     (_, None) => Err(Rejection::CannotFork {
                         reason: "there is no session to fork".into(),
                     }),
-                    (Harness::Claude, Some(native)) => crate::fork::claude_tip(shared, native),
+                    (Harness::Claude, Some(native)) => {
+                        crate::fork::claude_tip(shared, native, &profile)
+                    }
                     // No chasm session runs it yet, so the agent's own
                     // store is all there is to check.
                     (_, Some(native)) if driver.forks_whole() => driver
-                        .fork_check(shared, "", native, crate::harness::ForkAt::Whole)
+                        .fork_check(shared, &profile, "", native, crate::harness::ForkAt::Whole)
                         .map(|()| crate::fork::Past::whole())
                         .map_err(|reason| Rejection::CannotFork { reason }),
                     _ => Err(Rejection::CannotFork {

@@ -847,7 +847,20 @@ fn start(
     }
     let shim = launch::shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
-    let profile = crate::profile::for_new(shared, cwd)?;
+    // A shell runs with its project's accounts.
+    let project: Option<String> = shared
+        .db()
+        .query_row(
+            "SELECT project_id FROM terminals WHERE terminal_id = ?1",
+            [terminal],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("cannot read the terminal's project: {e}"))?;
+    let profile = match project {
+        Some(project) => crate::profile::of_project(shared, &chasm_protocol::ProjectId(project))?,
+        None => crate::profile::for_new(shared, cwd)?,
+    };
     let mut env = launch::child_env(
         &profile,
         Some(&run_token),

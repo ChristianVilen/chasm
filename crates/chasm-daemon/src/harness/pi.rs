@@ -351,14 +351,15 @@ impl HarnessDriver for Pi {
     /// session in the run's directory.
     fn fork_check(
         &self,
-        shared: &Shared,
-        session: &str,
+        _shared: &Shared,
+        profile: &crate::profile::Profile,
+        _session: &str,
         native: &str,
         at: ForkAt<'_>,
     ) -> Result<(), String> {
         match at {
             ForkAt::Reply(_) => Err("Pi can't continue from a reply".to_owned()),
-            ForkAt::Whole => session_file(&files_env(shared, session)?, native)
+            ForkAt::Whole => session_file(&profile.harness_env(), native)
                 .map(drop)
                 .ok_or_else(|| format!("Pi has no file of session {native}")),
         }
