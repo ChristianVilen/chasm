@@ -424,9 +424,9 @@ fn repository(dir: &Path) -> Option<PathBuf> {
 }
 
 /// The configuration directories History lists Claude sessions of:
-/// chasmd's own, those runs reported, then `extra`, from the config file;
-/// each once, as first named, though named by another path too.
-pub(crate) fn history_roots(db: &Connection, extra: &[PathBuf]) -> Vec<PathBuf> {
+/// chasmd's own, then those runs reported; each once, as first named,
+/// though named by another path too.
+pub(crate) fn history_roots(db: &Connection) -> Vec<PathBuf> {
     let reported = reported_dirs(db).unwrap_or_else(|e| {
         eprintln!("chasmd: cannot read the Claude config dirs runs reported: {e}");
         Vec::new()
@@ -434,7 +434,6 @@ pub(crate) fn history_roots(db: &Connection, extra: &[PathBuf]) -> Vec<PathBuf> 
     let mut seen = HashSet::new();
     (chasmd_config().into_iter())
         .chain(reported)
-        .chain(extra.iter().cloned())
         .filter(|root| seen.insert(fs::canonicalize(root).unwrap_or_else(|_| root.clone())))
         .collect()
 }
@@ -716,10 +715,8 @@ mod tests {
         assert_eq!(reported_for(&db, &linked).unwrap(), Some(work.clone()));
         assert_eq!(reported_for(&db, tmp.path()).unwrap(), None);
 
-        let extra = tmp.path().join("extra");
-        let roots = history_roots(&db, std::slice::from_ref(&extra));
+        let roots = history_roots(&db);
         assert_eq!(roots.first(), chasmd_config().as_ref());
-        assert_eq!(roots.last(), Some(&extra));
         assert!(roots.contains(&work) && roots.contains(&other));
     }
 

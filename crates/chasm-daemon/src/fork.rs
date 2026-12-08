@@ -232,8 +232,7 @@ pub(crate) fn claude_tip(shared: &Shared, native: &str) -> Result<Past, Rejectio
     // Else where History found it.
     let path = located
         .or_else(|| {
-            let extra = shared.settings.config().history.claude_config_dirs.clone();
-            let roots = crate::claude_jsonl::history_roots(&shared.db(), &extra);
+            let roots = crate::claude_jsonl::history_roots(&shared.db());
             (roots.iter()).find_map(|root| crate::claude_jsonl::find(root, native))
         })
         .ok_or_else(|| cannot(format!("Claude has no transcript of {native}")))?;
