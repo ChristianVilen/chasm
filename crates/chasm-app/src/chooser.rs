@@ -436,6 +436,54 @@ pub fn filter(rows: &[Row], query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// The picker's rows that match `query`, by index: each of its words
+/// matches a row's name, or a worktree's project and branch, as a
+/// subsequence, separators skipped, or is somewhere in its path. Without
+/// a query, all but the rows only typing finds, in order; with one, best
+/// match first: a name before a worktree found by its project's name,
+/// before a match in the path alone.
+pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
+    use crate::chat::completion::score;
+    /// A worktree found by its project's name, below one whose own name
+    /// starts with the query.
+    const PROJECT: i32 = 1000;
+    /// A match in the path alone, below any by name.
+    const PATH: i32 = -10_000;
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return filter(rows, query);
+    }
+    let mut ranked: Vec<(i32, usize)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, row)| {
+            let path = row.path.to_lowercase();
+            // A worktree's project, and its project then branch.
+            let project = (row.detail != row.title).then(|| {
+                let both = format!("{} {}", row.detail, row.title);
+                (row.detail.as_str(), both)
+            });
+            let total = words.iter().try_fold(0i32, |total, w| {
+                let typed = sidebar::tilde(w).to_lowercase();
+                let in_path = path.contains(typed.trim_end_matches('/')).then_some(PATH);
+                let by_project = project
+                    .as_ref()
+                    .and_then(|(name, both)| score(w, name).max(score(w, both)))
+                    .map(|s| s - PROJECT);
+                let best = [score(w, &row.title), by_project, in_path]
+                    .into_iter()
+                    .flatten()
+                    .max()?;
+                Some(total.saturating_add(best))
+            })?;
+            Some((total, ix))
+        })
+        .collect();
+    // Ties keep the rows' order: recent first.
+    ranked.sort_by_key(|&(total, ix)| (std::cmp::Reverse(total), ix));
+    ranked.into_iter().map(|(_, ix)| ix).collect()
+}
+
 /// What ended the chooser, with the key that did, if one did: it is
 /// still down when the chooser goes.
 pub enum ChooserEvent {
@@ -469,6 +517,8 @@ pub struct Chooser {
     query: Entity<Editor>,
     /// The rows that match, by index.
     shown: Vec<usize>,
+    /// `shown` is best match first, not under section headings.
+    ranked: bool,
     /// The highlighted one of those.
     selected: usize,
     scroll: ScrollHandle,
@@ -509,6 +559,7 @@ impl Chooser {
             picker: None,
             query,
             shown,
+            ranked: false,
             selected,
             scroll,
             focus: cx.focus_handle(),
@@ -530,7 +581,7 @@ impl Chooser {
         let mut this = Self::new(Mode::NewShell, rows, window, cx);
         this.selected = 0;
         this.scroll.scroll_to_item(0);
-        this.shown = filter(&this.rows, "");
+        this.shown = rank(&this.rows, "");
         let fetched = cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
             this.fetched(fetched, cx)
         });
@@ -578,15 +629,19 @@ impl Chooser {
     /// The rows for the query as it is, and those of them shown.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text().to_owned();
-        if let Some(picker) = &self.picker {
-            self.rows = project_rows(
-                &picker.model,
-                picker.repos.as_deref(),
-                &query,
-                picker.now_ms,
-            );
+        match &self.picker {
+            Some(picker) => {
+                self.rows = project_rows(
+                    &picker.model,
+                    picker.repos.as_deref(),
+                    &query,
+                    picker.now_ms,
+                );
+                self.shown = rank(&self.rows, &query);
+                self.ranked = !query.trim().is_empty();
+            }
+            None => self.shown = filter(&self.rows, &query),
         }
-        self.shown = filter(&self.rows, &query);
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -636,7 +691,7 @@ impl Chooser {
         // A project's name in the picker, not a branch.
         let project = picker && row.glyph.is_some_and(|(g, _)| g == Icon::Repo);
         let heading = match at.checked_sub(1) {
-            _ if row.project.is_empty() => None,
+            _ if row.project.is_empty() || self.ranked => None,
             None => Some(true),
             Some(prev) => self
                 .shown
@@ -675,7 +730,8 @@ impl Chooser {
             .id(("chooser-row", at))
             .flex_none()
             .h(style::r(34.))
-            .pl(style::r(match (tab, row.typed_only) {
+            // Ranked, a worktree isn't under its project's row.
+            .pl(style::r(match (tab, row.typed_only && !self.ranked) {
                 (true, _) => 52.,
                 (false, true) => 44.,
                 (false, false) => 30.,
@@ -1295,6 +1351,36 @@ mod tests {
     }
 
     #[test]
+    fn picker_matches_names_fuzzily_best_first() {
+        let repos = [
+            repo("/code/clap-utils", None, Some(5 * DAY)),
+            repo("/code/claude-code", None, None),
+            repo("/code/claude-history", None, None),
+            repo("/code/cloud", None, None),
+        ];
+        let rows = project_rows(&model(), Some(&repos), "", 10 * DAY);
+        let found = |q: &str| titles(&rows, &rank(&rows, q));
+        // Separators skipped; the closest match first.
+        assert_eq!(found("claudehi"), ["claude-history"]);
+        assert_eq!(found("claude")[..2], ["claude-code", "claude-history"]);
+        assert_eq!(found("chist"), ["claude-history"]);
+        // A whole name beats a scattered match, recency aside.
+        assert_eq!(found("cloud")[0], "cloud");
+        // Every word matches.
+        assert_eq!(found("cl hist"), ["claude-history"]);
+        // By path, as typed, or completed with a slash.
+        assert_eq!(found("/code/cloud"), ["cloud"]);
+        assert_eq!(found("/code/cloud/"), ["cloud"]);
+        // A name match before one in the path alone.
+        assert_eq!(found("code")[0], "claude-code");
+        // The name isn't matched twice over.
+        assert_eq!(found("cc"), ["claude-code"]);
+        assert!(found("zzz").is_empty());
+        // No query: every row, in the sections' order.
+        assert_eq!(rank(&rows, " "), filter(&rows, ""));
+    }
+
+    #[test]
     fn picker_offers_a_typed_directory_and_completes_paths() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_str().unwrap().to_owned();
@@ -1305,7 +1391,7 @@ mod tests {
         let model = model();
         let path = format!("{root}/checkle");
         let rows = project_rows(&model, Some(&[]), &path, 0);
-        let shown = filter(&rows, &path);
+        let shown = rank(&rows, &path);
         let last = &rows[*shown.last().unwrap()];
         assert_eq!(last.target, Target::OpenRepo(path.clone()));
         assert_eq!(last.tag.as_deref(), Some("use this path"));
