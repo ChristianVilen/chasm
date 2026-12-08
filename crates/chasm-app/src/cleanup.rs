@@ -12,7 +12,7 @@ use chasm_protocol::{
     WorktreeInspection, WorktreeRef, WorktreeSize,
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     SharedString, Window, actions, div, prelude::*, px,
 };
 
@@ -1323,12 +1323,10 @@ fn long_ago(at_ms: i64) -> String {
     plural(days, "day", "days")
 }
 
-impl Render for Cleanup {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = window.viewport_size();
-        let running = self.running();
-        let ended = self.run.as_ref().is_some_and(|r| r.ended);
-        let title = div()
+impl Cleanup {
+    /// The sheet's title and the scope picker beside it.
+    fn title_row(&self, cx: &mut Context<Self>) -> Div {
+        div()
             .relative()
             .flex()
             .items_center()
@@ -1362,8 +1360,12 @@ impl Render for Cleanup {
                     .child(SharedString::from(self.scope_label()))
                     .child(icon(Icon::ChevronDown, style::icon::I10).text_color(style::faint())),
             )
-            .when(self.scope_open, |d| d.child(self.scope_menu(cx)));
-        let columns = div()
+            .when(self.scope_open, |d| d.child(self.scope_menu(cx)))
+    }
+
+    /// The column headings over the rows.
+    fn column_heads(&self) -> Div {
+        div()
             .flex()
             .items_center()
             .gap(style::r(10.))
@@ -1380,7 +1382,12 @@ impl Render for Cleanup {
                     .w(style::r(170.))
                     .child(if self.run.is_some() { "Status" } else { "" }),
             )
-            .child(div().w(style::r(84.)).text_right().child("Size"));
+            .child(div().w(style::r(84.)).text_right().child("Size"))
+    }
+
+    /// The rows by group, or what stands in for them while the list loads
+    /// or when it failed.
+    fn list_body(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut body: Vec<gpui::AnyElement> = Vec::new();
         match &self.list {
             List::Loading(_) => body.push(
@@ -1452,6 +1459,13 @@ impl Render for Cleanup {
                 }
             }
         }
+        body
+    }
+
+    /// Cancel or Done, then Remove, or Restore once a run ended.
+    fn action_buttons(&self, cx: &mut Context<Self>) -> Div {
+        let running = self.running();
+        let ended = self.run.as_ref().is_some_and(|r| r.ended);
         let n = self.selected().count();
         let ready = self.ready();
         let checking_selected = self
@@ -1511,6 +1525,17 @@ impl Render for Cleanup {
                     }),
             );
         }
+        buttons
+    }
+}
+
+impl Render for Cleanup {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let viewport = window.viewport_size();
+        let title = self.title_row(cx);
+        let columns = self.column_heads();
+        let body = self.list_body(cx);
+        let buttons = self.action_buttons(cx);
         div()
             .id("cleanup-backdrop")
             .key_context("CleanupSheet")
