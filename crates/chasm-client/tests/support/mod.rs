@@ -322,7 +322,8 @@ impl Publisher {
             | ClientMsg::ShutdownForUpgrade { .. }
             | ClientMsg::Ctl { .. }
             | ClientMsg::Focused {}
-            | ClientMsg::WatchJobs { .. } => Ok(()),
+            | ClientMsg::WatchJobs { .. }
+            | ClientMsg::Showing { .. } => Ok(()),
         }
     }
 

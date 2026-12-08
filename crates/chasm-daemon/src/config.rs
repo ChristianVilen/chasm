@@ -298,6 +298,8 @@ pub(crate) fn watch(shared: Weak<Shared>) {
                 };
                 if shared.settings.reload() {
                     shared.publish(GlobalMsg::Workspace);
+                    // A project worktree.remove_on_merge newly names arms.
+                    shared.publish(GlobalMsg::Rearm);
                 }
             }
         });

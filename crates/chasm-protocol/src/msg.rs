@@ -76,6 +76,17 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ports: bool,
     },
+    /// What the app has on screen, sent when it changes, for as long as
+    /// this connection is open: chasmd doesn't remove on merge a worktree
+    /// an app shows, or whose session or terminal it shows. Not answered.
+    Showing {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        worktrees: Vec<WorktreeRef>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sessions: Vec<SessionId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        terminals: Vec<TerminalId>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +188,17 @@ pub enum ServerMsg {
         terminal: TerminalId,
         title: String,
         body: String,
+    },
+    /// chasmd removed a worktree because its pull request merged. Sent
+    /// once, live, to apps: never in a snapshot or again on reconnecting.
+    WorktreeRemoved {
+        worktree: WorktreeRef,
+        branch: String,
+        /// The pull request's number and URL.
+        pr: u64,
+        pr_url: String,
+        /// The snapshot that restores it.
+        snapshot: String,
     },
     /// Recovery finished; chasmd accepts actions.
     DaemonReady {},

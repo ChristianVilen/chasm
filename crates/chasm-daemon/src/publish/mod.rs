@@ -597,7 +597,12 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
     let _ = read.set_read_timeout(Some(HELLO_TIMEOUT));
     let mut reader = BufReader::new(read);
     let (ui_lock, build_seq) = match hello(shared, &conn, &mut reader) {
-        Hello::Accepted { ui_lock, build_seq } => (ui_lock, build_seq),
+        Hello::Accepted { ui_lock, build_seq } => {
+            if ui_lock.is_some() {
+                crate::merge_removal::connected(shared, conn.id);
+            }
+            (ui_lock, build_seq)
+        }
         Hello::Refused {
             may_upgrade: Some(build_seq),
         } => {
@@ -662,6 +667,7 @@ fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
     conn.close_when_drained();
     shared.publish(GlobalMsg::Closed(conn.id));
     shared.jobs(JobsMsg::Closed(conn.id));
+    crate::merge_removal::closed(shared, conn.id);
     let sessions: std::collections::HashSet<String> = routes
         .into_values()
         .filter_map(|r| match r {
@@ -992,6 +998,11 @@ fn handle(
             all,
             ports,
         }),
+        ClientMsg::Showing {
+            worktrees,
+            sessions,
+            terminals,
+        } => crate::merge_removal::showing(&shared, conn.id, worktrees, sessions, terminals),
     }
     true
 }

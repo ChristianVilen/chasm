@@ -6,6 +6,7 @@
 use std::rc::Rc;
 
 use chasm_client::View;
+use chasm_protocol::layout::Binding;
 use chasm_protocol::{JobsSnapshot, WorktreeRef};
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent,
@@ -152,6 +153,44 @@ impl Shell {
             self.hub
                 .update(cx, |hub, _| hub.watch_jobs(owner, want.0, want.1, want.2));
         }
+    }
+
+    /// Tells chasmd what this window shows, which it doesn't remove on
+    /// merge: the active tab's worktree and its panes' sessions and
+    /// terminals, and the worktree a removal sheet reviews; nothing while
+    /// the window is hidden.
+    pub(super) fn sync_showing(&mut self, cx: &mut Context<Self>) {
+        let mut showing = chasm_client::Showing::default();
+        if self.window_visible {
+            if let Some(tab) = &self.tab {
+                showing.worktrees.push(tab.worktree.clone());
+                for (_, binding) in tab.visible() {
+                    match binding {
+                        Binding::Agent { session } => showing.sessions.push(session),
+                        Binding::Terminal { terminal } => showing.terminals.push(terminal),
+                    }
+                }
+            }
+            if let Some(worktree) = self.sheet_worktree(cx)
+                && !showing.worktrees.contains(&worktree)
+            {
+                showing.worktrees.push(worktree);
+            }
+        }
+        if self.told_showing.as_ref() != Some(&showing) {
+            self.told_showing = Some(showing.clone());
+            self.hub.update(cx, |hub, _| hub.showing(showing));
+        }
+    }
+
+    /// The worktree the sheet shown reviews for removal.
+    fn sheet_worktree(&self, cx: &Context<Self>) -> Option<WorktreeRef> {
+        let (view, _) = self.sheet.as_ref()?;
+        let sheet = view
+            .clone()
+            .downcast::<crate::remove_worktree::RemoveWorktree>()
+            .ok()?;
+        Some(sheet.read(cx).worktree().clone())
     }
 
     /// The status bar's item: the popover for every worktree, or closes

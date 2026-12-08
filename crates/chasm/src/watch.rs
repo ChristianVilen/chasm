@@ -68,6 +68,19 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 title: title.clone(),
                 body: body.clone(),
             })?),
+            Event::WorktreeRemoved {
+                worktree,
+                branch,
+                pr,
+                pr_url,
+                snapshot,
+            } => Some(serde_json::to_string(&ServerMsg::WorktreeRemoved {
+                worktree: worktree.clone(),
+                branch: branch.clone(),
+                pr: *pr,
+                pr_url: pr_url.clone(),
+                snapshot: snapshot.clone(),
+            })?),
             Event::DaemonReady => Some(r#"{"DaemonReady":{}}"#.to_owned()),
             Event::State(ConnState::Incompatible(why)) => bail!("{}", crate::incompatible(why)),
             Event::State(state) => {

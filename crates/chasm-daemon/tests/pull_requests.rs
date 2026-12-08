@@ -274,3 +274,109 @@ fn a_merged_pull_request_at_head_is_merge_evidence() {
     assert!(merge.merged_differs() && !merge.merged_at_head());
     assert_eq!(found.commits_lost(true), 2);
 }
+
+/// With `worktree.remove_on_merge` naming its project, a worktree whose
+/// open pull request merges at its HEAD is removed, with its branch, once
+/// no app shows it, and the app is told.
+#[test]
+fn a_worktree_is_removed_when_its_pull_request_merges() {
+    let stub = tempfile::tempdir().unwrap();
+    let gh = stub.path().join("gh");
+    fs::write(
+        &gh,
+        format!("#!/bin/sh\nDIR='{}'\n{STUB}", stub.path().display()),
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
+    let live = Live::with_config(
+        &[],
+        &[(GH_BIN_ENV, gh), ("CHASM_TEST_MERGE_REMOVAL_UNIT_MS", "100")],
+        "worktree:\n  remove_on_merge: [repo]\n",
+    );
+
+    let repo = live.env.home.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    let main = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &main]);
+    git(
+        &repo,
+        &["remote", "add", "origin", "git@github.com:Acme/widget.git"],
+    );
+    git(
+        &repo,
+        &["worktree", "add", "-q", "../repo-wt", "-b", "feature"],
+    );
+    let wt = fs::canonicalize(repo.parent().unwrap().join("repo-wt")).unwrap();
+    git(&wt, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/feature", &main]);
+    let pull = |state: &str| {
+        let json = format!(
+            r#"{{"data":{{"r0":{{"b0":{{"nodes":[{{"number":9,"url":"https://github.com/acme/widget/pull/9","state":"{state}","isDraft":false,"reviewDecision":null,"headRefOid":"{head}","baseRefName":"main","headRepository":{{"nameWithOwner":"acme/widget"}},"baseRepository":{{"nameWithOwner":"acme/widget"}},"statusCheckRollup":null}}]}}}}}}}}"#
+        );
+        fs::write(stub.path().join("answer.tmp"), json).unwrap();
+        fs::rename(stub.path().join("answer.tmp"), stub.path().join("answer")).unwrap();
+    };
+    pull("OPEN");
+
+    let mut index = Index::new(&live);
+    let Response::ProjectAdded { project_id, .. } =
+        live.ctl(Ctl::ProjectAdd { path: repo.clone() })
+    else {
+        panic!("not added");
+    };
+    index.wait("the open pull request", |w| w.pr.is_some());
+    let worktree = chasm_protocol::WorktreeRef {
+        project: chasm_protocol::ProjectId(project_id),
+        path: wt.to_string_lossy().into_owned(),
+    };
+    // The app shows it.
+    index.client.showing(chasm_client::Showing {
+        worktrees: vec![worktree.clone()],
+        ..Default::default()
+    });
+
+    // Pushed and merged: read again when a window becomes active.
+    pull("MERGED");
+    git(&repo, &["update-ref", "refs/remotes/origin/feature", &head]);
+    std::thread::sleep(Duration::from_secs(5));
+    index.client.focused();
+    index.wait("the merged pull request", |w| {
+        w.pr.as_ref().is_some_and(|p| p.state == PrState::Merged)
+    });
+    // Past its grace and quiet windows, shown, it stays.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(wt.exists(), "removed while shown");
+
+    // Shown no more, it goes, and the app is told.
+    index.client.showing(chasm_client::Showing::default());
+    let deadline = Instant::now() + TIMEOUT;
+    let removed = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match index.events.recv_timeout(left) {
+            Ok(chasm_client::Event::WorktreeRemoved {
+                worktree,
+                pr,
+                snapshot,
+                ..
+            }) => break (worktree, pr, snapshot),
+            Ok(event) => {
+                let _ = index.store.apply(event);
+            }
+            Err(_) => panic!(
+                "not removed: {}",
+                fs::read_to_string(live.env.chasmd_log()).unwrap_or_default()
+            ),
+        }
+    };
+    assert_eq!(removed.0, worktree);
+    assert_eq!(removed.1, 9);
+    assert!(removed.2.starts_with("refs/"), "{}", removed.2);
+    assert!(!wt.exists());
+    assert_eq!(git(&repo, &["branch", "--list", "feature"]), "");
+}

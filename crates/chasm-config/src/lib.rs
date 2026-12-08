@@ -197,6 +197,10 @@ pub struct Worktree {
     /// directories that removing a worktree may delete without asking,
     /// wherever they are in it: build output, dependencies, caches.
     pub cleanup_disposable: Vec<String>,
+    /// `worktree.remove_on_merge`: names of the projects whose worktrees
+    /// chasmd removes when their pull request merges and nothing holds
+    /// them. Default none.
+    pub remove_on_merge: Vec<String>,
 }
 
 impl Worktree {
@@ -415,6 +419,7 @@ impl Default for Config {
                 hook_timeout: Duration::from_secs(10 * 60),
                 cleanup_idle_after: Duration::from_secs(14 * 86_400),
                 cleanup_disposable: Worktree::DISPOSABLE.map(String::from).to_vec(),
+                remove_on_merge: Vec::new(),
             },
             ui: Ui {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
@@ -775,6 +780,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(format!("[{}]", c.worktree.cleanup_disposable.join(", "))),
+        default: "",
+    },
+    Key {
+        path: "worktree.remove_on_merge",
+        set: |c, n, _| {
+            c.worktree.remove_on_merge = names(n)?;
+            Ok(())
+        },
+        get: |c| Some(format!("[{}]", c.worktree.remove_on_merge.join(", "))),
         default: "",
     },
     Key {

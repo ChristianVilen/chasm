@@ -49,6 +49,12 @@ pub enum AttentionEdge {
         title: String,
         body: String,
     },
+    /// chasmd removed a worktree because its pull request merged.
+    WorktreeRemoved {
+        worktree: chasm_protocol::WorktreeRef,
+        branch: String,
+        pr: u64,
+    },
 }
 
 /// A fetch's result.
@@ -228,6 +234,19 @@ impl SyncState {
             } => {
                 self.edges
                     .push(AttentionEdge::Cleared { session, cause_id });
+                return None;
+            }
+            Event::WorktreeRemoved {
+                worktree,
+                branch,
+                pr,
+                ..
+            } => {
+                self.edges.push(AttentionEdge::WorktreeRemoved {
+                    worktree,
+                    branch,
+                    pr,
+                });
                 return None;
             }
             Event::TerminalNotice {

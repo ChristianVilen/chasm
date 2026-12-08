@@ -142,6 +142,14 @@ pub enum Event {
         body: String,
     },
     DaemonReady,
+    /// [`ServerMsg::WorktreeRemoved`].
+    WorktreeRemoved {
+        worktree: WorktreeRef,
+        branch: String,
+        pr: u64,
+        pr_url: String,
+        snapshot: String,
+    },
     /// A connection attempt failed; told once per distinct error in a row,
     /// and again after a welcome, a refusal or a retry.
     ConnectFailed(String),
@@ -188,6 +196,8 @@ pub struct ClientCore {
     /// The worktrees whose jobs chasmd is to sample often, and whether all
     /// are; sent again on every connection.
     watch: (Vec<WorktreeRef>, bool, bool),
+    /// What [`Self::showing`] last said, sent again on each welcome.
+    showing: Option<Showing>,
 }
 
 impl ClientCore {
@@ -204,6 +214,7 @@ impl ClientCore {
             pending: Vec::new(),
             fetches: HashSet::new(),
             watch: (Vec::new(), false, false),
+            showing: None,
         }
     }
 
@@ -326,6 +337,9 @@ impl ClientCore {
                         ports: self.watch.2,
                     });
                 }
+                if let Some(showing) = &self.showing {
+                    fx.send.push(showing.msg());
+                }
                 self.send_pending(&mut fx);
                 self.check_synced(&mut fx);
             }
@@ -418,6 +432,19 @@ impl ClientCore {
                 terminal,
                 title,
                 body,
+            }),
+            ServerMsg::WorktreeRemoved {
+                worktree,
+                branch,
+                pr,
+                pr_url,
+                snapshot,
+            } => fx.events.push(Event::WorktreeRemoved {
+                worktree,
+                branch,
+                pr,
+                pr_url,
+                snapshot,
             }),
             // Ctl's requests aren't made through the core.
             ServerMsg::CtlResult { .. } => {}
@@ -651,6 +678,20 @@ impl ClientCore {
                 ports,
             });
         }
+        fx
+    }
+
+    /// Tells chasmd what the app shows, on this connection and those after
+    /// it, until the next call.
+    pub fn showing(&mut self, showing: Showing) -> Effects {
+        let mut fx = Effects::default();
+        if self.showing.as_ref() == Some(&showing) {
+            return fx;
+        }
+        if self.is_welcomed() {
+            fx.send.push(showing.msg());
+        }
+        self.showing = Some(showing);
         fx
     }
 
@@ -1100,5 +1141,23 @@ mod tests {
         assert!(c.resync(h, sub, later).resync_later);
         assert!(c.unsubscribe(h).send.is_empty());
         assert_eq!(c.next_resync(), None);
+    }
+}
+
+/// What an app shows: see [`ClientMsg::Showing`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Showing {
+    pub worktrees: Vec<WorktreeRef>,
+    pub sessions: Vec<chasm_model::SessionId>,
+    pub terminals: Vec<chasm_model::TerminalId>,
+}
+
+impl Showing {
+    fn msg(&self) -> ClientMsg {
+        ClientMsg::Showing {
+            worktrees: self.worktrees.clone(),
+            sessions: self.sessions.clone(),
+            terminals: self.terminals.clone(),
+        }
     }
 }

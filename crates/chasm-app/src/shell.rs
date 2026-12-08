@@ -68,7 +68,7 @@ use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::status_bar::{self, StatusBar};
 use crate::style;
 use crate::style::Typed as _;
-use crate::sync::{Acked, Fetched, Lease, SyncHub};
+use crate::sync::{Acked, AttentionEdge, AttentionEdges, Fetched, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TextSize};
 use crate::titlebar;
@@ -338,6 +338,9 @@ pub struct Shell {
     opening: Option<(ActionId, Opens)>,
     /// Why the last new agent wasn't created.
     notice: Option<String>,
+    /// The notice of a removal on merge, and its worktree's project, whose
+    /// Recently removed restores it.
+    restore: Option<(String, ProjectId)>,
     /// The config file's problems whose banner was dismissed.
     config_dismissed: config_banner::Dismissed,
     /// The last commands run from the palette, newest first.
@@ -389,6 +392,8 @@ pub struct Shell {
     processes: Option<processes::Open>,
     /// What this window last asked chasmd to sample often.
     jobs_watch: (Vec<WorktreeRef>, bool, bool),
+    /// What chasmd was last told this window shows.
+    told_showing: Option<chasm_client::Showing>,
     ensuring: HashMap<WorktreeRef, Ensuring>,
     /// `RunPopup`s of popups closed before chasmd answered: the terminal each
     /// started is closed when it is named.
@@ -458,6 +463,22 @@ impl Shell {
         .detach();
         cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
             this.debug_info_fetched(fetched, cx)
+        })
+        .detach();
+        cx.subscribe(&hub, |this: &mut Self, _, edges: &AttentionEdges, cx| {
+            for edge in &edges.0 {
+                if let AttentionEdge::WorktreeRemoved {
+                    worktree,
+                    branch,
+                    pr,
+                } = edge
+                {
+                    let notice = format!("Removed {branch} · PR #{pr} merged");
+                    this.notice = Some(notice.clone());
+                    this.restore = Some((notice, worktree.project.clone()));
+                    cx.notify();
+                }
+            }
         })
         .detach();
         let focus = cx.focus_handle();
@@ -613,6 +634,7 @@ impl Shell {
             creating: None,
             opening: None,
             notice: None,
+            restore: None,
             config_dismissed: config_banner::Dismissed::default(),
             palette_recent: Vec::new(),
             crash,
@@ -640,6 +662,7 @@ impl Shell {
             worktree_hover,
             processes: None,
             jobs_watch: (Vec::new(), false, false),
+            told_showing: None,
             ensuring: HashMap::new(),
             orphaned_popups: Vec::new(),
             pending_insert: None,
@@ -3278,8 +3301,27 @@ impl Shell {
         if held.is_none()
             && let Some(notice) = notice
         {
+            let restore = (self.restore.as_ref())
+                .filter(|(text, _)| *text == notice)
+                .map(|(_, project)| project.clone());
+            // A removal on merge isn't a failure.
+            let tone = if restore.is_some() {
+                style::merged()
+            } else {
+                style::fail()
+            };
             return Some(
-                strip(style::fail(), notice, None)
+                strip(tone, notice, None)
+                    .when_some(restore, |strip, project| {
+                        strip.child(button("restore-removed", "Restore checkout…").on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.notice = None;
+                                this.pending_sheet =
+                                    Some(PendingSheet::RecentlyRemoved(project.clone()));
+                                cx.notify();
+                            }),
+                        ))
+                    })
                     .child(button("dismiss-notice", "Dismiss").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             if this.notice.take().is_none() {
@@ -3734,6 +3776,7 @@ impl Shell {
     /// window.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.open_pending_sheet(window, cx);
+        self.sync_showing(cx);
         #[cfg(test)]
         tests::FRAMES.with(|n| n.set(n.get() + 1));
         // A popup that ended gives input back to the chat in this frame.

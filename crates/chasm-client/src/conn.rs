@@ -562,6 +562,11 @@ impl Client {
         self.call(ClientCore::focused);
     }
 
+    /// See [`ClientCore::showing`].
+    pub fn showing(&self, showing: crate::core::Showing) {
+        self.call(|core| core.showing(showing));
+    }
+
     /// See [`ClientCore::watch_jobs`].
     pub fn watch_jobs(&self, worktrees: Vec<chasm_protocol::WorktreeRef>, all: bool, ports: bool) {
         self.call(|core| core.watch_jobs(worktrees, all, ports));

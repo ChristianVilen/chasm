@@ -1,0 +1,12 @@
+{
+  "WorktreeRemoved": {
+    "worktree": {
+      "project": "p-chasm",
+      "path": "/Users/me/code/chasm__worktrees/fix-rounding"
+    },
+    "branch": "fix-rounding",
+    "pr": 482,
+    "pr_url": "https://github.com/me/chasm/pull/482",
+    "snapshot": "refs/chasm/removed/01JEB6Q9X1Y2Z3A4B5C6D7E8FB"
+  }
+}

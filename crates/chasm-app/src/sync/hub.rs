@@ -453,6 +453,11 @@ impl SyncHub {
         self.client.watch_jobs(worktrees, all, ports);
     }
 
+    /// Tells chasmd what the app shows: see [`chasm_client::Showing`].
+    pub fn showing(&mut self, showing: chasm_client::Showing) {
+        self.client.showing(showing);
+    }
+
     pub fn focused(&mut self) {
         self.client.focused();
     }

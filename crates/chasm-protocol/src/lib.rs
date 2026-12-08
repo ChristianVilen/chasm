@@ -120,5 +120,6 @@ pub use topic::*;
 /// 37 stopping a job, version 38 the policy a worktree's removal is
 /// checked by and cleanup's candidates, version 39 which processes
 /// outside chasm the sidebar lists, version 40 a worktree's size, version
-/// 41 a session's debug info.
-pub const PROTOCOL: u16 = 41;
+/// 41 a session's debug info, version 42 removal on merge and what an app
+/// shows.
+pub const PROTOCOL: u16 = 42;

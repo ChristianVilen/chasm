@@ -95,6 +95,11 @@ impl Focusable for RemoveWorktree {
 }
 
 impl RemoveWorktree {
+    /// The worktree it reviews.
+    pub fn worktree(&self) -> &WorktreeRef {
+        &self.worktree
+    }
+
     pub fn new(
         worktree: WorktreeRef,
         name: String,

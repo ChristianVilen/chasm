@@ -88,6 +88,23 @@ const NAMING_TIMEOUT: Duration = Duration::from_secs(30);
 /// A removal's first step, before [`RemovePlan`]'s.
 const SETTLE_LABEL: &str = "Stop agents and terminals";
 
+/// Where an operation's result goes: a client's `Ack`, or chasmd itself.
+#[derive(Clone)]
+pub(crate) enum Reply {
+    Conn(Arc<Conn>),
+    Internal(mpsc::Sender<ActResult>),
+}
+
+impl Reply {
+    fn gone(&self, other: &Reply) -> bool {
+        match (self, other) {
+            (Reply::Conn(c), Reply::Conn(o)) => c.is_closed() || c.id == o.id,
+            (Reply::Conn(c), _) => c.is_closed(),
+            (Reply::Internal(_), _) => false,
+        }
+    }
+}
+
 /// Operations running now, by operation ID.
 #[derive(Default)]
 pub struct Running(Mutex<HashMap<ActionId, Waiters>>);
@@ -96,7 +113,7 @@ struct Waiters {
     /// The action whose `Ack` the run gives.
     action: ActionId,
     hash: Vec<u8>,
-    conns: Vec<Arc<Conn>>,
+    conns: Vec<Reply>,
     stop: Arc<AtomicBool>,
     progress: Arc<Progress>,
 }
@@ -326,6 +343,20 @@ pub fn handles(action: &Action) -> bool {
 /// already going. Returns without waiting for the run, or for GitHub: a
 /// pull request is looked up on a thread of its own.
 pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
+    let conn = &Reply::Conn(conn.clone());
+    // Only chasmd removes a worktree on merge.
+    if let Action::RemoveWorktree {
+        policy: RemovalPolicy::OnMerge { .. },
+        ..
+    } = action
+    {
+        return ack(
+            shared,
+            conn,
+            action_id,
+            internal("only chasmd removes worktrees on merge"),
+        );
+    }
     if let Action::CreateWorktree { pr: Some(_), .. } = action {
         let (thread_shared, thread_conn, thread_action) =
             (shared.clone(), conn.clone(), action.clone());
@@ -345,7 +376,18 @@ pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
     act_now(shared, conn, action_id, action)
 }
 
-fn act_now(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
+/// Runs `action` for chasmd itself: its result comes on the receiver.
+pub(crate) fn act_internal(
+    shared: &Arc<Shared>,
+    action_id: ActionId,
+    action: &Action,
+) -> mpsc::Receiver<ActResult> {
+    let (tx, rx) = mpsc::channel();
+    act_now(shared, &Reply::Internal(tx), action_id, action);
+    rx
+}
+
+fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Action) {
     let hash = command::hash(action);
     let mut running = shared.worktree_ops.0.lock().unwrap();
     match join(&mut running, conn, action_id, &hash) {
@@ -506,7 +548,7 @@ enum Joined {
 /// going.
 fn join(
     running: &mut HashMap<ActionId, Waiters>,
-    conn: &Arc<Conn>,
+    conn: &Reply,
     action_id: ActionId,
     hash: &[u8],
 ) -> Joined {
@@ -517,7 +559,7 @@ fn join(
         return Joined::Mismatch;
     }
     // A client sends a pending action again on each connection.
-    waiters.conns.retain(|c| !c.is_closed() && c.id != conn.id);
+    waiters.conns.retain(|c| !c.gone(conn));
     waiters.conns.push(conn.clone());
     Joined::Yes
 }
@@ -529,7 +571,14 @@ fn busy(running: &HashMap<ActionId, Waiters>, path: &Path) -> bool {
 }
 
 /// Queues `result` as `conn`'s `Ack` and waits until it is queued.
-fn ack(shared: &Shared, conn: &Arc<Conn>, action_id: ActionId, result: ActResult) {
+fn ack(shared: &Shared, conn: &Reply, action_id: ActionId, result: ActResult) {
+    let conn = match conn {
+        Reply::Conn(conn) => conn,
+        Reply::Internal(tx) => {
+            let _ = tx.send(result);
+            return;
+        }
+    };
     let (done, queued) = mpsc::channel();
     shared.publish(GlobalMsg::Ack(Ack {
         conn: conn.clone(),
@@ -749,7 +798,10 @@ fn plan(
                 remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
                     .map_err(fail)?;
             // No one looks at it again before it goes.
-            plan.complete_scan = matches!(policy, RemovalPolicy::Cleanup {});
+            plan.complete_scan = matches!(
+                policy,
+                RemovalPolicy::Cleanup {} | RemovalPolicy::OnMerge { .. }
+            );
             if plan.path != token.git.path {
                 return Err(fail(format!(
                     "the token is of {}, not {}",
@@ -1099,6 +1151,11 @@ fn resume(
         }
     };
     let mut op = stored.op;
+    // A user retrying a removal on merge asks for it: it is checked as
+    // cleanup's.
+    if let Some(RemovalPolicy::OnMerge { .. }) = op.request.policy {
+        op.request.policy = Some(RemovalPolicy::Cleanup {});
+    }
     op.action = action_id;
     op.hash = hash.to_vec();
     // What a removal's run took is told apart by when the run started.
@@ -1340,6 +1397,13 @@ fn run(
         shared.engine().poke_all();
     }
     for conn in waiters.map(|w| w.conns).unwrap_or_default() {
+        let conn = match conn {
+            Reply::Conn(conn) => conn,
+            Reply::Internal(tx) => {
+                let _ = tx.send(result.clone());
+                continue;
+            }
+        };
         let (done, _) = mpsc::channel();
         shared.publish(GlobalMsg::Ack(Ack {
             conn,
@@ -1512,6 +1576,20 @@ fn steps(
                     .map(|pr| pr.url.clone()),
             };
             plan.protected = protected(shared, tools, &op.project, &plan.main_root);
+            if let RemovalPolicy::OnMerge { intent } = policy {
+                match crate::merge_removal::admit(shared, intent, op.action, &plan.path, &now) {
+                    // Recorded as the pull request that merged, whatever its
+                    // branch's lookup answers now.
+                    Ok(pr) => plan.why.pr = Some(pr),
+                    Err(refused) => {
+                        return Outcome::Changed {
+                            changes: refused,
+                            inspection: Some(Box::new(now)),
+                            snapshot: None,
+                        };
+                    }
+                }
+            }
             match crate::removal::changes_before_stop(token, &now, policy) {
                 Ok(changes) if changes.is_empty() => {}
                 Ok(changes) => {
@@ -1749,6 +1827,16 @@ fn store(
     let now = now_ms();
     let mut terminals = Vec::new();
     let (result, row, released) = match result {
+        // chasmd's own removal on merge that failed before changing anything
+        // leaves nothing to retry: merge removal records why.
+        Err((0, failure)) if matches!(op.request.policy, Some(RemovalPolicy::OnMerge { .. })) => {
+            tx.execute(
+                "DELETE FROM worktree_ops WHERE op_id = ?1",
+                [op.id.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            (rejected(Rejection::WorktreeFailed(failure)), None, None)
+        }
         Err((step, failure)) => {
             let log = serde_json::to_string(log).expect("lines encode");
             tx.execute(

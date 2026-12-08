@@ -49,6 +49,7 @@ pub mod launch;
 pub mod layout;
 mod live;
 pub(crate) mod merge;
+mod merge_removal;
 pub mod outbox;
 pub mod plugin;
 pub mod power;
@@ -169,6 +170,8 @@ pub struct Shared {
     pub(crate) inspections: Arc<changes::Pool>,
     /// Checkout sizes measured lately, by checkout.
     pub(crate) sizes: Mutex<cleanup::Sizes>,
+    /// What apps show, and the merge-removal checker's wake-up.
+    pub(crate) merge_removals: merge_removal::State,
     /// The worktrees clients wait on for their files to change.
     pub(crate) watches: Arc<watch::Watches>,
 }
@@ -302,6 +305,7 @@ impl Daemon {
             changes: Arc::default(),
             inspections: Arc::new(changes::Pool::new(2, "chasmd-inspect")),
             sizes: Mutex::default(),
+            merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
         });
         let publisher =
@@ -345,6 +349,8 @@ impl Daemon {
         git_lease::take(&self.shared.paths.data_dir);
         let mut errors = recovery::recover_all(&self.shared);
         errors.extend(worktree::reconcile(&self.shared));
+        // After worktree removals settle: theirs is recorded in snapshots.
+        merge_removal::reconcile(&self.shared);
         // After reconciling: an interrupted removal's worktree is in the
         // trash only once its snapshot is taken.
         worktree::sweep_trash(&self.shared);
@@ -378,6 +384,7 @@ impl Daemon {
         prune::spawn(Arc::downgrade(&self.shared));
         idle_stop::spawn(Arc::downgrade(&self.shared));
         auto_continue::spawn(Arc::downgrade(&self.shared));
+        merge_removal::spawn(Arc::downgrade(&self.shared));
         let _ = self
             .shared
             .schedule_wake

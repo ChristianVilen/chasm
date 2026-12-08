@@ -117,6 +117,11 @@ pub enum GlobalMsg {
         done: Sender<()>,
     },
     Closed(ConnId),
+    /// Sends `msg` to every welcomed connection.
+    Broadcast(ServerMsg),
+    /// The settings changed: merge removal sees the open pull requests
+    /// again.
+    Rearm,
     /// A session was created, or its harness or approval mode changed.
     Session(SessionId),
     /// A project's stored row changed: its last harness.
@@ -760,6 +765,8 @@ impl Actor {
                 self.welcomed.insert(conn.id, conn);
                 let _ = done.send(());
             }
+            GlobalMsg::Broadcast(msg) => self.broadcast(msg),
+            GlobalMsg::Rearm => self.rearm(),
             GlobalMsg::Closed(id) => {
                 self.welcomed.remove(&id);
                 self.subs.retain(|(conn, _)| conn.id != id);
@@ -1329,6 +1336,12 @@ impl Actor {
     }
 
     fn project(&mut self, row: ProjectRow, worktrees: Vec<WorktreeRow>) {
+        if let Some(shared) = self.setup.shared.upgrade() {
+            let listed: Vec<_> = (worktrees.iter())
+                .map(|w| (w.path.clone(), w.branch.clone()))
+                .collect();
+            crate::merge_removal::listed(&shared, &row.id, listed);
+        }
         let mut ops = Vec::new();
         if self.index.projects.get(&row.id) != Some(&row) {
             self.index.projects.insert(row.id.clone(), row.clone());
@@ -1400,16 +1413,36 @@ impl Actor {
 
     fn prs(&mut self, project: ProjectId, prs: Vec<(String, Option<String>, Option<PullRequest>)>) {
         let mut ops = Vec::new();
+        let shared = self.setup.shared.upgrade();
         for (path, branch, pr) in prs {
             if let Some(worktree) = self.index.worktrees.get_mut(&(project.clone(), path))
                 && worktree.branch == branch
-                && worktree.pr != pr
             {
-                worktree.pr = pr;
-                ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
+                if let (Some(shared), Some(branch), Some(pr), false) =
+                    (&shared, &branch, &pr, worktree.main)
+                {
+                    crate::merge_removal::observed(shared, &project, &worktree.path, branch, pr);
+                }
+                if worktree.pr != pr {
+                    worktree.pr = pr;
+                    ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
+                }
             }
         }
         self.push(ops);
+    }
+
+    /// Has merge removal see the open pull requests of `worktree.remove_on_merge`'s
+    /// projects again, as after it changed.
+    fn rearm(&mut self) {
+        let Some(shared) = self.setup.shared.upgrade() else {
+            return;
+        };
+        for w in self.index.worktrees.values() {
+            if let (Some(branch), Some(pr), false) = (&w.branch, &w.pr, w.main) {
+                crate::merge_removal::observed(&shared, &w.project, &w.path, branch, pr);
+            }
+        }
     }
 
     /// The project whose worktree holds `cwd`: the longest worktree path

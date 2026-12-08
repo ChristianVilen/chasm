@@ -1,0 +1,16 @@
+{
+  "Showing": {
+    "worktrees": [
+      {
+        "project": "p-chasm",
+        "path": "/Users/me/code/chasm__worktrees/fix-rounding"
+      }
+    ],
+    "sessions": [
+      "01JEB6T0000000000000000001"
+    ],
+    "terminals": [
+      "01JEB6T0000000000000000003"
+    ]
+  }
+}
