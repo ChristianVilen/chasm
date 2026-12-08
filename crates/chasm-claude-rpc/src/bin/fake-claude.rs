@@ -89,7 +89,7 @@ fn main() {
         "cwd": std::env::current_dir().unwrap(),
         "env": std::env::vars().collect::<HashMap<_, _>>(),
     });
-    std::fs::write(dir.join(format!("record-{n}")), record.to_string()).unwrap();
+    write_record(&dir, &format!("record-{n}"), &record);
     let own = dir.join(format!("script-{n}"));
     let script = std::fs::read_to_string(if own.exists() {
         own
@@ -333,7 +333,7 @@ fn probe(dir: &Path) -> ! {
         "cwd": std::env::current_dir().unwrap(),
         "env": std::env::vars().collect::<HashMap<_, _>>(),
     });
-    std::fs::write(dir.join(format!("probe-record-{k}")), record.to_string()).unwrap();
+    write_record(dir, &format!("probe-record-{k}"), &record);
     let script = std::fs::read_to_string(dir.join("probe-script")).unwrap_or_default();
     for step in script.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let (word, arg) = step.split_once(' ').unwrap_or((step, ""));
@@ -401,4 +401,12 @@ fn readable(ms: i32) -> bool {
 fn fail(message: &str) -> ! {
     eprintln!("fake-claude: {message}");
     std::process::exit(99);
+}
+
+/// Writes `record` to `name` in `dir` whole: a test that sees the file
+/// can read it at once.
+fn write_record(dir: &Path, name: &str, record: &Value) {
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, record.to_string()).unwrap();
+    std::fs::rename(tmp, dir.join(name)).unwrap();
 }

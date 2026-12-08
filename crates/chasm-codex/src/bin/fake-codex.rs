@@ -35,7 +35,7 @@ fn main() {
         "cwd": std::env::current_dir().unwrap(),
         "env": std::env::vars().collect::<HashMap<_, _>>(),
     });
-    std::fs::write(dir.join(format!("record-{n}")), record.to_string()).unwrap();
+    write_record(&dir, &format!("record-{n}"), &record);
     let own = dir.join(format!("script-{n}"));
     let path = if own.exists() {
         own
@@ -145,7 +145,7 @@ fn probe(dir: &Path) -> ! {
         "cwd": std::env::current_dir().unwrap(),
         "env": std::env::vars().collect::<HashMap<_, _>>(),
     });
-    std::fs::write(dir.join(format!("probe-record-{k}")), record.to_string()).unwrap();
+    write_record(dir, &format!("probe-record-{k}"), &record);
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
@@ -192,4 +192,12 @@ fn claim(dir: &Path, prefix: &str) -> usize {
 fn fail(message: &str) -> ! {
     eprintln!("fake-codex: {message}");
     std::process::exit(99);
+}
+
+/// Writes `record` to `name` in `dir` whole: a test that sees the file
+/// can read it at once.
+fn write_record(dir: &Path, name: &str, record: &Value) {
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, record.to_string()).unwrap();
+    std::fs::rename(tmp, dir.join(name)).unwrap();
 }
