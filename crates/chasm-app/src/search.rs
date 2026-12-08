@@ -299,6 +299,7 @@ impl SearchPalette {
         let query = self.query.read(cx).text().to_owned();
         self.req = Some((self.fetch)(
             FetchReq::SearchHistory {
+                profile: None,
                 query,
                 limit: LIMIT,
             },
@@ -738,6 +739,7 @@ mod tests {
         };
         let rows = [
             IndexRow::Project(ProjectRow {
+                profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
                 root: "/code/acme".into(),
@@ -759,6 +761,7 @@ mod tests {
 
     fn hit(cwd: Option<&str>, resume: HistoryResume) -> HistoryHit {
         HistoryHit {
+            profile: None,
             harness: Harness::Pi,
             native_id: "n".into(),
             title: "t".into(),

@@ -1568,6 +1568,7 @@ pub(crate) mod tests {
                     sub: SubId(98),
                     seq: 0,
                     body: TopicSnapshot::Workspace {
+                        profile: None,
                         ui_state: None,
                         config: None,
                         rows: Vec::new(),

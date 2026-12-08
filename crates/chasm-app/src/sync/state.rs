@@ -359,6 +359,7 @@ pub(crate) mod tests {
 
     fn daemon_row(phase: DaemonPhase) -> Row {
         Row::Daemon(DaemonRow {
+            profiles: Vec::new(),
             phase,
             harnesses: Vec::new(),
             usage: Vec::new(),

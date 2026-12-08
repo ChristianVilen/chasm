@@ -4,7 +4,8 @@
     "seq": 0,
     "body": {
       "Workspace": {
-        "ui_state": "{\"sidebar_width\":240}"
+        "ui_state": "{\"sidebar_width\":240}",
+        "profile": "personal"
       }
     }
   }

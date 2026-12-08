@@ -1323,6 +1323,7 @@ fn layouts_are_stored_published_and_survive_restarts() {
     // A further snapshot for a new UI state keeps the rows.
     app.act(Action::SetUiState {
         ui_state: "{}".into(),
+        profile: None,
     });
     let view = workspace(&app, handle).unwrap();
     assert_eq!(view.ui_state.as_deref(), Some("{}"));

@@ -270,7 +270,52 @@ pub(crate) fn of_project_in(
         .optional()
         .map_err(|e| format!("cannot read the project's profile: {e}"))?;
     let (root, id) = row.ok_or_else(|| format!("no project {}", project.0))?;
-    project_profile(db, config, &project.0, Path::new(&root), id)
+    Ok(project_profile(
+        db,
+        config,
+        &project.0,
+        Path::new(&root),
+        id,
+    )?)
+}
+
+/// Why a directory has no profile.
+#[derive(Debug)]
+pub(crate) enum Unplaced {
+    /// No profile's roots decide the directory, outside them, nor was one
+    /// chosen for it.
+    Choose(PathBuf),
+    Failed(String),
+}
+
+impl From<String> for Unplaced {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+impl From<Unplaced> for String {
+    fn from(unplaced: Unplaced) -> Self {
+        match unplaced {
+            Unplaced::Choose(dir) => ask(&dir),
+            Unplaced::Failed(reason) => reason,
+        }
+    }
+}
+
+impl Unplaced {
+    /// The rejection of a client's action that would start something in
+    /// the directory, as `harness`'s.
+    pub(crate) fn rejection(self, harness: chasm_protocol::Harness) -> chasm_protocol::Rejection {
+        match self {
+            Self::Choose(dir) => chasm_protocol::Rejection::ProfileRequired {
+                path: dir.to_string_lossy().into_owned(),
+            },
+            Self::Failed(reason) => {
+                chasm_protocol::Rejection::HarnessUnavailable { harness, reason }
+            }
+        }
+    }
 }
 
 /// The profile of the project `project` rooted at `root`, which has
@@ -282,14 +327,14 @@ fn project_profile(
     project: &str,
     root: &Path,
     id: Option<String>,
-) -> Result<Profile, String> {
+) -> Result<Profile, Unplaced> {
     if let Some(id) = id {
-        return Profile::resolve(config, &id);
+        return Ok(Profile::resolve(config, &id)?);
     }
     let Some(profiles) = &config.profiles else {
         return Ok(Profile::implicit());
     };
-    let id = placed(db, profiles, root)?.ok_or_else(|| ask(root))?;
+    let id = placed(db, profiles, root)?.ok_or_else(|| Unplaced::Choose(root.to_owned()))?;
     let profile = Profile::resolve(config, &id)?;
     let set = db
         .execute(
@@ -308,7 +353,8 @@ fn project_profile(
             |r| r.get(0),
         )
         .map_err(|e| format!("cannot read the project's profile: {e}"))?;
-    Profile::resolve(config, &id.ok_or_else(|| ask(root))?)
+    let id = id.ok_or_else(|| Unplaced::Choose(root.to_owned()))?;
+    Ok(Profile::resolve(config, &id)?)
 }
 
 /// A directory as placement reads it: canonical, with the common git
@@ -328,7 +374,7 @@ impl Spot {
 }
 
 /// The profile a new session or terminal in `dir` starts in ([`place`]).
-pub(crate) fn for_new(shared: &crate::Shared, dir: &Path) -> Result<Profile, String> {
+pub(crate) fn for_new(shared: &crate::Shared, dir: &Path) -> Result<Profile, Unplaced> {
     let config = shared.settings.config();
     if config.profiles.is_none() {
         return Ok(Profile::implicit());
@@ -342,7 +388,7 @@ pub(crate) fn for_new(shared: &crate::Shared, dir: &Path) -> Result<Profile, Str
 /// repository holding it, its main checkout, or of the directory itself
 /// outside a repository. `Err` says to choose one, as more than one could
 /// be meant.
-pub(crate) fn place(db: &Connection, config: &Config, spot: &Spot) -> Result<Profile, String> {
+pub(crate) fn place(db: &Connection, config: &Config, spot: &Spot) -> Result<Profile, Unplaced> {
     let Some(profiles) = &config.profiles else {
         return Ok(Profile::implicit());
     };
@@ -360,8 +406,8 @@ pub(crate) fn place(db: &Connection, config: &Config, spot: &Spot) -> Result<Pro
         }
     }
     let at = main_checkout(spot.common.as_deref()).unwrap_or(&spot.dir);
-    let id = placed(db, profiles, at)?.ok_or_else(|| ask(at))?;
-    Profile::resolve(config, &id)
+    let id = placed(db, profiles, at)?.ok_or_else(|| Unplaced::Choose(at.to_owned()))?;
+    Ok(Profile::resolve(config, &id)?)
 }
 
 /// The main checkout of the repository whose common git directory is
@@ -425,6 +471,25 @@ pub(crate) fn chosen(db: &Connection, dir: &Path) -> Result<Option<(PathBuf, Str
         }
     }
     Ok(None)
+}
+
+/// The profile the app shows: the one stored while config.yaml sets it,
+/// else the default profile.
+pub(crate) fn active(db: &Connection, config: &Config) -> rusqlite::Result<String> {
+    let stored: Option<String> = db
+        .query_row(
+            "SELECT profile_id FROM active_profile WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(id) = stored
+        && crate::ownership::known(config).contains(&id)
+    {
+        return Ok(id);
+    }
+    Ok(Profile::default_of(config)
+        .map_or_else(|_| chasm_config::IMPLICIT_PROFILE.to_owned(), |p| p.id))
 }
 
 /// The profile whose roots hold `dir` most closely, component by
@@ -748,7 +813,9 @@ mod placement_tests {
     }
 
     fn placed_id(fx: &Fx, dir: &Path) -> Result<String, String> {
-        place(&fx.db, &fx.config, &Spot::of(dir)).map(|p| p.id)
+        place(&fx.db, &fx.config, &Spot::of(dir))
+            .map(|p| p.id)
+            .map_err(String::from)
     }
 
     fn register(fx: &Fx, root: &Path) -> String {

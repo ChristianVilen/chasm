@@ -314,6 +314,7 @@ mod tests {
                 run_approvals: None,
                 cwd: "/w".into(),
                 project: None,
+                profile: String::new(),
                 title: None,
                 status,
                 effective_attention: None,

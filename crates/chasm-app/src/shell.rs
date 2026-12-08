@@ -1452,6 +1452,9 @@ impl Shell {
             return;
         };
         let current = view.ui_state.as_deref();
+        // The profile the patched state is of, even if another becomes
+        // active before chasmd stores it.
+        let profile = view.profile.clone();
         self.ui_dirty = false;
         let Some(blob) = (self.folds.patch(current))
             .and_then(|blob| text_size::patch(self.text_size.offset, Some(&blob)))
@@ -1461,7 +1464,10 @@ impl Shell {
         if Some(blob.as_str()) == current {
             return;
         }
-        let action = Action::SetUiState { ui_state: blob };
+        let action = Action::SetUiState {
+            ui_state: blob,
+            profile,
+        };
         self.ui_sent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
     }
 

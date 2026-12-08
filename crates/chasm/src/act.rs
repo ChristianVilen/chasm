@@ -596,7 +596,10 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 QueuePlace::Before(anchor)
             },
         },
-        Command::SetUiState { ui_state } => Action::SetUiState { ui_state },
+        Command::SetUiState { ui_state } => Action::SetUiState {
+            ui_state,
+            profile: None,
+        },
         Command::OpenProject { path } => Action::OpenProject {
             path: std::path::absolute(&path)?
                 .to_str()

@@ -521,17 +521,21 @@ impl Shared {
         }
     }
 
-    /// `project` moved to another profile: its pull requests are read
-    /// again with that profile's accounts.
+    /// `project` moved to another profile: its row says so, and its pull
+    /// requests are read again with that profile's accounts.
     pub(crate) fn project_moved(&self, project: chasm_protocol::ProjectId) {
+        self.publish(GlobalMsg::Profiles);
         if let Some(publisher) = self.publisher.get() {
             let _ = publisher.prs.send(publish::pr::PrMsg::Moved { project });
         }
     }
 
-    /// The profiles changed: pull requests that couldn't be read are
-    /// read again now.
+    /// The profiles changed: the rows of profiles config.yaml no longer
+    /// sets are hidden and those of ones it sets again shown, and pull
+    /// requests that couldn't be read are read again now.
     pub(crate) fn profiles_changed(&self) {
+        self.publish(GlobalMsg::Profiles);
+        self.publish(GlobalMsg::Workspace);
         if let Some(publisher) = self.publisher.get() {
             let _ = publisher.prs.send(publish::pr::PrMsg::Reconfigured);
         }

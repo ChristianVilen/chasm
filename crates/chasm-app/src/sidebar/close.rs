@@ -194,6 +194,7 @@ mod tests {
 
     fn session(n: u16, project: Option<&str>, cwd: &str, status: SessionStatus) -> Row {
         Row::Session(SessionSummary {
+            profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,
@@ -265,6 +266,7 @@ mod tests {
     fn settles_what_it_can_and_keeps_tabs_of_agents_it_keeps() {
         let rows = vec![
             Row::Project(ProjectRow {
+                profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
                 root: "/a".into(),
@@ -313,6 +315,7 @@ mod tests {
         tab(&mut layout, 2, &[agent(2), term(13)]);
         tab(&mut layout, 3, &[term(11)]);
         let view = WorkspaceView {
+            profile: None,
             ui_state: None,
             config: None,
             layouts: HashMap::from([(wt("/a"), layout)]),

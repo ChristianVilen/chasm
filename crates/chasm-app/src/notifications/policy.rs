@@ -174,6 +174,7 @@ mod tests {
 
     fn row(session: SessionId, cause: Option<(&str, AttentionReason)>) -> Row {
         Row::Session(SessionSummary {
+            profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,
@@ -214,6 +215,7 @@ mod tests {
     fn rows(list: impl IntoIterator<Item = Row>) -> HashMap<Key, Row> {
         let mut rows: HashMap<Key, Row> = list.into_iter().map(|r| (r.key(), r)).collect();
         let project = Row::Project(ProjectRow {
+            profile: None,
             id: ProjectId("p".into()),
             name: "Chasm".into(),
             root: "/w".into(),

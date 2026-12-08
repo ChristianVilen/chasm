@@ -9,7 +9,71 @@
             "Daemon": {
               "phase": {
                 "Ready": {}
-              }
+              },
+              "profiles": [
+                {
+                  "id": "personal",
+                  "label": "Personal",
+                  "color": "#4f8cff",
+                  "roots": [
+                    "/Users/me/code"
+                  ],
+                  "default": true,
+                  "harnesses": [
+                    {
+                      "harness": "Claude",
+                      "availability": {
+                        "Ready": {}
+                      }
+                    },
+                    {
+                      "harness": "Codex",
+                      "availability": {
+                        "Unavailable": {
+                          "reason": "codex_dir /Users/me/.codex-personal doesn't exist"
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "id": "work",
+                  "label": "Work",
+                  "color": "#e5a50a",
+                  "roots": [
+                    "/Users/me/work"
+                  ],
+                  "harnesses": [
+                    {
+                      "harness": "Claude",
+                      "availability": {
+                        "Ready": {}
+                      }
+                    },
+                    {
+                      "harness": "Pi",
+                      "availability": {
+                        "Missing": {}
+                      }
+                    },
+                    {
+                      "harness": "Codex",
+                      "availability": {
+                        "TooOld": {
+                          "version": "0.40.0",
+                          "minimum": "0.46.0"
+                        }
+                      }
+                    },
+                    {
+                      "harness": "Agy",
+                      "availability": {
+                        "NotBuilt": {}
+                      }
+                    }
+                  ]
+                }
+              ]
             }
           },
           {
@@ -17,7 +81,8 @@
               "id": "p-chasm",
               "name": "chasm",
               "root": "/Users/me/code/chasm",
-              "common_git_dir": "/Users/me/code/chasm/.git"
+              "common_git_dir": "/Users/me/code/chasm/.git",
+              "profile": "personal"
             }
           },
           {
@@ -56,7 +121,8 @@
               "queued": 1,
               "open_request": "Bash: cargo test -p chasm-protocol",
               "created_ms": 1764840000000,
-              "last_activity_ms": 1764850100000
+              "last_activity_ms": 1764850100000,
+              "profile": "personal"
             }
           },
           {

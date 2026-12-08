@@ -50,6 +50,10 @@ pub struct SessionSummary {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
+    /// The profile whose session it is, which its agent runs with; empty
+    /// from a peer that doesn't say.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub profile: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub status: SessionStatus,
@@ -326,6 +330,10 @@ pub struct ProjectRow {
     /// The harness of the project's latest new session, if it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_harness: Option<Harness>,
+    /// The profile whose project it is; `None` until one is chosen for a
+    /// project outside every profile's roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// A worktree of a project, from `git worktree list`.
@@ -493,6 +501,30 @@ pub struct DaemonRow {
     /// the skill that teaches it `chasm terminal`: chasmd couldn't write it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_problem: Option<String>,
+    /// The profiles config.yaml sets, in its order; none when it sets
+    /// none, everything being the one implicit profile's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<ProfileRow>,
+}
+
+/// A profile: an account's settings that its projects and sessions run
+/// with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRow {
+    pub id: String,
+    pub label: String,
+    /// `#rrggbb`.
+    pub color: String,
+    /// The directories whose projects are its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roots: Vec<String>,
+    /// The profile shown at first, and offered first for a directory
+    /// outside every root.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    /// Whether it can start each harness's agents, every harness once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<HarnessRow>,
 }
 
 /// The latest plan usage a harness's sessions reported.
@@ -548,6 +580,11 @@ pub enum Availability {
     NotBuilt {},
     /// Its command isn't installed.
     Missing {},
+    /// The profile can't run it: it's turned off there, or a directory
+    /// the profile names for it is missing.
+    Unavailable {
+        reason: String,
+    },
     /// Its installed `version` is older than the oldest chasm runs.
     TooOld {
         version: String,

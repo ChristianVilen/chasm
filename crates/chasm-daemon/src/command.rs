@@ -372,6 +372,9 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::StopProcesses { .. }
         | Action::StopJob { .. }
         | Action::SetUiState { .. }
+        | Action::SetActiveProfile { .. }
+        | Action::MoveProjectProfile { .. }
+        | Action::AssignPlaceProfile { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
         | Action::RunPopup { .. }
@@ -414,6 +417,9 @@ fn needs_live(action: &Action) -> bool {
             | Action::DismissWorktreeOp { .. }
             | Action::UnlockWorktree { .. }
             | Action::SetUiState { .. }
+            | Action::SetActiveProfile { .. }
+            | Action::MoveProjectProfile { .. }
+            | Action::AssignPlaceProfile { .. }
             | Action::CreateShell { .. }
             | Action::EnsurePopup { .. }
             | Action::RunPopup { .. }
@@ -660,17 +666,16 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             // An agent's session chasm ran goes on in the profile whose
             // files hold it; any other starts in its directory's.
             let known = match resume {
-                Some(native) => crate::profile::of_native(shared, *harness, native).transpose(),
+                Some(native) => crate::profile::of_native(shared, *harness, native)
+                    .transpose()
+                    .map(|known| known.map_err(Into::into)),
                 None => None,
             };
             let profile =
                 match known.unwrap_or_else(|| crate::profile::for_new(shared, Path::new(cwd))) {
                     Ok(profile) => profile,
-                    Err(reason) => {
-                        prepared.allocated = Some(Err(Rejection::HarnessUnavailable {
-                            harness: *harness,
-                            reason,
-                        }));
+                    Err(unplaced) => {
+                        prepared.allocated = Some(Err(unplaced.rejection(*harness)));
                         return Ok(prepared);
                     }
                 };
@@ -1329,6 +1334,9 @@ fn decide(
         Action::StopProcesses { .. } => unreachable!("decided by removal::stop_processes"),
         Action::StopJob { .. } => unreachable!("decided by stop_job::stop"),
         Action::SetDefaultMode { .. } => unreachable!("decided by config::set_default_mode"),
+        Action::MoveProjectProfile { .. } | Action::AssignPlaceProfile { .. } => {
+            unreachable!("decided by ownership::act")
+        }
         Action::Layout(layout) => {
             let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
             crate::layout::decide(
@@ -1353,14 +1361,32 @@ fn decide(
             prepared.popup,
             &mut fx.terminals,
         )?,
-        Action::SetUiState { ui_state } => {
-            if !crate::layout::ui_state_fits(tx, ui_state)? {
+        Action::SetUiState { ui_state, profile } => {
+            let profile = match profile {
+                Some(p) if !crate::ownership::known(&config).contains(p) => {
+                    return Ok(rejected(Rejection::NotFound {}));
+                }
+                Some(p) => p.clone(),
+                None => crate::profile::active(tx, &config)?,
+            };
+            if !crate::layout::ui_state_fits(tx, &profile, ui_state)? {
                 return Ok(rejected(Rejection::LayoutLimit {}));
             }
             tx.execute(
-                "INSERT INTO ui_state (id, blob) VALUES (1, ?1) \
-                 ON CONFLICT (id) DO UPDATE SET blob = excluded.blob",
-                [ui_state],
+                "INSERT INTO ui_state (profile_id, blob) VALUES (?1, ?2) \
+                 ON CONFLICT (profile_id) DO UPDATE SET blob = excluded.blob",
+                [&profile, ui_state],
+            )?;
+            done()
+        }
+        Action::SetActiveProfile { profile } => {
+            if !crate::ownership::known(&config).contains(profile) {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            tx.execute(
+                "INSERT INTO active_profile (id, profile_id) VALUES (1, ?1) \
+                 ON CONFLICT (id) DO UPDATE SET profile_id = excluded.profile_id",
+                [profile],
             )?;
             done()
         }
@@ -1465,6 +1491,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     if let Action::StopJob { .. } = action {
         return act_detached(shared, conn, action_id, action, crate::stop_job::stop);
+    }
+    if let Action::MoveProjectProfile { .. } | Action::AssignPlaceProfile { .. } = action {
+        return act_detached(shared, conn, action_id, action, crate::ownership::act);
     }
     if let Action::SetDefaultMode { .. } = action {
         return act_detached(
@@ -1583,6 +1612,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if matches!(
         action,
         Action::SetUiState { .. }
+            | Action::SetActiveProfile { .. }
             | Action::Layout(_)
             | Action::CloseTerminal { .. }
             | Action::NewSession { .. }
@@ -1707,7 +1737,14 @@ pub(crate) fn act_detached(
         done.notify_all();
         // After the receipt is stored, so a replay finds one or the other.
         (RUNNING.lock().unwrap_or_else(|e| e.into_inner())).retain(|(id, ..)| *id != action_id);
-        ack(&conn, result);
+        // Through the global actor, behind the rows the work published.
+        let (done, _) = mpsc::channel();
+        shared.publish(GlobalMsg::Ack(Ack {
+            conn: conn.clone(),
+            msg: ServerMsg::Ack { action_id, result },
+            done,
+            disposition: None,
+        }));
     });
 }
 

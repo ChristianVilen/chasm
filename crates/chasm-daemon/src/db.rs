@@ -22,6 +22,7 @@ pub const DB_FILE: &str = "chasm.sqlite";
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_schema.sql"),
     include_str!("../migrations/0002_profiles.sql"),
+    include_str!("../migrations/0003_profile_views.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they
@@ -367,6 +368,7 @@ mod tests {
         assert_eq!(
             tables,
             [
+                "active_profile",
                 "auto_continues",
                 "claude_configs",
                 "daemon",

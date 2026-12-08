@@ -4,7 +4,8 @@
     "what": {
       "SearchHistory": {
         "query": "fts5 ind",
-        "limit": 30
+        "limit": 30,
+        "profile": "work"
       }
     }
   }

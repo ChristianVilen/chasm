@@ -109,6 +109,7 @@ pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(Str
             String::new(),
         ),
         Availability::Missing {} => (format!("{name} isn't installed"), install.to_owned()),
+        Availability::Unavailable { reason } => (reason.clone(), String::new()),
         Availability::TooOld { version, minimum } => (
             format!("{name} {version} is older than {minimum}, the oldest version Chasm runs"),
             format!("Update {name}"),

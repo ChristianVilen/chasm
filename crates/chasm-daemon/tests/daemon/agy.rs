@@ -812,6 +812,7 @@ fn search_history(app: &mut App, query: &str) -> Vec<chasm_protocol::HistoryHit>
             app.fetch(FetchReq::SearchHistory {
                 query: query.into(),
                 limit: 10,
+                profile: None,
             })
         {
             hits = found;

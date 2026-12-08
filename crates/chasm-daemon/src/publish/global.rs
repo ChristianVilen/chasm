@@ -55,7 +55,7 @@
 //! time a row with a newer one is published, so a chasmd that starts again
 //! orders terminals as before.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
@@ -69,9 +69,9 @@ use chasm_model::{
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AppConfig, AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention,
-    HarnessRow, HarnessUsage, Key, Op, ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
-    SessionStatus, SessionSummary, SubId, TerminalCommand, TerminalKind, TerminalLifecycle,
-    TerminalRow, Topic, TopicSnapshot, WorktreeOpRow, WorktreeRef, WorktreeRow,
+    HarnessRow, HarnessUsage, Key, Op, ProfileRow, ProjectId, ProjectRow, PullRequest, Row,
+    RunStop, ServerMsg, SessionStatus, SessionSummary, SubId, TerminalCommand, TerminalKind,
+    TerminalLifecycle, TerminalRow, Topic, TopicSnapshot, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
@@ -161,6 +161,8 @@ pub enum GlobalMsg {
     },
     /// Reload every project's worktrees.
     Refresh,
+    /// The profiles in config.yaml, or a project's profile, changed.
+    Profiles,
     /// Reload the project at this root: its worktrees changed on disk.
     Reload(PathBuf),
     /// The engine reports facts: have actors decode the sessions whose
@@ -308,6 +310,8 @@ pub struct Setup {
 
 struct SessionEntry {
     harness: Harness,
+    /// The profile whose session it is.
+    profile: String,
     approvals: ApprovalMode,
     /// The model, mode and effort chosen for its next turns.
     chosen: Chosen,
@@ -347,6 +351,7 @@ impl SessionEntry {
         let real_cwd = std::fs::canonicalize(&cwd).unwrap_or_else(|_| PathBuf::from(&cwd));
         Self {
             harness,
+            profile: String::new(),
             approvals: ApprovalMode::default(),
             chosen: Chosen::default(),
             run_approvals: None,
@@ -381,6 +386,9 @@ struct Index {
     usage: Vec<HarnessUsage>,
     /// Why the last agent started without chasm's plugin, as published.
     plugin_problem: Option<String>,
+    /// The profiles config.yaml sets, whose rows are shown; the rows of
+    /// others are kept but not published.
+    known: BTreeSet<String>,
 }
 
 impl Index {
@@ -390,15 +398,74 @@ impl Index {
             harnesses: harnesses(),
             usage: self.usage.clone(),
             plugin_problem: self.plugin_problem.clone(),
+            profiles: profiles(),
         })
+    }
+
+    /// Whether project `id`'s rows are published: no profile is chosen
+    /// for it yet, or config.yaml sets the one that is.
+    fn project_shown(&self, id: &ProjectId) -> bool {
+        (self.projects.get(id))
+            .is_none_or(|p| (p.profile.as_ref()).is_none_or(|id| self.known.contains(id)))
+    }
+
+    /// `row` as published, or the key to remove for one that isn't: the
+    /// rows of a profile config.yaml doesn't set, and their links to
+    /// them, are left out.
+    fn shown(&self, row: Row) -> Result<Row, Key> {
+        match row {
+            Row::Project(p) if !self.project_shown(&p.id) => Err(Key::Project { id: p.id }),
+            Row::Worktree(w) if !self.project_shown(&w.project) => Err(Key::Worktree {
+                project: w.project,
+                path: w.path,
+            }),
+            Row::Session(s) if !self.known.contains(&s.profile) => Err(Key::Session { id: s.id }),
+            Row::Session(mut s) => {
+                if s.project.as_ref().is_some_and(|p| !self.project_shown(p)) {
+                    s.project = None;
+                }
+                Ok(Row::Session(s))
+            }
+            row => Ok(row),
+        }
+    }
+
+    /// `op` as published ([`Self::shown`]).
+    fn op(&self, op: Op) -> Op {
+        match op {
+            Op::Upsert(row) => match self.shown(*row) {
+                Ok(row) => Op::Upsert(Box::new(row)),
+                Err(key) => Op::Remove(key),
+            },
+            op => op,
+        }
     }
 
     fn snapshot(&self) -> TopicSnapshot {
         let mut rows = Vec::new();
         rows.extend(self.daemon().map(Row::Daemon));
-        rows.extend(self.projects.values().cloned().map(Row::Project));
-        rows.extend(self.worktrees.values().cloned().map(Row::Worktree));
-        rows.extend(self.sessions.values().cloned().map(Row::Session));
+        let shown = |row| self.shown(row).ok();
+        rows.extend(
+            self.projects
+                .values()
+                .cloned()
+                .map(Row::Project)
+                .filter_map(shown),
+        );
+        rows.extend(
+            self.worktrees
+                .values()
+                .cloned()
+                .map(Row::Worktree)
+                .filter_map(shown),
+        );
+        rows.extend(
+            self.sessions
+                .values()
+                .cloned()
+                .map(Row::Session)
+                .filter_map(shown),
+        );
         rows.extend(self.terminals.values().cloned().map(Row::Terminal));
         rows.extend(
             self.worktree_ops
@@ -445,6 +512,8 @@ struct Actor {
 /// The `Workspace` topic's state.
 #[derive(Clone, Default, PartialEq)]
 struct WorkspaceState {
+    /// The active profile, whose UI state and selection these are.
+    profile: String,
     ui_state: Option<String>,
     config: Option<AppConfig>,
     layouts: BTreeMap<(String, String), WorktreeLayout>,
@@ -456,14 +525,16 @@ impl WorkspaceState {
     /// `config` as chasmd holds it.
     fn read(db: &Connection, config: Option<AppConfig>) -> rusqlite::Result<Self> {
         let tx = db.unchecked_transaction()?;
+        let profile = crate::profile::active(&tx, &crate::profile::current_config())?;
         let state = Self {
-            ui_state: ui_state(&tx)?,
+            ui_state: crate::layout::ui_state_of(&tx, &profile)?,
             config,
             layouts: crate::layout::layouts(&tx)?
                 .into_iter()
                 .map(|l| ((l.worktree.project.0.clone(), l.worktree.path.clone()), l))
                 .collect(),
-            selection: crate::layout::selection(&tx)?,
+            selection: crate::layout::selection_of(&tx, &profile)?,
+            profile,
         };
         tx.finish()?;
         Ok(state)
@@ -480,12 +551,13 @@ impl WorkspaceState {
         TopicSnapshot::Workspace {
             ui_state: self.ui_state.clone(),
             config: self.config.clone().map(Box::new),
+            profile: Some(self.profile.clone()),
             rows,
         }
     }
 
-    /// The ops that turn `self` into `next`, whose UI state and config are
-    /// the same.
+    /// The ops that turn `self` into `next`, whose profile, UI state and
+    /// config are the same.
     fn ops(&self, next: &Self) -> Vec<Op> {
         let mut ops = Vec::new();
         for (key, layout) in &self.layouts {
@@ -589,7 +661,10 @@ impl Actor {
         if next == self.published {
             return;
         }
-        if next.ui_state != self.published.ui_state || next.config != self.published.config {
+        if next.profile != self.published.profile
+            || next.ui_state != self.published.ui_state
+            || next.config != self.published.config
+        {
             let snapshot = next.snapshot();
             self.workspace
                 .retain(|(conn, sub)| conn.push_snapshot(*sub, snapshot.clone()));
@@ -613,6 +688,7 @@ impl Actor {
     /// Reads every session and project chasmd knows, and asks the catalog
     /// for their worktrees.
     fn load(&mut self) {
+        self.index.known = crate::ownership::known(&crate::profile::current_config());
         if let Err(e) = self.load_sessions() {
             eprintln!("chasmd: cannot list sessions for the index: {e}");
         }
@@ -736,6 +812,7 @@ impl Actor {
             };
             let disposition = disposition::read(&self.setup.db, &id)?;
             let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
+            entry.profile = session_profile(&self.setup.db, &id)?;
             entry.approvals = approvals;
             entry.chosen = chosen;
             entry.run_approvals = run_approvals;
@@ -887,6 +964,7 @@ impl Actor {
                 self.publish_session(session);
             }
             GlobalMsg::Project { row, worktrees } => self.project(row, worktrees),
+            GlobalMsg::Profiles => self.reprofile(),
             GlobalMsg::Daemon => {
                 let problem = crate::plugin::problem();
                 if problem != self.index.plugin_problem {
@@ -1320,6 +1398,13 @@ impl Actor {
         };
         self.catalog(&cwd);
         let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
+        entry.profile = match session_profile(&self.setup.db, &session.to_string()) {
+            Ok(profile) => profile,
+            Err(e) => {
+                eprintln!("chasmd: cannot read session {session}'s profile: {e}");
+                return false;
+            }
+        };
         entry.approvals = approvals;
         entry.chosen = chosen;
         entry.run_approvals = run_approvals;
@@ -1335,7 +1420,17 @@ impl Actor {
         }
     }
 
-    fn project(&mut self, row: ProjectRow, worktrees: Vec<WorktreeRow>) {
+    fn project(&mut self, mut row: ProjectRow, worktrees: Vec<WorktreeRow>) {
+        // The catalog read it before a move it may not see; the profile
+        // stored now is the one to publish.
+        match self.setup.db.query_row(
+            "SELECT profile_id FROM projects WHERE project_id = ?1",
+            [&row.id.0],
+            |r| r.get(0),
+        ) {
+            Ok(profile) => row.profile = profile,
+            Err(e) => eprintln!("chasmd: cannot read project {}'s profile: {e}", row.id.0),
+        }
         if let Some(shared) = self.setup.shared.upgrade() {
             let listed: Vec<_> = (worktrees.iter())
                 .map(|w| (w.path.clone(), w.branch.clone()))
@@ -1572,6 +1667,7 @@ impl Actor {
             run_approvals: entry.run_approvals,
             cwd: entry.cwd.clone(),
             project,
+            profile: entry.profile.clone(),
             title: entry.facts.display_title(),
             status: entry.facts.status.clone(),
             effective_attention: entry
@@ -1773,6 +1869,39 @@ impl Actor {
         }
     }
 
+    /// The profiles, or a project's, changed: reads the projects' and
+    /// sessions' profiles again and sends every Index subscription a whole
+    /// new snapshot, the rows of profiles config.yaml no longer sets gone
+    /// and those it sets again back.
+    fn reprofile(&mut self) {
+        self.index.known = crate::ownership::known(&crate::profile::current_config());
+        match projects(&self.setup.db) {
+            Ok(rows) => {
+                for row in rows {
+                    if let Some(known) = self.index.projects.get_mut(&row.id) {
+                        *known = row;
+                    }
+                }
+            }
+            Err(e) => eprintln!("chasmd: cannot read projects: {e}"),
+        }
+        let ids: Vec<SessionId> = self.sessions.keys().copied().collect();
+        for id in ids {
+            match session_profile(&self.setup.db, &id.to_string()) {
+                Ok(profile) if profile != self.sessions[&id].profile => {
+                    self.sessions.get_mut(&id).expect("tracked").profile = profile;
+                    // The snapshot below carries the new summary.
+                    let _ = self.summarize(id);
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("chasmd: cannot read session {id}'s profile: {e}"),
+            }
+        }
+        let snapshot = self.index.snapshot();
+        self.subs
+            .retain(|(conn, sub)| conn.push_snapshot(*sub, snapshot.clone()));
+    }
+
     fn push_daemon(&mut self) {
         let row = self
             .index
@@ -1810,6 +1939,7 @@ impl Actor {
     fn push(&mut self, ops: Vec<Op>) {
         if !ops.is_empty() {
             let index = &self.index;
+            let ops: Vec<Op> = ops.into_iter().map(|op| index.op(op)).collect();
             self.subs.retain(|(conn, sub)| {
                 conn.push_ops(*sub, ops.clone(), || index.snapshot())
                     .is_some()
@@ -2031,7 +2161,7 @@ fn with_end(db: &Connection, mut row: TerminalRow) -> rusqlite::Result<TerminalR
 /// Every registered project.
 pub fn projects(db: &Connection) -> rusqlite::Result<Vec<ProjectRow>> {
     let mut stmt = db.prepare(
-        "SELECT project_id, name, root, common_git_dir, last_harness FROM projects \
+        "SELECT project_id, name, root, common_git_dir, last_harness, profile_id FROM projects \
          ORDER BY created_at",
     )?;
     stmt.query_map([], |r| {
@@ -2041,6 +2171,7 @@ pub fn projects(db: &Connection) -> rusqlite::Result<Vec<ProjectRow>> {
             root: r.get(2)?,
             common_git_dir: r.get(3)?,
             last_harness: last_harness(r, 4)?,
+            profile: r.get(5)?,
         })
     })?
     .collect()
@@ -2106,9 +2237,36 @@ fn run_approvals(
     }))
 }
 
+/// The profiles config.yaml sets, with whether each can start each
+/// harness's agents.
+fn profiles() -> Vec<ProfileRow> {
+    let config = crate::profile::current_config();
+    let Some(profiles) = &config.profiles else {
+        return Vec::new();
+    };
+    (profiles.iter())
+        .map(|p| ProfileRow {
+            id: p.id.clone(),
+            label: p.label.clone(),
+            color: p.color.clone(),
+            roots: (p.roots.iter())
+                .map(|r| r.to_string_lossy().into_owned())
+                .collect(),
+            default: p.default,
+            harnesses: harness_rows(crate::profile::Profile::resolve(&config, &p.id)),
+        })
+        .collect()
+}
+
 /// Whether chasmd can start each harness's agents in the default profile.
 fn harnesses() -> Vec<HarnessRow> {
-    let profile = crate::profile::Profile::default_of(&crate::profile::current_config());
+    harness_rows(crate::profile::Profile::default_of(
+        &crate::profile::current_config(),
+    ))
+}
+
+/// Whether chasmd can start each harness's agents in `profile`.
+fn harness_rows(profile: Result<crate::profile::Profile, String>) -> Vec<HarnessRow> {
     Harness::ALL
         .into_iter()
         .map(|harness| HarnessRow {
@@ -2121,9 +2279,13 @@ fn harnesses() -> Vec<HarnessRow> {
         .collect()
 }
 
-pub(crate) fn ui_state(db: &Connection) -> rusqlite::Result<Option<String>> {
-    db.query_row("SELECT blob FROM ui_state WHERE id = 1", [], |r| r.get(0))
-        .optional()
+/// The profile whose session `session` is.
+fn session_profile(db: &Connection, session: &str) -> rusqlite::Result<String> {
+    db.query_row(
+        "SELECT profile_id FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| r.get(0),
+    )
 }
 
 #[cfg(test)]

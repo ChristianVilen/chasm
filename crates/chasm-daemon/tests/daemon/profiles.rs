@@ -7,9 +7,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use chasm_client::{TopicHandle, View};
 use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_daemon::ownership::Placed;
-use chasm_protocol::{ActResult, Action, ClientKind, Created, ProjectId, WorktreeRef};
+use chasm_protocol::{
+    ActResult, Action, ClientKind, Created, ProjectId, Rejection, Row, Topic, WorktreeRef,
+};
 use chasm_run::session_dir::{self, INTENT, Intent};
 use support::app::App;
 use support::live::Live;
@@ -180,6 +183,21 @@ fn a_place_outside_the_roots_is_chosen_for() {
         Response::Error(e) => assert!(e.contains("chasm ctl profile place"), "{e}"),
         other => panic!("{other:?}"),
     }
+    let mut app = App::new(&live);
+    let deep = scratch.join("deep").to_string_lossy().into_owned();
+    assert_eq!(
+        app.act(Action::NewSession {
+            cwd: deep.clone(),
+            harness: chasm_model::Harness::Claude,
+            project: None,
+            resume: None,
+            fork: false,
+            ask_approvals: false,
+        }),
+        ActResult::Rejected {
+            reason: Rejection::ProfileRequired { path: deep }
+        }
+    );
     let place = |path: PathBuf, profile: &str| {
         live.ctl(Ctl::ProfilePlace {
             path,
@@ -254,5 +272,133 @@ fn history_lists_each_profile_s_sessions_as_its_own() {
             ("p1".to_owned(), Some("personal".to_owned())),
             ("w1".to_owned(), Some("work".to_owned()))
         ]
+    );
+}
+
+/// Each profile keeps its own UI state, the active profile's published.
+#[test]
+fn each_profile_keeps_its_own_ui_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let live = Live::with_config(&[], &[], &config(&base));
+    let mut app = App::new(&live);
+    let workspace = app.subscribe(Topic::Workspace {});
+    let set = |ui_state: &str, profile: Option<&str>| Action::SetUiState {
+        ui_state: ui_state.into(),
+        profile: profile.map(Into::into),
+    };
+    assert!(matches!(
+        app.act(set("w", Some("work"))),
+        ActResult::Done { .. }
+    ));
+    assert!(matches!(app.act(set("p", None)), ActResult::Done { .. }));
+    let shown = |app: &App| match app.store.get(workspace).map(|t| &t.view) {
+        Some(View::Workspace(view)) => (view.profile.clone(), view.ui_state.clone()),
+        _ => (None, None),
+    };
+    app.wait("personal's UI state", |app| {
+        shown(app) == (Some("personal".into()), Some("p".into()))
+    });
+
+    let activate = |profile: &str| Action::SetActiveProfile {
+        profile: profile.into(),
+    };
+    assert!(matches!(app.act(activate("work")), ActResult::Done { .. }));
+    app.wait("work's UI state", |app| {
+        shown(app) == (Some("work".into()), Some("w".into()))
+    });
+    assert_eq!(
+        app.act(activate("nobody")),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    );
+    assert!(matches!(
+        app.act(set("x", Some("nobody"))),
+        ActResult::Rejected { .. }
+    ));
+}
+
+/// The profiles of the index's projects, its sessions' projects and
+/// profiles, and the profiles it publishes.
+type Indexed = (Vec<String>, Vec<(Option<String>, String)>, Vec<String>);
+
+fn indexed(app: &App, index: TopicHandle) -> Indexed {
+    let mut profiles = Vec::new();
+    let mut projects = Vec::new();
+    let mut sessions = Vec::new();
+    if let Some(View::Index(rows)) = app.store.get(index).map(|t| &t.view) {
+        for row in rows.values() {
+            match row {
+                Row::Daemon(d) => profiles = d.profiles.iter().map(|p| p.id.clone()).collect(),
+                Row::Project(p) => projects.push(p.profile.clone().unwrap_or_default()),
+                Row::Session(s) => {
+                    sessions.push((s.project.as_ref().map(|p| p.0.clone()), s.profile.clone()))
+                }
+                _ => {}
+            }
+        }
+    }
+    (projects, sessions, profiles)
+}
+
+/// The rows of a profile config.yaml no longer sets are hidden until it
+/// sets it again; a project moved to another profile is published so.
+#[test]
+fn rows_of_an_unset_profile_are_hidden() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let root = base.join("work/app");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(base.join("code")).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let config = config(&base);
+    let live = Live::with_config(&[&script()], &[], &config);
+    let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+        Response::ProjectAdded { project_id, .. } => ProjectId(project_id),
+        other => panic!("{other:?}"),
+    };
+    new_session(&live, root.clone());
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let work = || {
+        (
+            vec!["work".to_owned()],
+            vec![(Some(project.0.clone()), "work".to_owned())],
+            vec!["work".to_owned(), "personal".to_owned()],
+        )
+    };
+    app.wait("work's rows", |app| indexed(app, index) == work());
+
+    live.env
+        .write_config(&config.replace("  work:\n", "  gone:\n"));
+    app.wait("work's rows hidden", |app| {
+        indexed(app, index)
+            == (
+                vec![],
+                vec![],
+                vec!["gone".to_owned(), "personal".to_owned()],
+            )
+    });
+    live.env.write_config(&config);
+    app.wait("work's rows back", |app| indexed(app, index) == work());
+
+    let moved = app.act(Action::MoveProjectProfile {
+        project: project.clone(),
+        profile: "personal".into(),
+    });
+    assert!(matches!(moved, ActResult::Done { .. }), "{moved:?}");
+    app.wait("the project moved", |app| {
+        indexed(app, index).0 == ["personal"]
+    });
+    let unknown = app.act(Action::MoveProjectProfile {
+        project,
+        profile: "nobody".into(),
+    });
+    assert_eq!(
+        unknown,
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
     );
 }

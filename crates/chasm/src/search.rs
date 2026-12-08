@@ -29,6 +29,7 @@ pub fn run(paths: &ChannelPaths, query: &str, limit: u32) -> Result<()> {
                 req = Some(client.fetch(FetchReq::SearchHistory {
                     query: query.to_owned(),
                     limit,
+                    profile: None,
                 }));
             }
             Event::Fetched { req: r, body } if Some(r) == req => match body {

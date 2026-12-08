@@ -598,6 +598,8 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::NotPlaceable {} => "it can't be shown in this worktree".into(),
         Rejection::LayoutLimit {} => "the layout is too large".into(),
         Rejection::StaleRun { .. } => "it was already reopened".into(),
+        Rejection::CannotChangeProfile { reason } => reason.clone(),
+        Rejection::ProfileRequired { path } => format!("{path} has no profile yet; choose one"),
         Rejection::RunNotEnded {} => "it is still running".into(),
         Rejection::CwdGone { path, .. } => format!("{path} no longer exists"),
         Rejection::NotARepository { path, .. } => {

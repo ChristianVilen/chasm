@@ -77,6 +77,11 @@ pub enum TopicSnapshot {
         /// always sends them. They change only by a further snapshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config: Option<Box<AppConfig>>,
+        /// The active profile, whose UI state and selected worktree these
+        /// are; chasmd always sends it. It changes only by a further
+        /// snapshot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
         /// [`Row::WorktreeLayout`]s and at most one
         /// [`Row::WorkspaceSelection`], changed by `Upsert` and `Remove`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

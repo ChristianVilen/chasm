@@ -87,6 +87,7 @@ fn daemon(phase: DaemonPhase) -> Row {
         harnesses: Vec::new(),
         usage: Vec::new(),
         plugin_problem: None,
+        profiles: Vec::new(),
     })
 }
 
@@ -102,6 +103,7 @@ fn agent() -> Row {
         id: session(),
         cwd: "/w/feature".into(),
         project: Some(ProjectId("p".into())),
+        profile: String::new(),
         title: Some("agent".into()),
         status: SessionStatus::Working {},
         effective_attention: None,
@@ -742,6 +744,7 @@ fn workspace_script(listener: &UnixListener) -> Result<()> {
         body: TopicSnapshot::Workspace {
             ui_state: Some("blob".into()),
             config: None,
+            profile: None,
             rows,
         },
     };
@@ -781,6 +784,7 @@ fn fresh_workspace(rows: Vec<Row>) -> View {
                 body: TopicSnapshot::Workspace {
                     ui_state: Some("blob".into()),
                     config: None,
+                    profile: None,
                     rows,
                 },
             },

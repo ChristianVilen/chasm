@@ -52,7 +52,7 @@ impl Unknown {
 }
 
 /// The profile IDs `config` has: just the implicit one without profiles.
-fn known(config: &Config) -> BTreeSet<String> {
+pub(crate) fn known(config: &Config) -> BTreeSet<String> {
     match &config.profiles {
         None => BTreeSet::from([chasm_config::IMPLICIT_PROFILE.to_owned()]),
         Some(profiles) => profiles.iter().map(|p| p.id.clone()).collect(),
@@ -134,10 +134,17 @@ fn project_holding(db: &Connection, common: Option<&Path>) -> Result<Option<Held
     let Some(common) = common else {
         return Ok(None);
     };
+    held(db, "common_git_dir", &common.to_string_lossy())
+}
+
+/// The registered project whose `column` is `value`.
+fn held(db: &Connection, column: &str, value: &str) -> Result<Option<Held>, String> {
     db.query_row(
-        "SELECT project_id, root, common_git_dir, profile_id FROM projects \
-         WHERE common_git_dir = ?1",
-        [common.to_string_lossy()],
+        &format!(
+            "SELECT project_id, root, common_git_dir, profile_id FROM projects \
+             WHERE {column} = ?1"
+        ),
+        [value],
         |r| {
             Ok(Held {
                 project: r.get(0)?,
@@ -162,8 +169,6 @@ pub struct Moved {
 /// Moves the project holding `dir` to profile `to`, if nothing of it is
 /// at work ([`self`]).
 pub(crate) fn move_project(shared: &Shared, dir: &Path, to: &str) -> Result<Moved, String> {
-    let config = shared.settings.config();
-    let to = configured(&config, to)?.id;
     let dir = profile::canonical(dir);
     let common = profile::common_git_dir(&dir);
     let held = project_holding(&shared.db(), common.as_deref())?.ok_or_else(|| {
@@ -172,6 +177,13 @@ pub(crate) fn move_project(shared: &Shared, dir: &Path, to: &str) -> Result<Move
             dir.display()
         )
     })?;
+    move_held(shared, held, to)
+}
+
+/// Moves project `held` to profile `to`, if nothing of it is at work.
+fn move_held(shared: &Shared, held: Held, to: &str) -> Result<Moved, String> {
+    let config = shared.settings.config();
+    let to = configured(&config, to)?.id;
     if let Some(session) = working_session(shared, Path::new(&held.common))? {
         return Err(format!(
             "session {session} of the project is at work; move it once it's idle"
@@ -360,4 +372,35 @@ pub fn describe(unknown: &Unknown) -> String {
         unknown.places,
         unknown.ids.join(", ")
     )
+}
+
+/// Carries out `MoveProjectProfile` and `AssignPlaceProfile`.
+pub(crate) fn act(
+    shared: &std::sync::Arc<Shared>,
+    _: chasm_protocol::ActionId,
+    action: &chasm_protocol::Action,
+) -> Result<(), chasm_protocol::Rejection> {
+    use chasm_protocol::{Action, Rejection};
+    let refused = |reason| Rejection::CannotChangeProfile { reason };
+    let known = |profile: &String| known(&shared.settings.config()).contains(profile);
+    match action {
+        Action::MoveProjectProfile { project, profile } => {
+            let held = held(&shared.db(), "project_id", &project.0)
+                .map_err(refused)?
+                .ok_or(Rejection::NotFound {})?;
+            if !known(profile) {
+                return Err(Rejection::NotFound {});
+            }
+            move_held(shared, held, profile).map(drop).map_err(refused)
+        }
+        Action::AssignPlaceProfile { path, profile } => {
+            if !known(profile) {
+                return Err(Rejection::NotFound {});
+            }
+            place(shared, Path::new(path), profile)
+                .map(drop)
+                .map_err(refused)
+        }
+        _ => Err(Rejection::Unsupported {}),
+    }
 }

@@ -633,6 +633,7 @@ fn search_history(app: &mut App, query: &str, at_least: usize) -> Vec<HistoryHit
         let body = app.fetch(FetchReq::SearchHistory {
             query: query.into(),
             limit: 10,
+            profile: None,
         });
         match body {
             Ok(FetchBody::SearchHistory { hits, .. }) if hits.len() >= at_least => {
@@ -1029,6 +1030,7 @@ fn past_sessions_browse_in_pages_and_preview_their_messages() {
         FetchReq::SearchHistory {
             query: "yak".into(),
             limit: 10,
+            profile: None,
         },
         messages(None, 1),
         browse(None, Default::default()),
@@ -3409,6 +3411,7 @@ fn ui_state_is_stored_and_published() {
 
     let set = |blob: &str| Action::SetUiState {
         ui_state: blob.into(),
+        profile: None,
     };
     assert_eq!(app.act(set("one")), done(None));
     assert_eq!(ui_state(&app), Some(Some("one".into())));

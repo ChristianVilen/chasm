@@ -579,6 +579,7 @@ fn a_repeated_action_id_joins_the_running_operation() {
     // The connection's later actions don't wait for it.
     let ui = first.act(Action::SetUiState {
         ui_state: "{}".into(),
+        profile: None,
     });
     done(&ui);
 
@@ -595,7 +596,8 @@ fn a_repeated_action_id_joins_the_running_operation() {
         third.act_as(
             id,
             Action::SetUiState {
-                ui_state: "{}".into()
+                ui_state: "{}".into(),
+                profile: None,
             }
         ),
         ActResult::Rejected {

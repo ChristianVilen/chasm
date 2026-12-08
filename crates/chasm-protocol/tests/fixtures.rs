@@ -332,6 +332,7 @@ fn fixtures_cover_every_variant() {
         ("Action", variants::<Action>()),
         ("ActResult", variants::<ActResult>()),
         ("Rejection", variants::<Rejection>()),
+        ("Availability", variants::<chasm_protocol::Availability>()),
         ("FetchReq", variants::<FetchReq>()),
         ("FetchBody", variants::<FetchBody>()),
         ("CanonicalEvent", variants::<CanonicalEvent>()),
@@ -899,6 +900,7 @@ fn the_deepest_tree_decodes_in_a_snapshot() {
         body: TopicSnapshot::Workspace {
             ui_state: None,
             config: None,
+            profile: None,
             rows: vec![Row::WorktreeLayout(layout)],
         },
     };

@@ -16,7 +16,8 @@
               "/code/acme/.worktrees/feat"
             ],
             "others": true
-          }
+          },
+          "profile": "work"
         },
         "after": {
           "last_ms": 1764892800000,

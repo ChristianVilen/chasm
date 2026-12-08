@@ -584,6 +584,7 @@ pub(crate) mod tests {
 
     pub(crate) fn project(id: &str, name: &str, root: &str) -> Row {
         Row::Project(ProjectRow {
+            profile: None,
             id: ProjectId(id.into()),
             name: name.into(),
             root: root.into(),
@@ -608,6 +609,7 @@ pub(crate) mod tests {
 
     pub(crate) fn session(n: u8, cwd: &str, project: Option<&str>, status: SessionStatus) -> Row {
         Row::Session(SessionSummary {
+            profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,
@@ -852,6 +854,7 @@ pub(crate) mod tests {
                 },
             ),
             Row::Daemon(DaemonRow {
+                profiles: Vec::new(),
                 phase: DaemonPhase::Ready {},
                 harnesses: Vec::new(),
                 usage: Vec::new(),

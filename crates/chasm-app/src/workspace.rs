@@ -738,6 +738,7 @@ mod tests {
 
     fn view(layouts: Vec<WorktreeLayout>, selected: Option<&str>) -> WorkspaceView {
         WorkspaceView {
+            profile: None,
             ui_state: None,
             config: None,
             layouts: layouts
@@ -817,6 +818,7 @@ mod tests {
 
     fn summary(n: u8, status: SessionStatus, cause: Option<(AttentionReason, i64)>) -> Row {
         Row::Session(SessionSummary {
+            profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,

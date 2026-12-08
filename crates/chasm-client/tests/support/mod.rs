@@ -131,6 +131,7 @@ impl Publisher {
             harnesses: Vec::new(),
             usage: Vec::new(),
             plugin_problem: None,
+            profiles: Vec::new(),
         });
         index.insert(daemon.key(), daemon);
         Self {
@@ -519,6 +520,7 @@ impl Publisher {
             id,
             cwd: format!("/tmp/s{n}"),
             project: None,
+            profile: String::new(),
             title: Some(format!("session {n}")),
             status,
             effective_attention: None,
@@ -851,6 +853,7 @@ fn snapshot(p: &Publisher, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
             let body = TopicSnapshot::Workspace {
                 ui_state: ws.ui_state.clone(),
                 config: None,
+                profile: None,
                 rows,
             };
             (body, TimelinePos(0))

@@ -673,6 +673,7 @@ pub(super) mod tests {
         use crate::status_bar::tests::RENDERS as BAR;
         let daemon = |used_pct| {
             Row::Daemon(DaemonRow {
+                profiles: Vec::new(),
                 phase: DaemonPhase::Ready {},
                 harnesses: Vec::new(),
                 usage: vec![HarnessUsage {
@@ -737,6 +738,7 @@ pub(super) mod tests {
         let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
         let snapshot = |seq: u64, ui_state: &str, text_size: u8| {
             let body = TopicSnapshot::Workspace {
+                profile: None,
                 ui_state: Some(ui_state.to_owned()),
                 config: Some(Box::new(AppConfig {
                     path: "/c.yaml".into(),
@@ -854,6 +856,7 @@ pub(super) mod tests {
         }));
         let sub = SubId(2);
         let body = TopicSnapshot::Workspace {
+            profile: None,
             ui_state: Some(r#"{"v":3,"focus":{"focused":true}}"#.into()),
             config: None,
             rows: Vec::new(),
@@ -916,6 +919,7 @@ pub(super) mod tests {
         use chasm_protocol::{ProjectRow, Row, SessionStatus, SessionSummary, WorktreeRow};
         let project = chasm_protocol::ProjectId("p".into());
         let mut rows = vec![Row::Project(ProjectRow {
+            profile: None,
             id: project.clone(),
             name: "acme".into(),
             root: "/w/0".into(),
@@ -943,6 +947,7 @@ pub(super) mod tests {
                     SessionStatus::Idle {}
                 };
                 rows.push(Row::Session(SessionSummary {
+                    profile: String::new(),
                     harness: chasm_protocol::Harness::Claude,
                     approvals: Default::default(),
                     model: None,

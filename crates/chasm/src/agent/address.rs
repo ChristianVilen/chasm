@@ -359,6 +359,7 @@ mod tests {
             root: format!("/code/{name}"),
             common_git_dir: format!("/code/{name}/.git"),
             last_harness: None,
+            profile: None,
         })
     }
 
@@ -388,6 +389,7 @@ mod tests {
             run_approvals: None,
             cwd: cwd.into(),
             project: Some(ProjectId(project.into())),
+            profile: String::new(),
             title: Some(format!("title of {id}")),
             status: SessionStatus::Idle {},
             effective_attention: None,

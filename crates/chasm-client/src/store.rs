@@ -53,8 +53,10 @@ pub struct TopicState {
     pub view: View,
 }
 
-/// A topic's state, as of its last applied message.
+/// A topic's state, as of its last applied message. One is held per
+/// subscribed topic, so the size of its largest variant costs little.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum View {
     /// No snapshot arrived yet.
     Empty,
@@ -75,6 +77,9 @@ pub struct WorkspaceView {
     pub ui_state: Option<String>,
     /// chasmd's config as the app uses it. Replaced only by snapshots.
     pub config: Option<AppConfig>,
+    /// The active profile, whose UI state and selection these are.
+    /// Replaced only by snapshots.
+    pub profile: Option<String>,
     pub layouts: HashMap<WorktreeRef, WorktreeLayout>,
     pub selection: Option<WorkspaceSelection>,
 }
@@ -483,12 +488,14 @@ fn snapshot_view(
             TopicSnapshot::Workspace {
                 ui_state,
                 config,
+                profile,
                 rows,
             },
         ) => {
             let mut view = WorkspaceView {
                 ui_state,
                 config: config.map(|c| *c),
+                profile,
                 ..WorkspaceView::default()
             };
             let mut revs = HashMap::new();
@@ -1136,6 +1143,7 @@ mod tests {
             body: TopicSnapshot::Workspace {
                 ui_state: None,
                 config: None,
+                profile: None,
                 rows,
             },
         }));

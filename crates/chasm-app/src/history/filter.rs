@@ -107,6 +107,7 @@ impl Filters {
             When::Month => Some(day_start(29)),
         };
         HistoryFilter {
+            profile: None,
             harness: self.harness,
             since_ms,
             until_ms: None,
@@ -261,6 +262,7 @@ mod tests {
         };
         let project = |id: &str, root: &str| {
             IndexRow::Project(ProjectRow {
+                profile: None,
                 id: ProjectId(id.into()),
                 name: id.into(),
                 root: root.into(),
@@ -362,6 +364,7 @@ mod tests {
 
     fn hit(id: &str, cwd: Option<&str>, last_ms: i64) -> HistoryHit {
         HistoryHit {
+            profile: None,
             harness: Harness::Claude,
             native_id: id.into(),
             title: id.into(),

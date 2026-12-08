@@ -39,7 +39,14 @@ pub enum FetchReq {
     /// query ends in whitespace. An empty query lists the latest sessions.
     /// chasmd answers only a connection's latest search; one it skips for
     /// a later one fails as [`FetchError::Superseded`].
-    SearchHistory { query: String, limit: u32 },
+    SearchHistory {
+        query: String,
+        limit: u32,
+        /// Only this profile's sessions; `None` searches every configured
+        /// profile's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
     /// A page of up to `limit` past sessions matching `query` and
     /// `filter`, most recently active first, after `after`: every match,
     /// unlike [`FetchReq::SearchHistory`], so paging lists each session
@@ -1017,6 +1024,9 @@ pub struct HistoryHit {
     /// The transcript it was indexed from.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
+    /// The profile whose session it is, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// How it continues outside chasm's sessions.
     pub resume: HistoryResume,
     /// Why it can't be forked into a chasm session ([`Action::NewSession`]
@@ -1046,6 +1056,10 @@ pub struct HistoryFilter {
     /// are listed too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Only this profile's sessions; `None` lists every configured
+    /// profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 impl HistoryFilter {

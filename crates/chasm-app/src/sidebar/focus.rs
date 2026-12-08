@@ -741,6 +741,7 @@ mod tests {
     fn project() -> Vec<Row> {
         vec![
             Row::Project(ProjectRow {
+                profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
                 root: "/a".into(),
@@ -768,6 +769,7 @@ mod tests {
 
     fn summary(n: u16, cwd: &str, status: SessionStatus) -> SessionSummary {
         SessionSummary {
+            profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,
@@ -873,6 +875,7 @@ mod tests {
 
     fn view(layouts: Vec<(&str, Vec<Window>)>) -> WorkspaceView {
         WorkspaceView {
+            profile: None,
             ui_state: None,
             config: None,
             layouts: layouts
@@ -1232,6 +1235,7 @@ mod tests {
     fn zeta() -> Vec<Row> {
         vec![
             Row::Project(ProjectRow {
+                profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
                 root: "/z".into(),
@@ -1444,6 +1448,7 @@ mod tests {
         let mut rows: Vec<Row> = project();
         rows.extend([
             Row::Project(ProjectRow {
+                profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
                 root: "/z".into(),

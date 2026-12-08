@@ -524,6 +524,9 @@ pub(crate) fn availability(harness: Harness, profile: &Profile) -> Availability 
     if driver(harness).is_err() {
         return Availability::NotBuilt {};
     }
+    if let Some(reason) = profile.unavailable(harness) {
+        return Availability::Unavailable { reason };
+    }
     if harness == Harness::Agy
         && let Some(demo) = demo_agy::availability()
     {

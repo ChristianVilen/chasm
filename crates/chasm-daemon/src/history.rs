@@ -53,14 +53,19 @@ const MAX_LIMIT: u32 = 100;
 /// well inside a frame.
 const MAX_MESSAGES: u32 = 100;
 
-/// Why History can't fork `harness`'s sessions into a chasm session;
-/// `None` when it can.
-fn no_fork(harness: chasm_model::Harness) -> Option<String> {
+/// Why History can't fork `harness`'s sessions of `profile` (the default
+/// profile's when unknown) into a chasm session; `None` when it can.
+fn no_fork(harness: chasm_model::Harness, profile: Option<&str>) -> Option<String> {
     let name = harness.display_name();
     if crate::harness::driver(harness).is_err() {
         return Some(format!("chasm doesn't run {name} sessions yet"));
     }
-    let profile = match Profile::default_of(&crate::profile::current_config()) {
+    let config = crate::profile::current_config();
+    let profile = match profile {
+        Some(id) => Profile::resolve(&config, id),
+        None => Profile::default_of(&config),
+    };
+    let profile = match profile {
         Ok(profile) => profile,
         Err(reason) => return Some(reason),
     };
@@ -408,7 +413,7 @@ fn browse_filter(filter: chasm_protocol::HistoryFilter) -> index::Filter {
             others: scope.others,
         }),
         hidden: filter.hidden,
-        profile: None,
+        profile: filter.profile,
     }
 }
 
@@ -508,9 +513,24 @@ impl SearchWorker {
                 }
             };
         }
+        let asked = match &req {
+            FetchReq::SearchHistory { profile, .. } => profile.as_ref(),
+            FetchReq::BrowseHistory { filter, .. } => filter.profile.as_ref(),
+            _ => None,
+        };
+        // Only a profile config.yaml sets shows its sessions.
+        if asked.is_some_and(|p| {
+            !crate::ownership::known(&crate::profile::current_config()).contains(p)
+        }) {
+            return Err(FetchError::NotFound {});
+        }
         let answered = match req {
-            FetchReq::SearchHistory { query, limit } => searcher
-                .search(&query, limit.min(MAX_LIMIT) as usize)
+            FetchReq::SearchHistory {
+                query,
+                limit,
+                profile,
+            } => searcher
+                .search_in(&query, profile.as_deref(), limit.min(MAX_LIMIT) as usize)
                 .map(|hits| Answer::Search(hits, None)),
             FetchReq::BrowseHistory {
                 query,
@@ -568,8 +588,8 @@ impl SearchWorker {
                 let mut forks = HashMap::new();
                 let hits = (hits.into_iter())
                     .map(|hit| {
-                        let no_fork = (forks.entry(hit.harness))
-                            .or_insert_with(|| no_fork(hit.harness))
+                        let no_fork = (forks.entry((hit.harness, hit.profile.clone())))
+                            .or_insert_with(|| no_fork(hit.harness, hit.profile.as_deref()))
                             .clone();
                         HistoryHit {
                             no_fork,
@@ -660,6 +680,7 @@ impl SearchWorker {
             }),
             session,
             path: hit.path.to_string_lossy().into_owned(),
+            profile: hit.profile,
             resume,
             no_fork: None,
         }

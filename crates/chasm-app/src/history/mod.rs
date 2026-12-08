@@ -1998,6 +1998,7 @@ mod tests {
 
     fn hit(n: usize) -> HistoryHit {
         HistoryHit {
+            profile: None,
             harness: Harness::Claude,
             native_id: format!("s{n}"),
             title: format!("session {n}"),

@@ -153,6 +153,7 @@ impl HarnessDriver for DemoAgy {
             Availability::Missing {} | Availability::NotBuilt {} => {
                 Some("agy is not installed".to_owned())
             }
+            Availability::Unavailable { reason } => Some(reason),
         }
     }
 

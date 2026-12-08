@@ -217,6 +217,7 @@ fn search(ctx: &mut Ctx<'_>, query: &str, limit: u32, json: bool) -> Result<()> 
     let (hits, indexing) = match ctx.chasmd.fetch(FetchReq::SearchHistory {
         query: query.to_owned(),
         limit,
+        profile: None,
     })? {
         Ok(FetchBody::SearchHistory { hits, indexing }) => (hits, indexing),
         Ok(other) => bail!(crate::unexpected("fetch result", other)),

@@ -392,10 +392,33 @@ pub enum Action {
     /// prompt it held. The worktree stays as it is. `Unsupported` for one
     /// whose session waits on it: `ContinueWorktreeOp` releases that.
     DismissWorktreeOp { op: ActionId, attempt: ActionId },
-    /// Replaces the app's stored UI state, the [`Topic::Workspace`] blob.
+    /// Replaces the app's stored UI state, the [`Topic::Workspace`] blob,
+    /// of `profile`, else of the active profile. Rejected as `NotFound` for
+    /// a profile config.yaml doesn't set.
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
-    SetUiState { ui_state: String },
+    SetUiState {
+        ui_state: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
+    /// Makes `profile` the active one, whose UI state and selected
+    /// worktree [`Topic::Workspace`] carries. Rejected as `NotFound` for a
+    /// profile config.yaml doesn't set.
+    ///
+    /// [`Topic::Workspace`]: crate::Topic::Workspace
+    SetActiveProfile { profile: String },
+    /// Moves `project` to `profile`: its new sessions and shells run with
+    /// it, while its sessions keep theirs. Rejected as `CannotChangeProfile`
+    /// while it has a working session, an open shell or a worktree
+    /// operation, and as `NotFound` for a profile or project chasmd doesn't
+    /// know.
+    MoveProjectProfile { project: ProjectId, profile: String },
+    /// Chooses `profile` for the directory `path`, outside every profile's
+    /// roots: for its project, if it is one with no profile yet, else for
+    /// the place. Rejected as `CannotChangeProfile` for a directory a
+    /// root or another profile's project already decides.
+    AssignPlaceProfile { path: String, profile: String },
     /// Registers the git repository holding `path` as a project, if it
     /// isn't one already; `Done` names it with [`Created::Project`], after
     /// its rows. Rejected as `NotARepository` for a path in none.
@@ -769,6 +792,16 @@ pub enum Rejection {
     /// The config file can't be written, for `reason`.
     CannotWriteConfig {
         reason: String,
+    },
+    /// The project or place can't take that profile now, for `reason`.
+    CannotChangeProfile {
+        reason: String,
+    },
+    /// No profile's roots decide the directory `path`, outside them, so
+    /// nothing can start there until one is chosen for it
+    /// ([`Action::AssignPlaceProfile`]).
+    ProfileRequired {
+        path: String,
     },
     /// chasmd can't run sessions of `harness`, for `reason`.
     HarnessUnavailable {

@@ -5,7 +5,7 @@ set -euo pipefail
 
 # The last commit on main at chasm-protocol 25, before the bump to 26, with
 # shim protocol 1.
-default_old=93dd73197e281ace1efa89eb51be28e312f9d759
+default_old=8b247201e362b4d9a3ac7ea68e0efe8d2bbc6229
 
 usage() {
   cat <<USAGE

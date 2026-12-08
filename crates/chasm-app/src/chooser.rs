@@ -1179,6 +1179,7 @@ mod tests {
         };
         vec![
             IndexRow::Project(ProjectRow {
+                profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
                 root: "/a".into(),
@@ -1218,6 +1219,7 @@ mod tests {
         layout.windows = vec![window(1, "server"), window(2, "logs")];
         layout.active = Some(ulid(202));
         WorkspaceView {
+            profile: None,
             ui_state: None,
             config: None,
             layouts: [(wt("/a"), layout)].into_iter().collect(),
@@ -1368,6 +1370,7 @@ mod tests {
         // Chasm's own use counts, and live work leads.
         rows.extend(base_rows());
         rows.push(IndexRow::Session(chasm_protocol::SessionSummary {
+            profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,
