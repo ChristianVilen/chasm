@@ -812,6 +812,24 @@ impl<'a> Conn<'a> {
         })
     }
 
+    /// Forgets action `id`, unanswered: it isn't sent again on reconnect.
+    pub fn discard(&self, id: ActionId) {
+        self.client.discard(id);
+    }
+
+    /// Fetches `what` on a connection a fetch was answered on.
+    pub fn fetch(
+        &self,
+        what: FetchReq,
+        timeout: Duration,
+    ) -> Result<std::result::Result<FetchBody, FetchError>> {
+        let req = self.client.fetch(what);
+        self.wait(timeout, "fetch result", |event| match event {
+            Event::Fetched { req: r, body } if r == req => Some(body),
+            _ => None,
+        })
+    }
+
     /// The first full snapshot of `topic`.
     pub fn first_snapshot(&self, topic: Topic, timeout: Duration) -> Result<TopicSnapshot> {
         let handle = self.client.subscribe(topic.clone());

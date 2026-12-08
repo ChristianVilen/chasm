@@ -1908,6 +1908,7 @@ dependencies = [
  "chasm-model",
  "chasm-protocol",
  "chasm-run",
+ "serde",
  "serde_json",
  "shlex",
  "tempfile",

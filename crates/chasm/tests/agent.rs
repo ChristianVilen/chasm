@@ -496,3 +496,86 @@ fn a_claude_session_from_history_resumes_as_an_agent() {
     ]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
 }
+
+/// `chasm worktree clean` lists the included candidates with their size
+/// and holds, and with --yes removes the ones nothing holds.
+#[test]
+fn clean_lists_then_removes_what_nothing_holds() {
+    let chasm = Chasm::start("clean", 0);
+    let old = "2020-01-01T00:00:00Z";
+    let git = |dir: &Path, args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .env("GIT_COMMITTER_DATE", old)
+                .env("GIT_AUTHOR_DATE", old)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    // Everything here was last touched years ago: both are idle. `kept`
+    // has a commit only it has.
+    git(
+        &chasm.repo,
+        &["commit", "-q", "--amend", "--allow-empty", "-m", "init"],
+    );
+    let (spare, kept) = (
+        chasm.home.path().join("spare"),
+        chasm.home.path().join("kept"),
+    );
+    for (name, path) in [("spare", &spare), ("kept", &kept)] {
+        git(
+            &chasm.repo,
+            &["worktree", "add", "-q", "-b", name, path.to_str().unwrap()],
+        );
+    }
+    git(&kept, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    for name in ["spare", "kept"] {
+        let git_dir = chasm.repo.join(".git/worktrees").join(name);
+        let aged = [
+            git_dir.join("index"),
+            git_dir.join("HEAD"),
+            git_dir.join("logs/HEAD"),
+            chasm.home.path().join(name),
+        ];
+        assert!(
+            Command::new("touch")
+                .args(["-t", "202001010000"])
+                .args(&aged)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    chasm.ok(&["ctl", "project", "refresh"]);
+
+    // Merged is the default reason: idle isn't included.
+    assert_eq!(chasm.ok(&["worktree", "clean"]), "");
+    let listed = chasm.ok(&["worktree", "clean", "--include", "idle"]);
+    assert!(listed.contains("idle\tspare\t"), "{listed}");
+    assert!(
+        listed.contains("idle\tkept\t") && listed.contains("  held: 1 unpushed commit"),
+        "{listed}"
+    );
+
+    let json = chasm.ok(&["worktree", "clean", "--include", "idle", "--json", "--yes"]);
+    let rows: Vec<serde_json::Value> = json
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let row = |b: &str| rows.iter().find(|r| r["branch"] == b).unwrap();
+    assert_eq!(row("spare")["removed"]["Ok"], "removed", "{json}");
+    assert!(row("kept")["removed"].is_null(), "{json}");
+    assert!(!spare.exists());
+    assert!(kept.exists());
+    // Not merged, its branch stays.
+    git(
+        &chasm.repo,
+        &["rev-parse", "--verify", "-q", "refs/heads/spare"],
+    );
+    let removed = chasm.ok(&["worktree", "removed"]);
+    assert!(removed.contains("spare"), "{removed}");
+}

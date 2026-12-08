@@ -323,6 +323,11 @@ impl Cleanup {
                 let ignored =
                     |holds: &[Hold]| holds.iter().any(|h| matches!(h, Hold::IgnoredFiles { .. }));
                 let newly_ignored = ignored(&inspection.holds) && !ignored(row.holds());
+                // The removal is by this check: its branch goes only if
+                // it shows the branch merged.
+                if !(inspection.merge.as_ref()).is_some_and(|m| m.merged_at_head()) {
+                    row.delete_branch = false;
+                }
                 row.inspection = Load::Ready(inspection.clone());
                 if !row.selectable() || (newly_ignored && !row.touched) {
                     row.selected = false;

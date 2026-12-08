@@ -2,7 +2,7 @@
 //! worktrees, and removes one after inspecting it, as the app does.
 //!
 //! `chasm worktree`: lists a project's removed worktrees and restores one,
-//! for people.
+//! and cleans up the worktrees that could go, for people.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,7 +10,10 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use clap::Subcommand;
 use chasm_core::channel::ChannelPaths;
-use chasm_protocol::{ActResult, Action, Created, FetchBody, FetchError, FetchReq, Rejection};
+use chasm_protocol::{
+    ActResult, Action, CleanupCandidate, CleanupReason, Created, FetchBody, FetchError, FetchReq,
+    Hold, Rejection, RemovedBranch, WorktreeInspection, WorktreeSize,
+};
 
 use crate::act::{self, Conn, WorktreeArgs};
 
@@ -65,6 +68,30 @@ pub enum UserWorktree {
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
+    /// List the worktrees that could be removed, with why, what holds
+    /// them and their size; with --yes, remove the ones nothing holds
+    Clean {
+        /// Any path in the project's repository; the current directory by
+        /// default
+        #[arg(long, default_value = ".", conflicts_with = "all")]
+        project: PathBuf,
+        /// Every project's worktrees
+        #[arg(long)]
+        all: bool,
+        /// The reasons to include, of merged, base (nothing beyond its
+        /// base), closed, gone (its remote branch deleted) and idle
+        #[arg(long, value_delimiter = ',', default_value = "merged")]
+        include: Vec<String>,
+        /// Print one JSON object per worktree
+        #[arg(long)]
+        json: bool,
+        /// Remove the worktrees nothing holds
+        #[arg(long)]
+        yes: bool,
+        /// Keep their branches, even ones merged
+        #[arg(long)]
+        keep_branches: bool,
+    },
 }
 
 /// Runs `chasm worktree`; `false` if it failed in a way chasmd reported.
@@ -91,6 +118,23 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
                 println!("{name}\t{branch}\t{ago}\t{}", s.path);
             }
         }
+        UserWorktree::Clean {
+            project,
+            all,
+            include,
+            json,
+            yes,
+            keep_branches,
+        } => {
+            let include = include
+                .iter()
+                .map(|r| reason(r).ok_or_else(|| anyhow::anyhow!("no reason {r:?}")))
+                .collect::<Result<Vec<_>>>()?;
+            let project = (!all)
+                .then(|| act::project_id(paths, &project))
+                .transpose()?;
+            return clean(paths, project, &include, json, yes, keep_branches);
+        }
         UserWorktree::Restore { snapshot, project } => {
             let project = act::project_id(paths, &project)?;
             let conn = Conn::start(paths);
@@ -116,6 +160,220 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
 }
 
 const SNAPSHOT_PREFIX: &str = "refs/chasm/removed/";
+
+/// The reason `--include` names `name`.
+fn reason(name: &str) -> Option<CleanupReason> {
+    Some(match name {
+        "merged" => CleanupReason::PrMerged,
+        "base" => CleanupReason::NothingBeyondBase,
+        "closed" => CleanupReason::PrClosed,
+        "gone" => CleanupReason::RemoteGone,
+        "idle" => CleanupReason::Idle,
+        _ => return None,
+    })
+}
+
+fn reason_name(reason: CleanupReason) -> &'static str {
+    match reason {
+        CleanupReason::PrMerged => "merged",
+        CleanupReason::NothingBeyondBase => "base",
+        CleanupReason::PrClosed => "closed",
+        CleanupReason::RemoteGone => "gone",
+        CleanupReason::Idle => "idle",
+    }
+}
+
+/// One worktree `clean` lists, as `--json` prints it.
+#[derive(serde::Serialize)]
+struct Cleaned {
+    #[serde(flatten)]
+    candidate: CleanupCandidate,
+    /// The full check's holds, else why it couldn't be checked.
+    inspection: std::result::Result<Box<WorktreeInspection>, String>,
+    size: Option<WorktreeSize>,
+    /// What removing it did, with --yes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    removed: Option<std::result::Result<String, String>>,
+}
+
+impl Cleaned {
+    /// What holds it, or why it can't be removed.
+    fn held(&self) -> Option<String> {
+        let inspection = match &self.inspection {
+            Ok(inspection) => inspection,
+            Err(why) => return Some(format!("couldn't be checked: {why}")),
+        };
+        let hard: Vec<String> = (inspection.holds.iter())
+            .filter(|h| h.is_hard())
+            .map(Hold::label)
+            .collect();
+        if !hard.is_empty() {
+            return Some(hard.join(", "));
+        }
+        inspection
+            .token
+            .is_none()
+            .then(|| "its merge conflicts can't be kept".into())
+    }
+}
+
+/// Lists the candidates of the `include`d reasons, each checked in full
+/// and sized; with `yes`, removes the ones nothing holds, one at a time.
+fn clean(
+    paths: &ChannelPaths,
+    project: Option<chasm_protocol::ProjectId>,
+    include: &[CleanupReason],
+    json: bool,
+    yes: bool,
+    keep_branches: bool,
+) -> Result<bool> {
+    let conn = Conn::start(paths);
+    let (rows, failed) = match fetch(&conn, FetchReq::CleanupCandidates { project })? {
+        Some(FetchBody::CleanupCandidates { rows, failed }) => (rows, failed),
+        Some(other) => bail!("unexpected fetch result {other:?}"),
+        None => return Ok(false),
+    };
+    for (project, why) in &failed {
+        eprintln!("chasm: {}: worktrees couldn't be listed: {why}", project.0);
+    }
+    let mut ok = failed.is_empty();
+    let rows: Vec<CleanupCandidate> = rows
+        .into_iter()
+        .filter(|r| r.reasons.iter().any(|reason| include.contains(reason)))
+        .collect();
+    if rows.is_empty() && failed.is_empty() && !json {
+        eprintln!("chasm: nothing to clean up");
+    }
+    for candidate in rows {
+        // Each request has its own deadline: one slow worktree doesn't
+        // stop the rest.
+        let worktree = candidate.worktree.clone();
+        let inspection = match conn.fetch(FetchReq::InspectWorktree { worktree }, FETCH_TIMEOUT) {
+            Ok(Ok(FetchBody::InspectWorktree { inspection })) => Ok(inspection),
+            Ok(Ok(other)) => Err(format!("unexpected fetch result {other:?}")),
+            Ok(Err(e)) => Err(format!("{e:?}")),
+            Err(e) => Err(e.to_string()),
+        };
+        let worktree = candidate.worktree.clone();
+        let size = match conn.fetch(
+            FetchReq::WorktreeSize {
+                worktree,
+                fresh: false,
+            },
+            FETCH_TIMEOUT,
+        ) {
+            Ok(Ok(FetchBody::WorktreeSize { size })) => Some(size),
+            _ => None,
+        };
+        let mut row = Cleaned {
+            candidate,
+            inspection,
+            size,
+            removed: None,
+        };
+        let held = row.held();
+        if yes && held.is_none() {
+            let removed = remove(&conn, &row, keep_branches);
+            ok &= removed.is_ok();
+            row.removed = Some(removed);
+        }
+        if json {
+            println!("{}", serde_json::to_string(&row)?);
+        } else {
+            print_row(&row, held.as_deref());
+        }
+    }
+    Ok(ok)
+}
+
+/// Removes `row`'s worktree with the cleanup policy, its branch too if
+/// merged unless `keep_branches`; what it did, or why it didn't.
+fn remove(
+    conn: &Conn<'_>,
+    row: &Cleaned,
+    keep_branches: bool,
+) -> std::result::Result<String, String> {
+    let Ok(inspection) = &row.inspection else {
+        return Err("not checked".into());
+    };
+    let Some(token) = inspection.token.clone() else {
+        return Err("no token".into());
+    };
+    // By the check whose token it removes with, not the listing's.
+    let merged = (inspection.merge.as_ref()).is_some_and(|m| m.merged_at_head());
+    let action = Action::RemoveWorktree {
+        worktree: row.candidate.worktree.clone(),
+        token,
+        delete_branch: merged && !keep_branches,
+        policy: chasm_protocol::RemovalPolicy::Cleanup {},
+    };
+    let id = chasm_client::new_action_id();
+    let result = match conn.ack(id, action) {
+        Ok(result) => result,
+        Err(e) => {
+            conn.discard(id);
+            return Err(format!("not known to be removed: {e}"));
+        }
+    };
+    match result {
+        ActResult::Done { created, .. } => Ok(match created {
+            Some(Created::Removed {
+                branch: RemovedBranch::Deleted { name, .. },
+                ..
+            }) => format!("removed, branch {name} deleted"),
+            Some(Created::Removed {
+                branch: RemovedBranch::NotDeleted { name, reason },
+                ..
+            }) => format!("removed, branch {name} kept: {reason}"),
+            _ => "removed".into(),
+        }),
+        ActResult::Rejected {
+            reason: Rejection::WorktreeChanged { changes, .. },
+        } => Err(format!(
+            "kept, changed since checked: {}",
+            changes.join(", ")
+        )),
+        ActResult::Rejected {
+            reason: Rejection::WorktreeFailed(f),
+        } => Err(format!("not removed: {}", f.message)),
+        ActResult::Rejected { reason } => Err(format!("not removed: {reason:?}")),
+    }
+}
+
+/// "merged\tfix/login\t412 MB\t/path", then what holds it or what
+/// removing it did.
+fn print_row(row: &Cleaned, held: Option<&str>) {
+    let c = &row.candidate;
+    let reasons: Vec<&str> = c.reasons.iter().map(|r| reason_name(*r)).collect();
+    let size = match &row.size {
+        Some(s) => format!("{}{}", mb(s.bytes), if s.partial { "+" } else { "" }),
+        None => "?".into(),
+    };
+    let branch = c.branch.as_deref().unwrap_or("(detached)");
+    println!(
+        "{}\t{branch}\t{size}\t{}",
+        reasons.join(","),
+        c.worktree.path
+    );
+    match (&row.removed, held) {
+        (Some(Ok(done)), _) => println!("  {done}"),
+        (Some(Err(why)), _) => println!("  {why}"),
+        (None, Some(held)) => println!("  held: {held}"),
+        (None, None) => {}
+    }
+}
+
+/// Bytes in decimal megabytes, or gigabytes from 1000 MB.
+fn mb(bytes: u64) -> String {
+    let mb = bytes as f64 / 1e6;
+    if mb < 1. {
+        "<1 MB".into()
+    } else if mb < 999.5 {
+        format!("{} MB", mb.round())
+    } else {
+        format!("{:.1} GB", mb / 1e3)
+    }
+}
 
 /// `ms` as a rough age: "5m ago", "3h ago", "2d ago".
 fn ago(ms: i64) -> String {
