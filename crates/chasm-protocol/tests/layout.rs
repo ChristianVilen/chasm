@@ -1248,3 +1248,122 @@ fn validation_catches_broken_records() {
         .unwrap();
     assert!(validate_workspace([&l, &other]).is_err());
 }
+
+/// Every direction from every pane of the three-pane layouts and the
+/// 2×2 grids, at even and uneven splits.
+#[test]
+fn every_direction_from_every_pane_of_small_layouts() {
+    use Direction::*;
+    let dirs = [Left, Down, Up, Right];
+    // What each of A, B, C, D reaches going left, down, up and right.
+    let check = |t: &Node, expected: &[(u128, [Option<u128>; 4])]| {
+        for (from, want) in expected {
+            for (dir, want) in dirs.into_iter().zip(want) {
+                assert_eq!(
+                    t.neighbour(pane(*from), dir),
+                    want.map(pane),
+                    "from {from} going {dir:?} in {t:?}"
+                );
+            }
+        }
+    };
+    for ratio in [100, 300, 500, 700, 900] {
+        for inner in [100, 500, 900] {
+            // Into a split side, the pane sharing more of the edge; at
+            // an even split, the first.
+            let more = |first, second| Some(if inner < 500 { second } else { first });
+            // A | B over C: a chat beside two stacked terminals.
+            let t = split(
+                1,
+                Axis::LeftRight,
+                ratio,
+                leaf(A),
+                split(2, Axis::TopBottom, inner, leaf(B), leaf(C)),
+            );
+            check(
+                &t,
+                &[
+                    (A, [None, None, None, more(B, C)]),
+                    (B, [Some(A), Some(C), None, None]),
+                    (C, [Some(A), None, Some(B), None]),
+                ],
+            );
+            // A over B, beside C.
+            let t = split(
+                1,
+                Axis::LeftRight,
+                ratio,
+                split(2, Axis::TopBottom, inner, leaf(A), leaf(B)),
+                leaf(C),
+            );
+            check(
+                &t,
+                &[
+                    (A, [None, Some(B), None, Some(C)]),
+                    (B, [None, None, Some(A), Some(C)]),
+                    (C, [more(A, B), None, None, None]),
+                ],
+            );
+            // A above B | C.
+            let t = split(
+                1,
+                Axis::TopBottom,
+                ratio,
+                leaf(A),
+                split(2, Axis::LeftRight, inner, leaf(B), leaf(C)),
+            );
+            check(
+                &t,
+                &[
+                    (A, [None, more(B, C), None, None]),
+                    (B, [None, None, Some(A), Some(C)]),
+                    (C, [Some(B), None, Some(A), None]),
+                ],
+            );
+            // A | B above C.
+            let t = split(
+                1,
+                Axis::TopBottom,
+                ratio,
+                split(2, Axis::LeftRight, inner, leaf(A), leaf(B)),
+                leaf(C),
+            );
+            check(
+                &t,
+                &[
+                    (A, [None, Some(C), None, Some(B)]),
+                    (B, [Some(A), Some(C), None, None]),
+                    (C, [None, None, more(A, B), None]),
+                ],
+            );
+        }
+        // 2×2, as columns of rows and as rows of columns:
+        // A | C
+        // B | D
+        let cols = split(
+            1,
+            Axis::LeftRight,
+            ratio,
+            split(2, Axis::TopBottom, 500, leaf(A), leaf(B)),
+            split(3, Axis::TopBottom, 500, leaf(C), leaf(D)),
+        );
+        let rows = split(
+            1,
+            Axis::TopBottom,
+            500,
+            split(2, Axis::LeftRight, ratio, leaf(A), leaf(C)),
+            split(3, Axis::LeftRight, ratio, leaf(B), leaf(D)),
+        );
+        for t in [cols, rows] {
+            check(
+                &t,
+                &[
+                    (A, [None, Some(B), None, Some(C)]),
+                    (B, [None, None, Some(A), Some(D)]),
+                    (C, [Some(A), Some(D), None, None]),
+                    (D, [Some(B), None, Some(C), None]),
+                ],
+            );
+        }
+    }
+}
