@@ -299,7 +299,7 @@ impl Shell {
             Cmd::Swap(_) | Cmd::SwapCycle { .. } => {
                 if let Some(other) = super::commands::swap_with(root, pane, cmd) {
                     // Against the revision the other pane was found in.
-                    self.ops.push_pinned(
+                    self.layout_pinned(
                         LayoutAction::SwapPanes {
                             target,
                             window: id,
@@ -307,18 +307,20 @@ impl Shell {
                             b: other,
                         },
                         tab.rev,
+                        cx,
                     );
-                    self.send_layout(cx);
                 }
             }
             Cmd::RotatePanes => {
                 if matches!(root, Node::Split { .. }) {
-                    self.layout(
+                    // Only the panes on screen go round.
+                    self.layout_pinned(
                         LayoutAction::RotatePanes {
                             target,
                             window: id,
                             forward: true,
                         },
+                        tab.rev,
                         cx,
                     );
                 }
@@ -349,7 +351,7 @@ impl Shell {
             return;
         }
         // Against the revision it was read from, as a drag is.
-        self.ops.push_pinned(
+        self.layout_pinned(
             LayoutAction::SetRatio {
                 target: workspace::target(&tab.worktree),
                 window: tab.window.id,
@@ -357,8 +359,8 @@ impl Shell {
                 ratio: moved,
             },
             tab.rev,
+            cx,
         );
-        self.send_layout(cx);
     }
 
     /// Shows the sidebar line after or before the one showing the

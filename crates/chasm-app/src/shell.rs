@@ -28,7 +28,7 @@ use chasm_config::Ui;
 use chasm_core::channel::ChannelPaths;
 use chasm_editor::Editor;
 use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
-use chasm_protocol::layout::{LayoutAction, PlaceResource, Placement};
+use chasm_protocol::layout::{LayoutAction, LayoutRev, PlaceResource, Placement};
 use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, Refusal,
     Rejection, Row, TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
@@ -918,6 +918,14 @@ impl Shell {
     fn layout(&mut self, action: LayoutAction, cx: &mut Context<Self>) {
         self.notice = None;
         self.ops.push(action);
+        self.send_layout(cx);
+    }
+
+    /// Asks for a layout edit against revision `rev` of its record, which
+    /// chasmd refuses once that record moved on.
+    fn layout_pinned(&mut self, action: LayoutAction, rev: LayoutRev, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.ops.push_pinned(action, rev);
         self.send_layout(cx);
     }
 

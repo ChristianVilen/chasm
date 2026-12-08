@@ -391,7 +391,8 @@ impl Queued {
                 .is_some_and(|l| !l.windows.is_empty())
     }
 
-    /// Whether its tab changed since the user asked.
+    /// Whether its tab's panes changed since the user asked; panes that
+    /// only moved within it don't count.
     fn outdated(&self, view: &WorkspaceView) -> bool {
         let (Some(panes), LayoutAction::CloseTab { target, window }) = (&self.panes, &self.action)
         else {
@@ -406,9 +407,9 @@ impl Queued {
                     .leaves()
                     .into_iter()
                     .map(|(p, _)| p)
-                    .collect::<Vec<_>>()
+                    .collect::<std::collections::BTreeSet<_>>()
             });
-        now.as_ref() != Some(panes)
+        now != Some(panes.iter().copied().collect())
     }
 }
 
@@ -1187,7 +1188,8 @@ mod tests {
         assert_eq!(ops.take_outdated(), 1);
         assert_eq!(ops.take_outdated(), 0);
 
-        ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(1), id::<_>(2)]);
+        // Panes that only swapped places are the same tab.
+        ops.push_close(target(&wt("/a")), id::<_>(1), vec![id::<_>(2), id::<_>(1)]);
         assert_eq!(ops.ready(&v, |_| Readiness::Ready).len(), 1);
     }
 

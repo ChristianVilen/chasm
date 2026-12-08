@@ -419,10 +419,11 @@ fn apply(
             let after = layouts[wt].window(w).unwrap();
             assert_eq!(dividers(&after.root), dividers(&before.root));
             // The places, and so every split's ratio, stay as they were.
-            let places = |n: &Node| n.rects().into_iter().map(|(_, r)| r).collect::<Vec<_>>();
             assert_eq!(places(&after.root), places(&before.root));
             assert_eq!(after.root.binding(a), before.root.binding(a));
+            assert_eq!(after.root.binding(b), before.root.binding(b));
             assert_eq!(after.selected, before.selected);
+            assert_eq!(after.zoomed, before.zoomed && a == b);
             r
         }
         Edit::Rotate { wt, win, forward } => {
@@ -431,10 +432,22 @@ fn apply(
             let r = expect(layouts[wt].rotate_panes(w, forward), None);
             let after = layouts[wt].window(w).unwrap();
             assert_eq!(dividers(&after.root), dividers(&before.root));
+            assert_eq!(places(&after.root), places(&before.root));
+            let mut moved = after.root.leaves();
+            moved.sort();
+            let mut was = before.root.leaves();
+            was.sort();
+            assert_eq!(moved, was, "every pane keeps its binding");
             assert_eq!(after.selected, before.selected);
+            assert!(!after.zoomed);
             r
         }
     })
+}
+
+/// The leaves' places in leaf order, whichever panes are in them.
+fn places(node: &Node) -> Vec<Rect> {
+    node.rects().into_iter().map(|(_, r)| r).collect()
 }
 
 fn depth_of(node: &Node, pane: PaneId) -> Option<usize> {

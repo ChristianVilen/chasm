@@ -228,27 +228,19 @@ impl Node {
 
     /// Rewrites the leaves, in leaf order, with `f`'s reordering of them;
     /// the splits, their dividers and ratios stay where they are.
-    fn permute_leaves(&mut self, f: impl FnOnce(&mut Vec<Node>)) {
-        let mut leaves = Vec::new();
-        self.take_leaves(&mut leaves);
+    fn permute_leaves(&mut self, f: impl FnOnce(&mut [(PaneId, Binding)])) {
+        let mut leaves: Vec<(PaneId, Binding)> = (self.leaves().into_iter())
+            .map(|(pane, binding)| (pane, binding.clone()))
+            .collect();
         f(&mut leaves);
-        let mut leaves = leaves.into_iter();
-        self.put_leaves(&mut leaves);
+        self.put_leaves(&mut leaves.into_iter());
     }
 
-    fn take_leaves(&mut self, out: &mut Vec<Node>) {
+    fn put_leaves(&mut self, leaves: &mut impl Iterator<Item = (PaneId, Binding)>) {
         match self {
-            Node::Leaf { pane, binding } => out.push(Node::leaf(*pane, binding.clone())),
-            Node::Split { first, second, .. } => {
-                first.take_leaves(out);
-                second.take_leaves(out);
+            Node::Leaf { pane, binding } => {
+                (*pane, *binding) = leaves.next().expect("one leaf for each place");
             }
-        }
-    }
-
-    fn put_leaves(&mut self, leaves: &mut impl Iterator<Item = Node>) {
-        match self {
-            Node::Leaf { .. } => *self = leaves.next().expect("one leaf for each place"),
             Node::Split { first, second, .. } => {
                 first.put_leaves(leaves);
                 second.put_leaves(leaves);
