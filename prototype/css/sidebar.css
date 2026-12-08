@@ -4,21 +4,32 @@
 .side { --well: #0f1013; --edge: #3a3d46; }
 
 /* ---------- profile menu ---------- */
-#profArea { position: relative; flex: none; display: flex; }
-.profbtn { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 8px 0 9px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-size: 12.5px; font-weight: 600; }
-.profbtn:hover, .profbtn.open { background: var(--hover); }
-.profbtn svg { color: var(--faint); }
-.paway { width: 6px; height: 6px; border-radius: 50%; background: var(--wait); }
-.profmenu { position: absolute; top: 32px; left: 0; z-index: 5; width: 280px; padding: 5px; display: flex; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 8px; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 14px 36px rgba(0,0,0,.5); }
-.pmrow { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; text-align: left; }
-.pmrow + .pmrow { margin-top: 2px; }
-.pmrow:hover { background: color-mix(in srgb, var(--sel) 50%, var(--panel2)); }
+#profArea { position: relative; flex: none; display: flex; min-width: 0; }
+.profbtn { position: relative; display: flex; align-items: center; gap: 7px; height: 26px; max-width: 150px; padding: 0 7px 0 9px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-size: 12.5px; font-weight: 600; }
+.profbtn:hover { background: var(--hover); border-color: var(--edge); }
+.profbtn.open { background: var(--sel); border-color: var(--edge); }
+.profbtn .pbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profbtn svg { flex: none; color: var(--faint); }
+.profbtn:hover svg, .profbtn.open svg { color: var(--muted); }
+/* sits on the button's corner, ringed in the sidebar colour, so it reads as news from elsewhere and not as the shown profile's state */
+.paway { position: absolute; top: -4px; right: -4px; width: 8px; height: 8px; border-radius: 50%; background: var(--wait); box-shadow: 0 0 0 2px var(--panel); }
+.profmenu { position: absolute; top: 32px; left: 0; z-index: 5; width: 272px; display: flex; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 9px; box-shadow: 0 0 0 1px rgba(0,0,0,.5), 0 14px 36px rgba(0,0,0,.5); }
+/* the rows scroll inside the menu; the key hints stay put under them */
+.pmlist { display: flex; flex-direction: column; gap: 2px; max-height: 320px; padding: 5px; overflow-y: auto; }
+.pmrow { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 8px 0 10px; border-radius: 6px; text-align: left; }
 .pmrow.kb { background: var(--sel); }
-.pmb { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.pml { font-weight: 600; } .pme { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11px; }
-.pmn { flex: none; color: var(--faint); font-size: 11.5px; } .pmn.w { color: var(--wait); }
-.pmc { width: 12px; flex: none; display: flex; color: var(--muted); }
-.pmf { display: flex; gap: 12px; margin-top: 4px; padding: 6px 8px 2px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; }
+.pmrow > .pdot { width: 8px; height: 8px; }
+.pmb { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pml { color: var(--text2); font-weight: 600; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pmrow.on .pml, .pmrow.kb .pml { color: var(--text); }
+.pme { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11px; line-height: 14px; }
+.pmn { flex: none; display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: 11.5px; }
+.pmn.w { color: var(--wait); }
+.pmn i { width: 6px; height: 6px; border-radius: 50%; background: var(--wait); }
+.pmc { width: 20px; flex: none; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.pmc kbd { display: flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--edge); background: var(--panel2); color: var(--muted); font: 500 10.5px/1 var(--ui); }
+.pmf { display: flex; gap: 12px; padding: 7px 13px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11px; }
+.pmf .kh kbd + kbd { margin-left: -2px; }
 
 /* ---------- sidebar ---------- */
 .fp { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 6px; margin-top: 4px; border-radius: 6px; cursor: pointer; }

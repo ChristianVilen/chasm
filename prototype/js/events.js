@@ -100,3 +100,5 @@ document.addEventListener('change', e => { if (e.target.id === 'rmBr' && S.rm) {
 $('lQ').addEventListener('input', () => { L.i = 0; renderLauncher(); });
 $('pickQ').addEventListener('input', () => { S.pickI = 0; renderPicker(); });
 $('q').addEventListener('input', e => { S.q = e.target.value.trim(); renderList(); });
+// the pointer moves the profile menu's highlight, so the keys and the mouse never show two rows lit
+$('profArea').addEventListener('mousemove', e => { const r = e.target.closest('[data-pi]'); if (r && +r.dataset.pi !== S.profI) { S.profI = +r.dataset.pi; renderChrome(); } });
