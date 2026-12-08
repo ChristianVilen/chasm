@@ -2504,11 +2504,9 @@ fn a_shell_that_exits_as_it_starts_keeps_its_pane() {
     use chasm_protocol::layout::{
         Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placement,
     };
-    let dir = tempfile::tempdir().unwrap();
-    let shell = dir.path().join("shell");
-    fs::write(&shell, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut fx = Fixture::with_shell(&shell);
+    // An executable the system has run before: macOS checks a new one on
+    // its first run, which can take longer than a quick exit.
+    let mut fx = Fixture::with_shell(Path::new("/usr/bin/true"));
     let (mut app, ws) = subscribe_workspace(&fx);
     let ix = app.subscribe(Topic::Index {});
     let owner = fx.worktree_ref();
