@@ -647,7 +647,7 @@ impl Cleanup {
         }
     }
 
-    fn header(&self) -> gpui::AnyElement {
+    fn header(&self, cx: &App) -> gpui::AnyElement {
         let line = div()
             .flex()
             .items_baseline()
@@ -658,17 +658,20 @@ impl Cleanup {
             if !run.ended {
                 let left = self.rows.iter().filter(|r| r.running()).count();
                 return line
-                    .child(checking(&format!(
-                        "Removing {}: {left} to go",
-                        plural(
-                            self.rows
-                                .iter()
-                                .filter(|r| !matches!(r.status, Status::Idle))
-                                .count(),
-                            "worktree",
-                            "worktrees"
-                        )
-                    )))
+                    .child(checking(
+                        &format!(
+                            "Removing {}: {left} to go",
+                            plural(
+                                self.rows
+                                    .iter()
+                                    .filter(|r| !matches!(r.status, Status::Idle))
+                                    .count(),
+                                "worktree",
+                                "worktrees"
+                            )
+                        ),
+                        cx,
+                    ))
                     .into_any_element();
             }
             return line
@@ -1415,7 +1418,7 @@ impl Render for Cleanup {
             List::Loading(_) => body.push(
                 div()
                     .px(style::r(18.))
-                    .child(checking("Listing worktrees…"))
+                    .child(checking("Listing worktrees…", cx))
                     .into_any_element(),
             ),
             List::Failed(why) => body.push(
@@ -1575,7 +1578,7 @@ impl Render for Cleanup {
                             .pt(style::r(16.))
                             .pb(style::r(10.))
                             .child(title)
-                            .child(self.header()),
+                            .child(self.header(cx)),
                     )
                     .child(columns)
                     .child(
