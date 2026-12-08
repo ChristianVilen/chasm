@@ -122,9 +122,9 @@ pub fn plan(tools: &Tools, project: &Project, pull: &PullHead) -> Result<PrPlan,
                     .url(base_remote)
                     .is_some_and(|u| u.starts_with("https://") || u.starts_with("http://"));
                 let url = if https {
-                    format!("https://github.com/{head}.git")
+                    format!("https://{}/{}/{}.git", head.host, head.owner, head.name)
                 } else {
-                    format!("git@github.com:{head}.git")
+                    format!("git@{}:{}/{}.git", head.host, head.owner, head.name)
                 };
                 (name, Some(url))
             }

@@ -151,6 +151,34 @@ where
     }
 }
 
+/// Runs git in `dir` and returns its trimmed stdout, or `None` when git
+/// exits 128 saying `dir` is outside any repository. Any other failure is
+/// an error.
+pub fn text_in_repository<I, S>(
+    tools: &Tools,
+    dir: &Path,
+    args: I,
+) -> Result<Option<String>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = command(tools, dir);
+    cmd.args(args);
+    let output = output(&mut cmd)?;
+    if output.status.success() {
+        return Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        ));
+    }
+    if output.status.code() == Some(128)
+        && String::from_utf8_lossy(&output.stderr).contains("not a git repository")
+    {
+        return Ok(None);
+    }
+    Err(failed(&cmd, &output))
+}
+
 thread_local! {
     /// Whether the last git this thread ran was cut short.
     static CUT_SHORT: Cell<bool> = const { Cell::new(false) };

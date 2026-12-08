@@ -80,12 +80,11 @@ impl From<String> for Unavailable {
 
 /// The top of the worktree `dir` is in, or `None` outside one.
 pub fn top(tools: &Tools, dir: &Path) -> Result<Option<PathBuf>, String> {
-    let inside = git::maybe(tools, dir, ["rev-parse", "--is-inside-work-tree"]);
-    match inside {
-        Ok(Some(yes)) if yes == "true" => {}
-        // Outside a repository git exits 128, which `maybe` reports as an
-        // error; a bare one or a `.git` directory says false.
-        Ok(_) | Err(_) => return Ok(None),
+    // Outside a repository git exits 128; any other failure is an error.
+    // A bare one or a `.git` directory says false.
+    match git::text_in_repository(tools, dir, ["rev-parse", "--is-inside-work-tree"])? {
+        Some(yes) if yes == "true" => {}
+        _ => return Ok(None),
     }
     git::text(tools, dir, ["rev-parse", "--show-toplevel"]).map(|t| Some(PathBuf::from(t)))
 }

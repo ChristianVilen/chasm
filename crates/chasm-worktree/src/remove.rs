@@ -511,14 +511,21 @@ impl RemovePlan {
         }
         // Deleted only if it still points at the inspected commit, which
         // the snapshot keeps.
-        if git::run(
+        if let Err(e) = git::run(
             tools,
             &self.main_root,
             ["update-ref", "-d", &reference, head],
-        )
-        .is_err()
-        {
-            return not("it moved since the inspection".into());
+        ) {
+            let now = git::maybe(
+                tools,
+                &self.main_root,
+                ["rev-parse", "--verify", "--quiet", &reference],
+            );
+            return match now {
+                Ok(Some(now)) if now != *head => not("it moved since the inspection".into()),
+                Ok(None) => not("it no longer exists".into()),
+                _ => not(e),
+            };
         }
         // Its config, workmux's record of its base among it, goes too.
         let _ = git::run(
