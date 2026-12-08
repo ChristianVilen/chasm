@@ -474,7 +474,7 @@ impl WorkspaceState {
         rows.extend(self.selection.clone().map(Row::WorkspaceSelection));
         TopicSnapshot::Workspace {
             ui_state: self.ui_state.clone(),
-            config: self.config.clone().map(Box::new),
+            config: self.config.clone(),
             rows,
         }
     }

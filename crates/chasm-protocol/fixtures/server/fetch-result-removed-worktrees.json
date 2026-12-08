@@ -10,6 +10,29 @@
               "path": "/Users/me/code/chasm__worktrees/fix-sidebar",
               "branch": "fix-sidebar",
               "removed_ms": 1796563845123
+            },
+            {
+              "snapshot": "refs/chasm/removed/fix-rounding-20261006T120000Z",
+              "path": "/Users/me/code/chasm__worktrees/fix-rounding",
+              "branch": "fix-rounding",
+              "removed_ms": 1796558400000,
+              "reason": "Manual"
+            },
+            {
+              "snapshot": "refs/chasm/removed/fix-rounding-20261106T120000Z",
+              "path": "/Users/me/code/chasm__worktrees/fix-rounding",
+              "branch": "fix-rounding",
+              "removed_ms": 1796558400000,
+              "reason": "Cleanup",
+              "pr": "https://github.com/acme/chasm/pull/481"
+            },
+            {
+              "snapshot": "refs/chasm/removed/fix-rounding-20261206T120000Z",
+              "path": "/Users/me/code/chasm__worktrees/fix-rounding",
+              "branch": "fix-rounding",
+              "removed_ms": 1796558400000,
+              "reason": "Merged",
+              "pr": "https://github.com/acme/chasm/pull/482"
             }
           ]
         }

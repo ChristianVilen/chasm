@@ -67,6 +67,10 @@ impl RemoveStep {
 }
 
 /// A removal, resolved before it starts.
+/// In [`RemovePlan::protected`], protects every branch: which must be
+/// kept couldn't be told. Not a branch name git allows.
+pub const ANY_BRANCH: &str = "*";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemovePlan {
     pub main_root: PathBuf,
@@ -82,6 +86,13 @@ pub struct RemovePlan {
     /// change, as for a removal no one looks at.
     #[serde(default)]
     pub complete_scan: bool,
+    /// Why it is removed, for its snapshot.
+    #[serde(default)]
+    pub why: snapshot::Provenance,
+    /// Branches never deleted, each with why: the default branches, bases
+    /// of open pull requests; [`ANY_BRANCH`] for every branch.
+    #[serde(default)]
+    pub protected: Vec<(String, String)>,
 }
 
 /// What a scan that couldn't read every process is, as a change.
@@ -173,6 +184,8 @@ pub fn plan(
         hook_shell: config.hook_shell,
         steps,
         complete_scan: false,
+        why: snapshot::Provenance::default(),
+        protected: Vec::new(),
     })
 }
 
@@ -317,7 +330,7 @@ impl RemovePlan {
                 }
                 RemoveStep::Snapshot => {
                     let found = inspection.as_ref().expect("checked first");
-                    let taken = snapshot::take(tools, &self.main_root, found, now_ms)
+                    let taken = snapshot::take(tools, &self.main_root, found, &self.why, now_ms)
                         .map_err(|e| failed(StepError::failed(e), &None))?;
                     (ctx.on_line)(&format!("kept as {}", taken.reference));
                     snapshot = Some(taken);
@@ -476,6 +489,10 @@ impl RemovePlan {
         };
         if self.main_branch.as_deref() == Some(name.as_str()) {
             return not("it is the main branch".into());
+        }
+        if let Some((_, why)) = (self.protected.iter()).find(|(b, _)| *b == name || b == ANY_BRANCH)
+        {
+            return not(why.clone());
         }
         let Some(head) = &found.head else {
             return not("it had no commit".into());

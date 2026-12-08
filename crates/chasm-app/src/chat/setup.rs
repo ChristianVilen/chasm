@@ -145,7 +145,7 @@ impl ChatView {
                     .gap(style::space::S8)
                     .h(style::r(24.))
                     .text_color(tone)
-                    .child(crate::icons::beside_text(mark, style::ty::LABEL, cx).w(style::r(12.)))
+                    .child(div().flex_none().w(style::r(12.)).child(mark))
                     .child(
                         div()
                             .flex_1()

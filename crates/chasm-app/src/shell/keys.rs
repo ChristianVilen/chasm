@@ -91,6 +91,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         Cmd::ToggleFocus
         | Cmd::OpenInEditor
         | Cmd::RemoveWorktree
+        | Cmd::CleanUpWorktrees
         | Cmd::NewShellIn
         | Cmd::NewAgentIn
         | Cmd::ChooseWindow
@@ -179,16 +180,15 @@ impl Shell {
                     self.start_session_rename(session, cx);
                 }
             }
-            Cmd::CopyDebugInfo => {
-                if let Some(Selection::Agent(session)) = self.selected() {
-                    self.copy_debug_info(session, cx);
-                }
-            }
             Cmd::RemoveWorktree => {
                 if let Some(worktree) = self.selected_worktree() {
                     self.pending_sheet = Some(PendingSheet::Remove(worktree));
                     cx.notify();
                 }
+            }
+            Cmd::CleanUpWorktrees => {
+                self.pending_sheet = Some(PendingSheet::Cleanup(None));
+                cx.notify();
             }
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx),
             Cmd::NewAgentIn => self.open_chooser(chooser::Mode::Projects(Opens::Agent), window, cx),

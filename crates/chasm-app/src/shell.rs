@@ -11,7 +11,6 @@ mod command_popup;
 mod commands;
 mod config_banner;
 mod crash_banner;
-mod debug_info;
 mod keys;
 mod marks;
 mod processes;
@@ -49,6 +48,7 @@ use crate::actions::draft::describe;
 use crate::actions::focus::{FocusOp, Undo, UndoOffer};
 use crate::chat::{self, ChatView};
 use crate::chooser::Opens;
+use crate::cleanup::{Cleanup, CleanupEvent};
 use crate::history::delete::{DeleteEvent, DeleteHistory};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
@@ -67,7 +67,7 @@ use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::status_bar::{self, StatusBar};
 use crate::style;
 use crate::style::Typed as _;
-use crate::sync::{Acked, Fetched, Lease, SyncHub};
+use crate::sync::{Acked, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TextSize};
 use crate::titlebar;
@@ -225,6 +225,8 @@ impl Renaming {
 enum PendingSheet {
     Remove(WorktreeRef),
     RecentlyRemoved(ProjectId),
+    /// Cleanup of the project's worktrees, else of every project's.
+    Cleanup(Option<ProjectId>),
     /// Rewinding `session` to before its prompt `to`, of `text`.
     Rewind {
         session: SessionId,
@@ -346,6 +348,8 @@ pub struct Shell {
     /// The config's keys and popups the keymap was made from.
     interaction: Interaction,
     sheet: Option<(gpui::AnyView, Subscription)>,
+    /// The cleanup sheet, kept while its removals run hidden.
+    cleanup: Option<(Entity<Cleanup>, Subscription)>,
     /// A sheet a menu asked for, opened at the next render, which has the
     /// window.
     pending_sheet: Option<PendingSheet>,
@@ -408,8 +412,6 @@ pub struct Shell {
     menu: Option<OpenMenu>,
     /// How many menus were opened, each one's panel state its own.
     menus_opened: usize,
-    /// The session debug info asked for, to copy once it comes.
-    debug_info: Option<chasm_protocol::FetchId>,
     /// Sessions restored here, shown once the Index has them back.
     restoring: HashSet<SessionId>,
     /// Focus to give back once rendered.
@@ -449,10 +451,6 @@ impl Shell {
         let hub = SyncHub::global(cx);
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
-        })
-        .detach();
-        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.debug_info_fetched(fetched, cx)
         })
         .detach();
         let focus = cx.focus_handle();
@@ -615,6 +613,7 @@ impl Shell {
             interaction: Interaction::default(),
             sheet: None,
             pending_sheet: None,
+            cleanup: None,
             pending_rename: None,
             chooser: None,
             history: None,
@@ -645,7 +644,6 @@ impl Shell {
             stopping_jobs: Vec::new(),
             menu: None,
             menus_opened: 0,
-            debug_info: None,
             restoring: HashSet::new(),
             refocus: None,
             sidebar: None,
@@ -1305,29 +1303,7 @@ impl Shell {
             TabEvent::Rename(_) => {}
             TabEvent::NewShell => self.new_shell(worktree, cx),
             TabEvent::TogglePopup => self.toggle_popup(window, cx),
-            TabEvent::Menu(id, at) => {
-                if let Some(session) = self.tab_session(&worktree, id, cx) {
-                    self.sidebar_event(
-                        SidebarEvent::OpenMenu(MenuTarget::Session(session), at),
-                        cx,
-                    );
-                }
-            }
         }
-    }
-
-    /// The session tab `id` is named after: its first agent pane's, as
-    /// [`workspace::tab_name`] takes it.
-    fn tab_session(&self, worktree: &WorktreeRef, id: WindowId, cx: &App) -> Option<SessionId> {
-        let Some((View::Workspace(view), _)) = self.hub.read(cx).view(&self.workspace) else {
-            return None;
-        };
-        let tab = view.layouts.get(worktree)?.window(id)?;
-        let agent = |binding: Option<&Binding>| match binding {
-            Some(Binding::Agent { session }) => Some(*session),
-            _ => None,
-        };
-        (tab.root.leaves().into_iter()).find_map(|(_, binding)| agent(Some(binding)))
     }
 
     fn start_rename(
@@ -1818,7 +1794,6 @@ impl Shell {
                         menu::Pick::Show(session) => this.show(Selection::Agent(session), cx),
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),
                         menu::Pick::Rename(session) => this.start_session_rename(session, cx),
-                        menu::Pick::CopyDebugInfo(session) => this.copy_debug_info(session, cx),
                         menu::Pick::OpenIn(how) => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
                                 this.open_worktree(&worktree.path, how, cx);
@@ -1831,6 +1806,9 @@ impl Shell {
                         }
                         menu::Pick::RecentlyRemoved(project) => {
                             this.pending_sheet = Some(PendingSheet::RecentlyRemoved(project));
+                        }
+                        menu::Pick::CleanUp(project) => {
+                            this.pending_sheet = Some(PendingSheet::Cleanup(Some(project)));
                         }
                         menu::Pick::NewAgent(project) => {
                             if let Some(worktree) = this.main_worktree(&project) {
@@ -2180,6 +2158,43 @@ impl Shell {
         cx.notify();
     }
 
+    fn cleanup_event(
+        &mut self,
+        view: &Entity<Cleanup>,
+        event: &CleanupEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = (self.sheet.as_ref()).is_some_and(|(s, _)| s.entity_id() == view.entity_id());
+        match event {
+            // Shown, the sheet says it itself.
+            CleanupEvent::Finished(_) if shown => return,
+            CleanupEvent::Finished(summary) => {
+                self.notice = Some(format!(
+                    "{summary}. Restore one from Recently removed in its project's menu."
+                ));
+                self.cleanup = None;
+                cx.notify();
+                return;
+            }
+            CleanupEvent::Dismissed => {}
+            CleanupEvent::Review(worktree) => {
+                self.pending_sheet = Some(PendingSheet::Remove(worktree.clone()))
+            }
+            CleanupEvent::Restore(project) => {
+                self.pending_sheet = Some(PendingSheet::RecentlyRemoved(project.clone()))
+            }
+        }
+        if shown {
+            self.sheet = None;
+            self.focus_selected = true;
+        }
+        // Kept only while its removals run.
+        if !view.read(cx).running() {
+            self.cleanup = None;
+        }
+        cx.notify();
+    }
+
     /// Opens the sheet a menu asked for.
     fn open_pending_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.pending_sheet.take() else {
@@ -2258,6 +2273,27 @@ impl Shell {
                     cx.notify();
                 });
                 (view.into(), sub)
+            }
+            PendingSheet::Cleanup(scope) => {
+                let view = match &self.cleanup {
+                    Some((view, _)) => {
+                        view.update(cx, |c, cx| c.show(scope, window, cx));
+                        view.clone()
+                    }
+                    None => {
+                        let names = (self.model.projects.iter())
+                            .map(|p| (p.id.clone(), p.name.clone()))
+                            .collect();
+                        let view = cx.new(|cx| Cleanup::new(scope, names, window, cx));
+                        let sub = cx.subscribe_in(&view, window, |this, view, e, _, cx| {
+                            this.cleanup_event(view, e, cx)
+                        });
+                        self.cleanup = Some((view.clone(), sub));
+                        view
+                    }
+                };
+                let shown = cx.observe(&view, |_, _, cx| cx.notify());
+                (view.into(), shown)
             }
             PendingSheet::RecentlyRemoved(project) => {
                 let name = self

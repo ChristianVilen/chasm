@@ -65,7 +65,6 @@ pub mod schedule;
 pub mod scheduler;
 pub mod seal;
 pub mod session;
-mod session_info;
 pub mod singleton;
 pub mod sink;
 pub mod skill;

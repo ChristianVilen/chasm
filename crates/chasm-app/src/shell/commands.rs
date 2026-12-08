@@ -54,9 +54,6 @@ impl Shell {
                 return (self.job_items(cx).is_empty())
                     .then(|| "Nothing Chasm can stop is running.".into());
             }
-            Cmd::CopyDebugInfo if !self.hub.read(cx).state().can_act() => {
-                return why("chasmd isn't connected; it knows the session's details.");
-            }
             Cmd::OpenInEditor => {
                 return self
                     .selected_worktree()
@@ -90,12 +87,6 @@ impl Shell {
                     None
                 }
                 _ => why("No session is shown to rename."),
-            },
-            Cmd::CopyDebugInfo => match self.selected() {
-                Some(crate::workspace::Selection::Agent(id)) if self.model.agent(id).is_some() => {
-                    None
-                }
-                _ => why("No session is shown."),
             },
             Cmd::RemoveWorktree => {
                 let Some(w) = self.selected_worktree() else {

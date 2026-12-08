@@ -116,22 +116,6 @@ pub fn icon(icon: Icon, size: Rems) -> Svg {
     svg().path(icon.path()).flex_none().size(size)
 }
 
-/// `glyph` beside text of `ty` in a row that centres its children, moved
-/// down from the line's middle to the middle of the text's lowercase
-/// letters, where an icon beside words looks centred.
-pub fn beside_text(
-    glyph: impl IntoElement,
-    ty: chasm_ui::tokens::ty::Type,
-    cx: &gpui::App,
-) -> gpui::Div {
-    gpui::div()
-        .flex_none()
-        .flex()
-        .relative()
-        .top(ty.x_middle(cx))
-        .child(glyph)
-}
-
 /// An agent's status `glyph` in `color`; the running one turns, in step
 /// with every other, unless the system asks for reduced motion.
 pub fn status_icon(glyph: Icon, size: Rems, color: Rgba) -> AnyElement {

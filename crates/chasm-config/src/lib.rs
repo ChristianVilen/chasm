@@ -7,9 +7,7 @@
 //!   file. No file means every key has its default.
 //! - **Who reads it**: chasmd, which watches it and applies a saved change to
 //!   what starts afterwards, and publishes what the app needs; and
-//!   `chasm config`. The app never reads it. chasmd writes one setting
-//!   into it when the app asks, `agents.default_mode`, keeping the rest
-//!   of the file as it is ([`with_default_mode`]).
+//!   `chasm config`. The app never reads it.
 //! - **Merge**: a key's default, then its value at the top level, then its
 //!   value under `channels.<channel>`, the running channel's entry:
 //!
@@ -31,7 +29,6 @@
 //! may start with `~/`. The keys are [`Config`]'s fields, grouped as
 //! written.
 
-mod edit;
 mod fonts;
 mod hidden;
 mod keys;
@@ -51,7 +48,6 @@ use std::time::Duration;
 use chasm_model::{AgentMode, Harness};
 use serde::{Deserialize, Serialize};
 
-pub use crate::edit::with_default_mode;
 pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
 pub use crate::keys::{
@@ -279,8 +275,7 @@ pub struct Agents {
     /// its `chasm ctl` name: `default`, `acceptEdits`, `plan` (Claude Code
     /// and agy) or `bypassPermissions`. Default: Claude Code's own
     /// (`permissions.defaultMode` of its settings), and for agy and Codex
-    /// `bypassPermissions`. The composer's Mode menu writes it for the
-    /// session's harness ("Use … for new … sessions").
+    /// `bypassPermissions`.
     pub default_mode: BTreeMap<Harness, AgentMode>,
     /// `agents.idle_stop`: how long an agent waits for a prompt before
     /// chasmd stops its process to free its memory, or `off`. The session

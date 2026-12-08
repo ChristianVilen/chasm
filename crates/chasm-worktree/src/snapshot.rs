@@ -38,8 +38,23 @@ pub struct Snapshot {
     pub path: PathBuf,
     pub removed_ms: i64,
     pub head: Option<String>,
+    /// Why it was removed: `manual`, `cleanup` or `merged`.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The pull request its removal went by.
+    #[serde(default)]
+    pub pr: Option<String>,
     pub index_tree: String,
     pub work_tree: String,
+}
+
+/// Why a worktree was removed, as its snapshot tells.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provenance {
+    /// `manual`, `cleanup` or `merged`.
+    pub reason: Option<String>,
+    /// The pull request the removal went by.
+    pub pr: Option<String>,
 }
 
 /// Commits what `inspection` found and points a new ref at it.
@@ -47,6 +62,7 @@ pub fn take(
     tools: &Tools,
     root: &Path,
     inspection: &Inspection,
+    why: &Provenance,
     now_ms: i64,
 ) -> Result<Snapshot, String> {
     let token =
@@ -89,6 +105,20 @@ pub fn take(
     if let Some(head) = &token.head {
         trailers.push_str(&format!("Chasm-Head: {head}\n"));
     }
+    // One line each: a value with a line break would end its trailer.
+    // A trailer holds one line, without the separators `list` splits on.
+    let clean = |v: &Option<String>| {
+        (v.as_deref())
+            .filter(|v| !v.is_empty() && !v.contains(['\n', '\r', '\0', '\u{1}']))
+            .map(str::to_owned)
+    };
+    let (reason, pr) = (clean(&why.reason), clean(&why.pr));
+    if let Some(reason) = &reason {
+        trailers.push_str(&format!("Chasm-Reason: {reason}\n"));
+    }
+    if let Some(pr) = &pr {
+        trailers.push_str(&format!("Chasm-Pr: {pr}\n"));
+    }
     let message = format!("chasm: removed worktree {}\n\n{trailers}", inspection.handle);
     let mut parents = head_parent.clone();
     parents.push(&index);
@@ -125,6 +155,8 @@ pub fn take(
             path: inspection.path.clone(),
             removed_ms: now_ms,
             head: token.head.clone(),
+            reason,
+            pr,
             index_tree: token.index_tree.clone(),
             work_tree: token.work_tree.clone(),
         });
@@ -173,6 +205,8 @@ pub fn list(tools: &Tools, root: &Path) -> Result<Vec<Snapshot>, String> {
                 path: trailer("Chasm-Path")?.into(),
                 removed_ms: trailer("Chasm-Removed-Ms")?.parse().ok()?,
                 head: trailer("Chasm-Head"),
+                reason: trailer("Chasm-Reason"),
+                pr: trailer("Chasm-Pr"),
                 index_tree: trailer("Chasm-Index-Tree")?,
                 work_tree,
             })

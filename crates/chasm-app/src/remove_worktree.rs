@@ -389,7 +389,7 @@ impl RemoveWorktree {
     fn body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let col = || div().flex().flex_col().gap(style::r(10.));
         match &self.stage {
-            Stage::Checking(_) => checking("Checking for work that exists only here…", cx),
+            Stage::Checking(_) => checking("Checking for work that exists only here…"),
             Stage::Removing(id) => {
                 let step = self.op_row(*id, cx).map_or_else(
                     || "Removing…".to_owned(),
@@ -400,7 +400,7 @@ impl RemoveWorktree {
                         None => "Finishing…".to_owned(),
                     },
                 );
-                checking(&step, cx)
+                checking(&step)
             }
             Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
             Stage::Failed(_, failure) => {
@@ -770,7 +770,7 @@ pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-pub(crate) fn checking(what: &str, cx: &gpui::App) -> gpui::AnyElement {
+pub(crate) fn checking(what: &str) -> gpui::AnyElement {
     div()
         .h(style::r(36.))
         .flex()
@@ -778,10 +778,10 @@ pub(crate) fn checking(what: &str, cx: &gpui::App) -> gpui::AnyElement {
         .gap(style::r(9.))
         .ty(style::ty::LABEL)
         .text_color(style::muted())
-        .child(crate::icons::beside_text(
-            crate::icons::status_icon(Icon::StatusRunning, style::icon::I12, style::run()),
-            style::ty::LABEL,
-            cx,
+        .child(crate::icons::status_icon(
+            Icon::StatusRunning,
+            style::icon::I12,
+            style::run(),
         ))
         .child(SharedString::from(what.to_owned()))
         .into_any_element()
@@ -945,7 +945,7 @@ pub(crate) enum Look {
 }
 
 pub(crate) fn button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     look: Look,
 ) -> gpui::Stateful<gpui::Div> {
@@ -1262,7 +1262,7 @@ impl Render for RecentlyRemoved {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = crate::sidebar::now_ms();
         let body = match &self.list {
-            List::Loading(_) => checking("Loading…", cx),
+            List::Loading(_) => checking("Loading…"),
             List::Failed(e) => note(e, style::fail()).into_any_element(),
             List::Shown(list) if list.is_empty() => note(
                 "No worktree of this project was removed in the last 30 days.",
@@ -1285,6 +1285,12 @@ impl Render for RecentlyRemoved {
                         .as_ref()
                         .is_some_and(|(_, r)| *r == s.snapshot);
                     let snapshot = s.snapshot.clone();
+                    // Why it went, when not by the user's own hand.
+                    let tag = match s.reason {
+                        Some(chasm_protocol::RemovalReason::Merged) => Some("PR merged"),
+                        Some(chasm_protocol::RemovalReason::Cleanup) => Some("cleanup"),
+                        _ => None,
+                    };
                     rows = rows.child(
                         div()
                             .flex()
@@ -1302,9 +1308,25 @@ impl Render for RecentlyRemoved {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .ty(style::ty::CODE)
-                                            .text_color(style::text())
-                                            .child(SharedString::from(name)),
+                                            .flex()
+                                            .items_center()
+                                            .gap(style::r(6.))
+                                            .child(
+                                                div()
+                                                    .ty(style::ty::CODE)
+                                                    .text_color(style::text())
+                                                    .child(SharedString::from(name)),
+                                            )
+                                            .children(tag.map(|tag| {
+                                                div()
+                                                    .px(style::r(5.))
+                                                    .rounded(style::radius::R4)
+                                                    .border_1()
+                                                    .border_color(style::edge())
+                                                    .ty(style::ty::MICRO)
+                                                    .text_color(style::muted())
+                                                    .child(tag)
+                                            })),
                                     )
                                     .child(
                                         div()

@@ -253,11 +253,7 @@ impl Render for StatusBar {
                 Conn::Connected => style::muted(),
                 other => other.tone(),
             })
-            .child(crate::icons::beside_text(
-                div().size(style::r(7.)).rounded_full().bg(s.conn.tone()),
-                style::ty::CAPTION,
-                cx,
-            ))
+            .child(div().size(style::r(7.)).rounded_full().bg(s.conn.tone()))
             .child(s.conn.label())
             .children(s.channel.as_ref().map(|c| {
                 div()

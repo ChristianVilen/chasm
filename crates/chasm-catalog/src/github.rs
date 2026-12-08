@@ -412,6 +412,12 @@ impl Refs {
         }
     }
 
+    /// Every remote's default branch its `HEAD` ref names, whatever the
+    /// remote's host.
+    pub fn remote_defaults(&self) -> impl Iterator<Item = &str> {
+        self.defaults.values().map(String::as_str)
+    }
+
     /// Whether `branch` is `remote`'s default branch.
     pub fn is_default(&self, remote: &str, branch: &str) -> bool {
         match self.defaults.get(remote) {

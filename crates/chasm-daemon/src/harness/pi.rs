@@ -510,7 +510,7 @@ fn agent_dir() -> Option<PathBuf> {
 /// The file Pi keeps session `id` in: `<time>_<id>.jsonl` in
 /// `PI_CODING_AGENT_SESSION_DIR`, or in one of the per-directory folders
 /// of the agent directory's `sessions`.
-pub(crate) fn session_file(id: &str) -> Option<PathBuf> {
+fn session_file(id: &str) -> Option<PathBuf> {
     let suffix = format!("_{id}.jsonl");
     let in_dir = |dir: &Path| -> Option<PathBuf> {
         std::fs::read_dir(dir)

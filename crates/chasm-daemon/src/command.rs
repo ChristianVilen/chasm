@@ -369,7 +369,6 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::ReopenTerminal { .. }
         | Action::DiscardUntouched {}
         | Action::DeleteHistory { .. }
-        | Action::SetDefaultMode { .. }
         | Action::Layout(_) => None,
     }
 }
@@ -1400,7 +1399,6 @@ fn decide(
         Action::DismissRunaway { .. } => unreachable!("decided by dismiss_runaway"),
         Action::StopProcesses { .. } => unreachable!("decided by removal::stop_processes"),
         Action::StopJob { .. } => unreachable!("decided by stop_job::stop"),
-        Action::SetDefaultMode { .. } => unreachable!("decided by config::set_default_mode"),
         Action::Layout(layout) => {
             let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
             crate::layout::decide(
@@ -2931,15 +2929,6 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     if let Action::StopJob { .. } = action {
         return act_detached(shared, conn, action_id, action, crate::stop_job::stop);
-    }
-    if let Action::SetDefaultMode { .. } = action {
-        return act_detached(
-            shared,
-            conn,
-            action_id,
-            action,
-            crate::config::set_default_mode,
-        );
     }
     let (result, fx) = execute(shared, action_id, action);
     // A pane closed, or a popup replaced, closes terminals: a replaced

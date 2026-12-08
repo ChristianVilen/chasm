@@ -488,7 +488,7 @@ fn snapshot_view(
         ) => {
             let mut view = WorkspaceView {
                 ui_state,
-                config: config.map(|c| *c),
+                config,
                 ..WorkspaceView::default()
             };
             let mut revs = HashMap::new();

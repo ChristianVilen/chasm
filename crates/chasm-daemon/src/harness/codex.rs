@@ -666,7 +666,7 @@ fn codex_home() -> Option<PathBuf> {
 /// `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl` in its home,
 /// the newest day first, else `archived_sessions/`. Codex compresses older
 /// ones, adding `.zst`.
-pub(crate) fn rollout(id: &str) -> Option<PathBuf> {
+fn rollout(id: &str) -> Option<PathBuf> {
     let home = codex_home()?;
     rollout_in(&home.join("sessions"), id).or_else(|| file_in(&home.join("archived_sessions"), id))
 }

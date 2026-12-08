@@ -657,6 +657,29 @@ pub(crate) fn answer(db: &Connection, project: &ProjectId, lookup: &Lookup) -> O
     stored(db, &(project.clone(), lookup.clone()))?.0
 }
 
+/// The branches open pull requests of `project`'s worktrees target, as
+/// stored, each with a pull request's number.
+pub(crate) fn open_bases(db: &Connection, project: &ProjectId) -> Vec<(String, u64)> {
+    let read = || -> rusqlite::Result<Vec<String>> {
+        let mut stmt =
+            db.prepare("SELECT pr FROM pull_requests WHERE project_id = ?1 AND pr IS NOT NULL")?;
+        stmt.query_map([&project.0], |r| r.get(0))?.collect()
+    };
+    let rows = read().unwrap_or_else(|e| {
+        eprintln!("chasmd: cannot read stored pull requests: {e}");
+        Vec::new()
+    });
+    let mut bases: Vec<(String, u64)> = rows
+        .iter()
+        .filter_map(|json| serde_json::from_str::<PullRequest>(json).ok())
+        .filter(|pr| matches!(pr.state, PrState::Open | PrState::Draft))
+        .filter_map(|pr| Some((pr.base?.branch, pr.number)))
+        .collect();
+    bases.sort();
+    bases.dedup_by(|a, b| a.0 == b.0);
+    bases
+}
+
 /// `lookup`'s bases as stored.
 fn bases(lookup: &Lookup) -> String {
     let bases: Vec<String> = lookup.bases.iter().map(ToString::to_string).collect();

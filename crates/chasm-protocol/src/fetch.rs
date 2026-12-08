@@ -114,8 +114,6 @@ pub enum FetchReq {
     /// What rewinding `session` to its prompt `to` would do, for the
     /// dialog that asks; see [`Action::Rewind`](crate::Action::Rewind).
     RewindPreview { session: SessionId, to: ItemId },
-    /// What chasmd knows of `session` for a bug report.
-    SessionInfo { session: SessionId },
     /// The files `scope` changes in `worktree`, and with `turns_of` the
     /// turns of that session there, to review. git is read off chasmd's
     /// locks, within a deadline.
@@ -228,9 +226,6 @@ pub enum FetchBody {
     },
     RewindPreview {
         preview: RewindPreview,
-    },
-    SessionInfo {
-        info: Box<crate::SessionInfo>,
     },
     Changes {
         changes: Changes,
@@ -633,7 +628,7 @@ impl Hold {
 }
 
 /// Why cleanup lists a worktree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CleanupReason {
     /// Its HEAD is, or is in, the head of its merged pull request.
     PrMerged,
@@ -932,6 +927,35 @@ pub struct RemovedWorktree {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub removed_ms: i64,
+    /// Why it was removed, if its snapshot says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RemovalReason>,
+    /// The pull request its removal went by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+}
+
+/// Why a worktree was removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemovalReason {
+    /// By the user, one at a time.
+    Manual,
+    /// By cleanup.
+    Cleanup,
+    /// As its pull request merged.
+    Merged,
+}
+
+impl RemovalReason {
+    /// The reason a snapshot's `Chasm-Reason` trailer names.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "manual" => Some(RemovalReason::Manual),
+            "cleanup" => Some(RemovalReason::Cleanup),
+            "merged" => Some(RemovalReason::Merged),
+            _ => None,
+        }
+    }
 }
 
 /// A repository the user may open.

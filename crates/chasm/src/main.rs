@@ -205,16 +205,6 @@ enum Session {
         #[arg(long)]
         ask_approvals: bool,
     },
-    /// Print what chasmd knows of a session for a bug report, one fact per
-    /// line: its harness, model, worktree, transcript, runs and chasm's
-    /// paths. No environment values or file contents
-    Info {
-        /// A session id, or `current` for the session chasm runs this in
-        session: String,
-        /// Print it as JSON
-        #[arg(long)]
-        json: bool,
-    },
 }
 
 /// How often `tail --follow` asks for new lines.
@@ -323,18 +313,6 @@ fn main() -> Result<ExitCode> {
                     println!("state={state:?}");
                 }
                 other => bail!("unexpected response {other:?}"),
-            }
-        }
-        Ctl::Session(Session::Info { session, json }) => {
-            let session = match session.as_str() {
-                "current" => std::env::var(chasm_daemon::launch::SESSION_ENV)
-                    .map_err(|_| anyhow::anyhow!("chasm doesn't run this in a session"))?,
-                _ => session,
-            };
-            let session = (session.parse())
-                .map_err(|e| anyhow::anyhow!("{session:?} isn't a session id: {e}"))?;
-            if !act::session_info(&paths, session, json)? {
-                return Ok(ExitCode::FAILURE);
             }
         }
         Ctl::SendRaw { session, json } => {

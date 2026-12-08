@@ -322,12 +322,6 @@ const SPECS: &[Spec] = &[
         "title name agent",
     ),
     spec(
-        "copy-debug-info",
-        "Copy session debug info",
-        Group::Agents,
-        "bug report diagnostics ids paths transcript",
-    ),
-    spec(
         "search",
         "Search past sessions",
         Group::Agents,
@@ -362,6 +356,12 @@ const SPECS: &[Spec] = &[
         "Remove worktree…",
         Group::Worktrees,
         "delete branch",
+    ),
+    spec(
+        "clean-up-worktrees",
+        "Clean up worktrees…",
+        Group::Worktrees,
+        "remove merged delete prune",
     ),
     toggle(
         "toggle-changes",

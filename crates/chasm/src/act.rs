@@ -732,29 +732,6 @@ pub fn fetch(paths: &ChannelPaths, what: FetchReq) -> Result<bool> {
     Ok(ok)
 }
 
-/// Prints `session`'s debug info, as lines or as JSON; `false` if chasmd
-/// couldn't answer.
-pub fn session_info(paths: &ChannelPaths, session: SessionId, json: bool) -> Result<bool> {
-    let answer =
-        Conn::start(paths).first_fetch(FetchReq::SessionInfo { session }, FETCH_TIMEOUT)?;
-    match answer {
-        Ok(FetchBody::SessionInfo { info }) if json => {
-            println!("{}", serde_json::to_string_pretty(&info)?)
-        }
-        Ok(FetchBody::SessionInfo { info }) => print!("{}", info.to_lines()),
-        Ok(other) => bail!("unexpected answer {other:?}"),
-        Err(chasm_protocol::FetchError::NotFound {}) => {
-            eprintln!("chasmd has no session {session}");
-            return Ok(false);
-        }
-        Err(error) => {
-            eprintln!("chasmd couldn't answer: {}", serde_json::to_string(&error)?);
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 /// Prints an action's result; `false` if it was rejected.
 fn print_result(id: ActionId, result: ActResult) -> Result<bool> {
     let rejected = matches!(result, ActResult::Rejected { .. });

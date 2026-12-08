@@ -140,10 +140,6 @@ pub struct ChatView {
     live: Held,
     /// The `Index`, for what [`Facts`] says of the session.
     index: Held,
-    /// The `Workspace`, for the modes new sessions start in.
-    workspace: Held,
-    /// The mode menu's ask to make a mode the default, until answered.
-    default_asked: Option<chasm_model::ActionId>,
     /// `None` until the `Index` lists the session.
     facts: Option<Facts>,
     /// The main scope and each expanded subagent's.
@@ -302,7 +298,6 @@ impl ChatView {
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&hub, |this, _, acked: &crate::sync::Acked, cx| {
             this.setup_acked(acked, cx);
-            this.default_acked(acked, cx);
             this.aside_acked(acked, cx);
         })
         .detach();
@@ -329,11 +324,6 @@ impl ChatView {
         let lease = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
         let index = Held {
             _observe: cx.observe(lease.cell(), |this, _, cx| this.index_changed(cx)),
-            lease,
-        };
-        let lease = hub.update(cx, |hub, cx| hub.acquire(Topic::Workspace {}, cx));
-        let workspace = Held {
-            _observe: cx.observe(lease.cell(), |_, _, cx| cx.notify()),
             lease,
         };
         let editor = Self::new_editor(session, mode, &actions, window, cx);
@@ -388,8 +378,6 @@ impl ChatView {
             tasks: tasks::TaskDock::default(),
             live,
             index,
-            workspace,
-            default_asked: None,
             facts: None,
             scopes: HashMap::from([(ScopeId::Main {}, main)]),
             model: ChatModel::default(),
@@ -1515,24 +1503,6 @@ pub(crate) mod tests {
                     sub: SubId(99),
                     seq: 0,
                     body: TopicSnapshot::Index { rows: Vec::new() },
-                },
-            });
-            // And the modes new sessions start in from the Workspace.
-            let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
-            events.push(Event::Resubscribed {
-                handle,
-                sub: SubId(98),
-            });
-            events.push(Event::Topic {
-                handle,
-                msg: ServerMsg::Snapshot {
-                    sub: SubId(98),
-                    seq: 0,
-                    body: TopicSnapshot::Workspace {
-                        ui_state: None,
-                        config: None,
-                        rows: Vec::new(),
-                    },
                 },
             });
         }

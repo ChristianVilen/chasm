@@ -2,6 +2,7 @@ mod actions;
 mod changes;
 mod chat;
 mod chooser;
+mod cleanup;
 mod dev_control;
 mod files;
 mod harness;
@@ -86,6 +87,7 @@ fn run_shell() -> Result<()> {
         chat::minimap::init(cx);
         new_worktree::init(cx);
         remove_worktree::init(cx);
+        cleanup::init(cx);
         rewind::init(cx);
         changes::init(cx);
         chooser::init(cx);

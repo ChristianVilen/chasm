@@ -414,6 +414,7 @@ fn fixtures_cover_every_variant() {
         ("RemovalPolicy", variants::<chasm_protocol::RemovalPolicy>()),
         ("Hold", variants::<chasm_protocol::Hold>()),
         ("CleanupReason", variants::<chasm_protocol::CleanupReason>()),
+        ("RemovalReason", variants::<chasm_protocol::RemovalReason>()),
         ("Checks", variants::<Checks>()),
         ("Review", variants::<Review>()),
         ("PromptSource", variants::<model::PromptSource>()),

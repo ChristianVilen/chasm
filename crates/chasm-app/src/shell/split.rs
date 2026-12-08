@@ -1062,11 +1062,7 @@ impl Shell {
             .items_center()
             .gap(style::space::S7)
             .text_color(label_color)
-            .child(crate::icons::beside_text(
-                status_icon(glyph, style::icon::I14, glyph_color),
-                style::ty::LABEL,
-                cx,
-            ))
+            .child(status_icon(glyph, style::icon::I14, glyph_color))
             .child(SharedString::from(label))
             .when_some(tip, |d, tip| {
                 let tip = SharedString::from(tip);
@@ -1090,10 +1086,11 @@ impl Shell {
                     let target = MenuTarget::Harness(id);
                     this.sidebar_event(SidebarEvent::OpenMenu(target, event.position()), cx);
                 }))
-                .child(crate::icons::beside_text(
-                    crate::harness::mark(a.harness, style::icon::I14, style::muted(), 1.),
-                    style::ty::LABEL,
-                    cx,
+                .child(crate::harness::mark(
+                    a.harness,
+                    style::icon::I14,
+                    style::muted(),
+                    1.,
                 ))
                 .child(div().flex_none().child(a.harness.display_name()))
                 .children(model.map(|m| div().text_color(style::faint()).child(m)))

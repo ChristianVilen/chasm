@@ -76,7 +76,7 @@ pub enum TopicSnapshot {
         /// The settings the app takes from chasmd's config file; chasmd
         /// always sends them. They change only by a further snapshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        config: Option<Box<AppConfig>>,
+        config: Option<AppConfig>,
         /// [`Row::WorktreeLayout`]s and at most one
         /// [`Row::WorkspaceSelection`], changed by `Upsert` and `Remove`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -126,10 +126,6 @@ pub struct AppConfig {
         skip_serializing_if = "chasm_config::OutsideProcesses::is_default"
     )]
     pub outside_processes: chasm_config::OutsideProcesses,
-    /// `agents.default_mode`: the mode new sessions of each harness start
-    /// in, where the file names one.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub default_modes: std::collections::BTreeMap<chasm_model::Harness, chasm_model::AgentMode>,
     /// The file's problems as of its last reading, for the app to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<chasm_config::Diagnostic>,

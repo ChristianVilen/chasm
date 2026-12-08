@@ -49,8 +49,9 @@ use chasm_catalog::{Catalog, Project, Tools};
 use chasm_model::{ActionId, Harness, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, OpenPullRequest, ProjectId,
-    Rejection, RemovalPolicy, RemovedBranch, RemovedWorktree, SendMode, ServerMsg, WorktreeFailure,
-    WorktreeInspection, WorktreeOpKind, WorktreeOpRow, WorktreeOpState, WorktreeStage,
+    Rejection, RemovalPolicy, RemovalReason, RemovedBranch, RemovedWorktree, SendMode, ServerMsg,
+    WorktreeFailure, WorktreeInspection, WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
+    WorktreeStage,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use chasm_worktree::inspect;
@@ -103,7 +104,7 @@ struct Waiters {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 enum Plan {
     Create(Box<CreatePlan>),
-    Remove(RemovePlan),
+    Remove(Box<RemovePlan>),
 }
 
 /// What the operation was asked beside its plan.
@@ -758,7 +759,7 @@ fn plan(
             }
             request.token = Some(token);
             request.policy = Some(*policy);
-            Plan::Remove(plan)
+            Plan::Remove(Box::new(plan))
         }
         _ => unreachable!(),
     };
@@ -1268,7 +1269,7 @@ enum Outcome {
         /// The session made in it once it existed.
         session: Option<SessionId>,
     },
-    Removed(remove::Removed),
+    Removed(Box<remove::Removed>),
     /// A removal found the worktree changed: nothing was deleted.
     Changed {
         changes: Vec<String>,
@@ -1500,6 +1501,17 @@ fn steps(
             let policy = op.request.policy.unwrap_or(RemovalPolicy::Manual {
                 allow_processes: false,
             });
+            // Decided by what this attempt accepted, not stored with the op.
+            let mut plan = plan.clone();
+            plan.why = chasm_worktree::snapshot::Provenance {
+                reason: Some(policy.reason().into()),
+                pr: now
+                    .merge
+                    .as_ref()
+                    .and_then(|m| m.pr.as_ref())
+                    .map(|pr| pr.url.clone()),
+            };
+            plan.protected = protected(shared, tools, &op.project, &plan.main_root);
             match crate::removal::changes_before_stop(token, &now, policy) {
                 Ok(changes) if changes.is_empty() => {}
                 Ok(changes) => {
@@ -1546,7 +1558,7 @@ fn steps(
                     if let Err(e) = expire(shared, tools, &plan.main_root) {
                         (ctx.on_line)(&format!("expiring old snapshots failed: {e}"));
                     }
-                    Outcome::Removed(removed)
+                    Outcome::Removed(Box::new(removed))
                 }
                 Err(RemoveError::Changed {
                     changes,
@@ -1598,6 +1610,34 @@ pub(crate) fn refresh(shared: &Shared, root: &Path) -> Option<Loaded> {
         crate::cleanup::forget_sizes(shared, Path::new(&row.root));
     }
     loaded
+}
+
+/// The branches of the project at `root` a removal never deletes, each
+/// with why: its remote's default branch and the bases of its worktrees'
+/// open pull requests.
+fn protected(
+    shared: &Shared,
+    tools: &Tools,
+    project: &ProjectId,
+    root: &Path,
+) -> Vec<(String, String)> {
+    let unknown = |why: &str| vec![(remove::ANY_BRANCH.to_owned(), why.to_owned())];
+    let Ok(refs) = chasm_catalog::github::Refs::read(tools, root, Duration::from_secs(5)) else {
+        return unknown("the repository's default branch couldn't be read");
+    };
+    let mut protected: Vec<(String, String)> = (refs.remote_defaults())
+        .chain(["main", "master"])
+        .map(|b| (b.to_owned(), "it is a default branch".to_owned()))
+        .collect();
+    let bases =
+        shared.with_db(|db| Ok::<_, rusqlite::Error>(crate::publish::pr::open_bases(db, project)));
+    let Ok(bases) = bases else {
+        return unknown("the open pull requests' bases couldn't be read");
+    };
+    for (branch, number) in bases {
+        protected.push((branch, format!("it is the base of open PR #{number}")));
+    }
+    protected
 }
 
 /// What concluding a run stored, for publishing.
@@ -2206,7 +2246,7 @@ pub fn reconcile(shared: &Shared) -> Vec<String> {
 
 /// The removals in the project at `root` running now: their plans and
 /// when each started.
-fn running_removals(shared: &Shared, root: &Path) -> Result<Vec<(RemovePlan, i64)>, String> {
+fn running_removals(shared: &Shared, root: &Path) -> Result<Vec<(Box<RemovePlan>, i64)>, String> {
     shared
         .with_db(|db| {
             let ids: Vec<String> = db
@@ -2231,7 +2271,10 @@ fn running_removals(shared: &Shared, root: &Path) -> Result<Vec<(RemovePlan, i64
 
 /// Whether `snapshot` may be one a removal of `running` took: until it
 /// ends, the worktree isn't removed.
-fn taken_by(running: &[(RemovePlan, i64)], snapshot: &chasm_worktree::snapshot::Snapshot) -> bool {
+fn taken_by(
+    running: &[(Box<RemovePlan>, i64)],
+    snapshot: &chasm_worktree::snapshot::Snapshot,
+) -> bool {
     running
         .iter()
         .any(|(plan, since)| plan.took(snapshot, *since))
@@ -2370,6 +2413,8 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
                         path: s.path.to_string_lossy().into_owned(),
                         branch: s.branch,
                         removed_ms: s.removed_ms,
+                        reason: s.reason.as_deref().and_then(RemovalReason::parse),
+                        pr: s.pr,
                     })
                     .collect(),
             })

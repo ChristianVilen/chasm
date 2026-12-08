@@ -172,8 +172,8 @@ impl Rewind {
     fn body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let col = || div().flex().flex_col().gap(px(10.));
         match &self.stage {
-            Stage::Checking(_) => checking("Looking at what changed since…", cx),
-            Stage::Rewinding(..) => checking("Rewinding…", cx),
+            Stage::Checking(_) => checking("Looking at what changed since…"),
+            Stage::Rewinding(..) => checking("Rewinding…"),
             Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
             Stage::Review { preview, error } => {
                 // Refused, what it would do doesn't apply: only why.

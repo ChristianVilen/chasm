@@ -104,58 +104,6 @@ fn launched_view(
     }
 }
 
-/// What an item of the mode menu does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ModeAction {
-    /// Puts the session in the mode.
-    Choose(AgentMode),
-    /// Makes the mode the one new sessions of the harness start in.
-    MakeDefault(AgentMode),
-    /// A line that only says something.
-    Nothing,
-}
-
-/// The word beside a mode in its menu: when a pending one takes over,
-/// that the mode is still in force while one is pending, or that new
-/// sessions start in it.
-fn mode_detail(
-    mode: AgentMode,
-    pending: Option<(AgentMode, Takes)>,
-    in_force: Option<AgentMode>,
-    default: Option<AgentMode>,
-) -> Option<String> {
-    let now = match pending {
-        Some((p, takes)) if p == mode => Some(takes.when()),
-        Some(_) if in_force == Some(mode) => Some("in force"),
-        _ => None,
-    };
-    let default = (default == Some(mode)).then_some("default");
-    match (now, default) {
-        (Some(now), Some(default)) => Some(format!("{now} · {default}")),
-        (now, default) => now.or(default).map(str::to_owned),
-    }
-}
-
-/// A mode as a sentence names it, shorter than its label.
-fn mode_phrase(mode: AgentMode) -> &'static str {
-    match mode {
-        AgentMode::Default => "default mode",
-        AgentMode::AcceptEdits => "accept edits",
-        AgentMode::Plan => "plan mode",
-        AgentMode::Bypass => "bypass",
-    }
-}
-
-/// The mode the menu offers to make the default: the session's, unless it
-/// already is.
-fn offered_default(
-    checked: Option<AgentMode>,
-    configured: Option<AgentMode>,
-    baseline: AgentMode,
-) -> Option<AgentMode> {
-    checked.filter(|m| configured.unwrap_or(baseline) != *m)
-}
-
 /// When a mode chosen, and not in force yet, takes over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Takes {
@@ -267,10 +215,9 @@ pub(super) fn effort_bars_width(count: usize) -> f32 {
 }
 
 /// Rising bars, one per effort `count` levels, the first `filled` lit
-/// (t3code's effort glyph), standing on the baseline of the pill's text.
-fn effort_bars(count: usize, filled: usize, cx: &gpui::App) -> gpui::Div {
-    let (max, box_h) = (10., 12.);
-    let lift = style::r(box_h / 2.).0 - style::ty::LABEL.baseline(cx).0;
+/// (t3code's effort glyph). Its bars sit on the text's baseline.
+fn effort_bars(count: usize, filled: usize) -> gpui::Div {
+    let max = 10.;
     let step = (max / 2. / count.saturating_sub(1).max(1) as f32)
         .round()
         .max(1.);
@@ -279,8 +226,8 @@ fn effort_bars(count: usize, filled: usize, cx: &gpui::App) -> gpui::Div {
         .flex()
         .items_end()
         .gap(style::r(2.))
-        .h(style::r(box_h))
-        .pb(gpui::rems(lift))
+        .h(style::r(12.))
+        .pb(style::r(2.))
         .children((0..count).map(|i| {
             let height = max - (count - 1 - i) as f32 * step;
             div().w(style::r(2.)).h(style::r(height)).bg(if i < filled {
@@ -373,79 +320,10 @@ impl ChatView {
         }
     }
 
-    /// `agents.default_mode` for the session's harness, if the file names
-    /// one.
-    fn configured_mode(&self, cx: &gpui::App) -> Option<AgentMode> {
-        let harness = self.facts.as_ref()?.harness;
-        match self.hub.read(cx).view(&self.workspace.lease)? {
-            (chasm_client::View::Workspace(view), _) => {
-                view.config.as_ref()?.default_modes.get(&harness).copied()
-            }
-            _ => None,
-        }
-    }
-
-    /// The mode new sessions of the harness start in, without
-    /// `agents.default_mode` or the agent's own settings: a harness taking
-    /// the approvals mode at launch skips approvals.
-    fn baseline_mode(&self) -> AgentMode {
-        match self.facts.as_ref().is_some_and(|f| f.caps().approvals_mode) {
-            true => AgentMode::Bypass,
-            false => AgentMode::Default,
-        }
-    }
-
-    /// The mode new sessions of the harness start in here:
-    /// `agents.default_mode`, else the agent's own default for this
-    /// project, else the baseline; `None` when the agent's default is one
-    /// Chasm doesn't offer.
-    fn new_session_mode(&self, cx: &gpui::App) -> Option<AgentMode> {
-        if let Some(mode) = self.configured_mode(cx) {
-            return Some(mode);
-        }
-        let baseline = self.baseline_mode();
-        if baseline == AgentMode::Bypass {
-            return Some(baseline);
-        }
-        match self.start_default(|d| &d.mode) {
-            Some(p) => AgentMode::parse(p.value()),
-            None => Some(baseline),
-        }
-    }
-
-    /// Asks chasmd to make `mode` the one new sessions of the harness start
-    /// in.
-    fn make_default_mode(&mut self, mode: AgentMode, cx: &mut Context<Self>) {
-        self.setting_menu = None;
-        let Some(harness) = self.facts.as_ref().map(|f| f.harness) else {
-            return;
-        };
-        let action = Action::SetDefaultMode { harness, mode };
-        self.default_asked = Some(self.hub.update(cx, |hub, _| hub.act(action)));
-        cx.notify();
-    }
-
-    /// Says why the mode couldn't be made the default, if it couldn't.
-    pub(super) fn default_acked(&mut self, acked: &crate::sync::Acked, cx: &mut Context<Self>) {
-        if self.default_asked != Some(acked.id) {
-            return;
-        }
-        self.default_asked = None;
-        if let chasm_protocol::ActResult::Rejected { reason } = &acked.result {
-            let text = format!(
-                "Couldn't make it the default mode: {}",
-                crate::actions::draft::describe(reason)
-            );
-            let session = self.session;
-            self.actions
-                .update(cx, |a, cx| a.set_notice(session, text, cx));
-        }
-    }
-
     /// The line under the modes of an agent that takes the approvals mode
     /// at launch, while it runs: switching between bypassing permissions
     /// and asking restarts it.
-    fn restart_notice(&self, cx: &gpui::App) -> Option<MenuItem<ModeAction>> {
+    fn restart_notice(&self, cx: &gpui::App) -> Option<MenuItem<Option<AgentMode>>> {
         let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
         if !self.run_alive(cx) {
             return None;
@@ -459,7 +337,7 @@ impl ChatView {
             label: label.into(),
             checked: false,
             enabled: false,
-            action: Some(ModeAction::Nothing),
+            action: Some(None),
             detail: None,
             heading: false,
             icon: None,
@@ -548,22 +426,6 @@ impl ChatView {
                 .as_deref()
                 .map_or(Some(AgentMode::Default), AgentMode::parse)
         });
-        let default = self.new_session_mode(cx);
-        let harness = self.facts.as_ref()?.harness;
-        // Offered against the harness-wide default, not this project's own.
-        let offered = offered_default(
-            shown.checked,
-            self.configured_mode(cx),
-            self.baseline_mode(),
-        );
-        let make_default = offered.filter(|m| modes.contains(m)).map(|m| {
-            let label = format!(
-                "Use {} for new {} sessions",
-                mode_phrase(m),
-                harness.display_name()
-            );
-            item(label, None, false, ModeAction::MakeDefault(m))
-        });
         let items = modes
             .iter()
             .map(|m| {
@@ -571,13 +433,16 @@ impl ChatView {
                     mode_label(*m).into(),
                     Some(mode_subtitle(*m)),
                     Some(*m) == shown.checked,
-                    ModeAction::Choose(*m),
+                    Some(*m),
                 );
-                item.detail = mode_detail(*m, shown.pending, in_force, default).map(Into::into);
+                item.detail = match shown.pending {
+                    Some((p, takes)) if p == *m => Some(takes.when().into()),
+                    Some(_) if in_force == Some(*m) => Some("in force".into()),
+                    _ => None,
+                };
                 item
             })
             .chain(self.restart_notice(cx))
-            .chain(make_default)
             .collect();
         let pill = Pill {
             setting: Setting::Mode,
@@ -587,10 +452,10 @@ impl ChatView {
             note: shown.text.note(squeeze).map(str::to_owned),
             tip: shown.tip.clone(),
             choices: items,
-            choose: |this, action, cx| match action {
-                ModeAction::Choose(mode) => this.set_agent_mode(mode, cx),
-                ModeAction::MakeDefault(mode) => this.make_default_mode(mode, cx),
-                ModeAction::Nothing => {}
+            choose: |this, mode, cx| {
+                if let Some(mode) = mode {
+                    this.set_agent_mode(mode, cx);
+                }
             },
         };
         Some(self.setting_pill(pill, enabled, cx))
@@ -670,7 +535,7 @@ impl ChatView {
             .collect();
         let pill = Pill {
             setting: Setting::Effort,
-            glyph: (count > 0).then(|| effort_bars(count, level, cx)),
+            glyph: (count > 0).then(|| effort_bars(count, level)),
             described: Some(76.),
             label: text.shown(squeeze, Squeeze::Effort).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
@@ -731,11 +596,7 @@ impl ChatView {
             .children(glyph)
             .child(label)
             .when(!choices.is_empty(), |p| {
-                p.child(crate::icons::beside_text(
-                    icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()),
-                    style::ty::LABEL,
-                    cx,
-                ))
+                p.child(icon(Icon::ChevronDown, style::r(10.)).text_color(style::faint()))
             })
             .when(enabled, |p| {
                 p.cursor_pointer()
@@ -1060,42 +921,6 @@ mod tests {
             shown.tip.as_deref(),
             Some("Switching to plan mode; default mode until the agent confirms")
         );
-    }
-
-    #[test]
-    fn the_menu_marks_the_default_and_offers_the_sessions_mode_as_it() {
-        use AgentMode::*;
-        let detail = |m, pending, in_force, default| {
-            mode_detail(m, pending, in_force, default).unwrap_or_default()
-        };
-        // Settled: the default is tagged; an unknown default tags nothing.
-        assert_eq!(detail(Bypass, None, None, Some(Bypass)), "default");
-        assert_eq!(detail(Plan, None, None, Some(Bypass)), "");
-        assert_eq!(detail(Default, None, None, None), "");
-        // A pending mode's marks come first, the default's after them.
-        let pending = Some((Plan, Takes::NextTurn));
-        assert_eq!(
-            detail(Plan, pending, Some(Default), Some(Plan)),
-            "from the next turn · default"
-        );
-        assert_eq!(
-            detail(Default, pending, Some(Default), Some(Plan)),
-            "in force"
-        );
-        assert_eq!(
-            detail(Bypass, pending, Some(Default), Some(Bypass)),
-            "default"
-        );
-        // Only a mode that isn't the harness-wide default yet is offered:
-        // the configured one, else the baseline.
-        assert_eq!(offered_default(Some(Bypass), None, Default), Some(Bypass));
-        assert_eq!(offered_default(Some(Bypass), Some(Bypass), Default), None);
-        assert_eq!(
-            offered_default(Some(Default), Some(Plan), Default),
-            Some(Default)
-        );
-        assert_eq!(offered_default(Some(Default), None, Default), None);
-        assert_eq!(offered_default(None, None, Default), None);
     }
 
     #[test]

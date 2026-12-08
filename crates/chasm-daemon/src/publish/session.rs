@@ -802,7 +802,6 @@ impl SessionPub {
             | FetchReq::RemovedWorktrees { .. }
             | FetchReq::PullRequests { .. }
             | FetchReq::RewindPreview { .. }
-            | FetchReq::SessionInfo { .. }
             | FetchReq::Changes { .. }
             | FetchReq::ChangedFile { .. }
             | FetchReq::FilesMoved { .. }

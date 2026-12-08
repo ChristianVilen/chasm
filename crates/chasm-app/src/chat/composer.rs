@@ -1441,15 +1441,17 @@ impl ChatView {
             .filter(|id| view.now.as_deref() != Some(*id) && ran.as_deref() != Some(*id));
         let listed = state.map_or(&[][..], |s| &s.models[..]);
         let enabled = enabled && choosable;
-        let pill = meta::model_pill(harness, view.now, id, ran.as_deref(), choosable, inert, cx)
-            .when(enabled, |p| {
+        let pill = meta::model_pill(harness, view.now, id, ran.as_deref(), choosable, inert).when(
+            enabled,
+            |p| {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.model_menu = !this.model_menu;
                         cx.notify();
                     }))
-            });
+            },
+        );
         let menu = (enabled && self.model_menu).then(|| {
             let heading = MenuItem {
                 label: harness.display_name().into(),

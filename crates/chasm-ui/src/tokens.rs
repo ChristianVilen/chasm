@@ -444,7 +444,7 @@ pub mod ty {
         }
 
         /// How far the role's baseline sits below the middle of its line.
-        pub fn baseline(self, cx: &App) -> Rems {
+        fn baseline(self, cx: &App) -> Rems {
             // A line centres the text's ascent and descent in it. Metrics
             // scale with the size, so at 1px they are in ems; the descent
             // may come signed as a distance down.

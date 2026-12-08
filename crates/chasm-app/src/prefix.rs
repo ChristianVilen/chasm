@@ -105,12 +105,11 @@ pub enum Cmd {
     /// Asks to remove the selected worktree, as its menu's "Remove
     /// worktree…" does.
     RemoveWorktree,
+    /// Opens the sheet that cleans up every project's worktrees.
+    CleanUpWorktrees,
     /// Edits the shown session's name in its pane's header, as its menu's
     /// "Rename" does.
     RenameSession,
-    /// Copies what chasmd knows of the shown session for a bug report, as
-    /// its menu's "Copy debug info" does.
-    CopyDebugInfo,
     /// Lists only the current project in the sidebar, or every project
     /// again.
     ToggleFocus,
@@ -282,6 +281,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["maximise-changes"], &["D"], "maximise changes"),
             row(&["open-in-editor"], &["e"], "open in editor"),
             row(&["remove-worktree"], &["X"], "remove worktree"),
+            row(&["clean-up-worktrees"], &["W"], "clean up worktrees"),
         ],
     ),
 ];
@@ -1095,6 +1095,7 @@ mod tests {
             (typed("o", ctrl, None), NewShellIn),
             (typed("t", none, Some("t")), NewAgentTab),
             (typed("x", shift, Some("X")), RemoveWorktree),
+            (typed("w", shift, Some("W")), CleanUpWorktrees),
             (typed("v", none, Some("v")), split(false, Axis::LeftRight)),
             (typed("%", none, Some("%")), split(false, Axis::LeftRight)),
             (typed("s", none, Some("s")), split(false, Axis::TopBottom)),

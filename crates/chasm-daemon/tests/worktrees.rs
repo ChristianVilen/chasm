@@ -1699,6 +1699,47 @@ fn cleanup_removes_only_what_nothing_holds() {
     let shown = inspect(&mut app, fx.worktree("clean"));
     removed(&app.act(cleanup(fx.worktree("clean"), shown.token.unwrap())));
     assert!(!fx.path("clean").exists());
+    // Its snapshot says cleanup removed it.
+    let project = fx.worktree("clean").project;
+    match app.fetch(FetchReq::RemovedWorktrees { project }) {
+        Ok(FetchBody::RemovedWorktrees { snapshots }) => {
+            let clean = snapshots
+                .iter()
+                .find(|s| s.path.ends_with("/clean"))
+                .unwrap();
+            assert_eq!(clean.reason, Some(chasm_protocol::RemovalReason::Cleanup));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Cleanup never deletes a default branch, even asked to: the removal
+/// keeps it and says why.
+#[test]
+fn cleanup_keeps_a_default_branch() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("master", false)));
+    let shown = inspect(&mut app, fx.worktree("master"));
+    let result = app.act(Action::RemoveWorktree {
+        worktree: fx.worktree("master"),
+        token: shown.token.unwrap(),
+        delete_branch: true,
+        policy: RemovalPolicy::Cleanup {},
+    });
+    match result {
+        ActResult::Done {
+            created:
+                Some(Created::Removed {
+                    branch: RemovedBranch::NotDeleted { reason, .. },
+                    ..
+                }),
+            ..
+        } => assert_eq!(reason, "it is a default branch"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!fx.path("master").exists());
+    git(&fx.root, &["rev-parse", "--verify", "refs/heads/master"]);
 }
 
 /// Cleanup lists a worktree whose upstream is gone, with what the light
