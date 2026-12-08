@@ -75,7 +75,17 @@ pub fn run(
     for (key, value) in vars {
         cmd.env(key, value);
     }
-    watch(cmd, command.lines().next().unwrap_or_default(), ctx)
+    watch(cmd, label(command), ctx)
+}
+
+/// The first non-blank line of `command`, trimmed, or `command` itself if
+/// every line is blank.
+fn label(command: &str) -> &str {
+    command
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(command.trim())
 }
 
 /// Runs `cmd`, its output read line by line, stopped as a hook is; `label`

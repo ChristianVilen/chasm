@@ -189,7 +189,6 @@ fn text(out: Vec<u8>) -> String {
     String::from_utf8_lossy(&out).trim().to_owned()
 }
 
-/// Paths with merge conflicts in the worktree at `top`.
 /// The ignored files and directories under `top` that putting `tree` in
 /// place would write over: a checkpoint keeps only what git doesn't
 /// ignore, so they couldn't be put back.
@@ -259,6 +258,7 @@ fn keeps_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<(), Unavailabl
     })
 }
 
+/// Paths with merge conflicts in the worktree at `top`.
 fn conflicted(tools: &Tools, top: &Path) -> Result<Vec<String>, String> {
     let out = git::run(tools, top, ["diff", "--name-only", "--diff-filter=U", "-z"])?;
     Ok(String::from_utf8_lossy(&out)

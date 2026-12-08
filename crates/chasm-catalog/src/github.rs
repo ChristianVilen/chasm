@@ -556,8 +556,8 @@ pub struct PullRequest {
 pub enum GhError {
     /// No `gh` to run.
     Missing,
-    /// `gh` has no credentials for github.com, or they were refused.
-    Unauthenticated,
+    /// `gh` has no credentials for the named host, or they were refused.
+    Unauthenticated(String),
     /// Anything else: the network, a timeout, a rate limit, bad output.
     Failed(String),
 }
@@ -566,7 +566,7 @@ impl fmt::Display for GhError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing => f.write_str("gh is not installed"),
-            Self::Unauthenticated => f.write_str("gh is not signed in to github.com"),
+            Self::Unauthenticated(host) => write!(f, "gh is not signed in to {host}"),
             Self::Failed(e) => f.write_str(e),
         }
     }
@@ -602,6 +602,8 @@ pub fn pull_requests(
 
 /// What a `gh` run printed, and how it exited.
 pub(crate) struct GhOutput {
+    /// The host the run talked to.
+    pub host: String,
     pub status: std::process::ExitStatus,
     pub stdout: Vec<u8>,
     pub stderr: String,
@@ -611,7 +613,7 @@ impl GhOutput {
     /// Why the run failed, for a run that exited unsuccessfully.
     pub fn error(&self) -> GhError {
         if self.status.code() == Some(GH_NO_AUTH) || self.stderr.contains("HTTP 401") {
-            GhError::Unauthenticated
+            GhError::Unauthenticated(self.host.clone())
         } else {
             GhError::Failed(format!(
                 "gh failed ({}): {}",
@@ -659,6 +661,7 @@ pub(crate) fn graphql(
         return Err(GhError::Failed("gh's output is incomplete".into()));
     }
     Ok(GhOutput {
+        host: host.to_owned(),
         status,
         stdout: std::mem::take(&mut run.stdout),
         stderr,

@@ -6,8 +6,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// What goes into a binary: the workspace manifest, lockfile and
-/// toolchain, and each crate's manifest, build script, `src/` and
-/// `migrations/`. Tests are left out, so editing them keeps the ID.
+/// toolchain, each crate's manifest, build script, `src/` and
+/// `migrations/`, and the vendored crates' manifests and `src/`. Tests are
+/// left out, so editing them keeps the ID.
 pub fn inputs(workspace: &Path) -> io::Result<Vec<PathBuf>> {
     let mut inputs = vec![
         workspace.join("Cargo.toml"),
@@ -23,6 +24,16 @@ pub fn inputs(workspace: &Path) -> io::Result<Vec<PathBuf>> {
             let path = dir.join(name);
             if path.exists() {
                 inputs.push(path);
+            }
+        }
+    }
+    // Patched crates compiled into the binaries, such as the PTY shim's
+    // terminal emulator.
+    if let Ok(vendored) = fs::read_dir(workspace.join("vendor")) {
+        for entry in vendored {
+            let dir = entry?.path();
+            for name in ["Cargo.toml", "build.rs", "src"] {
+                inputs.push(dir.join(name));
             }
         }
     }

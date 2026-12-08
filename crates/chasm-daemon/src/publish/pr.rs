@@ -721,7 +721,7 @@ impl Worker {
                         // Only this profile's account on this host is signed
                         // out: its lookups there wait, and the others read
                         // on.
-                        if matches!(e, GhError::Unauthenticated) {
+                        if matches!(e, GhError::Unauthenticated(_)) {
                             let host = host.clone();
                             signed_out.push((account.clone(), host.clone()));
                             let ids = self.projects_of(&account);

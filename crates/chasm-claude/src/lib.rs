@@ -43,8 +43,10 @@
 //!   the turn's usage, unless it made no model call, and ends the turn: completed, interrupted (`terminal_reason` `aborted_*`)
 //!   or failed.
 //! - `compact_boundary` is `Compacted`; `rate_limit_event` is `RateLimit`.
-//! - Transient frames (`status`, hooks, progress, responses to chasm's own
-//!   control requests) give nothing.
+//! - A `status` frame naming a permission mode is `Mode` when it changes.
+//!   Responses to chasm's own control requests give the effort, mode,
+//!   context split, commands or model they answer with. Other transient
+//!   frames (hooks, progress, heartbeats) give nothing.
 //! - Any other frame, or one with a content block the mapper doesn't know,
 //!   is kept as `Raw`, and so is output that isn't JSON.
 //!

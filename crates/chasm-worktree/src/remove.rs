@@ -66,11 +66,11 @@ impl RemoveStep {
     }
 }
 
-/// A removal, resolved before it starts.
 /// In [`RemovePlan::protected`], protects every branch: which must be
 /// kept couldn't be told. Not a branch name git allows.
 pub const ANY_BRANCH: &str = "*";
 
+/// A removal, resolved before it starts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemovePlan {
     pub main_root: PathBuf,
