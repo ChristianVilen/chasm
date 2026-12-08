@@ -1,16 +1,15 @@
 //! One run's ACP evidence as [`CanonicalEvent`]s.
 
-use chasm_model::{preview, raw_json};
+use chasm_model::{preview, raw_json, raw_json_or_text};
 use std::collections::HashMap;
 
 use chasm_model::{
     AgentCommand, AlwaysOffer, ApprovalOptions, AtKind, CanonicalEvent, CommandKind, Delta,
-    Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus, RawJson, Request, RequestId,
-    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, Todo,
-    TodoOp, TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus, Request, RequestId, Resolution,
+    RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, Todo, TodoOp,
+    TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
-use serde_json::value::RawValue;
 
 use crate::dialect::{Dialect, permission_kind};
 use crate::wire::{self, Id, Message, RpcError};
@@ -218,14 +217,7 @@ impl<D: Dialect> AcpMapper<D> {
             None => false,
         };
         if !known {
-            let json = match serde_json::from_slice::<&RawValue>(text) {
-                Ok(_) => raw_json(text),
-                // Output that isn't JSON, kept as its text.
-                Err(_) => {
-                    let text = String::from_utf8_lossy(text);
-                    RawJson(serde_json::value::to_raw_value(&text).expect("a string"))
-                }
-            };
+            let json = raw_json_or_text(text);
             out.push(CanonicalEvent::Raw {
                 at: self.pos(at),
                 json,

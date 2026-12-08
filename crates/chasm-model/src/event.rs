@@ -197,6 +197,18 @@ pub fn raw_json(line: &[u8]) -> RawJson {
     RawJson(RawValue::from_string(text).expect("serde_json parsed it"))
 }
 
+/// `line` as [`raw_json`] keeps it when it is JSON, and otherwise as a JSON
+/// string of its text, for output a provider printed that isn't JSON.
+pub fn raw_json_or_text(line: &[u8]) -> RawJson {
+    match serde_json::from_slice::<&RawValue>(line) {
+        Ok(_) => raw_json(line),
+        Err(_) => {
+            let text = String::from_utf8_lossy(line);
+            RawJson(serde_json::value::to_raw_value(&text).expect("a string"))
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnCause {
     /// A prompt, by the action that sent it when chasm did.
