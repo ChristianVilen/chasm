@@ -1,4 +1,4 @@
-//! Reading `keys`, `popups` and `popup_sizes`: sections whose keys are the
+//! Reading `keys`, `popups`, `popup_sizes` and `profiles`: sections whose keys are the
 //! user's own names, so they aren't in the table of fixed keys.
 
 use crate::keys::{self, KeyBinding};
@@ -6,10 +6,10 @@ use crate::popups::{Dim, Dims, Dir, Paste, Popup, SizeSpec};
 use crate::yaml::{Entry, Kind, Node};
 use crate::{Diagnostic, Merge, Severity, Source, Written, scalar};
 
-pub(crate) const SECTIONS: [&str; 3] = ["keys", "popups", "popup_sizes"];
+pub(crate) const SECTIONS: [&str; 4] = ["keys", "popups", "popup_sizes", "profiles"];
 
 impl Merge<'_> {
-    /// Applies a top-level `keys`, `popups` or `popup_sizes`.
+    /// Applies a top-level `keys`, `popups`, `popup_sizes` or `profiles`.
     pub(crate) fn section(&mut self, entry: &Entry, label: &str, source: Source) {
         let name = SECTIONS
             .iter()
@@ -31,6 +31,7 @@ impl Merge<'_> {
         match name {
             "keys" => self.keys(entries, label, source),
             "popups" => self.popups(entries, label),
+            "profiles" => self.profiles(entry.line, entries, label),
             _ => self.popup_sizes(entries, label),
         }
     }
@@ -347,7 +348,7 @@ impl Merge<'_> {
     }
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()

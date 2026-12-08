@@ -1001,3 +1001,161 @@ fn a_bad_hidden_source_is_an_error_that_keeps_the_default() {
         assert_eq!(parsed.config.unwrap().history.hidden_sources, None);
     }
 }
+
+#[test]
+fn no_profiles_section_is_the_implicit_profile() {
+    assert_eq!(config("editor: zed\n").profiles, None);
+}
+
+fn profiles(c: &Config) -> &[Profile] {
+    c.profiles.as_deref().expect("profiles configured")
+}
+
+fn ids(c: &Config) -> Vec<&str> {
+    profiles(c).iter().map(|p| p.id.as_str()).collect()
+}
+
+#[test]
+fn profiles_are_read_with_defaults_and_home_expanded() {
+    let parsed = parse(
+        "profiles:\n  personal:\n    roots: [~/code]\n  work:\n    label: Acme Corp\n    color: '#AABBCC'\n    roots: [~/work, /w]\n    claude_dir: ~/.claude-work\n    pi_dir: ~/.pi-work/agent\n    codex_dir: ~/.codex-work\n    gh_config_dir: ~/.gh-work\n    env: { GEMINI_API_KEY: k, EMPTY: }\n    agy: false\n    default: true\n",
+    );
+    let c = parsed.config.clone().unwrap();
+    let [personal, work] = profiles(&c) else {
+        panic!("{:?}", c.profiles)
+    };
+    assert_eq!(personal.id, "personal");
+    assert_eq!(personal.label, "Personal");
+    assert_eq!(personal.roots, [PathBuf::from("/home/u/code")]);
+    assert_eq!(personal.claude_dir, PathBuf::from("/home/u/.claude"));
+    assert_eq!(personal.pi_dir, PathBuf::from("/home/u/.pi/agent"));
+    assert_eq!(personal.codex_dir, PathBuf::from("/home/u/.codex"));
+    assert_eq!(personal.gh_config_dir, None);
+    assert!(personal.agy && !personal.default);
+    assert_eq!(work.label, "Acme Corp");
+    assert_eq!(work.color, "#aabbcc");
+    assert_ne!(personal.color, work.color);
+    assert_eq!(
+        work.roots,
+        [PathBuf::from("/home/u/work"), PathBuf::from("/w")]
+    );
+    assert_eq!(work.claude_dir, PathBuf::from("/home/u/.claude-work"));
+    assert_eq!(work.gh_config_dir, Some(PathBuf::from("/home/u/.gh-work")));
+    assert_eq!(work.env["GEMINI_API_KEY"], "k");
+    assert_eq!(work.env["EMPTY"], "");
+    assert!(!work.agy && work.default);
+    assert_eq!(default_profile(profiles(&c)).unwrap().id, "work");
+    assert!(!parsed.has_errors(), "{:?}", rendered(&parsed));
+    // Set directories that don't exist warn, on their own line; unset
+    // ones are a harness not used.
+    let shown = rendered(&parsed);
+    assert!(
+        shown.contains(&"config.yaml:8: warning: profiles.work.claude_dir: /home/u/.claude-work doesn't exist; sign in there once, chasm doesn't create it".to_owned()),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|d| d.contains("profiles.personal.")),
+        "{shown:?}"
+    );
+    // Values stay out of debug output.
+    assert!(!format!("{work:?}").contains("\"k\""));
+}
+
+#[test]
+fn a_lone_profile_is_the_default_and_several_need_one() {
+    let c = config("profiles:\n  solo:\n");
+    assert!(profiles(&c)[0].default);
+    let parsed = parse("profiles:\n  a: {}\n  b: {}\n");
+    let c = parsed.config.clone().unwrap();
+    assert!(profiles(&c)[0].default && !profiles(&c)[1].default);
+    assert!(
+        rendered(&parsed)
+            .iter()
+            .any(|d| d.contains("no profile has default: true; a is"))
+    );
+    let parsed = parse("profiles: { a: {}, b: { default: true }, c: { default: true } }\n");
+    let c = parsed.config.clone().unwrap();
+    let defaults: Vec<_> = profiles(&c)
+        .iter()
+        .filter(|p| p.default)
+        .map(|p| &p.id)
+        .collect();
+    assert_eq!(defaults, ["b"]);
+    assert!(parsed.has_errors());
+}
+
+#[test]
+fn a_profile_with_an_error_is_left_out() {
+    let parsed = parse(
+        "profiles:\n  good: { default: true }\n  bad:\n    claude_dir: relative\n  env:\n    env: { CLAUDE_CONFIG_DIR: /x, OK: y }\n  chasm:\n    env: { CHASM_PROFILE: x }\n  'no way': {}\n  typo:\n    claud_dir: /x\n  nul:\n    env: { K: \"a\\0b\" }\n  good: {}\n",
+    );
+    let c = parsed.config.clone().unwrap();
+    assert_eq!(ids(&c), ["good"]);
+    let shown = rendered(&parsed);
+    for expected in [
+        "profiles.bad.claude_dir: expected an absolute directory",
+        "profiles.bad: this profile isn't applied until its errors are fixed",
+        "profiles.env.env.CLAUDE_CONFIG_DIR: is set with the profile's claude_dir",
+        "profiles.chasm.env.CHASM_PROFILE: is chasm's own",
+        "a profile's id is letters",
+        "profiles.typo.claud_dir: unknown key",
+        "profiles.nul.env.K: a variable can't hold a NUL",
+        "profiles.good: is a profile already",
+    ] {
+        assert!(
+            shown.iter().any(|d| d.contains(expected)),
+            "{expected}: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn profiles_all_in_error_are_none_not_the_implicit_one() {
+    let c = config("profiles:\n  bad:\n    claude_dir: relative\n");
+    assert_eq!(c.profiles, Some(Vec::new()));
+}
+
+#[test]
+fn a_directory_two_profiles_share_warns() {
+    let parsed = parse(
+        "profiles:\n  a: { default: true, gh_config_dir: /g }\n  b: { claude_dir: /c, gh_config_dir: /g }\n",
+    );
+    let shown = rendered(&parsed);
+    assert!(
+        shown
+            .iter()
+            .any(|d| d.contains("profiles.b.pi_dir: /home/u/.pi/agent is a's too")),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|d| d.contains("claude_dir: /home")),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|d| d.contains("gh_config_dir: /g is")),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_channel_s_profiles_replace_the_top_level_ones() {
+    let parsed = parse(
+        "profiles:\n  a: { claude_dir: /nope }\n  b: { default: true }\nchannels:\n  dev-x:\n    profiles:\n      c: {}\n",
+    );
+    let c = parsed.config.clone().unwrap();
+    assert_eq!(ids(&c), ["c"]);
+    // The replaced profiles' directories aren't checked.
+    assert!(parsed.diagnostics.is_empty(), "{:?}", rendered(&parsed));
+}
+
+#[test]
+fn an_existing_profile_dir_is_quiet() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".claude-x")).unwrap();
+    let parsed = super::parse(
+        "profiles:\n  p:\n    claude_dir: ~/.claude-x\n",
+        "dev-x",
+        home.path(),
+    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", rendered(&parsed));
+}

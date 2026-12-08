@@ -36,6 +36,7 @@ mod fonts;
 mod hidden;
 mod keys;
 mod popups;
+mod profiles;
 mod sections;
 mod yaml;
 
@@ -59,6 +60,7 @@ pub use crate::keys::{
     canonical, display_key, parse_key,
 };
 pub use crate::popups::{DEFAULT_PRESET, Dim, Dims, Dir, PRESETS, Paste, Popup, SizeSpec};
+pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile};
 use crate::yaml::{Entry, Kind, Node};
 
 /// Names the config file instead of the default location.
@@ -94,6 +96,11 @@ pub struct Config {
     pub popups: BTreeMap<String, Popup>,
     /// `popup_sizes`: presets for a popup's `size`, over the built-in ones.
     pub popup_sizes: BTreeMap<String, Dims>,
+    /// `profiles`: the sets of accounts, in the file's order, one of them
+    /// the default. `None` without the section: one implicit profile,
+    /// [`IMPLICIT_PROFILE`], whose children take chasmd's own environment.
+    /// Empty when every profile written has an error.
+    pub profiles: Option<Vec<Profile>>,
 }
 
 /// `retention`: how long chasmd keeps what it no longer needs.
@@ -432,6 +439,7 @@ impl Default for Config {
             keys: Keys::default(),
             popups: BTreeMap::new(),
             popup_sizes: BTreeMap::new(),
+            profiles: None,
         }
     }
 }
@@ -457,6 +465,15 @@ pub enum Severity {
 }
 
 impl Diagnostic {
+    fn warning(line: u32, key: &str, message: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Warning,
+            line: Some(line),
+            key: Some(key.to_owned()),
+            message: message.into(),
+        }
+    }
+
     fn error(line: Option<u32>, key: Option<String>, message: impl Into<String>) -> Self {
         Self {
             severity: Severity::Error,
@@ -592,6 +609,7 @@ pub fn parse_with_fonts(text: &str, channel: &str, home: &Path, fonts: &dyn Font
         diagnostics: Vec::new(),
         binding_lines: BTreeMap::new(),
         font_lines: None,
+        profile_lines: Default::default(),
         fonts,
         home,
     };
@@ -609,6 +627,7 @@ pub fn parse_with_fonts(text: &str, channel: &str, home: &Path, fonts: &dyn Font
     }
     merge.check_bindings();
     merge.check_fonts();
+    merge.check_profiles();
     // Errors first, then by line, as the banner lists them.
     merge
         .diagnostics
@@ -969,6 +988,7 @@ struct Merge<'a> {
     binding_lines: BTreeMap<(bool, String), Written>,
     /// The label and item lines of the `terminal.font_family` in force.
     font_lines: Option<(String, Vec<u32>)>,
+    profile_lines: profiles::ProfileLines,
     fonts: &'a dyn Fonts,
     home: &'a Path,
 }
