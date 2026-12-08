@@ -359,14 +359,7 @@ impl Daemon {
         // After reconciling: an interrupted removal's worktree is in the
         // trash only once its snapshot is taken.
         worktree::sweep_trash(&self.shared);
-        // Which runs ended must be known first; a start that can't tell
-        // leaves adoption to the next.
         if errors.is_empty() {
-            match layout::adopt(&self.shared) {
-                Ok(true) => self.shared.publish(GlobalMsg::Workspace),
-                Ok(false) => {}
-                Err(e) => eprintln!("chasmd: cannot adopt sessions and terminals into layouts: {e}"),
-            }
             match discard::sweep_on_start(&self.shared) {
                 Ok(0) => {}
                 Ok(n) => eprintln!("chasmd: discarded {n} untouched blank sessions"),
@@ -652,6 +645,4 @@ fn kill_point(name: &str) {
     }
 }
 
-fn now_ms() -> i64 {
-    chasm_core::clock::now_ms()
-}
+pub(crate) use chasm_core::clock::now_ms;

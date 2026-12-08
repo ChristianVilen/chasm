@@ -27,8 +27,7 @@
 //! `CreateShell`, gets a tab of its own in the same transaction
 //! ([`place_new`]), after the others and unselected; a popup gets none. A session whose directory no
 //! registered worktree holds belongs to no layout and stays in no pane;
-//! the Index lists it with no project. What chasmd made before layouts gets
-//! its tabs once ([`adopt`]).
+//! the Index lists it with no project.
 //!
 //! A settled session can't be placed; settling it removes its pane
 //! ([`unbind_agent`]).
@@ -59,9 +58,6 @@ use serde::{Deserialize, Serialize};
 use crate::command::rejected;
 use crate::terminal::{self, Target};
 use crate::{Shared, now_ms};
-
-mod adopt;
-pub(crate) use adopt::adopt;
 
 /// The most bytes the encoded rows and UI state of a `Workspace` snapshot
 /// may take. The rest of the frame is far more than the snapshot's
