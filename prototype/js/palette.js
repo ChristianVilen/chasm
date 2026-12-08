@@ -41,6 +41,8 @@ const CMDS = [
   { id: 'next-line', t: 'Next sidebar line', g: 'Worktrees', kw: 'down agent worktree', run: () => stepRow(1) },
   { id: 'prev-line', t: 'Previous sidebar line', g: 'Worktrees', kw: 'up agent worktree', run: () => stepRow(-1) },
   { id: 'new-worktree', t: 'New worktree', g: 'Worktrees', kw: 'branch create', run: () => openLauncher(null, true) },
+  { id: 'clean-worktrees', t: 'Clean up worktrees…', g: 'Worktrees', kw: 'remove stale merged prune disk space delete', run: () => openClean() },
+  { id: 'recently-removed', t: 'Recently removed…', g: 'Worktrees', kw: 'restore deleted worktree snapshot undo', run: () => openRemoved() },
   { id: 'open-in-editor', t: 'Open worktree in editor', g: 'Worktrees', kw: 'zed code vscode', run: () => toast('Opens in your editor', pathOf(curWt())), why: whyWt },
   { id: 'toggle-changes', t: () => CH.open ? 'Hide changes' : 'Show changes', g: 'View', kw: 'diff review files', run: () => chgToggle(), why: whyWt },
   { id: 'maximise-changes', t: () => CH.max ? 'Put changes beside the tabs' : 'Maximise changes', g: 'View', kw: 'diff review full', run: () => chgMax(), why: whyWt },
@@ -63,7 +65,7 @@ function palSub(k) { PAL.sub = k; PAL.i = 0; $('palQ').value = ''; renderPal(); 
 
 // The built-in keys, as chasm-config's tables have them: after the prefix, and without it. The prototype runs these
 // keys through its own handlers; a key the config file sets runs through runCmd.
-const KEYS_PREFIX = [['c', 'new-shell-tab'], ['ctrl-o', 'new-shell-in'], ['shift-c', 'new-shell-in'], ['t', 'new-agent-tab'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['shift-v', 'split-agent-right'], ['shift-s', 'split-agent-down'], ['n', 'next-tab'], ['shift-n', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['(', 'prev-line'], [')', 'next-line'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['<', 'resize-left'], ['>', 'resize-right'], ['-', 'resize-up'], ['+', 'resize-down'], ['p', 'toggle-popup'], ['f', 'popup files'], ['space', 'next-attention'], ['shift-f', 'toggle-focus'], ['e', 'open-in-editor'], ['shift-a', 'automations'], ['d', 'toggle-changes'], ['shift-d', 'maximise-changes'], [':', 'command-palette']];
+const KEYS_PREFIX = [['c', 'new-shell-tab'], ['ctrl-o', 'new-shell-in'], ['shift-c', 'new-shell-in'], ['t', 'new-agent-tab'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['shift-v', 'split-agent-right'], ['shift-s', 'split-agent-down'], ['n', 'next-tab'], ['shift-n', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['(', 'prev-line'], [')', 'next-line'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['<', 'resize-left'], ['>', 'resize-right'], ['-', 'resize-up'], ['+', 'resize-down'], ['p', 'toggle-popup'], ['f', 'popup files'], ['space', 'next-attention'], ['shift-f', 'toggle-focus'], ['e', 'open-in-editor'], ['shift-a', 'automations'], ['shift-x', 'clean-worktrees'], ['d', 'toggle-changes'], ['shift-d', 'maximise-changes'], [':', 'command-palette']];
 const KEYS_DIRECT = [['shift-cmd-p', 'command-palette'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'next-pane'], ['cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['shift-ctrl-cmd-h', 'resize-left'], ['shift-ctrl-cmd-j', 'resize-down'], ['shift-ctrl-cmd-k', 'resize-up'], ['shift-ctrl-cmd-l', 'resize-right'], ['cmd-w', 'close-terminal'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['cmd-p', 'switch-profile'], ['alt-cmd-a', 'automations'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
 const PANE_KEYS = ['cmd-v', 'cmd-c', 'cmd-x', 'cmd-a', 'cmd-z', 'shift-cmd-z'];
 
@@ -183,7 +185,7 @@ function runCmd(name) {
   c.run();
 }
 // a key the file bound (or unbound), or a built-in key with no handler of its own; true when it was taken
-const KEYS_UNHANDLED = ['command-palette', 'open-in-editor', 'automations'];
+const KEYS_UNHANDLED = ['command-palette', 'open-in-editor', 'automations', 'clean-worktrees'];
 function keysTake(e, sec) {
   const c = keyOf(e); let b = KEYS[sec][c];
   if (b == null) b = keysBound(sec).find(x => keyCanon(x.k) === c && KEYS_UNHANDLED.includes(x.n))?.n;

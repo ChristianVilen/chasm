@@ -37,6 +37,6 @@ function settle(s) {
   render();
 }
 let undoT;
-function offerUndo(text, fn) { S.undo = { text, fn }; clearTimeout(undoT); undoT = setTimeout(() => { S.undo = null; renderUndo(); }, 8000); renderUndo(); }
-function renderUndo() { $('undo').innerHTML = S.undo ? `<span class="t">${esc(S.undo.text)}</span><button data-act="undo">${mi(MI.undo, 12)}Undo<kbd>⌘Z</kbd></button>` : ''; }
+function offerUndo(text, fn, btn) { S.undo = { text, fn, btn }; clearTimeout(undoT); undoT = setTimeout(() => { S.undo = null; renderUndo(); }, 8000); renderUndo(); }
+function renderUndo() { $('undo').classList.toggle('nt', !!(S.undo && S.undo.btn)); $('undo').innerHTML = S.undo ? `<span class="t" title="${esc(S.undo.text)}">${esc(S.undo.text)}</span><button data-act="undo">${S.undo.btn ? esc(S.undo.btn) : `${mi(MI.undo, 12)}Undo<kbd>⌘Z</kbd>`}</button>` : ''; }
 function undo() { if (!S.undo) return; const u = S.undo; S.undo = null; clearTimeout(undoT); u.fn(); renderUndo(); render(); }

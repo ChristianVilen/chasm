@@ -29,6 +29,7 @@ document.addEventListener('keydown', e => {
   if (S.menu && e.key === 'Escape') { e.preventDefault(); return closeMenu(); }
   if (S.askProf) { const ks = Object.keys(PROFILES); if (e.key === 'Escape') answerProfile(null); else if (ks[+e.key - 1]) { e.preventDefault(); answerProfile(ks[+e.key - 1]); } return; }
   if (S.rm) { if (e.key === 'Escape') { S.rm = null; $('rmdlg').classList.remove('on'); } return; }
+  if (S.rr || (S.cl && S.cl.on)) { if (e.key === 'Escape') clEsc(); return; }
   if (S.autoOpen) { if (e.key === 'Escape') { if (S.autoOpen.all) S.autoOpen.all = false; else if (S.autoOpen.sel) S.autoOpen.sel = null; else return closeAutos(); renderAutos(); } return; }
   if (paneKey(e)) return;
   if (mod && e.key === 'f') { e.preventDefault(); return openFind(); }
@@ -37,7 +38,7 @@ document.addEventListener('keydown', e => {
     if (!s || !v.trim()) return toast('Nothing to stash', 'Stash keeps what you are typing for later');
     s.stash.unshift({ t: v, at: Date.now() }); $('input').value = ''; S.drafts[s.id] = ''; composing(); renderComposer(); return toast('Stashed', 'Find it under Stash above the composer');
   }
-  if (mod && e.key === 'z' && !typing && S.undo) { e.preventDefault(); return undo(); }
+  if (mod && e.key === 'z' && !typing && S.undo && !S.undo.btn) { e.preventDefault(); return undo(); }
   if (e.key === 'Escape' && S.sub && !typing) return closeSub();
   if (mod && e.key === 't') { e.preventDefault(); return openLauncher(); }
   if (mod && e.key === 'k') { e.preventDefault(); $('q').focus(); $('q').select(); return; }

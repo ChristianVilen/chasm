@@ -279,11 +279,18 @@ function removeProject(p) {
   offerUndo(`Removed ${p.name} from chasm`, () => { p.profile = k; });
   render();
 }
-function removeWt(id, br) {
+function dropWt(id) {
   const w = WORKTREES.find(x => x.id === id);
   SESSIONS.filter(s => s.wt === id).forEach(s => { s.state = 'closed'; s.pending = ''; s.steps = []; s.bg = null; });
   termsOf(w).forEach(t => delete TERMS[t.id]); delete WINS[id];
-  w.deleted = true; toast(`Removed ${w.name}${br ? ' and its branch' : ''}`, 'Its sessions stay in History, read-only'); render();
+  w.deleted = true;
+}
+function removeWt(id, br) {
+  const w = WORKTREES.find(x => x.id === id);
+  const kept = keptOf(w); dropWt(id); w.rm = { why: 'manual', at: Date.now(), kept, br };
+  toast(`Removed ${w.name}${br ? ' and its branch' : ''}`, 'Its sessions stay in History; Recently removed in the project menu restores it'); render();
+  const rr = S.cl && S.cl.run && S.cl.run.rows[id]; if (rr) Object.assign(rr, { st: 'done', msg: 'Removed from its own sheet' });
+  if (S.cl && S.cl.on) renderClean();
 }
 // The daemon owns agents, terminals, window layouts, queued prompts and snoozes; the UI holds only view state, so a
 // UI restart loses nothing. While the daemon is unreachable the UI shows the last state it had, read-only.

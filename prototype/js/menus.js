@@ -35,11 +35,17 @@ function menuHtml(m) {
     return '<div class="mh">Terminal</div>' + prow('splitR', 'Split right', '⌘D') + prow('splitD', 'Split down', '⇧⌘D') + `<button class="mrow" data-mact="new" data-v="agentR"><span class="t">Agent to the right</span><span class="r">⌃F V</span></button><button class="mrow" data-mact="new" data-v="agentD"><span class="t">Agent below</span><span class="r">⌃F S</span></button>` + (L.root.k === 'split' ? prow('zoom', L.zoom ? 'Show every pane' : 'Zoom pane', '⌃⌘Z') : '')
       + `<div class="mrow dis"><span class="t">Move between panes</span><span class="r">⌃⌘ H J K L</span></div><div class="mrow dis"><span class="t">Resize</span><span class="r">⇧⌃⌘ H J K L</span></div><div class="mrow dis"><span class="t">Pane prefix</span><span class="r">⌃F</span></div><div class="mrow dis"><span class="t">Popup shell</span><span class="r">⌃F p</span></div><div class="mrow dis"><span class="t">Pick files</span><span class="r">⌃F f</span></div><hr>` + prow('clear', 'Clear', '⌃L') + prow('close', 'Close terminal', '⌘W');
   }
-  if (m.kind === 'sim') return '<div class="mh">Simulate</div>' + (SESSIONS.some(y => y.unatt && !y.unatt.taken && lastMsg(y).until) ? row('simUnatt', 'Run out the unattended wait', 'chasm denies the request') : '') + (SESSIONS.some(y => wakes(y).length) ? row('simWake', 'Bring the next wake-up forward', 'it wakes its agent now') : '') + row('simRestart', 'Restart the UI', 'everything comes back') + row('simOffline', 'Lose the daemon connection', 'read-only for a few seconds') + row('simReboot', 'Reboot the machine', 'processes end, layout stays') + row('simPressure', `Memory pressure: ${S.pressure ? 'on' : 'off'}`, 'turn it ' + (S.pressure ? 'off' : 'on')) + row('simAgy', `agy: ${S.agyBin === 'ok' ? 'installed' : S.agyBin === 'old' ? 'too old' : 'not installed'}`, 'switch to ' + (S.agyBin === 'ok' ? 'not installed' : S.agyBin === 'missing' ? 'too old' : 'installed'));
+  if (m.kind === 'sim') return '<div class="mh">Simulate</div>' + (SESSIONS.some(y => y.unatt && !y.unatt.taken && lastMsg(y).until) ? row('simUnatt', 'Run out the unattended wait', 'chasm denies the request') : '') + (SESSIONS.some(y => wakes(y).length) ? row('simWake', 'Bring the next wake-up forward', 'it wakes its agent now') : '') + row('simRestart', 'Restart the UI', 'everything comes back') + row('simOffline', 'Lose the daemon connection', 'read-only for a few seconds') + row('simReboot', 'Reboot the machine', 'processes end, layout stays') + row('simPressure', `Memory pressure: ${S.pressure ? 'on' : 'off'}`, 'turn it ' + (S.pressure ? 'off' : 'on')) + row('simAgy', `agy: ${S.agyBin === 'ok' ? 'installed' : S.agyBin === 'old' ? 'too old' : 'not installed'}`, 'switch to ' + (S.agyBin === 'ok' ? 'not installed' : S.agyBin === 'missing' ? 'too old' : 'installed'))
+    // the worktree cleanup design's open questions, with the recommended answer first
+    + '<hr><div class="mh">Worktree cleanup</div>' + row('clMerge', 'Merge PR #488 (fix/cents-display)', S.rom.billing ? 'remove on merge is on' : 'remove on merge is off')
+    + row('clUnseen', `Unread output on merge: ${S.clo.unseen === 'hold' ? 'wait for it' : 'remove anyway'}`, 'open question 3') + row('clCache', `mbx build cache: ${S.clo.cache === 'stay' ? 'stays' : 'dropped too'}`, 'open question 1')
+    + row('clIdle', `Idle worktrees: ${S.clo.idle ? 'listed after 14 days' : 'not listed'}`, 'open question 2') + row('clBr', `Merged branches: ${S.clo.brDef ? 'deleted' : 'kept'} by default`, 'open question 4')
+    + row('clFail', `Cleanup failures: ${S.clo.fail ? 'on' : 'off'}`, 'a changed row, a failed hook');
   if (m.kind === 'proj') {
     const p = PROJECTS.find(x => x.id === m.arg), ws = WORKTREES.filter(w => w.project === p.id);
     const nl = SESSIONS.filter(x => live(x) && !x.draft && ws.includes(wtOf(x))).length, nt = ws.reduce((n, w) => n + termsOf(w).length, 0);
     return `<div class="mh">${esc(p.name)}</div>` + (p.prErr ? `<div class="mrow dis" title="${esc(p.prErr)}"><span class="t">No PR status</span><span class="r">gh has no access</span></div><hr>` : '') + row('projShell', 'New shell window in main') + row('projAgent', 'New agent in main') + '<hr>' + (focused() && p.id === curProj() ? row('projUnfocus', 'Show all projects', '⌃F F') : row('projFocus', 'Focus on this project', '⌃F F')) + '<hr>'
+      + row('projClean', 'Clean up worktrees…') + row('projRemoved', 'Recently removed…') + row('projRom', 'Remove worktrees when their PR merges', S.rom[p.id] ? 'on' : 'off') + '<hr>'
       + (nl ? dis('Remove project…', `settle its ${nl} agent${nl === 1 ? '' : 's'} first`) : nt ? dis('Remove project…', 'close its terminals first') : row('projRemove', 'Remove project', 'from chasm, not from disk'));
   }
   if (m.kind === 'proc') {
@@ -59,6 +65,7 @@ function menuHtml(m) {
   if (m.kind === 'wt') {
     const w = WORKTREES.find(x => x.id === m.arg);
     return `<div class="mh">${esc(noGit(w) ? projOf(w).path : w.name)}</div>` + row('wtShell', 'New shell window here', '⌃F c') + row('wtAgent', 'New agent here', '⌃F t') + '<hr>' + row('wtProcs', 'Processes…', jobsIn(w).length ? fmtMem(tot(jobsIn(w), 'mb')) : 'nothing running') + '<hr>'
+      + (S.intent[w.id]?.st === 'waiting' ? dis('Merged, waiting', esc(S.intent[w.id].hold || 'checking')) : armed(w) ? dis(`Removed when PR #${w.pr.n} merges`, 'remove on merge') : '')
       + (w.main ? dis('Remove worktree…', 'main worktree') : row('wtRemove', 'Remove worktree…'));
   }
   if (m.kind === 'hbeats') return hbPopHtml(s);
@@ -124,6 +131,15 @@ function menuAct(act, v) {
   if (act === 'projFocus' || act === 'projUnfocus') { closeMenu(); return setFocus(act === 'projFocus', m.arg); }
   if (act === 'projShell' || act === 'projAgent') { const w = WORKTREES.find(x => x.project === m.arg && x.main); if (act === 'projShell') return openTerm(w); select('wt:' + w.id); return newAgent(); }
   if (act === 'projRemove') return removeProject(PROJECTS.find(x => x.id === m.arg));
+  if (act === 'projClean') return openClean(m.arg);
+  if (act === 'projRemoved') return openRemoved(m.arg);
+  if (act === 'projRom') return setRom(m.arg, !S.rom[m.arg]);
+  if (act === 'clMerge') return simMerge();
+  if (['clUnseen', 'clCache', 'clIdle', 'clFail', 'clBr'].includes(act)) {
+    const o = S.clo; ({ clUnseen: () => o.unseen = o.unseen === 'hold' ? 'remove' : 'hold', clCache: () => o.cache = o.cache === 'stay' ? 'drop' : 'stay', clIdle: () => o.idle = !o.idle, clFail: () => o.fail = !o.fail,
+      clBr: () => { o.brDef = !o.brDef; if (S.cl && !S.cl.run) WORKTREES.forEach(w => { if (groupOf(w) === 'merged') S.cl.br[w.id] = o.brDef; }); } })[act]();
+    if (S.cl && S.cl.on) { clPreselect(); renderClean(); } return render();
+  }
   if (act === 'simRestart') return restart();
   if (act === 'simOffline') return goOffline();
   if (act === 'simReboot') return reboot();
