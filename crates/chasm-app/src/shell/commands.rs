@@ -237,7 +237,8 @@ impl Shell {
 
     /// The jobs "Stop process…" lists: runaways first, then by memory.
     pub(super) fn job_items(&self, cx: &App) -> Vec<palette::JobItem> {
-        use crate::resources::{cpu, mem};
+        use crate::fmt::bytes;
+        use crate::resources::cpu;
         let Some(s) = crate::resources::Latest::get(cx) else {
             return Vec::new();
         };
@@ -260,7 +261,7 @@ impl Shell {
                     figures: format!(
                         "{} · {}",
                         job.cpu5.or(job.cpu).map_or_else(|| "—".to_owned(), cpu),
-                        mem(job.footprint)
+                        bytes(job.footprint)
                     ),
                     runaway: job.runaway.is_some() && !job.dismissed,
                     place: match place {

@@ -322,10 +322,7 @@ pub fn session_menu<Tz: TimeZone>(
         ),
         (true, frees) => {
             let label = match frees {
-                Some(b) => format!(
-                    "Stop the agent's process · frees {}",
-                    crate::resources::mem(b)
-                ),
+                Some(b) => format!("Stop the agent's process · frees {}", crate::fmt::bytes(b)),
                 None => "Stop the agent's process".to_owned(),
             };
             let why = (unavailable.map(str::to_owned))
@@ -533,7 +530,8 @@ pub fn process_menu(
     can_act: bool,
     now_ms: i64,
 ) -> Vec<MenuItem<Pick>> {
-    use crate::resources::{cpu, mem, processes};
+    use crate::fmt::bytes;
+    use crate::resources::{cpu, processes};
     let started = (job.start_us / 1000) as i64;
     let mut items = vec![
         heading(job.command.clone()),
@@ -541,7 +539,7 @@ pub fn process_menu(
             format!(
                 "{} · {}",
                 job.cpu5.or(job.cpu).map_or_else(|| "—".to_owned(), cpu),
-                mem(job.footprint)
+                bytes(job.footprint)
             ),
             Some(match super::ago(started, now_ms).as_str() {
                 "now" => format!("{} · started just now", processes(job)),

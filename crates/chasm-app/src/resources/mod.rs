@@ -21,23 +21,9 @@ use chasm_protocol::{
 };
 use gpui::{App, Global};
 
+use crate::fmt::bytes;
 use crate::sidebar::SidebarModel;
 use crate::sidebar::model::AgentRow;
-
-/// Memory as the app shows it: "412 MB" below a gigabyte, "8.4 GB" below
-/// ten, then "12 GB".
-pub fn mem(bytes: u64) -> String {
-    let mb = bytes as f64 / (1024. * 1024.);
-    if mb < 1. {
-        "<1 MB".to_owned()
-    } else if mb < 1023.5 {
-        format!("{} MB", mb.round())
-    } else if mb < 10_188.8 {
-        format!("{:.1} GB", mb / 1024.)
-    } else {
-        format!("{} GB", (mb / 1024.).round())
-    }
-}
 
 /// CPU as a share of one core, so 400% is four cores: "<1%", "64%".
 pub fn cpu(share: f32) -> String {
@@ -237,7 +223,7 @@ impl Chip {
                 (avg.clone(), format!("{avg} CPU, 5-minute average"))
             }
             RunawayKind::Memory {} => {
-                let m = mem(job.footprint);
+                let m = bytes(job.footprint);
                 let label = if job.growing {
                     format!("{m}\u{200a}↑")
                 } else {
@@ -581,7 +567,7 @@ pub struct StatusItem {
 impl StatusItem {
     pub fn of(s: &JobsSnapshot) -> Self {
         Self {
-            total: mem(chasm_total(s)),
+            total: bytes(chasm_total(s)),
             hot: s.jobs.iter().any(|j| j.runaway.is_some()),
             pressure: under_pressure(s),
         }
@@ -641,13 +627,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn memory_and_cpu_read_as_the_prototype_writes_them() {
-        let mb = 1024 * 1024;
-        assert_eq!(mem(0), "<1 MB");
-        assert_eq!(mem(412 * mb), "412 MB");
-        assert_eq!(mem(8 * 1024 * mb + 410 * mb), "8.4 GB");
-        assert_eq!(mem(12 * 1024 * mb), "12 GB");
-        assert_eq!(mem(1023 * mb + mb * 3 / 4), "1.0 GB");
+    fn cpu_reads_as_the_prototype_writes_it() {
         assert_eq!(cpu(0.2), "<1%");
         assert_eq!(cpu(64.4), "64%");
         assert_eq!(cpu(411.6), "412%");

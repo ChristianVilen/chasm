@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use crate::actions::draft::describe;
-use crate::fmt::plural;
+use crate::fmt::{bytes, plural};
 use crate::icons::{Icon, icon};
 use crate::new_worktree::modal_shadow;
 use crate::remove_worktree::{Look, button, checking, fetch_error};
@@ -1321,20 +1321,6 @@ fn tick(state: Tick, disabled: bool) -> gpui::AnyElement {
         .into_any_element()
 }
 
-/// Disk usage as the sheet shows it, in decimal units: "412 MB", "1.1 GB".
-pub(crate) fn bytes(n: u64) -> String {
-    let mb = n as f64 / 1e6;
-    if mb < 1. {
-        "<1 MB".to_owned()
-    } else if mb < 999.5 {
-        format!("{} MB", mb.round())
-    } else if mb < 9_950. {
-        format!("{:.1} GB", mb / 1e3)
-    } else {
-        format!("{} GB", (mb / 1e3).round())
-    }
-}
-
 /// "19 days" since `at_ms`.
 fn long_ago(at_ms: i64) -> String {
     let days = ((now_ms() - at_ms) / 86_400_000).max(0) as usize;
@@ -1595,18 +1581,5 @@ impl Render for Cleanup {
                             .child(buttons),
                     ),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sizes_read_in_decimal_units() {
-        assert_eq!(bytes(412_000_000), "412 MB");
-        assert_eq!(bytes(1_100_000_000), "1.1 GB");
-        assert_eq!(bytes(12_300_000_000), "12 GB");
-        assert_eq!(bytes(10), "<1 MB");
     }
 }

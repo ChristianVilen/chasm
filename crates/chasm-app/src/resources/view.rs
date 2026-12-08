@@ -17,7 +17,8 @@ use gpui::{
     prelude::*,
 };
 
-use super::{Chip, cpu, mem};
+use super::{Chip, cpu};
+use crate::fmt::{bytes, gib};
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar;
 use crate::sidebar::model::{AgentRow, ProjectGroup, SidebarModel, WorktreeGroup};
@@ -93,14 +94,14 @@ fn heat(s: &JobsSnapshot, job: Option<&Job>, kind: RunawayKind) -> Option<Rgba> 
     )
 }
 
-fn numbers(s: &JobsSnapshot, job: Option<&Job>, share: Option<f32>, bytes: u64) -> [Div; 2] {
+fn numbers(s: &JobsSnapshot, job: Option<&Job>, share: Option<f32>, footprint: u64) -> [Div; 2] {
     [
         cell(
             share.map_or_else(String::new, cpu),
             40.,
             heat(s, job, RunawayKind::Cpu {}),
         ),
-        cell(mem(bytes), 54., heat(s, job, RunawayKind::Memory {})),
+        cell(bytes(footprint), 54., heat(s, job, RunawayKind::Memory {})),
     ]
 }
 
@@ -346,7 +347,7 @@ impl Table<'_> {
                         .child(tag("with the agent", style::faint()))
                         .child(div().flex_1())
                         .child(cell(String::new(), 40., None))
-                        .child(cell(mem(p.footprint), 54., None))
+                        .child(cell(bytes(p.footprint), 54., None))
                         .into_any_element(),
                 );
             }
@@ -514,7 +515,7 @@ impl Table<'_> {
             note("No windows and nothing running here.")
         } else {
             let share = jobs.iter().filter_map(|j| j.cpu).reduce(|a, b| a + b);
-            let bytes = jobs.iter().map(|j| j.footprint).sum();
+            let footprint = jobs.iter().map(|j| j.footprint).sum();
             let th = |text: &'static str, width: f32| {
                 div()
                     .flex_none()
@@ -549,7 +550,7 @@ impl Table<'_> {
                         .text_color(style::muted())
                         .child(div().flex_1().child("This worktree"))
                         .child(cell(share.map_or_else(String::new, cpu), 40., None))
-                        .child(cell(mem(bytes), 54., None)),
+                        .child(cell(bytes(footprint), 54., None)),
                 )
         };
         let off = (off > 0).then(|| {
@@ -577,7 +578,7 @@ fn stop_agent_button(a: &AgentRow, rt: &Job, stop: StopAgent) -> Stateful<Div> {
     let (id, run) = (a.id, rt.run);
     let tip = SharedString::from(format!(
         "Stop the agent's process · frees {}",
-        mem(rt.footprint)
+        bytes(rt.footprint)
     ));
     stop_button(format!("stop-agent-{id}"), tip).on_click(move |_: &ClickEvent, window, cx| {
         cx.stop_propagation();
@@ -695,7 +696,7 @@ impl TableKey {
             let share = jobs.iter().filter_map(|j| j.cpu).reduce(|a, b| a + b);
             (
                 share.map_or_else(String::new, cpu),
-                mem(jobs.iter().map(|j| j.footprint).sum()),
+                bytes(jobs.iter().map(|j| j.footprint).sum()),
             )
         };
         let mut terminals: Vec<TerminalId> = Vec::new();
@@ -732,10 +733,10 @@ impl TableKey {
                     pgid: j.pgid,
                     command: j.command.clone(),
                     cpu: j.cpu.map_or_else(String::new, cpu),
-                    mem: mem(j.footprint),
+                    mem: bytes(j.footprint),
                     heat: j.runaway.as_ref().map(|r| (r.kind, super::red(s, j))),
                     procs: (j.procs.iter())
-                        .map(|p| (p.pid, p.name.clone(), mem(p.footprint)))
+                        .map(|p| (p.pid, p.name.clone(), bytes(p.footprint)))
                         .collect(),
                     ports: j.ports.clone(),
                 })
@@ -887,7 +888,7 @@ pub fn idle_text(n: usize, frees: u64, tail: bool) -> String {
         let them = if n == 1 { "it" } else { "them" };
         format!(
             "{who} idle and waiting on nothing; stopping {them} frees {}. Click to stop {them}.",
-            mem(frees)
+            bytes(frees)
         )
     } else {
         format!("{who} idle and waiting on nothing.")
@@ -905,7 +906,7 @@ impl Render for StatusTip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let s = &*self.snapshot;
         let pressure = super::under_pressure(s);
-        let gb = |b: u64| b as f64 / (1024. * 1024. * 1024.);
+
         let memory = (s.host.memory > 0).then(|| {
             let used = s.host.used.unwrap_or(0);
             let share = (used as f64 / s.host.memory as f64).clamp(0., 1.) as f32;
@@ -934,7 +935,7 @@ impl Render for StatusTip {
                                 })
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(match s.host.used {
-                                    Some(_) => format!("{:.1}", gb(used)),
+                                    Some(_) => format!("{:.1}", gib(used)),
                                     None => "?".to_owned(),
                                 })
                                 .child(
@@ -942,7 +943,7 @@ impl Render for StatusTip {
                                         .ty(style::ty::CAPTION)
                                         .font_weight(FontWeight::NORMAL)
                                         .text_color(style::faint())
-                                        .child(format!("of {:.0} GB", gb(s.host.memory))),
+                                        .child(format!("of {:.0} GB", gib(s.host.memory))),
                                 ),
                         ),
                 )
@@ -975,7 +976,7 @@ impl Render for StatusTip {
                     Some(_) if pressure => "macOS reports memory pressure",
                     Some(_) => "Pressure normal",
                 },
-                mem(super::chasm_total(s))
+                bytes(super::chasm_total(s))
             ));
         let idle = pressure
             .then(|| {
@@ -997,7 +998,7 @@ impl Render for StatusTip {
                 .justify_end()
                 .child(text)
         };
-        let rows = worktrees.iter().take(7).map(|(p, w, bytes)| {
+        let rows = worktrees.iter().take(7).map(|(p, w, footprint)| {
             let here = WorktreeRef {
                 project: p.id.clone(),
                 path: w.path.clone(),
@@ -1027,7 +1028,7 @@ impl Render for StatusTip {
                     heat(s, worst, RunawayKind::Cpu {}),
                 ))
                 .child(cell(
-                    mem(*bytes),
+                    bytes(*footprint),
                     54.,
                     heat(s, worst, RunawayKind::Memory {}),
                 ))
@@ -1131,14 +1132,13 @@ pub fn popover_head(
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_stop_idle: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
 ) -> [Option<AnyElement>; 2] {
-    let gb = |b: u64| (b as f64 / (1024. * 1024. * 1024.)).round();
     let what = if scoped || s.host.memory == 0 {
         "updated every 2 s while open".to_owned()
     } else {
         format!(
             "Chasm uses {} of {} GB · every 2 s while open",
-            mem(super::chasm_total(s)),
-            gb(s.host.memory)
+            bytes(super::chasm_total(s)),
+            gib(s.host.memory).round()
         )
     };
     let head = head_row(what, on_close).into_any_element();
@@ -1173,7 +1173,7 @@ pub fn popover_head(
             .child(
                 crate::chat::ui::button(
                     "stop-idle-agents",
-                    format!("Stop {them} · frees {}", mem(idle.1)),
+                    format!("Stop {them} · frees {}", bytes(idle.1)),
                     tone,
                     enabled,
                 )

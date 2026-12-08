@@ -405,7 +405,7 @@ impl Shell {
         let peek_memory = peek.and_then(|session| {
             let jobs = crate::resources::Latest::get(cx)?;
             let rt = crate::resources::runtime(&jobs, session)?;
-            Some(crate::resources::mem(rt.footprint))
+            Some(crate::fmt::bytes(rt.footprint))
         });
         SidebarInputs {
             rev: self.sidebar_rev,

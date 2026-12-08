@@ -442,10 +442,10 @@ impl Shell {
             None => (Vec::new(), 0),
         };
         HeadKey {
-            uses: resources::mem(resources::chasm_total(s)),
+            uses: crate::fmt::bytes(resources::chasm_total(s)),
             pressure: resources::under_pressure(s),
             idle: idle.len(),
-            frees: resources::mem(frees),
+            frees: crate::fmt::bytes(frees),
             can_act: self.hub.read(cx).state().can_act(),
         }
     }

@@ -297,14 +297,6 @@ pub fn with_summary(text: &str, attachments: &[Attachment]) -> String {
     }
 }
 
-fn kilobytes(bytes: u64) -> String {
-    if bytes < 1024 * 1024 {
-        format!("{} KB", bytes.div_ceil(1024).max(1))
-    } else {
-        format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
-    }
-}
-
 fn thousands(n: u32) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -434,7 +426,7 @@ fn text_parts(bytes: u64, lines: u32) -> (AnyElement, String, String) {
             .text_color(style::faint())
             .into_any_element(),
         "Pasted text".to_owned(),
-        format!("{} lines · {}", thousands(lines), kilobytes(bytes)),
+        format!("{} lines · {}", thousands(lines), crate::fmt::bytes(bytes)),
     )
 }
 
@@ -587,7 +579,7 @@ pub fn chip(
                 .child(picture(a, 18., 18., style::radius::R3, cx))
                 .into_any_element(),
             name.clone().unwrap_or_else(|| "Image".to_owned()),
-            format!("{width}×{height} · {}", kilobytes(*bytes)),
+            format!("{width}×{height} · {}", crate::fmt::bytes(*bytes)),
         ),
         Attachment::Text { bytes, lines, .. } => text_parts(*bytes, *lines),
     };
@@ -859,6 +851,5 @@ mod tests {
             "look · 2 images · pasted text"
         );
         assert_eq!(thousands(1284), "1,284");
-        assert_eq!(kilobytes(61 * 1024), "61 KB");
     }
 }
