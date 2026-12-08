@@ -2,8 +2,7 @@
 //! status marks and the animated ones (spinner, shimmer, streaming caret).
 
 use gpui::{
-    AnyElement, BoxShadow, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, point,
-    prelude::*, px,
+    AnyElement, Div, ElementId, FontWeight, Rgba, SharedString, Stateful, div, prelude::*, px,
 };
 
 use crate::icons::{Icon, icon, status_icon};
@@ -148,13 +147,12 @@ pub fn halo_dot(color: Rgba) -> Div {
         .size(style::space::S8)
         .rounded_full()
         .bg(color)
-        .shadow(vec![BoxShadow {
-            color: style::alpha(color, 0.22).into(),
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(3.),
-            inset: false,
-        }])
+        .shadow(vec![chasm_ui::shadow(
+            style::alpha(color, 0.22).into(),
+            0.,
+            0.,
+            3.,
+        )])
 }
 
 /// A turning ring (`.st.running`), `size` square.

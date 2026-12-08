@@ -547,7 +547,7 @@ fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl F
                 .h(style::r(5.))
                 .my(style::space::S5)
                 .rounded(style::radius::R3)
-                .bg(gpui::rgba(0xffffff12))
+                .bg(style::wash())
                 .child(
                     div()
                         .absolute()

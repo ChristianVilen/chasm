@@ -1016,13 +1016,7 @@ impl ChatView {
 
 /// A popup's shadow (`0 12px 32px rgba(0,0,0,.5)`).
 fn popup_shadow() -> Vec<gpui::BoxShadow> {
-    vec![gpui::BoxShadow {
-        color: gpui::hsla(0., 0., 0., 0.5),
-        offset: gpui::point(px(0.), px(12.)),
-        blur_radius: px(32.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
+    vec![chasm_ui::shadow(gpui::black().opacity(0.5), 12., 32., 0.)]
 }
 
 /// `text`'s words on one line, cut after `chars` characters.
