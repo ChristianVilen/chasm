@@ -84,6 +84,16 @@ pub fn listed(model: &SidebarModel, worktree: &WorktreeRef) -> bool {
         .any(|w| w.path == worktree.path)
 }
 
+/// Whether the sidebar lists `worktree`'s project. A selection in a
+/// project it doesn't list, one with no live work or another profile's,
+/// has nothing on screen to point at, so it is neither shown nor acted on.
+pub fn in_sidebar(focus: &crate::sidebar::focus::FocusModel, worktree: &WorktreeRef) -> bool {
+    focus
+        .projects
+        .iter()
+        .any(|p| p.group.id == worktree.project)
+}
+
 /// Where the selection goes when its worktree is no longer listed: the
 /// project's main checkout, else its first listed worktree, else the first
 /// listed worktree of any project.
@@ -816,6 +826,63 @@ mod tests {
         let lost = at("lost", "/work/lost");
         assert!(!listed(&model, &lost));
         assert_eq!(fallback(&model, &lost), Some(at("acme", "/work/acme")));
+    }
+
+    #[test]
+    fn a_selection_is_in_the_sidebar_only_while_its_project_is_listed() {
+        use crate::sidebar::focus::{FocusModel, Presentation};
+        use crate::sidebar::model::tests::{project, terminal, worktree};
+        let mut rows = vec![
+            project("p1", "alpha", "/a"),
+            worktree("p1", "/a", Some("main"), true),
+            project("p2", "beta", "/b"),
+            worktree("p2", "/b", Some("main"), true),
+        ];
+        let at = |project: &str, path: &str| WorktreeRef {
+            project: ProjectId(project.into()),
+            path: path.into(),
+        };
+        let listed_in = |model: &SidebarModel, w: &WorktreeRef| {
+            in_sidebar(&FocusModel::build(model, None, Presentation::default()), w)
+        };
+        // Nothing runs: the sidebar lists no project.
+        let model = SidebarModel::build(&rows, |c| std::path::PathBuf::from(c));
+        assert!(!listed_in(&model, &at("p1", "/a")));
+        // A shell in p1 lists p1 and not p2.
+        rows.push(terminal(1, "p1", "/a", chasm_protocol::TerminalKind::Shell));
+        let model = SidebarModel::build(&rows, |c| std::path::PathBuf::from(c));
+        assert!(listed_in(&model, &at("p1", "/a")));
+        assert!(!listed_in(&model, &at("p2", "/b")));
+    }
+
+    #[test]
+    fn a_selection_a_profile_switch_leaves_behind_is_not_in_the_sidebar() {
+        use crate::sidebar::focus::{FocusModel, Presentation};
+        use crate::sidebar::model::tests::{project, terminal, worktree};
+        let mut alpha = project("p1", "alpha", "/a");
+        if let chasm_protocol::Row::Project(p) = &mut alpha {
+            p.profile = Some("work".into());
+        }
+        let rows = [
+            alpha,
+            worktree("p1", "/a", Some("main"), true),
+            terminal(1, "p1", "/a", chasm_protocol::TerminalKind::Shell),
+        ];
+        let all = SidebarModel::build(&rows, |c| std::path::PathBuf::from(c));
+        let w = WorktreeRef {
+            project: ProjectId("p1".into()),
+            path: "/a".into(),
+        };
+        let work = all.scoped("work");
+        assert!(in_sidebar(
+            &FocusModel::build(&work, None, Presentation::default()),
+            &w
+        ));
+        let personal = all.scoped("personal");
+        assert!(!in_sidebar(
+            &FocusModel::build(&personal, None, Presentation::default()),
+            &w
+        ));
     }
 
     #[test]

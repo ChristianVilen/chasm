@@ -932,7 +932,7 @@ pub(crate) mod tests {
         format!("01JEB6Q8Z3M4N5P6Q7R8S9T1{:02}", n).parse().unwrap()
     }
 
-    fn terminal(n: u8, project: &str, path: &str, kind: TerminalKind) -> Row {
+    pub(crate) fn terminal(n: u8, project: &str, path: &str, kind: TerminalKind) -> Row {
         Row::Terminal(TerminalRow {
             id: tid(n),
             worktree: WorktreeRef {

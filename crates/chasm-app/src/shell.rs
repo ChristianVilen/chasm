@@ -1697,10 +1697,14 @@ impl Shell {
         }
         let worktree = match &self.loose {
             Some(_) => None,
-            None => self.worktree.clone().or_else(|| {
-                let target = self.model.new_agent_target(None)?;
-                self.model.worktree_at(&target.cwd)
-            }),
+            None => self
+                .worktree
+                .clone()
+                .filter(|w| self.listed_in_sidebar(w, cx))
+                .or_else(|| {
+                    let target = self.model.new_agent_target(None)?;
+                    self.model.worktree_at(&target.cwd)
+                }),
         };
         if let Some(worktree) = worktree {
             self.place_agent(worktree, cx);
@@ -2566,7 +2570,11 @@ impl Shell {
                 .child(edge(self.main_edge.clone()))
                 .child(div().flex_1().min_h_0().child(open.view.clone()));
         }
-        let worktree = self.worktree.clone().filter(|_| self.loose.is_none());
+        let worktree = self
+            .worktree
+            .clone()
+            .filter(|_| self.loose.is_none())
+            .filter(|w| self.tab.is_some() || self.listed_in_sidebar(w, cx));
         let area = area
             .children(worktree.as_ref().map(|w| self.tab_strip(w, window, cx)))
             .children(self.crash_banner(cx))
@@ -2576,6 +2584,9 @@ impl Shell {
             return area.child(self.loose_leaf(loose, cx));
         }
         let Some(worktree) = worktree else {
+            if self.workspace_loaded && self.loose.is_none() {
+                return area.child(self.nothing_open(cx));
+            }
             let text = if self.workspace_loaded {
                 "Select a worktree, an agent or a shell"
             } else {
@@ -2647,6 +2658,68 @@ impl Shell {
         )
     }
 
+    /// Whether the sidebar lists `worktree`'s project. A selection of one
+    /// it doesn't is not shown and nothing acts on it.
+    fn listed_in_sidebar(&self, worktree: &WorktreeRef, cx: &App) -> bool {
+        !self.workspace_loaded
+            || !self.loaded
+            || workspace::in_sidebar(&self.all_projects(cx), worktree)
+    }
+
+    /// What the main area says when the sidebar lists nothing selected:
+    /// a way to open a project, or to start in Home.
+    fn nothing_open(&self, cx: &mut Context<Self>) -> Div {
+        let can_act = self.hub.read(cx).state().can_act();
+        let home = (self.model.projects.iter())
+            .find(|p| p.kind == ProjectKind::Home)
+            .and_then(|p| {
+                self.main_worktree(&p.id).or_else(|| {
+                    Some(WorktreeRef {
+                        project: p.id.clone(),
+                        path: p.worktrees.first()?.path.clone(),
+                    })
+                })
+            });
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(placeholder("Nothing open"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        button("empty-open-project", "Open project… ⌃F i").when(can_act, |b| {
+                            b.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_project(window, cx)
+                            }))
+                        }),
+                    )
+                    .children(home.map(|home| {
+                        button("empty-start-home", "Start in Home").when(can_act, |b| {
+                            b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.new_shell(home.clone(), cx)
+                            }))
+                        })
+                    })),
+            )
+            .child(
+                self.drag
+                    .area("empty-title-space")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(titlebar::ROW_HEIGHT)),
+            )
+    }
+
     /// A worktree without tabs offers to open one.
     fn empty_worktree(&self, worktree: &WorktreeRef, cx: &Context<Self>) -> Div {
         let can_act = self.hub.read(cx).state().can_act();
@@ -2658,7 +2731,7 @@ impl Shell {
             .find(|(p, w)| p.id == worktree.project && w.path == worktree.path)
             .map_or_else(
                 || crate::paths::tilde(&worktree.path),
-                |(_, w)| w.label.clone(),
+                |(p, w)| format!("{} › {}", p.name, w.label),
             );
         let shell = worktree.clone();
         div()
