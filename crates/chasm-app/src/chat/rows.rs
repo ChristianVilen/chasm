@@ -1654,7 +1654,10 @@ impl ChatView {
             .tooltip_beside(|_, cx| crate::tabs::tip("Quote in reply", cx))
             .on_click(move |_, window, cx| {
                 quoter
-                    .update(cx, |this, cx| this.append_quote(&quoted, window, cx))
+                    .update(cx, |this, cx| {
+                        let quote = markup::quote::blockquote(quoted.trim());
+                        this.append_quote(&quote, window, cx)
+                    })
                     .ok();
             });
         // Drawn only while shown, so each showing fades in from nothing.
