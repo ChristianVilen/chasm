@@ -4,10 +4,16 @@
 .status .sp { flex: 1; }
 .status .conn { display: flex; align-items: center; gap: 7px; color: var(--muted); }
 .status .ok { width: 7px; height: 7px; border-radius: 50%; background: var(--run); }
-.status .conn.off { color: var(--wait); } .status .conn.off .ok { background: var(--wait); animation: blink 1s infinite; }
+.status .conn.t-wait { color: var(--wait); } .status .conn.t-wait .ok { background: var(--wait); animation: blink 1s infinite; }
+.status .conn.t-fail { color: var(--fail); } .status .conn.t-fail .ok { background: var(--fail); }
+.status .conn.t-faint .ok { background: var(--faint); animation: blink 1s infinite; }
 @keyframes blink { 50% { opacity: .3; } }
 .offbar { display: none; flex: none; align-items: center; gap: 8px; height: 28px; padding: 0 14px; background: color-mix(in srgb, var(--wait) 10%, var(--panel)); border-bottom: 1px solid color-mix(in srgb, var(--wait) 30%, var(--border)); color: var(--wait); font-size: 12px; }
 body.offline .offbar { display: flex; }
+.offbar .m code { font: 11px var(--mono); }
+.offbar .det { color: var(--muted); font-size: 11px; } .offbar .sp { flex: 1; }
+.offbar.t-muted { background: var(--panel); border-bottom-color: var(--border); color: var(--muted); }
+.offbar.t-fail { background: color-mix(in srgb, var(--fail) 10%, var(--panel)); border-bottom-color: color-mix(in srgb, var(--fail) 30%, var(--border)); color: var(--fail); }
 body.offline #paneArea { opacity: .6; }
 body.offline #composer textarea { pointer-events: none; }
 .status .sep { width: 1px; height: 11px; background: var(--border); }

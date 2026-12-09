@@ -100,7 +100,8 @@ function renderChrome() {
   document.querySelectorAll('#segLayout button').forEach(b => b.classList.toggle('on', b.dataset.layout === S.layout));
   document.querySelectorAll('#segGone button').forEach(b => b.classList.toggle('on', b.dataset.gone === S.gone));
   const n = profSessions().filter(live).length;
-  $('status').innerHTML = `<span class="conn ${S.offline ? 'off' : ''}"><span class="ok"></span>${S.offline ? 'Daemon disconnected · reconnecting…' : 'Daemon connected'}</span><span class="sep"></span><span>${n} live</span><span class="sep"></span>${resItem()}<span class="sep"></span>${prStatus()}<span class="sep"></span>${USAGE[S.profile].map((u, j) => `<span class="use" data-use="${j}"><span class="up">${u.p}</span>${meterHtml(u)}</span>`).join('<span class="sep"></span>')}<span class="sp"></span>${autoStatus()}<button data-act="simMenu" title="Simulate a restart, a lost daemon or a reboot">Simulate…</button>`;
+  renderConnBar();
+  $('status').innerHTML = `${connItem()}<span class="sep"></span><span>${n} live</span><span class="sep"></span>${resItem()}<span class="sep"></span>${prStatus()}<span class="sep"></span>${USAGE[S.profile].map((u, j) => `<span class="use" data-use="${j}"><span class="up">${u.p}</span>${meterHtml(u)}</span>`).join('<span class="sep"></span>')}<span class="sp"></span>${autoStatus()}<button data-act="simMenu" title="Simulate a restart, a lost daemon or a reboot">Simulate…</button>`;
 }
 // PR lookups fail per project (a repo the profile's gh login can't see); the status bar only names them in its tooltip,
 // and the project's branches and menu say so where it matters

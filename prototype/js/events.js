@@ -49,7 +49,7 @@ document.addEventListener('click', e => {
     profmenu: () => S.profMenu ? (S.profMenu = false, renderChrome()) : openProfMenu(),
     pick: openPicker, adhoc: () => newAgent(), restart, simMenu: () => openMenu('sim', null, $('status').querySelector('[data-act=simMenu]')),
     termhere: () => openTerm(wtOf(s)),
-    newwin: () => openMenu('new', null, t), settledMenu: () => openMenu('settled', null, t), popup: popShell,
+    newwin: () => openMenu('new', null, t), settledMenu: () => openMenu('settled', null, t), connRetry, popup: popShell,
     allow: () => decide(true), deny: () => decide(false),
     allowAlways: () => { s.allow = [...new Set([...(s.allow || []), lastMsg(s).cmd.split(' ').slice(0, 2).join(' ')])]; decide(true); },
     agyLogin: () => { openTerm(wtOf(s)); toast('Sign in to agy', 'Run agy in this terminal, then try the turn again'); },

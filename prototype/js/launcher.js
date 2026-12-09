@@ -334,12 +334,6 @@ function removeWt(id, br) {
   const rr = S.cl && S.cl.run && S.cl.run.rows[id]; if (rr) Object.assign(rr, { st: 'done', msg: 'Removed from its own sheet' });
   if (S.cl && S.cl.on) renderClean();
 }
-// The daemon owns agents, terminals, window layouts, queued prompts and snoozes; the UI holds only view state, so a
-// UI restart loses nothing. While the daemon is unreachable the UI shows the last state it had, read-only.
-function goOffline() {
-  S.offline = true; $('input').disabled = true; renderChrome();
-  setTimeout(() => { S.offline = false; $('input').disabled = false; render(); toast('Daemon reconnected', 'Buffered events were replayed; nothing was lost'); }, 4000);
-}
 // After a reboot every process has ended. Windows, splits and their directories come back from the daemon's saved
 // state: each shell is a closed pane that ↵ reopens in the same directory, and agents are idle and resumable.
 function reboot() {
