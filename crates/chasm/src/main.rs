@@ -254,7 +254,7 @@ fn main() -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         Commands::Terminal(t) => {
-            return Ok(exit_code(terminal::run(&paths, t)?));
+            return terminal::run(&paths, t);
         }
         Commands::Worktree(w) => {
             return Ok(exit_code(worktree::run_user(&paths, w)?));

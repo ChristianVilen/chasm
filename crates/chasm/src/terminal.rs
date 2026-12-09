@@ -8,10 +8,15 @@
 //! to the target, else at the target's root. chasmd resolves the target
 //! before anything is created, and an unknown or ambiguous one is an error.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
+use chasm_client::View;
 use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{self, Response};
 use chasm_model::TerminalId;
@@ -23,11 +28,18 @@ use chasm_protocol::{
 };
 
 use crate::act;
+use crate::agent::chasmd::Chasmd;
+use crate::agent::parse_duration;
 use crate::layout::first_snapshot;
 
 /// The environment variable naming the worktree an agent's terminals go
 /// to.
 const WORKTREE_ENV: &str = chasm_daemon::launch::WORKTREE_ENV;
+/// The exit code of `create --wait` when `--timeout` ran out.
+const EXIT_TIMEOUT: u8 = 124;
+/// The exit code of `create --wait` when it couldn't run the command to its
+/// end or learn how it ended.
+const EXIT_UNKNOWN: u8 = 125;
 /// How often a create retries when another edit moved the layout on.
 const CONFLICT_RETRIES: usize = 5;
 
@@ -51,7 +63,13 @@ enum Command {
     /// the worktree's tabs, without selecting it, and print its IDs. It
     /// keeps running after the agent, the app and chasmd stop. Its tab
     /// closes once it ends, unless it fails as it starts or
-    /// `--remain-on-exit` keeps it showing its exit status.
+    /// `--remain-on-exit` keeps it showing its exit status. With `--wait`,
+    /// it waits for the command to end, prints its output and exits with its
+    /// exit code (128 plus the signal if one ended it); 124 if `--timeout`
+    /// ran out, leaving it running, and 125 if chasm couldn't tell how it
+    /// ended. Its tab stays, showing its exit status. The command's input
+    /// is the tab's; its output is captured as written to a pipe, and
+    /// standard error is merged into it.
     Create {
         /// The command, run as one `-c` argument to the user's shell
         #[arg(long)]
@@ -69,8 +87,16 @@ enum Command {
         #[arg(long)]
         remain_on_exit: bool,
         /// Print the IDs as one JSON object
-        #[arg(long)]
+        #[arg(long, conflicts_with = "wait")]
         json: bool,
+        /// Wait for the command to end, print its output and exit with its
+        /// exit code
+        #[arg(long)]
+        wait: bool,
+        /// How long `--wait` waits, such as 90s, 10m or 1h; 0 waits for
+        /// good, as does leaving it out
+        #[arg(long, requires = "wait", value_parser = parse_duration)]
+        timeout: Option<Duration>,
     },
     /// List the worktree's open terminals, with how each runs
     List {
@@ -87,8 +113,37 @@ enum Command {
     Close { terminal: TerminalId },
 }
 
-/// Runs the command; `false` if chasmd refused it.
-pub fn run(paths: &ChannelPaths, terminal: Terminal) -> Result<bool> {
+/// Runs the command; the exit code is failure if chasmd refused it, and for
+/// `create --wait` the command's own.
+pub fn run(paths: &ChannelPaths, terminal: Terminal) -> Result<ExitCode> {
+    if let Command::Create {
+        command,
+        name,
+        target,
+        cwd,
+        wait: true,
+        timeout,
+        ..
+    } = terminal.command
+    {
+        return Ok(
+            match create_wait(paths, command, name, target, cwd, timeout) {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("chasm: {e:#}");
+                    ExitCode::from(EXIT_UNKNOWN)
+                }
+            },
+        );
+    }
+    let ok = run_plain(paths, terminal)?;
+    Ok(match ok {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
+    })
+}
+
+fn run_plain(paths: &ChannelPaths, terminal: Terminal) -> Result<bool> {
     match terminal.command {
         Command::Create {
             command,
@@ -97,6 +152,8 @@ pub fn run(paths: &ChannelPaths, terminal: Terminal) -> Result<bool> {
             cwd,
             remain_on_exit,
             json,
+            wait: _,
+            timeout: _,
         } => create(paths, command, name, target, cwd, remain_on_exit, json),
         Command::List { target, all, json } => list(paths, target, all, json),
         Command::Close { terminal } => {
@@ -199,6 +256,161 @@ fn create(
         println!("worktree={}", worktree.path);
     }
     Ok(true)
+}
+
+/// The script `create --wait` runs under `/bin/sh`: its arguments are the
+/// command, the file for its output and the file for its status. The
+/// command runs in the tab's shell, so it is the one the user writes for;
+/// `tee` shows the output in the tab as it is captured, and the script
+/// exits with the command's code, which the tab shows as its status.
+const WAIT_SCRIPT: &str = r#"{ "$SHELL" -c "$1"; echo $? 2>/dev/null >"$3"; } 2>&1 | tee -i "$2"
+rc=$(cat "$3" 2>/dev/null); exit "${rc:-125}""#;
+
+/// `s` as one word in the syntax of any shell that quotes with `'`.
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// A private directory, removed on drop, for what `create --wait` captures.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Result<Self> {
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("chasm-wait-{}-{nanos}-{n}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A tab name for `command`: its first line, cut to what a name may hold.
+fn tab_name(command: &str) -> String {
+    let line = command.lines().next().unwrap_or_default();
+    let mut end = line.len().min(100);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].to_owned()
+}
+
+/// How a waited terminal ended.
+enum Ended {
+    Exited,
+    Failed(String),
+    Gone,
+    TimedOut,
+}
+
+/// Waits until `terminal` leaves the starting and running states, or
+/// `deadline`.
+fn wait_ended(
+    chasmd: &mut Chasmd<'_>,
+    terminal: TerminalId,
+    deadline: Option<Instant>,
+) -> Result<Ended> {
+    use chasm_protocol::TerminalLifecycle as L;
+    let index = chasmd.follow(Topic::Index {});
+    let mut seen = false;
+    loop {
+        if let Some(View::Index(rows)) = chasmd.view(index) {
+            let row = rows.values().find_map(|r| match r {
+                Row::Terminal(t) if t.id == terminal => Some(t),
+                _ => None,
+            });
+            match row.map(|t| &t.lifecycle) {
+                Some(L::Exited { .. }) => return Ok(Ended::Exited),
+                Some(L::Failed { message }) => return Ok(Ended::Failed(message.clone())),
+                Some(_) => seen = true,
+                None if seen => return Ok(Ended::Gone),
+                None => {}
+            }
+        }
+        if !chasmd.changed(deadline)? {
+            return Ok(Ended::TimedOut);
+        }
+    }
+}
+
+/// `create --wait`: runs the command in a tab that stays, and returns its
+/// output and exit code.
+fn create_wait(
+    paths: &ChannelPaths,
+    command: String,
+    name: Option<String>,
+    target: Target,
+    cwd: Option<PathBuf>,
+    timeout: Option<Duration>,
+) -> Result<ExitCode> {
+    let scratch = Scratch::new()?;
+    let (out, status) = (scratch.0.join("out"), scratch.0.join("status"));
+    let wrapped = format!(
+        "exec /bin/sh -c {} sh {} {} {}",
+        quote(WAIT_SCRIPT),
+        quote(&command),
+        quote(&out.to_string_lossy()),
+        quote(&status.to_string_lossy()),
+    );
+    let resolved = resolve(paths, target, cwd)?;
+    let name = name.unwrap_or_else(|| tab_name(&command));
+    let placed = match place(paths, &resolved, &wrapped, Some(&name), true)? {
+        Ok(placed) => placed,
+        Err(reason) => {
+            eprintln!("chasm: cannot create the terminal: {}", reason_text(&reason));
+            return Ok(ExitCode::from(EXIT_UNKNOWN));
+        }
+    };
+    let deadline = timeout
+        .filter(|t| !t.is_zero())
+        .and_then(|t| Instant::now().checked_add(t));
+    let mut chasmd = Chasmd::connect(paths)?;
+    let ended = wait_ended(&mut chasmd, placed.terminal, deadline)?;
+    if matches!(ended, Ended::TimedOut) {
+        // The command goes on writing into the files; the system's own
+        // cleanup of the temporary directory takes them.
+        std::mem::forget(scratch);
+    }
+    let output = std::fs::read(&out).unwrap_or_default();
+    let mut stdout = std::io::stdout().lock();
+    let _ = stdout.write_all(&output).and_then(|()| stdout.flush());
+    let terminal = placed.terminal;
+    Ok(ExitCode::from(match ended {
+        Ended::TimedOut => {
+            eprintln!("chasm: timed out; {terminal} is still running");
+            EXIT_TIMEOUT
+        }
+        Ended::Failed(message) => {
+            eprintln!("chasm: {terminal} failed: {message}");
+            EXIT_UNKNOWN
+        }
+        Ended::Gone => {
+            eprintln!("chasm: {terminal} was closed before it ended");
+            EXIT_UNKNOWN
+        }
+        Ended::Exited => match read_status(&status) {
+            Some(code) => code,
+            None => {
+                eprintln!("chasm: {terminal} ended without reporting its exit code");
+                EXIT_UNKNOWN
+            }
+        },
+    }))
+}
+
+/// The exit code the wrapper recorded in `file`.
+fn read_status(file: &Path) -> Option<u8> {
+    let code: u32 = std::fs::read_to_string(file).ok()?.trim().parse().ok()?;
+    Some(code.min(255) as u8)
 }
 
 /// A terminal [`place`] started.
@@ -346,4 +558,57 @@ fn printable(s: &str) -> String {
             false => c.to_string(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `command` as `create --wait` wraps it, under `/bin/sh`, and
+    /// returns what the wrapper printed, captured and recorded.
+    fn wrapped(command: &str) -> (String, String, Option<u8>) {
+        let scratch = Scratch::new().unwrap();
+        let (out, status) = (scratch.0.join("out"), scratch.0.join("status"));
+        let script = format!(
+            "exec /bin/sh -c {} sh {} {} {}",
+            quote(WAIT_SCRIPT),
+            quote(command),
+            quote(&out.to_string_lossy()),
+            quote(&status.to_string_lossy()),
+        );
+        let ran = std::process::Command::new("/bin/sh")
+            .args(["-c", &script])
+            .env("SHELL", "/bin/sh")
+            .output()
+            .unwrap();
+        let captured = std::fs::read_to_string(&out).unwrap();
+        // The tab shows the command's own code as its status.
+        assert_eq!(ran.status.code().map(|c| c as u8), read_status(&status));
+        (
+            String::from_utf8(ran.stdout).unwrap(),
+            captured,
+            read_status(&status),
+        )
+    }
+
+    #[test]
+    fn the_wrapper_captures_output_of_both_streams_and_the_exit_code() {
+        let (shown, captured, code) = wrapped("echo out; echo err >&2; exit 7");
+        assert_eq!(captured, "out\nerr\n");
+        assert_eq!(shown, captured);
+        assert_eq!(code, Some(7));
+    }
+
+    #[test]
+    fn the_wrapper_passes_quotes_and_expansions_to_the_command() {
+        let (_, captured, code) = wrapped(r#"echo "it's \$x" 'a b'"#);
+        assert_eq!(captured, "it's $x a b\n");
+        assert_eq!(code, Some(0));
+    }
+
+    #[test]
+    fn a_killed_command_reports_its_signal_as_a_code() {
+        let (_, _, code) = wrapped("kill -9 $$");
+        assert_eq!(code, Some(137));
+    }
 }
