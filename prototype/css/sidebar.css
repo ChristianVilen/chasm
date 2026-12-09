@@ -67,8 +67,6 @@
 .fa .gn { flex: none; width: 10px; text-align: right; font: 11px var(--mono); color: var(--muted); }
 .fa.sel .gn { color: var(--text2); }
 .fa .ftt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .fa.ln .ftt { min-width: 96px; }
-/* a closed window's chip takes its room from the title, so the time slot stays on the line's right edge */
-.fa.ln .l1:has(.nwin) .ftt { min-width: 64px; }
 .fa.t-idle .ftt, .fa.t-draft .ftt { color: var(--text2); }
 .fa.t-approval .ftt, .fa.t-done .ftt { font-weight: 600; }
 .fa .time.w { color: var(--wait); } .fa .time.r, .prow .time.r { color: var(--run); }

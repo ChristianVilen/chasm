@@ -7,6 +7,7 @@ const MI = {
   chev: '<path d="M6 3.5 10.5 8 6 12.5"/>',
   bell: '<path d="M4 11.5V7a4 4 0 0 1 8 0v4.5l1 1H3zM6.5 14h3"/>',
   updown: '<path d="M5 6.5 8 3.5l3 3M5 9.5l3 3 3-3"/>',
+  winoff: '<path d="M5 2.5h7.5a2 2 0 0 1 2 2V11M11 13.5H3.5a2 2 0 0 1-2-2V5M8.5 5.5h6M1.5 1.5l13 13"/>',
   term: '<rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M4.5 6.5 6.5 8.5l-2 2M8.5 10.5h3"/>',
   resume: '<path d="M9.5 2.5h4v4M13.5 2.5 8 8M6.5 4h-3a1 1 0 0 0-1 1v7.5a1 1 0 0 0 1 1H11a1 1 0 0 0 1-1v-3"/>',
   branch: '<circle cx="4.5" cy="3.5" r="1.75"/><circle cx="4.5" cy="12.5" r="1.75"/><circle cx="11.5" cy="5.5" r="1.75"/><path d="M4.5 5.25v5.5M11.5 7.25c0 2.5-7 1.5-7 3.5"/>',

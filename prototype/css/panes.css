@@ -10,7 +10,7 @@
 .wtabs:empty { display: none; }
 .wtab { flex: none; display: flex; align-items: center; gap: 7px; max-width: 240px; padding: 0 10px 0 12px; border-right: 1px solid var(--border); color: var(--muted); font-size: 12.5px; position: relative; cursor: pointer; white-space: nowrap; }
 .wtab:hover { color: var(--text); }
-.nwin { flex: none; color: var(--faint); font-size: 10.5px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; }
+.nwin { flex: none; display: flex; color: var(--faint); }
 .tflag { flex: none; display: inline-flex; align-items: center; } .tflag.act { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
 .tflag.bell { color: var(--wait); } .fa.sh:has(.tflag.bell) .ftt { color: var(--text); }
 .wtab.need:not(.on) { color: var(--wait); background: color-mix(in srgb, var(--wait) 8%, transparent); box-shadow: inset 0 -2px 0 var(--wait); }
