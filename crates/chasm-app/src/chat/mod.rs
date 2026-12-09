@@ -2555,6 +2555,45 @@ pub(crate) mod tests {
         assert_eq!(sent(cx), 1, "enter didn't send once the menu closed");
     }
 
+    /// Whether the menu's Enter sends rather than chooses.
+    fn enter_sends(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
+        chat.read_with(cx, |chat, cx| chat.typed_in_full(cx))
+    }
+
+    #[gpui::test]
+    fn enter_sends_a_command_typed_in_full(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("/commit");
+        assert_eq!(menu(&chat, cx), ["[/commit]"]);
+        assert!(enter_sends(&chat, cx));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent(cx), 1, "enter didn't send the typed command");
+    }
+
+    #[gpui::test]
+    fn enter_chooses_what_changes_the_draft_and_tab_always_does(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        // A partial name.
+        cx.simulate_input("/com");
+        assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
+        assert!(!enter_sends(&chat, cx));
+        // Another command than the one typed in full: `/co` lists both.
+        cx.simulate_keystrokes("backspace");
+        cx.simulate_keystrokes("down");
+        assert_eq!(menu(&chat, cx), ["/commit", "[/compact]"]);
+        assert!(!enter_sends(&chat, cx));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&chat, cx), "/compact ");
+        assert_eq!(sent(cx), 0);
+        // Typed in full, Tab chooses it rather than sending.
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(menu(&chat, cx), ["[/compact]"]);
+        assert!(enter_sends(&chat, cx));
+        cx.simulate_keystrokes("tab");
+        assert_eq!(text(&chat, cx), "/compact ");
+        assert_eq!(sent(cx), 0);
+    }
+
     #[gpui::test]
     fn cmd_s_stashes_the_draft_and_the_stash_tab_restores_it(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, ""));

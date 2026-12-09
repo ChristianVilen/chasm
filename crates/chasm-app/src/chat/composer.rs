@@ -5,7 +5,8 @@
 //! A `/` starting the prompt, or an `@` starting a word, opens a menu of
 //! the agent's commands or the worktree's files ([`completion`]). While it
 //! shows, ↑ and ↓ move in it, Enter chooses, Tab chooses or opens a
-//! directory, and Esc closes it. A mention of a file that exists, and a
+//! directory, and Esc closes it. Enter on a command typed in full sends
+//! the draft; Tab still chooses it. A mention of a file that exists, and a
 //! command the agent has, are drawn as pills, and Backspace after a
 //! mention deletes all of it.
 //!
@@ -603,6 +604,22 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Whether the selected choice is a command already typed in full, so
+    /// choosing it would leave the draft as it is and Enter sends instead.
+    pub(super) fn typed_in_full(&self, cx: &App) -> bool {
+        let menu = &self.completing;
+        let (Some(trigger), Some(entry)) = (&menu.trigger, menu.entries.get(menu.selected)) else {
+            return false;
+        };
+        let Choice::Command(_) = &entry.choice else {
+            return false;
+        };
+        let text = self.editor.read(cx).text();
+        menu.current()
+            && text.get(trigger.range.clone())
+                == Some(entry.choice.insert("", self.harness()).as_str())
+    }
+
     /// Puts the choice at `ix` in the draft in place of the word, or with
     /// `open` goes on to what a directory holds.
     fn choose(&mut self, ix: usize, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -816,6 +833,7 @@ impl ChatView {
                 })),
             });
         let verb = match kind {
+            Kind::Command if self.typed_in_full(cx) => "send",
             Kind::Command => "insert",
             Kind::File => "mention",
         };
@@ -1310,6 +1328,11 @@ impl ChatView {
             .on_action(cx.listener(|this, _: &MenuUp, _, cx| this.move_in_menu(false, cx)))
             .on_action(cx.listener(|this, _: &MenuDown, _, cx| this.move_in_menu(true, cx)))
             .on_action(cx.listener(|this, _: &MenuChoose, window, cx| {
+                // On to the composer's Enter, which sends.
+                if this.typed_in_full(cx) {
+                    cx.propagate();
+                    return;
+                }
                 let ix = this.completing.selected;
                 this.choose(ix, false, window, cx);
             }))
