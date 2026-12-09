@@ -71,6 +71,7 @@ use chasm_model::ActionId;
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::outbox::IntentId;
 use crate::{Shared, now_ms};
 
 /// Rows deleted per transaction.
@@ -260,6 +261,8 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
     // A row's run is current while its session's current_run names it,
     // ended or not: a resume starts from there, and the scheduler reads
     // it.
+    let context = IntentId::like_sql(IntentId::CONTEXT);
+    let dispatch = IntentId::like_sql(IntentId::DISPATCH);
     let mut stmt = tx.prepare_cached(&format!(
         "SELECT o.intent_id FROM outbox o \
          WHERE o.created_at < ?1 AND o.status <> 'pending' \
@@ -274,10 +277,10 @@ fn outbox(tx: &Connection, cutoff: i64) -> rusqlite::Result<(usize, u64)> {
               AND r.run_id = o.run_id) \
             AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = o.session_id \
               AND s.current_run = o.run_id)) \
-           OR (o.intent_id LIKE 'context:%' AND EXISTS (SELECT 1 FROM outbox c \
+           OR (o.intent_id LIKE {context} AND EXISTS (SELECT 1 FROM outbox c \
               WHERE c.session_id = o.session_id AND c.run_id = o.run_id \
-              AND c.intent_id LIKE 'context:%' AND c.seq > o.seq)) \
-           OR (o.intent_id LIKE 'dispatch:%' AND NOT EXISTS (SELECT 1 FROM prompts p \
+              AND c.intent_id LIKE {context} AND c.seq > o.seq)) \
+           OR (o.intent_id LIKE {dispatch} AND NOT EXISTS (SELECT 1 FROM prompts p \
               WHERE p.intent_id = o.intent_id AND p.wait_turn IS NOT NULL \
               AND NOT EXISTS (SELECT 1 FROM prompts p2 JOIN outbox o2 \
                 ON o2.intent_id = p2.intent_id WHERE p2.session_id = p.session_id \

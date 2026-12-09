@@ -71,6 +71,33 @@ impl fmt::Display for Status {
 pub struct IntentId;
 
 impl IntentId {
+    /// The kind of a [`dispatch`](Self::dispatch) intent.
+    pub const DISPATCH: &'static str = "dispatch";
+    /// The kind of a [`context`](Self::context) intent.
+    pub const CONTEXT: &'static str = "context";
+
+    /// The SQL expression for the intent ID that [`setting`](Self::setting)
+    /// builds, from SQL expressions for the session, run and action.
+    pub fn setting_sql(setting: &str, session_id: &str, run_id: &str, action: &str) -> String {
+        format!("'{setting}:' || {session_id} || ':' || {run_id} || ':' || {action}")
+    }
+
+    /// The SQL expression for the part of a [`dispatch`](Self::dispatch)
+    /// intent ID before its prompt ID, from SQL expressions for the session
+    /// and run.
+    pub fn dispatch_prefix_sql(session_id: &str, run_id: &str) -> String {
+        format!(
+            "'{}:' || {session_id} || ':' || {run_id} || ':'",
+            Self::DISPATCH
+        )
+    }
+
+    /// The SQL `LIKE` pattern, a string literal, that the intent IDs of
+    /// `kind` ([`Self::DISPATCH`], [`Self::CONTEXT`]) match.
+    pub fn like_sql(kind: &str) -> String {
+        format!("'{kind}:%'")
+    }
+
     /// Sending queued prompt `prompt_id` to run `run_id` of `session_id`. A
     /// prompt that has to go to another run is another intent.
     pub fn dispatch(session_id: &str, run_id: &str, prompt_id: &str) -> String {
@@ -368,11 +395,14 @@ pub fn resolve(conn: &Connection, req_id: u128, status: Status) -> rusqlite::Res
     if resolved && matches!(status, Status::Failed | Status::Unsent) {
         // A prompt that didn't reach its agent started no turn; sent again,
         // it is marked again.
+        let prefix = IntentId::dispatch_prefix_sql("session_id", "run_id");
+        let dispatch = IntentId::like_sql(IntentId::DISPATCH);
         conn.execute(
-            "UPDATE turn_checkpoints SET started = 0 WHERE (session_id, action_id) IN \
-             (SELECT session_id, substr(intent_id, \
-                length('dispatch:' || session_id || ':' || run_id || ':') + 1) \
-              FROM outbox WHERE req_id = ?1 AND intent_id LIKE 'dispatch:%')",
+            &format!(
+                "UPDATE turn_checkpoints SET started = 0 WHERE (session_id, action_id) IN \
+                 (SELECT session_id, substr(intent_id, length({prefix}) + 1) \
+                  FROM outbox WHERE req_id = ?1 AND intent_id LIKE {dispatch})"
+            ),
             [req_id.to_be_bytes().as_slice()],
         )?;
     }
@@ -432,6 +462,42 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let conn = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
         (tmp, conn)
+    }
+
+    #[test]
+    fn sql_builders_match_intent_ids() {
+        let (_tmp, conn) = db();
+        let sql = |expr: String, args: [&str; 3]| -> String {
+            conn.query_row(
+                &format!("SELECT {expr} FROM (SELECT ?1 AS s, ?2 AS r, ?3 AS a)"),
+                args,
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let args = ["sess", "run", "act"];
+        for setting in ["mode", "model", "effort"] {
+            assert_eq!(
+                sql(IntentId::setting_sql(setting, "s", "r", "a"), args),
+                IntentId::setting(setting, "sess", "run", "act"),
+            );
+        }
+        assert_eq!(
+            sql(IntentId::dispatch_prefix_sql("s", "r"), args) + "act",
+            IntentId::dispatch("sess", "run", "act"),
+        );
+        let like = |kind: &str, id: &str| -> bool {
+            conn.query_row(
+                &format!("SELECT ?1 LIKE {}", IntentId::like_sql(kind)),
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(like(IntentId::DISPATCH, &IntentId::dispatch("s", "r", "a")));
+        assert!(!like(IntentId::DISPATCH, &IntentId::context("s", "r", 1)));
+        assert!(like(IntentId::CONTEXT, &IntentId::context("s", "r", 1)));
+        assert!(!like(IntentId::CONTEXT, &IntentId::dispatch("s", "r", "a")));
     }
 
     #[test]

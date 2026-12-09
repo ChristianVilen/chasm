@@ -136,26 +136,30 @@ fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
 }
 
 fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = db.prepare(
+    // Sessions whose current run hasn't been given the chosen `setting`.
+    let ungiven = |setting: &str| {
+        let intent = IntentId::setting_sql(
+            setting,
+            "s.session_id",
+            "s.current_run",
+            &format!("s.{setting}_action"),
+        );
+        format!(
+            "UNION SELECT s.session_id FROM sessions s WHERE s.{setting} IS NOT NULL \
+             AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox o \
+             WHERE o.intent_id = {intent}) "
+        )
+    };
+    let (model, effort, mode) = (ungiven("model"), ungiven("effort"), ungiven("mode"));
+    let mut stmt = db.prepare(&format!(
         "SELECT session_id FROM prompts WHERE status = 'queued' \
          UNION SELECT s.session_id FROM sessions s WHERE s.current_run IS NOT NULL \
          AND s.harness != 'claude' AND NOT EXISTS (SELECT 1 FROM runs r \
          WHERE r.session_id = s.session_id AND r.run_id = s.current_run) \
-         UNION SELECT s.session_id FROM sessions s WHERE s.model IS NOT NULL \
-         AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox o \
-         WHERE o.intent_id = 'model:' || s.session_id || ':' || s.current_run || ':' \
-         || s.model_action) \
-         UNION SELECT s.session_id FROM sessions s WHERE s.effort IS NOT NULL \
-         AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox o \
-         WHERE o.intent_id = 'effort:' || s.session_id || ':' || s.current_run || ':' \
-         || s.effort_action) \
-         UNION SELECT s.session_id FROM sessions s WHERE s.mode IS NOT NULL \
-         AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox o \
-         WHERE o.intent_id = 'mode:' || s.session_id || ':' || s.current_run || ':' \
-         || s.mode_action) \
+         {model}{effort}{mode}\
          UNION SELECT s.session_id FROM sessions s JOIN stop_intents st \
-         ON st.session_id = s.session_id AND st.run_id = s.current_run WHERE st.restart = 1",
-    )?;
+         ON st.session_id = s.session_id AND st.run_id = s.current_run WHERE st.restart = 1"
+    ))?;
     stmt.query_map([], |r| r.get(0))?.collect()
 }
 

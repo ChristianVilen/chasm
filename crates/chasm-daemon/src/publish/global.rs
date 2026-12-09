@@ -79,6 +79,7 @@ use rusqlite::{Connection, OptionalExtension};
 use super::SessionFacts;
 use super::out::{Conn, ConnId};
 use crate::ctl::RunState;
+use crate::outbox::IntentId;
 use crate::projector::Projector;
 use crate::recovery::InterruptReason;
 use crate::source::parse_run;
@@ -87,15 +88,22 @@ use crate::{Shared, cache, disposition, now_ms, seal};
 /// Columns `mode` and `effort` of `sessions`, each while its current run
 /// hasn't been given it: once given, the agent's own report says what is
 /// in force, and it may have left it since.
-macro_rules! pending_choices {
-    () => {
-        "CASE WHEN NOT EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = 'mode:' \
-         || sessions.session_id || ':' || sessions.current_run || ':' || sessions.mode_action) \
-         THEN sessions.mode END, \
-         CASE WHEN NOT EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = 'effort:' \
-         || sessions.session_id || ':' || sessions.current_run || ':' \
-         || sessions.effort_action) THEN sessions.effort END"
+fn pending_choices_sql() -> String {
+    let given = |setting: &str| {
+        IntentId::setting_sql(
+            setting,
+            "sessions.session_id",
+            "sessions.current_run",
+            &format!("sessions.{setting}_action"),
+        )
     };
+    let (mode, effort) = (given("mode"), given("effort"));
+    format!(
+        "CASE WHEN NOT EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = {mode}) \
+         THEN sessions.mode END, \
+         CASE WHEN NOT EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = {effort}) \
+         THEN sessions.effort END"
+    )
 }
 
 /// How often the daemon phase is looked at between nudges.
@@ -731,11 +739,10 @@ impl Actor {
 
     fn load_sessions(&mut self) -> rusqlite::Result<()> {
         let cache = cache::open_reader(&self.setup.cache_path)?;
-        let mut stmt = self.setup.db.prepare(concat!(
+        let mut stmt = self.setup.db.prepare(&format!(
             "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals, model, \
-                 run_ask_approvals, ",
-            pending_choices!(),
-            " FROM sessions ORDER BY session_id"
+                 run_ask_approvals, {} FROM sessions ORDER BY session_id",
+            pending_choices_sql()
         ))?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -882,10 +889,10 @@ impl Actor {
                         .setup
                         .db
                         .query_row(
-                            concat!(
-                                "SELECT harness, ask_approvals, model, run_ask_approvals, ",
-                                pending_choices!(),
-                                " FROM sessions WHERE session_id = ?1"
+                            &format!(
+                                "SELECT harness, ask_approvals, model, run_ask_approvals, {} \
+                                 FROM sessions WHERE session_id = ?1",
+                                pending_choices_sql()
                             ),
                             [session.to_string()],
                             |r| {
@@ -1368,10 +1375,10 @@ impl Actor {
             .setup
             .db
             .query_row(
-                concat!(
-                    "SELECT cwd, created_at, harness, ask_approvals, model, run_ask_approvals, ",
-                    pending_choices!(),
-                    " FROM sessions WHERE session_id = ?1"
+                &format!(
+                    "SELECT cwd, created_at, harness, ask_approvals, model, run_ask_approvals, \
+                     {} FROM sessions WHERE session_id = ?1",
+                    pending_choices_sql()
                 ),
                 [session.to_string()],
                 |r| {

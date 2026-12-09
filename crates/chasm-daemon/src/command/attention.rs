@@ -245,11 +245,18 @@ pub(super) fn answer(
             {
                 // Only a plan choice the run was given: one made since is
                 // for the next turn.
+                let mode_intent = IntentId::setting_sql(
+                    "mode",
+                    "sessions.session_id",
+                    "sessions.current_run",
+                    "sessions.mode_action",
+                );
                 tx.execute(
-                    "UPDATE sessions SET mode = NULL, mode_action = NULL \
-                     WHERE session_id = ?1 AND mode = ?2 AND EXISTS (SELECT 1 FROM outbox o \
-                     WHERE o.intent_id = 'mode:' || sessions.session_id || ':' \
-                     || sessions.current_run || ':' || sessions.mode_action)",
+                    &format!(
+                        "UPDATE sessions SET mode = NULL, mode_action = NULL \
+                         WHERE session_id = ?1 AND mode = ?2 AND EXISTS (SELECT 1 FROM outbox o \
+                         WHERE o.intent_id = {mode_intent})"
+                    ),
                     params![session, chasm_model::AgentMode::Plan.as_str()],
                 )?;
             }
