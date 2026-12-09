@@ -17,7 +17,7 @@ const CMDS = [
   { id: 'choose-window', t: 'Choose a window', g: 'Windows', kw: 'tree switch tab jump', run: () => openPicker(true) },
   { id: 'next-tab', t: 'Next window', g: 'Windows', kw: 'tab', run: tabStep(1), why: whyWins },
   { id: 'prev-tab', t: 'Previous window', g: 'Windows', kw: 'tab', run: tabStep(-1), why: whyWins },
-  { id: 'last-tab', t: 'Last window', g: 'Windows', kw: 'tab recent toggle back', run: () => winGo(winsOf(curWt()).prev), why: whyWins },
+  { id: 'last-tab', t: 'Last window', g: 'Windows', kw: 'tab recent toggle back', run: () => winGo(winsOf(curWt()).prev), why: () => whyWin() || (winsOf(curWt()).prev === winsOf(curWt()).cur || !winsOf(curWt()).list[winsOf(curWt()).prev] ? 'No window was selected before this' : '') },
   { id: 'rename-tab', t: 'Rename window', g: 'Windows', kw: 'tab title', run: renameWin, why: whyWin },
   { id: 'close-tab', t: 'Close window', g: 'Windows', kw: 'tab kill', run: () => dropWin(curWt(), winsOf(curWt()).cur), why: whyWin },
   { id: 'split-right', t: 'Split right', g: 'Panes', kw: 'shell vertical beside', run: () => paneSplit('row'), why: whyWin },
@@ -29,7 +29,7 @@ const CMDS = [
   { id: 'swap-prev', t: 'Swap with the previous pane', g: 'Panes', kw: 'move reorder', run: () => paneSwapStep(-1), why: whyPanes },
   { id: 'swap-next', t: 'Swap with the next pane', g: 'Panes', kw: 'move reorder', run: () => paneSwapStep(1), why: whyPanes },
   ...[['left', -1, 0, 'to the left'], ['down', 0, 1, 'below'], ['up', 0, -1, 'above'], ['right', 1, 0, 'to the right']].map(([d, x, y, side]) => (
-    { id: 'swap-' + d, t: `Swap with the pane ${side}`, g: 'Panes', kw: 'move reorder', run: () => paneSwapDir(x, y), why: whySwap(x, y, side.replace('to the ', '')) })),
+    { id: 'swap-' + d, t: `Swap with the pane ${side}`, g: 'Panes', kw: 'move reorder', run: () => paneSwapDir(x, y), why: whySwap(x, y, side) })),
   { id: 'rotate-panes', t: 'Rotate panes', g: 'Panes', kw: 'move reorder shift cycle', run: paneRotate, why: whyPanes },
   ...[['left', -1, 0], ['down', 0, 1], ['up', 0, -1], ['right', 1, 0]].flatMap(([d, x, y]) => [
     { id: 'focus-' + d, t: `Focus the pane ${d === 'down' ? 'below' : d === 'up' ? 'above' : 'to the ' + d}`, g: 'Panes', kw: 'move select ' + d, run: () => paneDir(x, y), why: whyPanes },
@@ -37,31 +37,36 @@ const CMDS = [
   { id: 'toggle-zoom', t: () => curLayout()?.zoom ? 'Unzoom pane' : 'Zoom pane', g: 'Panes', kw: 'maximise fullscreen', run: () => paneAct('zoom', curLayout().focus), why: whyPanes },
   { id: 'close-pane', t: 'Close pane', g: 'Panes', kw: 'kill', run: () => paneClose(curLayout().focus), why: () => whyWin() || (curLayout().focus === 'chat' ? 'The chat pane closes with its window' : '') },
   { id: 'close-terminal', t: 'Close terminal', g: 'Panes', kw: 'shell kill', run: () => paneClose(curLayout().focus), why: whyTerm },
-  { id: 'toggle-popup', t: 'Popup shell', g: 'Panes', kw: 'scratch floating terminal', run: popShell, why: whyWt },
+  { id: 'toggle-popup', t: 'Popup shell', g: 'Panes', kw: 'scratch floating terminal', run: popShell, why: () => curWt() ? '' : 'A popup shell opens in a worktree, and this selection has none.' },
   { id: 'next-attention', t: 'Next agent that needs you', g: 'Agents', kw: 'attention waiting approval finished', run: nextAttention, why: () => SESSIONS.some(s => live(s) && !s.draft && !s.snooze && attnRank(s) < 2) ? '' : 'No agent is waiting or finished unread' },
-  { id: 'rename-session', t: 'Rename session', g: 'Agents', kw: 'title name agent', run: () => renameSession(), why: () => current() ? '' : 'No session is shown to rename' },
-  { id: 'copy-debug-info', t: 'Copy session debug info', g: 'Agents', kw: 'bug report diagnostics ids paths transcript', run: () => copyDebugInfo(), why: () => current() ? '' : 'No session is shown' },
+  { id: 'rename-session', t: 'Rename session', g: 'Agents', kw: 'title name agent', run: () => renameSession(), why: () => current() ? '' : 'No session is shown to rename.' },
+  { id: 'copy-debug-info', t: 'Copy session debug info', g: 'Agents', kw: 'bug report diagnostics ids paths transcript', run: () => copyDebugInfo(), why: () => S.offline ? "chasmd isn't connected; it knows the session's details." : current() ? '' : 'No session is shown.' },
   { id: 'search', t: 'Search past sessions', g: 'Agents', kw: 'history resume continue transcript', run: () => document.querySelector('[data-act="hist"]').click() },
-  { id: 'stop-process', t: 'Stop process…', g: 'App', kw: 'kill job server port memory cpu', run: () => palSub('stop'), keep: true, why: () => palJobs().length ? '' : 'Nothing is running' },
-  { id: 'open-port', t: 'Open port…', g: 'App', kw: 'browser localhost server url', run: () => palSub('open'), keep: true, why: () => palJobs().some(j => j.ports.length) ? '' : 'No port is open' },
+  { id: 'stop-process', t: 'Stop process…', g: 'App', kw: 'kill job server port memory cpu', run: () => palSub('stop'), keep: true, why: () => S.offline ? "chasmd isn't connected; nothing can be stopped now." : palJobs().length ? '' : 'Nothing chasm can stop is running.' },
+  { id: 'open-port', t: 'Open port…', g: 'App', kw: 'browser localhost server url', run: () => palSub('open'), keep: true, why: () => palJobs().some(j => j.ports.length) ? '' : 'Nothing listens on a port.' },
   { id: 'show-processes', t: 'Show processes', g: 'App', kw: 'memory cpu resources', run: () => openProcs() },
   { id: 'find', t: 'Find in session', g: 'Agents', kw: 'search transcript text', run: openFind, why: () => current() ? '' : 'No session is open' },
   { id: 'next-line', t: 'Next sidebar line', g: 'Worktrees', kw: 'down agent worktree', run: () => stepRow(1) },
   { id: 'prev-line', t: 'Previous sidebar line', g: 'Worktrees', kw: 'up agent worktree', run: () => stepRow(-1) },
-  { id: 'new-worktree', t: 'New worktree', g: 'Worktrees', kw: 'branch create', run: () => openLauncher(null, true), why: () => curWt() && noGit(curWt()) ? npNoWt(curWt()) : '' },
+  { id: 'new-worktree', t: 'New worktree', g: 'Worktrees', kw: 'branch create', run: () => openLauncher(null, true), why: () => !curWt() && !PROJECTS.some(p => p.id === curProj()) ? 'No project to create a worktree in.' : curWt() && noGit(curWt()) ? npNoWt(curWt()) : '' },
   { id: 'set-up-git', t: 'Set up git in this folder', g: 'Worktrees', kw: 'init repository create', run: () => npSetUpGit(projOf(curWt())), why: () => { const w = curWt(); return !w || !noGit(w) ? 'This project is a git repository already' : projOf(w).home ? 'Home stays a plain folder: Chasm never sets up git there' : ''; } },
-  { id: 'remove-worktree', t: 'Remove worktree…', g: 'Worktrees', kw: 'delete branch', run: () => openRemove(curWt().id), why: () => { const w = curWt(); return !w ? 'No worktree is selected to remove' : w.main ? 'The main worktree can\'t be removed' : w.deleted ? 'This worktree was removed' : ''; } },
+  { id: 'remove-worktree', t: 'Remove worktree…', g: 'Worktrees', kw: 'delete branch', run: () => openRemove(curWt().id), why: () => { const w = curWt(); return !w ? 'No worktree is selected to remove.' : w.main ? 'The main worktree can\'t be removed.' : w.deleted ? 'The selected worktree is no longer listed.' : ''; } },
   { id: 'clean-up-worktrees', t: 'Clean up worktrees…', g: 'Worktrees', kw: 'remove stale merged prune disk space delete', run: () => openClean() },
   { id: 'recently-removed', t: 'Recently removed…', g: 'Worktrees', kw: 'restore deleted worktree snapshot undo', run: () => openRemoved() },
-  { id: 'open-in-editor', t: () => curWt() && noGit(curWt()) ? 'Open folder in editor' : 'Open worktree in editor', g: 'Worktrees', kw: 'zed code vscode', run: () => toast('Opens in your editor', pathOf(curWt())), why: whyWt },
-  { id: 'toggle-changes', t: () => CH.open ? 'Hide changes' : 'Show changes', g: 'View', kw: 'diff review files', run: () => chgToggle(), why: whyWt },
-  { id: 'maximise-changes', t: () => CH.max ? 'Put changes beside the tabs' : 'Maximise changes', g: 'View', kw: 'diff review full', run: () => chgMax(), why: whyWt },
-  { id: 'toggle-focus', t: () => focused() ? 'Show all projects' : 'Focus on this project', g: 'View', kw: 'sidebar filter', run: () => setFocus(!focused()) },
-  { id: 'popup files', t: 'Files', g: 'Popups', kw: 'picker tmux-file-picker fzf', run: popPick, why: whyWt },
+  { id: 'open-in-editor', t: () => curWt() && noGit(curWt()) ? 'Open folder in editor' : 'Open worktree in editor', g: 'Worktrees', kw: 'zed code vscode', run: () => toast('Opens in your editor', pathOf(curWt())), why: () => curWt() ? '' : 'No worktree is selected to open.' },
+  { id: 'toggle-changes', t: () => CH.open ? 'Hide changes' : 'Show changes', g: 'View', kw: 'diff review files', run: () => chgToggle() },
+  { id: 'maximise-changes', t: () => CH.max ? 'Put changes beside the tabs' : 'Maximise changes', g: 'View', kw: 'diff review full', run: () => chgMax() },
+  { id: 'toggle-focus', t: () => focused() ? 'Show all projects' : 'Focus on this project', g: 'View', kw: 'sidebar filter', run: () => setFocus(!focused()), why: () => focused() || PROJECTS.some(p => p.id === curProj()) ? '' : 'No project is in view to focus on.' },
+  { id: 'popup files', t: 'Files', g: 'Popups', kw: 'picker tmux-file-picker fzf', run: popPick, why: () => curWt() ? '' : 'A popup opens in a worktree, and this selection has none.' },
   { id: 'automations', t: 'Automations', g: 'App', kw: 'schedule scheduled cron runs jobs unattended', run: openAutos },
-  { id: 'switch-profile', t: 'Switch profile…', g: 'App', kw: 'work hobby account', run: openProfMenu },
+  { id: 'switch-profile', t: 'Switch profile…', g: 'App', kw: 'work hobby account', run: openProfMenu, hide: () => !multi() },
   { id: 'open-config', t: 'Open config file', g: 'App', kw: 'settings keys keybindings rebind yaml preferences', run: () => toast('Opens config.yaml in your editor', '~/.config/chasm/config.yaml') },
 ];
+// While chasmd is away, every command that changes the layout or an agent waits for it; the app's own (the changes
+// panel, focus, processes, ports, the editor, the config file, popups) and the prototype's extras don't.
+const CHASMD_AWAY = "chasmd isn't connected; the layout can't change now.";
+const OWN = ['toggle-popup', 'popup files', 'switch-profile', 'toggle-focus', 'toggle-changes', 'maximise-changes', 'show-processes', 'open-port', 'stop-process', 'copy-debug-info', 'open-in-editor', 'open-config', 'find', 'automations', 'recently-removed', 'set-up-git', 'search', 'next-line', 'prev-line'];
+CMDS.forEach(c => { if (OWN.includes(c.id)) return; const w = c.why; c.why = () => S.offline ? CHASMD_AWAY : w ? w() : ''; });
 const palTitle = c => typeof c.t === 'function' ? c.t() : c.t;
 // Stop process… and Open port… open a second list in the palette: the profile's jobs, or their ports
 const palJobs = () => jobs().filter(j => !['runtime', 'shell'].includes(j.role) && projOf(WORKTREES.find(w => w.id === j.wt)).profile === S.profile);
@@ -249,7 +254,7 @@ function palRow(c, j, m, grouped) {
   const why = c.why ? c.why() : '', title = palTitle(c);
   let t = esc(title);
   if (m && m.hl.length) { let out = '', at = 0; for (const [i, n] of [...m.hl].sort((a, b) => a[0] - b[0])) { out += esc(title.slice(at, i)) + `<b>${esc(title.slice(i, i + n))}</b>`; at = i + n; } t = out + esc(title.slice(at)); }
-  return `<div class="prow ${j === PAL.i ? 'sel' : ''} ${why ? 'dis' : ''}" data-pal="${j}"><span class="pt">${t}</span>${grouped ? '' : `<span class="pg">${c.g}</span>`}${why ? `<span class="why">${esc(why)}</span>` : c.info ? `<span class="pk info">${esc(c.info)}</span>` : `<span class="pk">${palKeys(c)}</span>`}</div>`;
+  return `<div class="prow ${j === PAL.i ? 'sel' : ''} ${why ? 'dis' : ''}" data-pal="${j}"><span class="pt">${t}</span>${grouped ? '' : `<span class="pg">${c.g}</span>`}${why ? `<span class="why">${esc(/[.!?]$/.test(why) ? why : why + '.')}</span>` : c.info ? `<span class="pk info">${esc(c.info)}</span>` : `<span class="pk">${palKeys(c)}</span>`}</div>`;
 }
 function renderPal() {
   const q = $('palQ').value.trim(), why = c => !!(c.why && c.why());
@@ -260,12 +265,12 @@ function renderPal() {
     h = hits.length ? `<div class="sec">${PAL.sub === 'stop' ? 'Stop which process?' : 'Open which port?'}</div>` + hits.map((x, j) => palRow(x.c, j, x.m, true)).join('') : '';
   } else if (!q) {
     const rec = PAL.recent.map(id => CMDS.find(c => c.id === id)).filter(Boolean);
-    PAL.rows = [...rec, ...PAL_GROUPS.flatMap(g => CMDS.filter(c => c.g === g && !rec.includes(c)).sort((a, b) => why(a) - why(b)))];
+    PAL.rows = [...rec, ...PAL_GROUPS.flatMap(g => CMDS.filter(c => c.g === g && !rec.includes(c) && !(c.hide && c.hide())).sort((a, b) => why(a) - why(b)))];
     let j = 0;
     if (rec.length) h += '<div class="sec">Recent</div>' + rec.map(c => palRow(c, j++, null, false)).join('');
     for (const g of PAL_GROUPS) { const cs = PAL.rows.slice(j).filter(c => c.g === g); if (!cs.length) continue; h += `<div class="sec">${g}</div>` + cs.map(c => palRow(c, j++, null, true)).join(''); }
   } else {
-    const hits = CMDS.map((c, n) => ({ c, n, m: palMatch(c, q) })).filter(x => x.m).sort((a, b) => why(a.c) - why(b.c) || b.m.score - a.m.score || a.n - b.n);
+    const hits = CMDS.map((c, n) => ({ c, n, m: palMatch(c, q) })).filter(x => x.m && !(x.c.hide && x.c.hide())).sort((a, b) => why(a.c) - why(b.c) || b.m.score - a.m.score || a.n - b.n);
     PAL.rows = hits.map(x => x.c); h = hits.map((x, j) => palRow(x.c, j, x.m, false)).join('');
   }
   PAL.i = Math.max(0, Math.min(PAL.i, PAL.rows.length - 1));
