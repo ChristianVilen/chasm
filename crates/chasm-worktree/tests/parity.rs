@@ -35,6 +35,9 @@ use chasm_catalog::{Catalog, Project, Tools};
 use chasm_worktree::pr::{self, PrPlan};
 use chasm_worktree::{CreatePlan, CreateRequest, StepCtx, create, inspect, remove};
 
+mod support;
+use support::{link_script, on_path, real_git};
+
 /// Logs a hook call, one NUL-terminated `key=value` field at a time, and
 /// fails it if the command says `FAIL_HOOK`. Any call is recorded, so a
 /// hook missing its environment shows as a difference, never runs.
@@ -72,19 +75,25 @@ printf '%s\n' "$*" >> "$(dirname "$0")/../tmux.log"
 exit 1
 "#;
 
+/// git with chasm's and workmux's own configuration only, fetching and
+/// pushing to the test's forge (`CHASM_PARITY_FORGE`) in place of GitHub.
+/// Only those commands rewrite: everything else reads the GitHub remote
+/// URL as it is. `CHASM_PARITY_GIT` is the real git.
+const GIT: &str = r#"#!/bin/sh
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+case " $* " in *" fetch "*|*" push "*|*" ls-remote "*)
+  exec "$CHASM_PARITY_GIT" -c "url.file://$CHASM_PARITY_FORGE/.insteadOf=https://github.com/" \
+    -c "url.file://$CHASM_PARITY_FORGE/.insteadOf=git@github.com:" "$@" ;;
+esac
+exec "$CHASM_PARITY_GIT" "$@"
+"#;
+
 /// The scrubbed global config's hook shell, replaced by a recorder.
 const REAL_HOOK_SHELL: &str = "/home/user/.local/bin/workmux-hook-bash";
 
 fn fixture(name: &str) -> String {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     fs::read_to_string(dir.join(name)).unwrap()
-}
-
-/// A program on the test's own `PATH`.
-fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(name))
-        .find(|p| p.is_file())
 }
 
 /// The workmux to compare with; with `CHASM_PARITY_REQUIRE_WORKMUX` set,
@@ -97,11 +106,6 @@ fn workmux() -> Option<&'static Path> {
         "CHASM_PARITY_REQUIRE_WORKMUX is set and workmux isn't on PATH"
     );
     found
-}
-
-fn executable(path: &Path, text: &str) {
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// What a case creates.
@@ -231,24 +235,12 @@ impl Side {
         }
         let bin = root.join("bin");
         for shell in ["global-shell", "project-shell", "bash"] {
-            executable(&bin.join(shell), RECORDER);
+            link_script(&bin.join(shell), RECORDER);
         }
-        executable(&bin.join("gh"), GH);
-        executable(&bin.join("tmux"), TMUX);
-        let real_git = on_path("git").expect("git on PATH");
+        link_script(&bin.join("gh"), GH);
+        link_script(&bin.join("tmux"), TMUX);
+        link_script(&bin.join("git"), GIT);
         let forge = root.join("forge");
-        executable(
-            &bin.join("git"),
-            &format!(
-                "#!/bin/sh\nexport GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null\n\
-                 case \" $* \" in *\" fetch \"*|*\" push \"*|*\" ls-remote \"*) \
-                 exec '{git}' -c 'url.file://{forge}/.insteadOf=https://github.com/' \
-                 -c 'url.file://{forge}/.insteadOf=git@github.com:' \"$@\" ;; esac\n\
-                 exec '{git}' \"$@\"\n",
-                git = real_git.display(),
-                forge = forge.display(),
-            ),
-        );
         let mut path = OsString::from(&bin);
         path.push(":/usr/bin:/bin");
         let at = |sub: &str| OsString::from(root.join(sub));
@@ -263,6 +255,8 @@ impl Side {
             ("TMPDIR".into(), at("tmp")),
             ("TMUX_TMPDIR".into(), at("tmux")),
             ("RECORD".into(), at("record")),
+            ("CHASM_PARITY_GIT".into(), real_git().into()),
+            ("CHASM_PARITY_FORGE".into(), forge.into()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
             ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
             ("GIT_TERMINAL_PROMPT".into(), "0".into()),

@@ -18,6 +18,9 @@ use chasm_worktree::remove::{self, BranchOutcome, RemoveError};
 use chasm_worktree::snapshot::{self, EXPIRY_MS};
 use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, create};
 
+mod support;
+use support::{link_script, real_git};
+
 /// Records its call, then runs the command with sh.
 const RECORDER: &str = r#"#!/bin/sh
 cmd="$2"
@@ -47,9 +50,9 @@ impl Sandbox {
         for sub in ["bin", "home", "xdg"] {
             fs::create_dir_all(base.join(sub)).unwrap();
         }
-        let recorder = base.join("bin/recorder");
-        fs::write(&recorder, RECORDER).unwrap();
-        fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
+        link_script(&base.join("bin/recorder"), RECORDER);
+        // Ahead of /usr/bin, whose git on macOS is a slower stand-in.
+        std::os::unix::fs::symlink(real_git(), base.join("bin/git")).unwrap();
         let mut path = OsString::from(base.join("bin"));
         path.push(":/usr/bin:/bin");
         let env: Vec<(OsString, OsString)> = vec![
