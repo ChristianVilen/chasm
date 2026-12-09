@@ -68,7 +68,7 @@ document.addEventListener('click', e => {
     qresume: () => { s.qpaused = false; if (!busy(s) && s.queue.length) { s.msgs.push(s.queue.shift()); reply(s, FOLLOW, genericSteps()); } render(); },
     term: () => paneSplit('row', 'chat'),
     undo, apCancel: () => answerProfile(null), rmCancel: () => { S.rm = null; $('rmdlg').classList.remove('on'); },
-    rmOk: () => { const r = S.rm, br = $('rmBr').checked; S.rm = null; $('rmdlg').classList.remove('on'); removeWt(r.wid, br); },
+    rmOk: () => { S.rm.br = $('rmBr').checked; rmRun(S.rm); }, rmAgain: () => openRemove(S.rm.wid),
     hbMenu: () => openMenu('hbeats', s.id, t),
     wakeCancel: () => wakeCancel(s, t.dataset.v),
     takeover: () => { s.unatt.taken = true; render(); toast(`You took over ${s.auto.name}`, `chasm leaves requests to you ${busy(s) || s.state === 'approval' ? 'until this turn ends' : 'through your next turn'}`); },

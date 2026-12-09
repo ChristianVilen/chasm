@@ -36,6 +36,7 @@ function renderRemove() {
   const treeRows = trees.map(j => `<div class="lr pg"><span class="k m">▶</span><span class="p">${esc(j.cmd)}</span><span class="r">${j.tree.length > 1 ? `${j.tree.length} processes · ` : ''}${origin[j.role]}${j.ports.length ? ' · :' + j.ports.map(x => x.port).join(', :') : ''}</span><button class="btn sm" data-rmstop="${j.pid}">${j.tree.length > 1 ? 'Stop these' : 'Stop'}</button></div>`
     + (j.tree.length > 1 ? j.tree.map(p => `<div class="lr sub"><span class="k"></span><span class="p">${esc(p.cmd)}</span><span class="r mono">${p.pid}</span></div>`).join('') : '')).join('');
   const links = linksOf(w);
+  if (r.run) { $('rmBody').innerHTML = `<h2>Remove worktree <span class="mono">${esc(w.name)}</span>?</h2><div class="d">The worktree directory is deleted. ${r.br ? 'The branch is deleted too.' : 'The branch is kept.'}</div>` + rmRunHtml(r); return; }
   $('rmBody').innerHTML = `<h2>Remove worktree <span class="mono">${esc(w.name)}</span>?</h2><div class="d">The worktree directory is deleted. ${r.br ? 'The branch is deleted too.' : 'The branch is kept.'} Its changes and commits are kept for 30 days in Recently removed${c('!') ? '; ignored files aren\'t' : ''}.</div>`
     + (r.checking ? '<div class="checking"><span class="st running"></span>Checking for work that exists only here…</div>'
       : (risky ? `<div class="loss"><div class="lh">${mi(MI.warn, 13)}${parts.join(' · ')}</div>${L0.files.map(f => `<div class="lr"><span class="k ${kc[f[0]]}">${f[0]}</span><span class="p">${esc(f[1])}</span><span class="r">${f[2]}</span></div>`).join('')}${own.length ? `<div class="lr"><span class="k">↑</span><span class="p">${plural(own.length, 'commit')} ${L0.not ? 'not in ' + L0.not : 'not on any other branch or remote'}</span><span class="r mono">${own.join(', ')}</span></div>` : ''}</div>`
@@ -50,3 +51,29 @@ function renderRemove() {
 }
 // Stop these: one process tree, by its process group, from the sheet
 $('rmdlg').addEventListener('click', e => { const t = e.target.closest('[data-rmstop]'); if (!t) return; stopJob(+t.dataset.rmstop); render(); renderRemove(); });
+// Removing runs chasmd's steps in turn, and the sheet stays open on the step it is at: Close leaves it running. A
+// project's pre_remove hook is a step of its own, named by its command's first line. When a step fails the sheet
+// says which kind failed, why, and the step's output, with Check again to start over.
+const RM_HOOK = { billing: 'mbx cache release' };
+const rmSteps = (w, br) => ['Stop agents and terminals', 'Check for changes', 'Snapshot', ...(RM_HOOK[w.project] ? [RM_HOOK[w.project]] : []), 'Check again', 'Remove worktree', ...(br ? ['Delete branch'] : [])];
+function rmRun(r) {
+  const w = WORKTREES.find(x => x.id === r.wid);
+  r.run = { steps: rmSteps(w, r.br), i: 0 }; renderRemove();
+  const tick = () => {
+    const R = r.run; if (!R || R.fail) return;
+    if (R.steps[R.i] === RM_HOOK[w.project] && CL_FAIL[w.id] && CL_FAIL[w.id][0] === 'hook') {
+      R.fail = { what: 'A pre-remove hook failed', msg: 'pre_remove exited with status 1', out: `$ ${RM_HOOK[w.project]}\nmbx: cache lock held by another build (pid 51022)\nmbx: retry once that build finishes` };
+      if (S.rm === r) renderRemove(); else toast(`Couldn't remove ${w.name}`, R.fail.what); return;
+    }
+    if (++R.i < R.steps.length) { if (S.rm === r) renderRemove(); return setTimeout(tick, 550); }
+    if (S.rm === r) { S.rm = null; $('rmdlg').classList.remove('on'); }
+    removeWt(w.id, r.br);
+  };
+  setTimeout(tick, 550);
+}
+function rmRunHtml(r) {
+  const R = r.run, f = R.fail;
+  const body = f ? `<div class="d fail">${esc(f.what)}</div><div class="d">${esc(f.msg)}</div>${f.out ? `<pre class="rmlog">${esc(f.out)}</pre>` : ''}`
+    : `<div class="checking"><span class="st running"></span>${R.i < R.steps.length ? `Step ${R.i + 1} of ${R.steps.length}: ${esc(R.steps[R.i])}` : 'Finishing…'}</div>`;
+  return body + `<div class="mfoot"><button class="btn quiet" data-act="rmCancel">${f ? 'Cancel' : 'Close'}<kbd>esc</kbd></button>${f ? '<button class="btn" data-act="rmAgain">Check again</button>' : ''}</div>`;
+}
