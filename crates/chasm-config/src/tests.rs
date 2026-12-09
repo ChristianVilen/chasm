@@ -360,7 +360,7 @@ fn a_default_mode_is_one_of_its_harness_s_modes() {
 fn agent_presets_are_checked_against_their_harness() {
     let parsed = parse(
         "agents:\n  presets:\n    fast: { model: opus, effort: low }\n    \
-         rev: { harness: codex }\n    bad: { harness: pi, effort: high }\n    \
+         rev: { harness: codex }\n    bad: { harness: agy, effort: max }\n    \
          odd: { model: nope }\n    \"a b\": {}\n",
     );
     let presets = &parsed.config.as_ref().unwrap().agents.presets;
