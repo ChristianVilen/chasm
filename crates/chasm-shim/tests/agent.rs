@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use chasm_claude_rpc::scenario;
 use chasm_core::channel::{Channel, ChannelPaths};
-use chasm_run::procs;
+use chasm_run::sample;
 use chasm_run::session_dir::{
     self, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT_IDX,
     SHIM_LOG, SPOOL_BROKEN, SessionLock, SpoolBroken,
@@ -340,7 +340,7 @@ fn has_line(bytes: &[u8], prefix: &[u8]) -> bool {
 }
 
 fn alive(pid: i32) -> bool {
-    procs::proc_info(pid).is_some_and(|p| !p.zombie)
+    sample::proc(pid).is_some_and(|p| !p.zombie)
 }
 
 fn wait_until(what: &str, cond: impl Fn() -> bool) {
@@ -736,9 +736,9 @@ exec /bin/sleep 600"#;
     let (leftover, groupmate) = (read_pid("leftover"), read_pid("groupmate"));
     let child = s.child();
     wait_until("the leftover's own group", || {
-        procs::proc_info(leftover).is_some_and(|p| p.pgid == leftover)
+        sample::proc(leftover).is_some_and(|p| p.pgid == leftover)
     });
-    assert_eq!(procs::proc_info(groupmate).unwrap().pgid, child.pgid);
+    assert_eq!(sample::proc(groupmate).unwrap().pgid, child.pgid);
 
     let (mut c, _) = s.connect(Role::Controller, 1);
     c.send(&Request::Signal { sig: libc::SIGTERM });
@@ -1002,7 +1002,7 @@ fn exec_failure_leaves_no_child_record() {
 
 /// The resident memory of process `pid`, in bytes.
 fn resident(pid: i32) -> u64 {
-    chasm_run::sample::resident(pid).unwrap_or_else(|| panic!("resident size of {pid}"))
+    sample::resident(pid).unwrap_or_else(|| panic!("resident size of {pid}"))
 }
 
 // A controller that stops reading doesn't hold up the child's output. Once

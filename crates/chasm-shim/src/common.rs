@@ -25,6 +25,7 @@ use chasm_shim_protocol::{
 };
 
 use chasm_run::procs;
+use chasm_run::sample;
 use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, INTENT, Intent, SHIM_LOG, SessionLock,
 };
@@ -194,7 +195,7 @@ pub(crate) fn spawn_recorded(
 
 /// Writes `child.json` for the held child `pid`.
 fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<ChildInfo, String> {
-    let proc = procs::proc_info(pid).ok_or_else(|| format!("cannot inspect the child {pid}"))?;
+    let proc = sample::proc(pid).ok_or_else(|| format!("cannot inspect the child {pid}"))?;
     let info = ChildInfo {
         pid,
         pgid: pid,
@@ -425,7 +426,7 @@ pub(crate) fn terminate_leftovers(info: &ChildInfo, session: i32) {
 /// [`terminate_leftovers`], and the `strays` the child left outside its
 /// session, then SIGKILLs what is still left after [`LEFTOVER_GRACE`]: an
 /// agent's background tasks end with it, even ones that ignore SIGTERM.
-pub(crate) fn end_leftovers(info: &ChildInfo, session: i32, strays: &[procs::ProcInfo]) {
+pub(crate) fn end_leftovers(info: &ChildInfo, session: i32, strays: &[sample::Proc]) {
     let left = |sig| {
         procs::signal_leftovers(
             &info.run_token,

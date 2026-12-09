@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use chasm_model::{ActionId, RunSeq, RunState, SessionId, TaskId, TaskKind, TaskStatus};
 use chasm_protocol::{ActResult, Action, JobOwner, JobRole, Rejection};
 use chasm_run::procs;
+use chasm_run::sample;
 use rusqlite::{Connection, params};
 
 use crate::Shared;
@@ -166,7 +167,7 @@ fn terminate(shared: &Shared, t: &Target, members: &[(i32, u64)]) -> Result<(), 
         })
         .collect();
     let stray = t.owner == (JobOwner::Stray {});
-    let spare = |p: &procs::ProcInfo| {
+    let spare = |p: &sample::Proc| {
         t.protected.contains(&p.pid)
             || crate::removal::is_tmux(p.pid)
             // chasm's own, which a command an agent started inherits.
@@ -175,7 +176,7 @@ fn terminate(shared: &Shared, t: &Target, members: &[(i32, u64)]) -> Result<(), 
     let (found, left) = procs::stop_trees(&roots, spare, procs::STOP_GRACE)
         .map_err(|e| internal(format!("cannot list processes: {e}")))?;
     let alive = |&(pid, start_us): &(i32, u64)| {
-        procs::proc_info(pid).is_some_and(|p| p.start_us == start_us && !p.zombie)
+        sample::proc(pid).is_some_and(|p| p.start_us == start_us && !p.zombie)
     };
     if found.is_empty() && members.iter().any(alive) {
         return Err(Rejection::Unsupported {});
@@ -196,7 +197,7 @@ fn terminate(shared: &Shared, t: &Target, members: &[(i32, u64)]) -> Result<(), 
 /// them all to end.
 fn wait_gone(members: &[(i32, u64)], grace: Duration) -> Vec<(i32, u64)> {
     let alive = |&(pid, start_us): &(i32, u64)| {
-        procs::proc_info(pid).is_some_and(|p| p.start_us == start_us && !p.zombie)
+        sample::proc(pid).is_some_and(|p| p.start_us == start_us && !p.zombie)
     };
     let deadline = Instant::now() + grace;
     loop {

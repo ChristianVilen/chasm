@@ -21,8 +21,9 @@ use chasm_daemon::Daemon;
 use chasm_daemon::ctl::{self, Phase, RunStatus, Status};
 use chasm_daemon::db;
 use chasm_daemon::outbox::{self, IntentId};
-use chasm_run::procs::{self, ChannelGuard};
+use chasm_run::procs::ChannelGuard;
 use chasm_run::run_dir;
+use chasm_run::sample;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent};
 use chasm_shim_protocol::{Event, Features, PROTOCOL, Request, Role, ShimKind, read_msg, write_msg};
 use rusqlite::Connection;
@@ -53,7 +54,7 @@ pub fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
 
 /// Whether `pid` is a live, non-zombie process.
 pub fn alive(pid: i32) -> bool {
-    procs::proc_info(pid).is_some_and(|p| !p.zombie)
+    sample::proc(pid).is_some_and(|p| !p.zombie)
 }
 
 /// Whether the shim at `socket` answers a viewer's `Hello`. A shim serves

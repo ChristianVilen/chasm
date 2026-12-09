@@ -21,18 +21,7 @@ use std::time::{Duration, Instant};
 use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
 
 use crate::os;
-
-/// A process as the kernel describes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProcInfo {
-    pub pid: i32,
-    pub ppid: i32,
-    pub uid: u32,
-    pub pgid: i32,
-    /// Start time in microseconds since the Unix epoch.
-    pub start_us: u64,
-    pub zombie: bool,
-}
+use crate::sample::{self, Proc};
 
 /// An ID that changes on every boot.
 pub fn boot_session_uuid() -> io::Result<String> {
@@ -44,25 +33,13 @@ pub fn boot_time_us() -> Option<u64> {
     os::boot_time_us()
 }
 
-/// Information about `pid`, or `None` if it doesn't exist or can't be read.
-pub fn proc_info(pid: i32) -> Option<ProcInfo> {
-    os::proc(pid).map(|p| ProcInfo {
-        pid,
-        ppid: p.ppid,
-        uid: p.uid,
-        pgid: p.pgid,
-        start_us: p.start_us,
-        zombie: p.zombie,
-    })
-}
-
 /// The live descendants of `root`, children before their own: what an
 /// agent started, wherever it put them, before they outlive it and are
 /// handed to `launchd`.
 ///
 /// A `root` of 1 or less is refused: every process descends from
 /// `launchd`, and 0 and negative pids name groups, not processes.
-pub fn descendants(root: i32) -> io::Result<Vec<ProcInfo>> {
+pub fn descendants(root: i32) -> io::Result<Vec<Proc>> {
     if root <= 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -71,11 +48,7 @@ pub fn descendants(root: i32) -> io::Result<Vec<ProcInfo>> {
     }
     // Zombies stay in the walk: a live process may hang below one its
     // parent hasn't reaped.
-    let procs: Vec<ProcInfo> = os::all_pids()?
-        .into_iter()
-        .filter(|&pid| pid > 1)
-        .filter_map(proc_info)
-        .collect();
+    let procs: Vec<Proc> = sample::processes()?;
     let mut seen = vec![root];
     let mut found = Vec::new();
     let mut parents = vec![root];
@@ -85,7 +58,7 @@ pub fn descendants(root: i32) -> io::Result<Vec<ProcInfo>> {
                 seen.push(p.pid);
                 parents.push(p.pid);
                 if !p.zombie {
-                    found.push(*p);
+                    found.push(p.clone());
                 }
             }
         }
@@ -100,11 +73,11 @@ pub fn descendants(root: i32) -> io::Result<Vec<ProcInfo>> {
 /// The process is checked by its start time just before the signal, as
 /// [`signal_leftovers`] checks its own: a pid reused in between is the
 /// one race left.
-pub fn signal_stray(stray: &ProcInfo, sig: i32) -> bool {
+pub fn signal_stray(stray: &Proc, sig: i32) -> bool {
     if stray.pid <= 1 {
         return false;
     }
-    let Some(now) = proc_info(stray.pid)
+    let Some(now) = sample::proc(stray.pid)
         .filter(|p| p.start_us == stray.start_us && p.uid == stray.uid && !p.zombie)
     else {
         return false;
@@ -143,17 +116,16 @@ pub struct Stop {
 /// and of the processes still there after all.
 pub fn stop_trees(
     roots: &[Stop],
-    spare: impl Fn(&ProcInfo) -> bool,
+    spare: impl Fn(&Proc) -> bool,
     grace: Duration,
 ) -> io::Result<(Vec<i32>, Vec<i32>)> {
     // SAFETY: no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let same = |p: &ProcInfo| {
-        proc_info(p.pid).is_some_and(|now| now.start_us == p.start_us && !now.zombie)
-    };
+    let same =
+        |p: &Proc| sample::proc(p.pid).is_some_and(|now| now.start_us == p.start_us && !now.zombie);
     let table = user_table(uid)?;
     let mut found = Vec::new();
-    let mut members: Vec<(ProcInfo, i32)> = Vec::new();
+    let mut members: Vec<(Proc, i32)> = Vec::new();
     for root in roots {
         let Some(info) = table
             .iter()
@@ -182,9 +154,9 @@ pub fn stop_trees(
     }
     // What those left started since.
     let table = user_table(uid)?;
-    let left: Vec<ProcInfo> = members
+    let left: Vec<Proc> = members
         .iter()
-        .map(|(p, _)| *p)
+        .map(|(p, _)| p.clone())
         .filter(|p| same(p))
         .collect();
     let mut doomed = left.clone();
@@ -207,23 +179,17 @@ pub fn stop_trees(
 }
 
 /// This user's processes.
-fn user_table(uid: u32) -> io::Result<Vec<ProcInfo>> {
-    Ok(os::all_pids()?
+fn user_table(uid: u32) -> io::Result<Vec<Proc>> {
+    Ok(sample::processes()?
         .into_iter()
-        .filter(|&pid| pid > 1)
-        .filter_map(proc_info)
         .filter(|p| p.uid == uid)
         .collect())
 }
 
 /// `root` and its live descendants in `table`, leaving out those `spare`
 /// holds for and everything below them.
-fn subtree(
-    table: &[ProcInfo],
-    root: &ProcInfo,
-    spare: &impl Fn(&ProcInfo) -> bool,
-) -> Vec<ProcInfo> {
-    let mut tree = vec![*root];
+fn subtree(table: &[Proc], root: &Proc, spare: &impl Fn(&Proc) -> bool) -> Vec<Proc> {
+    let mut tree = vec![root.clone()];
     let mut parents = vec![root.pid];
     while let Some(parent) = parents.pop() {
         for p in table.iter().filter(|p| p.ppid == parent) {
@@ -231,7 +197,7 @@ fn subtree(
                 continue;
             }
             parents.push(p.pid);
-            tree.push(*p);
+            tree.push(p.clone());
         }
     }
     tree.retain(|p| !p.zombie);
@@ -261,7 +227,7 @@ pub fn of_channel(paths: &ChannelPaths, pid: i32) -> bool {
         {
             return true;
         }
-        let Some(info) = proc_info(pid) else {
+        let Some(info) = sample::proc(pid) else {
             return false;
         };
         pid = info.ppid;
@@ -345,7 +311,9 @@ pub fn signal_leftovers(
         if pid <= 1 || pid == me {
             continue;
         }
-        let Some(info) = proc_info(pid) else { continue };
+        let Some(info) = sample::proc(pid) else {
+            continue;
+        };
         if info.uid != uid || info.zombie || info.start_us < not_before_us {
             continue;
         }
@@ -356,7 +324,7 @@ pub fn signal_leftovers(
                     .read(pid)
                     .is_some_and(|(_, env)| env.contains(&entry.as_bytes())));
         if ours
-            && proc_info(pid).is_some_and(|again| again.start_us == info.start_us)
+            && sample::proc(pid).is_some_and(|again| again.start_us == info.start_us)
             // SAFETY: no preconditions.
             && unsafe { libc::kill(pid, sig) } == 0
         {
@@ -377,7 +345,7 @@ pub fn run_members(child: &crate::session_dir::ChildInfo) -> io::Result<Vec<i32>
     }
     // Without its start time, a pid may name another process by now.
     let alive = child.start_us != 0
-        && proc_info(child.pid).is_some_and(|p| !p.zombie && p.start_us == child.start_us);
+        && sample::proc(child.pid).is_some_and(|p| !p.zombie && p.start_us == child.start_us);
     let mut pids = Vec::new();
     let mut session = None;
     if alive {
@@ -417,7 +385,7 @@ pub fn signal_group_with(child: &crate::session_dir::ChildInfo, sig: i32) -> boo
     }
     // SAFETY: no preconditions.
     let uid = unsafe { libc::geteuid() };
-    proc_info(child.pid).is_some_and(|p| {
+    sample::proc(child.pid).is_some_and(|p| {
         p.uid == uid && !p.zombie && p.pgid == child.pgid && p.start_us == child.start_us
     })
         // SAFETY: no preconditions.
@@ -435,13 +403,13 @@ pub fn signal_group_with(child: &crate::session_dir::ChildInfo, sig: i32) -> boo
 /// `not_before_us` or later are read for marks of the channel: reading
 /// one is most of what a scan costs, and on macOS under load a scan of
 /// every process takes a fifth of a second.
-pub fn channel_processes(paths: &ChannelPaths, not_before_us: u64) -> io::Result<Vec<ProcInfo>> {
+pub fn channel_processes(paths: &ChannelPaths, not_before_us: u64) -> io::Result<Vec<Proc>> {
     // SAFETY: no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let procs: Vec<ProcInfo> = os::all_pids()?
+    let procs: Vec<Proc> = os::all_pids()?
         .into_iter()
         .filter(|&pid| pid > 1)
-        .filter_map(proc_info)
+        .filter_map(sample::proc)
         .filter(|p| p.uid == uid)
         .collect();
     let mut spared = vec![std::process::id() as i32];
@@ -517,7 +485,7 @@ pub fn channel_processes(paths: &ChannelPaths, not_before_us: u64) -> io::Result
 pub fn end_channel(paths: &ChannelPaths, not_before_us: u64, timeout: Duration) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
-        let mut stopped: Vec<ProcInfo> = Vec::new();
+        let mut stopped: Vec<Proc> = Vec::new();
         let mut failed = None;
         loop {
             let found = match channel_processes(paths, not_before_us) {
@@ -527,7 +495,7 @@ pub fn end_channel(paths: &ChannelPaths, not_before_us: u64, timeout: Duration) 
                     break;
                 }
             };
-            let new: Vec<ProcInfo> = found
+            let new: Vec<Proc> = found
                 .into_iter()
                 .filter(|p| {
                     !stopped
@@ -625,9 +593,9 @@ impl Drop for ChannelGuard {
 
 /// Signals `p` with `sig` if it is still the same live process. Signal 0
 /// signals nothing. Whether it was still there.
-fn signal_same(p: &ProcInfo, sig: i32) -> bool {
+fn signal_same(p: &Proc, sig: i32) -> bool {
     p.pid > 1
-        && proc_info(p.pid).is_some_and(|now| now.start_us == p.start_us && !now.zombie)
+        && sample::proc(p.pid).is_some_and(|now| now.start_us == p.start_us && !now.zombie)
         // SAFETY: no preconditions.
         && unsafe { libc::kill(p.pid, sig) } == 0
 }
@@ -668,10 +636,10 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
     }
 
-    fn gone(p: &ProcInfo) -> bool {
+    fn gone(p: &Proc) -> bool {
         (0..100).any(|_| {
             let there =
-                proc_info(p.pid).is_some_and(|now| now.start_us == p.start_us && !now.zombie);
+                sample::proc(p.pid).is_some_and(|now| now.start_us == p.start_us && !now.zombie);
             if there {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -679,10 +647,10 @@ mod tests {
         })
     }
 
-    fn with_child(pid: i32) -> (ProcInfo, ProcInfo) {
+    fn with_child(pid: i32) -> (Proc, Proc) {
         for _ in 0..100 {
             if let Some(kid) = descendants(pid).unwrap().first() {
-                return (proc_info(pid).unwrap(), *kid);
+                return (sample::proc(pid).unwrap(), kid.clone());
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -699,10 +667,13 @@ mod tests {
         };
         let (found, _) = stop_trees(&[stop(root.start_us + 1)], |_| false, STOP_GRACE).unwrap();
         assert!(found.is_empty(), "another start time");
-        let spared = |p: &ProcInfo| p.pid == root.pid;
+        let spared = |p: &Proc| p.pid == root.pid;
         let (found, _) = stop_trees(&[stop(root.start_us)], spared, STOP_GRACE).unwrap();
         assert!(found.is_empty(), "spared");
-        assert!(proc_info(root.pid).is_some_and(|p| !p.zombie), "left alone");
+        assert!(
+            sample::proc(root.pid).is_some_and(|p| !p.zombie),
+            "left alone"
+        );
         let began = Instant::now();
         let (found, left) = stop_trees(
             &[stop(root.start_us)],
@@ -732,11 +703,11 @@ mod tests {
             start_us: root.start_us,
             ask: libc::SIGKILL,
         };
-        let spared = |p: &ProcInfo| p.pid == kid.pid;
+        let spared = |p: &Proc| p.pid == kid.pid;
         let (found, _) = stop_trees(&[stop], spared, STOP_GRACE).unwrap();
         assert_eq!(found, [root.pid]);
         assert!(gone(&root));
-        let kept = proc_info(kid.pid).is_some_and(|p| p.start_us == kid.start_us && !p.zombie);
+        let kept = sample::proc(kid.pid).is_some_and(|p| p.start_us == kid.start_us && !p.zombie);
         // SAFETY: the sleep this test started, checked by start time above.
         unsafe { libc::kill(kid.pid, libc::SIGKILL) };
         assert!(kept, "the spared child runs on");
@@ -744,7 +715,7 @@ mod tests {
 
     #[test]
     fn reads_own_process() {
-        let info = proc_info(std::process::id() as i32).unwrap();
+        let info = sample::proc(std::process::id() as i32).unwrap();
         assert!(!info.zombie && info.start_us > 0);
         // SAFETY: no preconditions.
         assert_eq!(info.uid, unsafe { libc::geteuid() });
@@ -818,14 +789,14 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(shim.wait().unwrap().signal(), Some(libc::SIGKILL));
         let deadline = Instant::now() + Duration::from_secs(30);
-        while proc_info(child).is_some_and(|p| !p.zombie) {
+        while sample::proc(child).is_some_and(|p| !p.zombie) {
             assert!(Instant::now() < deadline, "the child outlived the guard");
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!paths.runtime_dir.exists());
         assert!(channel_processes(&paths, 0).unwrap().is_empty());
         assert!(
-            signal_same(&proc_info(other_pid as i32).unwrap(), 0),
+            signal_same(&sample::proc(other_pid as i32).unwrap(), 0),
             "another process was ended"
         );
     }

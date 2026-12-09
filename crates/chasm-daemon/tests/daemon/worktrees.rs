@@ -1193,7 +1193,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         .filter(|p| {
             p.pid != hook
                 && p.name != "sleep"
-                && chasm_run::procs::proc_info(p.pid).is_some_and(|i| i.ppid != hook)
+                && chasm_run::sample::proc(p.pid).is_some_and(|i| i.ppid != hook)
         })
         .collect();
     assert_eq!(left, [], "the agent and the shell are gone");

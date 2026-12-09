@@ -52,6 +52,7 @@ use crate::common::{
     Service, Startup, close_behind, now_us, refused, signal_group, wait_exited,
 };
 use chasm_run::procs;
+use chasm_run::sample;
 use chasm_run::session_dir::{
     self, ChildInfo, ERR, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT,
     OUT_IDX, RUN_TOKEN_ENV, SPOOL_BROKEN, SpoolBroken,
@@ -244,7 +245,7 @@ struct Shim {
     /// signaled, such as the tool commands agy starts in sessions of
     /// their own: they outlive the child and lose their ancestry with it,
     /// so `finish` ends them by this list.
-    strays: Mutex<Vec<procs::ProcInfo>>,
+    strays: Mutex<Vec<sample::Proc>>,
 }
 
 /// What a queued write counts against [`STDIN_BUDGET`]: its bytes, and

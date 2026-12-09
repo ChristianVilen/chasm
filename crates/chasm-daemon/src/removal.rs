@@ -43,7 +43,7 @@ use chasm_protocol::{
     WorktreeUpstream,
 };
 use chasm_run::session_dir::{self, CHILD, ChildInfo};
-use chasm_run::{procs, run_dir};
+use chasm_run::{procs, run_dir, sample};
 use chasm_worktree::inspect::{Inspection, Upstream};
 use chasm_worktree::merge;
 use chasm_worktree::{FailKind, StepError, Token};
@@ -695,7 +695,7 @@ pub(crate) fn is_tmux(pid: i32) -> bool {
 fn tmux(pid: i32) -> Option<bool> {
     procs::exe_path(pid)
         .filter(|exe| exe.file_name() == Some("tmux".as_ref()))
-        .map(|_| procs::proc_info(pid).is_some_and(|p| p.ppid == 1))
+        .map(|_| sample::proc(pid).is_some_and(|p| p.ppid == 1))
 }
 
 /// How long a tmux server gets to list its panes.
@@ -726,8 +726,8 @@ impl TmuxPanes {
     fn window_in(&mut self, pid: i32, dirs: &[PathBuf]) -> Option<String> {
         // SAFETY: no preconditions.
         let uid = unsafe { libc::geteuid() };
-        let server = procs::proc_info(pid)?.ppid;
-        if tmux(server) != Some(true) || procs::proc_info(server)?.uid != uid {
+        let server = sample::proc(pid)?.ppid;
+        if tmux(server) != Some(true) || sample::proc(server)?.uid != uid {
             return None;
         }
         let panes = self.servers.entry(server).or_insert_with(|| {
@@ -857,7 +857,7 @@ fn stop(shared: &Shared, action: &Action) -> Result<(), chasm_protocol::Rejectio
             ask: if pane { libc::SIGHUP } else { libc::SIGTERM },
         });
     }
-    let spare = |p: &procs::ProcInfo| kept(shared, p.pid);
+    let spare = |p: &sample::Proc| kept(shared, p.pid);
     let (_, left) = procs::stop_trees(&roots, spare, procs::STOP_GRACE)
         .map_err(|e| internal(format!("cannot list processes: {e}")))?;
     match left.as_slice() {
@@ -1034,7 +1034,7 @@ pub(crate) fn settle_and_close(
     // killed once they have ended.
     let doomed: Vec<(i32, u64)> = owners(shared, &inv)
         .into_keys()
-        .filter_map(|pid| procs::proc_info(pid).map(|p| (pid, p.start_us)))
+        .filter_map(|pid| sample::proc(pid).map(|p| (pid, p.start_us)))
         .collect();
     if !settled.is_empty() || !closed.is_empty() {
         on_line(&format!(
@@ -1123,7 +1123,7 @@ fn drain(
         }
         if waiting.is_empty() {
             for &(pid, start_us) in doomed {
-                if procs::proc_info(pid).is_some_and(|p| !p.zombie && p.start_us == start_us) {
+                if sample::proc(pid).is_some_and(|p| !p.zombie && p.start_us == start_us) {
                     // SAFETY: a process of this user, by pid and start time.
                     unsafe { libc::kill(pid, libc::SIGKILL) };
                     waiting.push(format!("process {pid}"));

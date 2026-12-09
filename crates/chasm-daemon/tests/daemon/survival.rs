@@ -50,7 +50,7 @@ use chasm_claude_rpc::scenario;
 use chasm_daemon::ctl::{RunState, Status};
 use chasm_daemon::fold::fold;
 use chasm_daemon::outbox::{self, IntentId};
-use chasm_run::procs;
+use chasm_run::sample;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent, OUT};
 use chasm_shim_protocol::{
     Event, Features, InputEvent, Key, Mods, PROTOCOL, Request, Role, Screen, ShimKind, read_msg,
@@ -781,7 +781,7 @@ impl Survivors<'_> {
             String::from_utf8_lossy(&out)
         );
         for (what, child) in &self.children {
-            let info = procs::proc_info(child.pid)
+            let info = sample::proc(child.pid)
                 .unwrap_or_else(|| panic!("{what} child {} is gone", child.pid));
             assert!(!info.zombie, "{what} child {} exited", child.pid);
             assert_eq!(info.start_us, child.start_us, "{what} child was replaced");

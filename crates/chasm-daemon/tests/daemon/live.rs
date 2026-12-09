@@ -15,6 +15,7 @@ use chasm_daemon::outbox;
 use chasm_daemon::seal;
 use chasm_model::{Item, ItemBody, SessionId};
 use chasm_run::procs;
+use chasm_run::sample;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, IN_LOG, INTENT, InRecord, Intent};
 use chasm_shim_protocol::{
     Event, Features, PROTOCOL, Refusal, Request, Role, ShimKind, WriteState, read_msg, write_msg,
@@ -308,7 +309,7 @@ fn unavailable_writes_are_retried_with_the_same_req_id_in_order() {
         pid,
         pgid: pid,
         boot_uuid: procs::boot_session_uuid().unwrap(),
-        start_us: procs::proc_info(pid).unwrap().start_us,
+        start_us: sample::proc(pid).unwrap().start_us,
         run_id: run.clone(),
         run_token: String::new(),
     };

@@ -19,6 +19,7 @@ use chasm_daemon::outbox;
 use chasm_daemon::recovery::{InterruptReason, LIFE_LOG, LifeRecord};
 use chasm_daemon::{db, seal};
 use chasm_run::procs;
+use chasm_run::sample;
 use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, InRecord,
 };
@@ -304,7 +305,7 @@ fn run_from_another_boot_is_not_signaled() {
     let env = Env::new();
     let mut sleeper = sleeper(&[]);
     let pid = sleeper.id() as i32;
-    let start_us = procs::proc_info(pid).unwrap().start_us;
+    let start_us = sample::proc(pid).unwrap().start_us;
     let dir = fabricated(
         &env,
         &env.run("r1"),
@@ -337,7 +338,7 @@ fn reused_pid_is_not_signaled() {
     let env = Env::new();
     let mut sleeper = sleeper(&[]);
     let pid = sleeper.id() as i32;
-    let start_us = procs::proc_info(pid).unwrap().start_us;
+    let start_us = sample::proc(pid).unwrap().start_us;
     fabricated(
         &env,
         &env.run("r1"),
@@ -747,7 +748,7 @@ fn delayed_shim_keeps_its_session_closed_until_attached() {
         pid,
         pgid: pid,
         boot_uuid: procs::boot_session_uuid().unwrap(),
-        start_us: procs::proc_info(pid).unwrap().start_us,
+        start_us: sample::proc(pid).unwrap().start_us,
         run_id: run.clone(),
         run_token: String::new(),
     };
@@ -998,7 +999,7 @@ fn a_dropped_env_ends_a_child_its_shim_left() {
     // own place.
     let mut shim = env.pty("s", &run, &["/bin/sh", "-c", "trap '' HUP; sleep 600; :"]);
     let child = shim.child();
-    let recorded = procs::proc_info(child.pid).expect("the child runs");
+    let recorded = sample::proc(child.pid).expect("the child runs");
     assert_eq!(recorded.start_us, child.start_us);
     // The trap is set once the shell runs `sleep`.
     wait_until("the shell to start sleep", || {
@@ -1011,7 +1012,7 @@ fn a_dropped_env_ends_a_child_its_shim_left() {
     // Before the shim's handle, which would end the child itself.
     drop(env);
     assert!(
-        procs::proc_info(child.pid).is_none_or(|p| p.zombie || p.start_us != child.start_us),
+        sample::proc(child.pid).is_none_or(|p| p.zombie || p.start_us != child.start_us),
         "the child outlived the test"
     );
 }
