@@ -76,6 +76,7 @@ mod tests {
                 message: None,
             },
             since_ms: 0,
+            work: chasm_model::WorkClock::start(0),
         }
     }
 

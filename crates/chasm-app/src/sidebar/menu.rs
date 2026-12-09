@@ -938,6 +938,7 @@ pub(crate) mod tests {
             profile: String::new(),
             elsewhere: None,
             status,
+            clock: None,
             open_request: None,
             unseen: false,
             completed: false,

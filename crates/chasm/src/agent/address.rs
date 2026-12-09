@@ -408,6 +408,7 @@ mod tests {
             profile: String::new(),
             title: Some(format!("title of {id}")),
             status: SessionStatus::Idle {},
+            clock: None,
             effective_attention: None,
             unseen: false,
             completed: false,

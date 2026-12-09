@@ -30,7 +30,8 @@
                 "Idle": {}
               },
               "open_requests": [],
-              "tasks": []
+              "tasks": [],
+              "last_worked_ms": 252000
             },
             "draft": {
               "rev": 3,

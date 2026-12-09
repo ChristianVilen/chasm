@@ -581,14 +581,22 @@ fn card(
     });
     let loading = (shown.preview == Preview::Loading)
         .then(|| div().text_color(style::faint()).child("Loading…"));
-    let working = row.status == chasm_protocol::SessionStatus::Working {};
-    let activity = match () {
-        _ if working => Some("working now".to_owned()),
-        _ if row.last_activity_ms <= 0 => None,
-        _ => Some(match super::ago(row.last_activity_ms, now_ms) {
-            now if now == "now" => "just now".to_owned(),
-            ago => format!("{ago} ago"),
-        }),
+    let activity = match super::clock::words(row, now_ms) {
+        Some(words) => Some(words),
+        None if row.last_activity_ms <= 0 => None,
+        _ => {
+            let ago = match super::ago(row.last_activity_ms, now_ms) {
+                now if now == "now" => "just now".to_owned(),
+                ago => format!("{ago} ago"),
+            };
+            Some(match row.clock {
+                Some(chasm_protocol::TurnClock::Ended { worked_ms }) => format!(
+                    "{ago} · last turn worked {}",
+                    crate::fmt::duration(worked_ms / 1000)
+                ),
+                _ => ago,
+            })
+        }
     };
     let activity_shown = activity.is_some();
     // Whether its agent has a process; nothing before it ever ran.

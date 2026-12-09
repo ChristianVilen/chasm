@@ -288,6 +288,7 @@ mod tests {
             turn: TurnId { run, n: 1 },
             cause: chasm_model::TurnCause::Resume {},
             since_ms: 0,
+            work: chasm_model::WorkClock::start(0),
         };
         assert_eq!(veto(&live, run, 0, false), Some("a turn runs"));
 

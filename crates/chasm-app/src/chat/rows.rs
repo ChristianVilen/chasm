@@ -2074,7 +2074,7 @@ fn status_line(status: Status, cx: &gpui::App) -> AnyElement {
         .ty(style::ty::LABEL)
         .text_color(style::muted());
     match status {
-        Status::Working { since_ms } => {
+        Status::Working { since_ms, prior_ms } => {
             let elapsed = div()
                 .flex_none()
                 .ty(style::ty::CAPTION)
@@ -2088,7 +2088,7 @@ fn status_line(status: Status, cx: &gpui::App) -> AnyElement {
                         let now = crate::sidebar::now_ms();
                         el.child(format!(
                             "Working for {}",
-                            super::dock::duration((now - since_ms) / 1000)
+                            super::dock::duration((prior_ms + (now - since_ms).max(0)) / 1000)
                         ))
                     },
                 );

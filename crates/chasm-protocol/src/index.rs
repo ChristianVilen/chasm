@@ -61,6 +61,9 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub status: SessionStatus,
+    /// How long its turn has worked, or its last turn worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<TurnClock>,
     /// What the session needs from the user, if anything: its most
     /// pressing outstanding cause. Independent of [`Self::status`], the
     /// draft and the queue.
@@ -123,6 +126,43 @@ pub enum StopState {
     Stopping {},
     /// The stop hasn't completed for a while; chasmd keeps trying.
     Failed { detail: String },
+}
+
+/// A session's turn clock, which counts work: it pauses while the turn
+/// waits on the user's answer to a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnClock {
+    /// A turn works, since `since_ms`, after `prior_ms` of work before it
+    /// waited on the user.
+    Working {
+        since_ms: i64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        prior_ms: i64,
+    },
+    /// A request has waited on the user since `since_ms`; the turn it
+    /// paused, if one runs, had worked `worked_ms`.
+    Waiting {
+        since_ms: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worked_ms: Option<i64>,
+    },
+    /// No turn runs; the latest one worked `worked_ms`.
+    Ended { worked_ms: i64 },
+}
+
+impl TurnClock {
+    /// The turn's work as of `now_ms`, if known.
+    pub fn worked_ms(&self, now_ms: i64) -> Option<i64> {
+        match *self {
+            Self::Working { since_ms, prior_ms } => Some(prior_ms + (now_ms - since_ms).max(0)),
+            Self::Waiting { worked_ms, .. } => worked_ms,
+            Self::Ended { worked_ms } => Some(worked_ms),
+        }
+    }
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

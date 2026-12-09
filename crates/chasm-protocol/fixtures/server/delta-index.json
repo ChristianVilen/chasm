@@ -19,7 +19,61 @@
             "queued": 1,
             "open_request": "Bash: cargo test -p chasm-protocol",
             "created_ms": 1764840000000,
-            "last_activity_ms": 1764850100000
+            "last_activity_ms": 1764850100000,
+            "clock": {
+              "Waiting": {
+                "since_ms": 1764850100000
+              }
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VX",
+            "harness": "Claude",
+            "cwd": "/Users/me/code/chasm__worktrees/contracts",
+            "project": "p-chasm",
+            "title": "Turn clock, working",
+            "status": {
+              "Working": {}
+            },
+            "unseen": false,
+            "completed": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000,
+            "clock": {
+              "Working": {
+                "since_ms": 1764850060000,
+                "prior_ms": 75000
+              }
+            }
+          }
+        }
+      },
+      {
+        "Upsert": {
+          "Session": {
+            "id": "01JEB6Q8Z3M4N5P6Q7R8S9T0VY",
+            "harness": "Claude",
+            "cwd": "/Users/me/code/chasm__worktrees/contracts",
+            "project": "p-chasm",
+            "title": "Turn clock, ended",
+            "status": {
+              "Idle": {}
+            },
+            "unseen": false,
+            "completed": false,
+            "queued": 0,
+            "created_ms": 1764840000000,
+            "last_activity_ms": 1764850100000,
+            "clock": {
+              "Ended": {
+                "worked_ms": 260000
+              }
+            }
           }
         }
       },

@@ -41,12 +41,13 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{
     InstanceId, InterruptReason, LiveState, PlanUsage, RunOutcome, RunState, SessionId, TaskKind,
-    TaskStatus, TurnOutcome, TurnState,
+    TaskStatus, TurnOutcome, TurnState, WorkClock,
 };
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
     ActResult, AttentionReason, ClientKind, ClientMsg, EffectiveAttention, FetchBody, FetchError,
-    FetchId, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg, SessionStatus, SubId, Topic, wire,
+    FetchId, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg, SessionStatus, SubId, Topic,
+    TurnClock, wire,
 };
 
 use self::global::GlobalMsg;
@@ -102,6 +103,8 @@ pub struct SessionFacts {
     /// When its running turn started; `None` while none runs. Not
     /// published: [`crate::jobs`] spares what a turn runs.
     pub turn_since_ms: Option<i64>,
+    /// How long its turn has worked, or its last turn worked.
+    pub clock: Option<TurnClock>,
 }
 
 /// A cause of attention, in force until `until_ms` if that is known.
@@ -177,6 +180,7 @@ impl SessionFacts {
                 TurnState::Running { since_ms, .. } => Some(since_ms),
                 TurnState::Idle {} => None,
             },
+            clock: clock(live, at_ms),
         }
     }
 
@@ -309,6 +313,7 @@ impl SessionFacts {
             && self.renamed == other.renamed
             && self.generated_title == other.generated_title
             && self.plan_usage == other.plan_usage
+            && self.clock == other.clock
     }
 
     /// The session's title ([`crate::command::title_over`]).
@@ -319,6 +324,32 @@ impl SessionFacts {
             self.generated_title.as_deref(),
             self.first_prompt.as_deref(),
         )
+    }
+}
+
+/// The turn clock `live` shows as of `at_ms`.
+fn clock(live: &LiveState, at_ms: i64) -> Option<TurnClock> {
+    // A turn whose start is unknown has no clock to tell.
+    let work = match &live.turn {
+        TurnState::Running { since_ms, work, .. } if *since_ms > 0 => Some(work),
+        _ => None,
+    };
+    match (&live.turn, live.open_requests.first()) {
+        (_, Some(request)) => Some(TurnClock::Waiting {
+            since_ms: request.opened_ms,
+            worked_ms: work.map(|w| w.worked_ms(request.opened_ms)),
+        }),
+        (TurnState::Running { .. }, None) => Some(match *work? {
+            WorkClock::Running { since_ms, prior_ms } => TurnClock::Working { since_ms, prior_ms },
+            // Paused only while a request waits.
+            WorkClock::Paused { worked_ms } => TurnClock::Working {
+                since_ms: at_ms,
+                prior_ms: worked_ms,
+            },
+        }),
+        (TurnState::Idle {}, None) => live
+            .last_worked_ms
+            .map(|worked_ms| TurnClock::Ended { worked_ms }),
     }
 }
 
@@ -1413,6 +1444,57 @@ mod tests {
                 assert_eq!((a.rank, a.cause_ms), (AttentionRank::NeedsYou, 500));
             }
         }
+    }
+
+    #[test]
+    fn the_clock_counts_a_turns_work_and_keeps_the_last_turns() {
+        let clock = |live: &LiveState| SessionFacts::from_live(&session(), live, 900).clock;
+        let running = |work| LiveState {
+            run: RunState::Running { run: RunSeq(1) },
+            turn: TurnState::Running {
+                turn: turn(2),
+                cause: chasm_model::TurnCause::Resume {},
+                since_ms: 100,
+                work,
+            },
+            ..LiveState::default()
+        };
+        let resumed = WorkClock::Running {
+            since_ms: 600,
+            prior_ms: 200,
+        };
+        assert_eq!(
+            clock(&running(resumed)),
+            Some(TurnClock::Working {
+                since_ms: 600,
+                prior_ms: 200
+            })
+        );
+        // A request pauses it: the work before the request stays.
+        let mut waiting = running(WorkClock::Paused { worked_ms: 300 });
+        waiting.open_requests.push(request("perm-1", 400));
+        assert_eq!(
+            clock(&waiting),
+            Some(TurnClock::Waiting {
+                since_ms: 400,
+                worked_ms: Some(300)
+            })
+        );
+        // One open with no turn running had no work to pause.
+        let mut idle = ended(TurnOutcome::Completed {});
+        idle.open_requests.push(request("perm-1", 400));
+        assert_eq!(
+            clock(&idle),
+            Some(TurnClock::Waiting {
+                since_ms: 400,
+                worked_ms: None
+            })
+        );
+        // Once the turn ends, its work.
+        let mut idle = ended(TurnOutcome::Completed {});
+        assert_eq!(clock(&idle), None);
+        idle.last_worked_ms = Some(260_000);
+        assert_eq!(clock(&idle), Some(TurnClock::Ended { worked_ms: 260_000 }));
     }
 
     #[test]

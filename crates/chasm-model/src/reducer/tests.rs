@@ -1653,3 +1653,93 @@ fn allowed_rules_outlive_their_run_and_its_restart_names_them() {
     assert_eq!(f.live().allow_rules, rules);
     assert_eq!(notices(&f.view)[1..], [Notice::Restarted { rules }]);
 }
+
+#[test]
+fn a_turn_clock_pauses_while_a_request_waits_on_the_user() {
+    fn work(f: &Fold) -> WorkClock {
+        match f.live().turn {
+            TurnState::Running { work, .. } => work,
+            TurnState::Idle {} => panic!("no turn runs"),
+        }
+    }
+    let approved = || Resolution::Approved {
+        action: None,
+        always: false,
+        rules: Vec::new(),
+    };
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let start = f.at_ms_of_last();
+    assert_eq!(work(&f), WorkClock::start(start));
+
+    // Two requests overlap: the clock pauses at the first and resumes
+    // once neither waits.
+    let (a, b) = (request(1, "perm-a"), request(1, "perm-b"));
+    f.ev(CanonicalEvent::RequestOpened {
+        id: a.clone(),
+        req: approval(),
+    });
+    let paused = f.at_ms_of_last();
+    let before = paused - start;
+    assert_eq!(work(&f), WorkClock::Paused { worked_ms: before });
+    f.ev(CanonicalEvent::RequestOpened {
+        id: b.clone(),
+        req: approval(),
+    });
+    f.ev(CanonicalEvent::RequestResolved {
+        id: a,
+        how: approved(),
+    });
+    assert_eq!(work(&f), WorkClock::Paused { worked_ms: before });
+    f.ev(CanonicalEvent::RequestResolved {
+        id: b,
+        how: approved(),
+    });
+    let resumed = f.at_ms_of_last();
+    assert_eq!(
+        work(&f),
+        WorkClock::Running {
+            since_ms: resumed,
+            prior_ms: before
+        }
+    );
+    assert_eq!(work(&f).worked_ms(resumed + 500), before + 500);
+
+    // The turn's end keeps what it worked, the wait left out.
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    let end = f.at_ms_of_last();
+    assert_eq!(f.live().last_worked_ms, Some(before + end - resumed));
+
+    // A new turn clears it until it ends in turn.
+    f.ev(turn_started(1, 2, prompt()));
+    assert_eq!(f.live().last_worked_ms, None);
+}
+
+#[test]
+fn a_turn_cut_while_it_waits_keeps_the_work_before_the_wait() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let start = f.at_ms_of_last();
+    f.ev(CanonicalEvent::RequestOpened {
+        id: request(1, "perm-a"),
+        req: approval(),
+    });
+    let worked = f.at_ms_of_last() - start;
+    f.ev(turn_ended(1, 1, TurnOutcome::Interrupted {}));
+    assert_eq!(f.live().last_worked_ms, Some(worked));
+
+    // A run's end cuts a turn short and keeps its work too.
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let start = f.at_ms_of_last();
+    f.ev(CanonicalEvent::RequestOpened {
+        id: request(1, "perm-b"),
+        req: approval(),
+    });
+    let worked = f.at_ms_of_last() - start;
+    f.ev(run_ended());
+    assert_eq!(f.live().last_worked_ms, Some(worked));
+}

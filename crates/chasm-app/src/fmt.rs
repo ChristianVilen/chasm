@@ -5,6 +5,16 @@ pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// `secs` as `42s`, `3m 05s` or `1h 02m`.
+pub(crate) fn duration(secs: i64) -> String {
+    let secs = secs.max(0);
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs / 60 % 60),
+    }
+}
+
 const KIB: f64 = 1024.;
 const MIB: f64 = KIB * 1024.;
 const GIB: f64 = MIB * 1024.;

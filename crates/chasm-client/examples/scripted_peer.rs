@@ -106,6 +106,7 @@ fn agent() -> Row {
         profile: String::new(),
         title: Some("agent".into()),
         status: SessionStatus::Working {},
+        clock: None,
         effective_attention: None,
         disposition: None,
         stop: None,

@@ -23,6 +23,8 @@
 //!   done and the next in progress, then completes; with `run` it keeps
 //!   working until interrupted, and a `tasks N` steer records the list
 //!   again; with `wait` it asks to run a command and waits for the answer.
+//!   A `tasks N wait` steer to a working turn asks likewise, and allowing
+//!   it keeps the turn working.
 //! - `context P`: completes with a reply whose call filled `P` percent of
 //!   the context window.
 //! - `run COMMAND`: runs COMMAND in a shell as a Bash call that needs no
@@ -74,6 +76,8 @@ enum Open {
         id: String,
         tool: String,
         name: String,
+        /// The `work` turn's tool call it goes back to once allowed.
+        then: Option<String>,
     },
     /// A `work` turn's tool call.
     Work { tool: String },
@@ -305,6 +309,16 @@ impl<W: Write> Agent<'_, W> {
             self.emit(replay);
             if working && text.split_whitespace().next() == Some("tasks") {
                 self.todos(&text);
+                if text.split_whitespace().nth(2) == Some("wait")
+                    && let Some(Open::Work { tool: work }) = self.open.take()
+                {
+                    let input = json!({"command": "cargo test --workspace"});
+                    let tool = self.tool_use("Bash", input.clone());
+                    self.request(tool, "Bash", input);
+                    if let Some(Open::Request { then, .. }) = &mut self.open {
+                        *then = Some(work);
+                    }
+                }
             }
             return;
         }
@@ -594,9 +608,12 @@ impl<W: Write> Agent<'_, W> {
 
     fn control_response(&mut self, frame: &Value) {
         let response = &frame["response"];
-        let Some(Open::Request { tool, name, .. }) = self.open.take_if(
+        let Some(Open::Request {
+            tool, name, then, ..
+        }) = self.open.take_if(
             |open| matches!(open, Open::Request { id, .. } if response["request_id"] == *id),
-        ) else {
+        )
+        else {
             return;
         };
         // As claude does, which tells the reader how it was answered.
@@ -615,10 +632,18 @@ impl<W: Write> Agent<'_, W> {
                 answers => format!("The user answered: {answers}"),
             };
             self.tool_result(&tool, &output, false);
+            if let Some(work) = then {
+                self.open = Some(Open::Work { tool: work });
+                return;
+            }
             self.text("That worked. All set.");
         } else {
             let message = answer["message"].as_str().unwrap_or("Denied");
             self.tool_result(&tool, message, true);
+            // The work it was asked within ends with the turn.
+            if let Some(work) = then {
+                self.tool_result(&work, message, true);
+            }
             self.text("Understood, I won't do that.");
         }
         self.success();
@@ -651,6 +676,7 @@ impl<W: Write> Agent<'_, W> {
             id,
             tool,
             name: name.to_owned(),
+            then: None,
         });
     }
 

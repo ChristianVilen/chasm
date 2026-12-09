@@ -1793,6 +1793,7 @@ pub(crate) mod tests {
                     message: None,
                 },
                 since_ms: 0,
+                work: chasm_model::WorkClock::start(0),
             },
             ..chasm_model::LiveState::default()
         };
@@ -2784,7 +2785,8 @@ pub(crate) mod tests {
         assert_eq!(
             chat.read_with(cx, |c, _| c.status),
             Some(model::Status::Working {
-                since_ms: chat.read_with(cx, |c, _| c.sent[0].sent_ms)
+                since_ms: chat.read_with(cx, |c, _| c.sent[0].sent_ms),
+                prior_ms: 0,
             })
         );
 
@@ -2824,6 +2826,7 @@ pub(crate) mod tests {
                 message: None,
             },
             since_ms: 7,
+            work: chasm_model::WorkClock::start(7),
         };
         l.state.last_turn = Some(turn);
         serve_live(cx, vec![(1, l.clone())], 3);
@@ -2878,6 +2881,7 @@ pub(crate) mod tests {
             since_ms: 1000,
             at_ms: 5000,
         });
+        l.state.last_worked_ms = Some(4000);
         serve_live(cx, vec![(1, l)], 4);
         assert_eq!(sent_frame(&chat, id, cx), at, "the turn ended");
         assert_eq!(

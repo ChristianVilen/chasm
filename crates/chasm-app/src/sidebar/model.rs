@@ -9,7 +9,7 @@ use chasm_model::{ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProfileRow,
     ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind,
-    TerminalLifecycle, TerminalRow, WorktreeRef, WorktreeRow,
+    TerminalLifecycle, TerminalRow, TurnClock, WorktreeRef, WorktreeRow,
 };
 
 use crate::paths::basename;
@@ -183,6 +183,8 @@ pub struct AgentRow {
     /// label.
     pub elsewhere: Option<(String, String)>,
     pub status: SessionStatus,
+    /// How long its turn has worked, or its last turn worked.
+    pub clock: Option<TurnClock>,
     /// The oldest open request, in one line.
     pub open_request: Option<String>,
     pub unseen: bool,
@@ -244,6 +246,7 @@ impl AgentRow {
             profile: s.profile.clone(),
             elsewhere: None,
             status: s.status.clone(),
+            clock: s.clock,
             open_request: s.open_request.clone(),
             unseen: s.unseen,
             completed: s.completed,
@@ -814,6 +817,7 @@ pub(crate) mod tests {
             project: project.map(|p| ProjectId(p.into())),
             title: None,
             status,
+            clock: None,
             effective_attention: None,
             disposition: None,
             stop: None,

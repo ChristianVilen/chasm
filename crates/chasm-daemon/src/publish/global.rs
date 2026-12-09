@@ -1365,6 +1365,7 @@ impl Actor {
             profile: entry.profile.clone(),
             title: entry.facts.display_title(),
             status: entry.facts.status.clone(),
+            clock: entry.facts.clock,
             effective_attention: entry
                 .facts
                 .effective_at(now)

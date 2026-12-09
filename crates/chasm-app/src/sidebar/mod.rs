@@ -2,6 +2,7 @@
 //! per agent and per tab of terminals, in the order of its tab strip;
 //! folded projects in one line, and snoozed sessions apart.
 
+pub mod clock;
 pub mod close;
 pub mod focus;
 pub mod folds;
@@ -17,8 +18,8 @@ use chrono::TimeZone as _;
 use focus::{AgentLine, Card, FocusModel, FocusProject, Line, LineKind};
 use chasm_model::{Harness, InterruptReason, RunOutcome, SessionId, TerminalId};
 use chasm_protocol::{
-    AttentionRank, AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, Review,
-    SessionStatus, SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
+    AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, Review, SessionStatus,
+    SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
 };
 use chasm_ui::tip::Beside as _;
 use gpui::{

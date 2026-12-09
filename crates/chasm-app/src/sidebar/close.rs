@@ -208,6 +208,7 @@ mod tests {
             project: project.map(|p| ProjectId(p.into())),
             title: None,
             status,
+            clock: None,
             effective_attention: None,
             disposition: None,
             stop: None,

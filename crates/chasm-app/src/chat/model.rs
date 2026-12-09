@@ -18,7 +18,7 @@ use std::ops::Range;
 use chasm_client::TimelineView;
 use chasm_model::{
     ItemBody, ItemId, ItemStatus, LiveState, Resolution, ScopeId, ToolKind, ToolOutcome,
-    ToolResult, TurnId, TurnOutcome, TurnState,
+    ToolResult, TurnId, TurnOutcome, TurnState, WorkClock,
 };
 use chasm_protocol::{TimelinePos, TimelineRow};
 
@@ -96,11 +96,12 @@ pub struct Tail {
 /// above it as it changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
-    /// A turn runs, or a prompt is on its way to start one, since then.
-    Working { since_ms: i64 },
+    /// A turn works, or a prompt is on its way to start one: since
+    /// `since_ms`, after `prior_ms` of work before it waited on the user.
+    Working { since_ms: i64, prior_ms: i64 },
     /// A running turn waits for the user to answer a request.
     Waiting,
-    /// The latest turn ended after `ms`, if known.
+    /// The latest turn ended after `ms` of work, if known.
     Ended { outcome: Outcome, ms: Option<i64> },
 }
 
@@ -115,13 +116,17 @@ pub enum Outcome {
 /// way to start a turn was sent, if one is.
 pub fn status(live: &LiveState, sent_ms: Option<i64>) -> Option<Status> {
     match live.turn {
-        TurnState::Running { since_ms, .. } if live.open_requests.is_empty() => {
-            Some(Status::Working { since_ms })
-        }
+        TurnState::Running {
+            work: WorkClock::Running { since_ms, prior_ms },
+            ..
+        } => Some(Status::Working { since_ms, prior_ms }),
         TurnState::Running { .. } => Some(Status::Waiting),
         TurnState::Idle {} => {
             if let Some(since_ms) = sent_ms {
-                return Some(Status::Working { since_ms });
+                return Some(Status::Working {
+                    since_ms,
+                    prior_ms: 0,
+                });
             }
             let end = (live.last_turn_end.as_ref()).filter(|e| Some(e.turn) == live.last_turn)?;
             let outcome = match end.outcome {
@@ -131,7 +136,7 @@ pub fn status(live: &LiveState, sent_ms: Option<i64>) -> Option<Status> {
             };
             Some(Status::Ended {
                 outcome,
-                ms: (end.since_ms > 0).then(|| (end.at_ms - end.since_ms).max(0)),
+                ms: live.last_worked_ms,
             })
         }
     }
@@ -213,7 +218,10 @@ impl ChatModel {
         if let Some(status) = tail.status {
             // The clock ticks in place.
             let shape = match status {
-                Status::Working { .. } => Status::Working { since_ms: 0 },
+                Status::Working { .. } => Status::Working {
+                    since_ms: 0,
+                    prior_ms: 0,
+                },
                 other => other,
             };
             let mut h = DefaultHasher::new();
@@ -1356,7 +1364,10 @@ mod tests {
         let key = RowKey::Item(ScopeId::Main {}, id.clone());
         let sent = Tail {
             prompts: vec![(id.clone(), 1)],
-            status: Some(Status::Working { since_ms: 5 }),
+            status: Some(Status::Working {
+                since_ms: 5,
+                prior_ms: 0,
+            }),
         };
         let before = feed.project(&mut model);
         let old = feed.project_with(&mut model, &sent);
@@ -1369,7 +1380,10 @@ mod tests {
 
         // The turn runs: its clock moves nothing.
         let running = Tail {
-            status: Some(Status::Working { since_ms: 9 }),
+            status: Some(Status::Working {
+                since_ms: 9,
+                prior_ms: 0,
+            }),
             ..sent.clone()
         };
         let new = feed.project_with(&mut model, &running);

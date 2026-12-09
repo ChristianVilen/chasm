@@ -68,7 +68,7 @@ use crate::id::{AtKind, ItemId, RunSeq, ScopeId, TurnId};
 use crate::item::{Item, ItemBody, ItemKind, ItemStatus, Notice, ToolOutcome, ToolResult};
 use crate::live::{
     LiveState, OpenRequest, PlanUsage, RateLimitEpisode, RateLimitInfo, RunState, TaskState,
-    TaskStatus, TurnEnd, TurnState,
+    TaskStatus, TurnEnd, TurnState, WorkClock,
 };
 use crate::spool::{SpoolFile, SpoolPos};
 
@@ -221,6 +221,14 @@ impl State {
         }
         let running = matches!(self.live.turn, TurnState::Running { .. });
         todos::clock(&mut self.live.todos, running, ev.at_ms);
+        // A turn's clock runs while no request waits on the user.
+        if let TurnState::Running { work, .. } = &mut self.live.turn {
+            if self.live.open_requests.is_empty() {
+                work.resume(ev.at_ms);
+            } else {
+                work.pause(ev.at_ms);
+            }
+        }
         out
     }
 
@@ -255,8 +263,10 @@ impl State {
                         turn,
                         cause,
                         since_ms: ev.at_ms,
+                        work: WorkClock::start(ev.at_ms),
                     };
                     self.live.last_turn = Some(turn);
+                    self.live.last_worked_ms = None;
                     self.live.last_turn_error = None;
                     self.live.last_turn_end = None;
                     self.live.native_turn = None;
@@ -670,6 +680,7 @@ impl State {
                 TurnState::Running { since_ms, .. } => since_ms,
                 TurnState::Idle {} => ev.at_ms,
             };
+            self.live.last_worked_ms = self.worked_ms(ev.at_ms);
             self.live.turn = TurnState::Idle {};
             self.live.native_turn = None;
             if let TurnOutcome::Error { message } = &outcome {
@@ -937,6 +948,17 @@ impl State {
         }
     }
 
+    /// How long the running turn has worked as of `at_ms`, if one runs
+    /// and its start is known.
+    fn worked_ms(&self, at_ms: i64) -> Option<i64> {
+        match &self.live.turn {
+            TurnState::Running { since_ms, work, .. } if *since_ms > 0 => {
+                Some(work.worked_ms(at_ms))
+            }
+            _ => None,
+        }
+    }
+
     /// Ends the running run's open items: streaming items are interrupted,
     /// results that never came and background subagents still running are
     /// marked interrupted, and open requests expire. Subagents end at
@@ -970,6 +992,11 @@ impl State {
                 finish(&mut open.item, at_ms);
             }
             out.push(open.upsert());
+        }
+        if let Some(at_ms) = at_ms
+            && matches!(self.live.turn, TurnState::Running { .. })
+        {
+            self.live.last_worked_ms = self.worked_ms(at_ms);
         }
         self.live.open_requests.clear();
         self.live.rate_limit_rejection = None;

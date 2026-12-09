@@ -405,6 +405,15 @@ fn line(kind: LineKind<'_>) -> Line<'_> {
 }
 
 impl<'a> FocusModel<'a> {
+    /// The agents whose lines show: those of the unfolded projects and
+    /// outside every project.
+    pub fn shown_agents(&self) -> impl Iterator<Item = &'a AgentRow> + '_ {
+        (self.projects.iter())
+            .filter(|p| !p.folded)
+            .flat_map(|p| p.agents())
+            .chain(self.other.iter().filter_map(Line::agent))
+    }
+
     /// Joins the `Index`'s model with the `Workspace`, if it is in yet:
     /// without it, every resource is listed where the `Index` puts it,
     /// none marked as in no tab.
@@ -794,6 +803,7 @@ mod tests {
             project: Some(ProjectId("p".into())),
             title: Some(format!("agent {n}")),
             status,
+            clock: None,
             effective_attention: None,
             disposition: None,
             unseen: false,

@@ -16,7 +16,7 @@ use chasm_model::{SessionId, TerminalId};
 use chasm_protocol::WorktreeRef;
 use gpui::{
     AnyElement, App, Context, Entity, EntityId, IntoElement, ListAlignment, ListState, Render,
-    StyleRefinement, Subscription, WeakEntity, Window, div, list, prelude::*, px, relative,
+    StyleRefinement, Subscription, Task, WeakEntity, Window, div, list, prelude::*, px, relative,
 };
 
 use super::Shell;
@@ -32,8 +32,8 @@ use crate::sidebar::{self, Item, ItemKey, Mark, SidebarModel};
 use crate::text_size::TextSize;
 use crate::workspace::Selection;
 
-/// How often the sidebar redraws while nothing else changes it, so its
-/// minute-grained times ("5m", "in 2h") stay current.
+/// The longest the sidebar goes without a redraw while nothing else
+/// changes it, so its other minute-grained times ("in 2h") stay current.
 const CLOCK: Duration = Duration::from_secs(30);
 
 /// What the sidebar shows of the shell besides its own hover and scroll.
@@ -187,6 +187,9 @@ pub(super) struct SidebarView {
     measured: Option<SidebarInputs>,
     list: ListState,
     listed: Option<Listed>,
+    /// The redraw due when a time it shows next reads differently, and
+    /// when that is. One for the whole sidebar, however many clocks tick.
+    wake: Option<(i64, Task<()>)>,
     _observe: [Subscription; 3],
 }
 
@@ -223,20 +226,6 @@ impl SidebarView {
             let _ = hover.update(cx, |peek, cx| peek.dismiss(false, cx));
             let _ = worktree.update(cx, |h, cx| h.dismiss(false, cx));
         });
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(CLOCK).await;
-                let alive = this.update_in(cx, |_, window, cx| {
-                    if crate::dev_control::shown(window) {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         Self {
             shell: shell.downgrade(),
             scope: cx.entity_id(),
@@ -244,6 +233,7 @@ impl SidebarView {
             measured: None,
             list,
             listed: None,
+            wake: None,
             _observe: observe,
         }
     }
@@ -465,7 +455,7 @@ impl Shell {
 }
 
 impl Render for SidebarView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         tests::RENDERS.with(|n| n.set(n.get() + 1));
         let Some(shell) = self.shell.upgrade() else {
@@ -491,6 +481,10 @@ impl Render for SidebarView {
             self.measured = Some(inputs.clone());
         }
         let focus = listed.listing.borrow_dependent();
+        let now_ms = sidebar::now_ms();
+        let wake = (focus.shown_agents())
+            .filter_map(|a| sidebar::clock::next_change(a, now_ms))
+            .fold(now_ms + CLOCK.as_millis() as i64, i64::min);
         let peek = shell.peek.read(cx);
         let hooks = peek::Hooks {
             peek: shell.peek.downgrade(),
@@ -518,7 +512,7 @@ impl Render for SidebarView {
             items: listed.items.clone(),
             hooks,
             on_event: on_event.clone(),
-            now_ms: sidebar::now_ms(),
+            now_ms,
             idle_stop: cx.try_global().copied().unwrap_or_default(),
             inputs: inputs.clone(),
         };
@@ -543,7 +537,33 @@ impl Render for SidebarView {
             on_event,
             inputs.width,
         );
-        spin_scope(self.scope, sidebar).into_any_element()
+        let sidebar = spin_scope(self.scope, sidebar).into_any_element();
+        self.wake_at(wake, now_ms, window, cx);
+        sidebar
+    }
+}
+
+impl SidebarView {
+    /// Redraws at `at_ms`, when a time it shows next changes, unless that
+    /// redraw is already due. A hidden window skips it, and redraws when
+    /// it shows again.
+    fn wake_at(&mut self, at_ms: i64, now_ms: i64, window: &mut Window, cx: &mut Context<Self>) {
+        // A wake already due by `at_ms` redraws in time, and the render it
+        // brings asks again.
+        if (self.wake.as_ref()).is_some_and(|(due, _)| *due > now_ms && *due <= at_ms) {
+            return;
+        }
+        let delay = Duration::from_millis((at_ms - now_ms).max(0) as u64);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.wake = None;
+                if crate::dev_control::shown(window) {
+                    cx.notify();
+                }
+            });
+        });
+        self.wake = Some((at_ms, task));
     }
 }
 
@@ -970,6 +990,7 @@ pub(super) mod tests {
                     project: Some(project.clone()),
                     title: Some(format!("agent {n}")),
                     status,
+                    clock: None,
                     effective_attention: None,
                     disposition: None,
                     unseen: false,

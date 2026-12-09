@@ -519,6 +519,7 @@ impl Publisher {
             profile: String::new(),
             title: Some(format!("session {n}")),
             status,
+            clock: None,
             effective_attention: None,
             disposition: None,
             stop: None,

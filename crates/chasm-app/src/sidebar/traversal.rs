@@ -139,6 +139,7 @@ mod tests {
             profile: String::new(),
             elsewhere: None,
             status: SessionStatus::Idle {},
+            clock: None,
             open_request: None,
             unseen: false,
             completed: false,

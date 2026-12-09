@@ -50,8 +50,26 @@ pub(super) fn time_label(text: String, color: Rgba) -> Div {
     div()
         .flex_none()
         .ty(style::ty::CAPTION)
+        .whitespace_nowrap()
         .text_color(color)
         .child(SharedString::from(text))
+}
+
+/// An agent line's time slot: right-aligned in a minimum width, so a
+/// ticking clock moves neither its digits nor where the title is cut.
+fn time_slot(id: SharedString, slot: clock::Slot) -> Stateful<Div> {
+    let label = time_label(slot.text, slot.color)
+        .id(id)
+        .min_w(style::r(25.))
+        .flex()
+        .justify_end();
+    match slot.tip {
+        Some(tip) => {
+            let tip = SharedString::from(tip);
+            label.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        }
+        None => label,
+    }
 }
 
 pub(super) fn line(line: &Line, cx: &Ctx) -> AnyElement {
@@ -132,18 +150,10 @@ pub(super) fn agent_line(
             d.group_hover(group_name.clone(), |s| s.invisible())
         })
     };
-    // Tinted while it waits on the user or works, as the glyph is.
-    let time_color = match cause {
-        Some(c) if c.rank == AttentionRank::NeedsYou => style::wait(),
-        None if row.is_some_and(|r| r.status == SessionStatus::Working {}) => style::run(),
-        _ => style::faint(),
-    };
-    let time = row
-        .and_then(|r| {
-            let ms = cause.map_or(r.last_activity_ms, |c| c.cause_ms);
-            (ms > 0).then_some(ms)
-        })
-        .map(|ms| covered(time_label(ago(ms, cx.now_ms), time_color)));
+    let time = row.and_then(|r| clock::slot(r, cx.now_ms)).map(|slot| {
+        let label = time_slot(SharedString::from(format!("time-{}", a.id)), slot);
+        covered(div().flex_none().child(label))
+    });
     let draft = row.is_some_and(|r| r.draft && !selected).then(|| {
         marker(
             SharedString::from(format!("draft-{}", a.id)),

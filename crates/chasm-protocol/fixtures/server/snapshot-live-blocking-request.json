@@ -26,7 +26,12 @@
                     "action": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9"
                   }
                 },
-                "since_ms": 1764850050000
+                "since_ms": 1764850050000,
+                "work": {
+                  "Paused": {
+                    "worked_ms": 42000
+                  }
+                }
               }
             },
             "provider_session": "891de892-ff69-4ae5-b30f-ce26e342ad11",

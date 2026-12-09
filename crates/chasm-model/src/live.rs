@@ -33,6 +33,11 @@ pub struct LiveState {
     /// and for a turn its run's end cut off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_end: Option<TurnEnd>,
+    /// How long the latest turn to end worked ([`WorkClock`]), whether it
+    /// ended or its run's end cut it off; `None` while one runs and when
+    /// its start time isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_worked_ms: Option<i64>,
     /// The provider session the latest run reported; a resume continues it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_session: Option<String>,
@@ -324,8 +329,61 @@ pub enum TurnState {
     Running {
         turn: TurnId,
         cause: TurnCause,
+        /// When it started.
         since_ms: i64,
+        /// How long it has worked: its clock pauses while a request waits
+        /// on the user.
+        work: WorkClock,
     },
+}
+
+/// A running turn's work time: wall time since it started, less the
+/// stretches it spent waiting on the user's answer to a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WorkClock {
+    /// Working since `since_ms`, after `prior_ms` of work before a pause.
+    Running {
+        since_ms: i64,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        prior_ms: i64,
+    },
+    /// Waiting on the user, after `worked_ms` of work.
+    Paused { worked_ms: i64 },
+}
+
+impl WorkClock {
+    /// A clock started at `at_ms`.
+    pub fn start(at_ms: i64) -> Self {
+        Self::Running {
+            since_ms: at_ms,
+            prior_ms: 0,
+        }
+    }
+
+    /// The work done as of `now_ms`.
+    pub fn worked_ms(&self, now_ms: i64) -> i64 {
+        match *self {
+            Self::Running { since_ms, prior_ms } => prior_ms + (now_ms - since_ms).max(0),
+            Self::Paused { worked_ms } => worked_ms,
+        }
+    }
+
+    /// Stops it at `at_ms`; a paused one stays as it is.
+    pub fn pause(&mut self, at_ms: i64) {
+        *self = Self::Paused {
+            worked_ms: self.worked_ms(at_ms),
+        };
+    }
+
+    /// Starts it again at `at_ms`; a running one stays as it is.
+    pub fn resume(&mut self, at_ms: i64) {
+        if let Self::Paused { worked_ms } = *self {
+            *self = Self::Running {
+                since_ms: at_ms,
+                prior_ms: worked_ms,
+            };
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

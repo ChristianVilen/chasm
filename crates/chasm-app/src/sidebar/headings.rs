@@ -394,7 +394,12 @@ pub(super) fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
     let selected = cx.props.selected == Some(Selection::Agent(agent.id));
     let on_select = cx.on_event.clone();
     let id = agent.id;
-    let tip = SharedString::from(agent.title.clone());
+    // Its turn's times as of the hover.
+    let row = agent.clone();
+    let tip = move || match super::clock::words(&row, super::now_ms()) {
+        Some(words) => format!("{} · {words}", row.title),
+        None => row.title.clone(),
+    };
     div()
         .id(SharedString::from(format!("pip-{id}")))
         .flex_none()
@@ -405,7 +410,7 @@ pub(super) fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
         .rounded(style::radius::R5)
         .when(selected, |d| d.bg(style::sel()))
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tabs::tip(tip(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
             on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)

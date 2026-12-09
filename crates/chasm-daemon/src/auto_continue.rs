@@ -318,6 +318,7 @@ mod tests {
             turn: TurnId { run, n: 2 },
             cause: chasm_model::TurnCause::Resume {},
             since_ms: now,
+            work: chasm_model::WorkClock::start(now),
         };
         assert!(due(&live, run, now).is_none(), "a turn runs");
 

@@ -443,6 +443,7 @@ mod tests {
                 profile: String::new(),
                 title: None,
                 status,
+                clock: None,
                 effective_attention: None,
                 unseen: false,
                 completed: false,
@@ -492,6 +493,7 @@ mod tests {
             turn: turn(n),
             cause: TurnCause::Resume {},
             since_ms: 0,
+            work: chasm_model::WorkClock::start(0),
         }
     }
 

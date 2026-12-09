@@ -122,7 +122,13 @@
               "open_request": "Bash: cargo test -p chasm-protocol",
               "created_ms": 1764840000000,
               "last_activity_ms": 1764850100000,
-              "profile": "personal"
+              "profile": "personal",
+              "clock": {
+                "Waiting": {
+                  "since_ms": 1764850090000,
+                  "worked_ms": 134000
+                }
+              }
             }
           },
           {

@@ -167,6 +167,8 @@ pub enum Op {
 }
 
 /// A whole published record. Each topic holds rows of some of these kinds.
+// Most rows are sessions, so boxing the largest variant would save nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Row {
     Session(SessionSummary),

@@ -1464,15 +1464,7 @@ pub(super) fn duration_ms(ms: i64) -> String {
     }
 }
 
-/// `secs` as `42s`, `3m 05s` or `1h 02m`.
-pub(super) fn duration(secs: i64) -> String {
-    let secs = secs.max(0);
-    match secs {
-        0..60 => format!("{secs}s"),
-        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
-        _ => format!("{}h {:02}m", secs / 3600, secs / 60 % 60),
-    }
-}
+pub(super) use crate::fmt::duration;
 
 /// Seconds since `since_ms`, counting up each second.
 fn elapsed(id: &str, since_ms: i64) -> AnyElement {

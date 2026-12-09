@@ -392,6 +392,8 @@ fn fixtures_cover_every_variant() {
         ("AgentMode", variants::<model::AgentMode>()),
         ("RunState", variants::<model::RunState>()),
         ("TurnState", variants::<model::TurnState>()),
+        ("WorkClock", variants::<model::WorkClock>()),
+        ("TurnClock", variants::<chasm_protocol::TurnClock>()),
         ("Delta", variants::<model::Delta>()),
         ("ScopeId", variants::<model::ScopeId>()),
         ("InterruptReason", variants::<model::InterruptReason>()),
