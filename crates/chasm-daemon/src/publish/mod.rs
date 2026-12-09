@@ -46,7 +46,7 @@ use chasm_model::{
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
     ActResult, AttentionReason, ClientKind, ClientMsg, EffectiveAttention, FetchBody, FetchError,
-    FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg, SessionStatus, SubId, Topic, wire,
+    FetchId, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg, SessionStatus, SubId, Topic, wire,
 };
 
 use self::global::GlobalMsg;
@@ -737,25 +737,13 @@ fn handle(
         } => {
             // Off the connection's thread, which waits on nothing else.
             let shared = shared.clone();
-            let failed = conn.clone();
-            let conn = conn.clone();
-            let spawned = std::thread::Builder::new()
-                .name("chasmd-prompt-history".into())
-                .spawn(move || {
-                    let body = crate::prompts::recall(&shared.db(), &sessions, limit)
-                        .map(|prompts| FetchBody::PromptHistory { prompts })
-                        .map_err(|e| FetchError::Internal {
-                            message: e.to_string(),
-                        });
-                    conn.push_global(ServerMsg::FetchResult { req, body });
-                });
-            if let Err(e) = spawned {
-                eprintln!("chasmd: cannot read prompt history: {e}");
-                let body = Err(FetchError::Internal {
-                    message: e.to_string(),
-                });
-                failed.push_global(ServerMsg::FetchResult { req, body });
-            }
+            spawn_fetch("chasmd-prompt-history", conn, req, move || {
+                crate::prompts::recall(&shared.db(), &sessions, limit)
+                    .map(|prompts| FetchBody::PromptHistory { prompts })
+                    .map_err(|e| FetchError::Internal {
+                        message: e.to_string(),
+                    })
+            });
         }
         ClientMsg::Fetch {
             req,
@@ -813,57 +801,33 @@ fn handle(
             req,
             what: what @ (FetchReq::RemovedWorktrees { .. } | FetchReq::PullRequests { .. }),
         } => {
-            let (shared, conn) = (shared.clone(), conn.clone());
-            let spawned = std::thread::Builder::new()
-                .name("chasmd-worktree-fetch".into())
-                .spawn(move || {
-                    let body = crate::worktree::fetch(&shared, &what);
-                    conn.push_global(ServerMsg::FetchResult { req, body });
-                });
-            if let Err(e) = spawned {
-                eprintln!("chasmd: cannot answer a worktree fetch: {e}");
-            }
+            let shared = shared.clone();
+            spawn_fetch("chasmd-worktree-fetch", conn, req, move || {
+                crate::worktree::fetch(&shared, &what)
+            });
         }
         ClientMsg::Fetch {
             req,
             what: FetchReq::RewindPreview { session, to },
         } => {
             // Reads git and the session's state: off the connection's thread.
-            let (shared, conn) = (shared.clone(), conn.clone());
-            let spawned = std::thread::Builder::new()
-                .name("chasmd-rewind-preview".into())
-                .spawn(move || {
-                    let body = crate::rewind::preview(&shared, session, &to)
-                        .map(|preview| FetchBody::RewindPreview { preview });
-                    conn.push_global(ServerMsg::FetchResult { req, body });
-                });
-            if let Err(e) = spawned {
-                eprintln!("chasmd: cannot answer a rewind preview: {e}");
-            }
+            let shared = shared.clone();
+            spawn_fetch("chasmd-rewind-preview", conn, req, move || {
+                crate::rewind::preview(&shared, session, &to)
+                    .map(|preview| FetchBody::RewindPreview { preview })
+            });
         }
         ClientMsg::Fetch {
             req,
             what: FetchReq::SessionInfo { session },
         } => {
             // Reads git and the session's runs: off the connection's thread.
-            let (job_shared, job_conn) = (shared.clone(), conn.clone());
-            let spawned = std::thread::Builder::new()
-                .name("chasmd-session-info".into())
-                .spawn(move || {
-                    let body = crate::session_info::info(&job_shared, session).map(|info| {
-                        FetchBody::SessionInfo {
-                            info: Box::new(info),
-                        }
-                    });
-                    job_conn.push_global(ServerMsg::FetchResult { req, body });
-                });
-            if let Err(e) = spawned {
-                eprintln!("chasmd: cannot answer a session's info: {e}");
-                let body = Err(FetchError::Internal {
-                    message: e.to_string(),
-                });
-                conn.push_global(ServerMsg::FetchResult { req, body });
-            }
+            let shared = shared.clone();
+            spawn_fetch("chasmd-session-info", conn, req, move || {
+                crate::session_info::info(&shared, session).map(|info| FetchBody::SessionInfo {
+                    info: Box::new(info),
+                })
+            });
         }
         ClientMsg::Fetch {
             req,
@@ -890,11 +854,11 @@ fn handle(
             // follows finds it.
             let asked = (conn.id, req.0);
             shared.watches.ask(asked);
-            let (shared, conn) = (shared.clone(), conn.clone());
-            std::thread::spawn(move || {
-                let gone = || conn.is_closed();
-                let body = crate::changes::files_moved(&shared, &worktree, seen, asked, &gone);
-                conn.push_global(ServerMsg::FetchResult { req, body });
+            let shared = shared.clone();
+            let gone_conn = conn.clone();
+            spawn_fetch("chasmd-files-moved", conn, req, move || {
+                let gone = || gone_conn.is_closed();
+                crate::changes::files_moved(&shared, &worktree, seen, asked, &gone)
             });
         }
         ClientMsg::Fetch {
@@ -912,13 +876,11 @@ fn handle(
             what: FetchReq::Repos {},
         } => {
             // Reads the disk and the history: off the connection's thread.
-            let conn = conn.clone();
             let paths = shared.paths.clone();
             let config = shared.settings.config();
             let roots = crate::repos::roots(config.project_roots.as_deref());
-            std::thread::spawn(move || {
-                let body = crate::repos::list(&paths, &roots);
-                conn.push_global(ServerMsg::FetchResult { req, body });
+            spawn_fetch("chasmd-repos", conn, req, move || {
+                crate::repos::list(&paths, &roots)
             });
         }
         ClientMsg::Fetch { req, what } => {
@@ -999,6 +961,30 @@ enum Hello {
 }
 
 /// Reads the `Hello` and welcomes or refuses it.
+/// Runs `f` on a thread called `name` and sends its result as the answer
+/// to fetch `req`. A thread that can't be started is answered with
+/// [`FetchError::Internal`], so a client never waits on a fetch nothing
+/// runs.
+fn spawn_fetch(
+    name: &str,
+    conn: &Arc<Conn>,
+    req: FetchId,
+    f: impl FnOnce() -> Result<FetchBody, FetchError> + Send + 'static,
+) {
+    let answer = conn.clone();
+    let spawned = thread::Builder::new().name(name.into()).spawn(move || {
+        let body = f();
+        answer.push_global(ServerMsg::FetchResult { req, body });
+    });
+    if let Err(e) = spawned {
+        eprintln!("chasmd: cannot start {name}: {e}");
+        let body = Err(FetchError::Internal {
+            message: e.to_string(),
+        });
+        conn.push_global(ServerMsg::FetchResult { req, body });
+    }
+}
+
 fn hello(shared: &Arc<Shared>, conn: &Arc<Conn>, reader: &mut BufReader<UnixStream>) -> Hello {
     let Ok(Some(ClientMsg::Hello {
         protocol_min,
