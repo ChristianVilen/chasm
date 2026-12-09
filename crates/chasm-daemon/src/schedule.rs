@@ -23,7 +23,7 @@
 //! A heartbeat ends when a wake-up fires, on `RemoveHeartbeat`, at its
 //! expiry or `max_runs`, or when its session is settled.
 
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -105,9 +105,8 @@ impl Clock {
     }
 }
 
-/// Starts the deadline thread; the sender wakes it early.
-pub(crate) fn spawn(shared: Weak<Shared>) -> Sender<()> {
-    let (tx, rx) = mpsc::channel::<()>();
+/// Starts the deadline thread; a message on `rx` wakes it early.
+pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
     let _ = thread::Builder::new()
         .name("chasmd-schedule".into())
         .spawn(move || {
@@ -138,7 +137,6 @@ pub(crate) fn spawn(shared: Weak<Shared>) -> Sender<()> {
                 }
             }
         });
-    tx
 }
 
 /// One look at `now`: ends what expired, makes wakes of the slots that fell

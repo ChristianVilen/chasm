@@ -74,7 +74,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
 use std::thread;
 
@@ -97,13 +97,11 @@ pub enum Poke {
     All,
 }
 
-pub fn spawn(shared: Weak<Shared>) -> Sender<Poke> {
-    let (tx, rx) = channel();
+pub fn spawn(shared: Weak<Shared>, rx: Receiver<Poke>) {
     thread::Builder::new()
         .name("chasmd-scheduler".into())
         .spawn(move || run(&shared, &rx))
         .expect("the scheduler thread starts");
-    tx
 }
 
 fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {

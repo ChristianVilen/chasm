@@ -24,7 +24,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -383,9 +383,9 @@ fn answers_unavailable(db: &Connection, project: &ProjectId, host: &str) -> bool
             && account(db, project).is_some_and(|a| signed_out.contains(&(a, host.to_owned()))))
 }
 
-/// Starts the PR thread, which reads and writes `chasm.sqlite` at `db_path`.
-pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<PrMsg> {
-    let (tx, rx) = mpsc::channel::<PrMsg>();
+/// Starts the PR thread, which reads and writes `chasm.sqlite` at `db_path`
+/// and takes the messages sent to `rx`.
+pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>, rx: Receiver<PrMsg>) {
     thread::spawn(move || {
         let db = match crate::db::open(&db_path) {
             Ok(db) => db,
@@ -434,7 +434,6 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>) -> Sender<PrMsg> {
             worker.read_due();
         }
     });
-    tx
 }
 
 impl Worker {

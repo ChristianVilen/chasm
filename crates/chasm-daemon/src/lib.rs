@@ -90,8 +90,8 @@ pub mod worktree;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chasm_core::channel::ChannelPaths;
 use chasm_protocol::DaemonPhase;
@@ -137,6 +137,8 @@ pub struct Daemon {
     /// HOME: a chasmd of the same channel and uid under another HOME would
     /// otherwise take its own data directory's lock and replace this one's
     /// sockets.
+    /// Taken by [`Self::recover`], which starts the [`schedule`] thread.
+    schedule_inbox: Mutex<Option<mpsc::Receiver<()>>>,
     _runtime_lock: DaemonLock,
     _lock: DaemonLock,
 }
@@ -151,15 +153,15 @@ pub struct Shared {
     engine: Arc<Engine>,
     /// Each agent run's position in its output.
     feeds: Mutex<HashMap<RunKey, Arc<Mutex<LineFeed>>>>,
-    publisher: OnceLock<Publisher>,
+    publisher: Publisher,
     /// Worktree operations running now.
     worktree_ops: worktree::Running,
     /// Sessions being resumed, one resume each ([`resume::Permit`]).
     resuming: Mutex<HashSet<String>>,
     /// Wakes the [`stop`] worker.
-    stops: OnceLock<Sender<stop::Wake>>,
+    stops: Sender<stop::Wake>,
     /// Wakes the [`schedule`] deadline thread early.
-    schedule_wake: OnceLock<Sender<()>>,
+    schedule_wake: Sender<()>,
     /// Indexes and searches every harness's past sessions.
     history: history::History,
     /// The config file's settings in force.
@@ -305,7 +307,21 @@ impl Daemon {
         });
         // Read first: the engine and History resolve profiles from it.
         let settings = config::Settings::load(paths.channel.as_str());
-        let engine = Engine::start(paths.clone(), source)
+        // Every actor's queue exists before the engine and `Shared`, so a
+        // message sent while chasmd starts waits for its actor.
+        let (publisher, inboxes) = Publisher::channels();
+        let (scheduler_tx, scheduler_rx) = mpsc::channel();
+        let (titles_tx, titles_rx) = mpsc::channel();
+        let (stops, stops_rx) = mpsc::channel();
+        let (schedule_wake, schedule_rx) = mpsc::channel();
+        let outlets = session::Outlets {
+            global: publisher.global.clone(),
+            scheduler: scheduler_tx,
+            titles: titles_tx,
+            catalog: publisher.catalog.clone(),
+            prs: publisher.prs.clone(),
+        };
+        let engine = Engine::start(paths.clone(), source, outlets)
             .map_err(|e| other("cannot start the session engine", &e))?;
         let history = history::History::start(&paths);
         let shared = Arc::new(Shared {
@@ -315,11 +331,11 @@ impl Daemon {
             state: Mutex::new(State::default()),
             engine,
             feeds: Mutex::default(),
-            publisher: OnceLock::new(),
+            publisher,
             worktree_ops: worktree::Running::default(),
             resuming: Mutex::default(),
-            stops: OnceLock::new(),
-            schedule_wake: OnceLock::new(),
+            stops,
+            schedule_wake,
             history,
             settings,
             awake: power::Assertion::default(),
@@ -331,25 +347,16 @@ impl Daemon {
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
         });
-        let publisher =
-            Publisher::start(&shared).map_err(|e| other("cannot start the publisher", &e))?;
-        let _ = shared.publisher.set(publisher);
+        inboxes
+            .start(&shared)
+            .map_err(|e| other("cannot start the publisher", &e))?;
         config::watch(Arc::downgrade(&shared));
-        shared
-            .engine
-            .set_scheduler(scheduler::spawn(Arc::downgrade(&shared)));
-        let _ = shared.stops.set(stop::spawn(Arc::downgrade(&shared)));
-        shared
-            .engine
-            .set_titles(titles::spawn(Arc::downgrade(&shared)));
-        let weak = Arc::downgrade(&shared);
-        shared.engine.set_repo_changed(Box::new(move |path| {
-            if let Some(shared) = weak.upgrade() {
-                shared.repo_changed(path);
-            }
-        }));
+        scheduler::spawn(Arc::downgrade(&shared), scheduler_rx);
+        stop::spawn(Arc::downgrade(&shared), stops_rx);
+        titles::spawn(Arc::downgrade(&shared), titles_rx);
         Ok(Self {
             shared,
+            schedule_inbox: Mutex::new(Some(schedule_rx)),
             socket,
             _runtime_lock: runtime_lock,
             _lock: lock,
@@ -401,10 +408,16 @@ impl Daemon {
         idle_stop::spawn(Arc::downgrade(&self.shared));
         auto_continue::spawn(Arc::downgrade(&self.shared));
         merge_removal::spawn(Arc::downgrade(&self.shared));
-        let _ = self
-            .shared
-            .schedule_wake
-            .set(schedule::spawn(Arc::downgrade(&self.shared)));
+        // Wakes sent before this wait in the queue; the thread's first pass
+        // runs at once anyway.
+        if let Some(inbox) = self
+            .schedule_inbox
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            schedule::spawn(Arc::downgrade(&self.shared), inbox);
+        }
         // Last: indexing reads gigabytes, behind everything recovery woke.
         let shared = Arc::downgrade(&self.shared);
         let weak = shared.clone();
@@ -506,43 +519,27 @@ impl Shared {
 
     /// Sends `msg` to the global actor.
     pub fn publish(&self, msg: GlobalMsg) {
-        if let Some(publisher) = self.publisher.get() {
-            let _ = publisher.global.send(msg);
-        }
+        let _ = self.publisher.global.send(msg);
     }
 
     /// Has the catalog thread load a project's rows.
     fn load(&self, load: publish::catalog::Load) {
-        if let Some(publisher) = self.publisher.get() {
-            let _ = publisher.catalog.send(load);
-        }
+        let _ = self.publisher.catalog.send(load);
     }
 
     /// Tells the [`jobs`] thread `msg`.
     pub(crate) fn jobs(&self, msg: jobs::JobsMsg) {
-        if let Some(publisher) = self.publisher.get() {
-            let _ = publisher.jobs.send(msg);
-        }
-    }
-
-    /// An agent changed the repository of the worktree holding `path`, as
-    /// by a commit, a push or opening a pull request: the worktree's git
-    /// state and pull request are read again.
-    pub(crate) fn repo_changed(&self, path: &std::path::Path) {
-        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-        if let Some(publisher) = self.publisher.get() {
-            let _ = (publisher.catalog).send(publish::catalog::Load::path(path.clone()));
-            let _ = (publisher.prs).send(publish::pr::PrMsg::Changed { path });
-        }
+        let _ = self.publisher.jobs.send(msg);
     }
 
     /// `project` moved to another profile: its row says so, and its pull
     /// requests are read again with that profile's accounts.
     pub(crate) fn project_moved(&self, project: chasm_protocol::ProjectId) {
         self.publish(GlobalMsg::Profiles);
-        if let Some(publisher) = self.publisher.get() {
-            let _ = publisher.prs.send(publish::pr::PrMsg::Moved { project });
-        }
+        let _ = self
+            .publisher
+            .prs
+            .send(publish::pr::PrMsg::Moved { project });
     }
 
     /// The profiles changed: the rows of profiles config.yaml no longer
@@ -551,16 +548,12 @@ impl Shared {
     pub(crate) fn profiles_changed(&self) {
         self.publish(GlobalMsg::Profiles);
         self.publish(GlobalMsg::Workspace);
-        if let Some(publisher) = self.publisher.get() {
-            let _ = publisher.prs.send(publish::pr::PrMsg::Reconfigured);
-        }
+        let _ = self.publisher.prs.send(publish::pr::PrMsg::Reconfigured);
     }
 
     /// An app window became active: stale pull requests are read again.
     pub fn focused(&self) {
-        if let Some(publisher) = self.publisher.get() {
-            let _ = publisher.prs.send(publish::pr::PrMsg::Focused);
-        }
+        let _ = self.publisher.prs.send(publish::pr::PrMsg::Focused);
     }
 
     /// Whether a resume of `session` is under way.
@@ -573,16 +566,12 @@ impl Shared {
 
     /// Has the [`stop`] worker look at the stops `wake` names.
     pub fn wake_stop(&self, wake: stop::Wake) {
-        if let Some(stops) = self.stops.get() {
-            let _ = stops.send(wake);
-        }
+        let _ = self.stops.send(wake);
     }
 
     /// Has the heartbeat deadline thread look again now.
     pub fn wake_schedule(&self) {
-        if let Some(wake) = self.schedule_wake.get() {
-            let _ = wake.send(());
-        }
+        let _ = self.schedule_wake.send(());
     }
 
     /// Has the scheduler look at `session`'s prompts.

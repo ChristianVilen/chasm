@@ -59,7 +59,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -187,21 +187,27 @@ pub struct Engine {
     actors: Mutex<HashMap<String, Mailbox>>,
     /// The cache's, for item revisions and page cursors.
     projection_epoch: u64,
-    /// Where actors report their sessions' facts.
-    global: OnceLock<Sender<GlobalMsg>>,
-    scheduler: OnceLock<Sender<Poke>>,
-    /// Where sessions are offered a generated title ([`crate::titles`]).
-    titles: OnceLock<Sender<String>>,
-    /// Told the path an agent changed the repository at.
-    repo_changed: OnceLock<RepoChanged>,
+    out: Outlets,
     /// The commands listed for sessions whose agents haven't reported them.
     slash: Arc<crate::slash::Slash>,
     /// The side questions asked of sessions.
     asides: Arc<crate::aside::Asides>,
 }
 
-/// What is told the path an agent changed the repository at.
-pub type RepoChanged = Box<dyn Fn(&Path) + Send + Sync>;
+/// Where an [`Engine`] sends what its actors learn. The queues exist before
+/// the threads that drain them, so a message sent early waits for its thread.
+pub struct Outlets {
+    /// Where actors report their sessions' facts.
+    pub global: Sender<GlobalMsg>,
+    pub scheduler: Sender<Poke>,
+    /// Where sessions are offered a generated title ([`crate::titles`]).
+    pub titles: Sender<String>,
+    /// Told the path an agent changed the repository at: the catalog reads
+    /// the worktree's git state again.
+    pub catalog: Sender<crate::publish::catalog::Load>,
+    /// Told the same path, for the worktree's pull request.
+    pub prs: Sender<crate::publish::pr::PrMsg>,
+}
 
 /// The session and run a key names, if it is a chasm session's run.
 fn projected(key: &RunKey) -> Option<(SessionId, RunSeq)> {
@@ -217,7 +223,11 @@ fn open_db(paths: &ChannelPaths) -> rusqlite::Result<Connection> {
 impl Engine {
     /// Opens the cache, dropping it if it was written by another projection
     /// version, and starts its writer.
-    pub fn start(paths: ChannelPaths, source: Arc<dyn RunSource>) -> Result<Arc<Self>, String> {
+    pub fn start(
+        paths: ChannelPaths,
+        source: Arc<dyn RunSource>,
+        out: Outlets,
+    ) -> Result<Arc<Self>, String> {
         crate::aside::sweep(&paths.data_dir);
         let cache_path = paths.data_dir.join(cache::CACHE_FILE);
         let version = cache::version(paths.channel.as_str());
@@ -236,10 +246,7 @@ impl Engine {
             db: Mutex::new(db),
             actors: Mutex::default(),
             projection_epoch,
-            global: OnceLock::new(),
-            scheduler: OnceLock::new(),
-            titles: OnceLock::new(),
-            repo_changed: OnceLock::new(),
+            out,
             slash: Arc::default(),
             asides: Arc::default(),
         }))
@@ -249,42 +256,28 @@ impl Engine {
         self.projection_epoch
     }
 
-    /// Where actors report facts from now on.
-    pub fn set_global(&self, global: Sender<GlobalMsg>) {
-        let _ = self.global.set(global);
-    }
-
-    pub fn set_scheduler(&self, scheduler: Sender<Poke>) {
-        let _ = self.scheduler.set(scheduler);
-    }
-
-    pub fn set_titles(&self, titles: Sender<String>) {
-        let _ = self.titles.set(titles);
-    }
-
-    pub fn set_repo_changed(&self, changed: RepoChanged) {
-        let _ = self.repo_changed.set(changed);
-    }
-
     /// Offers `session` a generated title ([`crate::titles`]).
     pub fn offer_title(&self, session: &str) {
-        if let Some(titles) = self.titles.get() {
-            let _ = titles.send(session.to_owned());
-        }
+        let _ = self.out.titles.send(session.to_owned());
     }
 
     /// Has the scheduler look at `session`'s prompts.
     pub fn poke(&self, session: &str) {
-        if let Some(scheduler) = self.scheduler.get() {
-            let _ = scheduler.send(Poke::Session(session.to_owned()));
-        }
+        let _ = self.out.scheduler.send(Poke::Session(session.to_owned()));
     }
 
     /// Has the scheduler look at every session with queued prompts.
     pub fn poke_all(&self) {
-        if let Some(scheduler) = self.scheduler.get() {
-            let _ = scheduler.send(Poke::All);
-        }
+        let _ = self.out.scheduler.send(Poke::All);
+    }
+
+    /// An agent changed the repository of the worktree holding `path`, as
+    /// by a commit, a push or opening a pull request: the worktree's git
+    /// state and pull request are read again.
+    fn repo_changed(&self, path: &Path) {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let _ = (self.out.catalog).send(crate::publish::catalog::Load::path(path.clone()));
+        let _ = (self.out.prs).send(crate::publish::pr::PrMsg::Changed { path });
     }
 
     /// Has the session's actor, which must [exist](Self::exists), publish
@@ -892,10 +885,9 @@ impl Actor {
         }
         let at_ms = self.io.as_ref().map_or(0, |io| io.last_ms);
         if let Some(facts) = self.publish.facts(live, at_ms, db)
-            && let Some(global) = self.engine.global.get()
             && let Ok(session) = self.session.parse()
         {
-            let _ = global.send(GlobalMsg::Facts { session, facts });
+            let _ = (self.engine.out.global).send(GlobalMsg::Facts { session, facts });
         }
     }
 
@@ -1016,9 +1008,7 @@ impl Actor {
                 self.refresh_catalog(self.publish.app_watches_live());
                 self.publish_state();
                 // Behind the facts just sent.
-                if let Some(global) = self.engine.global.get() {
-                    let _ = global.send(GlobalMsg::Ack(ack));
-                }
+                let _ = self.engine.out.global.send(GlobalMsg::Ack(ack));
             }
         }
     }
@@ -1704,9 +1694,6 @@ impl Actor {
     /// the agent's new notices say it changed the repository.
     fn repo_changes(&mut self, changes: &[ItemChange]) {
         let engine = self.engine.clone();
-        let Some(changed) = engine.repo_changed.get() else {
-            return;
-        };
         let session = self.session.clone();
         for change in changes {
             let ItemChange::Upsert { item, .. } = change else {
@@ -1739,7 +1726,7 @@ impl Actor {
                 .ok()
             });
             if let Some(cwd) = cwd {
-                changed(Path::new(&cwd));
+                engine.repo_changed(Path::new(&cwd));
             }
         }
     }

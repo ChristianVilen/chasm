@@ -1070,9 +1070,8 @@ impl Shared {
     /// Hands a notification a program in a PTY run asked for to the global
     /// actor, which tells the app if the run is its terminal's current one.
     fn publish_notice(&self, terminal: &str, run: &str, title: String, body: String) {
-        if let Some(publisher) = self.publisher.get()
-            && publisher.meta.push_notice(terminal, run, title, body)
-        {
+        let publisher = &self.publisher;
+        if publisher.meta.push_notice(terminal, run, title, body) {
             let _ = publisher.global.send(GlobalMsg::TerminalMeta {
                 terminal: terminal.to_owned(),
                 run: run.to_owned(),
@@ -1081,9 +1080,8 @@ impl Shared {
     }
 
     fn publish_meta(&self, terminal: &str, run: &str, meta: Meta) {
-        if let Some(publisher) = self.publisher.get()
-            && publisher.meta.push(terminal, run, meta)
-        {
+        let publisher = &self.publisher;
+        if publisher.meta.push(terminal, run, meta) {
             let _ = publisher.global.send(GlobalMsg::TerminalMeta {
                 terminal: terminal.to_owned(),
                 run: run.to_owned(),

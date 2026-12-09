@@ -34,7 +34,7 @@ use std::fs::{File, OpenOptions};
 use std::io::BufReader;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -476,7 +476,9 @@ fn request_line(req: &chasm_model::Request) -> String {
     }
 }
 
-/// The global actor and catalog, started with chasmd.
+/// Where messages to the global actor, the catalog, the pull request, jobs
+/// and metadata threads go. Its queues exist from construction, so a message
+/// sent before [`Inboxes::start`] waits for its thread.
 pub struct Publisher {
     pub global: Sender<GlobalMsg>,
     pub catalog: Sender<catalog::Load>,
@@ -485,38 +487,76 @@ pub struct Publisher {
     pub meta: Arc<global::MetaInbox>,
 }
 
+/// The receiving ends of a [`Publisher`]'s queues, taken by the threads
+/// [`Inboxes::start`] spawns.
+pub struct Inboxes {
+    global: Receiver<GlobalMsg>,
+    catalog: Receiver<catalog::Load>,
+    prs: Receiver<pr::PrMsg>,
+    jobs: Receiver<crate::jobs::JobsMsg>,
+}
+
 impl Publisher {
-    /// Starts the global actor and the catalog thread.
-    pub fn start(shared: &Arc<Shared>) -> Result<Self, String> {
+    /// A publisher with its queues, which no thread drains yet.
+    pub fn channels() -> (Self, Inboxes) {
+        let (global, global_rx) = mpsc::channel();
+        let (catalog, catalog_rx) = mpsc::channel();
+        let (prs, prs_rx) = mpsc::channel();
+        let (jobs, jobs_rx) = mpsc::channel();
+        (
+            Self {
+                global,
+                catalog,
+                prs,
+                jobs,
+                meta: Arc::default(),
+            },
+            Inboxes {
+                global: global_rx,
+                catalog: catalog_rx,
+                prs: prs_rx,
+                jobs: jobs_rx,
+            },
+        )
+    }
+}
+
+impl Inboxes {
+    /// Starts the global actor, the catalog, pull request and jobs threads
+    /// on the queues of `shared`'s publisher.
+    pub fn start(self, shared: &Arc<Shared>) -> Result<(), String> {
+        let publisher = &shared.publisher;
         let db_path = shared.paths.data_dir.join(crate::db::DB_FILE);
         let db = crate::db::open(&db_path).map_err(|e| e.to_string())?;
-        let (tx, rx) = mpsc::channel();
-        let prs = pr::spawn(db_path.clone(), tx.clone());
-        let catalog = catalog::spawn(db_path, tx.clone(), prs.clone());
-        let meta = Arc::new(global::MetaInbox::default());
+        pr::spawn(db_path.clone(), publisher.global.clone(), self.prs);
+        catalog::spawn(
+            db_path,
+            publisher.global.clone(),
+            publisher.prs.clone(),
+            self.catalog,
+        );
         let setup = global::Setup {
             shared: Arc::downgrade(shared),
             db,
             cache_path: shared.paths.data_dir.join(crate::cache::CACHE_FILE),
             instance: InstanceId(ulid::Ulid::generate()),
             projection_epoch: shared.engine().projection_epoch(),
-            catalog: catalog.clone(),
-            meta: meta.clone(),
+            catalog: publisher.catalog.clone(),
+            meta: publisher.meta.clone(),
         };
+        let rx = self.global;
         thread::Builder::new()
             .name("chasmd-global".into())
             .spawn(move || global::run(setup, rx))
             .map_err(|e| e.to_string())?;
-        shared.engine().set_global(tx.clone());
-        let _ = tx.send(GlobalMsg::CatchUp);
-        let jobs = crate::jobs::spawn(Arc::downgrade(shared), tx.clone());
-        Ok(Self {
-            global: tx,
-            catalog,
-            prs,
-            jobs,
-            meta,
-        })
+        let _ = publisher.global.send(GlobalMsg::CatchUp);
+        crate::jobs::spawn(
+            Arc::downgrade(shared),
+            publisher.global.clone(),
+            publisher.jobs.clone(),
+            self.jobs,
+        );
+        Ok(())
     }
 }
 

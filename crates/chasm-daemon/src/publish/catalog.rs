@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -114,8 +114,8 @@ pub fn spawn(
     db_path: PathBuf,
     global: Sender<GlobalMsg>,
     prs: Sender<super::pr::PrMsg>,
-) -> Sender<Load> {
-    let (tx, rx) = mpsc::channel::<Load>();
+    rx: Receiver<Load>,
+) {
     thread::spawn(move || {
         let db = match crate::db::open(&db_path) {
             Ok(db) => db,
@@ -191,7 +191,6 @@ pub fn spawn(
             }
         }
     });
-    tx
 }
 
 /// The id of the `listed` project whose worktree holds `path`, a file by

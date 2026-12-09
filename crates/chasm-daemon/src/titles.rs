@@ -24,7 +24,7 @@
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
@@ -70,13 +70,11 @@ pub(crate) fn wanted(live: &LiveState, now_ms: i64) -> bool {
         })
 }
 
-/// Starts the thread that takes offers, and returns where they go.
-pub(crate) fn spawn(shared: Weak<Shared>) -> Sender<String> {
-    let (tx, rx) = mpsc::channel();
+/// Starts the thread that takes the offers sent to `rx`.
+pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<String>) {
     let _ = thread::Builder::new()
         .name("chasmd-titles".into())
         .spawn(move || run(&shared, &rx));
-    tx
 }
 
 fn run(shared: &Weak<Shared>, offers: &Receiver<String>) {

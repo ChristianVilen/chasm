@@ -237,14 +237,17 @@ impl Owners {
     }
 }
 
-/// Starts the jobs thread.
-pub fn spawn(shared: Weak<Shared>, global: Sender<GlobalMsg>) -> Sender<JobsMsg> {
-    let (tx, rx) = mpsc::channel();
-    let me = tx.clone();
+/// Starts the jobs thread, which takes the messages sent to `rx`. `me` is
+/// the sender of that queue, for the thread's own follow-ups.
+pub fn spawn(
+    shared: Weak<Shared>,
+    global: Sender<GlobalMsg>,
+    me: Sender<JobsMsg>,
+    rx: Receiver<JobsMsg>,
+) {
     let _ = thread::Builder::new()
         .name("chasmd-jobs".into())
         .spawn(move || Worker::new(shared, global, me).run(&rx));
-    tx
 }
 
 /// This user's processes.

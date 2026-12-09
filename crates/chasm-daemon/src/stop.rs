@@ -25,7 +25,7 @@
 //! stop draws no "run lost" attention ([`crate::command::Control`]).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -308,13 +308,11 @@ pub enum Wake {
 }
 
 /// Starts the worker, woken by what is sent on the returned channel.
-pub fn spawn(shared: Weak<Shared>) -> Sender<Wake> {
-    let (tx, rx) = mpsc::channel();
+pub fn spawn(shared: Weak<Shared>, rx: Receiver<Wake>) {
     thread::Builder::new()
         .name("chasmd-stop".into())
         .spawn(move || work(&shared, &rx))
         .expect("the stop worker starts");
-    tx
 }
 
 /// When each stop is next looked at unwoken, and its current pause.
