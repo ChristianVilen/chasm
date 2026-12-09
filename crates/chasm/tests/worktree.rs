@@ -251,6 +251,17 @@ fn a_project_merge_strategy_beats_the_global_one_and_unsupported_ones_are_refuse
     assert_eq!(chasm.rev("main"), main);
     assert!(path.exists());
 
+    // A typo doesn't stop other commands; merge refuses it.
+    std::fs::write(chasm.repo.join(".workmux.yaml"), "merge_strategy: fast\n").unwrap();
+    chasm.ok(&["worktree", "list"]);
+    let out = chasm.run(&["worktree", "merge", "feat"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        stderr(&out).contains("merge_strategy \"fast\""),
+        "{}",
+        text(&out)
+    );
+
     // Naming the way to land chooses it.
     chasm.ok(&["worktree", "merge", "feat", "--no-rebase", "--keep"]);
     assert_eq!(chasm.rev("main"), chasm.rev("feat"));

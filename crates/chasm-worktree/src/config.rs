@@ -54,13 +54,13 @@ pub struct RawConfig {
     pub files: RawFiles,
     pub panes: Option<Vec<Pane>>,
     pub agent: Option<String>,
-    pub merge_strategy: Option<MergeStrategy>,
+    /// As written; [`Config::merge_strategy`] says what it means.
+    pub merge_strategy: Option<String>,
 }
 
 /// How workmux merges a worktree's branch; chasm lands by fast-forward, after
 /// a rebase with `rebase`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum MergeStrategy {
     Merge,
     Rebase,
@@ -68,6 +68,15 @@ pub enum MergeStrategy {
 }
 
 impl MergeStrategy {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim() {
+            "merge" => Some(Self::Merge),
+            "rebase" => Some(Self::Rebase),
+            "squash" => Some(Self::Squash),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Merge => "merge",
@@ -154,6 +163,9 @@ pub struct Config {
     pub agent: Option<String>,
     /// How `merge` lands a branch; none if neither config says.
     pub merge_strategy: Option<MergeStrategy>,
+    /// A `merge_strategy` that names no strategy, left for `merge` to
+    /// refuse: a typo there doesn't stop any other command.
+    pub merge_strategy_unknown: Option<String>,
     /// The directory holding the project config, or the main worktree's
     /// root when there is none: where `files` are taken from.
     pub config_dir: PathBuf,
@@ -264,6 +276,7 @@ pub fn merge(
             *hook = NODE_MODULES_CLEANUP_SCRIPT.to_owned();
         }
     }
+    let strategy = project.merge_strategy.or(global.merge_strategy);
     Config {
         main_branch: project.main_branch.or(global.main_branch),
         base_branch: project.base_branch.or(global.base_branch),
@@ -290,7 +303,8 @@ pub fn merge(
         },
         panes: project.panes.or(global.panes),
         agent: project.agent.or(global.agent),
-        merge_strategy: project.merge_strategy.or(global.merge_strategy),
+        merge_strategy: strategy.as_deref().and_then(MergeStrategy::parse),
+        merge_strategy_unknown: strategy.filter(|s| MergeStrategy::parse(s).is_none()),
         config_dir,
         rel_dir,
         project_file: None,
@@ -511,6 +525,10 @@ mod tests {
         );
         let c = merged(global, "merge_strategy: squash\n");
         assert_eq!(c.merge_strategy, Some(MergeStrategy::Squash));
+        // An unknown one loads, and is kept for merge to refuse.
+        let c = merged(global, "merge_strategy: fast\n");
+        assert_eq!(c.merge_strategy, None);
+        assert_eq!(c.merge_strategy_unknown.as_deref(), Some("fast"));
     }
 
     #[test]

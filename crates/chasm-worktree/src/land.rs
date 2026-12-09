@@ -61,6 +61,12 @@ pub fn land(
         .ok_or_else(|| fail("HEAD is detached; there is no branch to merge"))?
         .to_owned();
     let config = create::config(tools, project, dir).map_err(fail)?;
+    if let (None, Some(unknown)) = (request.rebase, &config.merge_strategy_unknown) {
+        return Err(fail(format!(
+            "merge_strategy {unknown:?} is none of merge, rebase and squash; fix it, or \
+             pass --rebase or --no-rebase to choose"
+        )));
+    }
     let rebase = match (request.rebase, config.merge_strategy) {
         (Some(rebase), _) => rebase,
         (None, None) => false,
