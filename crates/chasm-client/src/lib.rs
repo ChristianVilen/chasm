@@ -39,8 +39,8 @@ pub use conn::{
     EVENT_CAPACITY, Events, Upgrade, shutdown_older,
 };
 pub use core::{
-    ClientCore, Config, ConnState, Effects, Event, Incompatible, RESYNC_HEALTHY, RESYNC_MAX,
-    RESYNC_MIN, Showing, TopicHandle,
+    ClientCore, Config, ConnState, Effects, Event, Incompatible, JobsWatch, RESYNC_HEALTHY,
+    RESYNC_MAX, RESYNC_MIN, Showing, TopicHandle,
 };
 pub use store::{
     Applied, Desync, DesyncKind, Store, TimelineView, TopicState, View, WorkspaceView,

@@ -568,8 +568,8 @@ impl Client {
     }
 
     /// See [`ClientCore::watch_jobs`].
-    pub fn watch_jobs(&self, worktrees: Vec<chasm_protocol::WorktreeRef>, all: bool, ports: bool) {
-        self.call(|core| core.watch_jobs(worktrees, all, ports));
+    pub fn watch_jobs(&self, watch: crate::JobsWatch) {
+        self.call(|core| core.watch_jobs(watch));
     }
 
     pub fn fetch(&self, what: FetchReq) -> FetchId {

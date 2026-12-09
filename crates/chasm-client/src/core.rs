@@ -39,6 +39,33 @@ pub const RESYNC_MAX: Duration = Duration::from_secs(10);
 /// worked: the next one goes at once.
 pub const RESYNC_HEALTHY: Duration = Duration::from_secs(30);
 
+/// What chasmd is asked to sample often: the jobs of some worktrees, or of
+/// every one, and the ports of chasm's jobs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct JobsWatch {
+    /// The worktrees whose jobs are sampled often.
+    pub worktrees: Vec<WorktreeRef>,
+    /// Every worktree's jobs are sampled often, whatever `worktrees` says.
+    pub all_worktrees: bool,
+    /// The ports of chasm's jobs are read often.
+    pub ports: bool,
+}
+
+impl JobsWatch {
+    /// Whether nothing is sampled often.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn msg(&self) -> ClientMsg {
+        ClientMsg::WatchJobs {
+            worktrees: self.worktrees.clone(),
+            all: self.all_worktrees,
+            ports: self.ports,
+        }
+    }
+}
+
 /// Who the client is, as told in `Hello`.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -191,9 +218,8 @@ pub struct ClientCore {
     by_sub: HashMap<SubId, TopicHandle>,
     pending: Vec<(ActionId, Action)>,
     fetches: HashSet<FetchId>,
-    /// The worktrees whose jobs chasmd is to sample often, and whether all
-    /// are; sent again on every connection.
-    watch: (Vec<WorktreeRef>, bool, bool),
+    /// What chasmd is to sample often; sent again on every connection.
+    watch: JobsWatch,
     /// What [`Self::showing`] last said, sent again on each welcome.
     showing: Option<Showing>,
 }
@@ -211,7 +237,7 @@ impl ClientCore {
             by_sub: HashMap::new(),
             pending: Vec::new(),
             fetches: HashSet::new(),
-            watch: (Vec::new(), false, false),
+            watch: JobsWatch::default(),
             showing: None,
         }
     }
@@ -328,12 +354,8 @@ impl ClientCore {
                 for handle in handles {
                     self.subscribe_handle(handle, &mut fx);
                 }
-                if self.watch != (Vec::new(), false, false) {
-                    fx.send.push(ClientMsg::WatchJobs {
-                        worktrees: self.watch.0.clone(),
-                        all: self.watch.1,
-                        ports: self.watch.2,
-                    });
+                if self.watch != JobsWatch::default() {
+                    fx.send.push(self.watch.msg());
                 }
                 if let Some(showing) = &self.showing {
                     fx.send.push(showing.msg());
@@ -649,21 +671,16 @@ impl ClientCore {
         fx
     }
 
-    /// Has chasmd sample the jobs of `worktrees`, or of all if `all`, often,
-    /// and with `ports` read the ports of chasm's jobs often, on this
-    /// connection and those after it, until the next call.
-    pub fn watch_jobs(&mut self, worktrees: Vec<WorktreeRef>, all: bool, ports: bool) -> Effects {
+    /// Has chasmd sample what `watch` names often, on this connection and
+    /// those after it, until the next call.
+    pub fn watch_jobs(&mut self, watch: JobsWatch) -> Effects {
         let mut fx = Effects::default();
-        if self.watch == (worktrees.clone(), all, ports) {
+        if self.watch == watch {
             return fx;
         }
-        self.watch = (worktrees.clone(), all, ports);
+        self.watch = watch;
         if self.is_welcomed() {
-            fx.send.push(ClientMsg::WatchJobs {
-                worktrees,
-                all,
-                ports,
-            });
+            fx.send.push(self.watch.msg());
         }
         fx
     }
@@ -811,8 +828,13 @@ mod tests {
             project: chasm_protocol::ProjectId("/code/web".into()),
             path: "/code/web".into(),
         };
+        let watch_of = |wt: &WorktreeRef| JobsWatch {
+            worktrees: vec![wt.clone()],
+            all_worktrees: false,
+            ports: true,
+        };
         // Kept while disconnected, sent once welcomed.
-        assert!(c.watch_jobs(vec![wt.clone()], false, true).send.is_empty());
+        assert!(c.watch_jobs(watch_of(&wt)).send.is_empty());
         c.connected();
         let watch = ClientMsg::WatchJobs {
             worktrees: vec![wt.clone()],
@@ -823,10 +845,7 @@ mod tests {
             c.on_msg(welcome(1, DaemonPhase::Ready {})).send,
             std::slice::from_ref(&watch)
         );
-        assert!(
-            c.watch_jobs(vec![wt], false, true).send.is_empty(),
-            "unchanged"
-        );
+        assert!(c.watch_jobs(watch_of(&wt)).send.is_empty(), "unchanged");
         c.disconnected();
         c.connected();
         assert_eq!(c.on_msg(welcome(1, DaemonPhase::Ready {})).send, [watch]);
@@ -835,7 +854,7 @@ mod tests {
             all: false,
             ports: false,
         };
-        assert_eq!(c.watch_jobs(vec![], false, false).send, [none]);
+        assert_eq!(c.watch_jobs(JobsWatch::default()).send, [none]);
         c.disconnected();
         c.connected();
         assert!(c.on_msg(welcome(1, DaemonPhase::Ready {})).send.is_empty());

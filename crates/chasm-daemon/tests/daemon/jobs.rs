@@ -149,7 +149,10 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
     app.wait("the jobs snapshot", |app| at(app).is_some());
     let first = at(&app).unwrap();
     let watched = Instant::now();
-    app.client.watch_jobs(vec![worktree.clone()], false, false);
+    app.client.watch_jobs(chasm_client::JobsWatch {
+        worktrees: vec![worktree.clone()],
+        ..Default::default()
+    });
     app.wait("two more samples", |app| {
         at(app).is_some_and(|t| t >= first + 2 * 1500)
     });
@@ -255,7 +258,10 @@ fn ports_of_an_agent_s_command_and_a_stray_are_listed_and_probed() {
             .unwrap(),
     );
     let jobs = app.subscribe(Topic::Jobs {});
-    app.client.watch_jobs(Vec::new(), false, true);
+    app.client.watch_jobs(chasm_client::JobsWatch {
+        ports: true,
+        ..Default::default()
+    });
     assert!(matches!(
         app.act(Action::Send {
             attachments: Vec::new(),

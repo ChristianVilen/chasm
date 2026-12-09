@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use chasm_client::{ChannelConnector, Client, Config, Event, Events, TopicHandle, View};
+use chasm_client::{ChannelConnector, Client, Config, Event, Events, JobsWatch, TopicHandle, View};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
 use chasm_protocol::{
@@ -37,9 +37,8 @@ pub struct SyncHub {
     /// chasmd's latest list of repositories to open, so the project
     /// picker can show it at once and ask again in the background.
     repos: Option<Vec<Repo>>,
-    /// What each window's open resource views have chasmd sample often:
-    /// worktrees, and whether every one.
-    watches: HashMap<EntityId, (Vec<WorktreeRef>, bool, bool)>,
+    /// What each window's open resource views have chasmd sample often.
+    watches: HashMap<EntityId, JobsWatch>,
     /// Every fetch asked, for tests to read.
     #[cfg(test)]
     asked: Vec<(FetchId, FetchReq)>,
@@ -429,26 +428,22 @@ impl SyncHub {
     /// Has chasmd sample `worktrees`, or every worktree if `all`, often
     /// while `owner`'s views show them, and the ports of Chasm's jobs if
     /// they show `ports`; what every owner asks is merged.
-    pub fn watch_jobs(
-        &mut self,
-        owner: EntityId,
-        worktrees: Vec<WorktreeRef>,
-        all: bool,
-        ports: bool,
-    ) {
-        if worktrees.is_empty() && !all && !ports {
+    pub fn watch_jobs(&mut self, owner: EntityId, watch: JobsWatch) {
+        if watch.is_empty() {
             self.watches.remove(&owner);
         } else {
-            self.watches.insert(owner, (worktrees, all, ports));
+            self.watches.insert(owner, watch);
         }
-        let all = self.watches.values().any(|(_, all, _)| *all);
-        let ports = self.watches.values().any(|(_, _, ports)| *ports);
         let mut worktrees: Vec<WorktreeRef> = (self.watches.values())
-            .flat_map(|(w, _, _)| w.iter().cloned())
+            .flat_map(|w| w.worktrees.iter().cloned())
             .collect();
         worktrees.sort_by(|a, b| (&a.project, &a.path).cmp(&(&b.project, &b.path)));
         worktrees.dedup();
-        self.client.watch_jobs(worktrees, all, ports);
+        self.client.watch_jobs(JobsWatch {
+            worktrees,
+            all_worktrees: self.watches.values().any(|w| w.all_worktrees),
+            ports: self.watches.values().any(|w| w.ports),
+        });
     }
 
     /// Tells chasmd what the app shows: see [`chasm_client::Showing`].

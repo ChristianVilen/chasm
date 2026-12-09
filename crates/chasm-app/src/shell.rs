@@ -384,7 +384,7 @@ pub struct Shell {
     /// The Processes popover, while open.
     processes: Option<processes::Open>,
     /// What this window last asked chasmd to sample often.
-    jobs_watch: (Vec<WorktreeRef>, bool, bool),
+    jobs_watch: chasm_client::JobsWatch,
     /// What chasmd was last told this window shows.
     told_showing: Option<chasm_client::Showing>,
     ensuring: HashMap<WorktreeRef, Ensuring>,
@@ -523,8 +523,9 @@ impl Shell {
         // Its views gone, the window asks for nothing to be sampled often.
         let owner = cx.entity_id();
         cx.on_release(move |this: &mut Self, cx| {
-            this.hub
-                .update(cx, |hub, _| hub.watch_jobs(owner, Vec::new(), false, false))
+            this.hub.update(cx, |hub, _| {
+                hub.watch_jobs(owner, chasm_client::JobsWatch::default())
+            })
         })
         .detach();
         // A key the prefix took doesn't repeat into what has focus now,
@@ -664,7 +665,7 @@ impl Shell {
             outside_processes: Default::default(),
             worktree_hover,
             processes: None,
-            jobs_watch: (Vec::new(), false, false),
+            jobs_watch: chasm_client::JobsWatch::default(),
             told_showing: None,
             ensuring: HashMap::new(),
             orphaned_popups: Vec::new(),

@@ -132,26 +132,25 @@ impl Shell {
     /// of: the hovered worktree, the popover's, or every one, and the
     /// ports its sidebar shows; nothing while the window is hidden.
     pub(super) fn sync_jobs_watch(&mut self, cx: &mut Context<Self>) {
-        let mut want = (Vec::new(), false, false);
+        let mut want = chasm_client::JobsWatch::default();
         if self.window_visible {
-            want.2 = true;
+            want.ports = true;
             if let Some(open) = &self.processes {
                 match &open.scope {
-                    Some(w) => want.0.push(w.clone()),
-                    None => want.1 = true,
+                    Some(w) => want.worktrees.push(w.clone()),
+                    None => want.all_worktrees = true,
                 }
             }
             if let Some((w, _)) = self.worktree_hover.read(cx).shown()
-                && !want.0.contains(w)
+                && !want.worktrees.contains(w)
             {
-                want.0.push(w.clone());
+                want.worktrees.push(w.clone());
             }
         }
         if want != self.jobs_watch {
             self.jobs_watch = want.clone();
             let owner = cx.entity_id();
-            self.hub
-                .update(cx, |hub, _| hub.watch_jobs(owner, want.0, want.1, want.2));
+            self.hub.update(cx, |hub, _| hub.watch_jobs(owner, want));
         }
     }
 
