@@ -2502,6 +2502,7 @@ impl ChatView {
     /// What an open tool card shows below its header: its input where it
     /// tells more than the header, then its output, each in a well that
     /// scrolls past [`WELL_MAX`].
+    #[allow(clippy::too_many_arguments)]
     fn tool_details(
         &mut self,
         key: &RowKey,
