@@ -296,6 +296,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("{", "swap-prev"),
     ("}", "swap-next"),
     ("p", "toggle-popup"),
+    ("ctrl-p", "switch-profile"),
     ("space", "next-attention"),
     ("e", "open-in-editor"),
     ("d", "toggle-changes"),
