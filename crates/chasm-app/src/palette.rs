@@ -390,6 +390,12 @@ const SPECS: &[Spec] = &[
         Group::Worktrees,
         "remove merged delete prune",
     ),
+    spec(
+        "set-up-git",
+        "Set up git in this folder",
+        Group::Worktrees,
+        "init repository folder project",
+    ),
     toggle(
         "toggle-changes",
         "Show changes",

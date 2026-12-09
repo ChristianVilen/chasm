@@ -609,6 +609,7 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::NotARepository { path, .. } => {
             format!("{} isn't a folder Chasm can open", crate::paths::tilde(path))
         }
+        Rejection::CreateProjectFailed { message, .. } => message.clone(),
         Rejection::WorktreeFailed(f) => f.message.clone(),
         Rejection::WorktreeChanged { changes, .. } => {
             format!("the worktree changed: {}", changes.join("; "))

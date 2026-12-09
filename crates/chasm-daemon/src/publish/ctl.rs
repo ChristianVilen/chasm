@@ -193,6 +193,21 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Err(e) => Response::Error(e),
             }
         }
+        Request::ProjectNew { target, root, init } => {
+            let config = shared.settings.config();
+            match crate::create::path_for(&target, root, &config)
+                .and_then(|path| crate::create::create(shared, &path, init))
+            {
+                Ok((row, worktrees)) => Response::ProjectAdded {
+                    project_id: row.id.0.clone(),
+                    kind: crate::folder::kind_text(row.kind).into(),
+                    name: row.name.clone(),
+                    root: row.root.clone(),
+                    worktrees: worktrees.iter().map(|w| w.path.clone()).collect(),
+                },
+                Err(e) => Response::Error(e),
+            }
+        }
         Request::ProjectOf { path } => {
             let (done, loaded) = std::sync::mpsc::channel();
             shared.load(super::catalog::Load::known(path, done));

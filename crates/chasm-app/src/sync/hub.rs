@@ -7,7 +7,7 @@ use chasm_client::{ChannelConnector, Client, Config, Event, Events, JobsWatch, T
 use chasm_core::channel::ChannelPaths;
 use chasm_model::ActionId;
 use chasm_protocol::{
-    ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Repo, Topic,
+    ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Repo, RepoRoot, Topic,
     WorktreeRef,
 };
 use gpui::{
@@ -51,6 +51,8 @@ pub struct SyncHub {
     /// chasmd's latest list of repositories to open, so the project
     /// picker can show it at once and ask again in the background.
     repos: Option<Vec<Repo>>,
+    /// The roots new projects are made in, from the same list.
+    repo_roots: Vec<RepoRoot>,
     /// What each window's open resource views have chasmd sample often.
     watches: HashMap<EntityId, JobsWatch>,
     /// Every fetch asked, for tests to read.
@@ -208,6 +210,7 @@ impl SyncHub {
             channel,
             announced: (0, false),
             repos: None,
+            repo_roots: Vec::new(),
             watches: HashMap::new(),
             #[cfg(test)]
             asked: Vec::new(),
@@ -297,8 +300,9 @@ impl SyncHub {
         body: Result<FetchBody, FetchError>,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(FetchBody::Repos { repos }) = &body {
+        if let Ok(FetchBody::Repos { repos, roots }) = &body {
             self.repos = Some(repos.clone());
+            self.repo_roots = roots.clone();
         }
         let reply = self.fetch_replies.remove(&req);
         cx.emit(Fetched {
@@ -325,6 +329,11 @@ impl SyncHub {
     /// The repositories chasmd last listed, if it has.
     pub fn repos(&self) -> Option<&[Repo]> {
         self.repos.as_deref()
+    }
+
+    /// The roots new projects are made in, as chasmd last listed them.
+    pub fn repo_roots(&self) -> &[RepoRoot] {
+        &self.repo_roots
     }
 
     /// Tells stderr when chasmd welcomes a connection and when it is ready,

@@ -164,6 +164,7 @@ impl Shell {
                         menu::Pick::CleanUp(project) => {
                             this.pending_sheet = Some(PendingSheet::Cleanup(Some(project)));
                         }
+                        menu::Pick::SetUpGit(project) => this.set_up_git(&project, cx),
                         menu::Pick::NewAgent(project) => {
                             if let Some(worktree) = this.main_worktree(&project) {
                                 this.place_agent(worktree, cx);

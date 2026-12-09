@@ -105,6 +105,21 @@ impl Shell {
                 _ => why("No session is shown."),
             },
             Cmd::RebaseWorktree => self.rebase_blocked().and_then(why),
+            Cmd::SetUpGit => {
+                let in_view = self
+                    .selected_worktree()
+                    .and_then(|w| self.model.projects.iter().find(|p| p.id == w.project));
+                match in_view.map(|p| p.kind) {
+                    None => why("No folder project is selected."),
+                    Some(chasm_protocol::ProjectKind::Folder) => None,
+                    Some(chasm_protocol::ProjectKind::Home) => {
+                        why("Chasm never sets up git in Home.")
+                    }
+                    Some(chasm_protocol::ProjectKind::Git) => {
+                        why("The project is a git repository already.")
+                    }
+                }
+            }
             Cmd::RemoveWorktree => {
                 let Some(w) = self.selected_worktree() else {
                     return why("No worktree is selected to remove.");

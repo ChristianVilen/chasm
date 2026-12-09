@@ -430,6 +430,7 @@ impl Cmd {
             "open-in-editor" => OpenInEditor,
             "remove-worktree" => RemoveWorktree,
             "clean-up-worktrees" => CleanUpWorktrees,
+            "set-up-git" => SetUpGit,
             "rebase-worktree" => RebaseWorktree,
             "copy-branch-name" => CopyBranchName,
             "rename-session" => RenameSession,

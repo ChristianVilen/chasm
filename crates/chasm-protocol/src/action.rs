@@ -447,6 +447,16 @@ pub enum Action {
     /// Rejected as `NotARepository` for a path that is neither, as one
     /// that doesn't exist.
     OpenProject { path: String },
+    /// Makes a new project at `path`, absolute: a new directory there, or
+    /// with `init` the folder there, set up as a git repository with an
+    /// empty first commit, then registered as by `OpenProject`. A folder
+    /// project there becomes a git project. Rejected as
+    /// `CreateProjectFailed`, with what was made undone.
+    CreateProject {
+        path: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        init: bool,
+    },
     /// Starts a new shell in `worktree`; `Done` names it with
     /// [`Created::Terminal`].
     CreateShell { worktree: WorktreeRef },
@@ -885,6 +895,12 @@ pub enum Rejection {
     /// `path` is in no git repository and can't be a folder project, or
     /// git couldn't read it.
     NotARepository {
+        path: String,
+        message: String,
+    },
+    /// A `CreateProject` at `path` made nothing, for the reason `message`
+    /// says.
+    CreateProjectFailed {
         path: String,
         message: String,
     },

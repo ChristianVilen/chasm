@@ -45,6 +45,8 @@ pub enum Pick {
     RecentlyRemoved(ProjectId),
     /// Opens cleanup for the project's worktrees.
     CleanUp(ProjectId),
+    /// Sets git up in the folder project's folder.
+    SetUpGit(ProjectId),
     /// Starts an agent in the project's main worktree.
     NewAgent(ProjectId),
     /// Opens a shell in the project's main worktree.
@@ -695,7 +697,8 @@ pub struct MenuProject<'a> {
 /// clean up and list its removed worktrees, focus on it or show every
 /// project, move it to each profile of `moves` (ID and label), and close
 /// it. A folder project's starts them in its folder, which it names, and
-/// has no worktrees to clean up; Home says it never gets git.
+/// has no worktrees to clean up but offers git; Home says it never gets
+/// git.
 pub fn project_menu(
     project: MenuProject,
     closing: &super::close::Closing,
@@ -732,7 +735,14 @@ pub fn project_menu(
                 Pick::NewShell(id.clone()),
             ),
         ],
-        ProjectKind::Folder => Vec::new(),
+        ProjectKind::Folder => vec![
+            separator(),
+            entry(
+                "Set up git…",
+                Some("git init and an empty first commit".into()),
+                Pick::SetUpGit(id.clone()),
+            ),
+        ],
     };
     // chasmd says why it can't move, if it can't.
     let mut move_items = Vec::new();
@@ -1187,6 +1197,7 @@ pub(crate) mod tests {
             [
                 "New agent (~/notes)",
                 "New shell (~/notes)",
+                "Set up git… (git init and an empty first commit)",
                 "Focus on this project",
                 "-Close project (nothing to close)",
             ]

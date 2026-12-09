@@ -34,6 +34,7 @@ pub mod claude_jsonl;
 mod cleanup;
 pub mod command;
 mod config;
+mod create;
 pub mod ctl;
 pub mod db;
 mod direnv;

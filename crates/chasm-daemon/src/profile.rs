@@ -594,9 +594,14 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
 /// The common git directory of the repository holding `dir`, found from
 /// its `.git` without running git: that directory, or, for a linked
 /// worktree, the one its git directory's `commondir` names. Canonical, as
-/// `projects.common_git_dir` is.
+/// `projects.common_git_dir` is. A repository at the home directory holds
+/// nothing, as chasm never takes it for a project.
 pub(crate) fn common_git_dir(dir: &Path) -> Option<PathBuf> {
+    let home = crate::folder::home();
     for ancestor in dir.ancestors() {
+        if home.as_deref() == Some(ancestor) {
+            continue;
+        }
         let dot_git = ancestor.join(".git");
         let Ok(meta) = std::fs::metadata(&dot_git) else {
             continue;

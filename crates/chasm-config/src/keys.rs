@@ -210,6 +210,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "open-in-editor",
     "remove-worktree",
     "clean-up-worktrees",
+    "set-up-git",
     "rebase-worktree",
     "copy-branch-name",
     "rename-session",

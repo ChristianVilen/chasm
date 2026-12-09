@@ -824,7 +824,7 @@ pub(crate) fn stop_processes(
     action: &Action,
 ) {
     crate::command::act_detached(shared, conn, action_id, action, |shared, _, action| {
-        stop(shared, action)
+        stop(shared, action).map(|()| None)
     });
 }
 

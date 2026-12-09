@@ -113,6 +113,9 @@ pub enum Cmd {
     RemoveWorktree,
     /// Opens the sheet that cleans up every project's worktrees.
     CleanUpWorktrees,
+    /// Sets git up in the selected folder project's folder, as its menu's
+    /// "Set up git…" does.
+    SetUpGit,
     /// Rebases the selected worktree's branch onto its base, as `chasm
     /// worktree rebase` does.
     RebaseWorktree,

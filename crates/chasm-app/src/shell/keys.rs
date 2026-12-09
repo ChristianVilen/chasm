@@ -92,6 +92,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::OpenInEditor
         | Cmd::RemoveWorktree
         | Cmd::CleanUpWorktrees
+        | Cmd::SetUpGit
         | Cmd::RebaseWorktree
         | Cmd::CopyBranchName
         | Cmd::NewShellIn
@@ -200,6 +201,11 @@ impl Shell {
             Cmd::CleanUpWorktrees => {
                 self.pending_sheet = Some(PendingSheet::Cleanup(None));
                 cx.notify();
+            }
+            Cmd::SetUpGit => {
+                if let Some(worktree) = self.selected_worktree() {
+                    self.set_up_git(&worktree.project, cx);
+                }
             }
             Cmd::RebaseWorktree => self.rebase_worktree(cx),
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx),
@@ -496,7 +502,10 @@ impl Shell {
                 let Some(open) = this.chooser.take() else {
                     return;
                 };
-                let (ChooserEvent::Chose(_, _, key) | ChooserEvent::Dismissed(key)) = event;
+                let key = match event {
+                    ChooserEvent::Chose(_, _, key) | ChooserEvent::Dismissed(key) => *key,
+                    ChooserEvent::Made { .. } => None,
+                };
                 // The key that ended it is still down: its repeats aren't
                 // for what gets focus next. With ⌘ down, no release of it
                 // comes; letting go of ⌘ ends it.
@@ -505,6 +514,16 @@ impl Shell {
                 }
                 match event {
                     ChooserEvent::Chose(target, opens, _) => this.chose(target.clone(), *opens, cx),
+                    ChooserEvent::Made {
+                        worktree,
+                        opens,
+                        notice,
+                    } => {
+                        this.focus_selected = true;
+                        this.open_in(worktree.clone(), *opens, cx);
+                        this.calm = Some(notice.clone());
+                        this.notice = Some(notice.clone());
+                    }
                     ChooserEvent::Dismissed(_) => {
                         // Focus goes back where it was, unless the selection
                         // moved meanwhile.
@@ -611,6 +630,7 @@ impl Shell {
             let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                 ChangesEvent::Close => this.close_changes(cx),
                 ChangesEvent::Maximise(max) => this.maximise_changes(Some(*max), window, cx),
+                ChangesEvent::SetUpGit(project) => this.set_up_git(project, cx),
             });
             Changes {
                 view,
@@ -728,6 +748,8 @@ impl Shell {
         let folder = worktree.as_ref().and_then(|w| {
             let project = self.model.projects.iter().find(|p| p.id == w.project)?;
             project.kind.is_folder().then(|| crate::changes::NoGit {
+                project: project.id.clone(),
+                name: project.name.clone(),
                 path: w.path.clone(),
                 home: project.kind == chasm_protocol::ProjectKind::Home,
             })
@@ -873,6 +895,8 @@ impl Shell {
             Target::OpenRepo(path) => self.open_repo(path, opens, cx),
             Target::Worktree(worktree) => self.select_worktree(worktree, cx),
             Target::Tab(worktree, window) => self.select_tab_of(worktree, window, cx),
+            // The chooser makes the project before it ends.
+            Target::Create { .. } | Target::Unusable(_) => {}
         }
     }
 

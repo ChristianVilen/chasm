@@ -202,6 +202,21 @@ enum Project {
     /// repository as a folder project (agents and shells, no worktrees),
     /// and the home directory as Home
     Add { path: PathBuf },
+    /// Make a new project: a new directory with git set up in it and an
+    /// empty first commit, registered as a project. Prints it as `add`
+    /// does
+    New {
+        /// A name, made in the root new projects go in, or a path
+        target: String,
+        /// The directory to make a named project in, needed when there
+        /// are several roots
+        #[arg(long)]
+        root: Option<PathBuf>,
+        /// Set git up in the existing folder there instead; its files
+        /// stay untracked
+        #[arg(long)]
+        init: bool,
+    },
     /// Read every project's worktrees again
     Refresh,
 }
@@ -469,9 +484,22 @@ fn run() -> Result<ExitCode> {
             Response::StopRequested(requested) => println!("{requested:?}"),
             other => bail!(crate::unexpected("response", other)),
         },
-        Ctl::Project(Project::Add { path }) => {
-            let path = std::path::absolute(&path)?;
-            match request(&paths, ctl::Request::ProjectAdd { path })? {
+        Ctl::Project(project @ (Project::Add { .. } | Project::New { .. })) => {
+            let asked = match project {
+                Project::Add { path } => ctl::Request::ProjectAdd {
+                    path: std::path::absolute(&path)?,
+                },
+                Project::New { target, root, init } => ctl::Request::ProjectNew {
+                    target: project_target(&target)?,
+                    root: match root {
+                        Some(r) => Some(std::path::absolute(expand_home(&r.to_string_lossy())?)?),
+                        None => None,
+                    },
+                    init,
+                },
+                Project::Refresh => unreachable!("matched above"),
+            };
+            match request(&paths, asked)? {
                 Response::ProjectAdded {
                     project_id,
                     kind,
@@ -634,6 +662,28 @@ fn jobs_lines(s: &chasm_protocol::JobsSnapshot) -> String {
 }
 
 /// Prints `chasm ctl profile list`.
+/// `chasm ctl project new`'s target as chasmd takes it: a path made
+/// absolute, `~` expanded, or a bare name as typed.
+fn project_target(target: &str) -> anyhow::Result<String> {
+    if !target.contains('/') && !matches!(target, "." | ".." | "~") {
+        return Ok(target.to_owned());
+    }
+    let path = std::path::absolute(expand_home(target)?)?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|p| anyhow::anyhow!("{} is not UTF-8", p.display()))
+}
+
+/// `path` with a leading `~` for the home directory, as a shell expands
+/// it unquoted.
+fn expand_home(path: &str) -> anyhow::Result<PathBuf> {
+    if path != "~" && !path.starts_with("~/") {
+        return Ok(PathBuf::from(path));
+    }
+    let home = std::env::home_dir().context("no home directory")?;
+    Ok(chasm_config::expand_home(path, &home))
+}
+
 fn print_profiles(report: &chasm_daemon::ownership::Report) {
     if report.profiles.is_empty() {
         println!("no profiles are configured");

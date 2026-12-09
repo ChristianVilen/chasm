@@ -114,6 +114,15 @@ pub enum Request {
     ProjectOf {
         path: PathBuf,
     },
+    /// Make a new project, as `CreateProject` does: `target` is an
+    /// absolute path, or a name to make in `root`, else in the only root
+    /// new projects are made in. With `init`, set git up in the folder
+    /// there.
+    ProjectNew {
+        target: String,
+        root: Option<PathBuf>,
+        init: bool,
+    },
     /// Read every registered project's worktrees again.
     ProjectRefresh,
     /// The profiles, and which projects and places are whose.

@@ -21,7 +21,7 @@ use chasm_config::Config;
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{INDEX_FILE, Searcher};
 use chasm_model::Harness;
-use chasm_protocol::{FetchBody, FetchError, ProjectId, ProjectKind, Repo, RepoUse};
+use chasm_protocol::{FetchBody, FetchError, ProjectId, ProjectKind, Repo, RepoRoot, RepoUse};
 use rusqlite::{Connection, OpenFlags};
 
 /// The suffix of the directory a repository's worktrees go in by
@@ -38,6 +38,37 @@ pub(crate) fn roots(configured: Option<&[PathBuf]>) -> Vec<PathBuf> {
             .into_iter()
             .collect(),
     }
+}
+
+/// Where a new project can be made by its name: each profile's roots,
+/// then the project roots no profile has, each with the profile a project
+/// made in it is in, if its roots decide one. With profiles configured,
+/// only the project roots configured as such count, not the default.
+pub(crate) fn create_roots(config: &Config) -> Vec<(PathBuf, Option<String>)> {
+    let profiles = config.profiles.as_deref().unwrap_or_default();
+    let project_roots = match &config.profiles {
+        Some(_) => config.project_roots.clone().unwrap_or_default(),
+        None => roots(config.project_roots.as_deref()),
+    };
+    let candidates = (profiles.iter())
+        .flat_map(|p| p.roots.iter().map(|r| (r.clone(), Some(p.id.clone()))))
+        .chain(project_roots.into_iter().map(|root| {
+            let canonical = crate::profile::canonical(&root);
+            let profile = crate::profile::by_roots(profiles, &canonical)
+                .flatten()
+                .map(str::to_owned);
+            (root, profile)
+        }));
+    let mut out: Vec<(PathBuf, Option<String>)> = Vec::new();
+    let mut seen = Vec::new();
+    for (root, profile) in candidates {
+        let canonical = crate::profile::canonical(&root);
+        if !seen.contains(&canonical) {
+            seen.push(canonical);
+            out.push((root, profile));
+        }
+    }
+    out
 }
 
 /// The git repositories directly under each root, with the root, in the
@@ -211,7 +242,13 @@ pub(crate) fn list(
         });
     let mut repos = join(registered, found, sessions);
     place(&db, config, &mut repos);
-    Ok(FetchBody::Repos { repos })
+    let roots = (create_roots(config).into_iter())
+        .map(|(path, profile)| RepoRoot {
+            path: path.to_string_lossy().into_owned(),
+            profile,
+        })
+        .collect();
+    Ok(FetchBody::Repos { repos, roots })
 }
 
 /// Notes the profile of each of `repos`, as a session started there

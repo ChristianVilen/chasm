@@ -288,6 +288,9 @@ pub struct Shell {
     /// A repository being registered, to open a shell or an agent in
     /// once it is.
     opening: Option<(ActionId, Opens)>,
+    /// The folder project git is being set up in, which isn't asked for
+    /// again meanwhile.
+    setting_up: Option<ProjectId>,
     /// Why the last new agent wasn't created.
     notice: Option<String>,
     /// The stale selection already moved off, if any.
@@ -601,6 +604,7 @@ impl Shell {
             closing: HashMap::new(),
             creating: None,
             opening: None,
+            setting_up: None,
             notice: None,
             left_stale: None,
             calm: None,

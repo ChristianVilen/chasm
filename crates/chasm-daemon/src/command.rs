@@ -370,6 +370,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::UnlockWorktree { .. }
         | Action::RebaseWorktree { .. }
         | Action::OpenProject { .. }
+        | Action::CreateProject { .. }
         | Action::DismissRunaway { .. }
         | Action::StopProcesses { .. }
         | Action::StopJob { .. }
@@ -1451,6 +1452,7 @@ fn decide(
         | Action::UnlockWorktree { .. }
         | Action::RebaseWorktree { .. }
         | Action::OpenProject { .. }
+        | Action::CreateProject { .. }
         | Action::DismissRunaway { .. }
         | Action::StopProcesses { .. }
         | Action::StopJob { .. }
@@ -1603,7 +1605,7 @@ impl Worker {
 }
 
 /// The work a detached action runs on a thread of its own.
-type DetachedWork = fn(&Arc<Shared>, ActionId, &Action) -> Result<(), Rejection>;
+type DetachedWork = fn(&Arc<Shared>, ActionId, &Action) -> Result<Option<Created>, Rejection>;
 
 /// How [`act`] carries out an action.
 enum Route<'a> {
@@ -1643,16 +1645,23 @@ fn route(action: &Action) -> Route<'_> {
         }
         Action::DeleteHistory { .. } => Route::DeleteHistory,
         Action::OpenProject { path } => Route::OpenProject(path),
+        Action::CreateProject { .. } => Route::Detached(create_project),
         Action::DismissRunaway { pid, start_us } => Route::DismissRunaway {
             pid: *pid,
             start_us: *start_us,
         },
         Action::StopProcesses { .. } => Route::StopProcesses,
-        Action::StopJob { .. } => Route::Detached(crate::stop_job::stop),
+        Action::StopJob { .. } => Route::Detached(|shared, id, action| {
+            crate::stop_job::stop(shared, id, action).map(|()| None)
+        }),
         Action::MoveProjectProfile { .. } | Action::AssignPlaceProfile { .. } => {
-            Route::Detached(crate::ownership::act)
+            Route::Detached(|shared, id, action| {
+                crate::ownership::act(shared, id, action).map(|()| None)
+            })
         }
-        Action::SetDefaultMode { .. } => Route::Detached(crate::config::set_default_mode),
+        Action::SetDefaultMode { .. } => Route::Detached(|shared, id, action| {
+            crate::config::set_default_mode(shared, id, action).map(|()| None)
+        }),
         Action::Send { .. }
         | Action::AddHeartbeat { .. }
         | Action::RemoveHeartbeat { .. }
@@ -1897,7 +1906,7 @@ pub(crate) fn act_detached(
     conn: &Arc<Conn>,
     action_id: ActionId,
     action: &Action,
-    work: fn(&Arc<Shared>, ActionId, &Action) -> Result<(), Rejection>,
+    work: DetachedWork,
 ) {
     type Slot = Arc<(std::sync::Mutex<Option<ActResult>>, std::sync::Condvar)>;
     static RUNNING: std::sync::Mutex<Vec<(ActionId, Vec<u8>, Slot)>> =
@@ -1953,8 +1962,8 @@ pub(crate) fn act_detached(
             work(&shared, action_id, &action)
         }));
         let result = match worked {
-            Ok(Ok(())) => ActResult::Done {
-                created: None,
+            Ok(Ok(created)) => ActResult::Done {
+                created,
                 draft_rev: None,
             },
             Ok(Err(reason)) => rejected(reason),
@@ -1973,6 +1982,28 @@ pub(crate) fn act_detached(
         (RUNNING.lock().unwrap_or_else(|e| e.into_inner())).retain(|(id, ..)| *id != action_id);
         queue_ack(&shared, &conn, result);
     });
+}
+
+/// Makes the project a `CreateProject` asks for ([`crate::create`]),
+/// detached: it runs git, and a replay finds its receipt.
+fn create_project(
+    shared: &Arc<Shared>,
+    _: ActionId,
+    action: &Action,
+) -> Result<Option<Created>, Rejection> {
+    let Action::CreateProject { path, init } = action else {
+        unreachable!("routed by its kind")
+    };
+    match crate::create::create(shared, Path::new(path), *init) {
+        Ok((row, _)) => Ok(Some(Created::Project {
+            project: row.id,
+            root: row.root,
+        })),
+        Err(message) => Err(Rejection::CreateProjectFailed {
+            path: path.clone(),
+            message,
+        }),
+    }
 }
 
 /// Acknowledged once the connection has the snapshot that shows the job

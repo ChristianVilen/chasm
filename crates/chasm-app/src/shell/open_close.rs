@@ -122,6 +122,49 @@ impl Shell {
         self.opening = Some((self.act_then(action, cx, Self::project_opened), opens));
     }
 
+    /// Sets git up in folder project `project`'s folder, which then is a
+    /// git project; a notice says how it went.
+    pub(super) fn set_up_git(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
+        let Some(group) = (self.model.projects.iter())
+            .find(|p| p.id == *project && p.kind == ProjectKind::Folder)
+        else {
+            return;
+        };
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; git can't be set up now.", cx);
+        }
+        if self.setting_up.is_some() {
+            return;
+        }
+        self.setting_up = Some(project.clone());
+        let name = group.name.clone();
+        let action = Action::CreateProject {
+            path: group.root.clone(),
+            init: true,
+        };
+        let setting = format!("Setting up git in {name}…");
+        self.calm = Some(setting.clone());
+        self.notice = Some(setting);
+        self.act_then(action, cx, move |this, _, result, cx| {
+            this.setting_up = None;
+            let notice = match result {
+                ActResult::Rejected { reason } => {
+                    format!("Couldn't set up git in {name}: {}", describe(&reason))
+                }
+                ActResult::Done { .. } => {
+                    let done = format!(
+                        "Set up git in {name}: git init and an empty first commit; its files stay untracked."
+                    );
+                    this.calm = Some(done.clone());
+                    done
+                }
+            };
+            this.notice = Some(notice);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// Opens a shell, or an agent as ⌃T does, in a new tab of `worktree`,
     /// and shows it.
     pub(super) fn open_in(&mut self, worktree: WorktreeRef, opens: Opens, cx: &mut Context<Self>) {

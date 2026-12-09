@@ -35,7 +35,7 @@ fn repos(app: &mut App) -> Vec<Repo> {
 
 fn all_repos(app: &mut App) -> Vec<Repo> {
     match app.fetch(FetchReq::Repos {}) {
-        Ok(FetchBody::Repos { repos }) => repos,
+        Ok(FetchBody::Repos { repos, .. }) => repos,
         other => panic!("{other:?}"),
     }
 }
@@ -371,4 +371,185 @@ fn a_repository_at_home_never_makes_it_a_git_project() {
         })
         .collect();
     assert!(!kinds.contains(&ProjectKind::Git), "{kinds:?}");
+}
+
+fn create(app: &mut App, path: &Path, init: bool) -> ActResult {
+    app.act(Action::CreateProject {
+        path: path.to_str().unwrap().into(),
+        init,
+    })
+}
+
+fn created(result: ActResult) -> ProjectId {
+    match result {
+        ActResult::Done {
+            created: Some(Created::Project { project, .. }),
+            ..
+        } => project,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn refused(result: ActResult) -> String {
+    match result {
+        ActResult::Rejected {
+            reason: Rejection::CreateProjectFailed { message, .. },
+        } => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The commits on `dir`'s HEAD, newest first.
+fn log(dir: &Path) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["log", "--format=%s", "HEAD"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A new project is a new directory with git set up and an empty first
+/// commit; a folder project's folder gets git where it is, and becomes
+/// a git project with its id; the roots it may be made in are offered.
+#[test]
+fn creates_a_project_or_sets_git_up_in_a_folder() {
+    let live = Live::new(&[]);
+    let home = fs::canonicalize(live.env.home.path()).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[user]\n\tname = t\n\temail = t@t\n",
+    )
+    .unwrap();
+    let code = home.join("code");
+    let sketches = code.join("sketches");
+    fs::create_dir_all(&sketches).unwrap();
+    fs::write(sketches.join("notes.md"), "").unwrap();
+    let (mut app, index) = app_with_index(&live);
+    match app.fetch(FetchReq::Repos {}) {
+        Ok(FetchBody::Repos { roots, .. }) => {
+            assert_eq!(roots.len(), 1, "{roots:?}");
+            assert_eq!(fs::canonicalize(&roots[0].path).unwrap(), code);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let fresh = code.join("fresh");
+    let id = created(create(&mut app, &fresh, false));
+    assert_eq!(project(&app, index, &id).kind, ProjectKind::Git);
+    assert_eq!(log(&fresh), "initial commit\n");
+    let main = worktrees(&app, index, &id);
+    assert_eq!(main[0].branch.as_deref(), Some("main"));
+
+    // The first branch is the one git is configured to start on, as read
+    // in the new repository.
+    let trunk = code.join("trunk");
+    fs::write(home.join("trunk.inc"), "[init]\n\tdefaultBranch = trunk\n").unwrap();
+    let config = format!(
+        "[user]\n\tname = t\n\temail = t@t\n[includeIf \"gitdir:{}/\"]\n\tpath = {}\n",
+        trunk.display(),
+        home.join("trunk.inc").display()
+    );
+    fs::write(home.join(".gitconfig"), config).unwrap();
+    let id = created(create(&mut app, &trunk, false));
+    assert_eq!(
+        worktrees(&app, index, &id)[0].branch.as_deref(),
+        Some("trunk")
+    );
+
+    let folder = open(&mut app, &sketches);
+    assert_eq!(project(&app, index, &folder).kind, ProjectKind::Folder);
+    assert_eq!(created(create(&mut app, &sketches, true)), folder);
+    app.wait("sketches as a git project", |app| {
+        project(app, index, &folder).kind == ProjectKind::Git
+    });
+    assert_eq!(log(&sketches), "initial commit\n");
+    // Its files stay untracked.
+    let status = Command::new("git")
+        .current_dir(&sketches)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(status.stdout).unwrap(), "?? notes.md\n");
+
+    // Nothing is made where it can't be.
+    for (path, init, why) in [
+        (fresh.clone(), false, "it's a git repository already"),
+        (
+            code.join("fresh/inner"),
+            false,
+            "inside the repository ~/code/fresh",
+        ),
+        (code.join("bad name"), false, "a space isn't allowed"),
+        (code.join("gone/x"), false, "~/code/gone doesn't exist"),
+        (code.join("nothing"), true, "nothing is there"),
+        (home.clone(), true, "chasm never sets up git in Home"),
+    ] {
+        let message = refused(create(&mut app, &path, init));
+        assert!(message.contains(why), "{path:?}: {message}");
+    }
+    assert!(!code.join("bad name").exists());
+}
+
+/// Without a git identity nothing is made, and the error says what to
+/// set.
+#[test]
+fn creating_without_a_git_identity_makes_nothing() {
+    let live = Live::new(&[]);
+    let home = fs::canonicalize(live.env.home.path()).unwrap();
+    fs::write(home.join(".gitconfig"), "[user]\n\tuseConfigOnly = true\n").unwrap();
+    let code = home.join("code");
+    let folder = code.join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    let mut app = App::new(&live);
+    let message = refused(create(&mut app, &code.join("fresh"), false));
+    assert!(
+        message.contains("git config --global user.name"),
+        "{message}"
+    );
+    assert!(message.ends_with("Nothing was created."), "{message}");
+    assert!(!code.join("fresh").exists());
+    refused(create(&mut app, &folder, true));
+    assert!(!folder.join(".git").exists());
+}
+
+/// `chasm ctl project new` makes a project by its name in the only root,
+/// or under `--root`.
+#[test]
+fn ctl_makes_a_project_by_name_in_a_root() {
+    let live = Live::new(&[]);
+    let home = fs::canonicalize(live.env.home.path()).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[user]\n\tname = t\n\temail = t@t\n",
+    )
+    .unwrap();
+    let code = home.join("code");
+    fs::create_dir_all(&code).unwrap();
+    let new = |target: &str, root: Option<&Path>, init: bool| {
+        live.ctl(Ctl::ProjectNew {
+            target: target.into(),
+            root: root.map(Path::to_owned),
+            init,
+        })
+    };
+    match new("acme", None, false) {
+        Response::ProjectAdded { kind, root, .. } => {
+            assert_eq!(kind, "git");
+            assert_eq!(Path::new(&root), code.join("acme"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let elsewhere = home.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    match new("beta", Some(&elsewhere), false) {
+        Response::ProjectAdded { root, .. } => assert_eq!(Path::new(&root), elsewhere.join("beta")),
+        other => panic!("{other:?}"),
+    }
+    match new("acme", None, false) {
+        Response::Error(message) => {
+            assert!(message.contains("git repository already"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
 }

@@ -101,6 +101,8 @@ pub enum ChangesEvent {
     Close,
     /// Cover the tabs, or go back beside them.
     Maximise(bool),
+    /// Set git up in the folder project's folder.
+    SetUpGit(chasm_protocol::ProjectId),
 }
 
 /// The agent comments go to, whose turns the panel offers.
@@ -239,6 +241,8 @@ struct Sending {
 /// A folder project's folder, which has no changes to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoGit {
+    pub project: chasm_protocol::ProjectId,
+    pub name: String,
     pub path: String,
     /// It is Home, which never gets git.
     pub home: bool,
@@ -454,7 +458,7 @@ impl ChangesView {
     }
 
     /// Why a folder project's folder has no changes, in place of them.
-    fn folder_note(&self, folder: &NoGit) -> AnyElement {
+    fn folder_note(&self, folder: &NoGit, cx: &Context<Self>) -> AnyElement {
         let line = |text: String| {
             div()
                 .max_w(style::r(380.))
@@ -486,11 +490,36 @@ impl ChangesView {
                  compare. Turns' file changes, worktrees and pull requests need git too.",
                 crate::paths::tilde(&folder.path)
             )))
-            .children(
-                folder.home.then(|| {
-                    line("Home stays a plain folder: Chasm never sets up git there.".into())
-                }),
-            )
+            .map(|d| match folder.home {
+                true => d.child(line(
+                    "Home stays a plain folder: Chasm never sets up git there.".into(),
+                )),
+                false => {
+                    let project = folder.project.clone();
+                    d.child(
+                        crate::chat::ui::button(
+                            "changes-set-up-git",
+                            "",
+                            crate::chat::ui::Tone::Secondary,
+                            true,
+                        )
+                        .child(
+                            crate::icons::icon(crate::icons::Icon::Plus, style::icon::I12)
+                                .text_color(style::muted()),
+                        )
+                        .child(SharedString::from(format!("Set up git in {}", folder.name)))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(ChangesEvent::SetUpGit(project.clone()))
+                        })),
+                    )
+                    .child(
+                        div()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child("Runs git init and makes an empty first commit. Its files stay untracked."),
+                    )
+                }
+            })
             .into_any_element()
     }
 
@@ -1671,7 +1700,7 @@ impl Render for ChangesView {
             .bg(style::bg())
             .child(self.header(cx))
             .map(|d| match self.folder.clone() {
-                Some(folder) => d.child(self.folder_note(&folder)),
+                Some(folder) => d.child(self.folder_note(&folder, cx)),
                 None => d
                     .children(self.controls(cx))
                     .child(self.file_tree(cx))

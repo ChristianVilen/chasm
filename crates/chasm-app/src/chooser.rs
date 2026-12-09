@@ -9,17 +9,23 @@
 //! project's other worktrees are listed once something is typed. A typed
 //! path to a directory is offered too, and ⇥ completes one.
 //!
+//! After the matches, typing offers to make a new project: a name no
+//! listed project has, in each root of the profile shown, or a typed path.
+//! An existing folder outside every repository is offered git, as chasmd
+//! would set it up. A name or path that can't be one says why on its row.
+//!
 //! The rows and their filtering don't need GPUI; the shell acts on what
 //! is chosen.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use chasm_client::WorkspaceView;
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::WindowId;
 use chasm_protocol::{
-    FetchBody, FetchError, FetchId, FetchReq, ProjectKind, PullRequest, Repo, WorktreeRef,
+    ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, ProjectKind, PullRequest,
+    Repo, RepoRoot, WorktreeRef,
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -78,6 +84,18 @@ pub enum Target {
     /// Opens a shell in the main worktree of the repository holding the
     /// path, registering it as a project first if it isn't one.
     OpenRepo(String),
+    /// Makes a new project at the path, or with `init` sets git up in the
+    /// folder there, then opens it.
+    Create { path: String, init: bool },
+    /// Says why nothing can be made there; it can't be picked.
+    Unusable(String),
+}
+
+impl Target {
+    /// A row offering to make a project.
+    pub fn makes(&self) -> bool {
+        matches!(self, Self::Create { .. } | Self::Unusable(_))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -111,6 +129,9 @@ pub struct Row {
     pub pr: Option<PullRequest>,
     /// Listed only once something is typed.
     pub typed_only: bool,
+    /// Said before its title, which is then a name: what picking it
+    /// makes.
+    pub verb: Option<&'static str>,
 }
 
 impl Default for Target {
@@ -249,6 +270,7 @@ fn project_use(model: &SidebarModel, group: &sidebar::model::ProjectGroup) -> (O
 pub fn project_rows(
     model: &SidebarModel,
     repos: Option<&[Repo]>,
+    roots: &[RepoRoot],
     profile: Option<&str>,
     query: &str,
     now_ms: i64,
@@ -321,6 +343,9 @@ pub fn project_rows(
     });
     let listed: Vec<String> = (recent.iter().chain(&rest))
         .map(|e| e.path.clone())
+        .collect();
+    let names: Vec<String> = (recent.iter().chain(&rest))
+        .map(|e| e.name.to_lowercase())
         .collect();
     let mut rows = Vec::new();
     let sections =
@@ -397,7 +422,104 @@ pub fn project_rows(
             ..Row::default()
         });
     }
+    // Only the shown profile's: another's are reached by switching to it.
+    let roots: Vec<PathBuf> = (roots.iter())
+        .filter(|r| profile.is_none_or(|shown| r.profile.as_deref() == Some(shown)))
+        .map(|r| PathBuf::from(&r.path))
+        .collect();
+    let home = crate::paths::home_dir();
+    rows.extend(offers(query, &roots, &names, home.as_deref()));
     rows
+}
+
+/// What typing `query` offers to make, after every match: for a path,
+/// what can be made there; for a name no project in `names` has, each
+/// of `roots` with an existing folder of that name that git can be set up
+/// in, then each it can be created in; a root that isn't there offers
+/// nothing. Several words, or a name with a `/`, are a search; so is
+/// `~name`, another user's home in a shell.
+fn offers(query: &str, roots: &[PathBuf], names: &[String], home: Option<&Path>) -> Vec<Row> {
+    use chasm_core::new_project::{Check, check, name_problem};
+    let query = query.trim();
+    let row = |path: &Path, check: Check| {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let at = crate::paths::tilde(&path.to_string_lossy());
+        let (target, verb, title, path, tag) = match check {
+            Check::Create => (
+                Target::Create {
+                    path: path.to_string_lossy().into(),
+                    init: false,
+                },
+                "Create",
+                name,
+                at,
+                "new git repository",
+            ),
+            Check::Init => (
+                Target::Create {
+                    path: path.to_string_lossy().into(),
+                    init: true,
+                },
+                "Set up git in",
+                name,
+                at,
+                "git init · its files stay untracked",
+            ),
+            Check::Unusable(why) => (Target::Unusable(why.clone()), "Can't create", at, why, ""),
+            Check::Repository | Check::Declined(_) => return None,
+        };
+        let unusable = matches!(target, Target::Unusable(_));
+        Some(Row {
+            target,
+            glyph: Some(match unusable {
+                true => (Icon::Warn, style::fail()),
+                false => (Icon::Plus, style::accent()),
+            }),
+            verb: Some(verb),
+            detail: query.to_owned(),
+            title,
+            path,
+            tag: (!tag.is_empty()).then(|| tag.to_owned()),
+            ..Row::default()
+        })
+    };
+    if query.is_empty() || (query.starts_with('~') && !query.starts_with("~/") && query != "~") {
+        return Vec::new();
+    }
+    if query.starts_with('/') || query.starts_with('~') {
+        let Some(path) = crate::paths::expand_tilde(query, home) else {
+            return Vec::new();
+        };
+        let path = chasm_core::new_project::normalize(&path);
+        return row(&path, check(&path, home)).into_iter().collect();
+    }
+    if query.contains(char::is_whitespace)
+        || query.contains('/')
+        || names.contains(&query.to_lowercase())
+    {
+        return Vec::new();
+    }
+    if let Some(why) = name_problem(query) {
+        return row(Path::new(query), Check::Unusable(why))
+            .into_iter()
+            .collect();
+    }
+    let checks: Vec<(PathBuf, Check)> = (roots.iter())
+        .filter(|root| root.is_dir())
+        .map(|root| {
+            let path = root.join(query);
+            let found = check(&path, home);
+            (path, found)
+        })
+        .collect();
+    // Setting git up in a folder that is there comes before making one.
+    let (init, other): (Vec<_>, Vec<_>) = checks.into_iter().partition(|(_, c)| *c == Check::Init);
+    init.into_iter()
+        .chain(other)
+        .filter_map(|(path, check)| row(&path, check))
+        .collect()
 }
 
 /// `path` with a leading `~` for the home directory; as typed without one.
@@ -497,6 +619,7 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
     let mut ranked: Vec<(i32, usize)> = rows
         .iter()
         .enumerate()
+        .filter(|(_, row)| !row.target.makes())
         .filter_map(|(ix, row)| {
             let path = row.path.to_lowercase();
             // A worktree's project, and its project then branch.
@@ -528,7 +651,11 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
     // Ties, and matches less than a step apart, keep the rows' order:
     // recent first.
     ranked.sort_by_key(|&(total, ix)| (std::cmp::Reverse(total.div_euclid(STEP)), ix));
-    ranked.into_iter().map(|(_, ix)| ix).collect()
+    // What typing offers to make comes after every match.
+    let offers = (rows.iter().enumerate())
+        .filter(|(_, row)| row.target.makes())
+        .map(|(ix, _)| ix);
+    ranked.into_iter().map(|(_, ix)| ix).chain(offers).collect()
 }
 
 /// What ended the chooser, with the key that did, if one did: it is
@@ -537,6 +664,12 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
 #[derive(Debug)]
 pub enum ChooserEvent {
     Chose(Target, Opens, Option<&'static str>),
+    /// A project was made, whose main worktree opens, as `notice` says.
+    Made {
+        worktree: WorktreeRef,
+        opens: Opens,
+        notice: String,
+    },
     Dismissed(Option<&'static str>),
 }
 
@@ -572,12 +705,20 @@ impl Opens {
 
 /// What the project picker lists besides the registered projects.
 struct Picker {
+    hub: Entity<SyncHub>,
     model: Rc<SidebarModel>,
     /// The profile shown, with several: only its repositories are listed,
     /// and those of none.
     profile: Option<String>,
     /// chasmd's repositories: those it last listed until it answers again.
     repos: Option<Vec<Repo>>,
+    /// Where chasmd makes a new project by its name.
+    roots: Vec<RepoRoot>,
+    /// The row whose project is being made, which picks nothing else
+    /// meanwhile.
+    making: Option<Target>,
+    /// Why the last project asked for wasn't made.
+    unmade: Option<String>,
     req: FetchId,
     /// Why chasmd couldn't list them.
     error: Option<String>,
@@ -655,7 +796,15 @@ impl Chooser {
     ) -> Self {
         let now_ms = sidebar::now_ms();
         let repos = hub.read(cx).repos().map(<[Repo]>::to_vec);
-        let rows = project_rows(&model, repos.as_deref(), profile.as_deref(), "", now_ms);
+        let roots = hub.read(cx).repo_roots().to_vec();
+        let rows = project_rows(
+            &model,
+            repos.as_deref(),
+            &roots,
+            profile.as_deref(),
+            "",
+            now_ms,
+        );
         let mut this = Self::new(Mode::Projects(opens), rows, window, cx);
         this.selected = 0;
         this.scroll.scroll_to_item(0);
@@ -665,6 +814,10 @@ impl Chooser {
         });
         let req = hub.update(cx, |hub, _| hub.fetch(FetchReq::Repos {}));
         this.picker = Some(Picker {
+            hub,
+            roots,
+            making: None,
+            unmade: None,
             model,
             profile,
             repos,
@@ -681,8 +834,9 @@ impl Chooser {
             return;
         };
         let error = match &fetched.body {
-            Ok(FetchBody::Repos { repos }) => {
+            Ok(FetchBody::Repos { repos, roots }) => {
                 picker.repos = Some(repos.clone());
+                picker.roots = roots.clone();
                 None
             }
             Ok(other) => Some(format!("unexpected answer {other:?}")),
@@ -713,6 +867,7 @@ impl Chooser {
                 self.rows = project_rows(
                     &picker.model,
                     picker.repos.as_deref(),
+                    &picker.roots,
                     picker.profile.as_deref(),
                     &query,
                     picker.now_ms,
@@ -725,6 +880,13 @@ impl Chooser {
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
+        // The row being made stays, and stays selected.
+        if self.making() {
+            return;
+        }
+        if let Some(picker) = self.picker.as_mut() {
+            picker.unmade = None;
+        }
         self.rebuild(cx);
         self.selected = 0;
         self.scroll.scroll_to_item(0);
@@ -771,9 +933,93 @@ impl Chooser {
             Mode::Projects(opens) if other => opens.other(),
             Mode::Projects(opens) => opens,
         };
-        if let Some(row) = self.shown.get(at).and_then(|ix| self.rows.get(*ix)) {
-            cx.emit(ChooserEvent::Chose(row.target.clone(), opens, key));
+        // While a project is made, nothing else is picked.
+        if self.making() {
+            return;
         }
+        let Some(row) = self.shown.get(at).and_then(|ix| self.rows.get(*ix)) else {
+            return;
+        };
+        match &row.target {
+            Target::Unusable(_) => {}
+            // A new project opens a shell, or with ⌘↵ an agent.
+            Target::Create { path, init } => {
+                let opens = if other { Opens::Agent } else { Opens::Shell };
+                let (path, init) = (path.clone(), *init);
+                self.make(row.target.clone(), path, init, opens, cx);
+            }
+            target => cx.emit(ChooserEvent::Chose(target.clone(), opens, key)),
+        }
+    }
+
+    /// A project is being made, which the picker waits for.
+    fn making(&self) -> bool {
+        (self.picker.as_ref()).is_some_and(|p| p.making.is_some())
+    }
+
+    /// Ends the chooser, unless it waits for a project being made by a
+    /// chasmd still connected to answer.
+    fn dismiss(&mut self, key: Option<&'static str>, cx: &mut Context<Self>) {
+        let waits = (self.picker.as_ref())
+            .is_some_and(|p| p.making.is_some() && p.hub.read(cx).state().can_act());
+        if !waits {
+            cx.emit(ChooserEvent::Dismissed(key));
+        }
+    }
+
+    /// Asks chasmd to make the project `target` offers, then opens it in
+    /// `opens`; until it answers, nothing else is picked.
+    fn make(
+        &mut self,
+        target: Target,
+        path: String,
+        init: bool,
+        opens: Opens,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.picker.as_mut().filter(|p| p.making.is_none()) else {
+            return;
+        };
+        if !picker.hub.read(cx).state().can_act() {
+            picker.unmade = Some("chasmd isn't connected: nothing was made.".into());
+            cx.notify();
+            return;
+        }
+        picker.making = Some(target);
+        picker.unmade = None;
+        let shown = crate::paths::tilde(&path);
+        let action = Action::CreateProject { path, init };
+        let this = cx.weak_entity();
+        picker.hub.update(cx, |hub, _| {
+            hub.act_then(action, this, move |this: &mut Self, _, result, cx| {
+                let Some(picker) = this.picker.as_mut() else {
+                    return;
+                };
+                picker.making = None;
+                match result {
+                    ActResult::Done {
+                        created: Some(Created::Project { project, root }),
+                        ..
+                    } => {
+                        let notice = match init {
+                            true => format!("Set up git in {shown}: git init and an empty first commit; its files stay untracked."),
+                            false => format!("Created {shown}: git init and an empty first commit."),
+                        };
+                        cx.emit(ChooserEvent::Made {
+                            worktree: WorktreeRef { project, path: root },
+                            opens,
+                            notice,
+                        });
+                    }
+                    ActResult::Done { .. } => {}
+                    ActResult::Rejected { reason } => {
+                        picker.unmade = Some(crate::actions::draft::describe(&reason));
+                    }
+                }
+                cx.notify();
+            })
+        });
+        cx.notify();
     }
 
     /// A row, under its project's heading if it is the first shown of
@@ -782,6 +1028,15 @@ impl Chooser {
         let selected = at == self.selected;
         let tab = matches!(row.target, Target::Tab(..));
         let picker = self.picker.is_some();
+        let unusable = matches!(row.target, Target::Unusable(_));
+        // Being made: its tag says so.
+        let making = (self.picker.as_ref()).is_some_and(|p| p.making.as_ref() == Some(&row.target));
+        let said = match (&row.target, making) {
+            (Target::Create { init: false, .. }, true) => Some("creating…".to_owned()),
+            (Target::Create { init: true, .. }, true) => Some("setting up…".to_owned()),
+            _ => row.tag.clone(),
+        };
+        let live = row.live || making;
         // A project's name in the picker, not a branch or a typed path.
         let project = picker
             && !row.project.is_empty()
@@ -839,7 +1094,7 @@ impl Chooser {
             .items_center()
             .gap(style::r(10.))
             .rounded(style::radius::R7)
-            .cursor_pointer()
+            .when(!unusable, |d| d.cursor_pointer())
             .when(selected, |d| d.bg(style::sel()))
             .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
             .on_mouse_down(
@@ -880,7 +1135,21 @@ impl Chooser {
                     .text_color(style::text())
                     .map(|d| {
                         // A worktree is named by its branch, a shell's tab
-                        // by what it runs.
+                        // by what it runs; a project to make by its name,
+                        // after what picking it does.
+                        if let Some(verb) = row.verb {
+                            let name = div().child(SharedString::from(row.title.clone()));
+                            let name = match unusable {
+                                true => name.ty(style::ty::CODE),
+                                false => name.font_weight(FontWeight::SEMIBOLD),
+                            };
+                            return d
+                                .flex()
+                                .gap(style::r(5.))
+                                .ty(style::ty::UI)
+                                .child(verb)
+                                .child(name);
+                        }
                         if project {
                             d.ty(style::ty::UI).font_weight(FontWeight::SEMIBOLD)
                         } else if !tab || row.glyph.is_none() || picker {
@@ -889,7 +1158,9 @@ impl Chooser {
                             d.ty(style::ty::UI)
                         }
                     })
-                    .child(SharedString::from(row.title.clone())),
+                    .when(row.verb.is_none(), |d| {
+                        d.child(SharedString::from(row.title.clone()))
+                    }),
             )
             .child(
                 div()
@@ -898,8 +1169,11 @@ impl Chooser {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(style::faint())
+                    // Why nothing can be made there, in words.
+                    .map(|d| match unusable {
+                        true => d.ty(style::ty::CAPTION).text_color(style::muted()),
+                        false => d.ty(style::ty::CAPTION.mono()).text_color(style::faint()),
+                    })
                     .when(!tab, |d| d.child(SharedString::from(row.path.clone())))
                     .when(orphan, |d| d.child(SharedString::from(row.detail.clone()))),
             )
@@ -918,15 +1192,11 @@ impl Chooser {
                     .text_color(style::faint())
                     .child(SharedString::from(c))
             }))
-            .children(row.tag.clone().map(|t| {
+            .children(said.map(|t| {
                 div()
                     .flex_none()
                     .ty(style::ty::CAPTION)
-                    .text_color(if row.live {
-                        style::run()
-                    } else {
-                        style::faint()
-                    })
+                    .text_color(if live { style::run() } else { style::faint() })
                     .child(SharedString::from(t))
             }));
         div()
@@ -1026,6 +1296,24 @@ impl Render for Chooser {
             ),
         };
         let error = self.picker.as_ref().and_then(|p| p.error.clone());
+        let unmade = self.picker.as_ref().and_then(|p| p.unmade.clone());
+        // On a row that makes a project, the keys say what follows; on one
+        // that can't, there is nothing to pick.
+        let (enter, other) = match self
+            .shown
+            .get(self.selected)
+            .map(|ix| &self.rows[*ix].target)
+        {
+            Some(Target::Create { init: false, .. }) => {
+                (Some("create, then shell"), Some("create, then agent"))
+            }
+            Some(Target::Create { init: true, .. }) => (
+                Some("set up git, then shell"),
+                Some("set up git, then agent"),
+            ),
+            Some(Target::Unusable(_)) => (None, None),
+            _ => (Some(enter), other),
+        };
         // Until chasmd first lists the repositories, nothing shown isn't
         // nothing matching.
         let loading =
@@ -1051,11 +1339,7 @@ impl Render for Chooser {
             .on_action(cx.listener(|this, _: &ConfirmOther, _, cx| {
                 this.choose(this.selected, true, Some("enter"), cx)
             }))
-            .on_action(
-                cx.listener(|_, _: &Dismiss, _, cx| {
-                    cx.emit(ChooserEvent::Dismissed(Some("escape")))
-                }),
-            )
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(Some("escape"), cx)))
             .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
             .occlude()
             .absolute()
@@ -1067,7 +1351,7 @@ impl Render for Chooser {
             .bg(style::modal_scrim())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.emit(ChooserEvent::Dismissed(None))),
+                cx.listener(|this, _, _, cx| this.dismiss(None, cx)),
             )
             .child(
                 div()
@@ -1121,6 +1405,24 @@ impl Render for Chooser {
                                     }),
                             ),
                     )
+                    .children(unmade.map(|e| {
+                        div()
+                            .debug_selector(|| "chooser-unmade".to_owned())
+                            .flex_none()
+                            .px(style::r(16.))
+                            .py(style::r(8.))
+                            .flex()
+                            .items_start()
+                            .gap(style::r(8.))
+                            .border_t_1()
+                            .border_color(style::border())
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::text2())
+                            .child(div().flex_none().pt(style::r(1.)).child(
+                                icon(Icon::Warn, style::icon::I13).text_color(style::fail()),
+                            ))
+                            .child(div().min_w_0().child(SharedString::from(e)))
+                    }))
                     .child(
                         div()
                             .id("chooser-list")
@@ -1175,7 +1477,7 @@ impl Render for Chooser {
                             .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .child(key_hint(&["↑", "↓"], "choose"))
-                            .child(key_hint(&["↵"], enter))
+                            .children(enter.map(|enter| key_hint(&["↵"], enter)))
                             .children(other.map(|other| key_hint(&["⌘↵"], other)))
                             .when(self.picker.is_some(), |d| {
                                 d.child(key_hint(&["⇥"], "complete path"))
@@ -1371,7 +1673,7 @@ mod tests {
         let mut rows: Vec<IndexRow> = Vec::new();
         let model = model();
         // Before chasmd answers: the registered projects, used or not.
-        let before = project_rows(&model, None, None, "", 10 * DAY);
+        let before = project_rows(&model, None, &[], None, "", 10 * DAY);
         let all = filter(&before, "");
         assert_eq!(
             row_texts(&before, &all),
@@ -1386,7 +1688,7 @@ mod tests {
             repo("/code/beta", None, None),
             repo("/code/consult", None, Some(5 * DAY)),
         ];
-        let after = project_rows(&model, Some(&repos), None, "", 10 * DAY);
+        let after = project_rows(&model, Some(&repos), &[], None, "", 10 * DAY);
         let shown = filter(&after, "");
         assert_eq!(
             row_texts(&after, &shown),
@@ -1425,7 +1727,7 @@ mod tests {
 
         // A registered project chasmd doesn't list, its root gone, isn't
         // offered.
-        let gone = project_rows(&model, Some(&repos[1..]), None, "", 10 * DAY);
+        let gone = project_rows(&model, Some(&repos[1..]), &[], None, "", 10 * DAY);
         assert!(gone.iter().all(|r| r.title != "acme"));
 
         // Chasm's own use counts, and live work leads.
@@ -1458,7 +1760,7 @@ mod tests {
             last_activity_ms: DAY,
         }));
         let busy = SidebarModel::build(&rows, |c: &str| PathBuf::from(c));
-        let live = project_rows(&busy, Some(&repos), None, "", 10 * DAY);
+        let live = project_rows(&busy, Some(&repos), &[], None, "", 10 * DAY);
         assert_eq!(live[0].title, "acme");
         assert_eq!(live[0].tag.as_deref(), Some("1 live"));
         assert!(live[0].live);
@@ -1474,7 +1776,7 @@ mod tests {
         repos[0].profile = Some("personal".into());
         repos[1].profile = Some("work".into());
         let names = |profile| {
-            let rows = project_rows(&model(), Some(&repos), profile, "", 10 * DAY);
+            let rows = project_rows(&model(), Some(&repos), &[], profile, "", 10 * DAY);
             let mut names = titles(&rows, &rank(&rows, ""));
             names.retain(|n| ["app", "api", "tool"].contains(&n.as_str()));
             names
@@ -1492,7 +1794,7 @@ mod tests {
             repo("/code/claude-history", None, None),
             repo("/code/cloud", None, None),
         ];
-        let rows = project_rows(&model(), Some(&repos), None, "", 10 * DAY);
+        let rows = project_rows(&model(), Some(&repos), &[], None, "", 10 * DAY);
         let found = |q: &str| titles(&rows, &rank(&rows, q));
         // Separators skipped; the closest match first.
         assert_eq!(found("claudehi"), ["claude-history"]);
@@ -1527,7 +1829,7 @@ mod tests {
             repo("/code/acme-agent-sandbox", None, Some(NOW - 13 * DAY)),
             repo("/code/ds-acme-agent", None, None),
         ];
-        let rows = project_rows(&model(), Some(&repos), None, "", NOW);
+        let rows = project_rows(&model(), Some(&repos), &[], None, "", NOW);
         let found = |q: &str| titles(&rows, &rank(&rows, q));
         let expected = [
             "acme-agent",
@@ -1551,7 +1853,7 @@ mod tests {
             repo("/code/old-widget-tools", None, Some(DAY)),
             repo("/code/new-widget-kit", None, Some(NOW - DAY)),
         ];
-        let rows = project_rows(&model(), Some(&repos), None, "", NOW);
+        let rows = project_rows(&model(), Some(&repos), &[], None, "", NOW);
         let found = |q: &str| titles(&rows, &rank(&rows, q));
         // Both match "widget" mid-name; the stale one's longer tail
         // doesn't make it the better match.
@@ -1578,7 +1880,7 @@ mod tests {
             folder("/code/notes", "notes", ProjectKind::Folder),
         ];
         let model = model();
-        let rows = project_rows(&model, Some(&repos), None, "", 0);
+        let rows = project_rows(&model, Some(&repos), &[], None, "", 0);
         let shown: Vec<_> = rank(&rows, "")
             .into_iter()
             .map(|ix| &rows[ix])
@@ -1596,7 +1898,7 @@ mod tests {
         // `~` finds Home first, with no row for the path besides it; so
         // does its name.
         for typed in ["~", "~/", "home"] {
-            let rows = project_rows(&model, Some(&repos), None, typed, 0);
+            let rows = project_rows(&model, Some(&repos), &[], None, typed, 0);
             let shown = rank(&rows, typed);
             assert_eq!(rows[shown[0]].title, "Home", "{typed}");
             assert!(
@@ -1621,20 +1923,41 @@ mod tests {
         std::fs::write(tmp.path().join("check.txt"), "").unwrap();
         let model = model();
         let path = format!("{root}/checkle");
-        let rows = project_rows(&model, Some(&[]), None, &path, 0);
-        let shown = rank(&rows, &path);
-        let last = &rows[*shown.last().unwrap()];
-        assert_eq!(last.target, Target::OpenRepo(path.clone()));
-        assert_eq!(last.tag.as_deref(), Some("use this path"));
+        let rows = project_rows(&model, Some(&[]), &[], None, &path, 0);
+        let shown: Vec<&Target> = (rank(&rows, &path).into_iter())
+            .map(|ix| &rows[ix].target)
+            .collect();
+        // Opened as it is, or with git set up in it.
+        let init = Target::Create {
+            path: path.clone(),
+            init: true,
+        };
+        assert_eq!(
+            shown[shown.len() - 2..],
+            [&Target::OpenRepo(path.clone()), &init]
+        );
+        let open = rows
+            .iter()
+            .find(|r| r.target == Target::OpenRepo(path.clone()));
+        assert_eq!(open.unwrap().tag.as_deref(), Some("use this path"));
         // A trailing slash names the same directory.
-        let rows = project_rows(&model, Some(&[]), None, &format!("{path}/"), 0);
+        let rows = project_rows(&model, Some(&[]), &[], None, &format!("{path}/"), 0);
         assert!(
             rows.iter()
                 .any(|r| r.target == Target::OpenRepo(path.clone()))
         );
-        // Not a directory, or not a path: nothing offered.
-        assert!(project_rows(&model, Some(&[]), None, &format!("{root}/nope"), 0).is_empty());
-        assert!(project_rows(&model, Some(&[]), None, "checkle", 0).is_empty());
+        // Not a directory: made there. Not a path, with no root to make
+        // it in: nothing offered.
+        let nope = format!("{root}/nope");
+        let made = project_rows(&model, Some(&[]), &[], None, &nope, 0);
+        assert_eq!(
+            made.iter().map(|r| &r.target).collect::<Vec<_>>(),
+            [&Target::Create {
+                path: nope,
+                init: false
+            }]
+        );
+        assert!(project_rows(&model, Some(&[]), &[], None, "checkle", 0).is_empty());
 
         // The shared part of what starts with it, then the one match.
         assert_eq!(
@@ -1705,7 +2028,14 @@ mod tests {
             .expect("the repositories were asked for");
         cx.update(|_, cx| {
             SyncHub::global(cx).update(cx, |hub, cx| {
-                hub.answer(req, Ok(FetchBody::Repos { repos }), cx)
+                hub.answer(
+                    req,
+                    Ok(FetchBody::Repos {
+                        repos,
+                        roots: Vec::new(),
+                    }),
+                    cx,
+                )
             })
         });
         cx.run_until_parked();
@@ -1805,5 +2135,109 @@ mod tests {
                 ]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod offer_tests {
+    use super::*;
+
+    fn root(path: &Path, profile: Option<&str>) -> RepoRoot {
+        RepoRoot {
+            path: path.to_string_lossy().into_owned(),
+            profile: profile.map(str::to_owned),
+        }
+    }
+
+    /// The offers `query` makes, as their verb, name and path or reason.
+    fn offered(roots: &[RepoRoot], profile: Option<&str>, query: &str) -> Vec<String> {
+        let model = SidebarModel::default();
+        let rows = project_rows(&model, Some(&[]), roots, profile, query, 0);
+        rank(&rows, query)
+            .into_iter()
+            .map(|ix| &rows[ix])
+            .filter(|r| r.target.makes())
+            .map(|r| format!("{} {} | {}", r.verb.unwrap(), r.title, r.path))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_offers_a_new_project_in_each_root_of_the_profile_shown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (code, work, other) = (base.join("code"), base.join("work"), base.join("other"));
+        for dir in [&code, &work, &other, &work.join("acme")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::create_dir_all(code.join("api/.git")).unwrap();
+        // A root that isn't there offers nothing.
+        let roots = [
+            root(&code, Some("me")),
+            root(&base.join("missing"), Some("me")),
+            root(&work, Some("me")),
+            root(&other, Some("them")),
+        ];
+        let at = |p: &Path| crate::paths::tilde(&p.to_string_lossy());
+        // Setting git up in the folder that is there comes first; the
+        // other profile's root isn't offered.
+        assert_eq!(
+            offered(&roots, Some("me"), "acme"),
+            [
+                format!("Set up git in acme | {}", at(&work.join("acme"))),
+                format!("Create acme | {}", at(&code.join("acme"))),
+            ]
+        );
+        // A repository there already is listed, not offered.
+        assert_eq!(
+            offered(&roots, Some("me"), "api"),
+            [format!("Create api | {}", at(&work.join("api")))]
+        );
+        assert_eq!(
+            offered(&roots, Some("me"), "a b"),
+            Vec::<String>::new(),
+            "several words are a search"
+        );
+        assert_eq!(
+            offered(&roots, Some("me"), "a:b"),
+            ["Can't create a:b | ':' isn't allowed: use letters, digits, '.', '_' and '-'"]
+        );
+        assert_eq!(offered(&roots, Some("me"), "~acme"), Vec::<String>::new());
+        // A typed path: inside a repository, or with no parent.
+        let inside = code.join("api/sub");
+        assert_eq!(
+            offered(&roots, None, &inside.to_string_lossy()),
+            [format!(
+                "Can't create {} | it would be inside the repository {}",
+                at(&inside),
+                at(&code.join("api"))
+            )]
+        );
+        let orphan = base.join("gone/x");
+        assert_eq!(
+            offered(&roots, None, &orphan.to_string_lossy()),
+            [format!(
+                "Can't create {} | {} doesn't exist",
+                at(&orphan),
+                at(&base.join("gone"))
+            )]
+        );
+    }
+
+    #[test]
+    fn a_project_s_own_name_opens_it_rather_than_offering_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let code = std::fs::canonicalize(tmp.path()).unwrap();
+        let repos = [Repo {
+            path: code.join("acme").to_string_lossy().into_owned(),
+            name: "acme".into(),
+            kind: ProjectKind::Git,
+            project: None,
+            root: None,
+            last: None,
+            profile: None,
+        }];
+        let model = SidebarModel::default();
+        let rows = project_rows(&model, Some(&repos), &[root(&code, None)], None, "Acme", 0);
+        assert!(rows.iter().all(|r| !r.target.makes()));
     }
 }

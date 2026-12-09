@@ -232,6 +232,10 @@ pub enum FetchBody {
     },
     Repos {
         repos: Vec<Repo>,
+        /// Where a new project can be made by its name: each profile's
+        /// roots and the project roots.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        roots: Vec<RepoRoot>,
     },
     RewindPreview {
         preview: RewindPreview,
@@ -993,6 +997,17 @@ pub struct Repo {
     pub last: Option<RepoUse>,
     /// The profile a session started in it runs in, with profiles
     /// configured: `None` when one is to be chosen for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+/// A directory new projects are made in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoRoot {
+    /// As configured, `~` expanded.
+    pub path: String,
+    /// The profile a project made in it is in, with profiles configured:
+    /// `None` when its roots don't decide one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
 }
