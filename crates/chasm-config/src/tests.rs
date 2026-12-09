@@ -1024,7 +1024,7 @@ fn ids(c: &Config) -> Vec<&str> {
 #[test]
 fn profiles_are_read_with_defaults_and_home_expanded() {
     let parsed = parse(
-        "profiles:\n  personal:\n    roots: [~/code]\n  work:\n    label: Acme Corp\n    color: '#AABBCC'\n    roots: [~/work, /w]\n    claude_dir: ~/.claude-work\n    pi_dir: ~/.pi-work/agent\n    codex_dir: ~/.codex-work\n    gh_config_dir: ~/.gh-work\n    env: { GEMINI_API_KEY: k, EMPTY: }\n    agy: false\n    default: true\n",
+        "profiles:\n  personal:\n    roots: [~/code]\n  work:\n    label: Acme Corp\n    color: '#AABBCC'\n    roots: [~/work, /w]\n    claude_dir: ~/.claude-work\n    pi_dir: ~/.pi-work/agent\n    codex_dir: ~/.codex-work\n    gh_config_dir: ~/.gh-work\n    env: { GEMINI_API_KEY: k, EMPTY: }\n    agy: false\n    codex: false\n    default: true\n",
     );
     let c = parsed.config.clone().unwrap();
     let [personal, work] = profiles(&c) else {
@@ -1049,7 +1049,8 @@ fn profiles_are_read_with_defaults_and_home_expanded() {
     assert_eq!(work.gh_config_dir, Some(PathBuf::from("/home/u/.gh-work")));
     assert_eq!(work.env["GEMINI_API_KEY"], "k");
     assert_eq!(work.env["EMPTY"], "");
-    assert!(!work.agy && work.default);
+    assert!(!work.agy && !work.codex && work.default);
+    assert!(personal.codex);
     assert_eq!(default_profile(profiles(&c)).unwrap().id, "work");
     assert!(!parsed.has_errors(), "{:?}", rendered(&parsed));
     // Set directories that don't exist warn, on their own line; unset
@@ -1061,6 +1062,11 @@ fn profiles_are_read_with_defaults_and_home_expanded() {
     );
     assert!(
         !shown.iter().any(|d| d.contains("profiles.personal.")),
+        "{shown:?}"
+    );
+    // Codex is off there, so its directory isn't looked for.
+    assert!(
+        !shown.iter().any(|d| d.contains("work.codex_dir")),
         "{shown:?}"
     );
     // Values stay out of debug output.

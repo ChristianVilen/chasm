@@ -150,7 +150,7 @@ impl Profile {
             .is_some_and(|p| p.env.contains_key(key))
     }
 
-    /// Why this profile can't start `harness`: agy turned off, or the
+    /// Why this profile can't start `harness`: Codex or agy turned off, or the
     /// directory it would run the harness with missing, which chasm never
     /// creates so that a typo doesn't look like a lost login. The
     /// implicit profile has no such reason.
@@ -161,6 +161,9 @@ impl Profile {
                 return Some(format!("agy is off in the {} profile", p.label));
             }
             Harness::Agy => return None,
+            Harness::Codex if !p.codex => {
+                return Some(format!("Codex is off in the {} profile", p.label));
+            }
             Harness::Claude => &p.claude_dir,
             Harness::Pi => &p.pi_dir,
             Harness::Codex => &p.codex_dir,
@@ -749,8 +752,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_missing_dir_or_agy_off_makes_a_harness_unavailable() {
+    fn a_missing_dir_or_a_harness_turned_off_makes_it_unavailable() {
         let home = tempfile::tempdir().unwrap();
+        let mut off = profile("work", home.path(), true);
+        off.codex = false;
+        let off = Profile::configured(off);
+        assert!(
+            off.unavailable(Harness::Codex)
+                .unwrap()
+                .contains("Codex is off")
+        );
         let mut p = profile("work", home.path(), true);
         p.agy = false;
         std::fs::remove_dir(&p.pi_dir).unwrap();

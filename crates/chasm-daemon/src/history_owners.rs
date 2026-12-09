@@ -58,11 +58,11 @@ impl Owners {
         let mut stores = Vec::new();
         for p in profiles {
             let dirs = [
-                (Harness::Claude, &p.claude_dir),
-                (Harness::Pi, &p.pi_dir),
-                (Harness::Codex, &p.codex_dir),
+                (Harness::Claude, Some(&p.claude_dir)),
+                (Harness::Pi, Some(&p.pi_dir)),
+                (Harness::Codex, p.codex.then_some(&p.codex_dir)),
             ];
-            for (harness, dir) in dirs {
+            for (harness, dir) in dirs.into_iter().filter_map(|(h, d)| Some((h, d?))) {
                 stores.push(Store::new(harness, canonical(dir), &p.id));
             }
         }
@@ -215,6 +215,14 @@ mod tests {
         let off = Owners::of(&db, &config, Vec::new());
         assert_eq!(agy(&off, "own", &work_dir), None);
         assert_eq!(agy(&off, "own", &base), None);
+
+        // A shared Codex directory is the next profile's where Codex is off.
+        config.profiles.as_mut().unwrap()[0].codex = false;
+        let off = Owners::of(&db, &config, Vec::new());
+        assert_eq!(
+            owner(&off, Harness::Codex, "x", codex(".codex-work"), "").as_deref(),
+            Some("personal")
+        );
 
         // Without profiles, every session is the implicit profile's.
         let implicit = Owners::of(&db, &Config::default(), vec![base.join("claude")]);

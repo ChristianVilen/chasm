@@ -51,6 +51,9 @@ pub struct Profile {
     /// `env`: variables set on every child, over everything else, such as
     /// an API key. The only way a credential reaches a child.
     pub env: BTreeMap<String, String>,
+    /// `codex`: whether Codex can run, for a profile with no Codex
+    /// account. Default true.
+    pub codex: bool,
     /// `agy`: whether agy can run. It has one login for every profile.
     /// Default true.
     pub agy: bool,
@@ -72,6 +75,7 @@ impl fmt::Debug for Profile {
             .field("codex_dir", &self.codex_dir)
             .field("gh_config_dir", &self.gh_config_dir)
             .field("env", &self.env.keys().collect::<Vec<_>>())
+            .field("codex", &self.codex)
             .field("agy", &self.agy)
             .field("default", &self.default)
             .finish()
@@ -95,17 +99,19 @@ impl Profile {
             codex_dir: home.join(".codex"),
             gh_config_dir: None,
             env: BTreeMap::new(),
+            codex: true,
             agy: true,
             default: false,
         }
     }
 
-    /// Each directory of this profile with the key that sets it.
+    /// Each directory of this profile with the key that sets it; none for
+    /// Codex when it's off.
     pub fn dirs(&self) -> impl Iterator<Item = (&'static str, &Path)> {
         [
             ("claude_dir", Some(&self.claude_dir)),
             ("pi_dir", Some(&self.pi_dir)),
-            ("codex_dir", Some(&self.codex_dir)),
+            ("codex_dir", self.codex.then_some(&self.codex_dir)),
             ("gh_config_dir", self.gh_config_dir.as_ref()),
         ]
         .into_iter()
@@ -314,6 +320,7 @@ impl Merge<'_> {
                         continue;
                     }
                 },
+                "codex" => boolean(value).map(|on| profile.codex = on),
                 "agy" => boolean(value).map(|on| profile.agy = on),
                 "default" => boolean(value).map(|on| profile.default = on),
                 // A misspelt directory would quietly be the default one,
