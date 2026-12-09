@@ -1,11 +1,12 @@
-//! The guide chasmd gives the agents it runs: the `chasm` skill,
-//! [`crate::skill`], which teaches an agent the `chasm` command. Each
+//! The guides chasmd gives the agents it runs: the `chasm` and
+//! `chasm-coordinator` skills, [`crate::skill`], which teach an agent the
+//! `chasm` command and running work across agents. Each
 //! harness takes it as a [`Bundle`] of files chasmd writes to the channel's
 //! data directory and names on the agent's command line, so neither the
 //! user's agent configuration nor the session's repository holds it:
 //!
 //! - Claude loads [`CLAUDE`], a plugin, with `--plugin-dir`, as the
-//!   `chasm:chasm` skill.
+//!   `chasm:chasm` and `chasm:chasm-coordinator` skills.
 //! - agy loads [`AGY`] with `--add-dir`, which makes it a workspace root
 //!   whose `.agents/skills` agy reads.
 //! - Pi loads [`PI`] with `--skill`, which loads each skill in the
@@ -46,6 +47,10 @@ pub const CLAUDE: Bundle = Bundle {
             include_str!("../claude-plugin/.claude-plugin/plugin.json"),
         ),
         ("skills/chasm/SKILL.md", crate::skill::SKILL_MD),
+        (
+            "skills/chasm-coordinator/SKILL.md",
+            crate::skill::COORDINATOR_SKILL_MD,
+        ),
     ],
 };
 
@@ -54,7 +59,13 @@ pub const AGY: Bundle = Bundle {
     dir: "agy-guide",
     what: "agy's chasm skill",
     skills: ".agents/skills",
-    files: &[(".agents/skills/chasm/SKILL.md", crate::skill::SKILL_MD)],
+    files: &[
+        (".agents/skills/chasm/SKILL.md", crate::skill::SKILL_MD),
+        (
+            ".agents/skills/chasm-coordinator/SKILL.md",
+            crate::skill::COORDINATOR_SKILL_MD,
+        ),
+    ],
 };
 
 /// Pi's directory of skills.
@@ -62,7 +73,13 @@ pub const PI: Bundle = Bundle {
     dir: "pi-guide",
     what: "Pi's chasm skill",
     skills: "skills",
-    files: &[("skills/chasm/SKILL.md", crate::skill::SKILL_MD)],
+    files: &[
+        ("skills/chasm/SKILL.md", crate::skill::SKILL_MD),
+        (
+            "skills/chasm-coordinator/SKILL.md",
+            crate::skill::COORDINATOR_SKILL_MD,
+        ),
+    ],
 };
 
 /// Codex's directory of skills.
@@ -70,7 +87,13 @@ pub const CODEX: Bundle = Bundle {
     dir: "codex-guide",
     what: "Codex's chasm skill",
     skills: "skills",
-    files: &[("skills/chasm/SKILL.md", crate::skill::SKILL_MD)],
+    files: &[
+        ("skills/chasm/SKILL.md", crate::skill::SKILL_MD),
+        (
+            "skills/chasm-coordinator/SKILL.md",
+            crate::skill::COORDINATOR_SKILL_MD,
+        ),
+    ],
 };
 
 /// Why the last agent that asked for each bundle started without it, by
@@ -164,6 +187,8 @@ mod tests {
         assert!(text.starts_with("---\nname: chasm\ndescription: "), "{text}");
         assert!(text.contains("chasm terminal create"));
         assert!(text.contains("chasm agent send"));
+        let coord = fs::read_to_string(root.join("skills/chasm-coordinator/SKILL.md")).unwrap();
+        assert!(coord.starts_with("---\nname: chasm-coordinator\ndescription: "));
 
         // An unchanged file is left alone; a changed one is put back, and a
         // skill chasm doesn't ship is removed.

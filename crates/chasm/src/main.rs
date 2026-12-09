@@ -50,9 +50,19 @@ enum Commands {
     /// Find, check and show the config file, `config.yaml`
     #[command(subcommand)]
     Config(config::ConfigCmd),
-    /// Print the guide for agents using chasm: agents, history and
-    /// terminals
-    Skill,
+    /// Print a guide for agents using chasm: by default the one on agents,
+    /// history and terminals; `coordinator` for running work across agents,
+    /// `merge` for the steps that merge one's own branch
+    Skill {
+        #[arg(value_enum)]
+        topic: Option<SkillTopic>,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SkillTopic {
+    Coordinator,
+    Merge,
 }
 
 #[derive(Subcommand)]
@@ -240,14 +250,21 @@ const TAIL_POLL: Duration = Duration::from_millis(200);
 fn main() -> Result<ExitCode> {
     chasm_core::crash::install("chasm", chasm_build::BUILD_ID);
     let command = Cli::parse().command;
-    if let Commands::Skill = command {
-        print!("{}", chasm_daemon::skill::BODY);
+    if let Commands::Skill { topic } = command {
+        print!(
+            "{}",
+            match topic {
+                None => chasm_daemon::skill::BODY,
+                Some(SkillTopic::Coordinator) => chasm_daemon::skill::COORDINATOR,
+                Some(SkillTopic::Merge) => chasm_daemon::skill::MERGE,
+            }
+        );
         return Ok(ExitCode::SUCCESS);
     }
     let paths = ChannelPaths::current()?;
     let ctl = match command {
         Commands::Ctl(ctl) => ctl,
-        Commands::Skill => unreachable!("handled above"),
+        Commands::Skill { .. } => unreachable!("handled above"),
         Commands::Agent(cmd) => return agent::run(&paths, cmd),
         Commands::History(cmd) => {
             history::run(&paths, cmd)?;
@@ -1083,32 +1100,43 @@ mod tests {
 
     use super::*;
 
-    /// Every `chasm` command the skill shows parses.
+    /// Every `chasm` command the guides show parses.
     #[test]
     fn the_skill_s_commands_parse() {
         use clap::Parser as _;
-        let mut in_block = false;
+        let guides = [
+            chasm_daemon::skill::BODY,
+            chasm_daemon::skill::COORDINATOR,
+            chasm_daemon::skill::MERGE,
+        ];
         let mut seen = 0;
-        for line in chasm_daemon::skill::BODY.lines() {
-            if line.starts_with("```") {
-                in_block = !in_block;
-                continue;
+        for guide in guides {
+            let mut in_block = false;
+            let mut here = 0;
+            for line in guide.lines() {
+                let line = line.trim();
+                if line.starts_with("```") {
+                    in_block = !in_block;
+                    continue;
+                }
+                if !in_block || !line.starts_with("chasm ") {
+                    continue;
+                }
+                // Drops a trailing comment and fills in placeholders.
+                let command = line
+                    .split("  #")
+                    .next()
+                    .unwrap()
+                    .replace("<terminal-id>", "01JEB6R2A1B2C3D4E5F6G7H8J0");
+                let words = shlex::split(&command).unwrap_or_else(|| panic!("{line}"));
+                if let Err(e) = Cli::try_parse_from(&words) {
+                    panic!("{line}: {e}");
+                }
+                here += 1;
             }
-            let line = line.trim();
-            if !in_block || !line.starts_with("chasm ") {
-                continue;
-            }
-            // Drops a trailing comment and fills in placeholders.
-            let command = line
-                .split("  #")
-                .next()
-                .unwrap()
-                .replace("<terminal-id>", "01JEB6R2A1B2C3D4E5F6G7H8J0");
-            let words = shlex::split(&command).unwrap_or_else(|| panic!("{line}"));
-            if let Err(e) = Cli::try_parse_from(&words) {
-                panic!("{line}: {e}");
-            }
-            seen += 1;
+            assert!(!in_block, "unclosed code fence");
+            assert!(here > 0, "a guide shows no chasm command");
+            seen += here;
         }
         assert!(seen > 20, "{seen} commands");
     }

@@ -1,0 +1,110 @@
+# Coordinating agents
+
+You split work across other agents, each in a worktree of its own, then
+review and merge what they deliver. You dispatch, review and merge; you
+don't edit the source yourself. Every command takes `--help`.
+
+## Dispatch
+
+1. Split the work into pieces that can proceed on their own. Where one
+   needs another's result, start it after that one is merged.
+2. Write every prompt to a file first, then start the agents. A prompt
+   stands on its own: the agent has none of your conversation. Give the goal,
+   the files and docs to read, what to leave alone, what "done" means (the
+   checks to pass) and when to stop and report. Refer to files by relative
+   paths: each agent runs in its own worktree, so paths from your checkout
+   don't exist there.
+3. Start each one:
+
+   ```sh
+   chasm agent new --branch phase-1 --file prompts/phase-1.md
+   chasm agent new --branch phase-2 --base phase-1 --model <model> --effort <effort> --file prompts/phase-2.md
+   chasm agent new --harness codex --branch review-x --file prompts/review-x.md
+   ```
+
+   - `--base` branches from something other than the project's base branch,
+     such as another worktree's branch.
+   - `--model` and `--effort` take values the harness lists, and are refused
+     otherwise. Pi and Codex don't take `--model` or `--effort`, and agy
+     doesn't take `--model`.
+   - `agent new` returns the agent's address once the prompt is delivered,
+     and fails with the reason if the agent can't start. `agent send` behaves
+     the same. Use `--worktree` to start an agent in an existing worktree.
+4. Keep a list of every agent you started: address, branch, and whether it
+   is working, waiting for review, merged or removed. Keep it up to date.
+   Track each until it is merged or removed, also across interruptions by the
+   user: after answering a request, check the whole set again and go back to
+   waiting.
+
+## Wait and read
+
+```sh
+chasm agent wait phase-1 phase-2 phase-3         # until the first of them stops
+chasm agent wait phase-1 phase-2 --all --timeout 30m
+chasm agent read phase-1 --turns 2
+chasm agent list
+```
+
+`wait` exits 0 when an agent's turn ended, 3 when it needs the user, 4 when
+it failed and 5 on timeout (`--timeout 10m` by default; `0` waits for good),
+and prints what `read` prints for the agent that stopped it. After each wake,
+look at which one stopped and handle it, then wait on the rest again.
+
+For a wait of an hour or more, don't block your turn: set
+`chasm agent heartbeat add "<what to check>" --in 20m` and end the turn. It
+fires once; only an `--every` heartbeat needs `chasm agent heartbeat rm`.
+
+- Answer an agent's requests with `chasm agent approve`, `deny` or `answer`,
+  and only where the user has authorised it. Otherwise tell the user.
+- `chasm agent send <agent> "<text>"` gives an agent follow-up work. Reuse
+  an agent for follow-ups to its own work rather than starting a new one.
+- `chasm agent interrupt` stops a running turn.
+
+## Review, then merge
+
+Review each report before merging; don't merge on its word.
+
+```sh
+chasm agent read phase-1 --turns 3 --tools
+git diff <base>...phase-1 --stat
+chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' --command 'just check'
+```
+
+- The diff stat shows files the agent shouldn't have touched. A stale base
+  shows only once the branch is rebased onto the base, which the worker's
+  merge steps do (`chasm skill merge`).
+- `--worktree` takes the worktree's directory, not its handle.
+- `terminal create --wait` runs the command in a tab of that worktree, prints
+  its output and exits with its exit code: 0 passed; another number, the
+  command's own; 124 if `--timeout` ran out and left it running; 125 if Chasm
+  couldn't tell how it ended. Use the project's own check command in place of
+  `just check`.
+- Merge one branch at a time. Tell the worker, in plain text, to merge its
+  own branch:
+
+  ```sh
+  chasm agent send phase-1 --wait "Review passed. Run Chasm skill merge and follow what it prints."
+  ```
+
+  Once it reports done, the next one rebases on the new base.
+- After a merge, remove the worktree from outside it, which you are:
+
+  ```sh
+  chasm agent remove phase-1 --delete-branch
+  ```
+
+  `agent remove` stops the agent, closes its terminals and removes the
+  worktree, keeping a snapshot of the work for 30 days. It stops and lists
+  what it found (also ignored files such as build output) until you have
+  looked and pass `--yes`; processes Chasm didn't start need
+  `--allow-processes`. Never ask a worker to remove its own worktree.
+
+## Rules
+
+- Never merge prototypes or report-only agents. Leave them for the user to
+  look at.
+- Keep standing worktrees for small fixes instead of making one per fix.
+- Start agents only for work the user asked for or approved.
+- Don't edit source yourself. If something needs changing, send it to the
+  agent that owns the work, or start one.
+- The `chasm` skill has the rest of the commands.

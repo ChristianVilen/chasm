@@ -168,7 +168,21 @@ chasm terminal create --name 'Dev server' --command 'npm run dev -- --port 3000'
 
 Creating it doesn't mean the command started: check it in `list` or through
 its endpoint (e.g. `curl` a server's URL), then tell the user the tab's name
-and, for a server, its URL. You can't read a tab's output.
+and, for a server, its URL. You can't read the output of a tab that keeps
+running; to run a command to its end and get its output, see Run and wait.
+
+### Run and wait
+
+```sh
+chasm terminal create --wait --timeout 10m --name 'Tests' --command 'cargo test'
+```
+
+`--wait` waits for the command to end, prints its output (standard error
+merged in) and exits with the command's exit code, or 128 plus the signal
+if one ended it. `--timeout` (such as `90s`, `10m`; `0` or none waits for
+good) gives up waiting with exit code 124 and leaves the command running.
+125 means Chasm couldn't tell how it ended. The tab stays, showing the exit
+status, so the user can look at the run.
 
 ### List
 

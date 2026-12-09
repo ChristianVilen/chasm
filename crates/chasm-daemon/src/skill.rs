@@ -1,6 +1,9 @@
-//! The guide for agents using chasm: `chasm skill` prints [`BODY`], and the
+//! The guides for agents using chasm: `chasm skill` prints [`BODY`], and the
 //! agents chasm runs get it as the `chasm` skill, [`SKILL_MD`], through
-//! [`crate::plugin`].
+//! [`crate::plugin`]. [`COORDINATOR`] teaches running work across agents,
+//! also a skill, [`COORDINATOR_SKILL_MD`]; [`MERGE`] is the steps a worker
+//! follows to merge its own branch, which a coordinator tells it to read
+//! with `chasm skill merge`.
 
 /// The guide.
 pub const BODY: &str = include_str!("skill.md");
@@ -10,7 +13,8 @@ pub const BODY: &str = include_str!("skill.md");
 /// where to learn what that gives it. The skill, which a harness loads
 /// when its description matches the task, has the detail.
 pub const HINT: &str = "You run inside chasm. The `chasm` command reaches the other agents and the \
-user's terminal tabs; the chasm skill has details.\n\
+user's terminal tabs; the chasm skill has details, and the chasm-coordinator skill \
+covers running work across several agents.\n\
 - To come back to something later (CI, a deploy), don't sleep in your turn: \
 `chasm agent heartbeat add \"<what to check>\" --in 10m` (or --every).";
 
@@ -28,4 +32,22 @@ pub const SKILL_MD: &str = concat!(
      long job and want chasm to wake you later instead of polling.\n",
     "---\n\n",
     include_str!("skill.md"),
+);
+
+/// The coordinator guide.
+pub const COORDINATOR: &str = include_str!("skill_coordinator.md");
+
+/// The steps a worker follows to merge its own branch.
+pub const MERGE: &str = include_str!("skill_merge.md");
+
+/// [`COORDINATOR`] as a skill file.
+pub const COORDINATOR_SKILL_MD: &str = concat!(
+    "---\n",
+    "name: chasm-coordinator\n",
+    "description: Run work across several agents or worktrees: split it up, \
+     start an agent per piece, wait on them, review their results and merge \
+     their branches. Use when the user asks to parallelise work, dispatch or \
+     coordinate agents, run phases, or merge agents' worktrees.\n",
+    "---\n\n",
+    include_str!("skill_coordinator.md"),
 );
