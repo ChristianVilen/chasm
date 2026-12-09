@@ -34,7 +34,31 @@ pub struct InlineText {
     select: Option<Select>,
     marks: Option<Rc<MarkHandlers>>,
     trailing: Option<Trailing>,
+    fade: Option<Fade>,
     laid: Rc<RefCell<Option<Laid>>>,
+}
+
+/// How opaque the last characters of a text being written are, so they
+/// fade in. Characters are counted back from the end of everything being
+/// written, which may go on past this text.
+#[derive(Clone)]
+pub struct Fade {
+    /// Opacity by character from the end, the last first; characters
+    /// past its end are opaque.
+    pub alphas: Rc<[f32]>,
+    /// Characters written after this text.
+    pub after: usize,
+}
+
+impl Fade {
+    /// The fade of the text `chars` characters before this one's.
+    pub fn before(&self, chars: usize) -> Option<Fade> {
+        let after = self.after + chars;
+        (after < self.alphas.len()).then(|| Fade {
+            alphas: self.alphas.clone(),
+            after,
+        })
+    }
 }
 
 /// A box drawn after the text's last character, on its last line, such as
@@ -215,6 +239,7 @@ impl InlineText {
             select: None,
             marks: None,
             trailing: None,
+            fade: None,
             laid: Rc::default(),
         }
     }
@@ -234,6 +259,12 @@ impl InlineText {
     /// Draws `trailing` after the text.
     pub fn trailing(mut self, trailing: Option<Trailing>) -> Self {
         self.trailing = trailing;
+        self
+    }
+
+    /// Fades the last characters in as `fade` says.
+    pub fn fade(mut self, fade: Option<Fade>) -> Self {
+        self.fade = fade;
         self
     }
 
@@ -295,6 +326,38 @@ impl InlineText {
     pub fn blank_line(mut self, height: Option<Pixels>) -> Self {
         self.blank_line = height;
         self
+    }
+}
+
+/// Where a [`Fade`] falls in the segments' text joined together.
+struct Fading {
+    /// Where the first character that isn't opaque starts.
+    from: usize,
+    /// Where each character from `from` on starts.
+    starts: Vec<usize>,
+    fade: Fade,
+}
+
+impl Fading {
+    fn new(fade: &Fade, text: &str) -> Option<Self> {
+        let count = fade.alphas.len().checked_sub(fade.after)?;
+        let mut starts: Vec<usize> = (text.char_indices().rev())
+            .take(count)
+            .map(|(ix, _)| ix)
+            .collect();
+        starts.reverse();
+        Some(Self {
+            from: *starts.first()?,
+            starts,
+            fade: fade.clone(),
+        })
+    }
+
+    /// The opacity of the character at byte `ix`.
+    fn alpha(&self, ix: usize) -> f32 {
+        let at = self.starts.partition_point(|s| *s <= ix).saturating_sub(1);
+        let back = self.starts.len() - 1 - at + self.fade.after;
+        self.fade.alphas.get(back).copied().unwrap_or(1.)
     }
 }
 
@@ -590,6 +653,11 @@ impl Element for InlineText {
             );
             ranges
         });
+        let fading = self
+            .fade
+            .as_ref()
+            .and_then(|fade| Fading::new(fade, &self.text()));
+        let text_color = window.text_style().color;
         // Each piece's fragments come in order, so one cursor per piece
         // cuts the ones drawn without reshaping, skipping those that
         // aren't; a fragment that is its whole piece needs none.
@@ -608,6 +676,7 @@ impl Element for InlineText {
                 let segment = &self.segments[piece.segment];
                 let whole = frag.range.start == 0 && frag.range.end == piece.line.len();
                 let cut;
+                let split;
                 let part = if whole || !shown {
                     &piece.line
                 } else {
@@ -670,18 +739,63 @@ impl Element for InlineText {
                 }
                 #[cfg(test)]
                 tests::PAINTED.with(|n| n.set(n.get() + 1));
-                // `paint` centers the text's own ascent and descent in the
-                // line; shift it so its baseline lands on the line's.
-                let own = (shaped.line_height - part.ascent - part.descent) / 2. + part.ascent;
-                part.paint(
-                    point(x, baseline - own),
-                    shaped.line_height,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                )
-                .ok();
+                // The fading characters are drawn a glyph at a time, each
+                // at its own opacity, from the same layout.
+                let from = fading.as_ref().map_or(usize::MAX, |f| f.from);
+                let frag_start = piece.start + frag.range.start;
+                let (solid, faded) = if from >= piece.start + frag.range.end {
+                    (Some(part), None)
+                } else if from <= frag_start {
+                    (None, Some(part.clone()))
+                } else {
+                    let (a, b) = part.split_at(from - frag_start);
+                    split = a;
+                    (Some(&split), Some(b))
+                };
+                if let Some(solid) = solid {
+                    // `paint` centers the text's own ascent and descent in
+                    // the line; shift it so its baseline lands on the line's.
+                    let own =
+                        (shaped.line_height - solid.ascent - solid.descent) / 2. + solid.ascent;
+                    solid
+                        .paint(
+                            point(x, baseline - own),
+                            shaped.line_height,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        )
+                        .ok();
+                }
+                if let (Some(faded), Some(fading)) = (faded, &fading) {
+                    let start = frag_start.max(from);
+                    let x = x + solid.map_or(px(0.), |s| s.width);
+                    let color = segment.color.unwrap_or(text_color);
+                    for run in &faded.runs {
+                        for glyph in &run.glyphs {
+                            let alpha = fading.alpha(start + glyph.index);
+                            let origin = point(x + glyph.position.x, baseline + glyph.position.y);
+                            if glyph.is_emoji {
+                                if alpha >= 0.5 {
+                                    window
+                                        .paint_emoji(origin, run.font_id, glyph.id, faded.font_size)
+                                        .ok();
+                                }
+                            } else if alpha > 0. {
+                                window
+                                    .paint_glyph(
+                                        origin,
+                                        run.font_id,
+                                        glyph.id,
+                                        faded.font_size,
+                                        color.opacity(color.a * alpha),
+                                    )
+                                    .ok();
+                            }
+                        }
+                    }
+                }
             }
         }
         if let (Some(trailing), Some((line_ix, x))) = (&self.trailing, laid.trail)

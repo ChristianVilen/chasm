@@ -142,11 +142,12 @@ impl ChatView {
         let ItemBody::AssistantText { text, .. } = &item.body else {
             return None;
         };
-        let streaming = item.status == ItemStatus::Streaming;
+        let shown = self.reveals.shown(&id, text, item.status);
+        let streaming = shown.status == ItemStatus::Streaming;
         let parsed = match self.markdown.peek(&id) {
             Some(parsed) => parsed,
             None => {
-                let text = text.clone();
+                let text = shown.text.to_owned();
                 self.markdown.get(&id, &text, streaming)
             }
         };

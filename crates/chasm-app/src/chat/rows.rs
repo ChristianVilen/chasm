@@ -24,7 +24,7 @@ use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
 use chasm_markup_view::SelectBody;
-use chasm_ui::inline_text::{InlineText, Segment};
+use chasm_ui::inline_text::{Fade, InlineText, Segment};
 use chasm_ui::selectable::Select;
 
 /// The tallest a tool's well grows before it scrolls (`.tool pre`).
@@ -1270,7 +1270,7 @@ impl ChatView {
                 Some(self.select_body(ix, 1)),
             )));
         }
-        text_end(body, item, true).into_any_element()
+        text_end(body, item.status, true).into_any_element()
     }
 
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
@@ -1284,12 +1284,32 @@ impl ChatView {
         ix: usize,
         me: &WeakEntity<ChatView>,
     ) -> AnyElement {
-        let streaming = item.status == ItemStatus::Streaming;
+        // As much of it as is let out yet.
+        let shown = self.reveals.shown(&item.id, text, item.status);
+        let (text, status) = (shown.text, shown.status);
+        let streaming = status == ItemStatus::Streaming;
         // Parsed as the rows were projected, unless dropped since.
         let parsed = (self.markdown.peek(&item.id))
             .unwrap_or_else(|| self.markdown.get(&item.id, text, streaming));
         let parts = &parsed.parts;
         let last = n + 1 >= parts.len();
+        let fade = streaming
+            .then(|| self.reveals.fade(&item.id, text, self.frame_at))
+            .flatten()
+            .and_then(|alphas| {
+                // The characters of the parts after this one, as far back
+                // as the fade reaches.
+                let mut after = 0;
+                for part in parts.iter().skip(n + 1).rev() {
+                    if after >= alphas.len() {
+                        break;
+                    }
+                    after += (chasm_markup_view::part_texts(parsed.block(part), part.part).iter())
+                        .map(|t| t.chars().count())
+                        .sum::<usize>();
+                }
+                Fade { alphas, after: 0 }.before(after)
+            });
         let mut body = div().flex().flex_col().w_full();
         // While it streams, the caret follows the last part's last word.
         let mut caret_inline = false;
@@ -1311,11 +1331,14 @@ impl ChatView {
                 ElementId::Name("md".into()),
                 Some(self.select_body(ix, 0)),
                 caret_inline.then(|| ui::inline_caret(self.zoom)),
+                fade,
             ));
         }
         if last {
-            body = text_end(body, item, !caret_inline);
-            if let Some(actions) = self.reply_actions(item, me) {
+            body = text_end(body, status, !caret_inline);
+            if let Some(actions) = self.reply_actions(item, me)
+                && status == ItemStatus::Complete
+            {
                 let active = self.mode == super::Mode::Active;
                 if self.latest_reply.as_ref() == Some(&item.id) {
                     // The actions' room stays while they are hidden, and
@@ -2034,11 +2057,11 @@ pub(crate) fn folded_prompt(text: &str) -> Option<String> {
 
 /// `body` with the caret under it while `item` streams, unless `caret` is
 /// unset because the text draws it, or a note if it was cut off.
-fn text_end(mut body: Div, item: &Item, caret: bool) -> Div {
-    if caret && item.status == ItemStatus::Streaming {
+fn text_end(mut body: Div, status: ItemStatus, caret: bool) -> Div {
+    if caret && status == ItemStatus::Streaming {
         body = body.child(div().mt(style::space::S4).child(ui::caret()));
     }
-    if item.status == ItemStatus::Interrupted {
+    if status == ItemStatus::Interrupted {
         body = body.child(
             div()
                 .mt(style::r(4.))

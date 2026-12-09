@@ -22,7 +22,7 @@ use chasm_ui::assets::{
     ALERT_CAUTION_ICON, ALERT_IMPORTANT_ICON, ALERT_NOTE_ICON, ALERT_TIP_ICON, ALERT_WARNING_ICON,
     CHECK_ICON,
 };
-use chasm_ui::inline_text::{Chip, InlineText, Link, Segment, Trailing, is_emoji};
+use chasm_ui::inline_text::{Chip, Fade, InlineText, Link, Segment, Trailing, is_emoji};
 use chasm_ui::selectable::{Select, TextRegistry, TextSelection};
 
 /// Visual parameters of a markdown body.
@@ -463,7 +463,8 @@ pub fn render_decorated(
 
 /// Part `part` of `block`, block `index` of its document, which follows
 /// `prev`, as [`render`] would show it there, with `trailing` after its
-/// last text if [`ends_in_text`] says it ends in text.
+/// last text if [`ends_in_text`] says it ends in text, and its texts
+/// fading in as `fade` says.
 #[allow(clippy::too_many_arguments)]
 pub fn render_part(
     block: &Block,
@@ -474,11 +475,25 @@ pub fn render_part(
     id: impl Into<ElementId>,
     select: Option<SelectBody>,
     trailing: Option<Trailing>,
+    fade: Option<Fade>,
 ) -> AnyElement {
     let mut renderer = Renderer::new(style, select);
     if trailing.is_some() && ends_in_text(block, part) {
         renderer.trail_at = Some(part_texts(block, part).len());
         renderer.trailing = trailing;
+    }
+    if let Some(fade) = fade {
+        // Each text fades by the characters after it.
+        let mut after = 0;
+        let mut fades: Vec<Option<Fade>> = (part_texts(block, part).iter().rev())
+            .map(|text| {
+                let fade = fade.before(after);
+                after += text.chars().count();
+                fade
+            })
+            .collect();
+        fades.reverse();
+        renderer.fades = fades;
     }
     renderer.path.push(index);
     let (gap, body) = match (part, block) {
@@ -571,6 +586,8 @@ struct Renderer<'a> {
     /// The leaf, counting from 1, that `trailing` follows.
     trail_at: Option<usize>,
     trailing: Option<Trailing>,
+    /// How each text leaf fades in, by leaf.
+    fades: Vec<Option<Fade>>,
     decorate: Option<Decorate<'a>>,
 }
 
@@ -587,6 +604,7 @@ impl<'a> Renderer<'a> {
             leaves: 0,
             trail_at: None,
             trailing: None,
+            fades: Vec::new(),
             decorate: None,
         }
     }
@@ -601,6 +619,14 @@ impl<'a> Renderer<'a> {
         self.leaves += 1;
         (self.trail_at == Some(self.leaves))
             .then(|| self.trailing.take())
+            .flatten()
+    }
+
+    /// How the leaf last counted fades in.
+    fn fade(&self) -> Option<Fade> {
+        self.fades
+            .get(self.leaves.checked_sub(1)?)
+            .cloned()
             .flatten()
     }
 
@@ -626,6 +652,7 @@ impl<'a> Renderer<'a> {
         InlineText::new(vec![segment])
             .selectable(self.select())
             .trailing(trailing)
+            .fade(self.fade())
     }
 
     /// `text`, code in `lang`, in the surrounding style, highlighted when the
@@ -1006,6 +1033,7 @@ impl<'a> Renderer<'a> {
         InlineText::new(segments)
             .selectable(self.select())
             .trailing(trailing)
+            .fade(self.fade())
             .into_any_element()
     }
 

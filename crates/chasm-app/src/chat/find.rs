@@ -485,7 +485,11 @@ impl ChatView {
             ItemBody::AssistantText { text, .. } => {
                 let parsed = match self.markdown.peek(id) {
                     Some(parsed) => parsed,
-                    None => self.markdown.get(id, text, streaming),
+                    None => {
+                        let shown = self.reveals.shown(id, text, item.item.status);
+                        let streaming = shown.status == ItemStatus::Streaming;
+                        self.markdown.get(id, shown.text, streaming)
+                    }
                 };
                 let paras = parsed
                     .parts

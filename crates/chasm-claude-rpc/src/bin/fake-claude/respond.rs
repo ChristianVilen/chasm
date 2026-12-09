@@ -553,6 +553,27 @@ impl<W: Write> Agent<'_, W> {
                 self.stream(&list_reply(items), std::time::Duration::from_millis(pause));
                 self.success();
             }
+            "replay" => {
+                // A reply recorded from claude: `{"deltas": [{"t": ms,
+                // "text": ...}]}`, its deltas sent at their times, the
+                // times stretched by an optional factor.
+                let mut args = text.split_whitespace().skip(1);
+                let path = args.next().unwrap_or_default();
+                let slow = args.next().and_then(|a| a.parse::<f64>().ok()).unwrap_or(1.);
+                let recorded: Value = std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_else(|| fail(&format!("no recording at {path}")));
+                let deltas = recorded["deltas"].as_array().cloned().unwrap_or_default();
+                let start = std::time::Instant::now();
+                let deltas = deltas.iter().map(|d| {
+                    let at = d["t"].as_f64().unwrap_or(0.) * slow;
+                    let due = start + std::time::Duration::from_secs_f64(at / 1000.);
+                    (due, d["text"].as_str().unwrap_or_default().to_owned())
+                });
+                self.stream_deltas(deltas);
+                self.success();
+            }
             _ => {
                 self.text("Done. Everything is in place.");
                 self.success();
@@ -763,6 +784,26 @@ impl<W: Write> Agent<'_, W> {
     /// arrives in deltas of a few words, `pause` apart, then the whole
     /// message.
     fn stream(&mut self, text: &str, pause: std::time::Duration) {
+        let mut deltas = Vec::new();
+        let mut rest = text;
+        let mut due = std::time::Instant::now();
+        while !rest.is_empty() {
+            // About a token's worth of text, cut at a character boundary.
+            let mut cut = rest.len().min(24);
+            while !rest.is_char_boundary(cut) {
+                cut += 1;
+            }
+            let (delta, after) = rest.split_at(cut);
+            rest = after;
+            deltas.push((due, delta.to_owned()));
+            due += pause;
+        }
+        self.stream_deltas(deltas);
+    }
+
+    /// A message whose one text block arrives as `deltas`, each sent when
+    /// it is due, then the whole message.
+    fn stream_deltas(&mut self, deltas: impl IntoIterator<Item = (std::time::Instant, String)>) {
         let n = self.next();
         let id = format!("msg_{n}");
         let sid = self.sid.clone();
@@ -775,18 +816,12 @@ impl<W: Write> Agent<'_, W> {
         ));
         self.emit(event(json!({"type": "content_block_start", "index": 0,
             "content_block": {"type": "text", "text": ""}})));
-        let mut rest = text;
-        while !rest.is_empty() {
-            // About a token's worth of text, cut at a character boundary.
-            let mut cut = rest.len().min(24);
-            while !rest.is_char_boundary(cut) {
-                cut += 1;
-            }
-            let (delta, after) = rest.split_at(cut);
-            rest = after;
+        let mut text = String::new();
+        for (due, delta) in deltas {
+            std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
             self.emit(event(json!({"type": "content_block_delta", "index": 0,
                 "delta": {"type": "text_delta", "text": delta}})));
-            std::thread::sleep(pause);
+            text.push_str(&delta);
         }
         self.emit(event(json!({"type": "content_block_stop", "index": 0})));
         let usage = self.usage();

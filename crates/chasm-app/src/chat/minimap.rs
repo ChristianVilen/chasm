@@ -987,11 +987,14 @@ impl ChatView {
             };
             let item = &view.get(id)?.item;
             match &item.body {
-                ItemBody::AssistantText { text, .. } => Some((
-                    id.clone(),
-                    text.clone(),
-                    item.status == ItemStatus::Streaming,
-                )),
+                ItemBody::AssistantText { text, .. } => {
+                    let shown = self.reveals.shown(id, text, item.status);
+                    Some((
+                        id.clone(),
+                        shown.text.to_owned(),
+                        shown.status == ItemStatus::Streaming,
+                    ))
+                }
                 _ => None,
             }
         });

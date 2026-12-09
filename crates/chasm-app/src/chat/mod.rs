@@ -36,6 +36,7 @@ pub mod model;
 mod output;
 mod quote;
 mod recall;
+mod reveal;
 mod rows;
 mod settings;
 mod setup;
@@ -49,6 +50,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::time::Instant;
 
 use chasm_client::{TimelineView, View};
 use chasm_editor::Editor;
@@ -168,6 +170,10 @@ pub struct ChatView {
     /// A topic or the user changed what the rows should be.
     dirty: bool,
     markdown: MarkdownCache,
+    /// How much of each streaming reply is let out.
+    reveals: reveal::Reveals,
+    /// When this frame is drawn, for the reveals.
+    frame_at: Instant,
     prompt_docs: markdown::PromptDocs,
     /// Edits drawn as diffs.
     diffs: diff::DiffCache,
@@ -430,6 +436,8 @@ impl ChatView {
             setup_acted: None,
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
+            reveals: reveal::Reveals::default(),
+            frame_at: Instant::now(),
             markup_prompt: Rc::new(style::prompt_markup(zoom)),
             links_for: None,
             zoom,
@@ -964,7 +972,8 @@ impl ChatView {
     /// to a streaming reply lays out only its last part.
     fn split_text(&mut self, rows: Vec<Row>, cx: &Context<Self>) -> Vec<Row> {
         let hub = self.hub.read(cx);
-        let (scopes, markdown) = (&self.scopes, &mut self.markdown);
+        let (scopes, markdown, reveals) = (&self.scopes, &mut self.markdown, &mut self.reveals);
+        let now = self.frame_at;
         markdown.hold();
         model::split(rows, |scope, id| {
             let row = match scopes.get(scope).and_then(|s| hub.view(&s.lease)) {
@@ -983,8 +992,15 @@ impl ChatView {
             else {
                 return Vec::new();
             };
+            let shown = reveals.observe(id, text, *status, now);
+            // A reply being revealed changes without a new revision.
+            let parsed = if shown.text.len() == text.len() && shown.status == *status {
+                markdown.get_rev(id, rev, text, *status == ItemStatus::Streaming)
+            } else {
+                markdown.get(id, shown.text, shown.status == ItemStatus::Streaming)
+            };
+            let status = &shown.status;
             let streaming = *status == ItemStatus::Streaming;
-            let parsed = markdown.get_rev(id, rev, text, streaming);
             let mut vers = parsed.vers.to_vec();
             if vers.is_empty() {
                 vers.push(0);
@@ -1154,6 +1170,13 @@ impl Render for ChatView {
         }
         self.reconcile(window, cx);
         self.sync_aside(window, cx);
+        let now = Instant::now();
+        let tick = self.reveals.tick(now, now - self.frame_at);
+        self.frame_at = now;
+        self.dirty |= tick.advanced;
+        if tick.active {
+            window.request_animation_frame();
+        }
         if self.dirty {
             self.dirty = false;
             self.sync(window, cx);
