@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use gpui::{
     App, FocusHandle, FontWeight, Hsla, IntoElement, RenderOnce, ScrollHandle, SharedString,
-    Window, anchored, div, ease_out_quint, point, prelude::*, px, relative, svg,
+    Window, anchored, div, ease_out_quint, point, prelude::*, px, svg,
 };
 
 use crate::shadow;
@@ -510,6 +510,12 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             )
                             .into_any_element()
                     } else {
+                        // A label beside a detail keeps its width, and the
+                        // detail has the rest: the menu widens to fit it,
+                        // up to the widest a menu is, and cuts it short
+                        // past that. A label with a subtitle is cut short
+                        // itself.
+                        let fixed = item.detail.is_some() && item.subtitle.is_none();
                         row.h(r(row_height(item, false)))
                             .gap(r(9.))
                             .children(lead_width.map(|width| {
@@ -530,8 +536,10 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             }))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
+                                    .map(|label| match fixed {
+                                        true => label.flex_none(),
+                                        false => label.flex_1().min_w_0(),
+                                    })
                                     .flex()
                                     .flex_col()
                                     .child(div().truncate().child(item.label.clone()))
@@ -545,14 +553,12 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                             .child(subtitle)
                                     })),
                             )
-                            // At most two thirds of the row, so the label
-                            // keeps the rest whatever the detail says.
                             .children(item.detail.clone().map(|detail| {
                                 div()
-                                    .flex_none()
-                                    .max_w(relative(0.65))
+                                    .flex_1()
+                                    .min_w_0()
                                     .truncate()
-                                    .ml_auto()
+                                    .text_right()
                                     .pl(r(14.))
                                     .ty(ty::CAPTION)
                                     .text_color(c.faint)
