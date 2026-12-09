@@ -57,6 +57,12 @@ pub enum Pick {
     /// Settles and closes what the project has live; see
     /// [`super::close`].
     CloseProject(ProjectId),
+    /// Stops listing a project that has no live work.
+    RemoveFromSidebar(ProjectId),
+    /// Moves the project a place up the sidebar, or down.
+    StepProject(ProjectId, bool),
+    /// Shows the project's overview page.
+    Overview(ProjectId),
     /// Gives the project to that profile.
     MoveProject(ProjectId, String),
     /// Focus mode on that project, going to it; or, with none, off.
@@ -867,6 +873,44 @@ pub fn project_menu(
     ]);
     // Before the close, below its separator.
     items.splice(items.len() - 2..items.len() - 2, move_items);
+    items
+}
+
+/// Adds to a project's menu what acts on its place in the sidebar: its
+/// overview and a move up or down before the close, and after it the
+/// removal, which a project with live work (`empty` not) doesn't offer.
+pub fn with_listing(
+    mut items: Vec<MenuItem<Pick>>,
+    id: &ProjectId,
+    empty: bool,
+    (first, last): (bool, bool),
+) -> Vec<MenuItem<Pick>> {
+    let step = |label: &'static str, down: bool, end: bool| {
+        let pick = Pick::StepProject(id.clone(), down);
+        match end {
+            true => disabled(label, None, pick),
+            false => item(label, None, Some(pick)),
+        }
+    };
+    let at = items.len().saturating_sub(1);
+    items.splice(
+        at..at,
+        [
+            item("Project overview", None, Some(Pick::Overview(id.clone()))),
+            step("Move up", false, first),
+            step("Move down", true, last),
+            separator(),
+        ],
+    );
+    let remove = Pick::RemoveFromSidebar(id.clone());
+    items.push(match empty {
+        true => item("Remove from sidebar", None, Some(remove)),
+        false => disabled(
+            "Remove from sidebar",
+            Some("close the project first".into()),
+            remove,
+        ),
+    });
     items
 }
 

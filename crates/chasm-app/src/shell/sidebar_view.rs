@@ -74,6 +74,10 @@ pub(super) struct SidebarInputs {
     pub profile: Option<crate::switcher::ButtonState>,
     /// The key that opens a project, which the empty sidebar names.
     pub open_key: Option<String>,
+    /// The project whose overview the main area shows.
+    pub overview: Option<chasm_protocol::ProjectId>,
+    /// Where the project being dragged would land.
+    pub drop: Option<crate::sidebar::folds::DropAt>,
 }
 
 /// What the sidebar shows of [`Actions`].
@@ -175,6 +179,11 @@ struct Listed {
 /// How far past its ends the list lays rows out, so they are measured
 /// before they scroll into view.
 const OVERDRAW: f32 = 200.;
+
+/// How near the list's top or bottom a dragged project scrolls it, and
+/// how far each move of the pointer there does.
+const DRAG_EDGE: f32 = 28.;
+const DRAG_STEP: f32 = 14.;
 
 /// The height a row not yet laid out counts for, so the list scrolls as
 /// far as its rows are likely to reach before they are measured.
@@ -336,6 +345,7 @@ impl SidebarView {
                 selected: s.worktree.as_ref(),
                 strays: &s.strays.0,
                 removed: &s.strays.1,
+                order: s.folds.order.as_deref().unwrap_or_default(),
             };
             FocusModel::build(&s.model, s.view.as_ref(), shown)
         });
@@ -401,13 +411,14 @@ impl Shell {
             selected: self.shown_worktree(),
             strays: &self.stray_shape.0,
             removed: &self.stray_shape.1,
+            order: self.folds.order.as_deref().unwrap_or_default(),
         };
         FocusModel::build(&self.model, view, shown)
     }
 
     /// The sidebar's projects as they would be listed out of focus mode
-    /// and unfolded: every live one, for what acts on a project whatever
-    /// the sidebar shows.
+    /// and unfolded: every live or kept one, for what acts on a project
+    /// whatever the sidebar shows.
     pub(super) fn all_projects<'a>(&'a self, cx: &'a App) -> FocusModel<'a> {
         let view = match self.hub.read(cx).view(&self.workspace) {
             Some((View::Workspace(view), _)) => Some(view),
@@ -416,6 +427,7 @@ impl Shell {
         let shown = Presentation {
             strays: &self.stray_shape.0,
             removed: &self.stray_shape.1,
+            order: self.folds.order.as_deref().unwrap_or_default(),
             ..Presentation::default()
         };
         FocusModel::build(&self.model, view, shown)
@@ -493,6 +505,8 @@ impl Shell {
             peek_memory,
             profile: self.profile_button(),
             open_key: self.keymap.shortcut(crate::prefix::Cmd::NewShellIn),
+            overview: self.overview.as_ref().map(|o| o.project.clone()),
+            drop: self.project_drop.clone(),
         }
     }
 
@@ -518,6 +532,10 @@ impl Shell {
             }
         };
         let layer = spinners.into_any_element();
+        // A drag let go anywhere takes its indicator with it.
+        if self.project_drop.is_some() && !cx.has_active_drag() {
+            self.project_drop = None;
+        }
         let inputs = self.sidebar_inputs(cx);
         let width = inputs.width;
         let element = if sidebar.update(cx, |sidebar, _| sidebar.changed(inputs)) {
@@ -577,6 +595,9 @@ impl Render for SidebarView {
         let on_event: sidebar::OnEvent = Rc::new(move |event, window, cx| {
             let _ = this.update(cx, |this, cx| match event {
                 sidebar::SidebarEvent::OpenProject => this.open_project(window, cx),
+                sidebar::SidebarEvent::SelectProject(project) => {
+                    this.project_clicked(project, window, cx)
+                }
                 // Run as ⌘K is, so the same states hold it back.
                 sidebar::SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
                 sidebar::SidebarEvent::History => this.open_history(window, cx),
@@ -600,6 +621,31 @@ impl Render for SidebarView {
         let list = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
             rows.row(ix, window)
         }));
+        // A project dragged near the list's top or bottom scrolls it.
+        let scrolled = self.list.clone();
+        let list = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .on_drag_move(cx.listener(
+                move |_, event: &gpui::DragMoveEvent<sidebar::ProjectDrag>, _, cx| {
+                    let (y, bounds) = (event.event.position.y, event.bounds);
+                    if !bounds.contains(&event.event.position) {
+                        return;
+                    }
+                    let step = if y < bounds.top() + px(DRAG_EDGE) {
+                        -DRAG_STEP
+                    } else if y > bounds.bottom() - px(DRAG_EDGE) {
+                        DRAG_STEP
+                    } else {
+                        return;
+                    };
+                    scrolled.scroll_by(px(step));
+                    cx.notify();
+                },
+            ))
+            .child(list);
         let top = sidebar::TopRow {
             fullscreen: inputs.fullscreen,
             // A demo's (scripts/demo-app) stays out of its screenshots.
@@ -697,6 +743,8 @@ impl Rows {
             strays: &inputs.strays,
             open_key: inputs.open_key.as_deref(),
             reveal: self.reveal.as_ref(),
+            overview: inputs.overview.as_ref(),
+            drop: inputs.drop.as_ref(),
         };
         let focus = self.listing.borrow_dependent();
         sidebar::item(
@@ -974,7 +1022,10 @@ pub(super) mod tests {
         };
         hub.update(cx, |hub, cx| {
             hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
-            hub.apply_events(snapshot(0, "personal", r#"{"v":3}"#), cx);
+            hub.apply_events(
+                snapshot(0, "personal", r#"{"v":3,"focus":{"projects":["p"]}}"#),
+                cx,
+            );
         });
         cx.run_until_parked();
         let sizes = |cx: &mut VisualTestContext| {
@@ -988,7 +1039,11 @@ pub(super) mod tests {
         // stay.
         hub.update(cx, |hub, cx| {
             hub.apply_events(
-                snapshot(1, "work", r#"{"v":3,"focus":{"focused":true}}"#),
+                snapshot(
+                    1,
+                    "work",
+                    r#"{"v":3,"focus":{"focused":true,"projects":["p"]}}"#,
+                ),
                 cx,
             );
         });
@@ -1110,7 +1165,7 @@ pub(super) mod tests {
         let sub = SubId(2);
         let body = TopicSnapshot::Workspace {
             profile: None,
-            ui_state: Some(r#"{"v":3,"focus":{"focused":true}}"#.into()),
+            ui_state: Some(r#"{"v":3,"focus":{"focused":true,"projects":["p"]}}"#.into()),
             display: None,
             config: None,
             rows: Vec::new(),

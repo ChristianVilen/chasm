@@ -38,6 +38,9 @@
 //! - `drag X Y X2 Y2` moves to (X, Y), waits for a frame, then presses
 //!   the left button there, moves to (X2, Y2) and releases it there, in
 //!   one turn, as a flick too quick for a frame between does.
+//! - `drag X Y X2 Y2 hold` presses there, moves to (X2, Y2) with a frame
+//!   after the drag starts and another once it is there, and keeps the
+//!   button down, so a shot shows the drag; `release X Y` lets it go.
 //! - `scroll X Y DX DY COUNT INTERVAL_MS` sends COUNT scroll events of
 //!   (DX, DY) pixels at (X, Y), INTERVAL_MS apart, as a trackpad would;
 //!   hover follows the pointer, so `move` there first.
@@ -327,6 +330,63 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                     drawn(window, cx).await?;
                 }
             }
+            Ok(String::new())
+        }
+        (Some("drag"), [x, y, x2, y2, how]) if *how == "hold" => {
+            let (from, to) = (parse_point(x, y)?, parse_point(x2, y2)?);
+            inside(window, from, cx)?;
+            inside(window, to, cx)?;
+            let modifiers = Modifiers::default();
+            let button = MouseButton::Left;
+            let moved = |position, pressed_button| {
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position,
+                    pressed_button,
+                    modifiers,
+                })
+            };
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(moved(from, None), cx);
+            })?;
+            drawn(window, cx).await?;
+            // Past the drag's threshold first, so the moves after it are
+            // the drag's.
+            let started = from + point(px(0.), px(6.));
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position: from,
+                        modifiers,
+                        click_count: 1,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                window.dispatch_event(moved(started, Some(button)), cx);
+            })?;
+            drawn(window, cx).await?;
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(moved(to, Some(button)), cx);
+            })?;
+            drawn(window, cx).await?;
+            Ok(String::new())
+        }
+        (Some("release"), [x, y]) => {
+            let at = parse_point(x, y)?;
+            inside(window, at, cx)?;
+            window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: at,
+                        modifiers: Modifiers::default(),
+                        click_count: 1,
+                    }),
+                    cx,
+                );
+            })?;
+            drawn(window, cx).await?;
             Ok(String::new())
         }
         (Some("drag"), [x, y, x2, y2]) => {

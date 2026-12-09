@@ -18,7 +18,8 @@ Usage:
   scripts/demo-app move --state DIR X Y [cmd]
   scripts/demo-app click --state DIR X Y [right|double|triple] [cmd]
   scripts/demo-app opened --state DIR
-  scripts/demo-app drag --state DIR X Y X2 Y2
+  scripts/demo-app drag --state DIR X Y X2 Y2 [hold]
+  scripts/demo-app release --state DIR X Y
   scripts/demo-app paste --state DIR [--as-text] FILE
   scripts/demo-app drop --state DIR X Y FILE...
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
@@ -189,6 +190,8 @@ permission:
   drag         Move to X, Y, then press the left button, move to X2, Y2
                and release it there, with no frame between, as a quick
                flick does.
+               With hold, the button stays down and the window draws
+               the drag, for a shot of it; release lets it go at X, Y.
   paste        Paste FILE into the focused view as ⌘V would: an image by
                its extension, or else its text. With --as-text, as ⇧⌘V
                would, which pastes a long text into the composer as text.
@@ -227,7 +230,7 @@ unset CHASM_DEV_CONTROL
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | opened | drag | paste | drop | shot | back | \
+  trigger | down | reap | front | keys | move | click | opened | drag | release | paste | drop | shot | back | \
     shoot | scan | pause | play | __inner)
     command=$1
     shift
@@ -743,9 +746,9 @@ control() {
 }
 
 case "$command" in
-  front | keys | move | click | opened | drag | paste | drop | shot | back)
+  front | keys | move | click | opened | drag | release | paste | drop | shot | back)
     case "$command:${#args[@]}" in
-      front:0 | back:0 | opened:0 | keys:[1-9]* | shot:1 | move:[23] | click:[234] | drag:4) ;;
+      front:0 | back:0 | opened:0 | keys:[1-9]* | shot:1 | move:[23] | click:[234] | drag:4 | drag:5 | release:2) ;;
       paste:1 | drop:[3-9]* | drop:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
@@ -782,15 +785,15 @@ case "$command" in
         control "$command ${args[*]}" >/dev/null
         ;;
       opened) control opened ;;
-      drag)
+      drag | release)
         point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
         for a in "${args[@]}"; do
-          [[ $a =~ $point ]] || {
+          [[ $a =~ $point || ($command == drag && $a == hold) ]] || {
             usage >&2
             exit 2
           }
         done
-        control "drag ${args[*]}" >/dev/null
+        control "$command ${args[*]}" >/dev/null
         ;;
       paste)
         file="$(cd "$(dirname "${args[0]}")" && pwd)/$(basename "${args[0]}")"

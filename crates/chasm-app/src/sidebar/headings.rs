@@ -151,6 +151,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                 .filter(|a| a.status == SessionStatus::Working {})
                 .count();
             match (working, agents.len(), project.terminals()) {
+                (0, 0, 0) if project.empty => ("no sessions".to_owned(), style::faint()),
                 (0, 0, 0) => ("no agents".to_owned(), style::faint()),
                 (0, 0, 1) => ("1 terminal".to_owned(), style::faint()),
                 (0, 0, terminals) => (format!("{terminals} terminals"), style::faint()),
@@ -166,11 +167,25 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .is_some_and(|w| w.project == project.group.id);
     // No line in any card, as a quiet card shows none.
     let quiet = project.elsewhere.is_empty() && project.cards.iter().all(|c| c.lines.is_empty());
+    // Its overview is what the main area shows.
+    let overview = cx.props.overview == Some(&project.group.id);
     let (color, weight) = match () {
+        _ if overview => (style::text(), FontWeight::SEMIBOLD),
+        _ if project.empty => (style::faint(), FontWeight::MEDIUM),
         _ if quiet => (style::muted(), FontWeight::MEDIUM),
         _ if current => (style::text(), FontWeight::SEMIBOLD),
         _ => (style::text2(), FontWeight::SEMIBOLD),
     };
+    // A project kept with no live work says so where a folded one sums
+    // its agents up.
+    let no_sessions = (project.empty && !folded).then(|| {
+        div()
+            .ml_auto()
+            .flex_none()
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child("no sessions")
+    });
     let heat = folded
         .then(|| cx.props.chips.project(&project.group.id))
         .flatten()
@@ -238,7 +253,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             .gap(style::r(PIP_GAP))
             .children(agent_pips)
             .children(terminal_pips)
-            .children((hidden > 0).then(|| more_pips(project, hidden)))
+            .children((hidden > 0).then(|| more_pips(project, hidden, cx)))
     });
     let after_heat = heat.is_some();
     let summary = summary.map(|summary| match summary {
@@ -256,6 +271,12 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
     });
     let on_toggle = cx.on_event.clone();
     let toggle = project.group.id.clone();
+    let on_select = cx.on_event.clone();
+    let select = project.group.id.clone();
+    let drag = ProjectDrag {
+        project: project.group.id.clone(),
+        name: SharedString::from(project.group.name.clone()),
+    };
     let chevron = if folded {
         Icon::ChevronRight
     } else {
@@ -270,19 +291,34 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .rounded(style::radius::R6)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
+        .when(overview, |d| d.bg(style::sel()))
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
-            on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
+            on_select(SidebarEvent::SelectProject(select.clone()), window, cx)
+        })
+        .on_drag(drag, |drag, _, _, cx| {
+            cx.new(|_| DragChip(drag.name.clone()))
         })
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
-        .child(tic(
-            icon(chevron, style::icon::I10).text_color(style::faint())
-        ))
+        // The chevron alone folds it.
+        .child(
+            tic(icon(chevron, style::icon::I10).text_color(style::faint()))
+                .id(SharedString::from(format!("fold-{}", project.group.id.0)))
+                .size(style::r(20.))
+                .mx(style::r(-3.))
+                .rounded(style::radius::R6)
+                .hover(|s| s.bg(style::stripe()))
+                .on_click(move |_: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
+                }),
+        )
         // Gives way to pips that need the user, which always show.
         .child(heading_name(&project.group.name, color, weight).flex_shrink_1())
         .children(pips)
         .children(heat)
         .children(summary)
+        .children(no_sessions)
 }
 
 /// A right click on a project's heading: its menu, at the pointer. The
@@ -370,7 +406,9 @@ pub(super) fn focused_heading(
 
 /// What a folded heading's pips leave out: "+N", which unfolds the
 /// project as the heading does.
-pub(super) fn more_pips(project: &FocusProject, hidden: usize) -> Stateful<Div> {
+pub(super) fn more_pips(project: &FocusProject, hidden: usize, cx: &Ctx) -> Stateful<Div> {
+    let on_unfold = cx.on_event.clone();
+    let unfold = project.group.id.clone();
     let tip = SharedString::from(format!(
         "{hidden} more; unfold {} to see them",
         project.group.name
@@ -388,6 +426,10 @@ pub(super) fn more_pips(project: &FocusProject, hidden: usize) -> Stateful<Div> 
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_unfold(SidebarEvent::ToggleFold(unfold.clone()), window, cx)
+        })
         .child(SharedString::from(format!("+{hidden}")))
 }
 

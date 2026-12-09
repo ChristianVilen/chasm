@@ -161,6 +161,16 @@ pub enum Cmd {
     SwitchProject,
     /// Goes back to the project visited before this one.
     LastProject,
+    /// Moves the current project a place up the sidebar, or down.
+    StepProject {
+        down: bool,
+    },
+    /// Stops listing the current project, which has no live work.
+    RemoveProject,
+    /// Shows the current project's overview page.
+    ProjectOverview,
+    /// Changes what a click on a project's heading shows.
+    CycleProjectClick,
     /// Opens the find bar of the focused chat or terminal, or selects its
     /// query.
     Find,
@@ -376,6 +386,11 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["open-in-editor"], &["e"], "open in editor"),
             row(&["switch-project"], &["⌃J"], "switch project…"),
             row(&["last-project"], &["⌃L"], "last project"),
+            row(
+                &["move-project-up", "move-project-down"],
+                &["m u", "m d"],
+                "move project up / down",
+            ),
             row(&["switch-profile"], &["⌃P"], "switch profile"),
             row(&["toggle-focus"], &["⌃O"], "focus on this project"),
             row(&["remove-worktree"], &["⌃X"], "remove worktree…"),
@@ -480,6 +495,11 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             row(&["maximise-changes"], &["⇧⌘B"], "maximise changes"),
             row(&["open-in-editor"], &["⌘O"], "open in editor"),
             row(&["switch-project"], &["⇧⌘J"], "switch project…"),
+            row(
+                &["move-project-up", "move-project-down"],
+                &["⌥⇧⌘K", "⌥⇧⌘J"],
+                "move project up / down",
+            ),
             row(&["switch-profile"], &["⌥⌘P"], "switch profile"),
         ],
     ),
@@ -532,6 +552,11 @@ const AFTER: &[Row] = &[
         &["swap-next", "swap-prev"],
         &["n", "b"],
         "swap with next / previous",
+    ),
+    row(
+        &["move-project-up", "move-project-down"],
+        &["u", "d"],
+        "move project up / down",
     ),
 ];
 
@@ -1069,8 +1094,15 @@ fn after_leader(
     let only = |is: fn(&Cmd) -> bool| after.iter().all(|(_, c)| is(c));
     let title: SharedString = if leader.sticky && only(|c| matches!(c, Cmd::Resize(_))) {
         "Resize".into()
-    } else if leader.sticky && only(|c| matches!(c, Cmd::Swap(_) | Cmd::SwapCycle { .. })) {
-        "Move pane".into()
+    } else if leader.sticky
+        && only(|c| {
+            matches!(
+                c,
+                Cmd::Swap(_) | Cmd::SwapCycle { .. } | Cmd::StepProject { .. }
+            )
+        })
+    {
+        "Move".into()
     } else {
         format!("{prefix} {}", crate::keymap::display_key(&leader.key)).into()
     };
@@ -2008,10 +2040,11 @@ mod tests {
         assert_eq!(
             shown(&keymap, "m"),
             (
-                "Move pane".to_owned(),
+                "Move".to_owned(),
                 vec![
                     row(&["h", "j", "k", "l"], "move"),
                     row(&["n", "b"], "swap with next / previous"),
+                    row(&["u", "d"], "move project up / down"),
                 ],
                 "done"
             )

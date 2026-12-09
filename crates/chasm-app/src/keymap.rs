@@ -440,7 +440,10 @@ impl Cmd {
     /// a sequence's first key leading only to such commands stays on. Each
     /// keeps the selected pane selected, so the next key acts on it too.
     pub fn repeats(self) -> bool {
-        matches!(self, Cmd::Resize(_) | Cmd::Swap(_) | Cmd::SwapCycle { .. })
+        matches!(
+            self,
+            Cmd::Resize(_) | Cmd::Swap(_) | Cmd::SwapCycle { .. } | Cmd::StepProject { .. }
+        )
     }
 
     /// The command a config file names, if it is one.
@@ -523,6 +526,11 @@ impl Cmd {
             "switch-profile" => SwitchProfile,
             "switch-project" => SwitchProject,
             "last-project" => LastProject,
+            "move-project-up" => StepProject { down: false },
+            "move-project-down" => StepProject { down: true },
+            "remove-project" => RemoveProject,
+            "project-overview" => ProjectOverview,
+            "cycle-project-click" => CycleProjectClick,
             "find" => Find,
             "find-next" => FindNext,
             "find-prev" => FindPrev,

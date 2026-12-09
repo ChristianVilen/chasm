@@ -54,6 +54,10 @@ impl Shell {
         // The app's own: they don't wait for chasmd.
         match cmd {
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
+            Cmd::CycleProjectClick => return None,
+            Cmd::StepProject { .. } | Cmd::RemoveProject | Cmd::ProjectOverview => {
+                return self.project_blocked(cmd, cx).and_then(why);
+            }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
             Cmd::FocusComposer | Cmd::ShowHistory | Cmd::RevealInFinder => {
                 return self.session_blocked(cmd, cx).map(Into::into);

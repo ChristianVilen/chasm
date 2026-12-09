@@ -23,6 +23,61 @@ pub struct Folds {
     pub snoozed_open: bool,
     /// Focus mode: the sidebar lists only the project in view.
     pub focused: bool,
+    /// The projects the sidebar keeps listed, with live work or without,
+    /// in the user's order; `None` until the first are noted.
+    pub order: Option<Vec<ProjectId>>,
+    /// What a click on a project's heading shows.
+    pub click: Click,
+}
+
+/// What a click on a project's heading shows in the main area.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Click {
+    /// Where the user was in the project, as the project switcher does.
+    #[default]
+    Resume,
+    /// The project's overview page.
+    Overview,
+    /// Where the user was while the project has live work, else its
+    /// overview page.
+    Hybrid,
+}
+
+impl Click {
+    pub const ALL: [Click; 3] = [Click::Resume, Click::Overview, Click::Hybrid];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Click::Resume => "resume",
+            Click::Overview => "overview",
+            Click::Hybrid => "hybrid",
+        }
+    }
+
+    /// What it does, for the hint that names it.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Click::Resume => "A: resume where you were",
+            Click::Overview => "B: project overview",
+            Click::Hybrid => "C: resume, or the overview when the project is empty",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Click::Resume => Click::Overview,
+            Click::Overview => Click::Hybrid,
+            Click::Hybrid => Click::Resume,
+        }
+    }
+}
+
+/// Where a dragged project's heading would land.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropAt {
+    pub project: ProjectId,
+    /// After `project`, not before it.
+    pub after: bool,
 }
 
 impl Folds {
@@ -53,6 +108,14 @@ impl Folds {
                 .get("focused")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            order: focus.get("projects").and_then(Value::as_array).map(|ids| {
+                ids.iter()
+                    .filter_map(|id| id.as_str().map(|s| ProjectId(s.to_owned())))
+                    .collect()
+            }),
+            click: (focus.get("project_click").and_then(Value::as_str))
+                .and_then(|name| Click::ALL.into_iter().find(|c| c.name() == name))
+                .unwrap_or_default(),
         }
     }
 
@@ -81,6 +144,20 @@ impl Folds {
         focus.insert("quiet_open".into(), ids(&self.quiet_open));
         focus.insert("snoozed_open".into(), self.snoozed_open.into());
         focus.insert("focused".into(), self.focused.into());
+        match &self.order {
+            Some(order) => {
+                let ids: Value = order.iter().map(|p| Value::String(p.0.clone())).collect();
+                focus.insert("projects".into(), ids);
+            }
+            None => {
+                focus.remove("projects");
+            }
+        }
+        if self.click == Click::default() {
+            focus.remove("project_click");
+        } else {
+            focus.insert("project_click".into(), self.click.name().into());
+        }
         root.insert(KEY.into(), Value::Object(focus));
         Some(Value::Object(root).to_string())
     }
@@ -95,6 +172,76 @@ impl Folds {
 
     pub fn toggle_snoozed(&mut self) {
         self.snoozed_open = !self.snoozed_open;
+    }
+
+    /// Keeps each of `live`, the projects with live work in the order
+    /// theirs began, listed from now on: one not kept yet goes last.
+    /// Whether any was added.
+    pub fn keep(&mut self, live: impl IntoIterator<Item = ProjectId>) -> bool {
+        let seeded = self.order.is_some();
+        let order = self.order.get_or_insert_with(Vec::new);
+        let before = order.len();
+        for project in live {
+            if !order.contains(&project) {
+                order.push(project);
+            }
+        }
+        !seeded || order.len() != before
+    }
+
+    /// Stops keeping `project`; whether it was kept.
+    pub fn forget(&mut self, project: &ProjectId) -> bool {
+        let Some(order) = &mut self.order else {
+            return false;
+        };
+        let before = order.len();
+        order.retain(|p| p != project);
+        order.len() != before
+    }
+
+    /// Moves `project` to just before or after `at.project` among
+    /// `listed`, the projects as the sidebar lists them, which becomes
+    /// the order kept. Whether the order changed.
+    pub fn move_to(&mut self, listed: &[ProjectId], project: &ProjectId, at: &DropAt) -> bool {
+        if *project == at.project || !listed.contains(project) {
+            return false;
+        }
+        let mut order: Vec<ProjectId> = listed.iter().filter(|p| *p != project).cloned().collect();
+        let Some(k) = order.iter().position(|p| *p == at.project) else {
+            return false;
+        };
+        order.insert(k + usize::from(at.after), project.clone());
+        self.reorder(listed, order)
+    }
+
+    /// Moves `project` one place up or down among `listed`. Whether the
+    /// order changed.
+    pub fn step(&mut self, listed: &[ProjectId], project: &ProjectId, down: bool) -> bool {
+        let mut order = listed.to_vec();
+        let Some(k) = order.iter().position(|p| p == project) else {
+            return false;
+        };
+        let to = match down {
+            true if k + 1 < order.len() => k + 1,
+            false if k > 0 => k - 1,
+            _ => return false,
+        };
+        order.swap(k, to);
+        self.reorder(listed, order)
+    }
+
+    /// Takes `order`, a permutation of `listed`, keeping the kept
+    /// projects that aren't listed now after them.
+    fn reorder(&mut self, listed: &[ProjectId], mut order: Vec<ProjectId>) -> bool {
+        let unlisted = (self.order.iter().flatten())
+            .filter(|p| !listed.contains(p))
+            .cloned();
+        order.extend(unlisted.collect::<Vec<_>>());
+        if self.order.as_ref() == Some(&order) {
+            return false;
+        }
+        self.order = Some(order);
+        true
     }
 
     /// Unfolds `project`; whether it was folded.
@@ -146,6 +293,36 @@ mod tests {
         folds.toggle_fold(&p("a"));
         assert!(folds.folded.is_empty());
         assert!(!folds.unfold(&p("a")));
+    }
+
+    #[test]
+    fn keeps_projects_in_the_users_order_through_the_blob() {
+        let mut folds = Folds::default();
+        // The first note seeds the list, even an empty one.
+        assert!(folds.keep([]));
+        assert!(folds.keep([p("a"), p("b")]));
+        assert!(!folds.keep([p("b"), p("a")]));
+        assert!(folds.keep([p("c")]));
+        let listed = [p("a"), p("b"), p("c")];
+        assert!(folds.step(&listed, &p("c"), false));
+        assert!(!folds.step(&listed, &p("a"), false));
+        assert_eq!(folds.order, Some(vec![p("a"), p("c"), p("b")]));
+        let listed = [p("a"), p("c"), p("b")];
+        let at = |project: &str, after| DropAt {
+            project: p(project),
+            after,
+        };
+        assert!(folds.move_to(&listed, &p("b"), &at("a", false)));
+        assert_eq!(folds.order, Some(vec![p("b"), p("a"), p("c")]));
+        let listed = [p("b"), p("a"), p("c")];
+        assert!(folds.move_to(&listed, &p("b"), &at("c", true)));
+        assert!(!folds.move_to(&listed, &p("b"), &at("b", true)));
+        assert_eq!(folds.order, Some(vec![p("a"), p("c"), p("b")]));
+        folds.click = Click::Hybrid;
+        let blob = folds.patch(Some(r#"{"v":3,"visits":{}}"#)).unwrap();
+        assert_eq!(Folds::parse(Some(&blob)), folds);
+        assert!(folds.forget(&p("c")) && !folds.forget(&p("c")));
+        assert_eq!(folds.order, Some(vec![p("a"), p("b")]));
     }
 
     #[test]

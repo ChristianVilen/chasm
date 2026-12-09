@@ -8,8 +8,10 @@
 //! lines and their numbers stay put while agents work.
 //!
 //! A project is listed while it has live work, a line: an agent neither
-//! snoozed nor settled, a shell or a tab of terminals. Projects come in
-//! the order their live work began, so one that becomes live goes last.
+//! snoozed nor settled, a shell or a tab of terminals; and while the user
+//! keeps it ([`Presentation::order`]), with live work or without. Kept
+//! projects come in the user's order, then the others in the order their
+//! live work began, so one that becomes live goes last.
 //!
 //! A snoozed agent leaves its card for the channel's Snoozed group, and a
 //! settled one leaves the list, kept apart to be restored. A
@@ -53,6 +55,8 @@ pub struct Presentation<'a> {
     pub strays: &'a [WorktreeRef],
     /// The removed worktrees such processes still run in, a card each.
     pub removed: &'a [GoneWorktree],
+    /// The projects kept listed without live work, in the user's order.
+    pub order: &'a [ProjectId],
 }
 
 /// A place line navigation stops at: a line, or a snoozed session's row.
@@ -134,6 +138,8 @@ pub struct FocusProject<'a> {
     /// Its removed worktrees processes Chasm didn't start still run in.
     pub removed: Vec<GoneWorktree>,
     pub attention: Summary,
+    /// It has no live work: it is listed because the user keeps it.
+    pub empty: bool,
 }
 
 impl<'a> FocusProject<'a> {
@@ -600,12 +606,20 @@ impl<'a> FocusModel<'a> {
                     elsewhere,
                     removed,
                     attention,
+                    empty: false,
                 }
             })
-            .filter(FocusProject::live)
+            .map(|mut p| {
+                p.empty = !p.live();
+                p
+            })
+            .filter(|p| !p.empty || shown.order.contains(&p.group.id))
             .collect();
+        // Kept projects in the user's order, then the others as their
+        // live work began.
         projects.sort_by_cached_key(|p| {
             (
+                (shown.order.iter().position(|id| *id == p.group.id)).unwrap_or(usize::MAX),
                 p.active_since(),
                 p.group.name.to_lowercase(),
                 p.group.id.clone(),

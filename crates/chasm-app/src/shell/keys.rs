@@ -111,6 +111,10 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::SwitchProfile
         | Cmd::SwitchProject
         | Cmd::LastProject
+        | Cmd::StepProject { .. }
+        | Cmd::RemoveProject
+        | Cmd::ProjectOverview
+        | Cmd::CycleProjectClick
         | Cmd::ShowProcesses
         | Cmd::OpenPort
         | Cmd::StopProcess
@@ -207,6 +211,25 @@ impl Shell {
         // The app's own: it doesn't wait for chasmd.
         match cmd {
             Cmd::ToggleFocus => return self.toggle_focus(cx),
+            Cmd::StepProject { down } => {
+                if let Some(project) = self.current_project() {
+                    self.step_project(&project, down, cx);
+                }
+                return;
+            }
+            Cmd::RemoveProject => {
+                if let Some(project) = self.current_project() {
+                    self.remove_from_sidebar(project, cx);
+                }
+                return;
+            }
+            Cmd::ProjectOverview => {
+                if let Some(project) = self.current_project() {
+                    self.open_overview(project, window, cx);
+                }
+                return;
+            }
+            Cmd::CycleProjectClick => return self.cycle_project_click(cx),
             Cmd::ToggleChanges => return self.toggle_changes(window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
@@ -924,7 +947,8 @@ impl Shell {
 
     /// Stops showing History; what's selected takes the keys again.
     pub(super) fn close_history(&mut self, cx: &mut Context<Self>) {
-        if self.history.take().is_some() {
+        let overview = self.overview.take().is_some();
+        if self.history.take().is_some() || overview {
             self.focus_selected = true;
             self.refresh_status(cx);
             cx.notify();
@@ -966,7 +990,7 @@ impl Shell {
     /// Continues a past session the search found: shows the Chasm session
     /// that runs it, restores the settled one that ran it, or starts one
     /// resuming it, which shows the conversation so far.
-    fn continue_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
+    pub(super) fn continue_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
         self.focus_selected = true;
         if !self.hub.read(cx).state().can_act() {
             return self.hint("chasmd isn't connected; nothing can start now.", cx);

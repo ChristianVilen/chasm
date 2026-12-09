@@ -177,11 +177,20 @@ branch (`b` keeps it). It removes the worktree only after a successful merge.
 If the merge left work only in the worktree, or something new runs there, the
 sheet shows it and waits for you.
 
+A project stays in the sidebar once it has had an agent or a shell, until
+`remove-project` takes it out, which it does only for a project with none.
+`move-project-up` and `move-project-down` (⌥⇧⌘K and ⌥⇧⌘J, or `⌃F m` then
+`u` or `d`, again and again) move the project in view among the others;
+dragging its heading does the same. `project-overview` shows its worktrees,
+agents, shells and latest past sessions.
+
 | Key | Command |
 |---|---|
 | ⌘N | `new-worktree` |
 | ⌥⌘J | `next-line` |
 | ⌥⌘K | `prev-line` |
+| ⌥⇧⌘K | `move-project-up` |
+| ⌥⇧⌘J | `move-project-down` |
 | ⇧⌘A | `next-attention` |
 | ⌘B | `toggle-changes` |
 | ⇧⌘B | `maximise-changes` |

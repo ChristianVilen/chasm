@@ -21,6 +21,7 @@ mod popup;
 mod prefix_mode;
 mod processes;
 mod profiles;
+mod projects;
 mod rebase;
 mod rename;
 mod replay;
@@ -401,6 +402,11 @@ pub struct Shell {
     visits: Visits,
     /// The project the user is in, as last noted in [`Self::visits`].
     visiting: Option<ProjectId>,
+    /// A project's overview page, shown in the main area over what's
+    /// selected.
+    overview: Option<projects::Overview>,
+    /// Where the project being dragged in the sidebar would land.
+    project_drop: Option<sidebar::folds::DropAt>,
     /// Folds or a visit changed since last stored.
     ui_dirty: bool,
     /// A size changed since last stored.
@@ -687,6 +693,8 @@ impl Shell {
             terminal_size: TerminalSize::default(),
             visits: Visits::default(),
             visiting: None,
+            overview: None,
+            project_drop: None,
             ui_dirty: false,
             display_dirty: false,
             display_seen: None,
@@ -818,6 +826,7 @@ impl Shell {
         self.selected_run = run;
         self.update_marks(current, snapshot);
         self.note_visit();
+        self.keep_live_projects(cx);
         self.save_ui_state(cx);
         // The project shown went to another profile: it stops showing.
         if (self.worktree.as_ref()).is_some_and(|w| !self.in_scope(&w.project)) {
@@ -1141,6 +1150,7 @@ impl Shell {
         self.settle_preview(true);
         self.workspace_loaded = true;
         self.note_visit();
+        self.keep_live_projects(cx);
         self.save_ui_state(cx);
         self.save_display_state(cx);
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
@@ -1462,6 +1472,9 @@ impl Shell {
     /// The project the window shows: that of the agent or shell outside
     /// every tab, else of the selected worktree.
     pub(super) fn current_project(&self) -> Option<ProjectId> {
+        if let Some(open) = &self.overview {
+            return Some(open.project.clone());
+        }
         match self.loose {
             Some(loose) => self.model.project_of(loose).cloned(),
             None => self.worktree.as_ref().map(|w| w.project.clone()),
@@ -1573,11 +1586,16 @@ impl Shell {
                 self.save_ui_state(cx);
                 cx.notify();
             }
+            SidebarEvent::DragOver(at) => self.project_dragged(at, cx),
+            SidebarEvent::DropProject(project, fallback) => {
+                self.project_dropped(project, fallback, cx)
+            }
             SidebarEvent::ToggleFocus => self.toggle_focus(cx),
             SidebarEvent::ShowAllProjects => self.set_focused(false, cx),
             SidebarEvent::NewAgent => self.new_agent(cx),
             // It needs the window, so it is taken where it arrives.
             SidebarEvent::OpenProject
+            | SidebarEvent::SelectProject(_)
             | SidebarEvent::Search
             | SidebarEvent::History
             | SidebarEvent::OpenChanges(..)
@@ -2027,9 +2045,10 @@ impl Shell {
         if self.modal_open() || !self.hub.read(cx).state().can_act() {
             return;
         }
-        let in_view = self
-            .selected_worktree()
-            .and_then(|w| self.model.projects.iter().find(|p| p.id == w.project));
+        // The project whose overview shows, else the one in view.
+        let in_view = (self.overview.as_ref().map(|o| o.project.clone()))
+            .or_else(|| self.selected_worktree().map(|w| w.project))
+            .and_then(|id| self.model.projects.iter().find(|p| p.id == id));
         if let Some(no_git) = in_view.and_then(|p| p.no_git()) {
             self.notice = Some(Notice::Failed(format!("{no_git}.")));
             cx.notify();
@@ -2560,6 +2579,10 @@ impl Shell {
             let handle = open.view.read(cx).query_focus(cx);
             return window.focus(&handle, cx);
         }
+        if let Some(open) = &self.overview {
+            self.focus_selected = false;
+            return window.focus(&open.focus_handle(), cx);
+        }
         let handle = match self.selected() {
             Some(Selection::Terminal(id)) => match self.terminals.get(&id) {
                 Some(mounted) => mounted.pane.focus_handle(cx),
@@ -2903,6 +2926,13 @@ impl Shell {
                 .children(self.banner(cx))
                 .child(edge(self.main_edge.clone()))
                 .child(div().flex_1().min_h_0().child(open.view.clone()));
+        }
+        if let Some(open) = &self.overview {
+            return area
+                .children(self.crash_banner(cx))
+                .children(self.banner(cx))
+                .child(edge(self.main_edge.clone()))
+                .child(self.overview_page(open, cx));
         }
         let worktree = self
             .worktree
@@ -3257,6 +3287,8 @@ struct PaneStamp {
     history: Option<EntityId>,
     changes: Option<EntityId>,
     renaming: Option<EntityId>,
+    /// The overview shown, and what it lists.
+    overview: Option<(ProjectId, usize, u64)>,
 }
 
 impl Shell {
@@ -3281,6 +3313,7 @@ impl Shell {
             notice: self.notice.clone(),
             fullscreen: self.fullscreen,
             history: self.history.as_ref().map(|h| h.view.entity_id()),
+            overview: self.overview.as_ref().map(|o| o.stamp(self.sidebar_rev)),
             changes: self.shown_changes().map(|v| v.entity_id()),
             renaming: self.renaming.as_ref().map(|r| r.editor.entity_id()),
         }

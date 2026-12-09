@@ -76,7 +76,7 @@ impl Shell {
                     .filter(|p| self.all.multi() && group.profile.as_ref() != Some(&p.id))
                     .map(|p| (p.id.clone(), p.label.clone()))
                     .collect();
-                Some(menu::project_menu(
+                let items = menu::project_menu(
                     menu::MenuProject {
                         id,
                         name: &group.name,
@@ -87,7 +87,12 @@ impl Shell {
                     can_act,
                     focus,
                     &moves,
-                ))
+                );
+                let listed = self.all_projects(cx);
+                let at = listed.projects.iter().position(|p| p.group.id == *id)?;
+                let ends = (at == 0, at + 1 == listed.projects.len());
+                let empty = listed.projects[at].empty;
+                Some(menu::with_listing(items, id, empty, ends))
             }
             MenuTarget::Elsewhere(project) => {
                 // The list belongs to the focused project's pill, and
@@ -198,6 +203,13 @@ impl Shell {
                         menu::Pick::CloseProject(project) => {
                             this.close_project(project, window, cx)
                         }
+                        menu::Pick::RemoveFromSidebar(project) => {
+                            this.remove_from_sidebar(project, cx)
+                        }
+                        menu::Pick::StepProject(project, down) => {
+                            this.step_project(&project, down, cx)
+                        }
+                        menu::Pick::Overview(project) => this.open_overview(project, window, cx),
                         menu::Pick::MoveProject(project, profile) => {
                             this.move_project(project, profile, cx)
                         }

@@ -74,6 +74,13 @@ pub enum SidebarEvent {
     NewShell(WorktreeRef),
     CloseShell(TerminalId),
     ToggleFold(ProjectId),
+    /// A project's heading: goes to the project.
+    SelectProject(ProjectId),
+    /// A project dragged over where it would land, or over nowhere it can.
+    DragOver(Option<folds::DropAt>),
+    /// A project let go on another's rows: it lands where the drag was
+    /// last over, else at the place given.
+    DropProject(ProjectId, folds::DropAt),
     /// Shows or hides a project's quiet worktrees past the first few.
     ToggleQuiet(ProjectId),
     /// Shows or hides the snoozed sessions.
@@ -134,6 +141,10 @@ pub struct Props<'a> {
     pub open_key: Option<&'a str>,
     /// The line to bring into view, which tells where it is drawn.
     pub reveal: Option<&'a Reveal>,
+    /// The project whose overview the main area shows.
+    pub overview: Option<&'a ProjectId>,
+    /// Where the project being dragged would land.
+    pub drop: Option<&'a folds::DropAt>,
 }
 
 /// A line to bring into view: the line that shows `selection` marks
@@ -180,6 +191,89 @@ pub fn item_showing(focus: &FocusModel, items: &[Item], selected: Selection) -> 
         Item::Other => any(&focus.other),
         Item::Snoozed { n, .. } => selected == Selection::Agent(focus.snoozed[n].id),
         Item::Heading(_) | Item::OtherHeading | Item::SnoozedHeading | Item::Empty => false,
+    })
+}
+
+/// A project's heading while it is dragged to another place in the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectDrag {
+    pub project: ProjectId,
+    pub name: SharedString,
+}
+
+/// What follows the pointer while a project is dragged: its name.
+struct DragChip(SharedString);
+
+impl Render for DragChip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .px(style::r(8.))
+            .h(style::r(24.))
+            .flex()
+            .items_center()
+            .rounded(style::radius::R6)
+            .bg(style::panel2())
+            .border_1()
+            .border_color(style::edge())
+            .ty(style::ty::UI)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(style::text())
+            .child(self.0.clone())
+    }
+}
+
+/// The line that shows where a dragged project would land, along the top
+/// or the bottom of the row it is drawn in.
+fn drop_line(bottom: bool) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .when(bottom, |d| d.bottom(style::r(2.)))
+        .when(!bottom, |d| d.top(style::r(1.)))
+        .h(px(2.))
+        .rounded(px(1.))
+        .bg(style::accent())
+}
+
+/// Makes `row`, one of project `p`'s rows, a place to drop a dragged
+/// project: `place` says where one at a point in the row's bounds lands.
+fn drop_target(
+    row: Div,
+    p: &FocusProject,
+    cx: &Ctx,
+    place: impl Fn(gpui::Bounds<Pixels>, Point<Pixels>) -> bool + 'static,
+) -> Div {
+    let id = p.group.id.clone();
+    let (on_over, on_drop) = (cx.on_event.clone(), cx.on_event.clone());
+    let (over, dropped) = (id.clone(), id.clone());
+    let now = cx.props.drop.cloned();
+    row.on_drag_move(
+        move |event: &gpui::DragMoveEvent<ProjectDrag>, window, cx| {
+            let at = event.event.position;
+            if !event.bounds.contains(&at) {
+                return;
+            }
+            let own = event.drag(cx).project == over;
+            let to = (!own).then(|| folds::DropAt {
+                project: over.clone(),
+                after: place(event.bounds, at),
+            });
+            if to != now {
+                on_over(SidebarEvent::DragOver(to), window, cx);
+            }
+        },
+    )
+    .on_drop(move |drag: &ProjectDrag, window, cx| {
+        let fallback = folds::DropAt {
+            project: dropped.clone(),
+            after: false,
+        };
+        on_drop(
+            SidebarEvent::DropProject(drag.project.clone(), fallback),
+            window,
+            cx,
+        );
     })
 }
 
@@ -324,6 +418,19 @@ pub fn items(focus: &FocusModel) -> Vec<(ItemKey, Item)> {
     items
 }
 
+/// Whether rows of project `p` show under its heading.
+fn items_after_heading(focus: &FocusModel, p: usize) -> Option<bool> {
+    let project = focus.projects.get(p)?;
+    Some(
+        !project.folded
+            && (!project.cards.is_empty()
+                || project.quiet_open
+                || project.quiet_hidden > 0
+                || !project.removed.is_empty()
+                || !project.elsewhere.is_empty()),
+    )
+}
+
 /// The sidebar around its scrolling `list` of [`item`]s: the top row
 /// and the search field over it, the undo toast and the History footer
 /// under it.
@@ -455,7 +562,21 @@ pub fn item(
         Item::Heading(p) if focus.focused => {
             row.child(focused_heading(focus, &focus.projects[p], cx))
         }
-        Item::Heading(p) => row.child(project_heading(&focus.projects[p], cx, window)),
+        Item::Heading(p) => {
+            let project = &focus.projects[p];
+            // Its last row: nothing of it shows under its heading.
+            let alone = !matches!(items_after_heading(focus, p), Some(true));
+            let line = (props.drop)
+                .filter(|d| d.project == project.group.id && (!d.after || alone))
+                .map(|d| drop_line(d.after));
+            let row = row.relative().child(project_heading(project, cx, window));
+            // Over the upper half it lands before; over the lower, after
+            // a project with no rows under it, else before.
+            drop_target(row, project, cx, move |bounds, at| {
+                alone && at.y > bounds.top() + bounds.size.height / 2.
+            })
+            .children(line)
+        }
         Item::Body {
             project: p,
             part,
@@ -473,7 +594,15 @@ pub fn item(
                     loose_card("elsewhere", &project.elsewhere, cx).into_any_element()
                 }
             };
-            row.child(body_part(edge).child(part))
+            let line = (props.drop)
+                .filter(|d| d.project == project.group.id && d.after && edge.last)
+                .map(|_| drop_line(true));
+            let row = row.relative().child(body_part(edge).child(part));
+            if focus.focused {
+                row
+            } else {
+                drop_target(row, project, cx, |_, _| true).children(line)
+            }
         }
         Item::OtherHeading => row.child(heading("Other")),
         Item::Other => row.child(

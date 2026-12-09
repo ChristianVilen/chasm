@@ -611,6 +611,36 @@ const SPECS: &[Spec] = &[
         "project jump go back resume recent session tmux",
     ),
     spec(
+        "move-project-up",
+        "Move project up",
+        Group::Windows,
+        "sidebar reorder order sort",
+    ),
+    spec(
+        "move-project-down",
+        "Move project down",
+        Group::Windows,
+        "sidebar reorder order sort",
+    ),
+    spec(
+        "remove-project",
+        "Remove project from sidebar",
+        Group::Windows,
+        "sidebar hide forget unpin close empty",
+    ),
+    spec(
+        "project-overview",
+        "Project overview",
+        Group::Windows,
+        "home dashboard worktrees branches sessions",
+    ),
+    spec(
+        "cycle-project-click",
+        "Prototype: change what clicking a project shows",
+        Group::View,
+        "sidebar heading resume overview hybrid variant",
+    ),
+    spec(
         "last-project",
         "Last project",
         Group::Windows,
