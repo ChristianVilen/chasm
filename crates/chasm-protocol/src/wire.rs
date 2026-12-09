@@ -42,6 +42,29 @@ pub fn encode_into<T: Serialize>(frame: &mut Vec<u8>, msg: &T) -> Result<(), Err
     seal(frame)
 }
 
+/// The length of the frame [`encode`] would make of `msg`, header
+/// included, without building it.
+pub fn encoded_len<T: Serialize + ?Sized>(msg: &T) -> Result<usize, Error> {
+    Ok(HEADER_LEN + json_len(msg)?)
+}
+
+/// The length of `value` as JSON, counted without building it.
+pub(crate) fn json_len<T: Serialize + ?Sized>(value: &T) -> Result<usize, Error> {
+    struct Count(usize);
+    impl Write for Count {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, value).map_err(|e| Error::Encode(e.to_string()))?;
+    Ok(count.0)
+}
+
 /// Decodes a message from a verified frame payload.
 pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<T, Error> {
     serde_json::from_slice(payload).map_err(|e| Error::Decode(e.to_string()))

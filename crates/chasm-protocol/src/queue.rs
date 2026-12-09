@@ -59,7 +59,6 @@
 //! before it.
 
 use std::collections::{HashMap, VecDeque};
-use std::io;
 use std::time::{Duration, Instant};
 
 use chasm_model::{ItemBody, ItemId, ItemStatus};
@@ -667,20 +666,8 @@ fn op_len(op: &Op) -> usize {
 
 /// The length of `value` as JSON.
 fn json_len<T: Serialize + ?Sized>(value: &T) -> usize {
-    struct Count(usize);
-    impl io::Write for Count {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0 += buf.len();
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count(0);
     // Protocol types always serialize.
-    let _ = serde_json::to_writer(&mut count, value);
-    count.0
+    crate::wire::json_len(value).unwrap_or(0)
 }
 
 #[cfg(test)]

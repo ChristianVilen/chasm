@@ -609,8 +609,11 @@ impl ClientCore {
         if self.pending.iter().any(|(id, _)| *id == action_id) {
             return fx;
         }
-        let msg = ClientMsg::Act { action_id, action };
-        if wire::encode(&msg).map_or(true, |p| p.len() > wire::MAX_FRAME_LEN as usize) {
+        let msg = ClientMsg::Act {
+            action_id,
+            action: action.clone(),
+        };
+        if wire::encoded_len(&msg).map_or(true, |len| len > wire::MAX_FRAME_LEN as usize) {
             fx.events.push(Event::Ack {
                 action_id,
                 result: ActResult::Rejected {
@@ -621,14 +624,8 @@ impl ClientCore {
             });
             return fx;
         }
-        let ClientMsg::Act { action, .. } = msg else {
-            unreachable!()
-        };
         if self.daemon_ready() {
-            fx.send.push(ClientMsg::Act {
-                action_id,
-                action: action.clone(),
-            });
+            fx.send.push(msg);
         }
         self.pending.push((action_id, action));
         fx
