@@ -987,6 +987,10 @@ pub struct Repo {
     /// has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<RepoUse>,
+    /// The profile a session started in it runs in, with profiles
+    /// configured: `None` when one is to be chosen for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -231,10 +231,12 @@ fn project_use(model: &SidebarModel, group: &sidebar::model::ProjectGroup) -> (O
 /// The picker's rows for `query`: the recently used projects and
 /// repositories, most recent first, then the rest under the root they
 /// are in, by name. `repos` are chasmd's, once it answered: a registered
-/// project it doesn't list, its root gone, is left out unless live.
+/// project it doesn't list, its root gone, is left out unless live, and
+/// so is a repository of another `profile` than the one shown.
 pub fn project_rows(
     model: &SidebarModel,
     repos: Option<&[Repo]>,
+    profile: Option<&str>,
     query: &str,
     now_ms: i64,
 ) -> Vec<Row> {
@@ -264,7 +266,10 @@ pub fn project_rows(
             live,
         });
     }
-    for repo in repos.into_iter().flatten() {
+    let elsewhere = |repo: &Repo| {
+        profile.is_some_and(|shown| repo.profile.as_deref().is_some_and(|p| p != shown))
+    };
+    for repo in repos.into_iter().flatten().filter(|r| !elsewhere(r)) {
         let known = entries.iter_mut().find(|e| {
             e.path == repo.path
                 || e.group
@@ -526,6 +531,9 @@ impl Opens {
 /// What the project picker lists besides the registered projects.
 struct Picker {
     model: Rc<SidebarModel>,
+    /// The profile shown, with several: only its repositories are listed,
+    /// and those of none.
+    profile: Option<String>,
     /// chasmd's repositories: those it last listed until it answers again.
     repos: Option<Vec<Repo>>,
     req: FetchId,
@@ -598,13 +606,14 @@ impl Chooser {
     pub fn projects(
         hub: Entity<SyncHub>,
         model: Rc<SidebarModel>,
+        profile: Option<String>,
         opens: Opens,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let now_ms = sidebar::now_ms();
         let repos = hub.read(cx).repos().map(<[Repo]>::to_vec);
-        let rows = project_rows(&model, repos.as_deref(), "", now_ms);
+        let rows = project_rows(&model, repos.as_deref(), profile.as_deref(), "", now_ms);
         let mut this = Self::new(Mode::Projects(opens), rows, window, cx);
         this.selected = 0;
         this.scroll.scroll_to_item(0);
@@ -615,6 +624,7 @@ impl Chooser {
         let req = hub.update(cx, |hub, _| hub.fetch(FetchReq::Repos {}));
         this.picker = Some(Picker {
             model,
+            profile,
             repos,
             req,
             error: None,
@@ -661,6 +671,7 @@ impl Chooser {
                 self.rows = project_rows(
                     &picker.model,
                     picker.repos.as_deref(),
+                    picker.profile.as_deref(),
                     &query,
                     picker.now_ms,
                 );
@@ -1290,6 +1301,7 @@ mod tests {
                 harness: chasm_protocol::Harness::Claude,
                 at_ms,
             }),
+            profile: None,
         }
     }
 
@@ -1310,7 +1322,7 @@ mod tests {
         let mut rows: Vec<IndexRow> = Vec::new();
         let model = model();
         // Before chasmd answers: the registered projects, used or not.
-        let before = project_rows(&model, None, "", 10 * DAY);
+        let before = project_rows(&model, None, None, "", 10 * DAY);
         let all = filter(&before, "");
         assert_eq!(
             row_texts(&before, &all),
@@ -1325,7 +1337,7 @@ mod tests {
             repo("/code/beta", None, None),
             repo("/code/consult", None, Some(5 * DAY)),
         ];
-        let after = project_rows(&model, Some(&repos), "", 10 * DAY);
+        let after = project_rows(&model, Some(&repos), None, "", 10 * DAY);
         let shown = filter(&after, "");
         assert_eq!(
             row_texts(&after, &shown),
@@ -1364,7 +1376,7 @@ mod tests {
 
         // A registered project chasmd doesn't list, its root gone, isn't
         // offered.
-        let gone = project_rows(&model, Some(&repos[1..]), "", 10 * DAY);
+        let gone = project_rows(&model, Some(&repos[1..]), None, "", 10 * DAY);
         assert!(gone.iter().all(|r| r.title != "acme"));
 
         // Chasm's own use counts, and live work leads.
@@ -1396,10 +1408,30 @@ mod tests {
             last_activity_ms: DAY,
         }));
         let busy = SidebarModel::build(&rows, |c: &str| PathBuf::from(c));
-        let live = project_rows(&busy, Some(&repos), "", 10 * DAY);
+        let live = project_rows(&busy, Some(&repos), None, "", 10 * DAY);
         assert_eq!(live[0].title, "acme");
         assert_eq!(live[0].tag.as_deref(), Some("1 live"));
         assert!(live[0].live);
+    }
+
+    #[test]
+    fn picker_lists_the_profile_shown_s_repositories_and_those_of_none() {
+        let mut repos = [
+            repo("/code/app", None, Some(3 * DAY)),
+            repo("/work/api", None, Some(2 * DAY)),
+            repo("/tmp/tool", None, None),
+        ];
+        repos[0].profile = Some("personal".into());
+        repos[1].profile = Some("work".into());
+        let names = |profile| {
+            let rows = project_rows(&model(), Some(&repos), profile, "", 10 * DAY);
+            let mut names = titles(&rows, &rank(&rows, ""));
+            names.retain(|n| ["app", "api", "tool"].contains(&n.as_str()));
+            names
+        };
+        assert_eq!(names(Some("work")), ["api", "tool"]);
+        assert_eq!(names(Some("personal")), ["app", "tool"]);
+        assert_eq!(names(None), ["app", "api", "tool"]);
     }
 
     #[test]
@@ -1410,7 +1442,7 @@ mod tests {
             repo("/code/claude-history", None, None),
             repo("/code/cloud", None, None),
         ];
-        let rows = project_rows(&model(), Some(&repos), "", 10 * DAY);
+        let rows = project_rows(&model(), Some(&repos), None, "", 10 * DAY);
         let found = |q: &str| titles(&rows, &rank(&rows, q));
         // Separators skipped; the closest match first.
         assert_eq!(found("claudehi"), ["claude-history"]);
@@ -1442,20 +1474,20 @@ mod tests {
         std::fs::write(tmp.path().join("check.txt"), "").unwrap();
         let model = model();
         let path = format!("{root}/checkle");
-        let rows = project_rows(&model, Some(&[]), &path, 0);
+        let rows = project_rows(&model, Some(&[]), None, &path, 0);
         let shown = rank(&rows, &path);
         let last = &rows[*shown.last().unwrap()];
         assert_eq!(last.target, Target::OpenRepo(path.clone()));
         assert_eq!(last.tag.as_deref(), Some("use this path"));
         // A trailing slash names the same directory.
-        let rows = project_rows(&model, Some(&[]), &format!("{path}/"), 0);
+        let rows = project_rows(&model, Some(&[]), None, &format!("{path}/"), 0);
         assert!(
             rows.iter()
                 .any(|r| r.target == Target::OpenRepo(path.clone()))
         );
         // Not a directory, or not a path: nothing offered.
-        assert!(project_rows(&model, Some(&[]), &format!("{root}/nope"), 0).is_empty());
-        assert!(project_rows(&model, Some(&[]), "checkle", 0).is_empty());
+        assert!(project_rows(&model, Some(&[]), None, &format!("{root}/nope"), 0).is_empty());
+        assert!(project_rows(&model, Some(&[]), None, "checkle", 0).is_empty());
 
         // The shared part of what starts with it, then the one match.
         assert_eq!(
@@ -1505,7 +1537,7 @@ mod tests {
         let model = Rc::new(SidebarModel::build(&[], |c: &str| PathBuf::from(c)));
         let (chooser, cx) = cx.add_window_view(|window, cx| {
             let hub = SyncHub::global(cx);
-            Chooser::projects(hub, model, opens, window, cx)
+            Chooser::projects(hub, model, None, opens, window, cx)
         });
         cx.run_until_parked();
         (chooser, cx)

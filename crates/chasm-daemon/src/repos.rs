@@ -1,7 +1,7 @@
 //! The repositories the app offers to open ([`FetchReq::Repos`]): the
 //! registered projects whose root is still there, and the git
 //! repositories directly under the project roots, each with the latest
-//! harness session found in it.
+//! harness session found in it, and the profile it is in.
 //!
 //! The roots are the config file's `project_roots`, else `~/code`.
 //! Directories named `*__worktrees`, where a repository's worktrees go by
@@ -13,6 +13,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use chasm_config::Config;
 
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{INDEX_FILE, Searcher};
@@ -108,6 +110,7 @@ fn join(
                 project: Some(id),
                 root: None,
                 last: None,
+                profile: None,
             },
         );
     }
@@ -123,6 +126,7 @@ fn join(
             project: None,
             root: None,
             last: None,
+            profile: None,
         });
         repo.root = Some(root.to_string_lossy().into_owned());
     }
@@ -138,10 +142,14 @@ fn join(
     repos.into_values().collect()
 }
 
-fn registered(paths: &ChannelPaths) -> rusqlite::Result<Vec<Registered>> {
+fn open(paths: &ChannelPaths) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let db = Connection::open_with_flags(paths.data_dir.join(crate::db::DB_FILE), flags)?;
     db.busy_timeout(Duration::from_secs(1))?;
+    Ok(db)
+}
+
+fn registered(db: &Connection) -> rusqlite::Result<Vec<Registered>> {
     let mut stmt = db.prepare("SELECT project_id, name, root FROM projects")?;
     let rows = stmt.query_map([], |r| Ok((ProjectId(r.get(0)?), r.get(1)?, r.get(2)?)))?;
     rows.collect()
@@ -150,8 +158,15 @@ fn registered(paths: &ChannelPaths) -> rusqlite::Result<Vec<Registered>> {
 /// Answers [`FetchReq::Repos`](chasm_protocol::FetchReq::Repos). The
 /// history is optional: without its index, no repository has a latest
 /// session.
-pub(crate) fn list(paths: &ChannelPaths, roots: &[PathBuf]) -> Result<FetchBody, FetchError> {
-    let registered = registered(paths).map_err(|e| FetchError::Internal {
+pub(crate) fn list(
+    paths: &ChannelPaths,
+    roots: &[PathBuf],
+    config: &Config,
+) -> Result<FetchBody, FetchError> {
+    let db = open(paths).map_err(|e| FetchError::Internal {
+        message: format!("cannot list projects: {e}"),
+    })?;
+    let registered = registered(&db).map_err(|e| FetchError::Internal {
         message: format!("cannot list projects: {e}"),
     })?;
     let found = scan(roots);
@@ -161,9 +176,21 @@ pub(crate) fn list(paths: &ChannelPaths, roots: &[PathBuf]) -> Result<FetchBody,
             eprintln!("chasmd: cannot read the history for repositories: {e}");
             Vec::new()
         });
-    Ok(FetchBody::Repos {
-        repos: join(registered, found, sessions),
-    })
+    let mut repos = join(registered, found, sessions);
+    place(&db, config, &mut repos);
+    Ok(FetchBody::Repos { repos })
+}
+
+/// Notes the profile of each of `repos`, as a session started there
+/// would run in, with profiles configured.
+fn place(db: &Connection, config: &Config, repos: &mut [Repo]) {
+    if config.profiles.is_none() {
+        return;
+    }
+    for repo in repos {
+        let spot = crate::profile::Spot::of(Path::new(&repo.path));
+        repo.profile = crate::profile::place(db, config, &spot).ok().map(|p| p.id);
+    }
 }
 
 #[cfg(test)]
@@ -259,5 +286,38 @@ mod tests {
                 ("chasm", Some("p1"), true, Some((Harness::Codex, 30))),
             ]
         );
+    }
+
+    #[test]
+    fn each_repository_is_in_the_profile_its_sessions_would_run_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        for dir in ["code/app", "work/acme/api", "elsewhere/tool"] {
+            repo(&base.join(dir));
+        }
+        let yaml = format!(
+            "profiles:\n  personal:\n    roots: [{0}/code]\n    default: true\n  work:\n    roots: [{0}/work]\n",
+            base.display()
+        );
+        let config = chasm_config::parse(&yaml, "stable", &base).config.unwrap();
+        let db = crate::db::open(&base.join(crate::db::DB_FILE)).unwrap();
+        let mut repos: Vec<Repo> = ["code/app", "work/acme/api", "elsewhere/tool"]
+            .iter()
+            .map(|dir| Repo {
+                path: base.join(dir).to_string_lossy().into_owned(),
+                name: (*dir).into(),
+                project: None,
+                root: None,
+                last: None,
+                profile: None,
+            })
+            .collect();
+        place(&db, &config, &mut repos);
+        let profiles: Vec<_> = repos.iter().map(|r| r.profile.as_deref()).collect();
+        // Outside every root, it's for the user to choose.
+        assert_eq!(profiles, [Some("personal"), Some("work"), None]);
+
+        place(&db, &Config::default(), &mut repos[2..]);
+        assert_eq!(repos[2].profile, None);
     }
 }

@@ -920,7 +920,7 @@ fn handle(
             let config = shared.settings.config();
             let roots = crate::repos::roots(config.project_roots.as_deref());
             spawn_fetch("chasmd-repos", conn, req, move || {
-                crate::repos::list(&paths, &roots)
+                crate::repos::list(&paths, &roots, &config)
             });
         }
         ClientMsg::Fetch { req, what } => {

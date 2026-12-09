@@ -476,7 +476,8 @@ impl Shell {
             chooser::Mode::Projects(opens) => {
                 let hub = self.hub.clone();
                 let model = self.model.clone();
-                cx.new(|cx| Chooser::projects(hub, model, opens, window, cx))
+                let profile = self.profile.clone().filter(|_| self.all.multi());
+                cx.new(|cx| Chooser::projects(hub, model, profile, opens, window, cx))
             }
         };
         let events = cx.subscribe_in(
