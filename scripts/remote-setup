@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Usage: [CHASM_REMOTE_SLOTS=N] scripts/remote-setup [--fingerprint]
+# Usage: [CHASM_REMOTE_SLOTS=N] [CHASM_REMOTE_IDLE_MINUTES=N] scripts/remote-setup
+#        scripts/remote-setup --fingerprint
 #
 # Prepares a Linux machine to run this repository's checks for
 # scripts/check-route; `just remote-setup` runs it there over ssh. Safe to
@@ -10,6 +11,11 @@
 #
 # CHASM_REMOTE_SLOTS sets how many routed checks the machine takes at once
 # (scripts/remote-run); it is kept until set again.
+#
+# With sudo, it also installs a systemd timer that suspends the machine once
+# it has been idle for CHASM_REMOTE_IDLE_MINUTES (default 15, kept until set
+# again; 0 turns it off); see scripts/remote-idle. check-route wakes it with
+# Wake-on-LAN. Without sudo the machine stays up.
 #
 # --fingerprint prints the fingerprint of this checkout's setup: a hash of
 # what this script installs. A checkout whose fingerprint differs from the
@@ -27,7 +33,7 @@ MBX_RELEASES=https://github.com/jdx/mr-boxington/releases/download
 MBX_MAX_TOTAL=60GiB
 
 fingerprint() {
-  cat "$root/rust-toolchain.toml" "$root/scripts/remote-setup" |
+  cat "$root/rust-toolchain.toml" "$root/scripts/remote-setup" "$root/scripts/remote-idle" |
     python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
 
@@ -44,7 +50,7 @@ bin=$state/bin
 }
 
 missing=()
-for tool in rustup clang llvm-ar python3 perl jq fd fzf git rsync flock setsid sha256sum curl tar; do
+for tool in rustup clang llvm-ar python3 perl jq fd fzf git rsync flock setsid sha256sum curl tar ethtool; do
   command -v "$tool" >/dev/null || missing+=("$tool")
 done
 if ((${#missing[@]})); then
@@ -91,6 +97,45 @@ mkdir -p "$state"
 printf '%s\n' "$(dirname "$shim")" >|"$state/path"
 if [[ -n ${CHASM_REMOTE_SLOTS-} ]]; then
   printf '%s\n' "$CHASM_REMOTE_SLOTS" >|"$state/slot-count"
+fi
+
+# Suspending when idle: root runs a copy of scripts/remote-idle, one this
+# user can't change, every minute.
+if [[ -n ${CHASM_REMOTE_IDLE_MINUTES-} ]]; then
+  printf '%s\n' "$CHASM_REMOTE_IDLE_MINUTES" >|"$state/idle-minutes"
+fi
+idle_minutes=$(cat "$state/idle-minutes" 2>/dev/null || echo 15)
+unit=/etc/systemd/system/chasm-remote-idle
+if ! sudo -n true 2>/dev/null; then
+  echo "remote-setup: no passwordless sudo; the machine won't suspend when idle" >&2
+elif ((idle_minutes > 0)); then
+  sudo -n install -D -m 755 "$root/scripts/remote-idle" /usr/local/lib/chasm-remote/idle
+  sudo -n tee "$unit.service" >/dev/null <<EOF
+[Unit]
+Description=Suspend once chasm's routed checks and this machine's users are idle
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/chasm-remote/idle "$state" $idle_minutes
+EOF
+  sudo -n tee "$unit.timer" >/dev/null <<'EOF'
+[Unit]
+Description=Check every minute whether the machine is idle
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
+  sudo -n systemctl daemon-reload
+  sudo -n systemctl enable --now chasm-remote-idle.timer >/dev/null 2>&1
+  echo "remote-setup: suspends after $idle_minutes idle minutes"
+else
+  sudo -n systemctl disable --now chasm-remote-idle.timer >/dev/null 2>&1 || true
+  echo "remote-setup: doesn't suspend when idle"
 fi
 fingerprint >|"$state/fingerprint"
 echo "remote-setup: ready ($(uname -n), $(nproc) CPUs)"

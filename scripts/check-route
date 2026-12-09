@@ -16,11 +16,18 @@
 # The check runs here instead, saying why, when the machine is unreachable,
 # needs `just remote-setup`, has all its check slots taken, already runs a
 # check of this checkout, or the connection is lost before the check ends.
+#
+# A machine that suspends itself when idle (scripts/remote-idle) says so and
+# where Wake-on-LAN reaches it. When it is then unreachable, the check that
+# finds it so sends one wake-up and runs here; the checks after it go to the
+# machine once it is up. No wake-up goes when the machine was last reached
+# more than CHASM_REMOTE_WAKE_HOURS ago (default 12), or after one sent since
+# it was: a machine shut down rather than suspended may boot another system.
 # A check that fails there is reported as it is, never run again here, and
 # its logs in target/check-logs are copied back.
 #
 # `setup` syncs this checkout to the machine and runs scripts/remote-setup
-# there, passing CHASM_REMOTE_SLOTS on.
+# there, passing CHASM_REMOTE_SLOTS and CHASM_REMOTE_IDLE_MINUTES on.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -79,6 +86,9 @@ fi
 
 state=${CHASM_REMOTE_LOCAL_STATE:-$HOME/.cache/chasm/remote}
 mkdir -p "$state"
+# Where Wake-on-LAN reaches the machine (`MAC BROADCAST`), written when it
+# is reached; `.sent` once a wake-up went since.
+wake=$state/wake-$(printf '%s' "$host" | cksum | cut -d' ' -f1)
 # One connection serves every check; it stays open a while after the last.
 ssh_opts=(
   -o BatchMode=yes -o ConnectTimeout=3
@@ -107,7 +117,8 @@ while IFS= read -r line; do
 done < <(git worktree list --porcelain)
 
 # Makes the mirror's directory, removes the mirrors of checkouts that are
-# gone, and prints the machine's setup fingerprint.
+# gone, and prints the machine's setup fingerprint, then `wake MAC
+# BROADCAST` if it suspends itself when idle.
 read -r -d '' probe <<'PROBE' || true
 root=$1 repo=$2
 shift 2
@@ -124,10 +135,35 @@ for entry in "$state"/mirrors/*; do
   fi
   rm -f "$entry"
 done
-cat "$state/fingerprint" 2>/dev/null || true
+cat "$state/fingerprint" 2>/dev/null || echo
+if systemctl is-enabled --quiet chasm-remote-idle.timer 2>/dev/null; then
+  dev=$(ip -4 route show default | awk '{ print $5; exit }')
+  brd=$(ip -4 -o addr show dev "$dev" | awk '{ for (i = 1; i < NF; i++) if ($i == "brd") { print $(i + 1); exit } }')
+  if [[ -n $brd ]]; then
+    printf 'wake %s %s\n' "$(<"/sys/class/net/$dev/address")" "$brd"
+  fi
+fi
 PROBE
-fingerprint=$(remote bash -c "$probe" probe "$root" "$repo" "${checkouts[@]}" </dev/null) ||
+# Wakes a machine that suspends itself, once, if it was reached lately.
+unreachable() {
+  local hours=${CHASM_REMOTE_WAKE_HOURS:-12} mac brd
+  if [[ -f $wake && ! -f $wake.sent && -n $(find "$wake" -mmin "-$((hours * 60))") ]] &&
+    read -r mac brd <"$wake" && scripts/wake-on-lan "$mac" "$brd" 8>&-; then
+    : >|"$wake.sent"
+    run_here "$host is unreachable, perhaps asleep; sent it a wake-up"
+  fi
   run_here "$host is unreachable"
+}
+probed=$(remote bash -c "$probe" probe "$root" "$repo" "${checkouts[@]}" </dev/null) ||
+  unreachable
+fingerprint=$(sed -n 1p <<<"$probed")
+reach=$(sed -n 's/^wake //p' <<<"$probed")
+if [[ -n $reach ]]; then
+  printf '%s\n' "$reach" >|"$wake"
+else
+  rm -f "$wake"
+fi
+rm -f "$wake.sent"
 [[ $kind == setup || $fingerprint == "$(scripts/remote-setup --fingerprint)" ]] ||
   run_here "$host needs \`just remote-setup\`"
 
@@ -138,7 +174,8 @@ rsync -a --delete --filter=':- .gitignore' \
 
 if [[ $kind == setup ]]; then
   exec 8>&-
-  remote env "CHASM_REMOTE_SLOTS=${CHASM_REMOTE_SLOTS-}" "$root/scripts/remote-setup" </dev/null
+  remote env "CHASM_REMOTE_SLOTS=${CHASM_REMOTE_SLOTS-}" \
+    "CHASM_REMOTE_IDLE_MINUTES=${CHASM_REMOTE_IDLE_MINUTES-}" "$root/scripts/remote-setup" </dev/null
   exit
 fi
 

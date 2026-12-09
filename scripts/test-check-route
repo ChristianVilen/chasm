@@ -10,7 +10,7 @@ trap 'rm -rf "$work"' EXIT
 work="$(cd "$work" && pwd -P)"
 repo=$work/repo bin=$work/bin
 mkdir -p "$repo/scripts" "$bin"
-cp "$here/check-route" "$here/remote-setup" "$repo/scripts/"
+cp "$here/check-route" "$here/remote-setup" "$here/remote-idle" "$repo/scripts/"
 cp "$here/../rust-toolchain.toml" "$repo/"
 printf '#!/bin/sh\necho chasm-core\n' >"$repo/scripts/changed-packages"
 git -C "$repo" init -q
@@ -25,6 +25,9 @@ case $command in
   *probe*)
     [[ $MODE == offline ]] && exit 255
     [[ $MODE == stale ]] && echo old || echo "$FINGERPRINT"
+    if [[ -n ${SUSPENDS-} ]]; then
+      echo "wake aa:bb:cc:dd:ee:ff 192.0.2.255"
+    fi
     ;;
   *remote-run*)
     echo "remote: $command" >>"$LOG"
@@ -46,7 +49,11 @@ cat >"$bin/checkle" <<'EOF'
 echo "here: checkle $*" >>"$LOG"
 exit "${LOCAL_STATUS:-0}"
 EOF
-chmod +x "$repo/scripts/changed-packages" "$bin"/*
+cat >"$repo/scripts/wake-on-lan" <<'EOF'
+#!/bin/sh
+echo "wake-on-lan $*" >>"$LOG"
+EOF
+chmod +x "$repo/scripts/changed-packages" "$repo/scripts/wake-on-lan" "$bin"/*
 
 fails=0
 # route NAME MODE EXPECTED_STATUS EXPECTED_LOG [ENV=VALUE]... -- ARGS...
@@ -96,6 +103,31 @@ grep -q "pc is unreachable; CHASM_REMOTE=1" "$work/out" || {
   echo "FAIL CHASM_REMOTE=1 says why"
   fails=$((fails + 1))
 }
+
+# A machine that suspends itself is woken once when it can't be reached.
+wake_log="wake-on-lan aa:bb:cc:dd:ee:ff 192.0.2.255
+here: checkle run check"
+route "a machine that suspends says where to wake it" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" \
+  SUSPENDS=1 -- check
+route "an unreachable one is woken" offline 0 "$wake_log" -- check
+grep -q "sent it a wake-up" "$work/out" || {
+  echo "FAIL waking says so"
+  fails=$((fails + 1))
+}
+route "it is woken once" offline 0 "here: checkle run check" -- check
+route "reaching it again" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" \
+  SUSPENDS=1 -- check
+route "lets it be woken again" offline 0 "$wake_log" -- check
+route "and reached again" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" \
+  SUSPENDS=1 -- check
+touch -t 202001010000 "$work"/state/wake-*[0-9]
+route "one reached too long ago isn't woken" offline 0 "here: checkle run check" -- check
+route "one that stops suspending" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" -- check
+route "isn't woken" offline 0 "here: checkle run check" -- check
 
 # A check of the checkout already routed: this one runs here.
 mkdir -p "$work/state"

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Usage: scripts/wake-on-lan MAC BROADCAST
+#
+# Sends a Wake-on-LAN magic packet for the network interface MAC (as
+# aa:bb:cc:dd:ee:ff) to the LAN's BROADCAST address. macOS refuses the
+# general broadcast address (255.255.255.255), so the LAN's own is needed.
+set -euo pipefail
+(($# == 2)) || {
+  echo "usage: scripts/wake-on-lan MAC BROADCAST" >&2
+  exit 2
+}
+exec python3 -I - "$@" <<'PY'
+import socket
+import sys
+
+mac = bytes.fromhex(sys.argv[1].replace(":", ""))
+if len(mac) != 6:
+    sys.exit(f"wake-on-lan: not a MAC address: {sys.argv[1]}")
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    sock.sendto(b"\xff" * 6 + mac * 16, (sys.argv[2], 9))
+PY
