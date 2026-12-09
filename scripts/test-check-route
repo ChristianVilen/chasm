@@ -129,11 +129,13 @@ if command -v flock >/dev/null && command -v setsid >/dev/null; then
   run "passes the status on" 3 sh -c 'exit 3'
   run "keeps 255 for ssh" 254 sh -c 'exit 255'
   mkdir -p "$state/slots"
-  flock "$state/slots/1" sleep 30 &
+  # Its sleep is flock's child, so it goes too, and keeps no output open.
+  flock "$state/slots/1" sleep 30 >/dev/null 2>&1 &
   slot_holder=$!
   until ! flock -n "$state/slots/1" true; do sleep 0.05; done
   run "has no free slot" 75 true
-  kill "$slot_holder"
+  pkill -P "$slot_holder" || true
+  kill "$slot_holder" 2>/dev/null || true
   wait "$slot_holder" 2>/dev/null || true
 
   # The heartbeat stops: the command's whole process group is ended.
