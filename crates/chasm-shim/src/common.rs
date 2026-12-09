@@ -149,8 +149,8 @@ pub(crate) fn spawn_recorded(
         gate_rx.as_raw_fd(),
         gate_tx.as_raw_fd(),
     ];
-    // SAFETY: the gate calls only close, getpid, write and read, which are
-    // async-signal-safe, and allocates nothing.
+    // SAFETY: the gate calls only close, getpid, write, read and _exit,
+    // which are async-signal-safe, and allocates nothing.
     unsafe { command.pre_exec(move || hold_before_exec(fds)) };
     #[cfg(debug_assertions)]
     command.env_remove(TEST_HOLD_ENV);
@@ -181,7 +181,8 @@ pub(crate) fn spawn_recorded(
     let error = match (recorded, spawned) {
         (Ok(info), Ok(child)) => return Ok((child, info)),
         (_, Err(e)) => format!("cannot start {program}: {e}"),
-        // A child killed before exec reads to `spawn` as spawned.
+        // A child killed before exec, or turned back at the gate, reads to
+        // `spawn` as spawned.
         (Err(e), Ok(mut child)) => {
             let status = child.wait();
             e.unwrap_or_else(|| format!("{program} ended before exec: {status:?}"))
@@ -231,9 +232,11 @@ fn unrecord(dir: &Path) {
 
 /// The child's side of the spawn gate, run in the child between `fork` and
 /// `exec`: reports its pid, then waits for [`RELEASE`]. EOF, which is what
-/// the child reads if the shim dies or gives up, fails the spawn instead,
-/// so the program never runs. Failing must go through an `Err`: a child
-/// that exits here reads to `spawn` as a successful exec.
+/// the child reads if the shim dies or gives up, makes the child exit
+/// instead, so the program never runs. It exits rather than failing the
+/// spawn: a failed spawn reports to the shim through a pipe, and a child
+/// that can't (its shim is gone) aborts. A shim that is still there reads
+/// the child as spawned and reports from its side why it never ran.
 fn hold_before_exec([ready_rx, ready_tx, gate_rx, gate_tx]: [RawFd; 4]) -> io::Result<()> {
     // SAFETY: the descriptors are the child's copies of the gate pipes,
     // which nothing else in the child uses; `pid` and `byte` are valid for
@@ -245,7 +248,7 @@ fn hold_before_exec([ready_rx, ready_tx, gate_rx, gate_tx]: [RawFd; 4]) -> io::R
         libc::close(gate_tx);
         let pid = libc::getpid().to_ne_bytes();
         if libc::write(ready_tx, pid.as_ptr().cast(), pid.len()) != pid.len() as isize {
-            return Err(io::Error::last_os_error());
+            libc::_exit(1);
         }
         libc::close(ready_tx);
         let mut byte = 0u8;
@@ -253,7 +256,7 @@ fn hold_before_exec([ready_rx, ready_tx, gate_rx, gate_tx]: [RawFd; 4]) -> io::R
             match libc::read(gate_rx, (&raw mut byte).cast(), 1) {
                 1 if byte == RELEASE => break,
                 -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
-                _ => return Err(io::Error::from_raw_os_error(libc::ECANCELED)),
+                _ => libc::_exit(1),
             }
         }
         libc::close(gate_rx);
