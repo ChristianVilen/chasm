@@ -2486,7 +2486,9 @@ impl ChatView {
                         .debug_selector(|| "tool-output".to_owned())
                         .group("tool-output")
                         .child(output)
-                        .child(copy.absolute().top(style::space::S4).right(style::space::S6))
+                        // Inset as far as the header's text is from the card's edge, on
+                        // both sides of the corner.
+                        .child(copy.absolute().top(style::space::S10).right(style::space::S10))
                         .into_any_element(),
                 );
             }
