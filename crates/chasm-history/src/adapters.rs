@@ -366,21 +366,26 @@ enum Part {
 impl Content {
     /// The text of blocks of a type in `kinds`, a string counting as text.
     fn text(&self, kinds: &[&str]) -> String {
-        self.text_where(kinds, |_| true)
+        self.text_where(kinds, |t| Some(Cow::Borrowed(t)))
     }
 
-    /// [`Self::text`] of the blocks whose text passes `keep`.
-    fn text_where(&self, kinds: &[&str], keep: impl Fn(&str) -> bool) -> String {
+    /// [`Self::text`], each block's text as `shown` gives it: a block it
+    /// gives `None` is left out.
+    fn text_where<'a>(
+        &'a self,
+        kinds: &[&str],
+        shown: impl Fn(&'a str) -> Option<Cow<'a, str>>,
+    ) -> String {
         let mut out = String::new();
         for part in &self.0 {
             if let Part::Text { kind, text } = part
                 && kinds.contains(&kind.as_str())
-                && keep(text)
+                && let Some(text) = shown(text)
             {
                 if !out.is_empty() {
                     out.push_str("\n\n");
                 }
-                out.push_str(text);
+                out.push_str(&text);
             }
         }
         out
@@ -548,7 +553,9 @@ impl Claude {
     }
 }
 
-/// Prompts Claude Code writes as user lines that the user didn't type.
+/// Prompts Claude Code writes as user lines that the user didn't type. A
+/// slash command's echo is shown as typed instead
+/// ([`chasm_claude::command_prompt`]).
 const CLAUDE_GENERATED: &[&str] = &[
     "<local-command",
     "<command-",
@@ -669,8 +676,12 @@ impl Adapter for Claude {
                     return;
                 };
                 let text = content.text_where(&["text"], |t| {
-                    let t = t.trim_start();
-                    !CLAUDE_GENERATED.iter().any(|p| t.starts_with(p))
+                    if let Some(typed) = chasm_claude::command_prompt(t) {
+                        return Some(Cow::Owned(typed));
+                    }
+                    let trimmed = t.trim_start();
+                    (!CLAUDE_GENERATED.iter().any(|p| trimmed.starts_with(p)))
+                        .then_some(Cow::Borrowed(t))
                 });
                 out.push(Role::User, at, &text);
             }
@@ -1278,7 +1289,9 @@ impl Adapter for Codex {
                 let Some(content) = p.content else { return };
                 match p.role.as_deref() {
                     Some("user") => {
-                        let text = content.text_where(&["input_text"], |t| !codex_generated(t));
+                        let text = content.text_where(&["input_text"], |t| {
+                            (!codex_generated(t)).then_some(Cow::Borrowed(t))
+                        });
                         out.push(Role::User, at, &text);
                     }
                     Some("assistant") => {

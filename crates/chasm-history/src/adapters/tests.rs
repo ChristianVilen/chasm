@@ -72,6 +72,26 @@ fn claude_keeps_prompts_replies_and_tool_calls_but_no_tool_output_or_generated_p
 }
 
 #[test]
+fn claude_shows_slash_commands_and_skills_as_typed() {
+    let c = Claude::at(PathBuf::new());
+    let p = parse(
+        &c,
+        &[
+            r#"{"type":"user","message":{"content":"<command-message>grill</command-message>\n<command-name>/grill</command-name>\n<command-args>add a way to purge sessions</command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-message>orphan</command-message>"}}"#,
+        ],
+    );
+    assert_eq!(
+        texts(&p),
+        [
+            (Role::User, "/grill add a way to purge sessions"),
+            (Role::User, "/compact"),
+        ]
+    );
+}
+
+#[test]
 fn a_name_the_user_gave_outlasts_generated_titles() {
     let c = Claude::at(PathBuf::new());
     let p = parse(

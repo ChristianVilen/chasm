@@ -872,6 +872,17 @@ fn command_prompts_are_shown_as_typed() {
     assert_eq!(command_prompt(echo).as_deref(), Some("/compact"));
     let echo = "<command-name>/model</command-name><command-args>haiku</command-args>";
     assert_eq!(command_prompt(echo).as_deref(), Some("/model haiku"));
+    let skill = "<command-message>grill</command-message>\n<command-name>/grill</command-name>\n<command-args>add a way to purge sessions</command-args>";
+    assert_eq!(
+        command_prompt(skill).as_deref(),
+        Some("/grill add a way to purge sessions")
+    );
+    let echo = "<command-args>haiku</command-args><command-name>/model</command-name>";
+    assert_eq!(command_prompt(echo).as_deref(), Some("/model haiku"));
+    assert_eq!(
+        command_prompt("<command-message>grill</command-message>"),
+        None
+    );
     assert_eq!(command_prompt("hello"), None);
     let quoted = "explain <command-name>/compact</command-name> markup";
     assert_eq!(command_prompt(quoted), None);

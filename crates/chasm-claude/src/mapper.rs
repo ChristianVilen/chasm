@@ -25,7 +25,7 @@ const INTERRUPTED: &str = "[Request interrupted by user";
 const TOOL_INTERRUPTED: &str = "The user doesn't want to proceed with this tool use.";
 
 /// Starts of the user lines Claude Code writes for a slash command's
-/// output. The command itself (`<command-name>`) is the prompt.
+/// output. The command itself ([`command_prompt`]) is the prompt.
 const COMMAND_OUTPUT: &[&str] = &[
     "<local-command-stdout>",
     "<local-command-stderr>",
@@ -1332,10 +1332,16 @@ fn accepts_result(body: &ItemBody) -> bool {
     matches!(body, ItemBody::ToolCall { .. } | ItemBody::Subagent { .. })
 }
 
-/// A slash command's prompt as typed, from the `<command-name>` and
-/// `<command-args>` tags Claude Code echoes it as.
-fn command_prompt(text: &str) -> Option<String> {
-    if !text.trim_start().starts_with("<command-name>") {
+/// A slash command's or skill's prompt as typed, from the `<command-name>`
+/// and `<command-args>` tags Claude Code echoes it as. The echo's tags
+/// (with `<command-message>`) come in any order; text that doesn't open
+/// with one of them isn't an echo.
+pub fn command_prompt(text: &str) -> Option<String> {
+    let start = text.trim_start();
+    if !["<command-name>", "<command-message>", "<command-args>"]
+        .iter()
+        .any(|tag| start.starts_with(tag))
+    {
         return None;
     }
     let tag = |name: &str| {
