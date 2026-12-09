@@ -178,6 +178,9 @@
 .cfoot .mpill { display: flex; align-items: center; gap: 5px; height: 22px; margin-left: -6px; padding: 0 6px; border-radius: 5px; color: var(--muted); font-size: 12px; }
 .cfoot .mpill:hover { color: var(--text); background: var(--hover); } .cfoot .mpill .mi { color: var(--faint); }
 .cfoot .mpill.ro { cursor: default; } .cfoot .mpill.ro:hover { color: var(--muted); background: none; }
+.cfoot .mpill.byp { color: var(--wait); }
+.cfoot .ebars { display: flex; align-items: flex-end; gap: 2px; height: 10px; margin-right: 1px; }
+.cfoot .ebars i { width: 2px; background: color-mix(in srgb, var(--muted) 40%, transparent); } .cfoot .ebars i.on { background: var(--muted); }
 .cfoot .mnext { color: var(--faint); font-size: 11.5px; white-space: nowrap; }
 .menu .mrow.on .r { color: var(--accent); }
 .cbox.dis { background: none; border-style: dashed; border-color: var(--border); }

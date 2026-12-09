@@ -187,6 +187,7 @@ $('input').addEventListener('keydown', e => {
     e.preventDefault(); const s = current(), ok = HARN.filter(h => harnOk(h));
     return setDraftHarness(s, ok[(ok.indexOf(s.harness) + 1) % ok.length]);
   }
+  if (e.key === 'Tab' && e.shiftKey && current() && stepsModes(current())) { e.preventDefault(); return stepMode(current()); }
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.altKey) send(e.metaKey || e.ctrlKey); return; }
   if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.metaKey && !e.ctrlKey) return histStep(e);
   if (e.key === 'Meta' || e.key === 'Control') { document.body.classList.add('cmdheld'); renderComposer(); }

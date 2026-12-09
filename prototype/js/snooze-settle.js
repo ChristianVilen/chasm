@@ -6,12 +6,6 @@ function snooze(s, key) {
   offerUndo(`Snoozed “${s.title}” until ${s.snooze.label}`, () => { s.snooze = was; });
   renderList();
 }
-// agy's approval setting is a flag on its process, so a change waits for the turn to end
-function setAsk(s, v) {
-  if (busy(s)) { s.nextAsk = v === !!s.askAppr ? null : v; return renderMain(true); }
-  if (v === !!s.askAppr) return;
-  s.askAppr = v; if (s.msgs.length) s.msgs.push({ note: v ? 'Asks for approvals from here' : 'Skips approvals from here' }); renderMain();
-}
 // settling closes the agent; the transcript stays in History
 function setModel(s, v) {
   if (busy(s)) { s.nextModel = v === s.model ? null : v; return renderMain(true); }

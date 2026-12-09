@@ -2,7 +2,7 @@
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-settle],[data-dclose],[data-wake],[data-sub],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
   if (S.profMenu && !e.target.closest('#profArea')) { S.profMenu = false; renderChrome(); }
-  if (S.menu && !e.target.closest('#menu')) { closeMenu(); if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'subMenu' || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'permMenu')) return; }
+  if (S.menu && !e.target.closest('#menu')) { closeMenu(); if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'subMenu' || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'modeMenu' || t.dataset.act === 'effortMenu')) return; }
   if (!t) { if (['pick', 'launch', 'rmdlg', 'autodlg'].includes(e.target.id)) { e.target.classList.remove('on'); if (e.target.id === 'rmdlg') S.rm = null; if (e.target.id === 'autodlg') S.autoOpen = null; } return; }
   const d = t.dataset;
   if (d.mact) return menuAct(d.mact, d.v);
@@ -79,7 +79,7 @@ document.addEventListener('click', e => {
     autoPause: () => { const a = autoNamed(d.v); a.paused = !a.paused; renderAutos(); renderChrome(); toast(`${a.paused ? 'Paused' : 'Resumed'} ${a.name}`, a.paused ? 'Slots while paused are not recorded or caught up' : `Next run ${whenAt(a.next)}`); },
     autoRun: () => autoRunNow(autoNamed(d.v)),
     autoGo: () => { const x = SESSIONS.find(y => y.id === d.v); closeAutos(); goSession(x); },
-    subBack: closeSub, subMenu: () => openMenu('subs', s.id, t), modelMenu: () => openMenu('model', s.id, t), permMenu: () => openMenu('perm', s.id, t),
+    subBack: closeSub, subMenu: () => openMenu('subs', s.id, t), modelMenu: () => openMenu('model', s.id, t), modeMenu: () => openMenu('mode', s.id, t), effortMenu: () => openMenu('effort', s.id, t),
     findPrev: () => runFind(-1), findNext: () => runFind(1), findClose: () => closeFind(),
     quote: () => quoteSel(),
     copymsg: () => toast('Copied the reply', 'As Markdown'),

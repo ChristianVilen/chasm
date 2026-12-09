@@ -27,11 +27,8 @@ function menuHtml(m) {
     const cur = s.nextModel || s.model;
     return `<div class="mh mmh">${hbHtml(s.harness)}${hname(s.harness)}</div>` + MODELS[s.harness].map(([id, n, d]) => `<button class="mrow mm ${id === cur ? 'on' : ''}" data-mact="model" data-v="${id}"><span class="mn">${n}</span><span class="md">${d}</span><span class="r">${id === cur ? mi(MI.check, 12) : ''}</span></button>`).join('')
   }
-  if (m.kind === 'perm') {
-    const want = s.nextAsk !== undefined && s.nextAsk !== null ? s.nextAsk : !!s.askAppr, r = (v, t, d) => `<button class="mrow tall ${want === v ? 'on' : ''}" data-mact="perm" data-v="${v ? 1 : ''}"><span class="t">${t}<small>${d}</small></span><span class="r">${want === v ? mi(MI.check, 12) : ''}</span></button>`;
-    return '<div class="mh">Approvals</div>' + r(false, 'Skip approvals', 'agy runs commands and edits without asking') + r(true, 'Ask for approvals', 'Allow or deny each command and edit')
-      + (busy(s) ? '<hr><div class="mrow dis"><span class="t">Applies from the next turn</span></div>' : '');
-  }
+  if (m.kind === 'mode') return modeMenu(s);
+  if (m.kind === 'effort') return effortMenu(s);
   if (m.kind === 'new') {
     const r = (v, t, k) => `<button class="mrow" data-mact="new" data-v="${v}"><span class="t">${t}</span><span class="r">${k}</span></button>`;
     return '<div class="mh">New window</div>' + r('shell', 'Shell', '⌃F c') + r('agent', 'Agent', '⌃F a') + r('shellIn', 'Shell in another project…', '⌃F i') + '<hr><div class="mh">Split the active pane</div>' + r('agentR', 'Agent to the right', '⌃F a v') + r('agentD', 'Agent below', '⌃F a s') + r('shellR', 'Shell to the right', '⌃F v') + r('shellD', 'Shell below', '⌃F s');
@@ -135,7 +132,9 @@ function menuAct(act, v) {
   if (act === 'pane') return paneAct(v, m.arg);
   if (act === 'new') return { shell: newWindow, shellIn: () => openLauncher(null, false, 'term'), agent: () => newAgent(), agentR: () => newAgent('row'), agentD: () => newAgent('col'), shellR: () => paneSplit('row'), shellD: () => paneSplit('col') }[v]();
   if (act === 'model') return setModel(s, v);
-  if (act === 'perm') return setAsk(s, !!v);
+  if (act === 'mode') return setMode(s, v);
+  if (act === 'effort') return setEffort(s, v);
+  if (act === 'modeDef') { S.modeDef[s.harness] = v; return; }
   if (act === 'sub') { S.sub.i = +v; S.subKey = null; return renderMain(); }
   if (act === 'restore') return restoreSettled(SESSIONS.find(x => x.id === v));
   if (act === 'snooze') return snooze(s, v);

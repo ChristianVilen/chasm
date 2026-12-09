@@ -316,11 +316,10 @@ function renderMain(keepScroll) {
   $('input').placeholder = ro ? 'Read-only: the worktree for this session was removed' : s.setup ? (s.msgs.some(m => m.user !== undefined) ? 'Add more while you wait' : 'Write the first prompt while the worktree is set up') : lastMsg(s).form ? formPlaceholder(lastMsg(s)) : lastMsg(s).ask ? 'Type your own answer' : s.stopping ? 'Queue a message to run after the stop' : live(s) ? 'Message the agent · ↑ for previous prompts' : 'Send a message to resume this session';
   // the model belongs to the session; a change applies from the next turn, so a running one is not interrupted
   // agy runs on its default model, so its model shows without a menu; its approval setting sits beside it
-  $('cmeta').innerHTML = ro ? '' : !caps(s).models ? `<span class="mpill ro" title="agy's default model. chasm doesn't choose agy models yet.">${hbHtml(s.harness)}${esc(mname(s.harness, s.model))}</span>${permPill(s)}`
-    : `<button class="mpill" data-act="modelMenu" title="Model for this session's next turns">${hbHtml(s.harness)}${esc(mname(s.harness, s.model))}${mi(MI.down, 10)}</button>${s.nextModel ? `<span class="mnext">→ ${esc(mname(s.harness, s.nextModel))} from the next turn</span>` : ''}`;
+  $('cmeta').innerHTML = ro ? '' : !caps(s).models ? `<span class="mpill ro" title="agy's default model. chasm doesn't choose agy models yet.">${hbHtml(s.harness)}${esc(mname(s.harness, s.model))}</span>${modePill(s)}${effortPill(s)}`
+    : `<button class="mpill" data-act="modelMenu" title="Model for this session's next turns">${hbHtml(s.harness)}${esc(mname(s.harness, s.model))}${mi(MI.down, 10)}</button>${s.nextModel ? `<span class="mnext">→ ${esc(mname(s.harness, s.nextModel))} from the next turn</span>` : ''}${modePill(s)}${effortPill(s)}`;
   composing(); renderComposer(); applyFind(); renderMap();
 }
-const permPill = s => `<button class="mpill" data-act="permMenu" title="Whether agy asks before running commands and edits">${mi(s.askAppr ? MI.shield : MI.shieldoff, 12)}${s.askAppr ? 'Asks for approvals' : 'Skips approvals'}${mi(MI.down, 10)}</button>${s.nextAsk !== undefined && s.nextAsk !== null ? `<span class="mnext">→ ${s.nextAsk ? 'asks' : 'skips'} from the next turn</span>` : ''}`;
 // queue, task list, attachments, context and the send button: everything around the text box
 function renderComposer() {
   const s = current(); if (!s) return;

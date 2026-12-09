@@ -131,7 +131,7 @@ function finishTurn(s, vis) {
   closeTurn(s); readSteer(s); s.state = 'idle';
   if (s.auto) autoTurnEnd(s);
   if (s.nextModel) { s.model = s.nextModel; s.nextModel = null; s.msgs.push({ note: `Model changed to ${mname(s.harness, s.model)}` }); }
-  if (s.nextAsk !== undefined && s.nextAsk !== null) { s.askAppr = s.nextAsk; s.nextAsk = null; s.msgs.push({ note: s.askAppr ? 'Asks for approvals from here' : 'Skips approvals from here' }); } s.t0 = null; s.stopping = null; s.esc = false;
+  modesTurnEnd(s); s.t0 = null; s.stopping = null; s.esc = false;
   if (s.queue.length && !s.qpaused) { s.msgs.push(s.queue.shift()); reply(s, FOLLOW, genericSteps()); }
   else s.done = !vis;
   renderList(); renderChrome(); if (vis) renderMain();
