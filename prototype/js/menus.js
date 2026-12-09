@@ -75,7 +75,8 @@ function menuHtml(m) {
   if (m.kind === 'hbeats') return hbPopHtml(s);
   if (m.kind === 'subs') { const c = current(); return '<div class="mh">Subagents in this turn</div>' + turnOfIdx(c, S.sub.i).filter(i => c.msgs[i].sub).map(i => `<button class="mrow" data-mact="sub" data-v="${i}"><span class="tic">${mi(MI.cdone, 13)}</span><span class="t">${esc(c.msgs[i].sub.title)}</span><span class="r">${fmtMs(c.msgs[i].ms)}</span></button>`).join(''); }
   const w = wtOf(s), lv = live(s);
-  return (lv && s.state === 'idle' ? (s.done ? row('read', 'Mark as read') : row('unread', 'Mark as unread')) : '')
+  return (lv && s.state === 'idle' ? (s.done ? row('read', 'Mark as read') : row('unread', 'Mark as unread')) + '<hr>' : '')
+    + row('rename', 'Rename') + row('debugInfo', 'Copy debug info') + '<hr>'
     + (lv ? (s.snooze ? row('wake', 'Unsnooze') : row('snoozeMenu', 'Snooze…')) + (busy(s) || s.setup ? dis('Settle', 'stop it first') : row('settle', 'Settle', 'keeps it in History')) + '<hr>' : '')
     // the agent's own process: stopping it frees its memory; the session stays and the next message starts it again
     + (lv && !s.draft && !s.setup ? (s.off ? dis('Agent not running', 'starts when you send') : busy(s) || s.state === 'approval' ? dis('Stop the agent\'s process', 'mid-turn') : blocker(s) ? dis('Stop the agent\'s process', `${esc(blocker(s).cmd)} is running`) : row('stopAgent', 'Stop the agent\'s process', 'frees ' + fmtMem(runtimeJob(s).mb))) + '<hr>' : '')
@@ -116,6 +117,8 @@ function menuAct(act, v) {
   if (act === 'snoozeMenu') return openMenu('snooze', m.arg, null, m.x, m.y);
   if (act === 'snooze') return snooze(s, v);
   if (act === 'wake') { s.snooze = null; return renderList(); }
+  if (act === 'rename') return renameSession(s);
+  if (act === 'debugInfo') return copyDebugInfo(s);
   if (act === 'settle') return settle(s);
   if (act === 'openPort') return toast(`Opened http://localhost:${v}`, 'in the default browser');
   if (act === 'copyPort') { navigator.clipboard?.writeText(`http://localhost:${v}`).catch(() => {}); return toast('Copied', `http://localhost:${v}`); }

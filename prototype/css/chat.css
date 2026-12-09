@@ -350,3 +350,4 @@ body.composing .appr .ahint { display: flex; }
 .blank .seg button:hover { color: var(--text); }
 .blank .bhint { font-size: 11.5px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; text-align: center; }
 .blank .bhint .link { margin-right: 4px; }
+#srename { width: 100%; min-width: 0; font: inherit; color: inherit; background: var(--bg2, transparent); border: 1px solid var(--accent, #6b8afd); border-radius: 5px; padding: 0 6px; margin: 0 -7px; outline: none; }
