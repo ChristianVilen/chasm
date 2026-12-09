@@ -6,7 +6,7 @@ function showPeek(r) {
   if (!s || s.draft || S.menu || s.id === S.sel[S.profile] || !document.body.contains(r)) return;
   const u = [...s.msgs].reverse().find(m => m.user !== undefined), a = [...s.msgs].reverse().find(m => m.md && plain(m.md)), lm = lastMsg(s), k = waitOf(s), turns = s.msgs.filter(m => m.user !== undefined).length;
   const call = lm.approval ? `<div class="call cmd">$ ${esc(lm.cmd)}</div>` : lm.form ? `<div class="call ask">${formSummary(lm)}</div>` : lm.ask ? `<div class="call ask">${esc(lm.ask)} · ${lm.opts.length} options</div>`
-    : k === 'limited' ? `<div class="call">Usage limit reached · resets at ${esc(s.reset)}</div>` : k === 'bg' ? `<div class="call m">${esc(s.bg.cmd)} is still running · ${esc(s.bg.url)}</div>` : lm.note && k === 'failed' ? `<div class="call m">${esc(lm.note)}</div>` : '';
+    : k === 'limited' ? `<div class="call">Usage limit · resets ${esc(s.reset)}</div>` : k === 'bg' ? `<div class="call m">${esc(s.bg.cmd)} is still running · ${esc(s.bg.url)}</div>` : lm.note && k === 'failed' ? `<div class="call m">${esc(lm.note)}</div>` : '';
   const p = $('peek');
   p.innerHTML = (u ? `<div><span class="who">You</span><div class="you">${esc(u.user)}</div></div>` : '') + (a ? `<div><span class="who">${s.harness === 'claude' ? 'Claude' : 'Pi'}</span><div class="re">${esc(plain(a.md))}</div></div>` : '') + call
     + (s.off ? `<div class="call m">${esc(offText(s))}</div>` : '')

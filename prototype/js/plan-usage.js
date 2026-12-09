@@ -9,7 +9,7 @@ const meterHtml = u => { const [used, el] = u.h5[0] >= u.wk[0] ? u.h5 : u.wk; re
 // One row per window: how much is used, a bar whose tick marks how much of the window has passed (fill past the
 // tick means you're ahead of pace), and one line saying how it ends at this pace.
 function usageTip(u) {
-  const t = d => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }), day = d => d.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + t(d);
+  const t = d => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`, day = d => d.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + t(d);
   const win = ([used, el], name, mins, fmt) => {
     const now = Date.now(), reset = new Date(now + (100 - el) / 100 * mins * 60e3), hot = used > el, lvl = used >= 90 ? 'over' : hot ? 'hot' : '';
     const fc = hot ? `<span class="w">Runs out ~${fmt(new Date(now + (el * 100 / used - el) / 100 * mins * 60e3))}</span> · resets ${fmt(reset)}`

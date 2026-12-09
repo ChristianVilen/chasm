@@ -234,7 +234,7 @@ let SESSIONS = [
     ['Write the PR description', 'Drafted: what changed, the fallback, and how to test with the mock IdP.'],
     ['Open the PR', 'Opened #212 against main.'],
   ]) },
-  { id: 'd90b2e41', wt: 'i-creds', harness: 'claude', model: 'sonnet', title: 'Rotate staging database credentials', state: 'idle', ago: 48, end: 'limited', reset: '3:00 PM', msgs: [...generic('Rotate the staging database credentials', 'New credentials are in the secret store and the plan shows two in-place updates. Nothing is applied yet.'), { user: 'Apply it, then check the app still connects.' }, { note: 'Usage limit reached · resets at 3:00 PM' }] },
+  { id: 'd90b2e41', wt: 'i-creds', harness: 'claude', model: 'sonnet', title: 'Rotate staging database credentials', state: 'idle', ago: 48, end: 'limited', reset: '15:00', msgs: [...generic('Rotate the staging database credentials', 'New credentials are in the secret store and the plan shows two in-place updates. Nothing is applied yet.'), { user: 'Apply it, then check the app still connects.' }, { note: 'Usage limit reached · resets at 3:00 PM' }] },
   { id: '2e9f6d18', wt: 'i-main', harness: 'claude', model: 'sonnet', title: 'Find IAM roles unused for 90 days', state: 'idle', ago: 35, end: 'failed', msgs: [
     { user: 'List the IAM roles in the staging account that have not been used for 90 days.' },
     { tool: 'Bash', arg: 'aws iam list-roles --profile staging --output json', exit: 0, ms: 2300, out: '{\n  "Roles": [ … 214 roles … ]\n}' },

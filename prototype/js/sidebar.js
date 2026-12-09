@@ -41,7 +41,7 @@ const GLYPH = {
   bg: s => sg('bg', `Idle · ${s.bg.cmd} still running`, RING + '<circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/>'),
   stopped: () => sg('stopped', 'Stopped', RING + '<rect x="6" y="6" width="4" height="4" rx=".8" fill="currentColor" stroke="none"/>'),
   failed: s => sg('failed', s && s.off ? 'The agent\'s process exited unexpectedly' : 'The last turn failed', `<circle cx="8" cy="8" r="6" ${SOFT}/><path d="M6 6l4 4M10 6l-4 4"/>`),
-  limited: s => sg('limited', `Usage limit reached · resets at ${s.reset || 'the next window'}`, `<circle cx="8" cy="8" r="6" ${SOFT}/><path d="M8 8.6 10.6 5.6"/><circle cx="8" cy="8.6" r=".9" fill="currentColor" stroke="none"/><path d="M4.6 10.4h.01M11.4 10.4h.01"/>`),
+  limited: s => sg('limited', s.reset ? `Usage limit · resets at ${s.reset}` : 'Usage limit', `<circle cx="8" cy="8" r="6" ${SOFT}/><path d="M8 8.6 10.6 5.6"/><circle cx="8" cy="8.6" r=".9" fill="currentColor" stroke="none"/><path d="M4.6 10.4h.01M11.4 10.4h.01"/>`),
   approve: () => sg('appr', 'Waiting for approval', `<path d="M8 1.6 13.4 3.5v4.2c0 3.1-2.2 5.5-5.4 6.7-3.2-1.2-5.4-3.6-5.4-6.7V3.5z" ${SOFT}/><path d="M5.7 8 7.4 9.7 10.5 6.4"/>`),
   ask: () => sg('ask', 'Waiting for your answer', `<circle cx="8" cy="8" r="6" ${SOFT}/><path d="M6.3 6.4a1.75 1.75 0 1 1 2.4 1.6c-.45.2-.7.55-.7 1v.3"/><circle cx="8" cy="11.1" r=".55" fill="currentColor" stroke="none"/>`),
 };
