@@ -119,6 +119,9 @@ pub enum Cmd {
     /// Rebases the selected worktree's branch onto its base, as `chasm
     /// worktree rebase` does.
     RebaseWorktree,
+    /// Merges the selected worktree's branch into its base, as `chasm
+    /// worktree merge --rebase` does, then offers to remove the worktree.
+    MergeWorktree,
     /// Copies the selected worktree's branch name.
     CopyBranchName,
     /// Edits the shown session's name in its pane's header, as its menu's

@@ -191,6 +191,118 @@ pub fn land(
     })
 }
 
+/// What [`merge_into_base`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merged {
+    pub branch: String,
+    pub into: String,
+    /// The commits `into` gained, if git counted them.
+    pub commits: Option<u64>,
+    /// Whether the branch was rebased onto `into` first.
+    pub rebased: bool,
+}
+
+/// Why [`merge_into_base`] merged nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeRefused {
+    /// The rebase onto `into` conflicts in `conflicts`; it was aborted, so
+    /// neither branch moved.
+    Conflict {
+        into: String,
+        conflicts: Vec<String>,
+    },
+    Failed(StepError),
+}
+
+impl From<StepError> for MergeRefused {
+    fn from(e: StepError) -> Self {
+        Self::Failed(e)
+    }
+}
+
+/// Merges the worktree's branch into its base in the base's checkout, as
+/// `land` does with a rebase: rebased onto the base in the worktree when it
+/// has to be, then fast-forwarded. Refuses a base checked out nowhere (the
+/// main checkout on another branch) and a branch with nothing to merge. A
+/// conflicting rebase is aborted, leaving both branches as they were.
+pub fn merge_into_base(
+    project: &Project,
+    worktree: &Worktree,
+    ctx: &mut StepCtx<'_>,
+) -> Result<Merged, MergeRefused> {
+    let tools = ctx.tools;
+    let dir = &worktree.path;
+    if dir == &project.root {
+        return Err(fail("that is the project's main worktree").into());
+    }
+    let branch = worktree
+        .branch_name()
+        .ok_or_else(|| fail("HEAD is detached; there is no branch to merge"))?;
+    let config = create::config(tools, project, dir).map_err(fail)?;
+    let into = target_branch(tools, project, &config, branch, None).map_err(fail)?;
+    let worktrees =
+        chasm_catalog::list_worktrees(tools, project).map_err(|e| fail(e.to_string()))?;
+    if !worktrees
+        .iter()
+        .any(|t| t.branch_name() == Some(into.as_str()))
+    {
+        let on = worktrees
+            .iter()
+            .find(|t| t.path == project.root)
+            .and_then(|t| t.branch_name())
+            .map_or_else(|| "a detached HEAD".to_owned(), |b| b.to_owned());
+        return Err(fail(format!(
+            "{into} isn't checked out: the main checkout is on {on}; switch it to {into} first"
+        ))
+        .into());
+    }
+    let stopped_before = stopped_rebase(tools, dir).is_some();
+    let request = LandRequest {
+        worktree,
+        into: Some(&into),
+        rebase: Some(true),
+        no_verify: false,
+    };
+    let landed = match land(project, &request, ctx) {
+        Ok(landed) => landed,
+        Err(e) => {
+            let Some(conflicts) = stopped_rebase(tools, dir).filter(|_| !stopped_before) else {
+                return Err(e.into());
+            };
+            git::run_leased(tools, dir, ["rebase", "--abort"]).map_err(|abort| {
+                fail(format!(
+                    "the rebase onto {into} conflicts, and aborting it failed: {abort}; \
+                     run `git rebase --abort` in {}",
+                    dir.display()
+                ))
+            })?;
+            return Err(MergeRefused::Conflict { into, conflicts });
+        }
+    };
+    if landed.before == landed.after {
+        return Err(fail(format!(
+            "nothing to merge: {into} has every commit of {}",
+            landed.branch
+        ))
+        .into());
+    }
+    let range = format!("{}..{}", landed.before, landed.after);
+    let commits = git::maybe(
+        tools,
+        &project.root,
+        ["rev-list", "--count", range.as_str()],
+    )
+    .ok()
+    .flatten()
+    .and_then(|n| n.trim().parse().ok());
+    Ok(Merged {
+        branch: landed.branch,
+        into: landed.target,
+        commits,
+        rebased: landed.rebased,
+    })
+}
+
 /// `into`, else the branch the worktree was created from when that is a
 /// local branch (or `origin/<local branch>`), else the main branch.
 pub(crate) fn target_branch(

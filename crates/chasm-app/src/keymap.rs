@@ -496,6 +496,7 @@ impl Cmd {
             "clean-up-worktrees" => CleanUpWorktrees,
             "set-up-git" => SetUpGit,
             "rebase-worktree" => RebaseWorktree,
+            "merge-worktree" => MergeWorktree,
             "copy-branch-name" => CopyBranchName,
             "rename-session" => RenameSession,
             "copy-debug-info" => CopyDebugInfo,

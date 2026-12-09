@@ -55,6 +55,7 @@ use chasm_protocol::{
 };
 use chasm_shim_protocol::MAX_WRITE;
 use chasm_worktree::inspect;
+use chasm_worktree::land::MergeRefused;
 use chasm_worktree::pr::PrPlan;
 use chasm_worktree::remove::{self, BranchOutcome, RemoveError, RemovePlan, RemoveStep};
 use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, StepError, create};
@@ -430,7 +431,7 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
             };
             return ack(shared, conn, action_id, result);
         }
-        Action::RebaseWorktree { worktree } => {
+        Action::RebaseWorktree { worktree } | Action::MergeWorktree { worktree } => {
             // Not under a creation or removal running on it.
             let busy = busy(&running, Path::new(&worktree.path));
             drop(running);
@@ -442,21 +443,33 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
                     rejected(Rejection::WorktreeBusy {}),
                 );
             }
+            let merge = matches!(action, Action::MergeWorktree { .. });
             // git may take a while; the connection doesn't wait for it.
             let (thread_shared, thread_conn, worktree) =
                 (shared.clone(), conn.clone(), worktree.clone());
             let spawned = thread::Builder::new()
-                .name("chasmd-worktree-rebase".into())
+                .name(
+                    if merge {
+                        "chasmd-worktree-merge"
+                    } else {
+                        "chasmd-worktree-rebase"
+                    }
+                    .into(),
+                )
                 .spawn(move || {
-                    let result = rebase(&thread_shared, &worktree);
+                    let result = match merge {
+                        true => merge_into_base(&thread_shared, &worktree),
+                        false => rebase(&thread_shared, &worktree),
+                    };
                     ack(&thread_shared, &thread_conn, action_id, result);
                 });
             if let Err(e) = spawned {
+                let what = if merge { "merge" } else { "rebase" };
                 ack(
                     shared,
                     conn,
                     action_id,
-                    internal(format!("cannot start the rebase: {e}")),
+                    internal(format!("cannot start the {what}: {e}")),
                 );
             }
             return;
@@ -2559,49 +2572,67 @@ fn unlock(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> Result<(),
     chasm_worktree::remove::unlock(&tools()?, &project, Path::new(&worktree.path))
 }
 
-/// How long a rebase may run.
+/// How long a rebase or a merge may run, its hooks with it.
 const REBASE_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// Rebases `worktree` onto its base as `chasm worktree rebase` does, unless
-/// an agent in it is busy.
-fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult {
-    let fail = |message: String, exit_code| {
-        rejected(Rejection::WorktreeFailed(failure(
-            WorktreeStage::Check,
-            message,
-            exit_code,
-        )))
-    };
-    let path = Path::new(&worktree.path);
-    let agents = match crate::removal::chasm_in(shared, path) {
-        Ok(chasm) => chasm.agents,
-        Err(e) => return fail(e, None),
-    };
+/// A rejection as `WorktreeFailed` in its check.
+fn check_failed(message: String, exit_code: Option<i32>) -> ActResult {
+    rejected(Rejection::WorktreeFailed(failure(
+        WorktreeStage::Check,
+        message,
+        exit_code,
+    )))
+}
+
+/// `Busy` if an agent in `path` runs a turn or waits on a request.
+fn agents_busy(shared: &Shared, path: &Path) -> Result<(), ActResult> {
+    let agents = crate::removal::chasm_in(shared, path)
+        .map_err(|e| check_failed(e, None))?
+        .agents;
     for agent in agents {
         let reason = match agent.state {
             WorktreeAgentState::Working {} => BusyReason::Turn {},
             WorktreeAgentState::Waiting {} => BusyReason::Request {},
             WorktreeAgentState::Idle {} => continue,
         };
-        return rejected(Rejection::Busy { reason });
+        return Err(rejected(Rejection::Busy { reason }));
     }
+    Ok(())
+}
+
+/// The project of `worktree`, the worktree as git lists it, and the tools
+/// to run git with, unless an agent in it is busy.
+fn rewritable(
+    shared: &Shared,
+    worktree: &chasm_protocol::WorktreeRef,
+) -> Result<(Catalog, chasm_catalog::Worktree, Tools), ActResult> {
+    let path = Path::new(&worktree.path);
+    agents_busy(shared, path)?;
     let catalog = match catalog_of(shared, &worktree.project, None) {
         Ok(Some(catalog)) => catalog,
-        Ok(None) => return rejected(Rejection::NotFound {}),
-        Err(e) => return fail(e, None),
+        Ok(None) => return Err(rejected(Rejection::NotFound {})),
+        Err(e) => return Err(check_failed(e, None)),
     };
-    let Some(found) = catalog.worktrees.iter().find(|w| w.path == path) else {
-        return fail(
+    let Some(found) = catalog.worktrees.iter().find(|w| w.path == path).cloned() else {
+        return Err(check_failed(
             format!("{} isn't a worktree of the project", worktree.path),
             None,
-        );
+        ));
     };
-    let tools = match crate::profile::of_project(shared, &worktree.project)
+    let tools = crate::profile::of_project(shared, &worktree.project)
         .and_then(|profile| tools_for(&profile))
-    {
-        Ok(tools) => tools,
-        Err(e) => return fail(e, None),
+        .map_err(|e| check_failed(e, None))?;
+    Ok((catalog, found, tools))
+}
+
+/// Rebases `worktree` onto its base as `chasm worktree rebase` does, unless
+/// an agent in it is busy.
+fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult {
+    let (catalog, found, tools) = match rewritable(shared, worktree) {
+        Ok(found) => found,
+        Err(result) => return result,
     };
+    let path = Path::new(&worktree.path);
     let stopped_before = chasm_worktree::land::stopped_rebase(&tools, path).is_some();
     let stop = AtomicBool::new(false);
     let mut ctx = StepCtx {
@@ -2611,7 +2642,7 @@ fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult 
         on_line: &mut |_| {},
         on_spawn: &mut |_| {},
     };
-    match chasm_worktree::land::rebase(&catalog.project, found, None, &mut ctx) {
+    match chasm_worktree::land::rebase(&catalog.project, &found, None, &mut ctx) {
         Ok(done) => ActResult::Done {
             created: Some(Created::Rebased {
                 branch: done.branch.unwrap_or_default(),
@@ -2623,12 +2654,55 @@ fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult 
         },
         Err(e) => match chasm_worktree::land::stopped_rebase(&tools, path) {
             Some(conflicts) if !stopped_before => rejected(Rejection::RebaseStopped {
-                onto: chasm_worktree::land::base(&tools, &catalog.project, found)
+                onto: chasm_worktree::land::base(&tools, &catalog.project, &found)
                     .unwrap_or_default(),
                 conflicts,
             }),
-            _ => fail(e.message, e.exit_code),
+            _ => check_failed(e.message, e.exit_code),
         },
+    }
+}
+
+/// Merges `worktree` into its base as `chasm worktree merge --rebase` does,
+/// unless an agent in it or in the base's checkout is busy. The worktree
+/// stays.
+fn merge_into_base(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult {
+    let (catalog, found, tools) = match rewritable(shared, worktree) {
+        Ok(found) => found,
+        Err(result) => return result,
+    };
+    // The fast-forward changes the base's checkout under its agents too.
+    let base = chasm_worktree::land::base(&tools, &catalog.project, &found);
+    let base_dir = (catalog.worktrees.iter())
+        .find(|w| base.is_some() && w.branch_name() == base.as_deref())
+        .map(|w| w.path.clone());
+    if let Some(dir) = base_dir
+        && let Err(result) = agents_busy(shared, &dir)
+    {
+        return result;
+    }
+    let stop = AtomicBool::new(false);
+    let mut ctx = StepCtx {
+        tools: &tools,
+        timeout: REBASE_TIMEOUT,
+        stop: &stop,
+        on_line: &mut |_| {},
+        on_spawn: &mut |_| {},
+    };
+    match chasm_worktree::land::merge_into_base(&catalog.project, &found, &mut ctx) {
+        Ok(merged) => ActResult::Done {
+            created: Some(Created::Merged {
+                branch: merged.branch,
+                into: merged.into,
+                commits: merged.commits,
+                rebased: merged.rebased,
+            }),
+            draft_rev: None,
+        },
+        Err(MergeRefused::Conflict { into, conflicts }) => {
+            rejected(Rejection::MergeConflict { into, conflicts })
+        }
+        Err(MergeRefused::Failed(e)) => check_failed(e.message, e.exit_code),
     }
 }
 

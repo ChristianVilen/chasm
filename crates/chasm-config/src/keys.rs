@@ -247,6 +247,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "clean-up-worktrees",
     "set-up-git",
     "rebase-worktree",
+    "merge-worktree",
     "copy-branch-name",
     "rename-session",
     "copy-debug-info",

@@ -395,6 +395,19 @@ pub enum Action {
     /// conflict stops the rebase and leaves it in the worktree to resolve:
     /// [`Rejection::RebaseStopped`]. Done with [`Created::Rebased`].
     RebaseWorktree { worktree: WorktreeRef },
+    /// Merges the worktree's branch into its base, as `chasm worktree merge
+    /// --rebase` does: rebased onto the base in the worktree if it has to
+    /// be, then fast-forwarded in the base's checkout, after the config's
+    /// `pre_merge` hooks. The worktree stays; removing it is the user's
+    /// choice. Rejected as `Busy` while an agent in it or in the base's
+    /// checkout runs a turn or waits on a request, `WorktreeBusy` under a
+    /// worktree operation, and `WorktreeFailed` for the main worktree, a
+    /// detached HEAD, uncommitted changes in either checkout, a base
+    /// checked out nowhere (the main checkout on another branch), nothing
+    /// to merge, a hook failing, or git failing. A conflict aborts the
+    /// rebase and leaves both branches as they were:
+    /// [`Rejection::MergeConflict`]. Done with [`Created::Merged`].
+    MergeWorktree { worktree: WorktreeRef },
     /// Runs the failed or interrupted worktree operation `op` again from
     /// the step it stopped at; a removal starts again with its check. The
     /// `Ack` comes once it ends, as the operation's own would.
@@ -742,6 +755,17 @@ pub enum Created {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commits: Option<u64>,
     },
+    /// What a `MergeWorktree` did: `into` gained `commits`, the commits of
+    /// `branch` it lacked, if git counted them; `rebased` says whether the
+    /// branch was rebased onto it first.
+    Merged {
+        branch: String,
+        into: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commits: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rebased: bool,
+    },
     /// The project an `OpenProject` registered or found, and its main
     /// worktree.
     Project {
@@ -921,6 +945,12 @@ pub enum Rejection {
     /// in conflict.
     RebaseStopped {
         onto: String,
+        conflicts: Vec<String>,
+    },
+    /// A merge into `into` needed a rebase onto it that conflicts in
+    /// `conflicts`; the rebase was aborted, so neither branch changed.
+    MergeConflict {
+        into: String,
         conflicts: Vec<String>,
     },
     /// The worktree operation is running, so it can't be retried,

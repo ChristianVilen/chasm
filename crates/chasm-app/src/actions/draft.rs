@@ -618,6 +618,10 @@ pub fn describe(reason: &Rejection) -> String {
             "the rebase onto {onto} stopped at a conflict in {}",
             conflicts.join(", ")
         ),
+        Rejection::MergeConflict { into, conflicts } => format!(
+            "rebasing it onto {into} conflicts in {}, so nothing changed",
+            conflicts.join(", ")
+        ),
         Rejection::WorktreeBusy {} => "the worktree is busy being created or removed".into(),
         Rejection::Settled {} => "the session is settled; restore it first".into(),
         Rejection::Busy { reason } => match reason {

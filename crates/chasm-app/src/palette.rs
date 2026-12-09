@@ -88,7 +88,8 @@ pub struct State {
     /// The selection is a folder project's folder, which `open-in-editor`
     /// opens.
     pub folder: bool,
-    /// The selected worktree's base, which `rebase-worktree` rebases onto.
+    /// The selected worktree's base, which `rebase-worktree` rebases onto
+    /// and `merge-worktree` merges into.
     pub base: Option<String>,
 }
 
@@ -379,6 +380,12 @@ const SPECS: &[Spec] = &[
         "branch update main sync",
     ),
     spec(
+        "merge-worktree",
+        "Merge into its base",
+        Group::Worktrees,
+        "branch land finish integrate main",
+    ),
+    spec(
         "copy-branch-name",
         "Copy branch name",
         Group::Worktrees,
@@ -533,6 +540,7 @@ pub fn items(
         let title = match (spec.on_title, &state.base) {
             (Some(title), _) if on => title.to_owned(),
             (_, Some(base)) if spec.name == "rebase-worktree" => format!("Rebase onto {base}"),
+            (_, Some(base)) if spec.name == "merge-worktree" => format!("Merge into {base}"),
             _ => spec.title.to_owned(),
         };
         Some(Item {
@@ -1616,6 +1624,8 @@ mod tests {
         // The rebase names its target once the worktree's base is known.
         assert_eq!(title(&off, "rebase-worktree"), "Rebase onto its base");
         assert_eq!(title(&on, "rebase-worktree"), "Rebase onto dev");
+        assert_eq!(title(&off, "merge-worktree"), "Merge into its base");
+        assert_eq!(title(&on, "merge-worktree"), "Merge into dev");
         // A folder project's folder opens as a folder.
         assert_eq!(title(&off, "open-in-editor"), "Open worktree in editor");
         assert_eq!(title(&on, "open-in-editor"), "Open folder in editor");

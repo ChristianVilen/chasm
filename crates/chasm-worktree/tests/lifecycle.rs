@@ -184,6 +184,22 @@ impl Sandbox {
         land::rebase(&project, worktree, None, &mut ctx)
     }
 
+    /// Merges the worktree at `path` into its base as the app does.
+    fn merge_into_base(&self, path: &Path) -> Result<land::Merged, land::MergeRefused> {
+        let project = self.project();
+        let worktrees = chasm_catalog::list_worktrees(&self.tools, &project).unwrap();
+        let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut ctx = StepCtx {
+            tools: &self.tools,
+            timeout: Duration::from_secs(30),
+            stop: &stop,
+            on_line: &mut |_| {},
+            on_spawn: &mut |_| {},
+        };
+        land::merge_into_base(&project, worktree, &mut ctx)
+    }
+
     /// The base of the worktree at `path`.
     fn branch_base(&self, path: &Path) -> Option<String> {
         let project = self.project();
@@ -1564,6 +1580,102 @@ fn a_rebase_counts_its_commits_and_a_conflict_names_its_files() {
     assert_eq!(
         land::stopped_rebase(&sb.tools, &path),
         Some(vec!["README".to_owned()])
+    );
+}
+
+/// The message of a merge refused as failed.
+fn refused(result: Result<land::Merged, land::MergeRefused>) -> String {
+    match result {
+        Err(land::MergeRefused::Failed(e)) => e.message,
+        other => panic!("not refused as failed: {other:?}"),
+    }
+}
+
+#[test]
+fn merging_into_the_base_rebases_and_fast_forwards_it() {
+    let sb = Sandbox::new("");
+    let path = sb.created("feat");
+    let msg = refused(sb.merge_into_base(&path));
+    assert!(msg.contains("nothing to merge"), "{msg}");
+
+    for n in ["a", "b"] {
+        fs::write(path.join(n), n).unwrap();
+        sb.git(&path, &["add", n]);
+        sb.git(&path, &["commit", "-q", "-m", n]);
+    }
+    fs::write(sb.root.join("m"), "m").unwrap();
+    sb.git(&sb.root, &["add", "m"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "m"]);
+
+    let merged = sb.merge_into_base(&path).unwrap();
+    assert_eq!(
+        merged,
+        land::Merged {
+            branch: "feat".into(),
+            into: "main".into(),
+            commits: Some(2),
+            rebased: true,
+        }
+    );
+    assert_eq!(
+        sb.git(&sb.root, &["rev-parse", "HEAD"]),
+        sb.git(&path, &["rev-parse", "HEAD"])
+    );
+    assert!(sb.root.join("a").exists(), "main's checkout is updated");
+    assert!(path.exists(), "the worktree stays");
+    let msg = refused(sb.merge_into_base(&path));
+    assert!(msg.contains("nothing to merge"), "{msg}");
+}
+
+#[test]
+fn a_conflicting_merge_into_the_base_is_aborted_and_moves_nothing() {
+    let sb = Sandbox::new("");
+    let path = sb.created("feat");
+    fs::write(path.join("README"), "feature\n").unwrap();
+    sb.git(&path, &["commit", "-qam", "f"]);
+    fs::write(sb.root.join("README"), "main\n").unwrap();
+    sb.git(&sb.root, &["commit", "-qam", "m"]);
+    let (feat, main) = (
+        sb.git(&path, &["rev-parse", "HEAD"]),
+        sb.git(&sb.root, &["rev-parse", "HEAD"]),
+    );
+
+    assert_eq!(
+        sb.merge_into_base(&path),
+        Err(land::MergeRefused::Conflict {
+            into: "main".into(),
+            conflicts: vec!["README".into()],
+        })
+    );
+    assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "HEAD"]), main);
+    assert_eq!(land::stopped_rebase(&sb.tools, &path), None);
+    assert_eq!(sb.git(&path, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn merging_into_the_base_refuses_changes_and_a_base_checked_out_nowhere() {
+    let sb = Sandbox::new("");
+    let path = sb.created("feat");
+    fs::write(path.join("f"), "1").unwrap();
+    sb.git(&path, &["add", "f"]);
+    sb.git(&path, &["commit", "-q", "-m", "f"]);
+
+    fs::write(path.join("README"), "edited\n").unwrap();
+    let msg = refused(sb.merge_into_base(&path));
+    assert!(msg.contains("uncommitted"), "{msg}");
+    sb.git(&path, &["checkout", "README"]);
+
+    fs::write(sb.root.join("README"), "edited\n").unwrap();
+    let msg = refused(sb.merge_into_base(&path));
+    assert!(msg.contains("main's worktree has uncommitted"), "{msg}");
+    sb.git(&sb.root, &["checkout", "README"]);
+
+    sb.git(&sb.root, &["switch", "-q", "-c", "other"]);
+    let msg = refused(sb.merge_into_base(&path));
+    assert!(
+        msg.contains("main isn't checked out: the main checkout is on other"),
+        "{msg}"
     );
 }
 

@@ -13,6 +13,20 @@ const NAMED: usize = 3;
 impl Shell {
     /// Why the selected worktree can't be rebased now; `None` if it can.
     pub(super) fn rebase_blocked(&self) -> Option<&'static str> {
+        self.branch_blocked(
+            "The main worktree has no base to rebase onto.",
+            "HEAD is detached: no branch to rebase.",
+        )
+    }
+
+    /// Why the selected worktree's branch can't be rebased or merged now,
+    /// saying `main` of the main worktree and `detached` of a detached
+    /// HEAD; `None` if it can.
+    pub(super) fn branch_blocked(
+        &self,
+        main: &'static str,
+        detached: &'static str,
+    ) -> Option<&'static str> {
         let Some(w) = self.selected_worktree() else {
             return Some("Not in a git worktree.");
         };
@@ -23,14 +37,20 @@ impl Shell {
         else {
             return Some("The selected worktree is no longer listed.");
         };
+        if group.folder {
+            return Some("A folder project's folder isn't a git worktree.");
+        }
         if group.main {
-            return Some("The main worktree has no base to rebase onto.");
+            return Some(main);
         }
         if group.detached {
-            return Some("HEAD is detached: no branch to rebase.");
+            return Some(detached);
         }
         if self.rebasing.as_ref().is_some_and(|r| r.worktree == w) {
             return Some("It is being rebased.");
+        }
+        if self.merging.as_ref().is_some_and(|m| m.worktree == w) {
+            return Some("It is being merged.");
         }
         let busy = |status: &SessionStatus| {
             matches!(

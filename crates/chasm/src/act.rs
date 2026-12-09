@@ -284,6 +284,13 @@ enum Command {
     CreateShell(WorktreeArgs),
     /// Name the worktree's popup shell, starting one if it has none
     EnsurePopup(WorktreeArgs),
+    /// Rebase a worktree's branch onto its base, as the palette's "Rebase
+    /// onto" does
+    RebaseWorktree(WorktreeArgs),
+    /// Merge a worktree's branch into its base, as the palette's "Merge
+    /// into" does: rebased onto it if needed, then fast-forwarded in its
+    /// checkout; the worktree stays
+    MergeWorktree(WorktreeArgs),
     /// End a terminal's shell and close it
     CloseTerminal { terminal: TerminalId },
     /// Start an interactive shell again in a pane whose terminal's run
@@ -610,6 +617,12 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             worktree: worktree(paths, args)?,
         },
         Command::EnsurePopup(args) => Action::EnsurePopup {
+            worktree: worktree(paths, args)?,
+        },
+        Command::RebaseWorktree(args) => Action::RebaseWorktree {
+            worktree: worktree(paths, args)?,
+        },
+        Command::MergeWorktree(args) => Action::MergeWorktree {
             worktree: worktree(paths, args)?,
         },
         Command::CloseTerminal { terminal } => Action::CloseTerminal { terminal },

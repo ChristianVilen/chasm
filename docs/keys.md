@@ -41,9 +41,9 @@ keys:
 
 Every command that has a name can be bound, including those without a key by
 default: `last-tab`, `rotate-panes`, `close-terminal`, `remove-worktree`,
-`clean-up-worktrees`, `set-up-git`, `rebase-worktree`, `copy-branch-name`,
-`rename-session`, `copy-debug-info`, `toggle-focus`, `maximise-changes`,
-`show-processes`, `open-port` and `stop-process`.
+`clean-up-worktrees`, `set-up-git`, `rebase-worktree`, `merge-worktree`,
+`copy-branch-name`, `rename-session`, `copy-debug-info`, `toggle-focus`,
+`maximise-changes`, `show-processes`, `open-port` and `stop-process`.
 
 ## The composer's keys
 

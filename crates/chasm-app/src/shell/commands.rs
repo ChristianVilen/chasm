@@ -114,6 +114,7 @@ impl Shell {
                 _ => why("No session is shown."),
             },
             Cmd::RebaseWorktree => self.rebase_blocked().and_then(why),
+            Cmd::MergeWorktree => self.merge_blocked().and_then(why),
             Cmd::SetUpGit => {
                 let in_view = self
                     .selected_worktree()

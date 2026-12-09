@@ -369,6 +369,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::DismissWorktreeOp { .. }
         | Action::UnlockWorktree { .. }
         | Action::RebaseWorktree { .. }
+        | Action::MergeWorktree { .. }
         | Action::OpenProject { .. }
         | Action::CreateProject { .. }
         | Action::DismissRunaway { .. }
@@ -420,6 +421,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::DismissWorktreeOp { .. }
             | Action::UnlockWorktree { .. }
             | Action::RebaseWorktree { .. }
+            | Action::MergeWorktree { .. }
             | Action::SetUiState { .. }
             | Action::SetActiveProfile { .. }
             | Action::MoveProjectProfile { .. }
@@ -1451,6 +1453,7 @@ fn decide(
         | Action::DismissWorktreeOp { .. }
         | Action::UnlockWorktree { .. }
         | Action::RebaseWorktree { .. }
+        | Action::MergeWorktree { .. }
         | Action::OpenProject { .. }
         | Action::CreateProject { .. }
         | Action::DismissRunaway { .. }
@@ -1639,7 +1642,8 @@ fn route(action: &Action) -> Route<'_> {
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. }
         | Action::UnlockWorktree { .. }
-        | Action::RebaseWorktree { .. } => Route::Worktree,
+        | Action::RebaseWorktree { .. }
+        | Action::MergeWorktree { .. } => Route::Worktree,
         Action::AskAside { .. } | Action::CloseAside { .. } | Action::UndoAside { .. } => {
             Route::Aside
         }

@@ -94,6 +94,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::CleanUpWorktrees
         | Cmd::SetUpGit
         | Cmd::RebaseWorktree
+        | Cmd::MergeWorktree
         | Cmd::CopyBranchName
         | Cmd::NewShellIn
         | Cmd::NewAgentIn
@@ -248,6 +249,7 @@ impl Shell {
                 }
             }
             Cmd::RebaseWorktree => self.rebase_worktree(cx),
+            Cmd::MergeWorktree => self.merge_worktree(cx),
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx),
             Cmd::NewAgentIn => self.open_chooser(chooser::Mode::Projects(Opens::Agent), window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),

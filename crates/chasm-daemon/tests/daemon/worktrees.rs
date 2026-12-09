@@ -1993,3 +1993,64 @@ fn a_worktree_is_measured_apart_from_its_linked_folders() {
         Err(chasm_protocol::FetchError::NotFound {})
     );
 }
+
+/// A merge into the base fast-forwards main's checkout and keeps the
+/// worktree; one that conflicts is aborted and moves nothing; with nothing
+/// left to merge it is refused.
+#[test]
+fn a_worktree_merges_into_its_base_and_stays() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("land", false)));
+    let wt = fx.path("land");
+    let merge = || Action::MergeWorktree {
+        worktree: fx.worktree("land"),
+    };
+    let failed = failure(app.act(merge()));
+    assert!(failed.message.contains("nothing to merge"), "{failed:?}");
+
+    fs::write(wt.join("README"), "theirs\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "theirs"]);
+    fs::write(fx.root.join("README"), "ours\n").unwrap();
+    git(&fx.root, &["commit", "-q", "-am", "ours"]);
+    let (theirs, ours) = (
+        git(&wt, &["rev-parse", "HEAD"]),
+        git(&fx.root, &["rev-parse", "HEAD"]),
+    );
+    match app.act(merge()) {
+        ActResult::Rejected {
+            reason: Rejection::MergeConflict { into, conflicts },
+        } => assert_eq!((into.as_str(), conflicts), ("main", vec!["README".into()])),
+        other => panic!("not a conflict: {other:?}"),
+    }
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), theirs);
+    assert_eq!(git(&fx.root, &["rev-parse", "HEAD"]), ours);
+    assert_eq!(git(&wt, &["status", "--porcelain"]), "");
+
+    git(&wt, &["reset", "-q", "--hard", "main"]);
+    fs::write(wt.join("new"), "new\n").unwrap();
+    git(&wt, &["add", "new"]);
+    git(&wt, &["commit", "-q", "-m", "new"]);
+    match app.act(merge()) {
+        ActResult::Done {
+            created:
+                Some(Created::Merged {
+                    branch,
+                    into,
+                    commits,
+                    rebased,
+                }),
+            ..
+        } => assert_eq!(
+            (branch.as_str(), into.as_str(), commits, rebased),
+            ("land", "main", Some(1), false)
+        ),
+        other => panic!("not merged: {other:?}"),
+    }
+    assert_eq!(
+        git(&fx.root, &["rev-parse", "HEAD"]),
+        git(&wt, &["rev-parse", "HEAD"])
+    );
+    assert!(fx.root.join("new").exists());
+    assert!(wt.exists(), "the worktree stays");
+}

@@ -15,6 +15,7 @@ mod crash_banner;
 mod debug_info;
 mod keys;
 mod marks;
+mod merge;
 mod open_close;
 mod popup;
 mod prefix_mode;
@@ -293,6 +294,11 @@ pub struct Shell {
     /// The notice of a rebase stopped at a conflict, and its worktree,
     /// where it offers a terminal.
     rebase_stopped: Option<(String, WorktreeRef)>,
+    /// The merge chasmd is running.
+    merging: Option<merge::Merging>,
+    /// The notice of a finished merge, and its worktree, which it offers
+    /// to remove.
+    merged: Option<(String, WorktreeRef)>,
     /// The config file's problems whose banner was dismissed.
     config_dismissed: config_banner::Dismissed,
     /// The last commands run from the palette, newest first.
@@ -602,6 +608,8 @@ impl Shell {
             restore: None,
             rebasing: None,
             rebase_stopped: None,
+            merging: None,
+            merged: None,
             config_dismissed: config_banner::Dismissed::default(),
             palette_recent: Vec::new(),
             crash,
@@ -2477,8 +2485,11 @@ impl Shell {
             let resolve = (self.rebase_stopped.as_ref())
                 .filter(|(text, _)| *text == notice)
                 .map(|(_, worktree)| worktree.clone());
-            // A removal on merge isn't a failure.
-            let tone = if restore.is_some() {
+            let remove = (self.merged.as_ref())
+                .filter(|(text, _)| *text == notice)
+                .map(|(_, worktree)| worktree.clone());
+            // A merge, or a removal on merge, isn't a failure.
+            let tone = if restore.is_some() || remove.is_some() {
                 style::merged()
             } else if self.calm.as_ref() == Some(&notice) {
                 style::muted()
@@ -2493,6 +2504,15 @@ impl Shell {
                                 this.notice = None;
                                 this.pending_sheet =
                                     Some(PendingSheet::RecentlyRemoved(project.clone()));
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when_some(remove, |strip, worktree| {
+                        strip.child(button("remove-merged", "Remove worktree…").on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.notice = None;
+                                this.pending_sheet = Some(PendingSheet::Remove(worktree.clone()));
                                 cx.notify();
                             }),
                         ))
