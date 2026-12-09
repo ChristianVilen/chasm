@@ -27,7 +27,10 @@ if [[ ! -f $state/fingerprint ]] ||
   exit 76
 fi
 
-PATH="$(<"$state/path"):$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+# The tools scripts/remote-setup installed, ahead of any others there.
+PATH="$(<"$state/path"):$state/bin:$HOME/.cargo/bin:$PATH"
+# Routed checks always have the pinned workmux: its parity tests run.
+export CHASM_PARITY_REQUIRE_WORKMUX=1
 
 # A slot is an flock on a file, freed when this process exits however it
 # exits. fd 9 stays open, and so locked, until then.

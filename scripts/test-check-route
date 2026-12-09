@@ -59,7 +59,9 @@ route() {
   done
   shift
   : >|"$work/log"
-  env PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" FINGERPRINT="$fingerprint" \
+  # The caller's own routing settings don't reach the cases.
+  env -u CHASM_REMOTE -u CHASM_REMOTE_SLOTS -u CHASM_CHANGED_PACKAGES \
+    PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" FINGERPRINT="$fingerprint" \
     CHASM_REMOTE_HOST=pc CHASM_REMOTE_LOCAL_STATE="$work/state" "${env[@]}" \
     "$repo/scripts/check-route" "$@" >"$work/out" 2>&1 || status=$?
   local got

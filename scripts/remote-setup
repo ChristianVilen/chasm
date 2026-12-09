@@ -19,6 +19,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 CHECKLE_VERSION=0.1.2
 MBX_VERSION=2.0.1
+# The workmux chasm-worktree's parity tests compare chasm with.
+WORKMUX_VERSION=0.1.286
 MBX_RELEASES=https://github.com/jdx/mr-boxington/releases/download
 # Keeps every checkout's build state on the machine within this, besides
 # mbx's own free-disk floor; mbx removes a target whose checkout is gone.
@@ -35,6 +37,7 @@ if [[ ${1-} == --fingerprint ]]; then
 fi
 
 state=${CHASM_REMOTE_STATE:-$HOME/.cache/chasm/remote}
+bin=$state/bin
 [[ $(uname -s) == Linux ]] || {
   echo "remote-setup: runs on the Linux machine checks are routed to" >&2
   exit 1
@@ -60,9 +63,11 @@ for tool in cargo-nextest cargo-machete; do
   "${cargo[@]}" install --list | grep -q "^$tool v" ||
     "${cargo[@]}" install --locked "$tool"
 done
+mkdir -p "$bin"
+[[ $("$bin/workmux" --version 2>/dev/null) == "workmux $WORKMUX_VERSION" ]] ||
+  "${cargo[@]}" install --locked --root "$state" workmux --version "$WORKMUX_VERSION"
 
-mkdir -p "$HOME/.local/bin"
-if [[ $("$HOME/.local/bin/mbx" --version 2>/dev/null) != "mbx $MBX_VERSION" ]]; then
+if [[ $("$bin/mbx" --version 2>/dev/null) != "mbx $MBX_VERSION" ]]; then
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   asset=mbx-$(uname -m)-unknown-linux-gnu.tar.gz
@@ -70,9 +75,9 @@ if [[ $("$HOME/.local/bin/mbx" --version 2>/dev/null) != "mbx $MBX_VERSION" ]]; 
   curl -fsSL -o "$tmp/SHA256SUMS" "$MBX_RELEASES/v$MBX_VERSION/SHA256SUMS"
   (cd "$tmp" && grep " $asset\$" SHA256SUMS | sha256sum -c --quiet -)
   tar -xzf "$tmp/$asset" -C "$tmp"
-  install -m 755 "$(find "$tmp" -type f -name mbx | head -1)" "$HOME/.local/bin/mbx"
+  install -m 755 "$(find "$tmp" -type f -name mbx | head -1)" "$bin/mbx"
 fi
-mbx=$HOME/.local/bin/mbx
+mbx=$bin/mbx
 "$mbx" settings set gc.max_total_size "$MBX_MAX_TOTAL" >/dev/null
 # Without a mise config, setup only installs the Cargo shim; check-route's
 # remote commands put its directory first on PATH.

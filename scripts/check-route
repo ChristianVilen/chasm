@@ -119,7 +119,7 @@ for entry in "$state"/mirrors/*; do
   [[ $from == "$repo" && $path == /?* ]] || continue
   for live; do [[ $live == "$path" ]] && continue 2; done
   if [[ -x $path/scripts/remote-run ]]; then
-    "$HOME/.local/bin/mbx" clean "$path" >/dev/null 2>&1 || true
+    "$state/bin/mbx" clean "$path" >/dev/null 2>&1 || true
     rm -rf "$path"
   fi
   rm -f "$entry"
