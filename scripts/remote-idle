@@ -15,6 +15,9 @@
 # has no sudo without a password.
 #
 # Idle means none of these for MINUTES:
+# - a probe by scripts/check-route, which records it in STATE_DIR/contact,
+#   so that a machine check-route reached within MINUTES and can't reach
+#   now is one that is down, not one that suspended itself;
 # - a routed check holding one of STATE_DIR's check slots;
 # - a program blocking sleep or idle through systemd-inhibit, as chasmd does
 #   while agents work;
@@ -140,6 +143,10 @@ fi
 since=$(<"$mark")
 input=$(last_input)
 ((input <= since)) || since=$input
+# A contact from before the last boot is ahead of the clock: not counted.
+contact=$(cat "$state/contact" 2>/dev/null || echo 0)
+[[ $contact =~ ^[0-9]+$ ]] || contact=0
+((contact <= since || contact > now)) || since=$contact
 ((now - since >= minutes * 60)) || exit 0
 
 # Only with Wake-on-LAN armed on the interface of the default route.

@@ -209,6 +209,10 @@ root=$1 repo=$2
 shift 2
 state=${CHASM_REMOTE_STATE:-$HOME/.cache/chasm/remote}
 mkdir -p "$root" || exit 1
+# The contact, on the monotonic clock, that scripts/remote-idle counts as
+# activity: the machine stays up for its idle minutes after any probe.
+mkdir -p "$state"
+python3 -I -c 'import time; print(int(time.monotonic()))' >|"$state/contact"
 for entry in "$state"/mirrors/*; do
   [[ -f $entry ]] || continue
   IFS=$'\t' read -r path from <"$entry" || continue
