@@ -1,5 +1,5 @@
 // ---------- action palette ----------
-// ⌘⇧P, or ⌃F : as tmux's command prompt, lists every command with the keys that run it now, so a command without a
+// ⌘⇧P, or ⌃F ; as tmux's command prompt, lists every command with the keys that run it now, so a command without a
 // key is still one search away and every row teaches its key. Each command is named as the config file names it.
 const PAL_GROUPS = ['Windows', 'Panes', 'Agents', 'Worktrees', 'View', 'Popups', 'App'];
 // why a command can't run where you are now; '' when it can. The palette lists it anyway, with this reason.

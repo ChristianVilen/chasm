@@ -210,7 +210,7 @@ function agentLine(s, W, i) {
   // lines that need nothing from you recede, so the ones that do stand out
   const rc = ['running', 'idle', 'off', 'bg', 'stopped', 'setup'].includes(k) ? 'recede' : '';
   const dft = hasDraft(s) ? `<span class="dft" title="Unsent draft">${mi(MI.pencil, 11)}</span>` : '';
-  const acts = s.draft ? `<span class="racts"><button class="ib" data-dclose="${s.id}" title="Close this new session (⌃F &)">${mi(MI.x, 11)}</button></span>` : `<span class="racts"><button class="ib" data-snz="${s.id}" title="Snooze">${mi(MI.alarm, 12)}</button>${busy(s) || s.setup ? '' : `<button class="ib" data-settle="${s.id}" title="Settle">${mi(MI.check, 12)}</button>`}</span>`;
+  const acts = s.draft ? `<span class="racts"><button class="ib" data-dclose="${s.id}" title="Close this new session (⌃F q)">${mi(MI.x, 11)}</button></span>` : `<span class="racts"><button class="ib" data-snz="${s.id}" title="Snooze">${mi(MI.alarm, 12)}</button>${busy(s) || s.setup ? '' : `<button class="ib" data-settle="${s.id}" title="Settle">${mi(MI.check, 12)}</button>`}</span>`;
   const key = 's:' + s.id, chips = lineChips(jobsAt(key), key);
   return `<div class="fa ln t-${st} ${rc} ${on ? 'sel' : ''} ${chips ? 'chips' : ''}" data-sel="${s.id}"><div class="l1"><span class="gn" title="⌥${n}">${n < 10 ? n : ''}</span><span class="tic">${statusIcon(s)}</span>${hb(s)}${autoMark(s)}<span class="ftt">${esc(s.draft && (S.drafts[s.id] || '').trim() ? S.drafts[s.id].trim().split('\n')[0] : s.title)}</span>${dft}${s.hidden ? '<span class="nwin" title="Its window is closed; select it to open one">No window</span>' : ''}${chips}<span class="time ${st === 'approval' ? 'w' : st === 'running' ? 'r' : ''}">${t}</span>${acts}</div></div>`;
 }
@@ -251,7 +251,7 @@ function vFocus(all, projs) {
     const pw = WORKTREES.filter(w => w.project === p.id), ph = open ? null : worst(pw.flatMap(jobsIn));
     const tmp = p.temp && !p.home ? '<span class="ftmp" title="Not a project: it is listed while it has terminals or a new session open, and becomes a project when you send a first message in it">temporary</span>' : '';
     // the other projects shrink to one count of what waits on you there; it opens the list of those agents
-    const exit = !fo ? '' : (nw ? `<button class="npill" data-elsewhere="1" title="Agents waiting on you in other projects">${mi(MI.shield, 11)}${nw} elsewhere</button>` : '') + `<button class="fexit" data-act="unfocus" title="Show every project (⌃F F)">All projects</button>`;
+    const exit = !fo ? '' : (nw ? `<button class="npill" data-elsewhere="1" title="Agents waiting on you in other projects">${mi(MI.shield, 11)}${nw} elsewhere</button>` : '') + `<button class="fexit" data-act="unfocus" title="Show every project">All projects</button>`;
     h += fo ? `<div class="fp cur foc" data-proj="${p.id}" title="${esc(p.path)}"><span class="tic">${mi(MI.focus, 13)}</span><span class="fname">${esc(p.name)}</span>${tmp}${exit}</div>`
       : `<div class="fp ${cur ? 'cur' : ''} ${ls.length || nt ? '' : 'quiet'}" data-ftoggle="${p.id}" title="${esc(p.path)}"><span class="tic">${chev(open)}</span><span class="fname">${esc(p.name)}</span>${tmp}${pips}${heatChip(ph, true)}${sum}</div>`;
     if (!open) continue;
@@ -291,7 +291,7 @@ function shelfHtml(all) {
   const zz = all.filter(s => s.snooze); if (!zz.length) return '';
   return `<div class="fpast" data-open="snoozed">${chev(S.open.snoozed)}Snoozed<span class="n">${zz.length}</span></div>` + (S.open.snoozed ? '<div class="fbody">' + zz.map(s => `<div class="fa zz ${isSel(s)}" data-sel="${s.id}"><div class="l1"><span class="gn"></span><span class="tic">${mi(MI.alarm, 13)}</span><span class="ftt">${esc(s.title)}</span><span class="time" title="${s.snooze.at ? (s.snooze.at <= Date.now() ? 'Waking now' : `Snoozed until ${esc(s.snooze.label)}`) : 'Snoozed until it needs you'}">${s.snooze.at ? wakesIn(s.snooze.at) : 'until needed'}</span><span class="racts"><button class="ib" data-wake="${s.id}" title="Wake">${mi(MI.undo, 12)}</button></span></div><div class="l2"><span class="name">${esc(wtName(s))}</span><span class="sp"></span>${hb(s)}</div></div>`).join('') + '</div>' : '');
 }
-function renderList() { const fb = $('focBtn'); fb.classList.toggle('on', focused()); fb.title = focused() ? 'Show all projects (⌃F F)' : 'Focus on this project (⌃F F)'; $('list').innerHTML = listHtml(); fitPips(); if (typeof paintTabs === 'function') paintTabs(); }
+function renderList() { const fb = $('focBtn'); fb.classList.toggle('on', focused()); fb.title = focused() ? 'Show all projects' : 'Focus on this project'; $('list').innerHTML = listHtml(); fitPips(); if (typeof paintTabs === 'function') paintTabs(); }
 // A folded heading's pips that don't fit give way to "+N", which unfolds the project as the heading does: as many as
 // fit beside it, the ones that need you first and then the others in order.
 function fitPips() {
