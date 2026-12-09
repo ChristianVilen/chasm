@@ -10,6 +10,7 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 chasm-build = { path = "../chasm-build" }
+chasm-catalog = { path = "../chasm-catalog" }
 chasm-client = { path = "../chasm-client" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
@@ -18,6 +19,7 @@ chasm-history = { path = "../chasm-history" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
+chasm-worktree = { path = "../chasm-worktree" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-width = "0.2"

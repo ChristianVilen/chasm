@@ -11,7 +11,7 @@
 //!   `$HOME/.config/workmux/config.yaml`; `config.yml` stands in for a
 //!   missing `config.yaml`.
 //! - Scalars come from the project file, else the global one. The lists
-//!   `post_create`, `pre_remove`, `files.copy` and `files.symlink` from
+//!   `post_create`, `pre_merge`, `pre_remove`, `files.copy` and `files.symlink` from
 //!   the project replace the global ones, except that an entry
 //!   `<global>` is replaced by the global list. An absent list is not an
 //!   empty one: `post_create: []` turns the global hooks off.
@@ -48,6 +48,7 @@ pub struct RawConfig {
     pub worktree_prefix: Option<String>,
     pub hook_shell: Option<Vec<String>>,
     pub post_create: Option<Vec<String>>,
+    pub pre_merge: Option<Vec<String>>,
     pub pre_remove: Option<Vec<String>>,
     #[serde(default)]
     pub files: RawFiles,
@@ -123,6 +124,7 @@ pub struct Config {
     /// The argv a hook command is appended to.
     pub hook_shell: Vec<String>,
     pub post_create: Vec<String>,
+    pub pre_merge: Vec<String>,
     pub pre_remove: Vec<String>,
     pub files: Files,
     /// The window layout a new worktree opens with; see [`crate::panes`].
@@ -257,6 +259,7 @@ pub fn merge(
             .or(global.hook_shell)
             .unwrap_or_else(|| vec!["bash".into(), "-c".into()]),
         post_create: splice(global.post_create, project.post_create).unwrap_or_default(),
+        pre_merge: splice(global.pre_merge, project.pre_merge).unwrap_or_default(),
         pre_remove,
         files: Files {
             copy: splice(global.files.copy, project.files.copy).unwrap_or_default(),
@@ -483,6 +486,8 @@ mod tests {
         let c = merged(global, "post_create: []\nfiles:\n  symlink: [z]\n");
         assert!(c.post_create.is_empty(), "empty replaces");
         assert_eq!(c.files.symlink, ["z"]);
+        let c = merged("pre_merge: [g]\n", "pre_merge: [p, \"<global>\"]\n");
+        assert_eq!(c.pre_merge, ["p", "g"]);
     }
 
     #[test]

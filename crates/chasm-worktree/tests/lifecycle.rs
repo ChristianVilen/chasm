@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use chasm_catalog::{Catalog, Project, Tools};
 use chasm_worktree::inspect::{self, Upstream};
+use chasm_worktree::land::{self, LandRequest, Landed};
 use chasm_worktree::remove::{self, BranchOutcome, RemoveError};
 use chasm_worktree::snapshot::{self, EXPIRY_MS};
 use chasm_worktree::{CreatePlan, CreateRequest, FailKind, StepCtx, create};
@@ -165,6 +166,37 @@ impl Sandbox {
         let (_, result) = self.create(&plan, 0);
         result.unwrap();
         plan.path
+    }
+
+    /// Merges the worktree at `path`.
+    fn land(
+        &self,
+        path: &Path,
+        rebase: bool,
+        no_verify: bool,
+    ) -> Result<Landed, chasm_worktree::StepError> {
+        let project = self.project();
+        let worktrees = chasm_catalog::list_worktrees(&self.tools, &project).unwrap();
+        let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut on_line = |_: &str| {};
+        let mut ctx = StepCtx {
+            tools: &self.tools,
+            timeout: Duration::from_secs(30),
+            stop: &stop,
+            on_line: &mut on_line,
+            on_spawn: &mut |_| {},
+        };
+        land::land(
+            &project,
+            &LandRequest {
+                worktree,
+                into: None,
+                rebase,
+                no_verify,
+            },
+            &mut ctx,
+        )
     }
 
     fn remove(
@@ -1390,4 +1422,135 @@ fn cleanup_reads_an_interrupted_checkout_over_head() {
     assert!(found.unlocks(Some("initializing")));
     assert_eq!(found.changed, ["f1.txt"]);
     assert_eq!(found.untracked, ["new.txt"]);
+}
+
+#[test]
+fn a_branch_fast_forwards_into_the_main_branch_after_its_hooks() {
+    let sb = Sandbox::new("pre_merge:\n  - echo checked\n");
+    let path = sb.created("feat");
+    fs::write(path.join("f"), "1").unwrap();
+    sb.git(&path, &["add", "f"]);
+    sb.git(&path, &["commit", "-q", "-m", "f"]);
+    let tip = sb.git(&path, &["rev-parse", "HEAD"]);
+
+    let landed = sb.land(&path, false, false).unwrap();
+    assert_eq!(landed.after, tip);
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), tip);
+    // The main worktree has main checked out, so its files moved too.
+    assert!(sb.root.join("f").exists());
+    let record = sb.record();
+    assert!(record.contains("cmd=echo checked"), "{record}");
+    assert!(record.contains("cwd="), "{record}");
+
+    // Merged again, there is nothing to do and no hook runs.
+    let before = sb.record();
+    assert_eq!(sb.land(&path, false, false).unwrap().before, tip);
+    assert_eq!(sb.record(), before);
+}
+
+#[test]
+fn no_verify_skips_the_hooks_and_a_failing_hook_stops_the_merge() {
+    let sb = Sandbox::new("pre_merge:\n  - exit 3\n");
+    let path = sb.created("feat");
+    fs::write(path.join("f"), "1").unwrap();
+    sb.git(&path, &["add", "f"]);
+    sb.git(&path, &["commit", "-q", "-m", "f"]);
+    let main = sb.git(&sb.root, &["rev-parse", "main"]);
+
+    let err = sb.land(&path, false, false).unwrap_err();
+    assert_eq!(err.exit_code, Some(3));
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), main);
+
+    sb.land(&path, false, true).unwrap();
+    assert_ne!(sb.git(&sb.root, &["rev-parse", "main"]), main);
+}
+
+#[test]
+fn a_diverged_branch_needs_a_rebase_and_hooks_see_the_rebased_tree() {
+    let sb = Sandbox::new("pre_merge:\n  - test -f main-file\n");
+    let path = sb.created("feat");
+    fs::write(path.join("f"), "1").unwrap();
+    sb.git(&path, &["add", "f"]);
+    sb.git(&path, &["commit", "-q", "-m", "f"]);
+    fs::write(sb.root.join("main-file"), "m").unwrap();
+    sb.git(&sb.root, &["add", "main-file"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "m"]);
+
+    let err = sb.land(&path, false, false).unwrap_err();
+    assert!(err.message.contains("--rebase"), "{}", err.message);
+    assert!(sb.record().is_empty(), "no hook ran before the check");
+
+    let landed = sb.land(&path, true, false).unwrap();
+    assert!(landed.rebased);
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), landed.after);
+    assert_eq!(
+        sb.git(&sb.root, &["rev-list", "--merges", "--count", "main"]),
+        "0"
+    );
+}
+
+#[test]
+fn a_conflicting_rebase_is_left_for_the_user_and_main_stays() {
+    let sb = Sandbox::new("");
+    let path = sb.created("feat");
+    fs::write(path.join("README"), "feature\n").unwrap();
+    sb.git(&path, &["commit", "-qam", "f"]);
+    fs::write(sb.root.join("README"), "main\n").unwrap();
+    sb.git(&sb.root, &["commit", "-qam", "m"]);
+    let main = sb.git(&sb.root, &["rev-parse", "main"]);
+
+    let err = sb.land(&path, true, false).unwrap_err();
+    assert!(
+        err.message.contains("git rebase --continue"),
+        "{}",
+        err.message
+    );
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), main);
+    // Still mid-rebase, so merging again is refused.
+    assert!(sb.land(&path, true, false).is_err());
+}
+
+#[test]
+fn uncommitted_changes_refuse_the_merge_in_either_worktree() {
+    let sb = Sandbox::new("");
+    let path = sb.created("feat");
+    fs::write(path.join("f"), "1").unwrap();
+    sb.git(&path, &["add", "f"]);
+    sb.git(&path, &["commit", "-q", "-m", "f"]);
+
+    fs::write(path.join("README"), "edited\n").unwrap();
+    let err = sb.land(&path, false, false).unwrap_err();
+    assert!(err.message.contains("uncommitted"), "{}", err.message);
+    sb.git(&path, &["checkout", "README"]);
+
+    fs::write(sb.root.join("README"), "edited\n").unwrap();
+    let err = sb.land(&path, false, false).unwrap_err();
+    assert!(err.message.contains("main's worktree"), "{}", err.message);
+}
+
+#[test]
+fn a_target_checked_out_nowhere_advances_without_touching_the_main_worktree() {
+    let sb = Sandbox::new("");
+    sb.git(&sb.root, &["branch", "dev"]);
+    let plan = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: Some("feat"),
+            base: Some("dev"),
+            start: None,
+        },
+    )
+    .unwrap();
+    let (_, result) = sb.create(&plan, 0);
+    result.unwrap();
+    fs::write(plan.path.join("f"), "1").unwrap();
+    sb.git(&plan.path, &["add", "f"]);
+    sb.git(&plan.path, &["commit", "-q", "-m", "f"]);
+    let tip = sb.git(&plan.path, &["rev-parse", "HEAD"]);
+
+    let landed = sb.land(&plan.path, false, false).unwrap();
+    assert_eq!(landed.target, "dev");
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "dev"]), tip);
+    assert!(!sb.root.join("f").exists());
 }

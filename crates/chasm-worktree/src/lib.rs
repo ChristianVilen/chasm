@@ -16,6 +16,7 @@
 //! - [`snapshot`]: what a removal kept, under `refs/chasm/removed/`, and
 //!   restoring it as a new worktree.
 //! - [`remove`]: the checked removal.
+//! - [`land`]: a worktree's branch merged into its base branch.
 //! - [`merge`]: whether a worktree's commits are in a merged pull request
 //!   or a remote's base branch.
 //!
@@ -34,6 +35,7 @@ pub mod create;
 mod git;
 pub mod hooks;
 pub mod inspect;
+pub mod land;
 pub mod merge;
 pub mod naming;
 pub mod panes;

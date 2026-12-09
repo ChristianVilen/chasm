@@ -68,6 +68,39 @@ pub enum UserWorktree {
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
+    /// Merge a worktree's branch into its base branch by fast-forward,
+    /// after its `.workmux.yaml` `pre_merge` hooks pass; refuses
+    /// uncommitted changes
+    Merge {
+        /// The worktree's directory name, branch or path; the worktree the
+        /// current directory is in by default
+        worktree: Option<String>,
+        /// The branch to merge into; the one the worktree was created from
+        /// by default, else the main branch
+        #[arg(long)]
+        into: Option<String>,
+        /// Rebase the branch onto the target first, as a diverged branch
+        /// needs
+        #[arg(long)]
+        rebase: bool,
+        /// Skip the `pre_merge` hooks
+        #[arg(long)]
+        no_verify: bool,
+        /// Remove the worktree afterwards, keeping a snapshot of it, and
+        /// delete its branch
+        #[arg(long)]
+        remove: bool,
+        /// With --remove, keep the branch
+        #[arg(long, requires = "remove")]
+        keep_branch: bool,
+        /// With --remove, leave processes chasm didn't start running in it
+        #[arg(long, requires = "remove")]
+        allow_processes: bool,
+        /// Any path in the project's repository; the current directory by
+        /// default
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
     /// List the worktrees that could be removed, with why, what holds
     /// them and their size; with --yes, remove the ones nothing holds
     Clean {
@@ -133,6 +166,29 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
                 .transpose()?;
             return clean(paths, project, &include, json, yes, keep_branches);
         }
+        UserWorktree::Merge {
+            worktree,
+            into,
+            rebase,
+            no_verify,
+            remove,
+            keep_branch,
+            allow_processes,
+            project,
+        } => {
+            let request = MergeArgs {
+                worktree,
+                into,
+                rebase,
+                no_verify,
+                project,
+            };
+            return merge(
+                paths,
+                request,
+                remove.then_some((!keep_branch, allow_processes)),
+            );
+        }
         UserWorktree::Restore { snapshot, project } => {
             let project = act::project_id(paths, &project)?;
             let conn = Conn::start(paths);
@@ -155,6 +211,191 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+struct MergeArgs {
+    worktree: Option<String>,
+    into: Option<String>,
+    rebase: bool,
+    no_verify: bool,
+    project: PathBuf,
+}
+
+/// The worktree `name` names, by directory name, branch or path; the one
+/// containing `cwd` without a name.
+fn find_worktree(
+    catalog: &chasm_catalog::Catalog,
+    name: Option<&str>,
+    cwd: &std::path::Path,
+) -> Result<chasm_catalog::Worktree> {
+    let linked = &catalog.worktrees[1..];
+    let found: Vec<&chasm_catalog::Worktree> = match name {
+        None => linked
+            .iter()
+            .filter(|w| cwd.starts_with(&w.path))
+            .max_by_key(|w| w.path.as_os_str().len())
+            .into_iter()
+            .collect(),
+        Some(name) => {
+            let path = std::fs::canonicalize(name).ok();
+            linked
+                .iter()
+                .filter(|w| {
+                    w.path.file_name().is_some_and(|n| n == name)
+                        || w.branch_name() == Some(name)
+                        || path.as_ref() == Some(&w.path)
+                })
+                .collect()
+        }
+    };
+    match found.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => bail!(match name {
+            Some(name) => format!("no worktree {name}"),
+            None => "the current directory is in no worktree; name one".to_owned(),
+        }),
+        _ => bail!("{} is ambiguous; give its path", name.unwrap_or("it")),
+    }
+}
+
+/// `chasm worktree merge`; `remove` is whether to delete the branch and
+/// whether to allow processes, if the worktree goes. `false` if it
+/// stopped.
+fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) -> Result<bool> {
+    let tools = chasm_catalog::Tools::inherit();
+    let cwd = std::fs::canonicalize(".")?;
+    // A worktree given by path may be outside the project's directory.
+    let by_path = args.worktree.as_deref().map(std::path::Path::new);
+    let start = by_path.filter(|p| p.is_dir()).unwrap_or(&args.project);
+    let catalog = chasm_catalog::Catalog::load(&tools, start)?;
+    let worktree = find_worktree(&catalog, args.worktree.as_deref(), &cwd)?;
+    let path = worktree
+        .path
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?
+        .to_owned();
+    // Found before anything merges, so a chasmd that isn't running stops it
+    // while nothing has changed.
+    let removal_project = remove
+        .map(|_| act::project_id(paths, &catalog.project.root))
+        .transpose()?;
+
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut on_line = |line: &str| eprintln!("{line}");
+    let mut ctx = chasm_worktree::StepCtx {
+        tools: &tools,
+        timeout: Duration::from_secs(600),
+        stop: &stop,
+        on_line: &mut on_line,
+        on_spawn: &mut |_| {},
+    };
+    let landed = chasm_worktree::land::land(
+        &catalog.project,
+        &chasm_worktree::land::LandRequest {
+            worktree: &worktree,
+            into: args.into.as_deref(),
+            rebase: args.rebase,
+            no_verify: args.no_verify,
+        },
+        &mut ctx,
+    );
+    let landed = match landed {
+        Ok(landed) => landed,
+        Err(e) => {
+            eprintln!("chasm: not merged: {e}");
+            return Ok(false);
+        }
+    };
+    if landed.before == landed.after {
+        println!("{} is in {} already", landed.branch, landed.target);
+    } else {
+        println!(
+            "merged {} into {}: {} to {}",
+            landed.branch,
+            landed.target,
+            short(&landed.before),
+            short(&landed.after)
+        );
+    }
+    let (Some(project), Some((delete_branch, allow_processes))) = (removal_project, remove) else {
+        return Ok(true);
+    };
+    // This process would otherwise be found working in the worktree.
+    std::env::set_current_dir(&catalog.project.root)?;
+    let worktree = chasm_protocol::WorktreeRef { project, path };
+    let ok = remove_merged(paths, worktree, delete_branch, allow_processes)?;
+    Ok(ok)
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..9).unwrap_or(commit)
+}
+
+/// Removes the merged `worktree` as `chasm worktree remove --yes` does; the
+/// merge it follows has happened, so a failure here is reported as one of
+/// the removal.
+fn remove_merged(
+    paths: &ChannelPaths,
+    worktree: chasm_protocol::WorktreeRef,
+    delete_branch: bool,
+    allow_processes: bool,
+) -> Result<bool> {
+    let conn = Conn::start(paths);
+    let inspection = match fetch(
+        &conn,
+        FetchReq::InspectWorktree {
+            worktree: worktree.clone(),
+        },
+    )? {
+        Some(FetchBody::InspectWorktree { inspection }) => inspection,
+        Some(other) => bail!(crate::unexpected("fetch result", other)),
+        None => return Ok(false),
+    };
+    let Some(token) = inspection.token else {
+        eprintln!("chasm: merged, but not removed; resolve its merge conflicts first");
+        return Ok(false);
+    };
+    let action = Action::RemoveWorktree {
+        worktree,
+        token,
+        delete_branch,
+        policy: chasm_protocol::RemovalPolicy::Manual { allow_processes },
+    };
+    match conn.ack(chasm_client::new_action_id(), action)? {
+        ActResult::Done {
+            created: Some(Created::Removed {
+                snapshot, branch, ..
+            }),
+            ..
+        } => {
+            println!("removed the worktree; restore it with: chasm worktree restore {snapshot}");
+            if let RemovedBranch::NotDeleted { name, reason } = branch {
+                println!("its branch {name} wasn't deleted: {reason}");
+            }
+            Ok(true)
+        }
+        ActResult::Done { .. } => {
+            println!("removed the worktree");
+            Ok(true)
+        }
+        ActResult::Rejected { reason } => {
+            let why = match reason {
+                Rejection::WorktreeChanged { changes, .. } => {
+                    format!("it changed since it was checked: {}", changes.join(", "))
+                }
+                Rejection::WorktreeFailed(f) => f.message,
+                other => format!("{other:?}"),
+            };
+            eprintln!("chasm: merged, but not removed: {why}");
+            if why.contains("processes") && !allow_processes {
+                eprintln!(
+                    "chasm: leave them running with --allow-processes, or merge --remove \
+                     again from outside the worktree"
+                );
+            }
+            Ok(false)
+        }
+    }
 }
 
 const SNAPSHOT_PREFIX: &str = "refs/chasm/removed/";
