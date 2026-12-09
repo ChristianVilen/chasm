@@ -51,7 +51,9 @@ function npHere(p, k) {
 function npOffers(raw) {
   const q = raw.trim();
   if (!q) return [];
-  if (/^[~\/]/.test(q)) {
+  // ~name is another user's home in a shell, not a path here: a search, like any other word
+  if (/^~[^\/]/.test(q)) return [];
+  if (/^(~|\/)/.test(q)) {
     const p = npNorm(q);
     if (p === '~') return [];
     if (p === '/') return npBad('/', "/ can't be a project");
