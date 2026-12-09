@@ -601,6 +601,7 @@ impl Worker {
             wall_ms: crate::now_ms(),
         };
         let Some(table) = read_table() else { return };
+        self.listen.begin_sweep();
         let (mut grouped, claimed) = classify::group(&table, &roots, sample::sid);
         if full {
             self.find_strays(&table, &claimed);
@@ -694,6 +695,7 @@ impl Worker {
         let roots = self.roots(&shared);
         drop(shared);
         let Some(table) = read_table() else { return };
+        self.listen.begin_sweep();
         let (grouped, _) = classify::group(&table, &roots, sample::sid);
         let mut latest = self.latest.take().expect("checked above");
         let before = latest.jobs.len();

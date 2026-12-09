@@ -6,6 +6,7 @@
 //! different processes compare equal, as recorded ones must; they are up to
 //! a second early and only as fine as a tick.
 
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::unix::ffi::OsStrExt;
@@ -91,19 +92,28 @@ fn field<T: std::str::FromStr>(fields: &[String], n: usize) -> Option<T> {
 /// such a process's working directory and environment from its user as
 /// from anyone else, so it counts as root's.
 fn euid(pid: i32) -> Option<u32> {
+    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
-    let path = format!("/proc/{pid}/status");
-    let owner = std::fs::metadata(&path).ok()?.uid();
-    let mine = *OWN_CAPS.get_or_init(|| permitted_caps("/proc/self/status").unwrap_or(0));
-    let caps = permitted_caps(&path)?;
+    let mut file = std::fs::File::open(format!("/proc/{pid}/status")).ok()?;
+    let owner = file.metadata().ok()?.uid();
+    // Root's whatever its capabilities.
+    if owner == 0 {
+        return Some(0);
+    }
+    let mut status = String::new();
+    file.read_to_string(&mut status).ok()?;
+    let mine = *OWN_CAPS.get_or_init(|| {
+        let own = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        permitted_caps(&own).unwrap_or(0)
+    });
+    let caps = permitted_caps(&status)?;
     Some(if caps & !mine != 0 { 0 } else { owner })
 }
 
 static OWN_CAPS: OnceLock<u64> = OnceLock::new();
 
-/// The permitted capabilities in the process status at `path`.
-fn permitted_caps(path: &str) -> Option<u64> {
-    let status = std::fs::read_to_string(path).ok()?;
+/// The permitted capabilities in process `status` text.
+fn permitted_caps(status: &str) -> Option<u64> {
     let caps = status.lines().find_map(|l| l.strip_prefix("CapPrm:"))?;
     u64::from_str_radix(caps.trim(), 16).ok()
 }
@@ -200,17 +210,25 @@ pub fn usage(pid: i32) -> Option<Usage> {
     Some(Usage {
         cpu_ns: ticks_ns(ticks(14, 15)?),
         child_cpu_ns: ticks_ns(ticks(16, 17)?),
-        footprint: resident(pid)?,
+        footprint: resident_bytes(&fields)?,
     })
 }
 
 /// The resident memory of `pid` in bytes, or `None` if it is gone.
 pub fn resident(pid: i32) -> Option<u64> {
-    let statm = std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?;
-    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
-    // SAFETY: no preconditions.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    Some(pages * u64::try_from(page).ok()?)
+    resident_bytes(&stat(pid)?.1)
+}
+
+/// The resident set size in bytes: field 24 of `/proc/<pid>/stat`, in
+/// pages, from the fields [`stat`] returns.
+fn resident_bytes(fields: &[String]) -> Option<u64> {
+    static PAGE: OnceLock<Option<u64>> = OnceLock::new();
+    let page = (*PAGE.get_or_init(|| {
+        // SAFETY: no preconditions.
+        let n = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        u64::try_from(n).ok().filter(|&n| n > 0)
+    }))?;
+    Some(field::<u64>(fields, 24)? * page)
 }
 
 /// How short of memory the host is, from the share of the last ten seconds
@@ -233,9 +251,8 @@ pub fn memory_pressure() -> Option<Pressure> {
     })
 }
 
-/// A `/proc/meminfo` value in bytes.
-fn meminfo(key: &str) -> Option<u64> {
-    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+/// A value of `/proc/meminfo` text, in bytes.
+fn meminfo(info: &str, key: &str) -> Option<u64> {
     let rest = info
         .lines()
         .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?;
@@ -245,13 +262,14 @@ fn meminfo(key: &str) -> Option<u64> {
 
 /// The host's physical memory in bytes.
 pub fn memory_size() -> Option<u64> {
-    meminfo("MemTotal")
+    meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemTotal")
 }
 
 /// The host's memory in use, in bytes: all of it but what is available to
 /// start new work without swapping.
 pub fn memory_used() -> Option<u64> {
-    Some(memory_size()?.saturating_sub(meminfo("MemAvailable")?))
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    Some(meminfo(&info, "MemTotal")?.saturating_sub(meminfo(&info, "MemAvailable")?))
 }
 
 /// The host's online logical CPUs.
@@ -267,16 +285,27 @@ pub const MONOTONIC_CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
 /// `TCP_LISTEN` in the `st` column of `/proc/net/tcp`.
 const TCP_LISTEN: &str = "0A";
 
-/// Reads processes' listening ports.
+/// Reads processes' listening ports. Processes in one network namespace
+/// share its socket tables, which are read once per sweep.
 #[derive(Default)]
-pub struct ListenReader;
+pub struct ListenReader {
+    /// The local listening sockets of each network namespace read since
+    /// the sweep began, keyed by what `/proc/<pid>/ns/net` links to, as
+    /// (socket inode, listener).
+    tables: HashMap<PathBuf, Vec<(u64, Listener)>>,
+}
 
 impl ListenReader {
+    /// Starts a sweep: tables read before may have changed.
+    pub fn begin_sweep(&mut self) {
+        self.tables.clear();
+    }
+
     /// The ports `pid` listens on, in no order and possibly repeated;
     /// `None` if its descriptors can't be read: it is gone or not this
     /// user's.
     pub fn listeners(&mut self, pid: i32) -> Option<Vec<Listener>> {
-        let mut inodes = Vec::new();
+        let mut inodes = HashSet::new();
         for fd in std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?.flatten() {
             let Ok(target) = std::fs::read_link(fd.path()) else {
                 continue;
@@ -287,39 +316,54 @@ impl ListenReader {
                 .and_then(|t| t.strip_suffix(b"]"))
                 .and_then(|t| std::str::from_utf8(t).ok()?.parse::<u64>().ok())
             {
-                inodes.push(inode);
+                inodes.insert(inode);
             }
         }
-        let mut out = Vec::new();
         if inodes.is_empty() {
-            return Some(out);
+            return Some(Vec::new());
         }
-        // The tables of the process's own network namespace.
-        for table in ["tcp", "tcp6"] {
-            let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")) else {
-                continue;
-            };
-            out.extend(
-                text.lines()
-                    .skip(1)
-                    .filter_map(|line| tcp_listener(line, &inodes)),
-            );
-        }
-        Some(out)
+        let owned = |table: &[(u64, Listener)]| {
+            table
+                .iter()
+                .filter(|(inode, _)| inodes.contains(inode))
+                .map(|&(_, l)| l)
+                .collect()
+        };
+        // Without a namespace to key on, the table is read for this process
+        // alone.
+        let Ok(ns) = std::fs::read_link(format!("/proc/{pid}/ns/net")) else {
+            return Some(owned(&net_listeners(pid)));
+        };
+        let table = self.tables.entry(ns).or_insert_with(|| net_listeners(pid));
+        Some(owned(table))
     }
 }
 
-/// The listener a line of `/proc/net/tcp{,6}` describes, if it is one of
-/// `inodes` listening on a loopback or wildcard address.
-fn tcp_listener(line: &str, inodes: &[u64]) -> Option<Listener> {
+/// The local listening sockets in the network namespace of `pid`, as
+/// (socket inode, listener).
+fn net_listeners(pid: i32) -> Vec<(u64, Listener)> {
+    let mut out = Vec::new();
+    for table in ["tcp", "tcp6"] {
+        let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/net/{table}")) else {
+            continue;
+        };
+        out.extend(text.lines().skip(1).filter_map(tcp_listener));
+    }
+    out
+}
+
+/// The socket inode and listener a line of `/proc/net/tcp{,6}` describes,
+/// if it is listening on a loopback or wildcard address.
+fn tcp_listener(line: &str) -> Option<(u64, Listener)> {
     let cols: Vec<&str> = line.split_whitespace().collect();
-    if *cols.get(3)? != TCP_LISTEN || !inodes.contains(&cols.get(9)?.parse().ok()?) {
+    if *cols.get(3)? != TCP_LISTEN {
         return None;
     }
+    let inode = cols.get(9)?.parse().ok()?;
     let (addr, port) = cols.get(1)?.split_once(':')?;
     let port = u16::from_str_radix(port, 16).ok()?;
     let addr = hex_addr(addr)?;
-    (port != 0 && local(addr)).then_some(Listener { port, addr })
+    (port != 0 && local(addr)).then_some((inode, Listener { port, addr }))
 }
 
 /// An address as `/proc/net/tcp{,6}` prints it: its bytes in 32-bit words,

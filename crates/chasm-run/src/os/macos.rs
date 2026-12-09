@@ -449,6 +449,10 @@ pub struct ListenReader {
 }
 
 impl ListenReader {
+    /// Starts a sweep. Each process's sockets are read afresh, so nothing
+    /// carries over.
+    pub fn begin_sweep(&mut self) {}
+
     /// The ports `pid` listens on, in no order and possibly repeated;
     /// `None` if its descriptors can't be read: it is gone or not this
     /// user's.

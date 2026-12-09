@@ -26,6 +26,12 @@ pub(crate) fn local(addr: IpAddr) -> bool {
 pub struct ListenReader(crate::os::ListenReader);
 
 impl ListenReader {
+    /// Starts a sweep over the processes: what was shared between reads of
+    /// earlier ones (a network namespace's socket tables) is read afresh.
+    pub fn begin_sweep(&mut self) {
+        self.0.begin_sweep();
+    }
+
     /// The ports `pid` listens on, each once, in order; `None` if its
     /// descriptors can't be read: it is gone or not this user's.
     pub fn listeners(&mut self, pid: i32) -> Option<Vec<Listener>> {
