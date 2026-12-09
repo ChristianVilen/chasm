@@ -1944,41 +1944,43 @@ impl ChatView {
         let changed =
             changed.filter(|at| !cx.reduce_motion() && at.elapsed() < style::motion::GLYPH);
         let slot = div().flex_none().relative().size(style::icon::I12);
-        let layer = |glyph: AnyElement| {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(glyph)
+        // Spinners are drawn by the view's spinner layer, so they fade
+        // only through an ink frame, not a div's opacity.
+        let layer = |glyph: AnyElement, opacity: f32| {
+            div().absolute().inset_0().child(crate::icons::ink_frame(
+                opacity,
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(glyph),
+            ))
         };
         let spinner = || ui::spinner(style::icon::I10, style::run());
         let Some(at) = changed else {
             let glyph = if running { Some(spinner()) } else { outcome };
-            return slot.children(glyph.map(layer)).into_any_element();
+            return slot
+                .children(glyph.map(|g| layer(g, 1.)))
+                .into_any_element();
         };
-        let fade = move |el: Div, rising: bool| {
-            let t = ui::ease_out(at.elapsed().as_secs_f32() / style::motion::GLYPH.as_secs_f32());
-            el.opacity(if rising { t } else { 1. - t })
-        };
-        let animate = |glyph: AnyElement, rising: bool| {
-            layer(glyph)
-                .with_animation(
-                    ElementId::Name(format!("glyph-{id}-{running}-{rising}").into()),
-                    gpui::Animation::new(style::motion::GLYPH),
-                    move |el, _| fade(el, rising),
-                )
-                .into_any_element()
-        };
+        let t = ui::ease_out(at.elapsed().as_secs_f32() / style::motion::GLYPH.as_secs_f32());
         let layers = if running {
-            vec![animate(spinner(), true)]
+            vec![layer(spinner(), t)]
         } else {
-            let mut layers = vec![animate(spinner(), false)];
-            layers.extend(outcome.map(|o| animate(o, true)));
+            let mut layers = vec![layer(spinner(), 1. - t)];
+            layers.extend(outcome.map(|o| layer(o, t)));
             layers
         };
-        slot.children(layers).into_any_element()
+        // The animation only asks for frames: each draws the fade as far
+        // along as the clock is.
+        slot.children(layers)
+            .with_animation(
+                ElementId::Name(format!("glyph-{id}-{running}").into()),
+                gpui::Animation::new(style::motion::GLYPH),
+                |el, _| el,
+            )
+            .into_any_element()
     }
 
     /// Several tool calls as one sentence; open, the calls follow as rows.
