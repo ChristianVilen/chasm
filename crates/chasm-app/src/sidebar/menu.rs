@@ -1187,7 +1187,7 @@ pub(crate) mod tests {
             [
                 "New agent (~/notes)",
                 "New shell (~/notes)",
-                "Focus on this project (⌃F F)",
+                "Focus on this project",
                 "-Close project (nothing to close)",
             ]
         );
@@ -1197,7 +1197,7 @@ pub(crate) mod tests {
                 "New agent (~)",
                 "New shell (~)",
                 "-Folder · no worktrees (Chasm never sets up git in Home)",
-                "Focus on this project (⌃F F)",
+                "Focus on this project",
                 "-Close project (nothing to close)",
             ]
         );
