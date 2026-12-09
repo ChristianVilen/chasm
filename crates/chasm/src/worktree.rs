@@ -69,8 +69,10 @@ pub enum UserWorktree {
         project: PathBuf,
     },
     /// Merge a worktree's branch into its base branch by fast-forward,
-    /// after its `.workmux.yaml` `pre_merge` hooks pass; refuses
-    /// uncommitted changes
+    /// after its `.workmux.yaml` `pre_merge` hooks pass, then remove the
+    /// worktree, keeping a snapshot of it for 30 days, and delete its
+    /// branch; refuses uncommitted changes. Run from inside the worktree,
+    /// the removal stops the agent running it
     Merge {
         /// The worktree's directory name, branch or path; the worktree the
         /// current directory is in by default
@@ -86,15 +88,15 @@ pub enum UserWorktree {
         /// Skip the `pre_merge` hooks
         #[arg(long)]
         no_verify: bool,
-        /// Remove the worktree afterwards, keeping a snapshot of it, and
-        /// delete its branch
+        /// Keep the worktree, and its agents and terminals, after merging
         #[arg(long)]
-        remove: bool,
-        /// With --remove, keep the branch
-        #[arg(long, requires = "remove")]
+        keep: bool,
+        /// Keep the branch when the worktree is removed
+        #[arg(long, conflicts_with = "keep")]
         keep_branch: bool,
-        /// With --remove, leave processes chasm didn't start running in it
-        #[arg(long, requires = "remove")]
+        /// Leave processes chasm didn't start running in the worktree when it
+        /// is removed
+        #[arg(long, conflicts_with = "keep")]
         allow_processes: bool,
         /// Any path in the project's repository; the current directory by
         /// default
@@ -171,7 +173,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             into,
             rebase,
             no_verify,
-            remove,
+            keep,
             keep_branch,
             allow_processes,
             project,
@@ -186,7 +188,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             return merge(
                 paths,
                 request,
-                remove.then_some((!keep_branch, allow_processes)),
+                (!keep).then_some((!keep_branch, allow_processes)),
             );
         }
         UserWorktree::Restore { snapshot, project } => {
@@ -361,6 +363,9 @@ fn remove_merged(
         delete_branch,
         policy: chasm_protocol::RemovalPolicy::Manual { allow_processes },
     };
+    // From inside the worktree, the removal stops this process's agent
+    // before it can print how it went; chasmd finishes it regardless.
+    println!("removing the worktree, which stops its agents and closes its terminals");
     match conn.ack(chasm_client::new_action_id(), action)? {
         ActResult::Done {
             created: Some(Created::Removed {
@@ -389,8 +394,8 @@ fn remove_merged(
             eprintln!("chasm: merged, but not removed: {why}");
             if why.contains("processes") && !allow_processes {
                 eprintln!(
-                    "chasm: leave them running with --allow-processes, or merge --remove \
-                     again from outside the worktree"
+                    "chasm: leave them running with --allow-processes, or remove the \
+                     worktree again from outside it"
                 );
             }
             Ok(false)

@@ -1094,14 +1094,9 @@ fn new(
     }
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
-    // With --json --wait the digest is the only output.
+    // With --json the digest, or the sent result, is the only output.
     if !json {
         println!("started {}", agent.address);
-    } else if !wait.wait {
-        println!(
-            "{}",
-            serde_json::json!({ "agent": agent.address, "session": session })
-        );
     }
     let code = send(ctx, &agent, text, SendMode::Queue, wait, json)?;
     Ok(code)
@@ -1179,14 +1174,9 @@ fn new_worktree(
     };
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
-    // With --json --wait the digest is the only output.
+    // With --json the digest, or the sent result, is the only output.
     if !json {
         println!("started {}", agent.address);
-    } else if !wait.wait {
-        println!(
-            "{}",
-            serde_json::json!({ "agent": agent.address, "session": session })
-        );
     }
     // The prompt may have been delivered, and its turn run, before the
     // watch starts: it reads the timeline from the start.

@@ -73,21 +73,34 @@ chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' -
 - The diff stat shows files the agent shouldn't have touched. A stale base
   shows only once the branch is rebased onto the base, which the worker's
   merge steps do (`chasm skill merge`).
-- `--worktree` takes the worktree's directory, not its handle.
+- `--worktree` takes the worktree's directory, not its handle; run
+  `git worktree list` to see it.
 - `terminal create --wait` runs the command in a tab of that worktree, prints
   its output and exits with its exit code: 0 passed; another number, the
   command's own; 124 if `--timeout` ran out and left it running; 125 if Chasm
   couldn't tell how it ended. Use the project's own check command in place of
   `just check`.
-- Merge one branch at a time. Tell the worker, in plain text, to merge its
-  own branch:
+- Merge one branch at a time, and choose the ending when you hand out the
+  merge. Tell the worker in plain text to run `chasm skill merge` and follow
+  it, and say which ending:
 
   ```sh
-  chasm agent send phase-1 --wait "Review passed. Run Chasm skill merge and follow what it prints."
+  chasm agent send phase-1 --wait "Review passed. Run Chasm skill merge and follow what it prints: throwaway work, so plain Chasm worktree merge."
+  chasm agent send fixes --wait "Review passed. Run Chasm skill merge and follow what it prints: a standing worktree, so Chasm worktree merge --keep."
   ```
 
-  Once it reports done, the next one rebases on the new base.
-- After a merge, remove the worktree from outside it, which you are:
+  - Plain `chasm worktree merge` suits throwaway work: it merges, then chasmd
+    removes the worktree (keeping a snapshot for 30 days and deleting the
+    branch) and stops the worker, which can't report afterwards. The agent
+    shows as settled, and `chasm agent read` or `wait` on its address then
+    fails with `no agent`. Confirm it with `git log <base> --stat -3` or
+    `git branch`.
+  - `--keep` suits standing worktrees, such as one for small fixes: the
+    worker merges and reports, and the worktree stays for its next task.
+
+  Once one is merged, the next one rebases on the new base.
+- Remove a kept worktree yourself when it is done, from outside it, as you
+  would one whose worker didn't merge:
 
   ```sh
   chasm agent remove phase-1 --delete-branch
@@ -97,7 +110,7 @@ chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' -
   worktree, keeping a snapshot of the work for 30 days. It stops and lists
   what it found (also ignored files such as build output) until you have
   looked and pass `--yes`; processes Chasm didn't start need
-  `--allow-processes`. Never ask a worker to remove its own worktree.
+  `--allow-processes`.
 
 ## Rules
 
