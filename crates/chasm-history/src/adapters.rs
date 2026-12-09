@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 
 use serde_json::Value;
 
+use chasm_model::{ContextCommand, Notice, ResetCause};
+
 use crate::{Harness, Parsed, Resume, Role, SessionRef, Source, ToolKind, home};
 
 /// What an adapter carries from one line of a file to the next, kept with
@@ -633,6 +635,9 @@ impl Adapter for Claude {
             cwd: Option<Cow<'a, str>>,
             #[serde(borrow)]
             timestamp: Option<Cow<'a, str>>,
+            #[serde(borrow)]
+            subtype: Option<Cow<'a, str>>,
+            compact_metadata: Option<CompactMetadata>,
             message: Option<Message>,
             ai_title: Option<String>,
             custom_title: Option<String>,
@@ -642,6 +647,12 @@ impl Adapter for Claude {
         struct Message {
             id: Option<String>,
             content: Option<Content>,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CompactMetadata {
+            pre_tokens: Option<u64>,
+            post_tokens: Option<u64>,
         }
         let Ok(l) = serde_json::from_slice::<Line>(line) else {
             return;
@@ -683,7 +694,28 @@ impl Adapter for Claude {
                     (!CLAUDE_GENERATED.iter().any(|p| trimmed.starts_with(p)))
                         .then_some(Cow::Borrowed(t))
                 });
-                out.push(Role::User, at, &text);
+                // A context command is told by its notice: a clear by its
+                // own, a compaction by its boundary.
+                match Harness::Claude.context_command(&text) {
+                    Some(ContextCommand::Clear) => out.push_notice(
+                        at,
+                        &Notice::ContextReset {
+                            cause: ResetCause::Clear,
+                        },
+                    ),
+                    Some(ContextCommand::Compact) => out.saw(at),
+                    None => out.push(Role::User, at, &text),
+                }
+            }
+            Some("system") if l.subtype.as_deref() == Some("compact_boundary") => {
+                let meta = l.compact_metadata;
+                out.push_notice(
+                    at,
+                    &Notice::Compacted {
+                        pre_tokens: meta.as_ref().and_then(|m| m.pre_tokens),
+                        post_tokens: meta.as_ref().and_then(|m| m.post_tokens),
+                    },
+                );
             }
             Some("assistant") if !l.is_sidechain => {
                 out.saw(at);

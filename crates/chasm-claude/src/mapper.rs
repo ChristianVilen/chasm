@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
-    AlwaysOffer, CanonicalEvent, Delta, Item, ItemBody, ItemId, ItemKind, ItemStatus, Notice,
-    PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request, RequestId, Resolution,
-    RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, TaskId, TaskKind,
-    TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    AlwaysOffer, CanonicalEvent, Delta, Harness, Item, ItemBody, ItemId, ItemKind, ItemStatus,
+    Notice, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request, RequestId,
+    ResetCause, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile,
+    SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
+    UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -104,6 +105,9 @@ pub struct Mapper {
     /// What the turn's failed Stop hooks wrote, for the notification that
     /// tells of them.
     hook_errors: Vec<String>,
+    /// The turn in which the context was last compacted or reset: the
+    /// echo of a context command there is told by its notice.
+    context_turn: Option<TurnId>,
 }
 
 #[derive(Debug, Default)]
@@ -216,6 +220,7 @@ impl Mapper {
             skill_calls: HashSet::new(),
             skill_loaded: VecDeque::new(),
             hook_errors: Vec::new(),
+            context_turn: None,
         }
     }
 
@@ -327,6 +332,20 @@ impl Mapper {
                 }
                 true
             }
+            // The conversation was dropped for a new one, which Claude
+            // reports under a new session ID from the next frame on.
+            "conversation_reset" => {
+                let cause = match frame["trigger"].as_str() {
+                    Some("clear") => ResetCause::Clear,
+                    Some("plan_mode_exit") => ResetCause::PlanExit,
+                    Some("fresh_session") => ResetCause::FreshSession,
+                    Some("onboarding") => ResetCause::Onboarding,
+                    _ => ResetCause::Other,
+                };
+                self.context_turn = self.turn;
+                out.push(CanonicalEvent::ContextReset { cause });
+                true
+            }
             // A running tool's heartbeat.
             "tool_progress" | "keep_alive" => true,
             _ => false,
@@ -353,13 +372,24 @@ impl Mapper {
                 }
             }
             // Sent when the permission mode changes, as approving a plan
-            // does.
+            // does, and as a compaction starts and ends.
             "status" => {
                 if let Some(mode) = frame["permissionMode"].as_str() {
                     self.set_mode(mode, out);
                 }
+                if frame["status"] == "compacting" {
+                    self.context_turn = self.turn;
+                    out.push(CanonicalEvent::Compacting {});
+                }
+                // A success is told by the boundary that follows it.
+                if frame["compact_result"] == "failed" {
+                    out.push(CanonicalEvent::CompactFailed {
+                        message: text(&frame["compact_error"]),
+                    });
+                }
             }
             "compact_boundary" => {
+                self.context_turn = self.turn;
                 let meta = &frame["compact_metadata"];
                 out.push(CanonicalEvent::Compacted {
                     pre_tokens: meta["pre_tokens"].as_u64(),
@@ -635,10 +665,18 @@ impl Mapper {
         if self.prompts.insert(uuid.to_owned()) && self.turn.is_none() {
             self.start_prompt_turn(uuid, out);
         }
+        let text = command_prompt(text).unwrap_or_else(|| text.to_owned());
+        // A context command's notice tells all it did.
+        if self.turn.is_some()
+            && self.context_turn == self.turn
+            && Harness::Claude.context_command(&text).is_some()
+        {
+            return true;
+        }
         let id = ItemId::user(uuid);
         let body = ItemBody::UserMessage {
             attachments: Vec::new(),
-            text: command_prompt(text).unwrap_or_else(|| text.to_owned()),
+            text,
             action: None,
             source: None,
         };

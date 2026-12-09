@@ -37,6 +37,9 @@ pub enum Role {
     /// A tool the assistant called: its text is a [`ToolCall`] as JSON.
     /// Never searched.
     Tool,
+    /// A change to the agent's context, a compaction or a reset: its text
+    /// is a [`Notice`](chasm_model::Notice) as JSON. Never searched.
+    Notice,
 }
 
 impl Role {
@@ -45,6 +48,7 @@ impl Role {
             Self::User => 0,
             Self::Assistant => 1,
             Self::Tool => 2,
+            Self::Notice => 3,
         }
     }
 
@@ -52,6 +56,7 @@ impl Role {
         match n {
             0 => Self::User,
             2 => Self::Tool,
+            3 => Self::Notice,
             _ => Self::Assistant,
         }
     }
@@ -95,7 +100,8 @@ pub fn bounded(v: &serde_json::Value) -> serde_json::Value {
 /// attached file, isn't.
 pub const MAX_TEXT: usize = 32 * 1024;
 
-/// One user prompt or assistant reply, as plain text, or a tool call.
+/// One user prompt or assistant reply, as plain text, a tool call or a
+/// context notice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Item {
     pub role: Role,
@@ -142,6 +148,15 @@ impl Parsed {
             role: Role::Tool,
             at_ms,
             text: serde_json::to_string(&call).expect("a call encodes"),
+        });
+    }
+
+    fn push_notice(&mut self, at_ms: Option<i64>, notice: &chasm_model::Notice) {
+        self.saw(at_ms);
+        self.items.push(Item {
+            role: Role::Notice,
+            at_ms,
+            text: serde_json::to_string(notice).expect("a notice encodes"),
         });
     }
 

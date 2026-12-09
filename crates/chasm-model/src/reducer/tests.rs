@@ -422,6 +422,100 @@ fn compaction_adds_a_notice_and_keeps_earlier_items() {
 }
 
 #[test]
+fn a_compaction_is_one_notice_from_its_start_to_its_end() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let started = f.ev(CanonicalEvent::Compacting {});
+    let [ItemChange::Upsert { item, .. }] = started.as_slice() else {
+        panic!("expected one notice: {started:?}");
+    };
+    let id = item.id.clone();
+    assert_eq!(item.status, ItemStatus::Streaming);
+    assert_eq!(item.turn, Some(turn(1, 1)));
+    // Reported again while it runs, it is the same compaction.
+    assert!(f.ev(CanonicalEvent::Compacting {}).is_empty());
+    f.ev(CanonicalEvent::Compacted {
+        pre_tokens: Some(150_000),
+        post_tokens: Some(12_000),
+    });
+    let item = f.view.get(&id);
+    assert_eq!(item.status, ItemStatus::Complete);
+    assert_eq!(
+        notices(&f.view),
+        [Notice::Compacted {
+            pre_tokens: Some(150_000),
+            post_tokens: Some(12_000),
+        }]
+    );
+    // A failure replaces the one under way the same way.
+    f.ev(CanonicalEvent::Compacting {});
+    f.ev(CanonicalEvent::CompactFailed {
+        message: Some("Not enough messages to compact.".into()),
+    });
+    assert_eq!(
+        notices(&f.view)[1],
+        Notice::CompactFailed {
+            message: Some("Not enough messages to compact.".into()),
+        }
+    );
+    assert_eq!(
+        f.live().context.clone().unwrap_or_default().tokens,
+        Some(12_000)
+    );
+}
+
+#[test]
+fn a_compaction_its_turn_cuts_short_is_interrupted() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(CanonicalEvent::Compacting {});
+    f.ev(turn_ended(1, 1, TurnOutcome::Interrupted {}));
+    let compaction = f.view.in_order().into_iter().find(|i| {
+        matches!(
+            i.body,
+            ItemBody::Notice {
+                notice: Notice::Compacting {}
+            }
+        )
+    });
+    assert_eq!(compaction.unwrap().status, ItemStatus::Interrupted);
+}
+
+#[test]
+fn a_context_reset_is_a_notice_and_forgets_the_contexts_size() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(CanonicalEvent::Context {
+        model: Some("opus".into()),
+        tokens: Some(120_000),
+        window: Some(200_000),
+    });
+    f.ev(CanonicalEvent::ContextSplit {
+        tokens: 120_000,
+        system: 12_000,
+        window: None,
+        compacts_at: Some(167_000),
+    });
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(CanonicalEvent::ContextReset {
+        cause: crate::ResetCause::Clear,
+    });
+    assert_eq!(
+        notices(&f.view),
+        [Notice::ContextReset {
+            cause: crate::ResetCause::Clear
+        }]
+    );
+    let c = f.live().context.clone().unwrap();
+    assert_eq!(
+        (c.tokens, c.system, c.window, c.compacts_at),
+        (None, None, Some(200_000), Some(167_000))
+    );
+}
+
+#[test]
 fn context_follows_calls_compactions_and_the_model() {
     let mut f = Fold::new();
     f.ev(run_started(1));

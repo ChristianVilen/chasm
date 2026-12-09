@@ -34,8 +34,8 @@
 {"at":"out:27039","event":{"Usage":{"usage":{"cache_creation_tokens":20618,"cache_read_tokens":20360,"context_window":1000000,"cost_usd":0.0044676,"input_tokens":4,"output_tokens":280}}}}
 {"at":"out:27039","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"out:30216","event":{"TurnStarted":{"cause":{"Prompt":{"message":"bf5a4279-06e1-4d13-bb53-b89b351cdea8"}},"turn":{"n":2,"run":1}}}}
+{"at":"out:30415","event":{"Compacting":{}}}
 {"at":"out:32773","event":{"Compacted":{"post_tokens":3897,"pre_tokens":20680}}}
-{"at":"out:37269","event":{"ItemCompleted":{"item":{"at_ms":37269,"body":{"UserMessage":{"text":"/compact"}},"id":"user:bf5a4279-06e1-4d13-bb53-b89b351cdea8","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:37639","event":{"Context":{"window":1000000}}}
 {"at":"out:37639","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
 {"at":"out:40207","event":{"TurnStarted":{"cause":{"Prompt":{"message":"4e18449b-12fe-448d-820e-fbcfedad8d88"}},"turn":{"n":3,"run":1}}}}

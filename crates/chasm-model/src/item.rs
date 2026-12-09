@@ -285,14 +285,57 @@ pub enum TodoStatus {
     Completed,
 }
 
+/// What made the agent drop its conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ResetCause {
+    /// The user's command: Claude Code's `/clear`, `/reset` or `/new`.
+    Clear,
+    /// Leaving plan mode with the option to clear the context.
+    PlanExit,
+    /// A fresh session started to carry out an approved plan.
+    FreshSession,
+    /// Onboarding run again in the session.
+    Onboarding,
+    /// The agent didn't say, or said something chasm doesn't know.
+    Other,
+}
+
+impl Notice {
+    /// Whether it tells of the agent's context itself being compacted or
+    /// dropped: a context command's whole outcome.
+    pub fn is_context(&self) -> bool {
+        matches!(
+            self,
+            Self::Compacting {}
+                | Self::Compacted { .. }
+                | Self::CompactFailed { .. }
+                | Self::ContextReset { .. }
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Notice {
+    /// The agent is compacting its context. The item streams until the
+    /// compaction ends, when it becomes [`Notice::Compacted`] or
+    /// [`Notice::CompactFailed`]; one its turn or run cut short is
+    /// interrupted.
+    Compacting {},
     /// The agent compacted its context; token counts before and after.
     Compacted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pre_tokens: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         post_tokens: Option<u64>,
+    },
+    /// The agent couldn't compact its context, for the reason it gave.
+    CompactFailed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// The agent dropped the conversation above and started a new one.
+    ContextReset {
+        cause: ResetCause,
     },
     /// The user interrupted the turn.
     Interrupted {},

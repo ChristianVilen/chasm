@@ -481,6 +481,36 @@ impl State {
                     pre_tokens,
                     post_tokens,
                 };
+                self.end_compaction(ev, notice, &mut out);
+            }
+            CanonicalEvent::Compacting {} => {
+                let id = ItemId::at(AtKind::Notice, &ev.pos);
+                if !self.is_known(&id) && self.compaction().is_none() {
+                    let item = Item {
+                        id,
+                        scope: ScopeId::Main {},
+                        parent: None,
+                        turn: self.current_turn(),
+                        status: ItemStatus::Streaming,
+                        at_ms: ev.at_ms,
+                        body: ItemBody::Notice {
+                            notice: Notice::Compacting {},
+                        },
+                    };
+                    self.open_item(item, &mut out);
+                }
+            }
+            CanonicalEvent::CompactFailed { message } => {
+                self.end_compaction(ev, Notice::CompactFailed { message }, &mut out);
+            }
+            CanonicalEvent::ContextReset { cause } => {
+                // The new conversation's size is unknown until it is
+                // measured; the window and where it compacts stand.
+                if let Some(context) = &mut self.live.context {
+                    context.tokens = None;
+                    context.system = None;
+                }
+                let notice = Notice::ContextReset { cause };
                 self.notice(ev, notice, self.current_turn(), &mut out);
             }
             CanonicalEvent::Noted { notice } => {
@@ -1035,6 +1065,32 @@ impl State {
         out: &mut Vec<ItemChange>,
     ) {
         self.notice_as(AtKind::Notice, ev, notice, turn, out);
+    }
+
+    /// Where the compaction under way is in [`Self::open`].
+    fn compaction(&self) -> Option<usize> {
+        self.open.iter().position(|o| {
+            matches!(
+                o.item.body,
+                ItemBody::Notice {
+                    notice: Notice::Compacting {}
+                }
+            )
+        })
+    }
+
+    /// Ends the compaction under way as `notice`, in its place; one that
+    /// wasn't reported starting is a notice of its own here.
+    fn end_compaction(&mut self, ev: &Evidence, notice: Notice, out: &mut Vec<ItemChange>) {
+        match self.compaction() {
+            Some(ix) => {
+                let item = &mut self.open[ix].item;
+                item.body = ItemBody::Notice { notice };
+                item.status = ItemStatus::Complete;
+                self.close(ix, out);
+            }
+            None => self.notice(ev, notice, self.current_turn(), out),
+        }
     }
 
     fn notice_as(

@@ -121,6 +121,26 @@ impl Harness {
             },
         }
     }
+
+    /// The context command a prompt is, when it is one alone with no
+    /// arguments: its whole outcome is a notice, not a turn's work.
+    pub fn context_command(self, prompt: &str) -> Option<ContextCommand> {
+        match (self, prompt.trim()) {
+            (Self::Claude, "/clear" | "/reset" | "/new") => Some(ContextCommand::Clear),
+            (Self::Claude, "/compact") => Some(ContextCommand::Compact),
+            _ => None,
+        }
+    }
+}
+
+/// A command that acts on the agent's context rather than asking it
+/// anything ([`Harness::context_command`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextCommand {
+    /// Drops the conversation for a new, empty one.
+    Clear,
+    /// Replaces the conversation with a summary of it.
+    Compact,
 }
 
 /// What a harness supports beyond sending prompts, answering approvals and

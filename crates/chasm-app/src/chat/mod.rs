@@ -38,6 +38,7 @@ mod quote;
 mod recall;
 mod reveal;
 mod rows;
+pub(crate) use rows::context_row;
 mod settings;
 mod setup;
 mod skill;
@@ -951,7 +952,19 @@ impl ChatView {
             .into_iter()
             .cloned()
             .collect();
-        let status = model::status(&live.state, sent.first().map(|p| p.sent_ms));
+        let mut status = model::status(&live.state, sent.first().map(|p| p.sent_ms));
+        // A context command shows as the notice it gives, not as a prompt,
+        // and its turn as that notice alone.
+        let harness = self.harness();
+        let sent: Vec<Pending> = (sent.into_iter())
+            .filter(|p| harness.context_command(&p.text).is_none())
+            .collect();
+        let quiet = (live.state.last_turn)
+            .zip(self.view(self.hub.read(cx), &ScopeId::Main {}))
+            .is_some_and(|(turn, view)| model::context_only(view, turn));
+        if quiet && sent.is_empty() {
+            status = None;
+        }
         let prompts = sent
             .iter()
             .map(|p| {

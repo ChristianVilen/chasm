@@ -1486,3 +1486,117 @@ fn a_skill_s_instructions_go_under_the_call_that_loaded_it() {
         .collect();
     assert_eq!(kinds, [ToolKind::Skill; 3]);
 }
+
+fn lifecycle(uuid: &str) -> Value {
+    json!({"type": "command_lifecycle", "command_uuid": uuid, "state": "started",
+        "session_id": SESSION})
+}
+
+fn command_echo(uuid: &str, session: &str, name: &str) -> Value {
+    let text = format!(
+        "<command-name>/{name}</command-name>\n            \
+         <command-message>{name}</command-message>\n            <command-args></command-args>"
+    );
+    json!({"type": "user", "isReplay": true, "uuid": uuid, "session_id": session,
+        "parent_tool_use_id": null, "message": {"role": "user", "content": text}})
+}
+
+fn in_session(mut frame: Value, session: &str) -> Value {
+    frame["session_id"] = json!(session);
+    frame
+}
+
+/// The user messages, context notices' events and session changes of
+/// `events`, in order.
+fn context_story(events: &[CanonicalEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::ItemCompleted { item } => match &item.body {
+                ItemBody::UserMessage { text, .. } => Some(format!("prompt {text}")),
+                _ => None,
+            },
+            CanonicalEvent::RunStarted {
+                provider_session: Some(s),
+                ..
+            } => Some(format!("session {s}")),
+            CanonicalEvent::ContextReset { cause } => Some(format!("reset {cause:?}")),
+            CanonicalEvent::Compacting {} => Some("compacting".into()),
+            CanonicalEvent::Compacted { .. } => Some("compacted".into()),
+            CanonicalEvent::CompactFailed { message } => Some(format!("failed {message:?}")),
+            CanonicalEvent::TurnEnded { .. } => Some("end".into()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_clear_is_a_reset_under_a_new_session_and_shows_no_prompt() {
+    let next = "76db6799-314f-4206-bd6e-fdafb228a6c0";
+    let events = decode(&[
+        init("claude-opus-5-5"),
+        lifecycle("u1"),
+        json!({"type": "conversation_reset", "new_conversation_id": "c2", "uuid": "c2",
+            "trigger": "clear", "user_message_uuid": "u1", "session_id": SESSION}),
+        json!({"type": "system", "subtype": "hook_started", "hook_name": "SessionStart:clear",
+            "session_id": next}),
+        json!({"type": "system", "subtype": "init", "session_id": next,
+            "model": "claude-opus-5-5"}),
+        command_echo("u1", next, "clear"),
+        json!({"type": "result", "subtype": "success", "is_error": false, "num_turns": 0,
+            "total_cost_usd": 0, "usage": {}, "local_command": "clear", "session_id": next}),
+        in_session(lifecycle("u2"), next),
+        in_session(prompt("u2", "Start over"), next),
+    ]);
+    assert_eq!(
+        context_story(&events),
+        [
+            format!("session {SESSION}"),
+            "reset Clear".into(),
+            format!("session {next}"),
+            "end".into(),
+            "prompt Start over".into(),
+        ]
+    );
+}
+
+#[test]
+fn a_compact_command_shows_its_compaction_alone_and_a_failure_says_why() {
+    let status = |fields: Value| {
+        let mut frame = json!({"type": "system", "subtype": "status", "session_id": SESSION});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        frame
+    };
+    let events = decode(&[
+        init("claude-opus-5-5"),
+        lifecycle("u1"),
+        status(json!({"status": "compacting"})),
+        status(json!({"status": null, "compact_result": "failed",
+            "compact_error": "Not enough messages to compact."})),
+        command_echo("u1", SESSION, "compact"),
+        result(0.0, 0),
+        // Compacting on its own in a prompt's turn keeps the prompt.
+        lifecycle("u2"),
+        prompt("u2", "go on"),
+        status(json!({"status": "compacting"})),
+        json!({"type": "system", "subtype": "compact_boundary", "session_id": SESSION,
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 9, "post_tokens": 3}}),
+        result(0.0, 0),
+    ]);
+    assert_eq!(
+        context_story(&events),
+        [
+            format!("session {SESSION}"),
+            "compacting".into(),
+            "failed Some(\"Not enough messages to compact.\")".into(),
+            "end".into(),
+            "prompt go on".into(),
+            "compacting".into(),
+            "compacted".into(),
+            "end".into(),
+        ]
+    );
+}

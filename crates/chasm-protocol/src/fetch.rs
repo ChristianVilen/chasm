@@ -1118,8 +1118,9 @@ pub struct HistoryCursor {
     pub id: i64,
 }
 
-/// One indexed prompt, reply or tool call of a past session.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One indexed prompt, reply, tool call or context notice of a past
+/// session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistoryMessage {
     /// Its place in the session: later messages have greater IDs.
     pub id: i64,
@@ -1133,6 +1134,10 @@ pub struct HistoryMessage {
     /// A tool the assistant called, in place of text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<HistoryTool>,
+    /// A change to the agent's context, a compaction or a reset, in place
+    /// of text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<chasm_model::Notice>,
 }
 
 /// A tool call of a past session, as indexed: its input holds only the

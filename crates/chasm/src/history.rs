@@ -316,8 +316,8 @@ fn show(
                 prompt: Some(m),
                 replies: Vec::new(),
             }),
-            // `messages` holds no tool calls.
-            (Role::Tool, _) => {}
+            // `messages` holds only prompts and replies.
+            (Role::Tool | Role::Notice, _) => {}
         }
     }
     let total = turns.len();

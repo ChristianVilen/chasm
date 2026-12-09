@@ -176,8 +176,8 @@ impl Preview {
     }
 }
 
-/// The lines `messages` show: each prompt and reply, and each run of tool
-/// calls between them.
+/// The lines `messages` show: each prompt, reply and context notice, and
+/// each run of tool calls between them.
 fn shown(messages: &[HistoryMessage]) -> Vec<Shown> {
     let mut rows = Vec::new();
     let mut at = 0;
@@ -1796,6 +1796,17 @@ impl HistoryBrowser {
             Shown::Message(at) => at,
         };
         let m = preview.messages[at].clone();
+        if let Some(notice) = &m.notice {
+            let select = Select {
+                state: preview.selection.clone(),
+                key: (m.id as usize, 0),
+                color,
+                registry: None,
+            };
+            let row =
+                crate::chat::context_row(notice, chasm_model::ItemStatus::Complete, m.at_ms, select);
+            return column(div().py(style::r(8.)).child(row)).into_any_element();
+        }
         let body = if m.user {
             let open = preview.open.contains(&m.id);
             let folded = folded_prompt(&m.text);
@@ -2139,6 +2150,7 @@ mod tests {
                 name: "Bash".into(),
                 input: serde_json::json!({ "command": command }),
             }),
+            notice: None,
         }
     }
 
@@ -2149,6 +2161,7 @@ mod tests {
             at_ms: id,
             text: text.into(),
             tool: None,
+            notice: None,
         }
     }
 

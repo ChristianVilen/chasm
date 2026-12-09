@@ -36,6 +36,13 @@
 //!   SIGTERM and reports the task stopped.
 //! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
 //!   most 600), then completes. It reads no input until then.
+//! - `/clear` (or `/reset`, `/new`): drops the conversation as claude
+//!   does: `conversation_reset` under the old session id, then the rest
+//!   under a new one, whose transcript starts with the command. As
+//!   claude's, this and `/compact` are framed by `command_lifecycle`.
+//! - `/compact`: compacts the context over [`COMPACT_PAUSE`], reporting
+//!   it as claude does, the context then a sixth of what it was; in a
+//!   conversation with no turn yet it fails, with claude's message.
 //!
 //! Each turn starts with `system/init` and the prompt's replay, as claude's
 //! do. As claude does, a process started with `--resume <id>` continues
@@ -108,7 +115,13 @@ struct Agent<'a, W: Write> {
     mode: String,
     /// The background tasks' ids and shells, each leading a session.
     background: Vec<(String, std::process::Child)>,
+    /// The conversation has had a turn, so a compaction has something to
+    /// summarize.
+    talked: bool,
 }
+
+/// How long `/compact` takes.
+const COMPACT_PAUSE: std::time::Duration = std::time::Duration::from_millis(2_500);
 
 /// The fake model's context window.
 const WINDOW: u64 = 200_000;
@@ -216,6 +229,7 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         mode: "default".to_owned(),
         context: 18_000,
         background: Vec::new(),
+        talked: false,
     };
     let mut line = String::new();
     loop {
@@ -282,7 +296,6 @@ impl<W: Write> Agent<'_, W> {
     }
 
     fn prompt(&mut self, frame: &Value) {
-        self.record(frame);
         let content = &frame["message"]["content"];
         let text = match content {
             Value::String(text) => text.clone(),
@@ -293,6 +306,14 @@ impl<W: Write> Agent<'_, W> {
                 .join(" "),
             _ => String::new(),
         };
+        if self.open.is_none() {
+            match text.trim() {
+                "/clear" | "/reset" | "/new" => return self.clear(frame, text.trim()),
+                "/compact" => return self.compact(frame),
+                _ => {}
+            }
+        }
+        self.record(frame);
         // A typed skill echoes as claude records it.
         let typed =
             (text.strip_prefix("/grill")).filter(|rest| rest.is_empty() || rest.starts_with(' '));
@@ -332,13 +353,9 @@ impl<W: Write> Agent<'_, W> {
             }
             return;
         }
-        self.emit(json!({
-            "type": "system", "subtype": "init", "cwd": self.cwd, "session_id": self.sid,
-            "tools": ["Bash", "Read", "Edit", "Grep", "AskUserQuestion", "Skill", "ToolSearch"],
-            "model": self.model, "permissionMode": self.mode,
-            "slash_commands": slash_commands(), "skills": [SKILL],
-        }));
+        self.init();
         self.emit(replay);
+        self.talked = true;
         self.prompt = frame.get("uuid").cloned();
         let word = text.split_whitespace().next().unwrap_or_default();
         // The limit lifted: claude reports the status again.
@@ -579,6 +596,126 @@ impl<W: Write> Agent<'_, W> {
                 self.success();
             }
         }
+    }
+
+    /// The `system/init` that starts each turn.
+    fn init(&mut self) {
+        self.emit(json!({
+            "type": "system", "subtype": "init", "cwd": self.cwd, "session_id": self.sid,
+            "tools": ["Bash", "Read", "Edit", "Grep", "AskUserQuestion", "Skill", "ToolSearch"],
+            "model": self.model, "permissionMode": self.mode,
+            "slash_commands": slash_commands(), "skills": [SKILL],
+        }));
+    }
+
+    /// Replays the slash command `name` (with its `/`) of prompt `frame`
+    /// as claude does, in its tags, and records it.
+    fn command_echo(&mut self, frame: &Value, name: &str) {
+        let bare = name.trim_start_matches('/');
+        let text = format!(
+            "<command-name>{name}</command-name>\n            \
+             <command-message>{bare}</command-message>\n            <command-args></command-args>"
+        );
+        let echo = json!({"type": "user", "message": {"role": "user", "content": text},
+            "session_id": self.sid, "parent_tool_use_id": null, "uuid": frame["uuid"],
+            "isReplay": true});
+        self.record(&echo);
+        self.emit(echo);
+    }
+
+    /// A local command's output, replayed as claude does.
+    fn command_output(&mut self, stream: &str, text: &str) {
+        let n = self.next();
+        self.emit(json!({"type": "user", "message": {"role": "user",
+            "content": format!("<local-command-{stream}>{text}</local-command-{stream}>")},
+            "session_id": self.sid, "parent_tool_use_id": null, "uuid": format!("o{n}"),
+            "isReplay": true}));
+    }
+
+    /// Ends a local command's turn, which made no model call.
+    fn command_result(&mut self, name: &str) {
+        self.result(
+            json!({"is_error": false, "result": "", "terminal_reason": "completed",
+            "num_turns": 0, "local_command": name.trim_start_matches('/'),
+            "usage": {"input_tokens": 0, "output_tokens": 0}}),
+        );
+    }
+
+    /// A `command_lifecycle` frame for prompt `frame` in `state`, which
+    /// claude sends around each command; a `started` one starts its turn.
+    fn lifecycle(&mut self, frame: &Value, state: &str) {
+        let n = self.next();
+        self.emit(
+            json!({"type": "command_lifecycle", "command_uuid": frame["uuid"],
+            "state": state, "uuid": format!("l{n}"), "session_id": self.sid}),
+        );
+    }
+
+    /// `/clear`: a new session takes over from the next frame on.
+    fn clear(&mut self, frame: &Value, name: &str) {
+        self.lifecycle(frame, "started");
+        let n = self.next();
+        let (session, conversation) = (
+            format!("c1ea0000-0000-4000-8000-{n:012x}"),
+            format!("c0e00000-0000-4000-8000-{n:012x}"),
+        );
+        self.emit(
+            json!({"type": "conversation_reset", "new_conversation_id": conversation,
+            "uuid": conversation, "trigger": "clear", "user_message_uuid": frame["uuid"],
+            "session_id": self.sid}),
+        );
+        self.transcript =
+            (self.transcript.take()).map(|path| path.with_file_name(format!("{session}.jsonl")));
+        self.sid = session;
+        self.last = None;
+        self.talked = false;
+        self.context = 18_000;
+        self.init();
+        self.command_echo(frame, name);
+        self.command_result(name);
+        self.lifecycle(frame, "completed");
+    }
+
+    /// `/compact`: summarizes the conversation, or fails with none.
+    fn compact(&mut self, frame: &Value) {
+        self.lifecycle(frame, "started");
+        self.init();
+        let status = |fields: Value| {
+            let mut status = json!({"type": "system", "subtype": "status"});
+            for (key, value) in fields.as_object().unwrap() {
+                status[key] = value.clone();
+            }
+            status
+        };
+        let mut compacting = status(json!({"status": "compacting"}));
+        compacting["session_id"] = json!(self.sid);
+        self.emit(compacting);
+        std::thread::sleep(COMPACT_PAUSE);
+        if !self.talked {
+            const ERROR: &str = "Not enough messages to compact.";
+            self.emit(status(json!({"status": null, "compact_result": "failed",
+                "compact_error": ERROR, "session_id": self.sid})));
+            self.command_output("stderr", &format!("Error: {ERROR}"));
+        } else {
+            self.emit(status(json!({"status": null, "compact_result": "success",
+                "session_id": self.sid})));
+            let pre = self.context;
+            let post = pre / 6;
+            self.context = post;
+            let n = self.next();
+            self.emit(json!({"type": "system", "subtype": "compact_boundary",
+                "session_id": self.sid, "uuid": format!("b{n}"),
+                "compact_metadata": {"trigger": "manual", "pre_tokens": pre,
+                    "post_tokens": post}}));
+            self.record(&json!({"type": "system", "subtype": "compact_boundary",
+                "content": "Conversation compacted", "uuid": format!("b{n}"),
+                "compactMetadata": {"trigger": "manual", "preTokens": pre,
+                    "postTokens": post}}));
+            self.command_output("stdout", "Compacted ");
+        }
+        self.command_echo(frame, "/compact");
+        self.command_result("/compact");
+        self.lifecycle(frame, "completed");
     }
 
     fn control_request(&mut self, frame: &Value) {

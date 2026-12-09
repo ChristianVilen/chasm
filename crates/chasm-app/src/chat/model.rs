@@ -147,6 +147,17 @@ pub fn status(live: &LiveState, sent_ms: Option<i64>) -> Option<Status> {
     }
 }
 
+/// The shown rows of `turn` are changes to the agent's context alone, as
+/// a context command's are: a compaction or a reset.
+pub fn context_only(view: &TimelineView, turn: TurnId) -> bool {
+    let mut rows = (view.rows.values().rev())
+        .filter(|r| r.item.turn.is_some())
+        .take_while(|r| r.item.turn == Some(turn))
+        .peekable();
+    rows.peek().is_some()
+        && rows.all(|r| matches!(&r.item.body, ItemBody::Notice { notice } if notice.is_context()))
+}
+
 /// What a projected row is, for the gap above the next.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -841,6 +852,50 @@ mod tests {
         for r in &patch.remeasure {
             list.remeasure_items(r.clone());
         }
+    }
+
+    #[test]
+    fn a_turn_of_context_notices_alone_is_a_context_commands() {
+        let turn = |n| TurnId {
+            run: chasm_model::RunSeq(1),
+            n,
+        };
+        let in_turn = |mut row: TimelineRow, n| {
+            row.item.turn = Some(turn(n));
+            row
+        };
+        let notice = |pos, notice| item(pos, ItemBody::Notice { notice });
+        let cleared = chasm_model::Notice::ContextReset {
+            cause: chasm_model::ResetCause::Clear,
+        };
+        let ended = chasm_model::Notice::RunEnded {
+            outcome: chasm_model::RunOutcome::Exited {
+                status: Some(0),
+                signal: None,
+            },
+        };
+        let cleared_last = Feed::new(
+            vec![
+                in_turn(text(1), 1),
+                in_turn(notice(2, cleared), 2),
+                // Rows of no turn are passed over.
+                notice(3, ended),
+            ],
+            3,
+            None,
+        );
+        assert!(context_only(cleared_last.view(), turn(2)));
+        // A turn that hasn't shown anything yet isn't one.
+        assert!(!context_only(cleared_last.view(), turn(3)));
+        let compacted_mid_turn = Feed::new(
+            vec![
+                in_turn(text(1), 1),
+                in_turn(notice(2, chasm_model::Notice::Compacting {}), 1),
+            ],
+            2,
+            None,
+        );
+        assert!(!context_only(compacted_mid_turn.view(), turn(1)));
     }
 
     #[test]

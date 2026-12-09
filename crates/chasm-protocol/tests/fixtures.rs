@@ -374,6 +374,7 @@ fn fixtures_cover_every_variant() {
         ("Handshake", variants::<model::Handshake>()),
         ("TodoOp", variants::<model::TodoOp>()),
         ("Notice", variants::<model::Notice>()),
+        ("ResetCause", variants::<model::ResetCause>()),
         ("CommandKind", variants::<model::CommandKind>()),
         ("CommandSource", variants::<model::CommandSource>()),
         ("Severity", variants::<chasm_config::Severity>()),

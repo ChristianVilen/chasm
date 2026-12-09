@@ -84,9 +84,32 @@ fn claude_shows_slash_commands_and_skills_as_typed() {
     );
     assert_eq!(
         texts(&p),
+        [(Role::User, "/grill add a way to purge sessions")]
+    );
+}
+
+#[test]
+fn claude_context_commands_are_notices() {
+    let c = Claude::at(PathBuf::new());
+    let p = parse(
+        &c,
+        &[
+            r#"{"type":"system","subtype":"compact_boundary","content":"Conversation compacted","compactMetadata":{"trigger":"manual","preTokens":20680,"postTokens":3897}}"#,
+            r#"{"type":"user","isCompactSummary":true,"message":{"content":"This session is being continued from a previous conversation."}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"start over"}}"#,
+        ],
+    );
+    assert_eq!(
+        texts(&p),
         [
-            (Role::User, "/grill add a way to purge sessions"),
-            (Role::User, "/compact"),
+            (
+                Role::Notice,
+                r#"{"Compacted":{"pre_tokens":20680,"post_tokens":3897}}"#
+            ),
+            (Role::Notice, r#"{"ContextReset":{"cause":"Clear"}}"#),
+            (Role::User, "start over"),
         ]
     );
 }

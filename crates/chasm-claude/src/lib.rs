@@ -21,7 +21,9 @@
 //!   is the synthetic or meta message carrying a skill's instructions,
 //!   which follows a main-scope `Skill` call's successful result (or names
 //!   the call as `sourceToolUseID`): it is a `SkillInstructions` item
-//!   under that call.
+//!   under that call. Nor does the echo of a bare context command (`/compact`,
+//!   `/clear`) in a turn that compacted or reset the context: the notice
+//!   tells of it.
 //! - `stream_event` content blocks start items and stream text, thinking
 //!   and tool input deltas. Final `assistant` frames complete them, or
 //!   complete items that never streamed with the frame's time. Block
@@ -47,7 +49,12 @@
 //! - `result` reports the current model's context window as `Context` and
 //!   the turn's usage, unless it made no model call, and ends the turn: completed, interrupted (`terminal_reason` `aborted_*`)
 //!   or failed.
-//! - `compact_boundary` is `Compacted`; `rate_limit_event` is `RateLimit`.
+//! - A `status` frame saying `compacting` is `Compacting`, one with a
+//!   failed `compact_result` is `CompactFailed`, and `compact_boundary` is
+//!   `Compacted`. `rate_limit_event` is `RateLimit`.
+//! - `conversation_reset` (`/clear`, or a plan carried out afresh) is
+//!   `ContextReset`. Claude goes on under a new session ID, which the next
+//!   frame names and so starts the run again with.
 //! - A `status` frame naming a permission mode is `Mode` when it changes.
 //!   Responses to chasm's own control requests give the effort, mode,
 //!   context split, commands or model they answer with. Other transient

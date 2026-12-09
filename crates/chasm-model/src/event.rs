@@ -141,11 +141,27 @@ pub enum CanonicalEvent {
     RateLimit {
         limit: RateLimitInfo,
     },
+    /// The agent began compacting its context: on a compact command, or by
+    /// itself once the context filled. `Compacted` or `CompactFailed`
+    /// ends it.
+    Compacting {},
+    /// The agent compacted its context, with the token counts before and
+    /// after where it gives them.
     Compacted {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pre_tokens: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         post_tokens: Option<u64>,
+    },
+    /// The agent couldn't compact its context: the context it had stands.
+    CompactFailed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// The agent dropped the conversation and goes on in a new one, empty
+    /// but for its system prompt, as Claude Code's `/clear` does.
+    ContextReset {
+        cause: crate::ResetCause,
     },
     /// The agent told of something across the transcript: one of the
     /// notices an agent reports, as [`crate::Notice::Vcs`],

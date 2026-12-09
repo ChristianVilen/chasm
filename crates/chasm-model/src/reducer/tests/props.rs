@@ -32,7 +32,10 @@ enum Op {
     Todos(u8, u8),
     Context(u8),
     RateLimit(u8),
+    Compacting,
     Compacted,
+    CompactFailed,
+    ContextReset,
     Raw,
     Repeat,
     ReplayEarlierRun(u8),
@@ -57,7 +60,10 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (b(), b()).prop_map(|(a, c)| Op::Todos(a, c)),
         1 => b().prop_map(Op::Context),
         2 => b().prop_map(Op::RateLimit),
+        1 => Just(Op::Compacting),
         1 => Just(Op::Compacted),
+        1 => Just(Op::CompactFailed),
+        1 => Just(Op::ContextReset),
         1 => Just(Op::Raw),
         1 => Just(Op::Repeat),
         2 => b().prop_map(Op::ReplayEarlierRun),
@@ -441,9 +447,14 @@ impl Interp {
                     },
                 });
             }
+            Op::Compacting => self.push(CanonicalEvent::Compacting {}),
             Op::Compacted => self.push(CanonicalEvent::Compacted {
                 pre_tokens: Some(10),
                 post_tokens: None,
+            }),
+            Op::CompactFailed => self.push(CanonicalEvent::CompactFailed { message: None }),
+            Op::ContextReset => self.push(CanonicalEvent::ContextReset {
+                cause: crate::ResetCause::Clear,
             }),
             Op::Raw => {
                 let at = SpoolPos {

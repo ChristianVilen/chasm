@@ -764,7 +764,7 @@ impl SearchWorker {
                     .messages
                     .into_iter()
                     .filter_map(|m| {
-                        let (text, tool) = match m.role {
+                        let (text, tool, notice) = match m.role {
                             // A call that doesn't read is left out.
                             Role::Tool => {
                                 let call: chasm_history::ToolCall =
@@ -774,9 +774,13 @@ impl SearchWorker {
                                     name: call.name,
                                     input: call.input,
                                 };
-                                (String::new(), Some(tool))
+                                (String::new(), Some(tool), None)
                             }
-                            Role::User | Role::Assistant => (m.text, None),
+                            Role::Notice => {
+                                let notice = serde_json::from_str(&m.text).ok()?;
+                                (String::new(), None, Some(notice))
+                            }
+                            Role::User | Role::Assistant => (m.text, None, None),
                         };
                         Some(HistoryMessage {
                             id: m.id,
@@ -784,6 +788,7 @@ impl SearchWorker {
                             at_ms: m.at_ms,
                             text,
                             tool,
+                            notice,
                         })
                     })
                     .collect(),

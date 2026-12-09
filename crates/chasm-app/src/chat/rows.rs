@@ -1,8 +1,8 @@
 //! How each kind of row draws, after the HTML prototype's chat column.
 
 use chasm_model::{
-    InterruptReason, Item, ItemBody, ItemStatus, Notice, Request, Resolution, RunOutcome, ScopeId,
-    TodoStatus, ToolKind, ToolOutcome, ToolResult,
+    InterruptReason, Item, ItemBody, ItemStatus, Notice, Request, ResetCause, Resolution,
+    RunOutcome, ScopeId, TodoStatus, ToolKind, ToolOutcome, ToolResult,
 };
 use chasm_protocol::TimelineRow;
 use chasm_ui::tip::Beside as _;
@@ -252,6 +252,9 @@ impl ChatView {
                         ..
                     },
             } => self.render_note(key, notice, detail, open, ix, cx),
+            ItemBody::Notice { notice } if notice.is_context() => {
+                context_row(notice, item.status, item.at_ms, self.select_at(ix, 0))
+            }
             ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
             ItemBody::Raw { preview, .. } => self.render_raw(preview, ix),
             // Drawn with the row of the call or prompt it belongs to.
@@ -3338,8 +3341,50 @@ impl SubagentStatus {
 
 /// A notice across the transcript, its text selectable as `select`.
 fn notice_row(notice: &Notice, action: Option<AnyElement>, select: Select) -> AnyElement {
-    let compacted = matches!(notice, Notice::Compacted { .. });
-    let (text, color) = match notice {
+    let (text, color) = notice_text(notice);
+    divider(
+        text,
+        color,
+        notice_glyph(notice),
+        action,
+        select,
+        kept_rules_tip(notice),
+    )
+}
+
+/// A change to the agent's context, its text selectable as `select`: a
+/// compaction while it runs and once it ended, or a reset. Hovered, it
+/// tells when it happened.
+pub(crate) fn context_row(
+    notice: &Notice,
+    status: ItemStatus,
+    at_ms: i64,
+    select: Select,
+) -> AnyElement {
+    let (text, color, glyph) = match (notice, status) {
+        (Notice::Compacting {}, ItemStatus::Streaming) => {
+            let (text, color) = notice_text(notice);
+            let spinner = super::ui::spinner(style::icon::I12, style::faint());
+            (text, color, Some(spinner))
+        }
+        (Notice::Compacting {}, _) => (
+            "Compaction stopped".to_owned(),
+            style::wait(),
+            notice_glyph(notice),
+        ),
+        _ => {
+            let (text, color) = notice_text(notice);
+            (text, color, notice_glyph(notice))
+        }
+    };
+    let when = super::heartbeats::clock(at_ms, crate::sidebar::now_ms());
+    let tip = (!when.is_empty()).then(|| SharedString::from(when));
+    divider(text, color, glyph, None, select, tip)
+}
+
+/// What a notice's divider says, and in what color.
+fn notice_text(notice: &Notice) -> (String, Rgba) {
+    match notice {
         Notice::Compacted {
             pre_tokens,
             post_tokens,
@@ -3351,6 +3396,15 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>, select: Select) -> An
             };
             (text, style::faint())
         }
+        Notice::Compacting {} => ("Compacting context…".to_owned(), style::faint()),
+        Notice::CompactFailed { message } => (
+            match message {
+                Some(message) => format!("Couldn't compact context · {message}"),
+                None => "Couldn't compact context".to_owned(),
+            },
+            style::fail(),
+        ),
+        Notice::ContextReset { cause } => (reset_text(*cause).to_owned(), style::faint()),
         Notice::Interrupted {} => ("Interrupted".to_owned(), style::wait()),
         Notice::Vcs { kind, branch, .. } => (vcs_text(kind, branch.as_deref()), style::faint()),
         Notice::Published {
@@ -3397,7 +3451,52 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>, select: Select) -> An
             context,
             ..
         } => (rewound(prompt, files, *context), style::faint()),
+    }
+}
+
+/// What a context reset's divider says, by what caused it.
+fn reset_text(cause: ResetCause) -> &'static str {
+    match cause {
+        ResetCause::Clear | ResetCause::Other => "Context cleared",
+        ResetCause::PlanExit => "Context cleared to carry out the plan",
+        ResetCause::FreshSession => "Context cleared for a fresh session",
+        ResetCause::Onboarding => "Context cleared after onboarding",
+    }
+}
+
+/// The glyph before a notice's text, for those that have one.
+fn notice_glyph(notice: &Notice) -> Option<AnyElement> {
+    let faint = |glyph| {
+        Some(
+            icon(glyph, style::icon::I12)
+                .text_color(style::faint())
+                .into_any_element(),
+        )
     };
+    match notice {
+        Notice::Compacting {} | Notice::Compacted { .. } | Notice::CompactFailed { .. } => {
+            faint(Icon::Compact)
+        }
+        Notice::Forked { .. } => faint(Icon::Fork),
+        Notice::Rewound { .. } => faint(Icon::Undo),
+        Notice::HandedOver { harness, .. } => Some(
+            crate::harness::mark(*harness, style::icon::I12, style::faint(), 0.8)
+                .into_any_element(),
+        ),
+        _ => None,
+    }
+}
+
+/// A hairline across the transcript with `text` in `color` at its middle,
+/// after `glyph` and before `action`; hovering the text shows `tip`.
+fn divider(
+    text: String,
+    color: Rgba,
+    glyph: Option<AnyElement>,
+    action: Option<AnyElement>,
+    select: Select,
+    tip: Option<SharedString>,
+) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -3410,36 +3509,14 @@ fn notice_row(notice: &Notice, action: Option<AnyElement>, select: Select) -> An
                 .h(style::border::HAIRLINE)
                 .bg(style::border()),
         )
-        .when(compacted, |d| {
-            d.child(icon(Icon::Compact, style::icon::I12).text_color(style::faint()))
-        })
-        .when(matches!(notice, Notice::Forked { .. }), |d| {
-            d.child(icon(Icon::Fork, style::icon::I12).text_color(style::faint()))
-        })
-        .when_some(
-            match notice {
-                Notice::HandedOver { harness, .. } => Some(*harness),
-                _ => None,
-            },
-            |d, harness| {
-                d.child(crate::harness::mark(
-                    harness,
-                    style::icon::I12,
-                    style::faint(),
-                    0.8,
-                ))
-            },
-        )
-        .when(matches!(notice, Notice::Rewound { .. }), |d| {
-            d.child(icon(Icon::Undo, style::icon::I12).text_color(style::faint()))
-        })
+        .children(glyph)
         .child(
             div()
                 .id("notice-text")
                 .flex_none()
                 .max_w(relative(0.8))
                 .child(plain(text).selectable(Some(select)))
-                .when_some(kept_rules_tip(notice), |d, tip| {
+                .when_some(tip, |d, tip| {
                     d.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                 }),
         )

@@ -44,7 +44,7 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 12;
+const VERSION: i64 = 13;
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.
@@ -96,11 +96,11 @@ CREATE VIRTUAL TABLE items_fts USING fts5(
   text, content = 'items', content_rowid = 'id',
   tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3'
 );
--- Tool calls (role 2) are never searched.
-CREATE TRIGGER items_ai AFTER INSERT ON items WHEN new.role != 2 BEGIN
+-- Only prompts and replies (roles 0 and 1) are searched.
+CREATE TRIGGER items_ai AFTER INSERT ON items WHEN new.role IN (0, 1) BEGIN
   INSERT INTO items_fts (rowid, text) VALUES (new.id, new.text);
 END;
-CREATE TRIGGER items_ad AFTER DELETE ON items WHEN old.role != 2 BEGIN
+CREATE TRIGGER items_ad AFTER DELETE ON items WHEN old.role IN (0, 1) BEGIN
   INSERT INTO items_fts (items_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
 CREATE VIRTUAL TABLE sessions_fts USING fts5(
