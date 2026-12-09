@@ -197,7 +197,7 @@ let SESSIONS = [
   { id: 'ag05a8b6', wt: 'w-main', harness: 'agy', model: 'gemini-4-neon-high', title: 'Profile list --json with 300 worktrees', state: 'idle', ago: 27, end: 'stopped', msgs: [
     { user: 'Profile `workmux list --json` with 300 worktrees and find what dominates.' },
     { tool: 'Bash', arg: 'hyperfine --warmup 2 "workmux list --json"', exit: -1, cancelled: true, ms: 14000, out: 'Command was terminated by signal or canceled.\n\nNo output from the command.' },
-    { note: 'Stopped' },
+    { note: 'Interrupted' },
     { user: 'Use the fixture in tests/fixtures/many-worktrees instead of the real repo.' },
     { unsup: { method: 'fs/read_text_file', what: 'agy asked chasm to read a file for it' } },
     { tool: 'Read', arg: 'tests/fixtures/many-worktrees/setup.sh', res: '38 lines', out: '…' },
@@ -234,11 +234,11 @@ let SESSIONS = [
     ['Write the PR description', 'Drafted: what changed, the fallback, and how to test with the mock IdP.'],
     ['Open the PR', 'Opened #212 against main.'],
   ]) },
-  { id: 'd90b2e41', wt: 'i-creds', harness: 'claude', model: 'sonnet', title: 'Rotate staging database credentials', state: 'idle', ago: 48, end: 'limited', reset: '15:00', msgs: [...generic('Rotate the staging database credentials', 'New credentials are in the secret store and the plan shows two in-place updates. Nothing is applied yet.'), { user: 'Apply it, then check the app still connects.' }, { note: 'Usage limit reached · resets at 3:00 PM' }] },
+  { id: 'd90b2e41', wt: 'i-creds', harness: 'claude', model: 'sonnet', title: 'Rotate staging database credentials', state: 'idle', ago: 48, end: 'limited', reset: '15:00', msgs: [...generic('Rotate the staging database credentials', 'New credentials are in the secret store and the plan shows two in-place updates. Nothing is applied yet.'), { user: 'Apply it, then check the app still connects.' }, { note: 'Usage limit · resets 15:00' }] },
   { id: '2e9f6d18', wt: 'i-main', harness: 'claude', model: 'sonnet', title: 'Find IAM roles unused for 90 days', state: 'idle', ago: 35, end: 'failed', msgs: [
     { user: 'List the IAM roles in the staging account that have not been used for 90 days.' },
     { tool: 'Bash', arg: 'aws iam list-roles --profile staging --output json', exit: 0, ms: 2300, out: '{\n  "Roles": [ … 214 roles … ]\n}' },
-    { note: 'Turn failed · API Error: 529 overloaded_error' },
+    { note: 'Error · API Error: 529 overloaded_error' },
   ] },
   { id: 'e5a17c30', wt: 'c-main', harness: 'claude', model: 'sonnet', title: 'Check the usage page renders', state: 'idle', ago: 2, bg: { cmd: 'pnpm dev', name: 'pnpm dev', pid: 48119, cpu: 85, cpu5: 42, tree: [{ pid: 48119, cmd: 'pnpm', mb: 62 }, { pid: 48121, cmd: 'node vite', mb: 520 }, { pid: 48133, cmd: 'esbuild', mb: 58 }], url: 'localhost:5173', t0: Date.now() - 134000, log: '> web-console@4.12.0 dev\n> vite\n\n  VITE v6.0.3  ready in 812 ms\n\n  ➜  Local:   http://localhost:5173/\n  ➜  Network: use --host to expose\n10:41:07 [vite] page reload src/pages/usage/index.tsx\n10:41:09 [vite] hmr update /src/charts/UsageByProduct.tsx' }, msgs: [
     { user: 'Start the dev server and check the usage page renders with the new chart.' },
@@ -255,7 +255,7 @@ let SESSIONS = [
     { user: 'aven list takes two seconds on a database with 40k tasks. Find out why.' },
     { tool: 'Read', arg: 'src/store/query.rs', res: '312 lines', out: '…' },
     { tool: 'Bash', arg: 'cargo bench --bench list -- --save-baseline before', exit: 0, ms: 52000, out: BUILDLOG },
-    { note: 'The agent\'s process exited unexpectedly · killed, signal 9' },
+    { note: 'Agent was killed' },
   ] },
   { id: 'b93a0e17', wt: 'w-main', harness: 'claude', model: 'sonnet', title: 'Release notes for v0.1.120', state: 'closed', ago: 180, origin: 'cli', msgs: generic('Draft release notes for v0.1.120', 'Drafted notes covering the headless create path and the zellij status fix.') },
   { id: '0d7e4c92', wt: 'a-main', harness: 'claude', model: 'opus', title: 'Conflict resolution UX for description edits', state: 'closed', ago: 1300, msgs: generic('Propose a conflict resolution UX for description edits', 'A three-pane diff is more than this needs. Showing both variants with a token to pick one keeps the CLI scriptable.') },

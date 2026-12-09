@@ -215,14 +215,15 @@ function msgHtml(s, m, i, canRewind) {
   if (m.unsup) return `<div class="unsup">${mi(MI.info, 12)}<span>${esc(m.unsup.what)}</span><code>${esc(m.unsup.method)}</code><span class="sp"></span><span class="w" title="chasm answers requests it doesn't serve with an error, and the agent carries on">Refused automatically</span></div>`;
   if (m.raw) return `<div class="raw"><div class="rh">${mi(MI.code)}Unrecognized event <code>${m.raw}</code><span class="sp"></span><span class="link" data-act="tui">Resume in CLI</span></div><pre class="mono">${esc(m.json)}</pre></div>`;
   if (m.rewound) return `<div class="note rwn">${mi(MI.undo, 12)}<span>${esc(m.note)}</span>${last && !wtOf(s).deleted ? '<button class="link" data-act="undoRewind">Undo</button>' : ''}</div>`;
-  if (m.note) return `<div class="note" ${m.tip ? `title="${esc(m.tip)}"` : ''}>${esc(m.note)}</div>`;
+  // an interruption is told in the waiting colour, an error in the failing one, as the app does
+  if (m.note) return `<div class="note ${m.note === 'Interrupted' ? 'w' : /^Error · |^Signed out$/.test(m.note) ? 'f' : ''}" ${m.tip ? `title="${esc(m.tip)}"` : ''}>${esc(m.note)}</div>`;
   return '';
 }
 // a compaction marker stands between turns, so it gets a group of its own
 const turnsOf = s => { const t = []; s.msgs.forEach((m, i) => { if (m.user !== undefined || m.compact || !t.length || s.msgs[i - 1].compact) t.push([]); t[t.length - 1].push(i); }); return t; };
 const stepCount = ms => ms.filter(m => m.tool || m.think || m.todo).length;
 function foldHtml(s, ti, ms, open) {
-  const n = stepCount(ms), bad = ms.filter(failed).length, cut = ms.filter(stopped).length, halted = ms.some(m => m.note === 'Stopped' || m.note === 'Force stopped');
+  const n = stepCount(ms), bad = ms.filter(failed).length, cut = ms.filter(stopped).length, halted = ms.some(m => m.note === 'Interrupted');
   const u = ms[0].user !== undefined ? ms[0] : null, secs = (u && u.secs) || 14 + n * 11;
   return `<div class="tfold" data-copen="fold:${s.id}:${ti}">${mi(MI.chev, 11, open ? 'o' : '')}<span>${halted ? 'Stopped after' : 'Worked for'} ${fmtDur(secs)}</span><span class="n">· ${n} step${n === 1 ? '' : 's'}</span>${bad ? `<span class="bad">· ${bad} failed</span>` : ''}${stopHtml(cut)}</div>`;
 }

@@ -164,6 +164,7 @@
 .raw .rh .sp { flex: 1; }
 .raw pre { margin: 0; padding: 2px 10px 9px 30px; color: var(--faint); font-size: 11.5px; line-height: 1.55; overflow-x: auto; }
 .note.rwn .link { font-size: 11.5px; }
+.note.w { color: var(--wait); } .note.f { color: var(--fail); }
 .note { align-self: center; color: var(--faint); font-size: 11.5px; display: flex; gap: 8px; align-items: center; }
 .note::before, .note::after { content: ""; width: 40px; height: 1px; background: var(--border); }
 .col > .note { align-self: stretch; gap: 12px; margin: 2px 0; }

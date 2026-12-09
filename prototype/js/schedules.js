@@ -153,7 +153,7 @@ SESSIONS.push(
     { md: '**What happened:** Stripe could not pay out €18,240.55 because the receiving bank account (ending 4402) is closed. The money goes back to the Stripe balance; nothing is lost.\n\n**What to do:** add the new bank account under Stripe → Settings → Payouts before the next payout. Nothing in billing-api reads payouts, so no code change is needed.' },
   ] },
   { id: 'rv08f210', wt: 'b-main', harness: 'claude', model: 'sonnet', title: 'review-inbox · Sentry digest', state: 'closed', ago: 38, auto: { name: 'review-inbox', run: 8 }, msgs: [runMsg(RV, 8, 'input-2a71\nSentry weekly digest: 3 new issues in billing-api\ninput-2a71'), { md: 'Three new Sentry issues; one, `DunningJob panicked: missing tz`, needs a fix this week.' }] },
-  { id: 'rv07aa41', wt: 'b-main', harness: 'claude', model: 'sonnet', title: 'review-inbox · Run now', state: 'closed', ago: 26 * 60, auto: { name: 'review-inbox', run: 7 }, msgs: [runMsg(RV, 7), { note: 'Turn failed · API Error: 529 overloaded_error' }] },
+  { id: 'rv07aa41', wt: 'b-main', harness: 'claude', model: 'sonnet', title: 'review-inbox · Run now', state: 'closed', ago: 26 * 60, auto: { name: 'review-inbox', run: 7 }, msgs: [runMsg(RV, 7), { note: 'Error · API Error: 529 overloaded_error' }] },
 );
 { const a = SESSIONS.find(s => s.id === 'a1f09e33'); a.hbeats = [HB_REPLAY]; }
 

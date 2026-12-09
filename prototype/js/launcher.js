@@ -147,7 +147,7 @@ function cancelAgy(s) {
   if (st && st.t0) s.msgs.push({ tool: st.tool, arg: st.arg, exit: -1, cancelled: true, ms: Date.now() - st.t0, out: st.tool === 'Bash' ? 'Command was terminated by signal or canceled.\n\nNo output from the command.' : 'Canceled before it finished.' });
   finishStop(s); render();
 }
-function finishStop(s, force) { s.pending = ''; s.steps = []; s.msgs.push({ note: force ? 'Force stopped' : 'Stopped' }); if (s.queue.length) s.qpaused = true; s.end = 'stopped'; finishTurn(s, current() === s); }
+function finishStop(s) { s.pending = ''; s.steps = []; s.msgs.push({ note: 'Interrupted' }); if (s.queue.length) s.qpaused = true; s.end = 'stopped'; finishTurn(s, current() === s); }
 function completeStep(s) {
   const st = s.steps.shift();
   s.msgs.push({ tool: st.tool, arg: st.arg, res: st.res, exit: st.exit, ms: st.ms, out: st.out || '' });
@@ -237,8 +237,7 @@ function send(steer) {
     return renderMain();
   }
   if (s.draft) { s.draft = false; s.title = v.slice(0, 60); }
-  if (!live(s)) s.msgs.push({ note: 'Resumed' });
-  else if (s.off) s.msgs.push(restartNote(s));
+  if (!live(s) || s.off) s.msgs.push(restartNote(s));
   s.msgs.push(um); reply(s, FOLLOW, genericSteps());
   render();
 }
@@ -351,7 +350,7 @@ function reboot() {
     const was = x.state; if (!busy(x) && was !== 'approval') continue;
     closeTurn(x); x.pending = ''; x.steps = []; x.stopping = null; x.t0 = null; x.state = 'idle'; x.done = false; x.end = null;
     if (was === 'approval') x.msgs.pop();
-    x.msgs.push({ note: 'Interrupted by a reboot · send a message to resume' }); if (x.queue.length) x.qpaused = 'reboot';
+    x.msgs.push({ note: 'Run lost when the machine restarted' }); if (x.queue.length) x.qpaused = 'reboot';
   }
   setTimeout(() => { $('recon').classList.remove('on'); render(); const L = curLayout(); if (L) paneFocus(L.focus); toast('Restored after reboot', 'Windows are back; shells reopen with ↵, agents resume when you send'); }, 1400);
 }
