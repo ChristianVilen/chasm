@@ -19,6 +19,11 @@ fingerprint=$("$repo/scripts/remote-setup" --fingerprint)
 # The fake machine: MODE says how it answers, and every call is logged.
 cat >"$bin/ssh" <<'EOF'
 #!/usr/bin/env bash
+# The ssh config: ALIAS names the chasm-remote host's address.
+if [[ $1 == -G ]]; then
+  echo "hostname ${ALIAS:-$2}"
+  exit 0
+fi
 while [[ $1 == -o ]]; do shift 2; done
 command=$2
 case $command in
@@ -57,19 +62,24 @@ chmod +x "$repo/scripts/changed-packages" "$repo/scripts/wake-on-lan" "$bin"/*
 
 fails=0
 # route NAME MODE EXPECTED_STATUS EXPECTED_LOG [ENV=VALUE]... -- ARGS...
+# NO_HOST among the ENV leaves CHASM_REMOTE_HOST unset; it is `pc` otherwise.
 route() {
-  local name=$1 mode=$2 want_status=$3 want_log=$4 status=0 env=()
+  local name=$1 mode=$2 want_status=$3 want_log=$4 status=0 env=() host=(CHASM_REMOTE_HOST=pc)
   shift 4
   while [[ $1 != -- ]]; do
-    env+=("$1")
+    if [[ $1 == NO_HOST ]]; then
+      host=(-u CHASM_REMOTE_HOST)
+    else
+      env+=("$1")
+    fi
     shift
   done
   shift
   : >|"$work/log"
   # The caller's own routing settings don't reach the cases.
-  env -u CHASM_REMOTE -u CHASM_REMOTE_SLOTS -u CHASM_CHANGED_PACKAGES \
+  env -u CHASM_REMOTE -u CHASM_REMOTE_SLOTS -u CHASM_CHANGED_PACKAGES "${host[@]}" \
     PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" FINGERPRINT="$fingerprint" \
-    CHASM_REMOTE_HOST=pc CHASM_REMOTE_LOCAL_STATE="$work/state" "${env[@]}" \
+    CHASM_REMOTE_LOCAL_STATE="$work/state" "${env[@]}" \
     "$repo/scripts/check-route" "$@" >"$work/out" 2>&1 || status=$?
   local got
   got=$(grep -v '^rsync$' "$work/log" | sed 's/CHASM_REMOTE_REPO=[^ ]* //; s/ *$//' || true)
@@ -82,7 +92,12 @@ route() {
   fi
 }
 
-route "unset host runs here" ok 0 "here: checkle run check" CHASM_REMOTE_HOST= -- check
+route "no host runs here" ok 0 "here: checkle run check" CHASM_REMOTE_HOST= -- check
+route "unset host without a chasm-remote alias runs here" ok 0 "here: checkle run check" \
+  NO_HOST -- check
+route "unset host goes to the chasm-remote alias" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" \
+  NO_HOST ALIAS=192.0.2.1 -- check
 route "CHASM_REMOTE=0 runs here" ok 0 "here: checkle run check" CHASM_REMOTE=0 -- check
 route "routed" ok 0 \
   "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" -- check

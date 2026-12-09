@@ -65,11 +65,13 @@ explicitly asked:
 - Builds aren't given `-j`: mbx's scheduler already shares the machine's
   cores between every checkout's builds.
 - `just check`, `check-all` and `check-pkg` may run on a Linux machine
-  (`scripts/check-route`, when `CHASM_REMOTE_HOST` is set); the first line
-  says where. The machine suspends when idle; the check that finds it asleep
-  wakes it and runs here. A failure there is real: fix Linux-only failures
-  too, gating macOS-only code and tests with `cfg(target_os = "macos")`.
-  There they also lint for the macOS target (`scripts/clippy-darwin`).
+  (`scripts/check-route`, when the ssh config has a `chasm-remote` host or
+  `CHASM_REMOTE_HOST` names one), or here when it can't take them; the first
+  line says where. The machine suspends when idle; the check that finds it
+  asleep wakes it and runs here. A failure there is real: fix Linux-only
+  failures too, gating macOS-only code and tests with
+  `cfg(target_os = "macos")`. There they also lint for the macOS target
+  (`scripts/clippy-darwin`).
 - After changing scripts or hooks, run `just shellcheck`.
 - Skip tests for trivial edits with no logic change.
 - Don't rerun after commit, rebase or merge unless relevant code changed; read

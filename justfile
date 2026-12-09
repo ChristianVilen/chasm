@@ -7,7 +7,8 @@ default:
 
 # Formatting is left to the pre-commit hook.
 # `check`, `check-all` and `check-pkg` run on the Linux machine
-# CHASM_REMOTE_HOST names when it can take them; see scripts/check-route.
+# CHASM_REMOTE_HOST or the ssh config's chasm-remote host names when it can
+# take them; see scripts/check-route.
 # Lint the default members and test the packages this checkout changes
 check:
     @scripts/check-route check
@@ -20,7 +21,7 @@ check-all:
 check-pkg +packages:
     @scripts/check-route check-pkg "$@"
 
-# Install what checks need on the Linux machine CHASM_REMOTE_HOST names
+# Install what checks need on the Linux machine checks are routed to
 remote-setup:
     @scripts/check-route setup
 

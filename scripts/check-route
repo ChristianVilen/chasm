@@ -3,8 +3,9 @@
 #        scripts/check-route setup
 #
 # Runs `just check`, `check-all` or `check-pkg` on the Linux machine that
-# CHASM_REMOTE_HOST names (an ssh host), or else here. Off by default: with
-# CHASM_REMOTE_HOST unset, or CHASM_REMOTE=0, the check runs here as it is.
+# CHASM_REMOTE_HOST names (an ssh host), or else here. With CHASM_REMOTE_HOST
+# unset, the machine is the ssh config's `chasm-remote` host, if it has one.
+# With no machine named, or CHASM_REMOTE=0, the check runs here as it is.
 # CHASM_REMOTE=1 fails instead of running here.
 #
 # The machine runs the check on a mirror of this checkout at the same path,
@@ -33,6 +34,13 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+# The ssh config's `chasm-remote` host, if it has one: ssh resolves an
+# unknown host's name to itself.
+if [[ -z ${CHASM_REMOTE_HOST+set} ]] &&
+  [[ $(ssh -G chasm-remote 2>/dev/null | awk '$1 == "hostname" { print $2 }') != chasm-remote ]]; then
+  CHASM_REMOTE_HOST=chasm-remote
+fi
+
 kind=${1-}
 shift || true
 case $kind in
@@ -50,7 +58,7 @@ case $kind in
     ;;
   setup)
     [[ -n ${CHASM_REMOTE_HOST-} ]] || {
-      echo "check-route: set CHASM_REMOTE_HOST to the machine's ssh host" >&2
+      echo "check-route: add a chasm-remote host to the ssh config, or set CHASM_REMOTE_HOST" >&2
       exit 2
     }
     CHASM_REMOTE=1
