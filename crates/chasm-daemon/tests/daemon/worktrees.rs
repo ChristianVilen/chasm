@@ -144,6 +144,8 @@ impl Fixture {
             agent,
             harness: chasm_model::Harness::Claude,
             from: None,
+            model: None,
+            effort: None,
         }
     }
 
@@ -910,6 +912,8 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
         agent: true,
         harness: chasm_model::Harness::Claude,
         from: None,
+        model: None,
+        effort: None,
     }
 }
 
@@ -1112,6 +1116,8 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         agent: true,
         harness: chasm_model::Harness::Claude,
         from: None,
+        model: None,
+        effort: None,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");
@@ -1353,6 +1359,8 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
         agent: true,
         harness: chasm_model::Harness::Claude,
         from: None,
+        model: None,
+        effort: None,
     });
     let (path, session) = created(&made);
     let session = session.expect("an agent");
@@ -1563,6 +1571,49 @@ fn a_worktree_for_a_harness_that_cannot_start_is_refused() {
     }
     created(&app.act(action));
     assert!(fx.path("pi-plain").exists());
+}
+
+/// A model or effort the harness doesn't offer is refused before the
+/// worktree is made; one it does is the session's choice for its first
+/// turn.
+#[test]
+fn a_worktree_takes_a_model_and_effort_the_harness_offers() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let with = |name: &str, model: Option<&str>, effort: Option<&str>| {
+        let mut action = fx.create(name, true);
+        if let Action::CreateWorktree {
+            model: m,
+            effort: e,
+            ..
+        } = &mut action
+        {
+            *m = model.map(str::to_owned);
+            *e = effort.map(str::to_owned);
+        }
+        action
+    };
+    let failed = failure(app.act(with("bad-model", Some("gpt"), None)));
+    assert!(failed.message.contains("unknown model"), "{failed:?}");
+    let failed = failure(app.act(with("bad-effort", None, Some("huge"))));
+    assert!(failed.message.contains("unknown effort"), "{failed:?}");
+    assert!(!fx.path("bad-model").exists());
+    assert!(!fx.path("bad-effort").exists());
+
+    let made = app.act(with("chosen", Some("haiku"), Some("low")));
+    let (_, session) = created(&made);
+    let (model, effort): (Option<String>, Option<String>) = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT model, effort FROM sessions WHERE session_id = ?1",
+            [session.expect("an agent").to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(model.as_deref(), Some("haiku"));
+    assert_eq!(effort.as_deref(), Some("low"));
 }
 
 /// A failed setup isn't retried or continued while a rewind or an undo

@@ -140,9 +140,20 @@ enum Command {
         /// The project --branch creates the worktree in, by name
         #[arg(long, requires = "branch")]
         project: Option<String>,
+        /// The revision --branch branches from, such as a branch,
+        /// origin/main or another worktree's branch; by default the
+        /// project's base_branch, else the current branch
+        #[arg(long, requires = "branch")]
+        base: Option<String>,
         /// The agent: claude, agy, pi or codex
         #[arg(long, default_value = "claude")]
         harness: Harness,
+        /// The model its first turn runs on, one the harness lists
+        #[arg(long)]
+        model: Option<String>,
+        /// The effort its first turn takes, one the harness lists
+        #[arg(long)]
+        effort: Option<String>,
         #[command(flatten)]
         wait: Wait,
         #[arg(long)]
@@ -491,13 +502,22 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             branch,
             worktree,
             project,
+            base,
             harness,
+            model,
+            effort,
             wait,
             json,
         } => {
             let text = prompt(text, file, false)?;
+            let start = Start {
+                base,
+                harness,
+                model,
+                effort,
+            };
             return new(
-                &mut ctx, &text, branch, worktree, project, harness, &wait, json,
+                &mut ctx, &text, branch, worktree, project, start, &wait, json,
             );
         }
         Command::Heartbeat { command } => heartbeat::run(&mut ctx, command)?,
@@ -697,6 +717,15 @@ fn send(
     let watch = wait
         .wait
         .then(|| wait::Watch::follow(&mut ctx.chasmd, agent.id()));
+    // A prompt that waits behind a running turn can't start its own for a
+    // while; otherwise it is confirmed started.
+    let start = (!wait.wait && !running).then(|| {
+        let watch = wait::Watch::follow_start(&mut ctx.chasmd, agent.id());
+        match digest::State::of(agent) {
+            digest::State::Failed => watch.after_failure(),
+            _ => watch,
+        }
+    });
     let id = chasm_client::new_action_id();
     let action = Action::Send {
         session: agent.id(),
@@ -710,12 +739,40 @@ fn send(
         ActResult::Done { .. } => {}
         ActResult::Rejected { reason } => bail!("{}", rejection(&reason)),
     }
+    if let Some(watch) = start {
+        confirm_start(ctx, agent, id, watch)?;
+    }
     let sent = match (mode, running || ahead > 0) {
         (SendMode::Steer, true) => "steered".to_owned(),
         (_, false) => "sent".to_owned(),
         (SendMode::Queue, true) => format!("queued ({ahead} ahead)"),
     };
     report_sent(ctx, agent, id, &sent, watch, wait, json)
+}
+
+/// How long a prompt may take to start its turn before `send` and `new`
+/// give up on it.
+const START_WAIT: Duration = Duration::from_secs(60);
+
+/// Returns once the prompt `id` sent to `agent` has started its turn; an
+/// error says why it can't.
+fn confirm_start(
+    ctx: &mut Ctx<'_>,
+    agent: &Agent,
+    id: ActionId,
+    mut watch: wait::Watch,
+) -> Result<()> {
+    watch.fence(id);
+    let reason = match wait::started(ctx, &watch, deadline(START_WAIT))? {
+        Some(Ok(())) => return Ok(()),
+        Some(Err(reason)) => reason,
+        None => {
+            ctx.refresh()?;
+            let state = digest::State::of(&ctx.agent(agent.id())?);
+            format!("it is still {}", state.as_str())
+        }
+    };
+    bail!("{} did not start its turn: {reason}", agent.address)
 }
 
 /// Reports the prompt `id` sent to `agent`, after waiting for its turn
@@ -960,6 +1017,14 @@ fn restore(ctx: &mut Ctx<'_>, agent: &Agent) -> Result<()> {
     }
 }
 
+/// How a new agent starts, beside its prompt and where.
+struct Start {
+    base: Option<String>,
+    harness: Harness,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn new(
     ctx: &mut Ctx<'_>,
@@ -967,10 +1032,22 @@ fn new(
     branch: Option<String>,
     worktree: Option<String>,
     project: Option<String>,
-    harness: Harness,
+    start: Start,
     wait: &Wait,
     json: bool,
 ) -> Result<ExitCode> {
+    if let Some(model) = &start.model {
+        start
+            .harness
+            .check_model(model)
+            .map_err(anyhow::Error::msg)?;
+    }
+    if let Some(effort) = &start.effort {
+        start
+            .harness
+            .check_effort(effort)
+            .map_err(anyhow::Error::msg)?;
+    }
     let target: WorktreeRef = match (branch, worktree) {
         (Some(name), _) => {
             let project = match project {
@@ -983,7 +1060,7 @@ fn new(
                     .ok_or_else(|| anyhow!("no project {name:?}"))?,
                 None => ctx.here()?.project,
             };
-            return new_worktree(ctx, project, name, text, harness, wait, json);
+            return new_worktree(ctx, project, name, text, start, wait, json);
         }
         (None, Some(worktree)) => ctx
             .agents
@@ -992,6 +1069,12 @@ fn new(
             .clone(),
         (None, None) => ctx.here()?,
     };
+    let Start {
+        harness,
+        model,
+        effort,
+        ..
+    } = start;
     let created = ctx.act(Action::NewSession {
         cwd: target.path.clone(),
         harness,
@@ -1002,6 +1085,13 @@ fn new(
     let Some(Created::Session { session }) = created else {
         bail!(crate::unexpected("result", created));
     };
+    // Chosen before its first prompt goes, which they come ahead of.
+    if let Some(model) = model {
+        ctx.act(Action::SetModel { session, model })?;
+    }
+    if let Some(effort) = effort {
+        ctx.act(Action::SetEffort { session, effort })?;
+    }
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
     // With --json --wait the digest is the only output.
@@ -1025,10 +1115,16 @@ fn new_worktree(
     project: ProjectId,
     name: String,
     text: &str,
-    harness: Harness,
+    start: Start,
     wait: &Wait,
     json: bool,
 ) -> Result<ExitCode> {
+    let Start {
+        base,
+        harness,
+        model,
+        effort,
+    } = start;
     let from = me();
     let text = match from {
         Some(from) => chasm_model::agent_message_header(&ctx.agents.name(from)) + text,
@@ -1039,11 +1135,13 @@ fn new_worktree(
         project,
         name,
         pr: None,
-        base: None,
+        base,
         prompt: Some(text),
         agent: true,
         harness,
         from,
+        model,
+        effort,
     };
     let session = match ctx.chasmd.act_with_id(id, action)? {
         ActResult::Done {
@@ -1092,10 +1190,12 @@ fn new_worktree(
     }
     // The prompt may have been delivered, and its turn run, before the
     // watch starts: it reads the timeline from the start.
-    let watch = wait
-        .wait
-        .then(|| wait::Watch::follow_new(&mut ctx.chasmd, session));
-    report_sent(ctx, &agent, id, "sent", watch, wait, json)
+    let watch = wait::Watch::follow_new(&mut ctx.chasmd, session);
+    if wait.wait {
+        return report_sent(ctx, &agent, id, "sent", Some(watch), wait, json);
+    }
+    confirm_start(ctx, &agent, id, watch)?;
+    report_sent(ctx, &agent, id, "sent", None, wait, json)
 }
 
 /// Continues an ended agent, or a past session from history.

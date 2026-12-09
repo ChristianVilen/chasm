@@ -50,6 +50,52 @@ impl Harness {
         }
     }
 
+    /// Whether a session of this harness can start on `model`: one of its
+    /// [`models`](Self::models). A harness that lists its models only
+    /// once an agent runs has none to check before it does.
+    pub fn check_model(self, model: &str) -> Result<(), String> {
+        let caps = self.caps();
+        if !caps.model_picker {
+            return Err(format!("{self} has no choice of model"));
+        }
+        if caps.reported_models {
+            return Err(format!(
+                "{self} lists its models only once it runs; \
+                 choose one in the session"
+            ));
+        }
+        if self.models().iter().any(|m| m.id == model) {
+            return Ok(());
+        }
+        let ids: Vec<_> = self.models().iter().map(|m| m.id).collect();
+        Err(format!(
+            "unknown model {model:?} for {self}; one of {}",
+            ids.join(", ")
+        ))
+    }
+
+    /// Whether a session of this harness can start at `effort`: one of its
+    /// [`efforts`](Self::efforts).
+    pub fn check_effort(self, effort: &str) -> Result<(), String> {
+        if self.caps().reported_models {
+            return Err(format!(
+                "{self} lists its efforts only once it runs; \
+                 choose one in the session"
+            ));
+        }
+        let efforts = self.efforts();
+        if efforts.is_empty() {
+            return Err(format!("{self} has no choice of effort"));
+        }
+        if efforts.contains(&effort) {
+            return Ok(());
+        }
+        Err(format!(
+            "unknown effort {effort:?} for {self}; one of {}",
+            efforts.join(", ")
+        ))
+    }
+
     /// The choice that is `model`, by its ID or by a model the agent
     /// resolves it to: Claude Code's aliases name a family, so
     /// `claude-opus-5-5`, `claude-opus-5-6` and `claude-opus-5-5[1m]` are
@@ -356,5 +402,19 @@ mod tests {
         assert_eq!(id("claude-3-5-sonnet-20241022"), None);
         assert_eq!(id("gpt-5.2"), None);
         assert_eq!(Harness::Agy.model_choice("Gemini 4 Neon (High)"), None);
+    }
+
+    #[test]
+    fn a_start_choice_is_checked_against_what_the_harness_offers() {
+        assert!(Harness::Claude.check_model("opus").is_ok());
+        let err = Harness::Claude.check_model("gpt").unwrap_err();
+        assert!(err.contains("one of fable, opus, sonnet, haiku"), "{err}");
+        assert!(Harness::Agy.check_model("x").is_err());
+        assert!(Harness::Pi.check_model("x").is_err());
+        assert!(Harness::Claude.check_effort("max").is_ok());
+        assert!(Harness::Agy.check_effort("xhigh").is_ok());
+        assert!(Harness::Agy.check_effort("max").is_err());
+        let err = Harness::Pi.check_effort("high").unwrap_err();
+        assert!(err.contains("only once it runs"), "{err}");
     }
 }

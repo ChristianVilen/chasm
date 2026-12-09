@@ -673,6 +673,8 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 agent,
                 harness,
                 from: None,
+                model: None,
+                effort: None,
             }
         }
         Command::RemoveWorktree {

@@ -584,3 +584,88 @@ fn clean_lists_then_removes_what_nothing_holds() {
 fn chasm_bin() -> std::path::PathBuf {
     chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }
+
+#[test]
+fn new_takes_a_model_and_effort_and_refuses_unknown_ones() {
+    let chasm = Chasm::start("choices", 3);
+    for (args, wants) in [
+        (&["--model", "gpt"][..], "unknown model \"gpt\""),
+        (&["--effort", "huge"][..], "unknown effort \"huge\""),
+        (
+            &["--harness", "pi", "--effort", "low"][..],
+            "only once it runs",
+        ),
+    ] {
+        let out = chasm.run(&[&["agent", "new"][..], args, &["done x"]].concat());
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains(wants), "{}", text(&out));
+    }
+    // Nothing was created for them.
+    assert_eq!(chasm.sessions(), "");
+
+    let info = |nth: usize| -> serde_json::Value {
+        let id = chasm.sessions().lines().nth(nth).unwrap().to_owned();
+        serde_json::from_str(&chasm.ok(&["ctl", "session", "info", &id, "--json"])).unwrap()
+    };
+    chasm.ok(&[
+        "agent",
+        "new",
+        "--model",
+        "opus",
+        "--effort",
+        "low",
+        "--wait",
+        "--timeout",
+        "60s",
+        "done x",
+    ]);
+    let first = info(0);
+    assert_eq!(first["model"], "claude-opus-5-5", "{first}");
+    assert_eq!(first["effort"], "low", "{first}");
+
+    // A new worktree's first turn takes them too, and its branch starts
+    // from --base.
+    let other = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .current_dir(&chasm.repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        )
+    };
+    other(&["branch", "other"]);
+    other(&["worktree", "add", "-q", "--detach", "../elsewhere", "other"]);
+    std::fs::write(chasm.repo.join("../elsewhere/marker"), "").unwrap();
+    other(&["-C", "../elsewhere", "add", "marker"]);
+    other(&["-C", "../elsewhere", "commit", "-q", "-m", "marker"]);
+    other(&["-C", "../elsewhere", "branch", "-f", "other", "HEAD"]);
+    chasm.ok(&[
+        "agent",
+        "new",
+        "--branch",
+        "w",
+        "--base",
+        "other",
+        "--model",
+        "opus",
+        "--effort",
+        "low",
+        "--wait",
+        "--timeout",
+        "60s",
+        "done y",
+    ]);
+    let second = info(1);
+    assert_eq!(second["model"], "claude-opus-5-5", "{second}");
+    assert_eq!(second["effort"], "low", "{second}");
+    let branch = second["worktree"].as_str().unwrap();
+    assert!(Path::new(branch).join("marker").exists(), "{second}");
+
+    let out = chasm.run(&["agent", "new", "--branch", "v", "--model", "gpt", "done z"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("unknown model"), "{}", text(&out));
+    assert!(worktrees(&chasm, &[]).iter().all(|(a, _)| a != "v"));
+}

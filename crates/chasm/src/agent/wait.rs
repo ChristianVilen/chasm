@@ -57,12 +57,21 @@ pub struct Watch {
     index: TopicHandle,
     /// The `Send` whose turn the wait is for.
     fence: Option<ActionId>,
+    /// The agent had failed before the prompt went, so its failed state
+    /// says nothing of the prompt.
+    already_failed: bool,
 }
 
 impl Watch {
     /// Starts following what the wait looks at.
     pub fn follow(chasmd: &mut Chasmd<'_>, session: SessionId) -> Self {
         Self::follow_tail(chasmd, session, 1)
+    }
+
+    /// [`Self::follow`] for a prompt's start, which a fast turn's rows
+    /// may bury before the first snapshot arrives.
+    pub fn follow_start(chasmd: &mut Chasmd<'_>, session: SessionId) -> Self {
+        Self::follow_tail(chasmd, session, 64)
     }
 
     /// [`Self::follow`] for a new session whose fenced prompt may have
@@ -82,12 +91,41 @@ impl Watch {
             }),
             index: chasmd.follow(Topic::Index {}),
             fence: None,
+            already_failed: false,
         }
     }
 
     /// Waits for the turn of the prompt `action` sends.
     pub fn fence(&mut self, action: ActionId) {
         self.fence = Some(action);
+    }
+
+    /// Ignores a failure the agent was in already, in [`Self::started`].
+    pub fn after_failure(mut self) -> Self {
+        self.already_failed = true;
+        self
+    }
+
+    /// Whether the fenced prompt's turn has started: `Ok` once its user
+    /// message is in the timeline, `Err` with why when it can't.
+    fn started(&self, chasmd: &Chasmd<'_>) -> Option<Result<(), String>> {
+        let action = self.fence?;
+        let Some(View::Live(Some(live))) = chasmd.view(self.live) else {
+            return None;
+        };
+        let Some(View::Index(rows)) = chasmd.view(self.index) else {
+            return None;
+        };
+        let Some(View::Timeline(timeline)) = chasmd.view(self.timeline) else {
+            return None;
+        };
+        let rows: Vec<Row> = rows.values().cloned().collect();
+        let agents = Agents::of(&rows);
+        let agent = agents.agents.iter().find(|a| a.id() == self.session)?;
+        let delivered = timeline.rows.values().any(|r| {
+            matches!(&r.item.body, ItemBody::UserMessage { action: Some(a), .. } if *a == action)
+        });
+        start_outcome(agent, live, action, delivered, self.already_failed)
     }
 
     /// How the wait ended, if it has.
@@ -188,7 +226,8 @@ fn fenced_outcome(
         return Some(Outcome::Failed);
     }
     match turn {
-        // Not delivered yet.
+        // Not delivered yet, and not going to be if it can't be resumed.
+        None if live.resume_blocked.is_some() => Some(Outcome::Failed),
         None => None,
         Some(None) => idle_outcome(agent, live),
         Some(Some(turn)) => match live.state.turn {
@@ -201,6 +240,71 @@ fn fenced_outcome(
                 _ => Some(Outcome::Done),
             },
         },
+    }
+}
+
+/// Whether the prompt `action` sent has started its turn, `delivered`
+/// being its user message in the timeline: `Err` with the reason when it
+/// can't, such as a run that never started.
+fn start_outcome(
+    agent: &Agent,
+    live: &LiveSnapshot,
+    action: ActionId,
+    delivered: bool,
+    already_failed: bool,
+) -> Option<Result<(), String>> {
+    if delivered {
+        return Some(Ok(()));
+    }
+    if live.outbox.iter().any(|o| {
+        o.action == Some(action)
+            && matches!(
+                o.status,
+                OutboxStatus::Failed | OutboxStatus::Unsent | OutboxStatus::Uncertain
+            )
+    }) {
+        return Some(Err(failure(agent).unwrap_or_else(|| {
+            "the prompt could not be delivered to the agent".to_owned()
+        })));
+    }
+    if let Some(reason) = &live.resume_blocked {
+        return Some(Err(format!("it can't be resumed: {reason}")));
+    }
+    if !already_failed && state(agent, live) == State::Failed {
+        return Some(Err(
+            failure(agent).unwrap_or_else(|| "its run failed".to_owned())
+        ));
+    }
+    None
+}
+
+/// Why the agent's run failed, in full, if it says.
+fn failure(agent: &Agent) -> Option<String> {
+    let s = &agent.summary;
+    if let SessionStatus::Failed { message } = &s.status {
+        return Some(message.clone());
+    }
+    match &s.effective_attention.as_ref()?.reason {
+        AttentionReason::SpawnFailed { message } => Some(format!("it did not start: {message}")),
+        AttentionReason::RunLost { .. } => Some("its run was lost".to_owned()),
+        _ => None,
+    }
+}
+
+/// Waits until the prompt `watch` is fenced to has started its turn, or
+/// can't: `Some(Err)` with the reason. `None` if the deadline passes first.
+pub fn started(
+    ctx: &mut Ctx<'_>,
+    watch: &Watch,
+    deadline: Option<Instant>,
+) -> Result<Option<Result<(), String>>> {
+    loop {
+        if let Some(result) = watch.started(&ctx.chasmd) {
+            return Ok(Some(result));
+        }
+        if !ctx.chasmd.changed(deadline)? {
+            return Ok(None);
+        }
     }
 }
 
@@ -451,6 +555,36 @@ mod tests {
                 &live(TurnState::Idle {}, None)
             ),
             Some(Outcome::Failed)
+        );
+    }
+
+    #[test]
+    fn a_start_wait_ends_when_the_prompt_is_delivered_or_cannot_be() {
+        let action: ActionId = ACTION.parse().unwrap();
+        let idle = agent(SessionStatus::Idle {});
+        let quiet = live(TurnState::Idle {}, None);
+        assert_eq!(start_outcome(&idle, &quiet, action, false, false), None);
+        assert_eq!(
+            start_outcome(&idle, &quiet, action, true, false),
+            Some(Ok(()))
+        );
+        // The run failed to start, with its reason in full.
+        let failed = agent(SessionStatus::Failed {
+            message: "no such model".into(),
+        });
+        assert_eq!(
+            start_outcome(&failed, &quiet, action, false, false),
+            Some(Err("no such model".to_owned()))
+        );
+        // A failure from before the prompt says nothing of it.
+        assert_eq!(start_outcome(&failed, &quiet, action, false, true), None);
+        // The agent can't be resumed.
+        let mut blocked = live(TurnState::Idle {}, None);
+        blocked.resume_blocked = Some("its transcript is gone".into());
+        let ended = start_outcome(&idle, &blocked, action, false, true);
+        assert!(
+            matches!(&ended, Some(Err(r)) if r.contains("transcript is gone")),
+            "{ended:?}"
         );
     }
 }

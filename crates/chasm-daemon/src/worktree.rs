@@ -140,6 +140,11 @@ struct Request {
     /// The agent the session runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     harness: Option<Harness>,
+    /// What the session's first turn takes, as `SetModel` and `SetEffort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effort: Option<String>,
     /// The inspection a removal is checked against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<RemoveToken>,
@@ -727,9 +732,22 @@ fn plan(
             agent,
             harness,
             from,
+            model,
+            effort,
             ..
         } => {
+            if let Some(model) = model {
+                harness.check_model(model).map_err(&fail)?;
+            }
+            if let Some(effort) = effort {
+                harness.check_effort(effort).map_err(&fail)?;
+            }
             let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
+            if (model.is_some() || effort.is_some()) && !*agent && prompt.is_none() {
+                return Err(fail("a model or effort needs an agent".into()));
+            }
+            request.model = model.clone();
+            request.effort = effort.clone();
             // Only a worktree with an agent needs its harness to start.
             if *agent || prompt.is_some() {
                 let driver = crate::harness::startable(*harness, &profile).map_err(|reason| {
@@ -754,6 +772,11 @@ fn plan(
                 if !name.trim().is_empty() || base.is_some() {
                     return Err(fail(
                         "a pull request's worktree takes no branch name or base".into(),
+                    ));
+                }
+                if model.is_some() || effort.is_some() {
+                    return Err(fail(
+                        "a pull request's worktree takes no model or effort".into(),
                     ));
                 }
                 request.agent = *agent || prompt.is_some();
@@ -2138,6 +2161,13 @@ fn attach(
         let now = now_ms();
         command::insert_session(&tx, session, &profile, &cwd, harness, false, now)?;
         command::start_mode(&tx, session, harness, false, mode)?;
+        command::start_choices(
+            &tx,
+            session,
+            op.request.model.as_deref(),
+            op.request.effort.as_deref(),
+            op.id,
+        )?;
         if let Some(owner) = &owner {
             crate::layout::place_new_session(&tx, owner, session)?;
         }

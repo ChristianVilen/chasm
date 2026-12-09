@@ -622,6 +622,8 @@ fn skew_ui_lock_and_actions() {
             agent: false,
             harness: chasm_model::Harness::Claude,
             from: None,
+            model: None,
+            effort: None,
         },
     });
     assert_eq!(

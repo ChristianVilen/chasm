@@ -265,6 +265,8 @@ impl NewWorktree {
             agent: true,
             harness: self.harness,
             from: None,
+            model: None,
+            effort: None,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.stage = Stage::Creating { op: id, ack: id };

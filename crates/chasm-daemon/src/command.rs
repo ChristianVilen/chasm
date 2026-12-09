@@ -1183,6 +1183,30 @@ pub(crate) fn start_mode(
     }
 }
 
+/// Gives a fresh session the model and effort its first turn takes, as
+/// [`Action::SetModel`] and [`Action::SetEffort`] would, for choices
+/// already checked against its harness.
+pub(crate) fn start_choices(
+    tx: &Connection,
+    session: SessionId,
+    model: Option<&str>,
+    effort: Option<&str>,
+    action_id: ActionId,
+) -> rusqlite::Result<()> {
+    if model.is_none() && effort.is_none() {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE sessions SET model = coalesce(?1, model), \
+         model_action = CASE WHEN ?1 IS NULL THEN model_action ELSE ?3 END, \
+         effort = coalesce(?2, effort), \
+         effort_action = CASE WHEN ?2 IS NULL THEN effort_action ELSE ?3 END \
+         WHERE session_id = ?4",
+        params![model, effort, action_id.to_string(), session.to_string()],
+    )?;
+    Ok(())
+}
+
 fn takes_default(ask_approvals: bool, default: AgentMode) -> bool {
     !(ask_approvals && default == AgentMode::Bypass)
 }

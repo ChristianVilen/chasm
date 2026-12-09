@@ -212,6 +212,8 @@ impl Fixture {
             agent: true,
             harness: chasm_model::Harness::Claude,
             from: None,
+            model: None,
+            effort: None,
         }
     }
 

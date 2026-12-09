@@ -338,6 +338,14 @@ pub enum Action {
         /// The agent that sent `prompt`, as a `Send`'s `from`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
+        /// The model and effort the session's first turn takes, as
+        /// `SetModel` and `SetEffort` would choose them, checked against
+        /// the harness before anything is created. Rejected as a plan
+        /// failure for an unknown one, or with `pr`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
     },
     /// Removes `worktree` if it still matches `token`, the token of an
     /// [`InspectWorktree`](crate::FetchReq::InspectWorktree) shown to the
