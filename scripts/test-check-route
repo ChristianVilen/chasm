@@ -12,6 +12,7 @@ repo=$work/repo bin=$work/bin
 mkdir -p "$repo/scripts" "$bin"
 cp "$here/check-route" "$here/remote-setup" "$here/remote-idle" "$repo/scripts/"
 cp "$here/../rust-toolchain.toml" "$repo/"
+printf 'default-members = ["crates/chasm-core"]\n' >"$repo/Cargo.toml"
 printf '#!/bin/sh\necho chasm-core\n' >"$repo/scripts/changed-packages"
 git -C "$repo" init -q
 fingerprint=$("$repo/scripts/remote-setup" --fingerprint)
@@ -40,6 +41,7 @@ case $command in
       lost) exit 255 ;;
       fail) exit 1 ;;
       busy) exit 75 ;;
+      notests) exit 4 ;;
       *) exit 0 ;;
     esac
     ;;
@@ -58,17 +60,29 @@ cat >"$repo/scripts/wake-on-lan" <<'EOF'
 #!/bin/sh
 echo "wake-on-lan $*" >>"$LOG"
 EOF
-chmod +x "$repo/scripts/changed-packages" "$repo/scripts/wake-on-lan" "$bin"/*
+cat >"$repo/scripts/check-pkg" <<'EOF'
+#!/bin/sh
+echo "here: check-pkg $*" >>"$LOG"
+EOF
+# scripts/nextest as it runs here.
+cat >"$repo/scripts/nextest" <<'EOF'
+#!/bin/sh
+echo "here: nextest $* (CHASM_REMOTE=$CHASM_REMOTE, in $PWD)" >>"$LOG"
+EOF
+chmod +x "$repo/scripts/changed-packages" "$repo/scripts/wake-on-lan" "$repo/scripts/nextest" "$repo/scripts/check-pkg" "$bin"/*
 
 fails=0
 # route NAME MODE EXPECTED_STATUS EXPECTED_LOG [ENV=VALUE]... -- ARGS...
 # NO_HOST among the ENV leaves CHASM_REMOTE_HOST unset; it is `pc` otherwise.
+# It runs in the checkout's root, or IN if set.
 route() {
-  local name=$1 mode=$2 want_status=$3 want_log=$4 status=0 env=() host=(CHASM_REMOTE_HOST=pc)
+  local name=$1 mode=$2 want_status=$3 want_log=$4 status=0 env=() host=(CHASM_REMOTE_HOST=pc) in=$repo
   shift 4
   while [[ $1 != -- ]]; do
     if [[ $1 == NO_HOST ]]; then
       host=(-u CHASM_REMOTE_HOST)
+    elif [[ $1 == IN=* ]]; then
+      in=${1#IN=}
     else
       env+=("$1")
     fi
@@ -77,10 +91,11 @@ route() {
   shift
   : >|"$work/log"
   # The caller's own routing settings don't reach the cases.
-  env -u CHASM_REMOTE -u CHASM_REMOTE_SLOTS -u CHASM_CHANGED_PACKAGES "${host[@]}" \
+  (cd "$in" && env -u CHASM_REMOTE -u CHASM_REMOTE_SLOTS -u CHASM_CHANGED_PACKAGES \
+    -u RUST_LOG -u RUST_BACKTRACE "${host[@]}" \
     PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" FINGERPRINT="$fingerprint" \
     CHASM_REMOTE_LOCAL_STATE="$work/state" "${env[@]}" \
-    "$repo/scripts/check-route" "$@" >"$work/out" 2>&1 || status=$?
+    "$repo/scripts/check-route" "$@") >"$work/out" 2>&1 || status=$?
   local got
   got=$(grep -v '^rsync$' "$work/log" | sed 's/CHASM_REMOTE_REPO=[^ ]* //; s/ *$//' || true)
   if [[ $status != "$want_status" || $got != "$want_log" ]]; then
@@ -143,6 +158,32 @@ route "one reached too long ago isn't woken" offline 0 "here: checkle run check"
 route "one that stops suspending" ok 0 \
   "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" -- check
 route "isn't woken" offline 0 "here: checkle run check" -- check
+
+# scripts/nextest's runs.
+nextest_there="remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run scripts/nextest"
+route "a nextest run is routed" ok 0 "$nextest_there -p chasm-core --lib" -- nextest -p chasm-core --lib
+route "and fails there" fail 1 "$nextest_there -p chasm-core" -- nextest -p chasm-core
+route "it takes the logging settings along" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES= RUST_LOG=debug $repo/scripts/remote-run scripts/nextest -p chasm-core" \
+  RUST_LOG=debug -- nextest -p chasm-core
+route "one finding no tests there runs here" notests 0 "$nextest_there --test mac_only
+here: nextest --test mac_only (CHASM_REMOTE=0, in $repo)" -- nextest --test mac_only
+route "a GPUI crate's tests run here" ok 0 \
+  "here: nextest -p chasm-core -p chasm-app (CHASM_REMOTE=0, in $repo)" -- nextest -p chasm-core -p chasm-app
+route "--package=NAME counts" ok 0 \
+  "here: nextest --package=chasm-app (CHASM_REMOTE=0, in $repo)" -- nextest --package=chasm-app
+route "the whole workspace's run here" ok 0 \
+  "here: nextest --workspace (CHASM_REMOTE=0, in $repo)" -- nextest --workspace
+mkdir -p "$repo/crates"
+route "one started outside the root runs here, where it started" ok 0 \
+  "here: nextest -p chasm-core (CHASM_REMOTE=0, in $repo/crates)" IN="$repo/crates" -- nextest -p chasm-core
+route "CHASM_REMOTE=0 keeps it here" ok 0 \
+  "here: nextest -p chasm-core (CHASM_REMOTE=0, in $repo)" CHASM_REMOTE=0 -- nextest -p chasm-core
+route "check-pkg of a GPUI crate runs here" ok 0 "here: check-pkg chasm-app" -- check-pkg chasm-app
+grep -q "chasm-app is built only here; running here" "$work/out" || {
+  echo "FAIL check-pkg of a GPUI crate says why"
+  fails=$((fails + 1))
+}
 
 # A check of the checkout already routed: this one runs here.
 mkdir -p "$work/state"

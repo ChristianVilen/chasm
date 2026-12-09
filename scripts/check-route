@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Usage: scripts/check-route check|check-all|check-pkg [PACKAGE]...
+#        scripts/check-route nextest [NEXTEST_ARG]...
 #        scripts/check-route setup
 #
-# Runs `just check`, `check-all` or `check-pkg` on the Linux machine that
+# Runs `just check`, `check-all`, `check-pkg` or scripts/nextest on the
+# Linux machine that
 # CHASM_REMOTE_HOST names (an ssh host), or else here. With CHASM_REMOTE_HOST
 # unset, the machine is the ssh config's `chasm-remote` host, if it has one.
 # With no machine named, or CHASM_REMOTE=0, the check runs here as it is.
@@ -27,11 +29,22 @@
 # A check that fails there is reported as it is, never run again here, and
 # its logs in target/check-logs are copied back.
 #
+# GPUI crates, outside the workspace's default members, are built and
+# tested only here. So is a scripts/nextest run started outside the
+# checkout's root, whose relative paths mean something else there, and one
+# that finds no tests there, as for macOS-only ones; that runs again here.
+# A routed nextest run takes RUST_LOG, RUST_BACKTRACE and NEXTEST_* along.
+#
+# What runs here runs with CHASM_REMOTE=0, so the scripts/nextest it starts
+# stays here too.
+#
 # `setup` syncs this checkout to the machine and runs scripts/remote-setup
 # there, passing CHASM_REMOTE_SLOTS and CHASM_REMOTE_IDLE_MINUTES on.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+here_dir=$root
+started_in=$PWD
 cd "$root"
 
 # The ssh config's `chasm-remote` host, if it has one: ssh resolves an
@@ -40,6 +53,20 @@ if [[ -z ${CHASM_REMOTE_HOST+set} ]] &&
   [[ $(ssh -G chasm-remote 2>/dev/null | awk '$1 == "hostname" { print $2 }') != chasm-remote ]]; then
   CHASM_REMOTE_HOST=chasm-remote
 fi
+
+# Why a command naming these packages runs here: GPUI crates aren't
+# default members, and the machine doesn't build them.
+local_only=
+only_here() {
+  local default_members package
+  default_members=$(grep '^default-members' Cargo.toml)
+  for package; do
+    if [[ $default_members != *"\"crates/$package\""* ]]; then
+      local_only="$package is built only here"
+      return
+    fi
+  done
+}
 
 kind=${1-}
 shift || true
@@ -55,6 +82,23 @@ case $kind in
     }
     here=(scripts/check-pkg "$@")
     there=(scripts/check-pkg "$@")
+    only_here "$@"
+    ;;
+  nextest)
+    here=("$root/scripts/nextest" "$@")
+    there=(scripts/nextest "$@")
+    here_dir=$started_in
+    [[ $started_in == "$root" ]] || local_only="started outside the checkout's root"
+    args=("$@") packages=()
+    for ((i = 0; i < $#; i++)); do
+      case ${args[i]} in
+        -p | --package) packages+=("${args[i + 1]-}") ;;
+        --package=*) packages+=("${args[i]#*=}") ;;
+        -p?*) packages+=("${args[i]#-p}") ;;
+        --workspace | --all) local_only="the whole workspace's tests include GPUI crates" ;;
+      esac
+    done
+    ((${#packages[@]} == 0)) || only_here "${packages[@]}"
     ;;
   setup)
     [[ -n ${CHASM_REMOTE_HOST-} ]] || {
@@ -65,7 +109,7 @@ case $kind in
     here=(false)
     ;;
   *)
-    echo "usage: scripts/check-route check|check-all|check-pkg [PACKAGE]...|setup" >&2
+    echo "usage: scripts/check-route check|check-all|check-pkg [PACKAGE]...|nextest [ARG]...|setup" >&2
     exit 2
     ;;
 esac
@@ -73,24 +117,29 @@ esac
 host=${CHASM_REMOTE_HOST-}
 say() { echo "check-route: $*" >&2; }
 
+# Runs the check here.
+exec_here() {
+  exec 8>&-
+  cd "$here_dir"
+  CHASM_REMOTE=0 exec "${here[@]}"
+}
+
 # Runs the check here, after saying why if it was meant for the machine.
 run_here() {
-  exec 8>&-
   if [[ ${CHASM_REMOTE-} == 1 ]]; then
     say "$1; CHASM_REMOTE=1 forbids running here"
     exit 1
   fi
   say "$1; running here"
-  exec "${here[@]}"
+  exec_here
 }
 
-if [[ ${CHASM_REMOTE-} == 0 ]]; then
-  exec "${here[@]}"
-fi
+[[ ${CHASM_REMOTE-} != 0 ]] || exec_here
 if [[ -z $host ]]; then
   [[ ${CHASM_REMOTE-} != 1 ]] || run_here "CHASM_REMOTE_HOST is unset"
-  exec "${here[@]}"
+  exec_here
 fi
+[[ -z $local_only ]] || run_here "$local_only"
 
 state=${CHASM_REMOTE_LOCAL_STATE:-$HOME/.cache/chasm/remote}
 mkdir -p "$state"
@@ -193,17 +242,25 @@ changed=
 say "running on $host"
 # The machine ends the check if this heartbeat stops: see scripts/remote-run.
 heartbeat() { while printf .; do sleep 5; done 2>/dev/null; }
+forward=()
+if [[ $kind == nextest ]]; then
+  while IFS= read -r name; do
+    [[ $name =~ ^(RUST_LOG|RUST_BACKTRACE|NEXTEST_.*)$ ]] && forward+=("$name=${!name}")
+  done < <(compgen -e)
+fi
 status=0
-remote env "CHASM_REMOTE_REPO=$repo" "CHASM_CHANGED_PACKAGES=$changed" \
+remote env "CHASM_REMOTE_REPO=$repo" "CHASM_CHANGED_PACKAGES=$changed" "${forward[@]}" \
   "$root/scripts/remote-run" "${there[@]}" < <(heartbeat 8>&-) || status=$?
 kill "$!" 2>/dev/null || true
 case $status in
   255) run_here "lost the connection to $host" ;;
   75) run_here "$host has no free check slot" ;;
   76) run_here "$host needs \`just remote-setup\`" ;;
+  # nextest's status for a run without tests.
+  4) [[ $kind != nextest ]] || run_here "no tests ran on $host" ;;
 esac
 # checkle's logs, read after a failure, come back to where they are read.
-if [[ $kind != check-pkg ]]; then
+if [[ $kind == check || $kind == check-all ]]; then
   mkdir -p target/check-logs
   rsync -a -e "ssh ${ssh_opts[*]}" "$host:$root/target/check-logs/" target/check-logs/ 8>&- ||
     say "cannot copy the check logs from $host"

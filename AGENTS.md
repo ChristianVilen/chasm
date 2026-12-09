@@ -56,7 +56,9 @@ explicitly asked:
   the tests in one of 3 machine-wide test slots (`CHASM_TEST_SLOTS`), so
   parallel agents' test runs queue instead of slowing and flaking each
   other. The gates and `just check-pkg` use it; a run waiting for a slot
-  says which worktrees hold them.
+  says which worktrees hold them. Run from the checkout's root, it runs on
+  the Linux machine as the checks do, except for GPUI crates and tests
+  found only on macOS; `CHASM_REMOTE=0` keeps it here.
 - Clippy and tests use their own target directories (`target/clippy`,
   `target/test`). Run them by hand through `scripts/clippy` and
   `scripts/nextest --target-dir target/test`, which reuse `just check`'s
