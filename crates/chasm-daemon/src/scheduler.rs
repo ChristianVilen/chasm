@@ -271,6 +271,12 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         let Some(turn) = next_turn(shared, session, &run)? else {
             return Ok(());
         };
+        // The turn the prompt waits behind may have ended since the probe
+        // above: its probe goes out first. If the run moves on meanwhile,
+        // the check below comes back here.
+        if !turn.steer_only {
+            probe_context(shared, session)?;
+        }
         let Some(prepared) = prepare(shared, session, &run, &turn)? else {
             return Ok(());
         };
