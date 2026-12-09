@@ -91,8 +91,19 @@ impl Merge<'_> {
         if entry.value.is_null() {
             return;
         }
-        let parsed = keys::parse_key(&entry.key)
-            .and_then(|_| scalar(&entry.value, "a command"))
+        let key = if direct {
+            keys::parse_key(&entry.key).map(|_| ()).map_err(|e| {
+                if entry.key.contains(' ') {
+                    "a direct key is one key; sequences go under keys.prefix".to_owned()
+                } else {
+                    e
+                }
+            })
+        } else {
+            keys::parse_sequence(&entry.key).map(|_| ())
+        };
+        let parsed = key
+            .and_then(|()| scalar(&entry.value, "a command"))
             .and_then(|text| keys::parse_binding(&text));
         let binding = match parsed {
             Ok(binding) => binding,
@@ -125,6 +136,9 @@ impl Merge<'_> {
             label: shown.clone(),
             source,
         };
+        if !direct {
+            self.drop_overlapped(&canonical, source);
+        }
         let before = self.binding_lines.insert((direct, canonical), written);
         if let (Some(spelt), Some(before)) = (earlier, before)
             && spelt != entry.key
@@ -138,6 +152,29 @@ impl Merge<'_> {
                     before.label, before.line
                 ),
             );
+        }
+    }
+
+    /// Drops an earlier layer's keys after the prefix that `canonical`
+    /// overlaps: the key a sequence of it starts with, or the sequences
+    /// starting with it. A layer replaces the keys of those before it.
+    fn drop_overlapped(&mut self, canonical: &str, source: Source) {
+        let first = |k: &str| k.split(' ').next().unwrap_or_default().to_owned();
+        let overlapped: Vec<String> = (self.config.keys.prefix.keys())
+            .filter(|k| {
+                let c = keys::canonical(k);
+                c != canonical
+                    && first(&c) == first(canonical)
+                    && !(c.contains(' ') && canonical.contains(' '))
+                    && (self.binding_lines.get(&(false, c))).is_some_and(|w| w.source != source)
+            })
+            .cloned()
+            .collect();
+        for key in overlapped {
+            let c = keys::canonical(&key);
+            self.config.keys.prefix.remove(&key);
+            self.config.keys.prefix_lines.remove(&c);
+            self.binding_lines.remove(&(false, c));
         }
     }
 
@@ -155,12 +192,13 @@ impl Merge<'_> {
         let Ok(key) = keys::parse_key(&entry.key) else {
             return;
         };
-        if key.ctrl && !key.cmd && !key.alt {
+        if key.ctrl && !key.cmd {
             self.warning(
                 line,
                 shown,
                 format!(
-                    "takes {} from terminals and the composer; a key with cmd doesn't",
+                    "doesn't work while a terminal has focus, which keeps ⌃ keys, \
+                     and takes {} from the composer; a key with cmd does neither",
                     keys::display_key(&entry.key)
                 ),
             );
@@ -175,8 +213,9 @@ impl Merge<'_> {
         }
     }
 
-    /// Drops the bindings that name a popup that isn't there, and the
-    /// direct keys that are the prefix key.
+    /// Drops the bindings that name a popup that isn't there, the direct
+    /// keys that are the prefix key, and the sequences whose first key is
+    /// bound alone, which they could never follow.
     pub(crate) fn check_bindings(&mut self) {
         let prefix_key = keys::canonical(&self.config.keys.prefix_key);
         for direct in [false, true] {
@@ -230,6 +269,43 @@ impl Merge<'_> {
                 map.remove(&key);
                 lines.remove(&canonical);
             }
+        }
+        self.check_sequences();
+    }
+
+    /// Drops each sequence after the prefix whose first key the file
+    /// binds alone too: that key runs at once, so the sequence never
+    /// could.
+    fn check_sequences(&mut self) {
+        let prefix = &self.config.keys.prefix;
+        let alone = |first: &str| {
+            prefix.iter().find(|(k, b)| {
+                **b != KeyBinding::None && keys::canonical(k) == keys::canonical(first)
+            })
+        };
+        let bad: Vec<(String, String)> = prefix
+            .iter()
+            .filter(|(_, b)| **b != KeyBinding::None)
+            .filter_map(|(key, _)| {
+                let (first, _) = key.split_once(' ')?;
+                alone(first).map(|(k, _)| (key.clone(), k.clone()))
+            })
+            .collect();
+        for (key, first) in bad {
+            let canonical = keys::canonical(&key);
+            let at = |k: &str| self.binding_lines.get(&(false, keys::canonical(k)));
+            let (line, shown) = at(&key).map_or((1, key.clone()), |w| (w.line, w.label.clone()));
+            let first_line = at(&first).map_or(1, |w| w.line);
+            self.error(
+                line,
+                &shown,
+                format!(
+                    "never runs: {first} is bound alone (line {first_line}), \
+                     so it runs before a key can follow"
+                ),
+            );
+            self.config.keys.prefix.remove(&key);
+            self.config.keys.prefix_lines.remove(&canonical);
         }
     }
 

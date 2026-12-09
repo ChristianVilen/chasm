@@ -26,7 +26,7 @@ mod viewport;
 pub use element::{TerminalElement, font_metrics};
 pub use find::{CloseFind, FIND_CONTEXT, Find, FindNewer, FindOlder, ToggleCase, ToggleRegex};
 pub use geometry::{CellGeometry, FontMetrics};
-pub use keyboard::{KEY_CONTEXT, Paste, bind_keys};
+pub use keyboard::{KEY_CONTEXT, Paste, bind_keys, key_events};
 pub use pane::{CursorBlink, OptionAsMeta, TerminalPane, TerminalPaneEvent};
 pub use pointer::Copy;
 pub use theme::TerminalTheme;

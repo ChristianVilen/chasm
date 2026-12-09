@@ -909,7 +909,7 @@ pub(super) mod tests {
         shell.update(cx, |shell, cx| view(shell, "q", "/v/0", cx));
         assert_eq!(names(cx), (true, vec!["zeta".into()]));
 
-        // ⌃F F lists every project again, and stores it.
+        // Toggling focus lists every project again, and stores it.
         cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleFocus));
         cx.run_until_parked();
         let (focused, sent) = shell.read_with(cx, |shell, _| {

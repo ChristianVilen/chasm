@@ -2,6 +2,8 @@
 //! does, and running that key's command.
 
 use super::*;
+use crate::keymap::{Leader, Step};
+use gpui::{Keystroke, OperatingSystem};
 
 impl Shell {
     pub(super) fn arm_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -61,7 +63,7 @@ impl Shell {
         }
     }
 
-    /// The card of every key `?` opens while the prefix is armed, over the
+    /// The card of every key `/` or `?` opens while the prefix is armed, over the
     /// tabs' column under its strip, stopping above a composer under it.
     /// It is laid out once the panes are, in this frame, so it goes by
     /// where they are now.
@@ -152,7 +154,8 @@ impl Shell {
     }
 
     /// The armed prefix's next key: a command runs from where the prefix
-    /// was armed; any other key only disarms it. Neither is typed.
+    /// was armed; a sequence's first key waits for the one after it; any
+    /// other key only disarms it. None is typed.
     pub(super) fn prefix_key(
         &mut self,
         event: &KeyDownEvent,
@@ -160,11 +163,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        let leader = self.prefix.leader().cloned();
+        if let Some(leader) = leader.as_ref().filter(|l| l.sticky) {
+            return self.sticky_key(leader, event, window, cx);
+        }
         if event.is_held {
             return;
         }
-        // `?` shows every key and leaves the prefix armed for one.
+        // `/` or `?` shows every key and leaves the prefix armed for one.
         if self.prefix.is_armed()
+            && leader.is_none()
             && self.popup.is_none()
             && prefix::asks_for_card(&self.keymap, &event.keystroke)
         {
@@ -172,10 +180,32 @@ impl Shell {
             cx.notify();
             return;
         }
+        let step = self.keymap.step(leader.as_ref(), &event.keystroke);
+        // A sequence's first key waits for the next, but not over a popup,
+        // where only the popup's own keys work.
+        if let Step::Leader(next) = &step
+            && self.prefix.is_armed()
+            && self.popup.is_none()
+        {
+            match self.leader_blocked(next, cx) {
+                Some(why) => {
+                    self.cancel_prefix(window, cx);
+                    self.hint(why, cx);
+                }
+                None => {
+                    self.prefix.lead(next.clone());
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        let command = match step {
+            Step::Run(cmd) => Some(cmd),
+            _ => None,
+        };
         let Some(origin) = self.prefix.disarm() else {
             return;
         };
-        let command = self.keymap.command(&event.keystroke);
         self.prefix.held = Some(Held::new(&event.keystroke.key, window.modifiers()));
         // What the command would act on isn't what it was armed over. The
         // next agent that needs the user is the channel's, not the
@@ -183,13 +213,7 @@ impl Shell {
         if command.is_some_and(|c| c != prefix::Cmd::NextAttention)
             && self.armed_over != self.selected()
         {
-            self.focus_selected = true;
-            window.focus(&self.focus, cx);
-            self.hint(
-                "The selection changed after ⌃F, so the key did nothing.",
-                cx,
-            );
-            return;
+            return self.selection_moved(window, cx);
         }
         self.give_focus(origin, window, cx);
         if let Some(command) = command {
@@ -198,9 +222,73 @@ impl Shell {
         cx.notify();
     }
 
-    /// Sends a literal ⌃F to what has focus: the terminal's program, or
-    /// the editor, where it moves forward a character.
+    /// A key while a sequence's first key that stays on is down, as `r`
+    /// resizing: a key after it runs its command, held ones again and
+    /// again, and the prefix stays armed with focus on it; a fresh other
+    /// key only disarms it.
+    fn sticky_key(
+        &mut self,
+        leader: &Leader,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.keymap.step(Some(leader), &event.keystroke) {
+            Step::Run(cmd) => {
+                if self.armed_over != self.selected() {
+                    self.prefix.disarm();
+                    return self.selection_moved(window, cx);
+                }
+                // A pane at the edge has nothing to swap with: the key
+                // does nothing and the mode stays on.
+                if self.blocked(cmd, cx).is_none() {
+                    self.run(cmd, window, cx);
+                }
+                cx.notify();
+            }
+            // The first key, held down, repeats.
+            _ if event.is_held => {}
+            _ => {
+                let Some(origin) = self.prefix.disarm() else {
+                    return;
+                };
+                self.prefix.held = Some(Held::new(&event.keystroke.key, window.modifiers()));
+                self.give_focus(origin, window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Why no key after `leader` can do anything here, as when there is
+    /// one pane to resize; `None` if one can.
+    fn leader_blocked(&self, leader: &Leader, cx: &App) -> Option<SharedString> {
+        let mut why = None;
+        for (_, cmd) in self.keymap.keys_after(leader) {
+            let text = self.blocked(cmd, cx)?;
+            why.get_or_insert(text);
+        }
+        why
+    }
+
+    /// Says that the selection moved after the prefix was armed, so its
+    /// key did nothing, and gives the selection focus.
+    fn selection_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_selected = true;
+        window.focus(&self.focus, cx);
+        let prefix = crate::keymap::prefix_label(&self.keymap);
+        self.hint(
+            format!("The selection changed after {prefix}, so the key did nothing."),
+            cx,
+        );
+    }
+
+    /// Sends the prefix key itself to what has focus: the terminal's
+    /// program, or the editor, where ⌃F moves forward a character.
     pub(super) fn send_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(keystroke) = Keystroke::parse_with_os(&self.keymap.prefix_key, OperatingSystem::Mac)
+        else {
+            return;
+        };
         let focused = window.focused(cx);
         let pane = self
             .terminals
@@ -208,21 +296,19 @@ impl Shell {
             .find(|m| Some(m.pane.focus_handle(cx)) == focused)
             .map(|m| m.pane.clone());
         let Some(pane) = pane else {
-            window.dispatch_action(Box::new(chasm_editor::Right), cx);
+            if let Some(action) = chasm_editor::action_for(&keystroke) {
+                window.dispatch_action(action, cx);
+            }
+            return;
+        };
+        // The release reaches only programs that asked for releases.
+        let Some(events) = chasm_terminal_view::key_events(&keystroke) else {
             return;
         };
         pane.update(cx, |pane, cx| {
-            let key = |kind| InputEvent::Key {
-                key: TermKey::Char("f".into()),
-                mods: Mods(Mods::CTRL),
-                text: None,
-                kind,
-                shifted_key: None,
-                base_layout_key: None,
-            };
-            // The release reaches only programs that asked for releases.
-            pane.send_input(key(KeyKind::Press), cx);
-            pane.send_input(key(KeyKind::Release), cx);
+            for event in events {
+                pane.send_input(event, cx);
+            }
         });
     }
 }

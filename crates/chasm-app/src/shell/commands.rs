@@ -176,6 +176,7 @@ impl Shell {
             {
                 why("This window has one pane")
             }
+            Cmd::Resize(_) if tab.window.zoomed => why("The pane is zoomed; unzoom it to resize"),
             Cmd::Swap(direction) if swap_with(root, tab.window.selected, cmd).is_none() => {
                 why(match direction {
                     Direction::Left => "No pane to the left to swap with",

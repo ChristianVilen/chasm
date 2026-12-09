@@ -1249,9 +1249,16 @@ fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
     }
     for lost in &item.lost {
         let shown = key(&lost.key, lost.direct);
-        lines.push(match &lost.now {
-            None => format!("{shown} unbound at {file}:{}", lost.line),
-            Some(now) => format!("{shown} runs {now} at {file}:{}", lost.line),
+        let at = format!("{file}:{}", lost.line);
+        lines.push(match (&lost.now, &lost.by) {
+            (None, _) => format!("{shown} unbound at {at}"),
+            (Some(now), None) => format!("{shown} runs {now} at {at}"),
+            (Some(now), Some(by)) => {
+                format!(
+                    "{shown} gave way to {}, which runs {now}, at {at}",
+                    key(by, lost.direct)
+                )
+            }
         });
     }
     lines.join("\n")
@@ -1567,7 +1574,14 @@ mod tests {
         let none = items.iter().find(|i| i.name == "open-config").unwrap();
         assert!(none.keys.is_empty());
         // The palette's own keys are on no row, but run it.
-        assert!(Keymap::default().bound_to(Cmd::CommandPalette).len() == 2);
+        assert_eq!(Keymap::default().bound_to(Cmd::CommandPalette).len(), 3);
+        // A sequence shows its keys spaced.
+        let agent = items
+            .iter()
+            .find(|i| i.name == "split-agent-right")
+            .unwrap();
+        assert_eq!(agent.keys[0].key, "a v");
+        assert_eq!(display_key(&agent.keys[0].key), "a v");
     }
 
     #[test]
@@ -1596,7 +1610,8 @@ mod tests {
                 key: "w".into(),
                 direct: false,
                 line: 5,
-                now: None
+                now: None,
+                by: None
             }]
         );
         // cmd-d went to another command.
@@ -1606,7 +1621,8 @@ mod tests {
                 key: "cmd-d".into(),
                 direct: true,
                 line: 9,
-                now: Some("toggle-zoom".into())
+                now: Some("toggle-zoom".into()),
+                by: None
             }]
         );
         assert_eq!(get("popup files").keys[0].key, "g");
@@ -1714,7 +1730,8 @@ mod tests {
         assert_eq!(item.run, Run::Cmd(Cmd::RemoveWorktree));
         assert_eq!(item.title, "Remove worktree…");
         assert_eq!(item.group, Group::Worktrees);
-        assert_eq!(item.keys[0].key, "shift-x");
+        // It is in the palette only.
+        assert!(item.keys.is_empty());
     }
 
     #[test]

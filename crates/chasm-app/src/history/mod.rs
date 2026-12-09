@@ -2462,9 +2462,6 @@ mod tests {
                 .on_action(cx.listener(|this, _: &crate::prefix::ArmPrefix, _, _| {
                     this.seen.push("prefix".into())
                 }))
-                .on_action(cx.listener(|this, _: &crate::shell::NewAgent, _, _| {
-                    this.seen.push("new agent".into())
-                }))
                 .size_full()
                 .children(self.history.clone())
         }
@@ -2514,7 +2511,7 @@ mod tests {
             [
                 "Line(1)",
                 "Line(2)",
-                "new agent",
+                "NewAgentTab",
                 "Cycle { forward: true }",
                 "prefix"
             ]

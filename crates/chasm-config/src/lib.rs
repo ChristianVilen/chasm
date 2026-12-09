@@ -57,7 +57,7 @@ pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
 pub use crate::keys::{
     COMMAND_NAMES, DEFAULT_DIRECT, DEFAULT_PREFIX, DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS,
-    canonical, display_key, parse_key,
+    canonical, display_key, parse_key, parse_sequence,
 };
 pub use crate::popups::{DEFAULT_PRESET, Dim, Dims, Dir, PRESETS, Paste, Popup, SizeSpec};
 pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile};

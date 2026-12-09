@@ -71,15 +71,15 @@ pub enum SidebarEvent {
     ToggleQuiet(ProjectId),
     /// Shows or hides the snoozed sessions.
     ToggleSnoozed,
-    /// Turns focus mode on or off, as ⌃F F.
+    /// Turns focus mode on or off, as the palette's toggle-focus does.
     ToggleFocus,
     /// The profile button: opens the switcher, or closes it.
     ToggleProfileSwitcher,
     /// Turns focus mode off.
     ShowAllProjects,
-    /// A new agent in a new tab, as ⌃F t.
+    /// A new agent in a new tab, as ⌃F a c.
     NewAgent,
-    /// The picker of a project to open a shell in, as ⌃F ⌃O.
+    /// The picker of a project to open a shell in, as ⌃F i.
     OpenProject,
     /// The search of past sessions, as ⌘K.
     Search,
@@ -489,9 +489,9 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
 fn focus_button(focused: bool, on_event: &OnEvent) -> Stateful<Div> {
     let on_toggle = on_event.clone();
     let tip = if focused {
-        "Show all projects (⌃F F)"
+        "Show all projects"
     } else {
-        "Focus on this project (⌃F F)"
+        "Focus on this project"
     };
     div()
         .id("focus-toggle")
@@ -616,7 +616,7 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
                         .flex()
                         .gap(style::r(3.))
                         .child(key("⌃F"))
-                        .child(key("⌃O")),
+                        .child(key("i")),
                 ),
         )
 }

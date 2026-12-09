@@ -5,14 +5,23 @@
 //! keys:
 //!   prefix_key: ctrl-f
 //!   prefix:            # after the prefix, as tmux's `bind`
-//!     ctrl-f: popup files
+//!     f: popup files
+//!     g d: popup dirs  # a sequence: g, then d
 //!     x: none
 //!   direct:            # without it, as `bind -n`
 //!     cmd-shift-e: popup workmux
 //! ```
 //!
-//! The built-in bindings ([`DEFAULT_PREFIX`], [`DEFAULT_DIRECT`]) are the
-//! base the file's entries merge over.
+//! A key after the prefix may be a sequence of two, written with a space:
+//! `a c` is `a`, then `c`. The first key then waits for the second, and a
+//! first key whose sequences all repeat, as resizing does, stays on for
+//! more until another key. Binding a key replaces the built-in sequences
+//! it starts, and binding a sequence replaces a built-in key it starts
+//! with, so `a: none` unbinds every `a …` and `c x: …` takes `c`.
+//!
+//! The built-in bindings ([`DEFAULT_PREFIX`], [`DEFAULT_DIRECT`], and the
+//! prefix key pressed again to send it on) are the base the file's entries
+//! merge over.
 
 use std::collections::BTreeMap;
 
@@ -35,12 +44,12 @@ pub enum KeyBinding {
 pub struct Keys {
     /// `keys.prefix_key`: the key that arms the prefix. Default `ctrl-f`.
     pub prefix_key: String,
-    /// `keys.prefix.<key>`.
+    /// `keys.prefix.<key>`: a key, or a sequence of two such as `a c`.
     pub prefix: BTreeMap<String, KeyBinding>,
     /// `keys.direct.<key>`.
     pub direct: BTreeMap<String, KeyBinding>,
-    /// The line of each `prefix` entry in the file, by the key's
-    /// [`canonical`] spelling.
+    /// The line of each `prefix` entry in the file, by the key's, or the
+    /// sequence's, [`canonical`] spelling.
     pub prefix_lines: BTreeMap<String, u32>,
     /// The line of each `direct` entry in the file, by canonical key.
     pub direct_lines: BTreeMap<String, u32>,
@@ -72,31 +81,63 @@ impl Keys {
         lines.get(&canonical(key)).copied()
     }
 
+    /// The built-in keys after the prefix: [`DEFAULT_PREFIX`], then the
+    /// prefix key itself, which sends it on.
+    pub fn default_prefix(&self) -> Vec<(String, &'static str)> {
+        (DEFAULT_PREFIX.iter())
+            .map(|(key, name)| ((*key).to_owned(), *name))
+            .chain([(self.prefix_key.clone(), "send-prefix")])
+            .collect()
+    }
+
+    /// The built-in keys without the prefix.
+    pub fn default_direct(&self) -> Vec<(String, &'static str)> {
+        (DEFAULT_DIRECT.iter())
+            .map(|(key, name)| ((*key).to_owned(), *name))
+            .collect()
+    }
+
     /// Every key bound after the prefix: the built-ins with the file's
     /// entries over them, unbound ones left out.
     pub fn prefix_bindings(&self) -> Vec<(String, KeyBinding)> {
-        overlay(DEFAULT_PREFIX, &self.prefix)
+        overlay(self.default_prefix(), &self.prefix)
     }
 
     /// Every key bound without the prefix.
     pub fn direct_bindings(&self) -> Vec<(String, KeyBinding)> {
-        overlay(DEFAULT_DIRECT, &self.direct)
+        overlay(self.default_direct(), &self.direct)
+    }
+
+    /// The file's entry that replaces the built-in `key`, if one does: the
+    /// same key, a key that starts the sequence `key`, or a sequence that
+    /// `key` starts, unless that sequence is unbound.
+    pub fn replacing<'a>(
+        set: &'a BTreeMap<String, KeyBinding>,
+        key: &str,
+    ) -> Option<(&'a String, &'a KeyBinding)> {
+        let key = canonical(key);
+        let starts = |seq: &str, first: &str| {
+            seq.strip_prefix(first)
+                .is_some_and(|rest| rest.starts_with(' '))
+        };
+        let replaces = |k: &String, b: &KeyBinding| {
+            let k = canonical(k);
+            k == key || starts(&key, &k) || (*b != KeyBinding::None && starts(&k, &key))
+        };
+        // The same key first: it says what became of this one.
+        (set.iter().find(|(k, _)| canonical(k) == key))
+            .or_else(|| set.iter().find(|(k, b)| replaces(k, b)))
     }
 }
 
 fn overlay(
-    defaults: &[(&str, &str)],
+    defaults: Vec<(String, &'static str)>,
     user: &BTreeMap<String, KeyBinding>,
 ) -> Vec<(String, KeyBinding)> {
-    let user_keys: Vec<(String, &KeyBinding)> =
-        user.iter().map(|(k, b)| (canonical(k), b)).collect();
     let mut out: Vec<(String, KeyBinding)> = defaults
-        .iter()
-        .filter(|(key, _)| {
-            let key = canonical(key);
-            !user_keys.iter().any(|(k, _)| *k == key)
-        })
-        .map(|(key, name)| ((*key).to_owned(), KeyBinding::Command((*name).to_owned())))
+        .into_iter()
+        .filter(|(key, _)| Keys::replacing(user, key).is_none())
+        .map(|(key, name)| (key, KeyBinding::Command(name.to_owned())))
         .collect();
     out.extend(
         user.iter()
@@ -187,20 +228,25 @@ pub const COMMAND_NAMES: &[&str] = &[
 
 /// The keys the armed prefix takes by default, and what each runs. A
 /// shifted symbol is written as the symbol, so it matches whatever keys
-/// type it.
+/// type it. No key needs Shift: a bare key acts on a shell and `a` first
+/// makes it an agent's; `r` and `m` lead sequences that stay on for
+/// repeated keys. The prefix key itself, pressed again, runs
+/// `send-prefix` (see [`Keys::default_prefix`]).
 pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("c", "new-shell-tab"),
-    ("ctrl-o", "new-shell-in"),
-    ("shift-c", "new-shell-in"),
-    ("t", "new-agent-tab"),
+    ("i", "new-shell-in"),
+    ("a c", "new-agent-tab"),
+    ("a a", "new-agent-tab"),
+    ("a i", "new-agent-in"),
+    ("a v", "split-agent-right"),
+    ("a s", "split-agent-down"),
+    ("a n", "new-worktree"),
     ("v", "split-right"),
     ("%", "split-right"),
     ("s", "split-down"),
     ("\"", "split-down"),
-    ("shift-v", "split-agent-right"),
-    ("shift-s", "split-agent-down"),
     ("n", "next-tab"),
-    ("shift-n", "prev-tab"),
+    ("b", "prev-tab"),
     ("1", "tab-1"),
     ("2", "tab-2"),
     ("3", "tab-3"),
@@ -213,6 +259,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("tab", "last-tab"),
     ("w", "choose-window"),
     (",", "rename-tab"),
+    ("q", "close-tab"),
     ("&", "close-tab"),
     ("x", "close-pane"),
     ("(", "prev-line"),
@@ -227,31 +274,37 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("right", "focus-right"),
     ("o", "next-pane"),
     ("z", "toggle-zoom"),
+    ("r h", "resize-left"),
+    ("r j", "resize-down"),
+    ("r k", "resize-up"),
+    ("r l", "resize-right"),
+    ("r left", "resize-left"),
+    ("r down", "resize-down"),
+    ("r up", "resize-up"),
+    ("r right", "resize-right"),
+    ("m h", "swap-left"),
+    ("m j", "swap-down"),
+    ("m k", "swap-up"),
+    ("m l", "swap-right"),
+    ("m left", "swap-left"),
+    ("m down", "swap-down"),
+    ("m up", "swap-up"),
+    ("m right", "swap-right"),
+    ("m b", "swap-prev"),
+    ("m n", "swap-next"),
     ("{", "swap-prev"),
     ("}", "swap-next"),
-    ("shift-h", "swap-left"),
-    ("shift-j", "swap-down"),
-    ("shift-k", "swap-up"),
-    ("shift-l", "swap-right"),
-    ("<", "resize-left"),
-    (">", "resize-right"),
-    ("-", "resize-up"),
-    ("+", "resize-down"),
     ("p", "toggle-popup"),
-    ("a", "send-prefix"),
     ("space", "next-attention"),
-    ("shift-f", "toggle-focus"),
     ("e", "open-in-editor"),
-    ("shift-x", "remove-worktree"),
-    ("shift-w", "clean-up-worktrees"),
     ("d", "toggle-changes"),
-    ("shift-d", "maximise-changes"),
+    (";", "command-palette"),
     (":", "command-palette"),
-    ("ctrl-p", "switch-profile"),
 ];
 
-/// The keys that run a command without the prefix. Each has ⌘, which a
-/// terminal never takes, or ⌥ with a digit.
+/// The keys that run a command without the prefix. Most have ⌘, which a
+/// terminal never takes; ⌃T and ⌃N don't reach the app from a terminal,
+/// nor do ⌥ with a digit.
 pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-d", "split-right"),
     ("shift-cmd-d", "split-down"),
@@ -271,19 +324,18 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-[", "prev-pane"),
     ("ctrl-cmd-z", "toggle-zoom"),
     ("shift-cmd-enter", "toggle-zoom"),
-    ("shift-ctrl-cmd-h", "resize-left"),
-    ("shift-ctrl-cmd-j", "resize-down"),
-    ("shift-ctrl-cmd-k", "resize-up"),
-    ("shift-ctrl-cmd-l", "resize-right"),
-    ("shift-ctrl-cmd-left", "resize-left"),
-    ("shift-ctrl-cmd-down", "resize-down"),
-    ("shift-ctrl-cmd-up", "resize-up"),
-    ("shift-ctrl-cmd-right", "resize-right"),
+    ("ctrl-cmd-n", "next-tab"),
+    ("ctrl-cmd-p", "prev-tab"),
+    ("cmd-t", "new-agent-tab"),
+    ("ctrl-t", "new-agent-tab"),
+    ("ctrl-n", "new-worktree"),
     ("cmd-w", "close-pane"),
     ("cmd-k", "search"),
     ("cmd-o", "open-in-editor"),
     ("cmd-n", "new-worktree"),
     ("shift-cmd-p", "command-palette"),
+    ("alt-cmd-j", "next-line"),
+    ("alt-cmd-k", "prev-line"),
     ("cmd-1", "line-1"),
     ("cmd-2", "line-2"),
     ("cmd-3", "line-3"),
@@ -373,9 +425,31 @@ pub struct Canonical {
     pub key: String,
 }
 
-/// The one spelling of `key` equal keys share; `key` itself if it isn't
-/// valid.
+/// The keys of `key`, a key after the prefix: one key, or two written
+/// with a space between them.
+pub fn parse_sequence(key: &str) -> Result<Vec<Canonical>, String> {
+    let parts: Vec<&str> = key.split(' ').collect();
+    if parts.len() == 1 {
+        return parse_key(key).map(|k| vec![k]);
+    }
+    if parts.len() > 2 {
+        return Err(format!("expected one key or two, like a c, not {key:?}"));
+    }
+    parts
+        .iter()
+        .map(|part| {
+            parse_key(part)
+                .map_err(|_| format!("expected a key like ctrl-f, or two like a c, not {key:?}"))
+        })
+        .collect()
+}
+
+/// The one spelling of `key`, or of each key of a sequence, that equal
+/// keys share; `key` itself if it isn't valid.
 pub fn canonical(key: &str) -> String {
+    if key.contains(' ') && parse_sequence(key).is_ok() {
+        return key.split(' ').map(canonical).collect::<Vec<_>>().join(" ");
+    }
     match parse_key(key) {
         Ok(c) => {
             let mut s = String::new();
@@ -476,8 +550,15 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// `key` as a keycap label: `ctrl-o` is `⌃O`, `shift-n` is `N`, `space`
-/// is `Space`.
+/// is `Space`; a sequence's keys are spaced, so `a c` is `a c`.
 pub fn display_key(key: &str) -> String {
+    if key.contains(' ') && parse_sequence(key).is_ok() {
+        return key
+            .split(' ')
+            .map(display_key)
+            .collect::<Vec<_>>()
+            .join(" ");
+    }
     let Ok(parsed) = parse_key(key) else {
         return key.to_owned();
     };
@@ -535,7 +616,12 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for (key, name) in DEFAULT_PREFIX {
             assert!(COMMAND_NAMES.contains(name), "{name}");
-            assert!(parse_key(key).is_ok(), "{key}");
+            assert!(parse_sequence(key).is_ok(), "{key}");
+            // No built-in key after the prefix needs Shift.
+            assert!(
+                parse_sequence(key).unwrap().iter().all(|k| !k.shift),
+                "{key}"
+            );
             assert!(seen.insert(canonical(key)), "{key} twice");
         }
         seen.clear();
@@ -614,12 +700,74 @@ mod tests {
             },
         );
         keys.prefix
-            .insert("shift-v".into(), KeyBinding::Command("toggle-zoom".into()));
+            .insert("v".into(), KeyBinding::Command("toggle-zoom".into()));
         let bound = keys.prefix_bindings();
         assert!(!bound.iter().any(|(k, _)| k == "x"));
-        assert!(bound.iter().any(|(k, _)| k == "ctrl-f"));
-        assert_eq!(bound.iter().filter(|(k, _)| k == "shift-v").count(), 1);
-        assert!(bound.contains(&("shift-v".into(), KeyBinding::Command("toggle-zoom".into()))));
+        // The prefix key, pressed again, was send-prefix.
+        assert_eq!(bound.iter().filter(|(k, _)| k == "ctrl-f").count(), 1);
+        assert!(
+            !bound
+                .iter()
+                .any(|(_, b)| *b == KeyBinding::Command("send-prefix".into()))
+        );
+        assert_eq!(bound.iter().filter(|(k, _)| k == "v").count(), 1);
+        assert!(bound.contains(&("v".into(), KeyBinding::Command("toggle-zoom".into()))));
         assert!(bound.contains(&("c".into(), KeyBinding::Command("new-shell-tab".into()))));
+    }
+
+    #[test]
+    fn the_prefix_key_again_sends_it() {
+        let send = KeyBinding::Command("send-prefix".into());
+        let keys = Keys::default();
+        assert!(
+            keys.prefix_bindings()
+                .contains(&("ctrl-f".into(), send.clone()))
+        );
+        let keys = Keys {
+            prefix_key: "ctrl-space".into(),
+            ..Keys::default()
+        };
+        let bound = keys.prefix_bindings();
+        assert!(bound.contains(&("ctrl-space".into(), send)));
+        assert!(!bound.iter().any(|(k, _)| k == "ctrl-f"));
+    }
+
+    #[test]
+    fn sequences_are_read_and_spelled_one_way() {
+        assert_eq!(parse_sequence("a c").map(|k| k.len()), Ok(2));
+        assert_eq!(canonical("a cmd-shift-e"), "a shift-cmd-e");
+        assert_eq!(display_key("a c"), "a c");
+        assert_eq!(display_key("ctrl-x shift-k"), "⌃X K");
+        assert!(parse_sequence("a b c").is_err());
+        assert!(parse_sequence("a  c").is_err());
+        assert!(parse_sequence(" a").is_err());
+        assert!(parse_key("a c").is_err());
+    }
+
+    #[test]
+    fn a_key_replaces_the_sequences_it_starts_and_the_other_way_round() {
+        let bound = |user: &[(&str, KeyBinding)]| {
+            let mut keys = Keys::default();
+            for (k, b) in user {
+                keys.prefix.insert((*k).into(), b.clone());
+            }
+            keys.prefix_bindings()
+        };
+        let cmd = |name: &str| KeyBinding::Command(name.into());
+        let has = |bound: &[(String, KeyBinding)], key: &str| bound.iter().any(|(k, _)| k == key);
+        // `a` alone takes every `a …`.
+        let b = bound(&[("a", cmd("toggle-zoom"))]);
+        assert!(has(&b, "a") && !has(&b, "a c") && !has(&b, "a v"));
+        // Unbinding `a` unbinds them.
+        let b = bound(&[("a", KeyBinding::None)]);
+        assert!(!has(&b, "a c") && !has(&b, "a"));
+        // One sequence replaces only itself.
+        let b = bound(&[("a n", KeyBinding::None)]);
+        assert!(!has(&b, "a n") && has(&b, "a c"));
+        // A sequence takes the key it starts with; an unbound one doesn't.
+        let b = bound(&[("c x", cmd("close-pane"))]);
+        assert!(has(&b, "c x") && !has(&b, "c"));
+        let b = bound(&[("c x", KeyBinding::None)]);
+        assert!(has(&b, "c"));
     }
 }

@@ -704,14 +704,10 @@ pub fn project_menu(
         ),
         separator(),
         match focus {
-            FocusItem::Unfocus => item(
-                "Show all projects",
-                Some("⌃F F".into()),
-                Some(Pick::Focus(None)),
-            ),
+            FocusItem::Unfocus => item("Show all projects", None, Some(Pick::Focus(None))),
             FocusItem::Focus => item(
                 "Focus on this project",
-                Some("⌃F F".into()),
+                None,
                 Some(Pick::Focus(Some(id.clone()))),
             ),
             FocusItem::Unavailable => disabled(
@@ -1166,7 +1162,7 @@ pub(crate) mod tests {
                 "New shell",
                 "Clean up worktrees…",
                 "Recently removed…",
-                "Focus on this project (⌃F F)",
+                "Focus on this project",
                 "-Close project (nothing to close)",
             ]
         );

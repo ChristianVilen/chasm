@@ -571,12 +571,14 @@ fn a_direct_ctrl_or_alt_key_without_cmd_warns() {
     assert_eq!(
         rendered(&parsed),
         [
-            "config.yaml:3: warning: keys.direct.ctrl-l: takes ⌃L from terminals and the \
-             composer; a key with cmd doesn't",
+            "config.yaml:3: warning: keys.direct.ctrl-l: doesn't work while a terminal has \
+             focus, which keeps ⌃ keys, and takes ⌃L from the composer; a key with cmd does \
+             neither",
             "config.yaml:4: warning: keys.direct.alt-x: doesn't work while a terminal has \
              focus, which keeps ⌥ keys; a key with cmd does",
             "config.yaml:8: warning: keys.direct.ctrl-alt-l: doesn't work while a terminal has \
-             focus, which keeps ⌥ keys; a key with cmd does",
+             focus, which keeps ⌃ keys, and takes ⌃⌥L from the composer; a key with cmd does \
+             neither",
         ]
     );
 }
@@ -1197,4 +1199,57 @@ fn an_existing_profile_dir_is_quiet() {
         home.path(),
     );
     assert!(parsed.diagnostics.is_empty(), "{:?}", rendered(&parsed));
+}
+
+#[test]
+fn sequences_are_bound_after_the_prefix_only() {
+    let parsed =
+        parse("keys:\n  prefix:\n    g d: toggle-zoom\n  direct:\n    cmd-g d: split-down\n");
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:5: keys.direct.cmd-g d: a direct key is one key; sequences go under keys.prefix"
+        ]
+    );
+    let keys = parsed.config.unwrap().keys;
+    assert!(keys.prefix.contains_key("g d"));
+    assert_eq!(keys.line_of(false, "g d"), Some(3));
+    let parsed = parse("keys:\n  prefix:\n    g d x: toggle-zoom\n");
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:3: keys.prefix.g d x: expected one key or two, like a c, not \"g d x\""]
+    );
+}
+
+#[test]
+fn a_sequence_after_a_key_bound_alone_is_dropped() {
+    let parsed =
+        parse("keys:\n  prefix:\n    g: toggle-zoom\n    g d: split-down\n    g x: none\n");
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:4: keys.prefix.g d: never runs: g is bound alone (line 3), \
+             so it runs before a key can follow"
+        ]
+    );
+    let keys = parsed.config.unwrap().keys;
+    assert!(!keys.prefix.contains_key("g d"));
+    assert!(keys.prefix.contains_key("g"));
+    // A key dropped for another error leaves its sequences be.
+    let parsed = parse("keys:\n  prefix:\n    g: popup nope\n    g d: split-down\n");
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:3: keys.prefix.g: no popup named \"nope\""]
+    );
+    assert!(parsed.config.unwrap().keys.prefix.contains_key("g d"));
+}
+
+#[test]
+fn a_channel_key_replaces_the_sequences_it_overlaps() {
+    let c = config(
+        "keys:\n  prefix:\n    g d: split-down\n    h: split-right\n\
+         channels:\n  dev-x:\n    keys:\n      prefix:\n        g: toggle-zoom\n        h x: split-down\n",
+    );
+    let keys: Vec<&str> = c.keys.prefix.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["g", "h x"]);
 }

@@ -1,9 +1,10 @@
 //! The effective key bindings: chasm-config's built-in tables with the
 //! file's `keys` over them, as the window uses them.
 //!
-//! The prefix's next key is looked up here ([`Keymap::command`]); the
-//! prefix key and the direct keys are bound in gpui ([`apply`]), which
-//! keeps what it bound so a changed config unbinds what it dropped.
+//! The prefix's next key, or the key after a sequence's first, is looked
+//! up here ([`Keymap::step`]); the prefix key and the direct keys are
+//! bound in gpui ([`apply`]), which keeps what it bound so a changed
+//! config unbinds what it dropped.
 
 use std::collections::HashSet;
 
@@ -25,7 +26,8 @@ use crate::prefix::{ArmPrefix, Cmd, Run};
 enum Reach {
     /// The shell, a terminal included, the composer and History's search.
     Everywhere,
-    /// The same but a terminal, whose program owns ⌥ chords.
+    /// The same but a terminal, whose program owns ⌃ and ⌥ chords, and
+    /// the composer's completion menu.
     NotTerminal,
 }
 
@@ -57,6 +59,41 @@ pub struct Lost {
     /// What the key runs now: a command's name or `popup <name>`; `None`
     /// if the file unbound it.
     pub now: Option<String>,
+    /// The file's key that took it, when it is another key: a sequence the
+    /// key starts, or the first key of the key's sequence.
+    pub by: Option<String>,
+}
+
+/// A key after the prefix: one key, or a sequence of two.
+#[derive(Clone, Debug)]
+struct Entry {
+    /// As written: `x`, or `a c`.
+    key: String,
+    strokes: Vec<KeybindingKeystroke>,
+    cmd: Cmd,
+    /// The config line that set it; `None` for a built-in key.
+    line: Option<u32>,
+}
+
+/// The first key of a sequence, pressed: the prefix waits for the key
+/// after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leader {
+    /// As the first sequence that starts with it writes it.
+    pub key: String,
+    /// Every command after it repeats, as resizing does, so it stays on
+    /// for more until another key.
+    pub sticky: bool,
+}
+
+/// What a key pressed after the prefix, or after a sequence's first key,
+/// does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Run(Cmd),
+    /// Waits for the key after it.
+    Leader(Leader),
+    None,
 }
 
 /// The keys of the window.
@@ -64,7 +101,9 @@ pub struct Lost {
 pub struct Keymap {
     /// The key that arms the prefix, as written.
     pub prefix_key: String,
-    prefix: Vec<(String, KeybindingKeystroke, Cmd, Option<u32>)>,
+    prefix: Vec<Entry>,
+    /// The built-in keys after the prefix, with their commands' names.
+    defaults: Vec<(String, &'static str)>,
     direct: Vec<(String, Cmd, Option<u32>)>,
     /// The built-in keys the file took away, with the name of the
     /// command each was bound to.
@@ -93,27 +132,33 @@ impl Keymap {
             }
             KeyBinding::None => None,
         };
+        let strokes = |key: &str| -> Option<Vec<KeybindingKeystroke>> {
+            (key.split(' '))
+                .map(|k| Keystroke::parse_with_os(k, OperatingSystem::Mac).ok())
+                .map(|k| k.map(KeybindingKeystroke::from_keystroke))
+                .collect()
+        };
         let mut prefix = Vec::new();
         for (key, binding) in config.keys.prefix_bindings() {
-            let (Some(cmd), Ok(parsed)) = (
-                cmd_of(&binding),
-                Keystroke::parse_with_os(&key, OperatingSystem::Mac),
-            ) else {
+            let (Some(cmd), Some(strokes)) = (cmd_of(&binding), strokes(&key)) else {
                 continue;
             };
             let line = config.keys.line_of(false, &key);
-            prefix.push((key, KeybindingKeystroke::from_keystroke(parsed), cmd, line));
+            prefix.push(Entry {
+                key,
+                strokes,
+                cmd,
+                line,
+            });
         }
         // ⌃F f is kept for the file picker until something is bound to it.
-        let f = |k: &str| canonical(k) == "f";
-        if !config.keys.prefix.keys().any(|k| f(k)) {
-            let parsed = Keystroke::parse_with_os("f", OperatingSystem::Mac).expect("a key");
-            prefix.push((
-                "f".to_owned(),
-                KeybindingKeystroke::from_keystroke(parsed),
-                Cmd::Reserved("This key isn't bound; bind it under keys.prefix."),
-                None,
-            ));
+        if chasm_config::Keys::replacing(&config.keys.prefix, "f").is_none() {
+            prefix.push(Entry {
+                key: "f".to_owned(),
+                strokes: strokes("f").expect("a key"),
+                cmd: Cmd::Reserved("This key isn't bound; bind it under keys.prefix."),
+                line: None,
+            });
         }
         let direct = config
             .keys
@@ -127,26 +172,92 @@ impl Keymap {
         Self {
             prefix_key: config.keys.prefix_key.clone(),
             prefix,
+            defaults: config.keys.default_prefix(),
             direct,
             lost: lost_keys(&config.keys),
             calls,
         }
     }
 
-    /// The command the armed prefix's next key runs, if any, matched as a
-    /// binding is, so a shifted symbol matches by the character it types.
+    /// The command the armed prefix's next key runs alone, if any, matched
+    /// as a binding is, so a shifted symbol matches by the character it
+    /// types.
+    #[cfg(test)]
     pub fn command(&self, keystroke: &Keystroke) -> Option<Cmd> {
-        self.prefix
-            .iter()
-            .find_map(|(_, key, cmd, _)| keystroke.should_match(key).then_some(*cmd))
+        match self.step(None, keystroke) {
+            Step::Run(cmd) => Some(cmd),
+            _ => None,
+        }
+    }
+
+    /// What `keystroke` does after the prefix, or after `leader` when a
+    /// sequence's first key was pressed.
+    pub fn step(&self, leader: Option<&Leader>, keystroke: &Keystroke) -> Step {
+        let matches = |stroke: &KeybindingKeystroke| keystroke.should_match(stroke);
+        if let Some(leader) = leader {
+            return (self.after(leader))
+                .find(|e| matches(&e.strokes[1]))
+                .map_or(Step::None, |e| Step::Run(e.cmd));
+        }
+        if let Some(entry) =
+            (self.prefix.iter()).find(|e| e.strokes.len() == 1 && matches(&e.strokes[0]))
+        {
+            return Step::Run(entry.cmd);
+        }
+        let Some(first) =
+            (self.prefix.iter()).find(|e| e.strokes.len() == 2 && matches(&e.strokes[0]))
+        else {
+            return Step::None;
+        };
+        let key = first.key.split(' ').next().unwrap_or_default().to_owned();
+        let sticky = self.after_key(&key).all(|e| e.cmd.repeats());
+        Step::Leader(Leader { key, sticky })
+    }
+
+    /// The sequences that start with `leader`.
+    fn after<'a>(&'a self, leader: &Leader) -> impl Iterator<Item = &'a Entry> {
+        self.after_key(&leader.key)
+    }
+
+    fn after_key<'a>(&'a self, first: &str) -> impl Iterator<Item = &'a Entry> {
+        let first = canonical(first);
+        (self.prefix.iter()).filter(move |e| {
+            e.strokes.len() == 2
+                && e.key
+                    .split(' ')
+                    .next()
+                    .is_some_and(|k| canonical(k) == first)
+        })
+    }
+
+    /// The keys after `leader`, as written, with what each runs.
+    pub fn keys_after(&self, leader: &Leader) -> impl Iterator<Item = (&str, Cmd)> {
+        (self.after(leader)).map(|e| (e.key.split(' ').nth(1).unwrap_or_default(), e.cmd))
+    }
+
+    /// The built-in keys after the prefix, with their commands' names.
+    pub fn default_prefix(&self) -> &[(String, &'static str)] {
+        &self.defaults
+    }
+
+    /// The built-in keys after `leader`, with their commands' names.
+    pub fn defaults_after<'a>(
+        &'a self,
+        leader: &Leader,
+    ) -> impl Iterator<Item = (&'a str, &'static str)> {
+        let first = canonical(&leader.key);
+        (self.defaults.iter()).filter_map(move |(key, name)| {
+            let (k, after) = key.split_once(' ')?;
+            (canonical(k) == first).then_some((after, *name))
+        })
     }
 
     /// The keys that run `cmd` after the prefix, as written.
     pub fn keys_of(&self, cmd: Cmd) -> impl Iterator<Item = &str> {
         self.prefix
             .iter()
-            .filter(move |(_, _, c, _)| *c == cmd)
-            .map(|(k, _, _, _)| k.as_str())
+            .filter(move |e| e.cmd == cmd)
+            .map(|e| e.key.as_str())
     }
 
     /// Every key that runs `cmd`, the direct keys first.
@@ -169,15 +280,11 @@ impl Keymap {
                 direct: true,
                 line: *line,
             });
-        let prefix = self
-            .prefix
-            .iter()
-            .filter(|(_, _, c, _)| is(*c))
-            .map(|(key, _, _, line)| Bound {
-                key: key.clone(),
-                direct: false,
-                line: *line,
-            });
+        let prefix = self.prefix.iter().filter(|e| is(e.cmd)).map(|e| Bound {
+            key: e.key.clone(),
+            direct: false,
+            line: e.line,
+        });
         direct.chain(prefix).collect()
     }
 
@@ -192,7 +299,18 @@ impl Keymap {
 
     /// Every key bound after the prefix, with its command.
     pub fn prefix_keys(&self) -> impl Iterator<Item = (&str, Cmd)> {
-        self.prefix.iter().map(|(k, _, c, _)| (k.as_str(), *c))
+        self.prefix.iter().map(|e| (e.key.as_str(), e.cmd))
+    }
+
+    /// What the config file calls `cmd`: its command's name, or `popup`
+    /// and the popup's.
+    pub fn name_of(&self, cmd: Cmd) -> String {
+        if let Some(call) = self.call(cmd) {
+            return format!("popup {}", call.name);
+        }
+        (chasm_config::COMMAND_NAMES.iter())
+            .find(|name| Cmd::from_name(name) == Some(cmd))
+            .map_or_else(|| format!("{cmd:?}"), |name| (*name).to_owned())
     }
 
     /// The popup `cmd` runs, if it is one.
@@ -208,30 +326,35 @@ impl Keymap {
 fn lost_keys(keys: &chasm_config::Keys) -> Vec<(&'static str, Lost)> {
     let mut out = Vec::new();
     for (direct, defaults, set) in [
-        (false, chasm_config::DEFAULT_PREFIX, &keys.prefix),
-        (true, chasm_config::DEFAULT_DIRECT, &keys.direct),
+        (false, keys.default_prefix(), &keys.prefix),
+        (true, keys.default_direct(), &keys.direct),
     ] {
         for (key, name) in defaults {
-            let canon = canonical(key);
-            let Some((_, binding)) = set.iter().find(|(k, _)| canonical(k) == canon) else {
+            // The file's same key, or a key that starts it or that it
+            // starts.
+            let Some((by, binding)) = chasm_config::Keys::replacing(set, &key) else {
                 continue;
             };
             let now = match binding {
-                KeyBinding::Command(now) if now == name => continue,
+                KeyBinding::Command(now) if *now == name && canonical(by) == canonical(&key) => {
+                    continue;
+                }
                 KeyBinding::Command(now) => Some(now.clone()),
                 KeyBinding::Popup { name, .. } => Some(format!("popup {name}")),
                 KeyBinding::None => None,
             };
-            let Some(line) = keys.line_of(direct, key) else {
+            let Some(line) = keys.line_of(direct, by) else {
                 continue;
             };
+            let by = (canonical(by) != canonical(&key)).then(|| by.clone());
             out.push((
-                *name,
+                name,
                 Lost {
-                    key: (*key).to_owned(),
+                    key,
                     direct,
                     line,
                     now,
+                    by,
                 },
             ));
         }
@@ -240,6 +363,13 @@ fn lost_keys(keys: &chasm_config::Keys) -> Vec<(&'static str, Lost)> {
 }
 
 impl Cmd {
+    /// Whether it is pressed again and again in a row, as resizing is, so
+    /// a sequence's first key leading only to such commands stays on. Each
+    /// keeps the selected pane selected, so the next key acts on it too.
+    pub fn repeats(self) -> bool {
+        matches!(self, Cmd::Resize(_) | Cmd::Swap(_) | Cmd::SwapCycle { .. })
+    }
+
     /// The command a config file names, if it is one.
     pub fn from_name(name: &str) -> Option<Cmd> {
         use Cmd::*;
@@ -322,17 +452,29 @@ impl Cmd {
 /// Binds `key`, as the config spells it, to `action` in `context`; a key
 /// or context gpui can't read binds nothing.
 fn bind<A: Action>(cx: &mut App, key: &str, action: A, context: &str) {
+    bind_boxed(cx, key, Box::new(action), context);
+}
+
+/// Gives `key` back to whatever had it before a binding took it: the editor's
+/// own action in an editor, nothing elsewhere.
+fn unbind(cx: &mut App, key: &str, context: &str) {
+    let editor = (context.ends_with("> Editor"))
+        .then(|| Keystroke::parse_with_os(key, OperatingSystem::Mac).ok())
+        .flatten()
+        .and_then(|k| chasm_editor::action_for(&k));
+    bind_boxed(
+        cx,
+        key,
+        editor.unwrap_or_else(|| Box::new(NoAction)),
+        context,
+    );
+}
+
+fn bind_boxed(cx: &mut App, key: &str, action: Box<dyn Action>, context: &str) {
     let Ok(predicate) = KeyBindingContextPredicate::parse(context) else {
         return;
     };
-    let binding = GpuiBinding::load(
-        key,
-        Box::new(action),
-        Some(Rc::new(predicate)),
-        false,
-        None,
-        cx,
-    );
+    let binding = GpuiBinding::load(key, action, Some(Rc::new(predicate)), false, None, cx);
     if let Ok(binding) = binding {
         cx.bind_keys([binding]);
     }
@@ -389,7 +531,7 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
         .iter()
         .map(|(key, cmd, _)| {
             let reach = match parse_key(key) {
-                Ok(k) if k.alt && !k.cmd => Reach::NotTerminal,
+                Ok(k) if (k.alt || k.ctrl) && !k.cmd => Reach::NotTerminal,
                 _ => Reach::Everywhere,
             };
             (key.clone(), *cmd, reach)
@@ -399,7 +541,7 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
     for (key, reach) in old_direct {
         if !kept.contains(&canonical(&key)) {
             for ctx in contexts(reach) {
-                bind(cx, &key, NoAction, &ctx);
+                unbind(cx, &key, &ctx);
             }
         }
     }
@@ -409,18 +551,14 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
         }
     }
 
-    // The prefix key. ⌃F in an editor moves forward a character, which it
-    // gives back when the prefix moves elsewhere.
+    // The prefix key, in editors too; a key the prefix leaves goes back to
+    // what the editor does with it, as ⌃F moving forward a character.
     let editors = ["Composer > Editor".to_owned(), history_field];
     let key = keymap.prefix_key.as_str();
     if let Some(old) = old_prefix.filter(|old| canonical(old) != canonical(key)) {
         bind(cx, &old, NoAction, &anywhere);
         for ctx in &editors {
-            if canonical(&old) == "ctrl-f" {
-                bind(cx, &old, chasm_editor::Right, ctx);
-            } else {
-                bind(cx, &old, NoAction, ctx);
-            }
+            unbind(cx, &old, ctx);
         }
     }
     bind(cx, key, ArmPrefix, &anywhere);
@@ -499,5 +637,81 @@ mod tests {
         let mut config = Interaction::default();
         config.keys.prefix.insert("f".into(), KeyBinding::None);
         assert_eq!(Keymap::new(&config).command(&ks("f")), None);
+    }
+
+    /// The keymap of a config file.
+    fn configured(yaml: &str) -> Keymap {
+        let config = chasm_config::parse(yaml, "", std::path::Path::new("/"))
+            .config
+            .unwrap();
+        Keymap::new(&Interaction {
+            keys: config.keys,
+            popups: config.popups,
+            popup_sizes: config.popup_sizes,
+        })
+    }
+
+    #[test]
+    fn popups_bound_after_the_prefix_keep_working_and_ctrl_f_wins_over_sending_it() {
+        let keymap = configured(
+            "popups:\n  files: { command: f }\n  files-git-root: { command: g }\n  dirs-zoxide: { command: d }\n  files-zoxide: { command: z }\n  notes: { command: n }\n\
+             keys:\n  prefix_key: ctrl-f\n  prefix:\n    f: popup files\n    ctrl-f: popup files\n    ctrl-y: popup files --include-ignored\n    ctrl-r: popup files -d\n    ctrl-g: popup files-git-root\n    ctrl-d: popup dirs-zoxide\n    ctrl-z: popup files-zoxide\n    ctrl-n: popup notes\n",
+        );
+        let popup = |key| {
+            keymap
+                .call(keymap.command(&ks(key)).unwrap())
+                .cloned()
+                .unwrap()
+        };
+        for (key, name, args) in [
+            ("f", "files", ""),
+            ("ctrl-f", "files", ""),
+            ("ctrl-y", "files", "--include-ignored"),
+            ("ctrl-r", "files", "-d"),
+            ("ctrl-g", "files-git-root", ""),
+            ("ctrl-d", "dirs-zoxide", ""),
+            ("ctrl-z", "files-zoxide", ""),
+            ("ctrl-n", "notes", ""),
+        ] {
+            assert_eq!(
+                popup(key),
+                Call {
+                    name: name.into(),
+                    args: args.into()
+                },
+                "{key}"
+            );
+        }
+        // ⌃F ⌃F opens the popup, so nothing sends ⌃F on.
+        assert!(keymap.bound_to(Cmd::SendPrefix).is_empty());
+        let lost = keymap.lost_of("send-prefix");
+        assert_eq!(lost.len(), 1);
+        assert_eq!(lost[0].key, "ctrl-f");
+        assert_eq!(lost[0].now.as_deref(), Some("popup files"));
+        // The rest is as built in.
+        assert!(matches!(keymap.step(None, &ks("a")), Step::Leader(_)));
+        assert_eq!(keymap.command(&ks("c")), Some(Cmd::NewShellTab));
+    }
+
+    #[test]
+    fn a_key_over_a_built_in_sequence_takes_it() {
+        let keymap = configured("keys:\n  prefix:\n    r: toggle-zoom\n    m n: none\n");
+        assert_eq!(keymap.command(&ks("r")), Some(Cmd::ToggleZoom));
+        let lost = keymap.lost_of("resize-left");
+        assert_eq!(
+            (
+                lost.len(),
+                lost[0].line,
+                lost[0].now.as_deref(),
+                lost[0].by.as_deref()
+            ),
+            (2, 3, Some("toggle-zoom"), Some("r")),
+            "r h and r left"
+        );
+        let Step::Leader(m) = keymap.step(None, &ks("m")) else {
+            panic!("m leads")
+        };
+        assert_eq!(keymap.step(Some(&m), &ks("n")), Step::None);
+        assert_eq!(keymap.lost_of("swap-next")[0].key, "m n");
     }
 }

@@ -898,7 +898,8 @@ scene() {
     focus-mode)
       ictl layout select "$worktree_json" >/dev/null
       sleep 1
-      control "keys ctrl-f shift-f" >/dev/null
+      control "keys shift-cmd-p" >/dev/null
+      control "keys f o c u s space o n space t h i s enter" >/dev/null
       ;;
     palette)
       ictl layout select "$worktree_passkey" >/dev/null
@@ -919,7 +920,10 @@ scene() {
 undo_scene() {
   case "$1" in
     diff-review) control "keys ctrl-f d" >/dev/null ;;
-    focus-mode) control "keys ctrl-f shift-f" >/dev/null ;;
+    focus-mode)
+      control "keys shift-cmd-p" >/dev/null
+      control "keys s h o w space a l l space p r o j enter" >/dev/null
+      ;;
     palette | history) control "keys escape" >/dev/null ;;
   esac
 }

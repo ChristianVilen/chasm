@@ -75,9 +75,9 @@ impl ChangesView {
                 crate::icons::Icon::Maximise
             },
             if max {
-                "Back beside the chat (⌃F D)"
+                "Back beside the chat"
             } else {
-                "Maximise over the chat (⌃F D)"
+                "Maximise over the chat"
             }
             .into(),
         )
@@ -317,7 +317,7 @@ impl ChangesView {
             (true, true, _) => "Show the diff stacked",
             (true, false, _) => "Show the diff side by side",
             (false, _, true) => "Side by side needs a wider window",
-            (false, _, false) => "Side by side needs more room: maximise the panel (⌃F D)",
+            (false, _, false) => "Side by side needs more room: maximise the panel",
         };
         let split = control(
             "changes-split",

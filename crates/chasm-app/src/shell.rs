@@ -42,7 +42,7 @@ use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, Refusal,
     Rejection, Row, TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
 };
-use chasm_shim_protocol::{InputEvent, Key as TermKey, KeyKind, Mods, Rgb};
+use chasm_shim_protocol::Rgb;
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EntityId, FocusHandle,
@@ -84,56 +84,14 @@ use marks::Seen;
 use rename::{RenameTarget, Renaming};
 use sidebar_view::{ActionsShown, Peekable, SidebarView};
 
-actions!(
-    shell,
-    [
-        NewAgent,
-        NewWorktreeAgent,
-        Quit,
-        TextLarger,
-        TextSmaller,
-        TextReset
-    ]
-);
+actions!(shell, [Quit, TextLarger, TextSmaller, TextReset]);
 
 /// ⌘= / ⌘+, ⌘- and ⌘0: the text size, from anywhere but the armed prefix.
 const TEXT_SIZE_KEYS: [&str; 4] = ["cmd-=", "cmd-+", "cmd--", "cmd-0"];
 
-/// Binds the window's keys. ⌃T and ⌃N reach the shell from the composer
-/// too, over the editor's own uses of them, but not from a terminal, whose
-/// program owns every Ctrl chord but the ⌃F prefix; ⌘T and ⌘N and the
-/// ⌘ window shortcuts work everywhere. None of them run while the prefix
-/// is armed, its next key being its own, or while the chooser is open.
-/// ⌘1-9 and ⌥1-9 select the numbered sidebar lines, ⌥ not from a
-/// terminal.
+/// Binds the window's keys: quitting and the text size here, the prefix
+/// and the shortcuts of the keymap by [`crate::keymap::apply`].
 pub fn init(cx: &mut App) {
-    let shell = format!(
-        "Shell && !{} && !{} && !{}",
-        prefix::KEY_CONTEXT,
-        crate::chooser::KEY_CONTEXT,
-        crate::switcher::KEY_CONTEXT
-    );
-    // Over the editor's own uses of them in the composer and History's
-    // search field.
-    let history_field = format!("{} > Editor", crate::history::KEY_CONTEXT);
-    for ctx in [
-        Some(shell.as_str()),
-        Some("Composer > Editor"),
-        Some(history_field.as_str()),
-    ] {
-        cx.bind_keys([KeyBinding::new("cmd-t", NewAgent, ctx)]);
-    }
-    let not_terminal = format!("{shell} && !{}", chasm_terminal_view::KEY_CONTEXT);
-    // Not while the composer's completion menu shows: its ctrl-n moves in it.
-    for ctx in [
-        Some(not_terminal.as_str()),
-        Some("Composer && !Completion > Editor"),
-    ] {
-        cx.bind_keys([
-            KeyBinding::new("ctrl-t", NewAgent, ctx),
-            KeyBinding::new("ctrl-n", NewWorktreeAgent, ctx),
-        ]);
-    }
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new(TEXT_SIZE_KEYS[0], TextLarger, None),
@@ -1529,7 +1487,7 @@ impl Shell {
         }
     }
 
-    /// ⌃F F: focus on the project in view, or list every project again.
+    /// Focus on the project in view, or list every project again.
     /// With no listed project in view there is none to focus on, and
     /// focus mode, on or off, stays as it is.
     pub(super) fn toggle_focus(&mut self, cx: &mut Context<Self>) {
@@ -3000,10 +2958,6 @@ impl Shell {
             .follow(div())
             .key_context("Shell")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &NewAgent, _, cx| this.new_agent(cx)))
-            .on_action(
-                cx.listener(|this, _: &NewWorktreeAgent, window, cx| this.new_worktree(window, cx)),
-            )
             .on_action(cx.listener(|this, _: &ArmPrefix, window, cx| this.arm_prefix(window, cx)))
             .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| this.run(*cmd, window, cx)))
             .on_action(
@@ -3094,11 +3048,16 @@ impl Shell {
                     None => prefix::Over::Panes,
                 };
                 // It covers what's under it, so it disarms on its own.
-                prefix::strip(&self.keymap, over, self.prefix.card_open())
-                    .occlude()
-                    .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        this.cancel_prefix(window, cx)
-                    }))
+                prefix::strip(
+                    &self.keymap,
+                    over,
+                    self.prefix.card_open(),
+                    self.prefix.leader(),
+                )
+                .occlude()
+                .capture_any_mouse_down(cx.listener(
+                    |this, _: &MouseDownEvent, window, cx| this.cancel_prefix(window, cx),
+                ))
             }))
             .children(self.prefix_card(window, cx))
             .child(

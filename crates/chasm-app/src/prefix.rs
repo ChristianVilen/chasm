@@ -1,5 +1,5 @@
 //! The ⌃F prefix, like tmux's: ⌃F arms it and the next key runs one
-//! command from [`COMMANDS`] and is never typed.
+//! command of the keymap and is never typed.
 //!
 //! While armed, focus is on the prefix's own element, which takes no text
 //! input, so the next key reaches neither the focused terminal nor an
@@ -7,9 +7,15 @@
 //! prefix was armed from, as if bound there. Escape, an unknown key, a
 //! click, a focus change or the window going inactive disarm it.
 //!
-//! While armed, a [`strip`] takes the status bar's place. `?`, unless a
-//! binding takes it, opens the [`card`] of every key and leaves the prefix
-//! armed for the key that follows.
+//! A key that starts sequences, as `a` does `a c`, keeps the prefix armed
+//! for the key after it. One whose commands all repeat, as `r` resizing
+//! with `h j k l` does, stays on for more until any other key; its
+//! commands run from the prefix itself, which keeps focus.
+//!
+//! While armed, a [`strip`] takes the status bar's place, naming the
+//! sequence's keys once its first is pressed. `/` or `?`, unless a binding
+//! takes it, opens the [`card`] of every key and leaves the prefix armed
+//! for the key that follows.
 
 use chasm_protocol::layout::{Axis, Direction};
 use std::collections::BTreeMap;
@@ -19,7 +25,7 @@ use gpui::{
     SharedString, actions, div, prelude::*,
 };
 
-use crate::keymap::Keymap;
+use crate::keymap::{Keymap, Leader, Step};
 use crate::style;
 use crate::style::Typed as _;
 
@@ -205,7 +211,9 @@ impl Row {
     }
 }
 
-/// The card's groups, in order; `Popups` follows them.
+/// The card's groups, in order; `Popups` follows them. tmux's own keys
+/// (`%` `"` `&` `{` `}` `:`) and the sidebar's `(` `)` work but aren't
+/// listed.
 const GROUPS: &[(&str, &[Row])] = &[
     (
         "Panes",
@@ -216,34 +224,30 @@ const GROUPS: &[(&str, &[Row])] = &[
                 "split right / down",
             ),
             row(
-                &["split-agent-right", "split-agent-down"],
-                &["V", "S"],
-                "agent split right / down",
-            ),
-            row(
                 &["focus-left", "focus-down", "focus-up", "focus-right"],
                 &["h", "j", "k", "l"],
                 "focus pane",
             )
             .needs(Needs::Panes),
             row(
-                &["swap-left", "swap-down", "swap-up", "swap-right"],
-                &["H", "J", "K", "L"],
-                "move pane",
-            )
-            .needs(Needs::Panes),
-            row(
-                &["swap-prev", "swap-next"],
-                &["{", "}"],
-                "swap previous / next",
+                &[
+                    "swap-left",
+                    "swap-down",
+                    "swap-up",
+                    "swap-right",
+                    "swap-prev",
+                    "swap-next",
+                ],
+                &["m"],
+                "move pane…",
             )
             .needs(Needs::Panes),
             row(&["next-pane"], &["o"], "next pane").needs(Needs::Panes),
             row(&["toggle-zoom"], &["z"], "zoom").needs(Needs::Panes),
             row(
                 &["resize-left", "resize-right", "resize-up", "resize-down"],
-                &["<", ">", "-", "+"],
-                "resize",
+                &["r"],
+                "resize…",
             )
             .needs(Needs::Panes),
             row(&["close-pane"], &["x"], "close pane")
@@ -254,12 +258,11 @@ const GROUPS: &[(&str, &[Row])] = &[
     (
         "Windows",
         &[
-            row(&["new-shell-tab"], &["c"], "new shell window"),
-            row(&["new-agent-tab"], &["t"], "new agent window"),
-            row(&["new-shell-in"], &["⌃O"], "new window elsewhere…"),
+            row(&["new-shell-tab"], &["c"], "shell window"),
+            row(&["new-shell-in"], &["i"], "shell in…"),
             row(
                 &["next-tab", "prev-tab"],
-                &["n", "N"],
+                &["n", "b"],
                 "next / previous window",
             )
             .needs(Needs::Windows),
@@ -274,53 +277,95 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["last-tab"], &["⇥"], "last window"),
             row(&["choose-window"], &["w"], "choose a window…"),
             row(&["rename-tab"], &[","], "rename window"),
-            row(&["close-tab"], &["&"], "close window").closing(),
+            row(&["close-tab"], &["q"], "close window").closing(),
+        ],
+    ),
+    (
+        "Agents: a, then",
+        &[
+            row(&["new-agent-tab"], &["a c"], "agent window"),
+            row(
+                &["split-agent-right", "split-agent-down"],
+                &["a v", "a s"],
+                "agent split right / down",
+            ),
+            row(&["new-agent-in"], &["a i"], "agent in…"),
+            row(&["new-worktree"], &["a n"], "agent in a new worktree"),
         ],
     ),
     (
         "Project",
         &[
             row(&["next-attention"], &["Space"], "next agent that needs you"),
-            row(
-                &["prev-line", "next-line"],
-                &["(", ")"],
-                "sidebar up / down",
-            ),
-            row(&["toggle-focus"], &["F"], "show only this project"),
             row(&["toggle-changes"], &["d"], "show changes"),
-            row(&["maximise-changes"], &["D"], "maximise changes"),
             row(&["open-in-editor"], &["e"], "open in editor"),
-            row(&["remove-worktree"], &["X"], "remove worktree"),
-            row(&["clean-up-worktrees"], &["W"], "clean up worktrees"),
         ],
+    ),
+];
+
+/// What the strip says of the keys after a sequence's first, by the
+/// commands they run; `labels` are how the built-in ones show, grouped.
+/// A key after it that runs none of these shows its command's name.
+const AFTER: &[Row] = &[
+    row(&["new-agent-tab"], &["c"], "agent window"),
+    row(
+        &["split-agent-right", "split-agent-down"],
+        &["v", "s"],
+        "agent split right / down",
+    ),
+    row(&["new-agent-in"], &["i"], "agent in…"),
+    row(&["new-worktree"], &["n"], "in a new worktree"),
+    row(
+        &["resize-left", "resize-down", "resize-up", "resize-right"],
+        &["h", "j", "k", "l"],
+        "move the divider",
+    ),
+    row(
+        &["swap-left", "swap-down", "swap-up", "swap-right"],
+        &["h", "j", "k", "l"],
+        "move",
+    ),
+    row(
+        &["swap-next", "swap-prev"],
+        &["n", "b"],
+        "swap with next / previous",
     ),
 ];
 
 /// The keys `commands` show as the keymap has them: `labels`, the
 /// built-in keys' own grouping, while they are the built-in ones, else the
 /// keys now bound, in order. Empty if none is bound.
-fn shown(commands: &[&str], labels: &[&'static str], keymap: &Keymap) -> Vec<SharedString> {
+fn shown(commands: &[&str], labels: &[&str], keymap: &Keymap) -> Vec<SharedString> {
     let cmds: Vec<Cmd> = commands
         .iter()
         .filter_map(|name| Cmd::from_name(name))
         .collect();
     let bound: Vec<&str> = cmds.iter().flat_map(|cmd| keymap.keys_of(*cmd)).collect();
-    let defaults: Vec<&str> = chasm_config::DEFAULT_PREFIX
-        .iter()
+    let defaults = keymap.default_prefix();
+    let defaults: Vec<&str> = (defaults.iter())
         .filter(|(_, name)| commands.contains(name))
-        .map(|(key, _)| *key)
+        .map(|(key, _)| key.as_str())
         .collect();
+    shown_keys(&bound, &defaults, labels)
+}
+
+/// `labels` while `bound` are the keys of `defaults`, else `bound` as
+/// keycaps, in order.
+fn shown_keys(bound: &[&str], defaults: &[&str], labels: &[&str]) -> Vec<SharedString> {
     let same = |a: &[&str], b: &[&str]| {
         let set = |keys: &[&str]| -> std::collections::BTreeSet<String> {
             keys.iter().map(|k| chasm_config::canonical(k)).collect()
         };
         set(a) == set(b)
     };
-    if same(&bound, &defaults) {
-        return labels.iter().map(|l| SharedString::from(*l)).collect();
+    if same(bound, defaults) {
+        return labels
+            .iter()
+            .map(|l| SharedString::from((*l).to_owned()))
+            .collect();
     }
     let mut seen = Vec::new();
-    for key in bound {
+    for key in bound.iter().copied() {
         let label = SharedString::from(crate::keymap::display_key(key));
         if !seen.contains(&label) {
             seen.push(label);
@@ -453,22 +498,26 @@ fn popup_lines(keymap: &Keymap, popups: &BTreeMap<String, chasm_config::Popup>) 
         .collect()
 }
 
-/// Whether `keystroke` is `?`, which opens the card while the prefix
-/// stays armed, unless the keymap binds it.
+/// Whether `keystroke` is `/` or `?`, which open the card while the
+/// prefix stays armed, unless the keymap binds it.
 pub fn asks_for_card(keymap: &Keymap, keystroke: &Keystroke) -> bool {
-    question().is_some_and(|q| {
-        keymap.command(keystroke).is_none()
-            && keystroke.should_match(&gpui::KeybindingKeystroke::from_keystroke(q))
+    keymap.step(None, keystroke) == Step::None
+        && card_keys()
+            .any(|k| keystroke.should_match(&gpui::KeybindingKeystroke::from_keystroke(k)))
+}
+
+/// The first of `/` and `?` left to open the card: the keymap binds it to
+/// nothing.
+fn card_key(keymap: &Keymap) -> Option<&'static str> {
+    (["/", "?"].into_iter()).find(|k| {
+        Keystroke::parse_with_os(k, gpui::OperatingSystem::Mac)
+            .is_ok_and(|q| keymap.step(None, &q) == Step::None)
     })
 }
 
-/// Whether `?` is left to open the card: the keymap binds it to nothing.
-fn card_key_free(keymap: &Keymap) -> bool {
-    question().is_some_and(|q| keymap.command(&q).is_none())
-}
-
-fn question() -> Option<Keystroke> {
-    Keystroke::parse_with_os("?", gpui::OperatingSystem::Mac).ok()
+fn card_keys() -> impl Iterator<Item = Keystroke> {
+    (["/", "?"].into_iter())
+        .filter_map(|k| Keystroke::parse_with_os(k, gpui::OperatingSystem::Mac).ok())
 }
 
 /// Binds the keys no binding may take from the armed prefix: `global` are
@@ -488,8 +537,11 @@ pub struct Prefix {
     pub focus: FocusHandle,
     /// Armed, with what had focus before.
     armed: Option<Option<FocusHandle>>,
-    /// Whether the armed prefix shows its card, as `?` asks.
+    /// Whether the armed prefix shows its card, as `/` or `?` asks.
     card: bool,
+    /// The first key of a sequence, pressed: the prefix waits for the key
+    /// after it.
+    leader: Option<Leader>,
     /// A key the prefix took and that is still down: its repeats are
     /// swallowed too, wherever focus went.
     pub held: Option<Held>,
@@ -533,6 +585,7 @@ impl Prefix {
             focus,
             armed: None,
             card: false,
+            leader: None,
             held: None,
         }
     }
@@ -546,6 +599,20 @@ impl Prefix {
         let origin = origin.filter(|o| *o != self.focus);
         self.armed = Some(origin);
         self.card = false;
+        self.leader = None;
+    }
+
+    /// Waits for the key after `leader`, the card closed.
+    pub fn lead(&mut self, leader: Leader) {
+        if self.is_armed() {
+            self.card = false;
+            self.leader = Some(leader);
+        }
+    }
+
+    /// The first key of a sequence the armed prefix waits after.
+    pub fn leader(&self) -> Option<&Leader> {
+        self.leader.as_ref().filter(|_| self.is_armed())
     }
 
     /// Shows the card of every key; the prefix stays armed.
@@ -569,6 +636,7 @@ impl Prefix {
     /// Disarms it, giving back what had focus before, if it was armed.
     pub fn disarm(&mut self) -> Option<Option<FocusHandle>> {
         self.card = false;
+        self.leader = None;
         self.armed.take()
     }
 }
@@ -576,7 +644,7 @@ impl Prefix {
 /// What the armed prefix is over, which sets what its strip offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Over {
-    /// The panes: every key works, and `?` opens the card.
+    /// The panes: every key works, and `/` or `?` opens the card.
     Panes,
     /// A popup, where only the keys that act on it work; `shell` if it is
     /// the popup shell, which `p` hides.
@@ -586,39 +654,16 @@ pub enum Over {
 /// The strip in the status bar's place while the prefix is armed: the
 /// prefix, then on the right the keys that leave it. It takes no focus,
 /// keeps to one line and is as tall as the status bar it covers. With
-/// the card open it no longer offers `?`.
-pub fn strip(keymap: &Keymap, over: Over, card: bool) -> Div {
+/// the card open it no longer offers `/`; after a sequence's first key it
+/// names the keys that may follow.
+pub fn strip(keymap: &Keymap, over: Over, card: bool, leader: Option<&Leader>) -> Div {
     let prefix = crate::keymap::prefix_label(keymap);
-    let entry = |keys: Vec<SharedString>, text: SharedString| {
-        (!keys.is_empty()).then(|| {
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(style::r(5.))
-                .child(
-                    div()
-                        .flex()
-                        .gap(style::r(2.))
-                        .children(keys.into_iter().map(kbd)),
-                )
-                .child(text)
-        })
-    };
-    let cell = div()
-        .flex_none()
-        .h(style::r(18.))
-        .px(style::r(7.))
-        .flex()
-        .items_center()
-        .rounded(style::radius::R4)
-        .bg(style::accent())
-        .text_color(style::on_accent())
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(prefix.clone());
+    if let Some(leader) = leader {
+        return leader_strip(keymap, leader);
+    }
     let send = |to: &str| {
         entry(
-            shown(&["send-prefix"], &["a"], keymap),
+            shown(&["send-prefix"], &[&prefix], keymap),
             format!("send {prefix} to the {to}").into(),
         )
     };
@@ -632,19 +677,124 @@ pub fn strip(keymap: &Keymap, over: Over, card: bool) -> Div {
             send("popup"),
         ],
         Over::Panes => vec![
-            entry(vec!["?".into()], "all keys".into()).filter(|_| !card && card_key_free(keymap)),
+            card_key(keymap)
+                .filter(|_| !card)
+                .and_then(|k| entry(vec![k.into()], "all keys".into())),
             entry(
-                shown(&["command-palette"], &[":"], keymap),
+                shown(&["command-palette"], &[";"], keymap),
                 "commands".into(),
             ),
             send("pane"),
         ],
     };
     bar()
-        .child(cell)
+        .child(strip_cell(prefix))
         .child(div().flex_1().min_w_0())
         .children(entries.into_iter().flatten())
         .children(entry(vec!["esc".into()], "cancel".into()))
+}
+
+/// The strip after a sequence's first key: what it is, then each key that
+/// may follow and what it does.
+fn leader_strip(keymap: &Keymap, leader: &Leader) -> Div {
+    let (title, entries, end) = after_leader(keymap, leader);
+    bar()
+        .child(strip_cell(title))
+        .child(div().flex_1().min_w_0())
+        .children(
+            entries
+                .into_iter()
+                .filter_map(|(keys, text)| entry(keys, text)),
+        )
+        .children(entry(vec!["esc".into()], end.into()))
+}
+
+/// What the strip after `leader` says: its name, the keys that may follow
+/// with what they do, and what Escape does: "done" for one that stays on,
+/// "cancel" for one that waits for one key.
+fn after_leader(
+    keymap: &Keymap,
+    leader: &Leader,
+) -> (
+    SharedString,
+    Vec<(Vec<SharedString>, SharedString)>,
+    &'static str,
+) {
+    let prefix = crate::keymap::prefix_label(keymap);
+    let after: Vec<(&str, Cmd)> = keymap.keys_after(leader).collect();
+    let defaults: Vec<(&str, &str)> = keymap.defaults_after(leader).collect();
+    let mut covered: Vec<Cmd> = Vec::new();
+    let mut entries = Vec::new();
+    for row in AFTER {
+        let cmds: Vec<Cmd> = (row.commands.iter())
+            .filter_map(|n| Cmd::from_name(n))
+            .collect();
+        let bound: Vec<&str> = (after.iter())
+            .filter(|(_, c)| cmds.contains(c))
+            .map(|(k, _)| *k)
+            .collect();
+        if bound.is_empty() {
+            continue;
+        }
+        let built_in: Vec<&str> = (defaults.iter())
+            .filter(|(_, n)| row.commands.contains(n))
+            .map(|(k, _)| *k)
+            .collect();
+        covered.extend(cmds);
+        entries.push((shown_keys(&bound, &built_in, row.labels), row.text.into()));
+    }
+    for (key, cmd) in after.iter().filter(|(_, c)| !covered.contains(c)) {
+        entries.push((
+            vec![crate::keymap::display_key(key).into()],
+            keymap.name_of(*cmd).into(),
+        ));
+    }
+    let only = |is: fn(&Cmd) -> bool| after.iter().all(|(_, c)| is(c));
+    let title: SharedString = if leader.sticky && only(|c| matches!(c, Cmd::Resize(_))) {
+        "Resize".into()
+    } else if leader.sticky && only(|c| matches!(c, Cmd::Swap(_) | Cmd::SwapCycle { .. })) {
+        "Move pane".into()
+    } else {
+        format!("{prefix} {}", crate::keymap::display_key(&leader.key)).into()
+    };
+    (
+        title,
+        entries,
+        if leader.sticky { "done" } else { "cancel" },
+    )
+}
+
+/// A strip's entry: its keycaps, then what they do; `None` without keys.
+fn entry(keys: Vec<SharedString>, text: SharedString) -> Option<Div> {
+    (!keys.is_empty()).then(|| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::r(5.))
+            .child(
+                div()
+                    .flex()
+                    .gap(style::r(2.))
+                    .children(keys.into_iter().map(kbd)),
+            )
+            .child(text)
+    })
+}
+
+/// The strip's name for what is armed, in the accent.
+fn strip_cell(text: SharedString) -> Div {
+    div()
+        .flex_none()
+        .h(style::r(18.))
+        .px(style::r(7.))
+        .flex()
+        .items_center()
+        .rounded(style::radius::R4)
+        .bg(style::accent())
+        .text_color(style::on_accent())
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
 }
 
 /// A brief word in the status bar's place, as for a key kept for later.
@@ -684,7 +834,18 @@ fn kbd(label: SharedString) -> Div {
         .bg(style::wash())
         .text_color(style::text2())
         .ty(style::ty::MICRO.mono())
-        .child(label)
+        .children(steps(&label))
+}
+
+/// A keycap's keys: one, or a sequence's, spaced apart within the cap.
+fn steps(label: &str) -> impl Iterator<Item = Div> + use<> {
+    let parts: Vec<SharedString> = label.split(' ').map(|p| p.to_owned().into()).collect();
+    let spaced = parts.len() > 1;
+    (parts.into_iter().enumerate()).map(move |(i, part)| {
+        div()
+            .when(spaced && i > 0, |d| d.ml(style::r(4.)))
+            .child(part)
+    })
 }
 
 /// The narrowest a column of the card gets, and the room between two.
@@ -732,7 +893,7 @@ fn columns(heights: &[usize], n: usize) -> Vec<std::ops::Range<usize>> {
 /// A line of the card is this tall.
 const LINE: f32 = 22.;
 
-/// The card `?` opens over the panes: every key, grouped, the groups
+/// The card `/` or `?` opens over the panes: every key, grouped, the groups
 /// flowing into `n` columns, headed with where they act. Keys that do
 /// nothing `here` are dimmed, and keys that close something tinted. Its
 /// keys scroll when the card is given less height than they need.
@@ -869,7 +1030,7 @@ fn card_kbd(label: SharedString, closes: bool) -> Div {
         })
         .text_color(if closes { style::fail() } else { style::text() })
         .ty(style::ty::CAPTION)
-        .child(label)
+        .children(steps(&label))
 }
 
 #[cfg(test)]
@@ -928,13 +1089,32 @@ mod tests {
     fn the_card_groups_the_built_in_keys() {
         let groups = groups(&Keymap::default(), &BTreeMap::new(), &SPLIT);
         let names: Vec<_> = groups.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, ["Panes", "Windows", "Project", "Popups"]);
+        assert_eq!(
+            names,
+            ["Panes", "Windows", "Agents: a, then", "Project", "Popups"]
+        );
         assert_eq!(keys(line(&groups, "split right / down")), ["v", "s"]);
-        assert_eq!(keys(line(&groups, "move pane")), ["H", "J", "K", "L"]);
+        assert_eq!(keys(line(&groups, "move pane…")), ["m"]);
+        assert_eq!(keys(line(&groups, "resize…")), ["r"]);
         assert_eq!(keys(line(&groups, "window by number")), ["1–9"]);
-        assert_eq!(keys(line(&groups, "new window elsewhere…")), ["⌃O"]);
+        assert_eq!(keys(line(&groups, "shell in…")), ["i"]);
+        assert_eq!(keys(line(&groups, "next / previous window")), ["n", "b"]);
+        assert_eq!(keys(line(&groups, "close window")), ["q"]);
+        assert_eq!(
+            keys(line(&groups, "agent split right / down")),
+            ["a v", "a s"]
+        );
+        // No listed key needs Shift.
+        for (_, lines) in &groups {
+            for l in lines {
+                for k in l.keys.iter().flat_map(|k| k.split(' ')) {
+                    let capital = k.chars().count() == 1 && k.chars().all(char::is_uppercase);
+                    assert!(!capital && !k.contains('⇧'), "{k}");
+                }
+            }
+        }
         // The popup shell starts the popups.
-        let popups = &groups[3].1;
+        let popups = &groups[4].1;
         assert_eq!(popups.len(), 1);
         assert_eq!((keys(&popups[0]), &*popups[0].text), (vec!["p"], "shell"));
         assert!(line(&groups, "close pane").closes);
@@ -952,7 +1132,10 @@ mod tests {
         assert_eq!(keys(line(&groups, "split right / down")), ["|", "s", "\""]);
         assert_eq!(keys(line(&groups, "choose a window…")), ["w", "y"]);
         // Untouched rows keep their own grouping.
-        assert_eq!(keys(line(&groups, "agent split right / down")), ["V", "S"]);
+        assert_eq!(
+            keys(line(&groups, "agent split right / down")),
+            ["a v", "a s"]
+        );
         // A row left without keys goes, and a group left without rows.
         assert!(groups.iter().all(|(name, _)| *name != "Popups"));
     }
@@ -996,11 +1179,10 @@ mod tests {
         };
         for text in [
             "focus pane",
-            "move pane",
-            "swap previous / next",
+            "move pane…",
             "next pane",
             "zoom",
-            "resize",
+            "resize…",
             "next / previous window",
             "window by number",
             "close pane",
@@ -1010,7 +1192,7 @@ mod tests {
         }
         for text in [
             "split right / down",
-            "new shell window",
+            "shell window",
             "close window",
             "shell",
         ] {
@@ -1035,21 +1217,22 @@ mod tests {
     }
 
     #[test]
-    fn question_mark_opens_the_card_and_keeps_the_prefix_armed() {
+    fn slash_or_question_mark_opens_the_card_and_keeps_the_prefix_armed() {
         let keymap = Keymap::default();
+        let slash = typed("/", Modifiers::none(), Some("/"));
         let question = typed("/", Modifiers::shift(), Some("?"));
+        assert!(asks_for_card(&keymap, &slash));
         assert!(asks_for_card(&keymap, &question));
-        assert!(!asks_for_card(
-            &keymap,
-            &typed("/", Modifiers::none(), Some("/"))
-        ));
         assert!(!asks_for_card(&keymap, &ks("x")));
-        // A binding for `?` wins.
-        assert!(card_key_free(&Keymap::default()));
-        let (keymap, _) = configured("keys:\n  prefix:\n    '?': toggle-zoom\n");
-        assert!(!asks_for_card(&keymap, &question));
-        // Nor does the strip offer it.
-        assert!(!card_key_free(&keymap));
+        assert_eq!(card_key(&keymap), Some("/"));
+        // A binding wins, and the strip offers the other.
+        let (keymap, _) = configured("keys:\n  prefix:\n    '/': toggle-zoom\n");
+        assert!(!asks_for_card(&keymap, &slash));
+        assert!(asks_for_card(&keymap, &question));
+        assert_eq!(card_key(&keymap), Some("?"));
+        let (keymap, _) =
+            configured("keys:\n  prefix:\n    '/': toggle-zoom\n    '?': toggle-zoom\n");
+        assert_eq!(card_key(&keymap), None);
 
         let mut prefix = Prefix::new(gpui::TestAppContext::single().update(|cx| cx.focus_handle()));
         prefix.show_card();
@@ -1057,10 +1240,22 @@ mod tests {
         prefix.arm(None);
         prefix.show_card();
         assert!(prefix.is_armed() && prefix.card_open());
+        // A sequence's first key closes it.
+        prefix.lead(Leader {
+            key: "a".into(),
+            sticky: false,
+        });
+        assert!(!prefix.card_open() && prefix.leader().is_some());
         prefix.disarm();
-        assert!(!prefix.card_open());
+        assert!(!prefix.card_open() && prefix.leader().is_none());
         prefix.arm(None);
         assert!(!prefix.card_open(), "arming again starts without it");
+        prefix.lead(Leader {
+            key: "r".into(),
+            sticky: true,
+        });
+        prefix.arm(None);
+        assert!(prefix.leader().is_none(), "nor waits after a key");
     }
 
     #[test]
@@ -1097,28 +1292,22 @@ mod tests {
         use Direction::*;
         let keymap = Keymap::default();
         let none = Modifiers::none();
-        let shift = Modifiers::shift();
         let ctrl = Modifiers::control();
         let cases = [
             (typed("c", none, Some("c")), NewShellTab),
-            (typed("c", shift, Some("C")), NewShellIn),
-            (typed("o", ctrl, None), NewShellIn),
-            (typed("t", none, Some("t")), NewAgentTab),
-            (typed("x", shift, Some("X")), RemoveWorktree),
-            (typed("w", shift, Some("W")), CleanUpWorktrees),
+            (typed("i", none, Some("i")), NewShellIn),
             (typed("v", none, Some("v")), split(false, Axis::LeftRight)),
             (typed("%", none, Some("%")), split(false, Axis::LeftRight)),
             (typed("s", none, Some("s")), split(false, Axis::TopBottom)),
             (typed("\"", none, Some("\"")), split(false, Axis::TopBottom)),
-            (typed("v", shift, Some("V")), split(true, Axis::LeftRight)),
-            (typed("s", shift, Some("S")), split(true, Axis::TopBottom)),
             (typed("n", none, Some("n")), StepTab { forward: true }),
-            (typed("n", shift, Some("N")), StepTab { forward: false }),
+            (typed("b", none, Some("b")), StepTab { forward: false }),
             (typed("1", none, Some("1")), Tab(1)),
             (typed("9", none, Some("9")), Tab(9)),
             (typed("tab", none, Some("\t")), LastTab),
             (typed("w", none, Some("w")), ChooseWindow),
             (typed(",", none, Some(",")), RenameTab),
+            (typed("q", none, Some("q")), CloseTab),
             (typed("&", none, Some("&")), CloseTab),
             (typed("x", none, Some("x")), ClosePane),
             (typed("(", none, Some("(")), StepLine { forward: false }),
@@ -1135,31 +1324,133 @@ mod tests {
             (typed("z", none, Some("z")), ToggleZoom),
             (typed("{", none, Some("{")), SwapCycle { forward: false }),
             (typed("}", none, Some("}")), SwapCycle { forward: true }),
-            (typed("h", shift, Some("H")), Swap(Left)),
-            (typed("j", shift, Some("J")), Swap(Down)),
-            (typed("k", shift, Some("K")), Swap(Up)),
-            (typed("l", shift, Some("L")), Swap(Right)),
-            (typed("<", none, Some("<")), Resize(Left)),
-            (typed(">", none, Some(">")), Resize(Right)),
-            (typed("-", none, Some("-")), Resize(Up)),
-            (typed("+", none, Some("+")), Resize(Down)),
             (typed("p", none, Some("p")), TogglePopup),
-            (typed("a", none, Some("a")), SendPrefix),
+            (typed("f", ctrl, None), SendPrefix),
             (typed("space", none, Some(" ")), NextAttention),
-            (typed("f", shift, Some("F")), ToggleFocus),
             (typed("d", none, Some("d")), ToggleChanges),
-            (typed("d", shift, Some("D")), MaximiseChanges),
+            (typed("e", none, Some("e")), OpenInEditor),
+            (typed(";", none, Some(";")), CommandPalette),
             (typed(":", none, Some(":")), CommandPalette),
             // A symbol typed with a modifier on another layout matches
             // by what it types.
-            (typed("5", shift, Some("%")), split(false, Axis::LeftRight)),
-            (typed("]", shift, Some("}")), SwapCycle { forward: true }),
+            (
+                typed("5", Modifiers::shift(), Some("%")),
+                split(false, Axis::LeftRight),
+            ),
+            (
+                typed("]", Modifiers::shift(), Some("}")),
+                SwapCycle { forward: true },
+            ),
         ];
         for (key, cmd) in cases {
-            assert_eq!(keymap.command(&key), Some(cmd), "{key:?}");
+            assert_eq!(keymap.step(None, &key), Step::Run(cmd), "{key:?}");
         }
         assert!(matches!(keymap.command(&ks("f")), Some(Reserved(_))));
-        assert_eq!(keymap.command(&ks("ctrl-p")), Some(SwitchProfile));
+    }
+
+    #[test]
+    fn a_sequences_first_key_waits_for_the_next() {
+        use Cmd::*;
+        use Direction::*;
+        let keymap = Keymap::default();
+        let lead = |key: &'static str| match keymap.step(None, &ks(key)) {
+            Step::Leader(leader) => leader,
+            other => panic!("{key} is {other:?}"),
+        };
+        let a = lead("a");
+        assert!(!a.sticky);
+        let after = |leader: &Leader, key| keymap.step(Some(leader), &ks(key));
+        assert_eq!(after(&a, "c"), Step::Run(NewAgentTab));
+        assert_eq!(after(&a, "a"), Step::Run(NewAgentTab));
+        assert_eq!(after(&a, "i"), Step::Run(NewAgentIn));
+        assert_eq!(after(&a, "v"), Step::Run(split(true, Axis::LeftRight)));
+        assert_eq!(after(&a, "s"), Step::Run(split(true, Axis::TopBottom)));
+        assert_eq!(after(&a, "n"), Step::Run(NewWorktree));
+        assert_eq!(after(&a, "x"), Step::None);
+        // r and m stay on: everything after them repeats.
+        let r = lead("r");
+        assert!(r.sticky);
+        assert_eq!(after(&r, "h"), Step::Run(Resize(Left)));
+        assert_eq!(after(&r, "j"), Step::Run(Resize(Down)));
+        assert_eq!(after(&r, "up"), Step::Run(Resize(Up)));
+        assert_eq!(after(&r, "l"), Step::Run(Resize(Right)));
+        assert_eq!(after(&r, "r"), Step::None);
+        let m = lead("m");
+        assert!(m.sticky);
+        assert_eq!(after(&m, "h"), Step::Run(Swap(Left)));
+        assert_eq!(after(&m, "n"), Step::Run(SwapCycle { forward: true }));
+        assert_eq!(after(&m, "b"), Step::Run(SwapCycle { forward: false }));
+    }
+
+    #[test]
+    fn the_strip_after_a_first_key_names_what_may_follow() {
+        let keymap = Keymap::default();
+        let lead = |keymap: &Keymap, key: &'static str| match keymap.step(None, &ks(key)) {
+            Step::Leader(leader) => leader,
+            other => panic!("{key} is {other:?}"),
+        };
+        let shown = |keymap: &Keymap, key: &'static str| {
+            let (title, entries, end) = after_leader(keymap, &lead(keymap, key));
+            let entries: Vec<(Vec<String>, String)> = (entries.into_iter())
+                .map(|(k, t)| (k.iter().map(ToString::to_string).collect(), t.to_string()))
+                .collect();
+            (title.to_string(), entries, end)
+        };
+        let row = |keys: &[&str], text: &str| {
+            (
+                keys.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>(),
+                text.to_owned(),
+            )
+        };
+        assert_eq!(
+            shown(&keymap, "a"),
+            (
+                "⌃F a".to_owned(),
+                vec![
+                    row(&["c"], "agent window"),
+                    row(&["v", "s"], "agent split right / down"),
+                    row(&["i"], "agent in…"),
+                    row(&["n"], "in a new worktree"),
+                ],
+                "cancel"
+            )
+        );
+        assert_eq!(
+            shown(&keymap, "r"),
+            (
+                "Resize".to_owned(),
+                vec![row(&["h", "j", "k", "l"], "move the divider")],
+                "done"
+            )
+        );
+        assert_eq!(
+            shown(&keymap, "m"),
+            (
+                "Move pane".to_owned(),
+                vec![
+                    row(&["h", "j", "k", "l"], "move"),
+                    row(&["n", "b"], "swap with next / previous"),
+                ],
+                "done"
+            )
+        );
+        // The file's own sequences show what they run.
+        let (keymap, _) = configured(
+            "popups: { dirs: { command: d } }\nkeys:\n  prefix:\n    g d: popup dirs\n    g z: toggle-zoom\n    a n: none\n",
+        );
+        assert_eq!(
+            shown(&keymap, "g"),
+            (
+                "⌃F g".to_owned(),
+                vec![row(&["d"], "popup dirs"), row(&["z"], "toggle-zoom")],
+                "cancel"
+            )
+        );
+        assert!(
+            !shown(&keymap, "a")
+                .1
+                .contains(&row(&["n"], "in a new worktree"))
+        );
     }
 
     #[test]
@@ -1167,16 +1458,19 @@ mod tests {
         for key in [
             "shift-p",
             "escape",
-            "q",
             "0",
             "shift-tab",
-            "ctrl-shift-o",
+            "shift-c",
+            "shift-x",
+            "ctrl-o",
+            "ctrl-p",
+            "t",
             "cmd-c",
             "ctrl-c",
             "alt-h",
             "enter",
         ] {
-            assert_eq!(Keymap::default().command(&ks(key)), None, "{key}");
+            assert_eq!(Keymap::default().step(None, &ks(key)), Step::None, "{key}");
         }
     }
 }

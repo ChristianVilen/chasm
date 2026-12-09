@@ -430,7 +430,7 @@ impl ButtonState {
     }
 
     fn tip(&self) -> String {
-        let mut tip = "Switch profile (⌃F ⌃P)".to_owned();
+        let mut tip = "Switch profile".to_owned();
         if !self.away.is_empty() {
             let needs: usize = self.away.iter().map(|(_, n)| n).sum();
             let labels: Vec<_> = self.away.iter().map(|(l, _)| l.as_str()).collect();
@@ -642,7 +642,7 @@ mod tests {
         let button = ButtonState::of(&all, Some("work"), false).unwrap();
         assert_eq!(button.label, "WORK");
         assert!(button.away.is_empty());
-        assert_eq!(button.tip(), "Switch profile (⌃F ⌃P)");
+        assert_eq!(button.tip(), "Switch profile");
         assert_eq!(entries(&all)[0].tip, "Projects under /r.");
     }
 

@@ -95,6 +95,18 @@ pub fn init(cx: &mut App) {
     cx.bind_keys(bindings());
 }
 
+/// What the editor does on `key`, for a binding over the editor to give the
+/// key back with; `None` if the editor leaves it alone.
+pub fn action_for(key: &gpui::Keystroke) -> Option<Box<dyn Action>> {
+    bindings()
+        .into_iter()
+        .find(|b| match b.keystrokes() {
+            [k] => k.inner().modifiers == key.modifiers && k.inner().key == key.key,
+            _ => false,
+        })
+        .map(|b| b.action().boxed_clone())
+}
+
 #[cfg(target_os = "macos")]
 fn bindings() -> Vec<KeyBinding> {
     let ctx = Some(KEY_CONTEXT);

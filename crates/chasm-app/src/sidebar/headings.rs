@@ -335,7 +335,7 @@ pub(super) fn focused_heading(
         .ty(style::ty::CAPTION)
         .text_color(style::muted())
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-        .tooltip_beside(|_, cx| crate::tabs::tip("Show every project (⌃F F)", cx))
+        .tooltip_beside(|_, cx| crate::tabs::tip("Show every project", cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_all(SidebarEvent::ShowAllProjects, window, cx)
         })

@@ -47,3 +47,15 @@ fn ctrl_keys_are_unique_and_do_not_use_super() {
     assert!(select_all.keystrokes()[0].modifiers().control);
     assert_eq!(select_all.keystrokes()[0].key(), "a");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_key_names_the_editor_action_it_runs() {
+    let action = |k: &str| {
+        let k = gpui::Keystroke::parse_with_os(k, gpui::OperatingSystem::Mac).unwrap();
+        action_for(&k).map(|a| a.name())
+    };
+    assert_eq!(action("ctrl-n"), Some(Down.name()));
+    assert_eq!(action("ctrl-f"), Some(Right.name()));
+    assert_eq!(action("ctrl-t"), None);
+}

@@ -277,6 +277,16 @@ impl Keyboard {
     }
 }
 
+/// The press and release of `keystroke` as the program reads them, for
+/// handing it a key a binding took; `None` for keys the protocol has no
+/// name for.
+pub fn key_events(keystroke: &Keystroke) -> Option<[InputEvent; 2]> {
+    let key = key(keystroke)?;
+    let mods = key_mods(keystroke);
+    let event = |kind| key_event(key.clone(), mods, None, kind, None, None);
+    Some([event(KeyKind::Press), event(KeyKind::Release)])
+}
+
 fn key_event(
     key: Key,
     mods: Mods,
