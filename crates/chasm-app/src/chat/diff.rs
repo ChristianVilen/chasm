@@ -499,7 +499,7 @@ impl DiffCache {
             out.push(
                 div()
                     .pl(style::space::S10)
-                    .pt(style::space::S4)
+                    .py(style::space::S4)
                     .ty(style::ty::CAPTION)
                     .text_color(style::faint())
                     .child(format!("{} more lines not shown", prepared.hidden))
@@ -871,8 +871,7 @@ pub(super) fn well(rows: Vec<AnyElement>) -> gpui::Div {
             div()
                 .flex_none()
                 .min_w_full()
-                .pt(style::space::S8)
-                .pb(style::space::S9)
+                // Unpadded, so the rows' tints meet the card's edges.
                 .flex()
                 .flex_col()
                 .children(rows),
