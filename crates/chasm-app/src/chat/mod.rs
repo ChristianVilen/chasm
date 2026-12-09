@@ -2355,15 +2355,16 @@ pub(crate) mod tests {
             menu(&chat, cx),
             ["[/compact]", "/commit", "/btw", "Explore"]
         );
+        // The shorter name the query starts first.
         cx.simulate_input("co");
-        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
         cx.simulate_keystrokes("down");
-        assert_eq!(menu(&chat, cx), ["/compact", "[/commit]"]);
+        assert_eq!(menu(&chat, cx), ["/commit", "[/compact]"]);
         // Up wraps from the first.
         cx.simulate_keystrokes("up up");
-        assert_eq!(menu(&chat, cx), ["/compact", "[/commit]"]);
+        assert_eq!(menu(&chat, cx), ["/commit", "[/compact]"]);
         cx.simulate_keystrokes("enter");
-        assert_eq!(text(&chat, cx), "/commit ");
+        assert_eq!(text(&chat, cx), "/compact ");
         assert_eq!(menu(&chat, cx), Vec::<String>::new());
         assert_eq!(sent(cx), 0, "choosing sent the prompt");
         cx.simulate_keystrokes("enter");
@@ -2480,12 +2481,12 @@ pub(crate) mod tests {
         assert_eq!(menu(&chat, cx), Vec::<String>::new());
         cx.simulate_keystrokes("backspace backspace");
         cx.simulate_input("co");
-        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
         assert!(!shows("commands-refreshing", cx));
 
         // A list read before shows while a fresh one is on its way.
         serve_live(cx, vec![(1, cataloged(true, true))], 2);
-        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
         assert!(shows("commands-refreshing", cx));
     }
 
@@ -2794,11 +2795,11 @@ pub(crate) mod tests {
     fn up_and_down_stay_in_an_open_menu(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());
         cx.simulate_input("/co");
-        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
         cx.simulate_keystrokes("down");
-        assert_eq!(menu(&chat, cx), ["/compact", "[/commit]"]);
+        assert_eq!(menu(&chat, cx), ["/commit", "[/compact]"]);
         cx.simulate_keystrokes("up");
-        assert_eq!(menu(&chat, cx), ["[/compact]", "/commit"]);
+        assert_eq!(menu(&chat, cx), ["[/commit]", "/compact"]);
         assert!(!asked_prompts(&chat, cx));
         assert_eq!(text(&chat, cx), "/co");
         // A recalled command opens no menu, so ↑ walks on.

@@ -447,14 +447,32 @@ const BOUNDARY: i32 = 24;
 const CONSECUTIVE: i32 = 16;
 /// Each character skipped between two matched ones.
 const GAP: i32 = 1;
-/// The query is the whole text, or starts it.
-const EXACT: i32 = 1000;
-const PREFIX: i32 = 500;
+/// Over the most any alignment of a query scores, per character.
+const TIER: i32 = 64;
+/// The query is the whole text, separators aside: over any prefix.
+pub const EXACT: i32 = 8192;
+/// The query starts the text, separators aside: over any other match,
+/// less [`STEP`] for each character the text has beyond it.
+const PREFIX: i32 = 4096;
+/// How much worse a prefix match is per character beyond the query, and
+/// the least difference between two scores that ranks one over the other
+/// where ties go to recency.
+pub const STEP: i32 = 32;
+
+/// `text` lowercased without the separators `-`, `_`, `.` and space.
+fn compact(text: &[char]) -> Vec<char> {
+    text.iter()
+        .copied()
+        .filter(|c| !matches!(c, '-' | '_' | '.' | ' '))
+        .collect()
+}
 
 /// How well `query` matches `text` as a subsequence, ignoring case: the
 /// best alignment's score, higher for matches at word starts and in runs,
-/// lower for gaps, highest for the whole text or its start. `None` if it
-/// doesn't match; an empty query matches everything equally.
+/// lower for gaps. Ignoring the separators `-`, `_`, `.` and space, the
+/// whole text scores highest, then a text the query starts, the shorter
+/// the higher. `None` if it doesn't match; an empty query matches
+/// everything equally.
 pub fn score(query: &str, text: &str) -> Option<i32> {
     align(query, text, false).map(|(s, _)| s)
 }
@@ -470,7 +488,12 @@ pub fn positions(query: &str, text: &str) -> Vec<usize> {
 /// [`score`], and with `trace` the characters it matched.
 fn align(query: &str, text: &str, trace: bool) -> Option<(i32, Vec<usize>)> {
     let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let q: Vec<char> = query.chars().map(lower).collect();
+    let typed: Vec<char> = query.chars().map(lower).collect();
+    // The query's separators match none of the text's in particular.
+    let q = match compact(&typed) {
+        q if q.is_empty() => typed,
+        q => q,
+    };
     if q.is_empty() {
         return Some((0, Vec::new()));
     }
@@ -550,12 +573,15 @@ fn align(query: &str, text: &str, trace: bool) -> Option<(i32, Vec<usize>)> {
         }
         at.reverse();
     }
-    let whole: String = t.iter().collect();
-    let query: String = q.iter().collect();
+    // An exact or prefix match scores by its tier alone: where separators
+    // fall in the text says nothing about how well it matches.
+    let (whole, query) = (compact(&t), compact(&q));
+    let base = TIER * q.len() as i32;
     let best = if whole == query {
-        best + EXACT
+        base + EXACT
     } else if whole.starts_with(&query) {
-        best + PREFIX
+        let beyond = (whole.len() - query.len()) as i32;
+        base + PREFIX - STEP * beyond.min(PREFIX / STEP / 2)
     } else {
         best
     };
@@ -766,6 +792,17 @@ mod tests {
         assert!(score("gp", "general-purpose") > score("gp", "debug-panel"));
         assert_eq!(score("", "anything"), Some(0));
         assert!(score("İ", "İ").is_some());
+        // Separators aside: the whole text, then one it starts, shortest
+        // first, then any other match, however its boundaries fall.
+        let exact = score("acmeagent", "acme-agent");
+        let short = score("acmeagent", "acme-agent-dev");
+        let long = score("acmeagent", "acme-agent-temp-copy");
+        let inside = score("acmeagent", "ds-acme-agent");
+        assert!(
+            exact > short && short > long && long > inside,
+            "{exact:?} {short:?} {long:?} {inside:?}"
+        );
+        assert_eq!(score("acme_agent", "Acme.Agent"), exact);
     }
 
     #[test]
@@ -784,7 +821,8 @@ mod tests {
         assert_eq!(names(&list, ""), ["review", "compact", "context", "commit"]);
         // Nowhere to say they come from, they have no headings.
         assert!(commands(&list, "").iter().all(|e| e.heading.is_none()));
-        assert_eq!(names(&list, "com"), ["compact", "commit"]);
+        // Of names the query starts, the shorter first.
+        assert_eq!(names(&list, "com"), ["commit", "compact"]);
         // A run beats a gap; a shorter gap beats a longer one.
         assert_eq!(names(&list, "cot"), ["context", "commit", "compact"]);
         assert_eq!(names(&list, "zz"), Vec::<String>::new());

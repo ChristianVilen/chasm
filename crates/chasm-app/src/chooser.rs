@@ -452,15 +452,17 @@ pub fn filter(rows: &[Row], query: &str) -> Vec<usize> {
 /// matches a row's name, or a worktree's project and branch, as a
 /// subsequence, separators skipped, or is somewhere in its path. Without
 /// a query, all but the rows only typing finds, in order; with one, best
-/// match first: a name before a worktree found by its project's name,
-/// before a match in the path alone.
+/// match first: a name the query is, separators aside, then one it starts,
+/// shorter first, then other matches by name, before a worktree found by
+/// its project's name, before a match in the path alone. Matches about as
+/// good keep the rows' order: the most recently used first.
 pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
-    use crate::chat::completion::score;
-    /// A worktree found by its project's name, below one whose own name
-    /// starts with the query.
-    const PROJECT: i32 = 1000;
+    use crate::chat::completion::{EXACT, STEP, score};
+    /// A worktree found by its project's name, a tier below one found by
+    /// its own.
+    const PROJECT: i32 = EXACT;
     /// A match in the path alone, below any by name.
-    const PATH: i32 = -10_000;
+    const PATH: i32 = -4 * EXACT;
     let words: Vec<&str> = query.split_whitespace().collect();
     if words.is_empty() {
         return filter(rows, query);
@@ -491,8 +493,9 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
             Some((total, ix))
         })
         .collect();
-    // Ties keep the rows' order: recent first.
-    ranked.sort_by_key(|&(total, ix)| (std::cmp::Reverse(total), ix));
+    // Ties, and matches less than a step apart, keep the rows' order:
+    // recent first.
+    ranked.sort_by_key(|&(total, ix)| (std::cmp::Reverse(total.div_euclid(STEP)), ix));
     ranked.into_iter().map(|(_, ix)| ix).collect()
 }
 
@@ -1470,6 +1473,54 @@ mod tests {
         assert!(found("zzz").is_empty());
         // No query: every row, in the sections' order.
         assert_eq!(rank(&rows, " "), filter(&rows, ""));
+    }
+
+    #[test]
+    fn picker_puts_the_name_typed_first_then_prefixes_shortest_first() {
+        const NOW: i64 = 200 * DAY;
+        let repos = [
+            // Used long ago, and a longer name whose word boundaries the
+            // query's last letter could land on.
+            repo("/code/acme-agent-temp-copy", None, Some(31 * DAY)),
+            repo("/code/acme-agent-dev-track-main", None, None),
+            repo("/code/acme-agent", None, Some(NOW - DAY / 100)),
+            repo("/code/acme-agent-dev", None, Some(NOW - 9 * DAY)),
+            repo("/code/acme-agent-sandbox", None, Some(NOW - 13 * DAY)),
+            repo("/code/ds-acme-agent", None, None),
+        ];
+        let rows = project_rows(&model(), Some(&repos), None, "", NOW);
+        let found = |q: &str| titles(&rows, &rank(&rows, q));
+        let expected = [
+            "acme-agent",
+            "acme-agent-dev",
+            "acme-agent-sandbox",
+            "acme-agent-temp-copy",
+            "acme-agent-dev-track-main",
+            "ds-acme-agent",
+        ];
+        // Separators, and case, aside.
+        for q in ["acmeagent", "acme-agent", "ACME_agent", "acme.agent"] {
+            assert_eq!(found(q), expected, "{q}");
+        }
+        assert_eq!(found("acmeag"), expected);
+    }
+
+    #[test]
+    fn picker_breaks_near_ties_by_recency() {
+        const NOW: i64 = 200 * DAY;
+        let repos = [
+            repo("/code/old-widget-tools", None, Some(DAY)),
+            repo("/code/new-widget-kit", None, Some(NOW - DAY)),
+        ];
+        let rows = project_rows(&model(), Some(&repos), None, "", NOW);
+        let found = |q: &str| titles(&rows, &rank(&rows, q));
+        // Both match "widget" mid-name; the stale one's longer tail
+        // doesn't make it the better match.
+        assert_eq!(found("widget"), ["new-widget-kit", "old-widget-tools"]);
+        // A prefix still beats recency.
+        assert_eq!(found("old"), ["old-widget-tools"]);
+        // As does a clearly better match: both letters at word starts.
+        assert_eq!(found("wt")[0], "old-widget-tools");
     }
 
     #[test]
