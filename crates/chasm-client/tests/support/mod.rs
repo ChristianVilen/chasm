@@ -503,6 +503,7 @@ impl Publisher {
             },
         };
         let row = Row::Session(SessionSummary {
+            parent: None,
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,

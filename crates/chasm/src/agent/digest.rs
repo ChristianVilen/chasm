@@ -195,6 +195,9 @@ pub fn text(
     if let Some(title) = &agent.summary.title {
         let _ = writeln!(out, "title: {title}");
     }
+    if let Some(parent) = agent.summary.parent {
+        let _ = writeln!(out, "parent: {}", agents.name(parent));
+    }
     if let Some(live) = live {
         for (i, request) in live.state.open_requests.iter().enumerate() {
             out.push_str(&request_text(i + 1, request));
@@ -420,6 +423,7 @@ pub fn summary_json(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> Value 
         "state": State::of(agent).as_str(),
         "status": status(agent, now_ms, since_ms),
         "title": s.title,
+        "parent": s.parent,
         "queued": s.queued,
         "open_request": s.open_request,
         "last_activity_ms": s.last_activity_ms,

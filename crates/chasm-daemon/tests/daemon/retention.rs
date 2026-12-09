@@ -194,6 +194,7 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
     let cwd = live.env.home.path().join("proj");
     fs::create_dir(&cwd).unwrap();
     let session = match app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,

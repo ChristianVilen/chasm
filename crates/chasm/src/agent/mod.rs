@@ -130,24 +130,34 @@ enum Command {
         file: Option<PathBuf>,
         /// Create a worktree on this new branch for it, running the
         /// project's .workmux.yaml hooks
-        #[arg(long, conflicts_with = "worktree")]
+        #[arg(long, conflicts_with = "worktree", group = "create")]
         branch: Option<String>,
+        /// Create a worktree for this GitHub pull request instead (a
+        /// number, #number or URL): its head branch, based on its base.
+        /// Starts in the pull request's worktree if there is one already
+        #[arg(long, conflicts_with = "worktree", group = "create")]
+        pr: Option<String>,
         /// Start it in this existing worktree, by handle or path; by
         /// default CHASM_WORKTREE, else the one holding the current
         /// directory
         #[arg(long)]
         worktree: Option<String>,
-        /// The project --branch creates the worktree in, by name
-        #[arg(long, requires = "branch")]
+        /// The project --branch or --pr creates the worktree in, by name
+        #[arg(long, requires = "create")]
         project: Option<String>,
         /// The revision --branch branches from, such as a branch,
         /// origin/main or another worktree's branch; by default the
         /// project's base_branch, else the current branch
         #[arg(long, requires = "branch")]
         base: Option<String>,
-        /// The agent: claude, agy, pi or codex
-        #[arg(long, default_value = "claude")]
-        harness: Harness,
+        /// Start it as this preset of `agents.presets` in the config file:
+        /// a harness, model and effort the flags below override
+        #[arg(short = 'a', long = "agent")]
+        preset: Option<String>,
+        /// The agent: claude, agy, pi or codex; by default the preset's,
+        /// else claude
+        #[arg(long)]
+        harness: Option<Harness>,
         /// The model its first turn runs on, one the harness lists
         #[arg(long)]
         model: Option<String>,
@@ -500,9 +510,11 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             prompt: text,
             file,
             branch,
+            pr,
             worktree,
             project,
             base,
+            preset,
             harness,
             model,
             effort,
@@ -510,11 +522,16 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             json,
         } => {
             let text = prompt(text, file, false)?;
+            let preset = preset
+                .map(|name| crate::config::agent_preset(paths, &name))
+                .transpose()?
+                .unwrap_or_default();
             let start = Start {
                 base,
-                harness,
-                model,
-                effort,
+                pr,
+                harness: harness.or(preset.harness).unwrap_or(Harness::Claude),
+                model: model.or(preset.model),
+                effort: effort.or(preset.effort),
             };
             return new(
                 &mut ctx, &text, branch, worktree, project, start, &wait, json,
@@ -1020,6 +1037,8 @@ fn restore(ctx: &mut Ctx<'_>, agent: &Agent) -> Result<()> {
 /// How a new agent starts, beside its prompt and where.
 struct Start {
     base: Option<String>,
+    /// A pull request to create the worktree for, instead of a branch.
+    pr: Option<String>,
     harness: Harness,
     model: Option<String>,
     effort: Option<String>,
@@ -1049,7 +1068,8 @@ fn new(
             .map_err(anyhow::Error::msg)?;
     }
     let target: WorktreeRef = match (branch, worktree) {
-        (Some(name), _) => {
+        (name, _) if name.is_some() || start.pr.is_some() => {
+            let name = name.unwrap_or_default();
             let project = match project {
                 Some(name) => ctx
                     .agents
@@ -1062,12 +1082,12 @@ fn new(
             };
             return new_worktree(ctx, project, name, text, start, wait, json);
         }
-        (None, Some(worktree)) => ctx
+        (_, Some(worktree)) => ctx
             .agents
             .worktree(&worktree)
             .map_err(anyhow::Error::msg)?
             .clone(),
-        (None, None) => ctx.here()?,
+        (_, None) => ctx.here()?,
     };
     let Start {
         harness,
@@ -1077,6 +1097,7 @@ fn new(
     } = start;
     let created = ctx.act(Action::NewSession {
         cwd: target.path.clone(),
+        parent: me(),
         harness,
         resume: None,
         fork: false,
@@ -1116,6 +1137,7 @@ fn new_worktree(
 ) -> Result<ExitCode> {
     let Start {
         base,
+        pr,
         harness,
         model,
         effort,
@@ -1129,7 +1151,7 @@ fn new_worktree(
     let action = Action::CreateWorktree {
         project,
         name,
-        pr: None,
+        pr,
         base,
         prompt: Some(text),
         agent: true,

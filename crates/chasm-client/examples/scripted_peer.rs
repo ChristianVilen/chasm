@@ -92,6 +92,7 @@ fn daemon(phase: DaemonPhase) -> Row {
 
 fn agent() -> Row {
     Row::Session(SessionSummary {
+        parent: None,
         harness: chasm_protocol::Harness::Claude,
         approvals: Default::default(),
         model: None,

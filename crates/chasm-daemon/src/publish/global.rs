@@ -241,6 +241,8 @@ struct SessionEntry {
     /// The mode its current run was launched with, if not `approvals`.
     run_approvals: Option<ApprovalMode>,
     cwd: String,
+    /// The agent that started the session, if one did.
+    parent: Option<SessionId>,
     /// `cwd` with symlinks resolved, as git reports worktree paths.
     real_cwd: PathBuf,
     created_ms: i64,
@@ -266,6 +268,7 @@ impl SessionEntry {
             chosen: Chosen::default(),
             run_approvals: None,
             cwd,
+            parent: None,
             real_cwd,
             created_ms,
             facts,
@@ -683,6 +686,7 @@ impl Actor {
             let disposition = disposition::read(&self.setup.db, &id)?;
             let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
             entry.profile = session_profile(&self.setup.db, &id)?;
+            entry.parent = session_parent(&self.setup.db, &id)?;
             entry.approvals = approvals;
             entry.chosen = chosen;
             entry.run_approvals = run_approvals;
@@ -1083,6 +1087,7 @@ impl Actor {
                 return false;
             }
         };
+        entry.parent = session_parent(&self.setup.db, &session.to_string()).unwrap_or_default();
         entry.approvals = approvals;
         entry.chosen = chosen;
         entry.run_approvals = run_approvals;
@@ -1334,6 +1339,7 @@ impl Actor {
             defaults,
             run_approvals: entry.run_approvals,
             cwd: entry.cwd.clone(),
+            parent: entry.parent,
             project,
             profile: entry.profile.clone(),
             title: entry.facts.display_title(),
@@ -1687,6 +1693,16 @@ fn harness_rows(profile: Result<crate::profile::Profile, String>) -> Vec<Harness
             },
         })
         .collect()
+}
+
+/// The agent that started `session`, if one did.
+fn session_parent(db: &Connection, session: &str) -> rusqlite::Result<Option<SessionId>> {
+    let parent: Option<String> = db.query_row(
+        "SELECT parent_session FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| r.get(0),
+    )?;
+    Ok(parent.and_then(|p| p.parse().ok()))
 }
 
 /// The profile whose session `session` is.

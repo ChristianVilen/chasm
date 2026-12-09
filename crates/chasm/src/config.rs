@@ -45,6 +45,45 @@ impl File {
     }
 }
 
+/// The preset `name` of `agents.presets`, as this channel's config file
+/// sets it. Says why when there is none: the problems of its entry, else
+/// the presets there are.
+pub fn agent_preset(paths: &ChannelPaths, name: &str) -> Result<chasm_config::AgentPreset> {
+    let file = File::locate()?;
+    let parsed = file.load(paths);
+    let shown = file.path.display().to_string();
+    let Some(config) = &parsed.config else {
+        let problems: Vec<_> = parsed
+            .diagnostics
+            .iter()
+            .map(|d| d.render(&shown))
+            .collect();
+        bail!("{shown} can't be read:\n{}", problems.join("\n"));
+    };
+    if let Some(preset) = config.agents.presets.get(name) {
+        return Ok(preset.clone());
+    }
+    let key = format!("agents.presets.{name}");
+    let channel = format!("channels.{}.", paths.channel);
+    let mut message = format!("no agent preset {name:?} in {shown}");
+    for d in &parsed.diagnostics {
+        let here = |k: &str| {
+            let k = k.strip_prefix(&channel).unwrap_or(k);
+            k == key
+                || k.strip_prefix(&key)
+                    .is_some_and(|rest| rest.starts_with('.'))
+        };
+        if d.key.as_deref().is_some_and(here) {
+            message += &format!("\n{}", d.render(&shown));
+        }
+    }
+    let names: Vec<_> = config.agents.presets.keys().map(String::as_str).collect();
+    if !names.is_empty() {
+        message += &format!("\npresets: {}", names.join(", "));
+    }
+    bail!("{message}")
+}
+
 /// Runs `cmd`; returns whether it succeeded.
 pub fn run(paths: &ChannelPaths, cmd: ConfigCmd) -> Result<bool> {
     let file = File::locate()?;

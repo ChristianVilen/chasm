@@ -1706,6 +1706,7 @@ impl Shell {
             return;
         };
         let action = Action::NewSession {
+            parent: None,
             cwd: target.cwd,
             harness: self.new_harness(target.project.as_ref()),
             resume: None,

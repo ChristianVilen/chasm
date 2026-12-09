@@ -187,6 +187,7 @@ fn a_place_outside_the_roots_is_chosen_for() {
     let deep = scratch.join("deep").to_string_lossy().into_owned();
     assert_eq!(
         app.act(Action::NewSession {
+            parent: None,
             cwd: deep.clone(),
             harness: chasm_model::Harness::Claude,
             resume: None,
@@ -429,6 +430,7 @@ fn a_resumed_session_keeps_the_profile_holding_it() {
     });
     let mut app = App::with_kind(&live, ClientKind::Ctl);
     let session = match app.act(Action::NewSession {
+        parent: None,
         cwd: cwd.to_str().unwrap().into(),
         harness: chasm_model::Harness::Claude,
         resume: Some(sid.into()),

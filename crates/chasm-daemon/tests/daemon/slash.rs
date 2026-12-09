@@ -13,6 +13,7 @@ use support::live::{Live, now_ns};
 
 fn new_session(live: &Live, app: &mut App, harness: Harness, cwd: &Path) -> SessionId {
     match app.act(Action::NewSession {
+        parent: None,
         harness,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,

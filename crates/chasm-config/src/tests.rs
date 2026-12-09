@@ -357,6 +357,20 @@ fn a_default_mode_is_one_of_its_harness_s_modes() {
 }
 
 #[test]
+fn agent_presets_are_checked_against_their_harness() {
+    let parsed = parse(
+        "agents:\n  presets:\n    fast: { model: opus, effort: low }\n    \
+         rev: { harness: codex }\n    bad: { harness: pi, effort: high }\n    \
+         odd: { model: nope }\n    \"a b\": {}\n",
+    );
+    let presets = &parsed.config.as_ref().unwrap().agents.presets;
+    assert_eq!(presets.keys().collect::<Vec<_>>(), ["fast", "rev"]);
+    assert_eq!(presets["rev"].harness, Some(Harness::Codex));
+    assert_eq!(presets["fast"].model.as_deref(), Some("opus"));
+    assert_eq!(rendered(&parsed).len(), 3, "{:?}", rendered(&parsed));
+}
+
+#[test]
 fn show_lists_every_key_with_its_source() {
     let parsed = parse("retention: { keep: 1h }\nchannels: { dev-x: { editor: zed } }\n");
     let shown = show(parsed.config.as_ref().unwrap(), &parsed);

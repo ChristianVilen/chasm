@@ -19,6 +19,7 @@ fn new_session(live: &Live, app: &mut App) -> SessionId {
     let cwd = live.env.home.path().join(format!("proj-{}", now_ns()));
     fs::create_dir(&cwd).unwrap();
     match app.act(Action::NewSession {
+        parent: None,
         harness: Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,

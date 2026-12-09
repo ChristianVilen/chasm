@@ -36,6 +36,7 @@ fn project(live: &Live) -> PathBuf {
 fn new_session(live: &Live, app: &mut App, ask_approvals: bool) -> SessionId {
     let cwd = project(live);
     match app.act(Action::NewSession {
+        parent: None,
         harness: Harness::Codex,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,
@@ -708,6 +709,7 @@ fn codex_not_installed_gets_no_session() {
     let mut app = App::new(&live);
     let cwd = project(&live);
     let refused = app.act(Action::NewSession {
+        parent: None,
         harness: Harness::Codex,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,
@@ -736,6 +738,7 @@ fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
         created: Some(Created::Session { session: source }),
         ..
     } = app.act(Action::NewSession {
+        parent: None,
         harness: Harness::Pi,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,

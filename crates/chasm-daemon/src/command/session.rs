@@ -27,6 +27,7 @@ pub(super) fn decide(
             harness,
             resume,
             ask_approvals,
+            parent,
             ..
         } => match kind.new_session() {
             // A chasm session runs it already: that one is the answer, and
@@ -65,6 +66,7 @@ pub(super) fn decide(
             }),
             Ok(((session, cwd, profile), fork_tip)) => {
                 insert_session(tx, session, &profile, &cwd, *harness, *ask_approvals, now)?;
+                set_parent(tx, session, *parent)?;
                 start_mode(
                     tx,
                     session,

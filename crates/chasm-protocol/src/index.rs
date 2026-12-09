@@ -48,6 +48,10 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_approvals: Option<ApprovalMode>,
     pub cwd: String,
+    /// The agent that started this session, when one did (`chasm agent new`
+    /// run inside it); it may be settled or gone since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
     /// The profile whose session it is, which its agent runs with; empty

@@ -32,6 +32,7 @@ const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
 fn new_session(live: &Live, app: &mut App) -> SessionId {
     let cwd = project(live);
     match app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,
@@ -699,6 +700,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         created: Some(Created::Session { session }),
         ..
     } = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: Some(native_id),
@@ -715,6 +717,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     // Resuming it again, as a second window might, answers with the same
     // session rather than a second one on the same conversation.
     let again = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: Some(SID.to_owned()),
@@ -736,6 +739,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     });
     // An ID that isn't one passes to claude as nothing.
     let refused = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: Some("--help".into()),
@@ -896,6 +900,7 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
 
     // A chasm session about to resume it holds it.
     let resumed = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: Some(B.to_owned()),
@@ -1066,6 +1071,7 @@ fn a_past_claude_session_forks_at_its_last_reply() {
     let mut app = App::new(&live);
     search_history(&mut app, "walrus", 1);
     let fork = |harness| Action::NewSession {
+        parent: None,
         harness,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: Some(SID.to_owned()),
@@ -1341,6 +1347,7 @@ fn a_turns_changes_run_between_its_checkpoints() {
         created: Some(Created::Session { session }),
         ..
     } = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,
@@ -1500,6 +1507,7 @@ fn a_steer_that_starts_a_turn_can_be_rewound_to() {
         created: Some(Created::Session { session }),
         ..
     } = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,
@@ -1570,6 +1578,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         created: Some(Created::Session { session }),
         ..
     } = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,
@@ -1631,6 +1640,7 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         created: Some(Created::Session { session: twin }),
         ..
     } = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,
@@ -2021,6 +2031,7 @@ fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
         created: Some(Created::Session { session }),
         ..
     } = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,
@@ -2158,6 +2169,7 @@ impl Rewinding {
             created: Some(Created::Session { session }),
             ..
         } = app.act(Action::NewSession {
+            parent: None,
             harness: chasm_model::Harness::Claude,
             cwd: cwd.to_str().unwrap().to_owned(),
             resume: None,
@@ -2658,6 +2670,7 @@ fn a_session_putting_files_back_is_neither_settled_nor_forked() {
             at: reply,
         },
         Action::NewSession {
+            parent: None,
             harness: chasm_model::Harness::Claude,
             cwd: elsewhere.to_str().unwrap().to_owned(),
             resume: Some(SID.to_owned()),
@@ -3231,6 +3244,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
     };
     let cwd = project(&live).to_str().unwrap().to_owned();
     let action = Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.clone(),
         resume: None,
@@ -3250,6 +3264,7 @@ fn only_a_recorded_new_session_keeps_a_directory() {
     assert_eq!(app.act_as(id, action), first, "replayed from its receipt");
     // The same ID for another payload is refused.
     let other = Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: format!("{cwd}/."),
         resume: None,
@@ -3275,6 +3290,7 @@ fn a_harness_that_cannot_start_gets_no_session() {
     let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
     let cwd = project(&live);
     let refused = app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Codex,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,
@@ -3759,6 +3775,7 @@ fn session_in_a_project(live: &Live) -> (App, chasm_client::TopicHandle, Session
     let mut app = App::new(live);
     let index = app.subscribe(Topic::Index {});
     let session = match app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: repo.to_str().unwrap().to_owned(),
         resume: None,

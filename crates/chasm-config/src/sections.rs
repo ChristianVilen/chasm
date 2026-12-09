@@ -4,7 +4,8 @@
 use crate::keys::{self, KeyBinding};
 use crate::popups::{Dim, Dims, Dir, Paste, Popup, SizeSpec};
 use crate::yaml::{Entry, Kind, Node};
-use crate::{Diagnostic, Merge, Severity, Source, Written, scalar};
+use crate::{AgentPreset, Diagnostic, Merge, Severity, Source, Written, scalar};
+use chasm_model::Harness;
 
 pub(crate) const SECTIONS: [&str; 4] = ["keys", "popups", "popup_sizes", "profiles"];
 
@@ -232,6 +233,103 @@ impl Merge<'_> {
         }
     }
 
+    /// Applies `agents.presets`; each preset merges over a same-named one
+    /// from an earlier layer only as a whole.
+    pub(crate) fn presets(&mut self, entry: &Entry, label: &str) {
+        let Kind::Map(entries) = &entry.value.kind else {
+            if !entry.value.is_null() {
+                self.error(
+                    entry.value.line,
+                    label,
+                    format!("expected a mapping, not {}", entry.value.kind_name()),
+                );
+            }
+            return;
+        };
+        for item in entries {
+            let shown = format!("{label}.{}", item.key);
+            if item.value.is_null() {
+                continue;
+            }
+            let Kind::Map(fields) = &item.value.kind else {
+                self.error(
+                    item.value.line,
+                    &shown,
+                    format!("expected a mapping, not {}", item.value.kind_name()),
+                );
+                continue;
+            };
+            if !valid_name(&item.key) {
+                self.error(
+                    item.line,
+                    &shown,
+                    "a preset's name is letters, digits, - and _".to_owned(),
+                );
+                continue;
+            }
+            if let Some(preset) = self.preset(fields, &shown) {
+                self.config.agents.presets.insert(item.key.clone(), preset);
+            }
+        }
+    }
+
+    fn preset(&mut self, fields: &[Entry], label: &str) -> Option<AgentPreset> {
+        let mut preset = AgentPreset::default();
+        let mut ok = true;
+        let mut harness_ok = true;
+        for field in fields {
+            let shown = format!("{label}.{}", field.key);
+            let value = &field.value;
+            if value.is_null() {
+                continue;
+            }
+            let result = match field.key.as_str() {
+                "harness" => scalar(value, "claude, agy, pi or codex").and_then(|text| {
+                    text.trim()
+                        .parse::<Harness>()
+                        .map(|h| preset.harness = Some(h))
+                        .map_err(|_| format!("expected claude, agy, pi or codex, not {text:?}"))
+                }),
+                "model" => {
+                    scalar(value, "a model").map(|t| preset.model = Some(t.trim().to_owned()))
+                }
+                "effort" => {
+                    scalar(value, "an effort").map(|t| preset.effort = Some(t.trim().to_owned()))
+                }
+                _ => {
+                    self.warning(field.line, &shown, "unknown key".to_owned());
+                    continue;
+                }
+            };
+            if let Err(message) = result {
+                self.error(value.line, &shown, message);
+                ok = false;
+                harness_ok &= field.key != "harness";
+            }
+        }
+        if !harness_ok {
+            return None;
+        }
+        let harness = preset.harness.unwrap_or(Harness::Claude);
+        if let Some(model) = &preset.model
+            && let Err(message) = harness.check_model(model)
+        {
+            self.error(line_of(fields, "model"), &format!("{label}.model"), message);
+            ok = false;
+        }
+        if let Some(effort) = &preset.effort
+            && let Err(message) = harness.check_effort(effort)
+        {
+            self.error(
+                line_of(fields, "effort"),
+                &format!("{label}.effort"),
+                message,
+            );
+            ok = false;
+        }
+        ok.then_some(preset)
+    }
+
     fn popups(&mut self, entries: &[Entry], label: &str) {
         for entry in entries {
             let shown = format!("{label}.{}", entry.key);
@@ -346,6 +444,13 @@ impl Merge<'_> {
             }
         }
     }
+}
+
+fn line_of(fields: &[Entry], key: &str) -> u32 {
+    fields
+        .iter()
+        .rfind(|f| f.key == key)
+        .map_or(0, |f| f.value.line)
 }
 
 pub(crate) fn valid_name(name: &str) -> bool {

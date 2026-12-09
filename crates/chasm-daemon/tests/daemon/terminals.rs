@@ -1970,6 +1970,7 @@ fn an_ended_pane_reopens_a_shell_where_it_was() {
 
 fn new_session(app: &mut App, cwd: &Path) -> chasm_model::SessionId {
     match app.act(Action::NewSession {
+        parent: None,
         harness: chasm_model::Harness::Claude,
         cwd: cwd.to_str().unwrap().to_owned(),
         resume: None,

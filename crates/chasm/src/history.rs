@@ -448,6 +448,7 @@ pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()
     match resume {
         Resume::Claude { native_id } => {
             let created = match ctx.chasmd.act(Action::NewSession {
+                parent: None,
                 cwd: cwd.to_owned(),
                 harness: Harness::Claude,
                 resume: Some(native_id),

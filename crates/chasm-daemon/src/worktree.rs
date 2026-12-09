@@ -464,6 +464,8 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
                     prompt,
                     from,
                     harness,
+                    model,
+                    effort,
                 }) => Err(reopen_admitted(
                     shared,
                     &running,
@@ -475,6 +477,8 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
                         planned: &owner,
                         prompt: prompt.as_deref().map(|text| (text, from)),
                         harness,
+                        model: model.as_deref(),
+                        effort: effort.as_deref(),
                     },
                 )),
                 // An operation the same action started may have ended
@@ -670,6 +674,8 @@ enum Planned {
         prompt: Option<String>,
         from: Option<SessionId>,
         harness: Harness,
+        model: Option<String>,
+        effort: Option<String>,
     },
 }
 
@@ -774,11 +780,6 @@ fn plan(
                         "a pull request's worktree takes no branch name or base".into(),
                     ));
                 }
-                if model.is_some() || effort.is_some() {
-                    return Err(fail(
-                        "a pull request's worktree takes no model or effort".into(),
-                    ));
-                }
                 request.agent = *agent || prompt.is_some();
                 request.prompt = prompt;
                 request.from = *from;
@@ -800,6 +801,8 @@ fn plan(
                             prompt: request.prompt,
                             from: request.from,
                             harness: *harness,
+                            model: request.model,
+                            effort: request.effort,
                         });
                     }
                 }
@@ -2040,6 +2043,9 @@ struct Reopened<'a> {
     planned: &'a Owner,
     prompt: Option<(&'a str, Option<SessionId>)>,
     harness: Harness,
+    /// The model and effort the session's first turn takes.
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
 }
 
 /// The result of a create that found its pull request's worktree at
@@ -2052,6 +2058,8 @@ fn reopen(shared: &Shared, action_id: ActionId, hash: &[u8], agent: Reopened<'_>
         planned,
         prompt,
         harness,
+        model,
+        effort,
     } = agent;
     let path_text = path.to_string_lossy().into_owned();
     let made = match prompt {
@@ -2086,7 +2094,9 @@ fn reopen(shared: &Shared, action_id: ActionId, hash: &[u8], agent: Reopened<'_>
         if let (Some((session, cwd, profile)), Some((text, from))) = (&made, prompt) {
             command::insert_session(&tx, *session, profile, cwd, harness, false, now)
                 .map_err(internal)?;
+            command::set_parent(&tx, *session, from).map_err(internal)?;
             command::start_mode(&tx, *session, harness, false, mode).map_err(internal)?;
+            command::start_choices(&tx, *session, model, effort, action_id).map_err(internal)?;
             if let Some(owner) = &owner {
                 crate::layout::place_new_session(&tx, owner, *session).map_err(internal)?;
                 // Its first prompt, as a send's would.
@@ -2160,6 +2170,7 @@ fn attach(
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
         command::insert_session(&tx, session, &profile, &cwd, harness, false, now)?;
+        command::set_parent(&tx, session, op.request.from)?;
         command::start_mode(&tx, session, harness, false, mode)?;
         command::start_choices(
             &tx,

@@ -422,6 +422,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             resume,
             ask_approvals,
         } => Action::NewSession {
+            parent: None,
             cwd: std::path::absolute(&cwd)?
                 .to_str()
                 .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?

@@ -1152,6 +1152,22 @@ pub(crate) fn insert_session(
     .map(drop)
 }
 
+/// Records `parent` as the agent that started `session`.
+pub(crate) fn set_parent(
+    tx: &Connection,
+    session: SessionId,
+    parent: Option<SessionId>,
+) -> rusqlite::Result<()> {
+    let Some(parent) = parent else {
+        return Ok(());
+    };
+    tx.execute(
+        "UPDATE sessions SET parent_session = ?1 WHERE session_id = ?2",
+        params![parent.to_string(), session.to_string()],
+    )
+    .map(drop)
+}
+
 /// The mode a new session of `harness` starts in (`agents.default_mode`),
 /// if one is configured.
 pub(crate) fn default_mode(shared: &Shared, harness: Harness) -> Option<AgentMode> {
@@ -2224,6 +2240,7 @@ mod tests {
         // History's Fork.
         let history = (
             Action::NewSession {
+                parent: None,
                 harness: Harness::Claude,
                 cwd: gone.clone(),
                 resume: Some("p".into()),

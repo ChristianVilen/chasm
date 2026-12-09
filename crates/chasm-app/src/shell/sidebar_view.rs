@@ -953,6 +953,7 @@ pub(super) mod tests {
                     SessionStatus::Idle {}
                 };
                 rows.push(Row::Session(SessionSummary {
+                    parent: None,
                     profile: String::new(),
                     harness: chasm_protocol::Harness::Claude,
                     approvals: Default::default(),

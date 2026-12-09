@@ -1389,6 +1389,7 @@ mod tests {
         // Chasm's own use counts, and live work leads.
         rows.extend(base_rows());
         rows.push(IndexRow::Session(chasm_protocol::SessionSummary {
+            parent: None,
             profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),

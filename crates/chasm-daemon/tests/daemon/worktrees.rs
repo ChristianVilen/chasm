@@ -1223,6 +1223,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         )
     };
     busy(app.act(Action::NewSession {
+        parent: None,
         cwd: path.clone(),
         harness: chasm_model::Harness::Claude,
         resume: None,

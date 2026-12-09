@@ -306,6 +306,30 @@ pub struct Agents {
     /// prompt to continue once the limit resets, unless the user sent it
     /// anything since or settled or snoozed it. Default `true`.
     pub auto_continue: bool,
+    /// `agents.presets.<name>`: a named way to start an agent, which
+    /// `chasm agent new --agent <name>` applies. Each has the optional keys
+    /// `harness` (`claude`, `agy`, `pi` or `codex`; default `claude`),
+    /// `model` and `effort`, the last two ones its harness lists. A flag
+    /// given beside `--agent` overrides the preset's key. A name is
+    /// letters, digits, `-` and `_`; a preset with an error is left out.
+    ///
+    /// ```yaml
+    /// agents:
+    ///   presets:
+    ///     reviewer: { harness: codex, model: gpt-5.5, effort: high }
+    /// ```
+    pub presets: BTreeMap<String, AgentPreset>,
+}
+
+/// One entry of `agents.presets`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentPreset {
+    /// `harness`; `None` leaves the choice to `claude`, the default.
+    pub harness: Option<Harness>,
+    /// `model`, checked against the preset's harness.
+    pub model: Option<String>,
+    /// `effort`, checked against the preset's harness.
+    pub effort: Option<String>,
 }
 
 impl Default for Agents {
@@ -314,6 +338,7 @@ impl Default for Agents {
             default_mode: BTreeMap::new(),
             idle_stop: Some(Duration::from_secs(3600)),
             auto_continue: true,
+            presets: BTreeMap::new(),
         }
     }
 }
@@ -1016,6 +1041,10 @@ impl Merge<'_> {
                     continue;
                 }
                 self.warn(entry, &shown, "channels can't be set per channel");
+                continue;
+            }
+            if path == "agents.presets" {
+                self.presets(entry, &shown);
                 continue;
             }
             if prefix.is_empty() && sections::SECTIONS.contains(&entry.key.as_str()) {

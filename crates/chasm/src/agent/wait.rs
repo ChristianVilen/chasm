@@ -429,6 +429,7 @@ mod tests {
     fn agent(status: SessionStatus) -> Agent {
         Agent {
             summary: SessionSummary {
+                parent: None,
                 id: "01JEB6R2A1B2C3D4E5F6G7H8J0".parse().unwrap(),
                 harness: chasm_model::Harness::Claude,
                 approvals: Default::default(),

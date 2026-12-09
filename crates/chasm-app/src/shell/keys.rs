@@ -765,6 +765,7 @@ impl Shell {
             return;
         }
         let action = Action::NewSession {
+            parent: None,
             cwd,
             harness: hit.harness,
             resume: Some(hit.native_id.clone()),
@@ -804,6 +805,7 @@ impl Shell {
                     return;
                 }
                 let action = Action::NewSession {
+                    parent: None,
                     cwd,
                     harness: Harness::Claude,
                     resume: Some(native_id),

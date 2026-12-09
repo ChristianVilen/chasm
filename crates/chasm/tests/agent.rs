@@ -551,3 +551,121 @@ fn new_and_send_fail_at_once_with_the_reason_when_the_agent_cannot_launch() {
     );
     assert!(began.elapsed().as_secs() < 30, "{}", text(&out));
 }
+
+#[test]
+fn an_agent_started_inside_an_agent_names_it_as_its_parent() {
+    let chasm = Chasm::start("parent", 3);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done first"]);
+    let parent = chasm.sessions().lines().next().unwrap().to_owned();
+    for (args, address) in [
+        (
+            &["agent", "new", "--wait", "--timeout", "60s", "done a"][..],
+            "proj/2",
+        ),
+        (
+            &[
+                "agent",
+                "new",
+                "--branch",
+                "kid",
+                "--wait",
+                "--timeout",
+                "60s",
+                "done b",
+            ][..],
+            "kid",
+        ),
+    ] {
+        let out = chasm
+            .command(args)
+            .env("CHASM_SESSION", &parent)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        let read = chasm.ok(&["agent", "read", address]);
+        assert!(read.contains("\nparent: proj/1\n"), "{read}");
+        let json = chasm.ok(&["agent", "read", address, "--json"]);
+        assert!(json.contains(&format!("\"parent\":\"{parent}\"")), "{json}");
+    }
+    // Started from outside an agent, it has none.
+    assert!(!chasm.ok(&["agent", "read", "proj/1"]).contains("parent:"));
+}
+
+#[test]
+fn an_agent_preset_sets_the_start_and_flags_override_it() {
+    let chasm = Chasm::start("preset", 2);
+    let config = chasm.home.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        "agents:\n  presets:\n    quick: { model: opus, effort: low }\n    bad: { model: gpt }\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        chasm.command(args)
+            .env("CHASM_CONFIG", &config)
+            .output()
+            .unwrap()
+    };
+    for (preset, wants) in [
+        ("nope", "no agent preset \"nope\""),
+        ("bad", "agents.presets.bad.model"),
+    ] {
+        let out = run(&["agent", "new", "-a", preset, "done x"]);
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains(wants), "{}", text(&out));
+    }
+    assert_eq!(chasm.sessions(), "");
+
+    let info = |nth: usize| -> serde_json::Value {
+        let id = chasm.sessions().lines().nth(nth).unwrap().to_owned();
+        serde_json::from_str(&chasm.ok(&["ctl", "session", "info", &id, "--json"])).unwrap()
+    };
+    let out = run(&[
+        "agent",
+        "new",
+        "-a",
+        "quick",
+        "--wait",
+        "--timeout",
+        "60s",
+        "done y",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let first = info(0);
+    assert_eq!(first["model"], "claude-opus-5-5", "{first}");
+    assert_eq!(first["effort"], "low", "{first}");
+    let out = run(&[
+        "agent",
+        "new",
+        "--agent",
+        "quick",
+        "--effort",
+        "high",
+        "--wait",
+        "--timeout",
+        "60s",
+        "done z",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(info(1)["effort"], "high");
+}
+
+#[test]
+fn pr_is_an_alternative_to_branch_and_worktree() {
+    let chasm = Chasm::start("pr", 0);
+    for other in ["--branch=x", "--worktree=x"] {
+        let out = chasm.run(&["agent", "new", "--pr", "1", other, "done x"]);
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("cannot be used with"), "{}", text(&out));
+    }
+    let out = chasm.run(&["agent", "new", "--pr", "1", "--base", "main", "done x"]);
+    assert!(!out.status.success());
+    // The project has no GitHub remote: the daemon says so.
+    let out = chasm.run(&["agent", "new", "--pr", "1", "done x"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        !text(&out).contains("unexpected argument"),
+        "{}",
+        text(&out)
+    );
+}

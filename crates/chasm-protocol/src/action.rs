@@ -87,6 +87,11 @@ pub enum Action {
         /// that otherwise runs them without asking (agy).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ask_approvals: bool,
+        /// The agent that started this one, as its
+        /// [`SessionSummary::parent`](crate::SessionSummary::parent).
+        /// Attributes; chasmd doesn't check it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<SessionId>,
     },
     /// Queues or steers a prompt and clears the draft at
     /// `consumes_draft_rev`, if given, only when it is still current.
@@ -335,7 +340,8 @@ pub enum Action {
         /// The agent the session runs. Rejected as `HarnessUnavailable`
         /// when chasmd can't start it.
         harness: Harness,
-        /// The agent that sent `prompt`, as a `Send`'s `from`.
+        /// The agent that sent `prompt`, as a `Send`'s `from`, and the
+        /// session's [`SessionSummary::parent`](crate::SessionSummary::parent).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
         /// The model and effort the session's first turn takes, as
