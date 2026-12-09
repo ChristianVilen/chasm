@@ -121,7 +121,8 @@ function paneActs(id) {
     : `<span class="pane-chip" title="There is no room to show every pane. ⌃⌘ H J K L still move between them.">${hid} hidden<span>no room</span></span>`;
   return chip + pbtn('splitR', MI.splitR, 'Open a terminal to the right (⌘D)') + pbtn('splitD', MI.splitD, 'Open a terminal below (⇧⌘D)')
     + (n > 1 ? pbtn('zoom', L.zoom ? MI.unzoom : MI.zoom, L.zoom ? 'Show every pane again (⌃⌘Z)' : 'Zoom this pane (⌃⌘Z)') : '')
-    + (id !== 'chat' ? pbtn('close', MI.x, 'Close this terminal (⌘W, or ⌃D at an empty prompt)') : '');
+    // an agent's only pane closes with its window, from the tab
+    + (TERMS[id] ? pbtn('close', MI.x, 'Close this terminal (⌘W, or ⌃D at an empty prompt)') : n > 1 ? pbtn('close', MI.x, 'Close this pane (⌘W)') : '');
 }
 // another agent's chat preview is repainted when its agent changes, and every second while it works
 const APREV = {};
