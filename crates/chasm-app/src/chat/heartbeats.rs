@@ -603,7 +603,10 @@ mod tests {
                 preview: out.into(),
                 full: None,
                 patch: Vec::new(),
+                exit_code: None,
             }),
+            ended_ms: None,
+            live_tail: None,
         }
     }
 

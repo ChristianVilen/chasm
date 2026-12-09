@@ -1,5 +1,5 @@
 {"at_ms":462,"body":{"UserMessage":{"text":"list the files"}},"id":"user:c4a7e915-0f3b-4d68-a2c1-7e9b5d03f4a2","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
-{"at_ms":671,"body":{"ToolCall":{"input":{"command":"ls"},"name":"Bash","result":{"outcome":"Success","preview":"README.md"},"tool":"Bash"}},"id":"tool:1:toolu_a1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
+{"at_ms":671,"body":{"ToolCall":{"ended_ms":1266,"input":{"command":"ls"},"name":"Bash","result":{"outcome":"Success","preview":"README.md"},"tool":"Bash"}},"id":"tool:1:toolu_a1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
 {"at_ms":964,"body":{"Request":{"id":{"provider":"perm-1","run":1},"req":{"Approval":{"input":{"command":"ls"},"item":"tool:1:toolu_a1","tool":"Bash"}},"resolution":{"Approved":{}}}},"id":"req:1:perm-1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
 {"at_ms":1505,"body":{"AssistantText":{"resume_at":"msg_a2-u","text":"There is one file, README.md."}},"id":"msg:1:msg_a2:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
 {"at_ms":1995,"body":{"Notice":{"notice":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}},"id":"notice:1:life:0","scope":{"Main":{}},"status":"Complete"}

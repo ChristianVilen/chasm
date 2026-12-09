@@ -135,8 +135,18 @@ pub enum ItemBody {
         /// The provider's tool name.
         name: String,
         input: serde_json::Value,
+        /// The end of what the call has printed so far, at most
+        /// [`TAIL_MAX`](crate::TAIL_MAX) bytes, while it runs and the
+        /// harness streams its output. Gone once `result` comes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        live_tail: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<ToolResult>,
+        /// When it finished, in evidence time: its result came, or its turn
+        /// or run ended first. The reducer sets it; `None` while it runs,
+        /// and for a call closed by a later run's start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended_ms: Option<i64>,
     },
     /// A subagent the agent started. Its own items are in
     /// [`ScopeId::Agent`] with this item as their parent.
@@ -214,11 +224,15 @@ pub enum ToolKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolResult {
     pub outcome: ToolOutcome,
-    /// The start of the output, bounded in size.
+    /// The start of the output, bounded in size. A call cut short with no
+    /// output of its own keeps the end of what it printed while it ran.
     pub preview: String,
     /// The whole output, present when `preview` is cut short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full: Option<SpoolPos>,
+    /// The command's exit status, where the harness reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
     /// How a file edit changed the file, where the harness reports hunks
     /// with their positions; empty for other tools and harnesses.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

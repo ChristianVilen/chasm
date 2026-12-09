@@ -1,6 +1,6 @@
 //! One run of `pi --mode rpc` as [`CanonicalEvent`]s.
 
-use chasm_model::{Harness, preview, raw_json, raw_json_or_text};
+use chasm_model::{Harness, LiveTail, preview, raw_json, raw_json_or_text};
 use std::collections::HashMap;
 
 use chasm_model::{
@@ -99,6 +99,8 @@ struct Text {
 
 struct Tool {
     done: bool,
+    /// What it has printed so far, while it runs.
+    live: LiveTail,
 }
 
 /// One line being decoded: where it is and when it was read.
@@ -441,6 +443,7 @@ impl PiMapper {
                 self.assistant_end(&msg["message"], at, out);
             }
             "tool_execution_start" => self.tool_start(msg, at, out),
+            "tool_execution_update" => self.tool_update(msg, at, out),
             "tool_execution_end" => self.tool_end(msg, at, out),
             "extension_ui_request" => return self.ui_request(msg, at, out),
             "thinking_level_changed" => {
@@ -478,7 +481,6 @@ impl PiMapper {
             | "message_start"
             | "message_end"
             | "agent_end"
-            | "tool_execution_update"
             | "queue_update"
             | "entry_appended"
             | "session_info_changed"
@@ -685,6 +687,8 @@ impl PiMapper {
             name: name.to_owned(),
             input: normalise_input(name, &msg["args"]),
             result: None,
+            ended_ms: None,
+            live_tail: None,
         };
         let id = ItemId::tool(self.run, call_id);
         out.push(CanonicalEvent::ItemStarted {
@@ -704,7 +708,31 @@ impl PiMapper {
                 body,
             },
         });
-        self.tools.insert(call_id.to_owned(), Tool { done: false });
+        self.tools.insert(
+            call_id.to_owned(),
+            Tool {
+                done: false,
+                live: LiveTail::default(),
+            },
+        );
+    }
+
+    /// A running tool call's output so far.
+    fn tool_update(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+        let Some(call_id) = msg["toolCallId"].as_str() else {
+            return;
+        };
+        let Some(tool) = self.tools.get_mut(call_id).filter(|t| !t.done) else {
+            return;
+        };
+        tool.live
+            .set(&content_text(&msg["partialResult"]["content"]));
+        if let Some(tail) = tool.live.report(at.ms) {
+            out.push(CanonicalEvent::ToolProgress {
+                id: ItemId::tool(self.run, call_id),
+                tail,
+            });
+        }
     }
 
     /// A tool call ended, with its result.
@@ -726,7 +754,20 @@ impl PiMapper {
             false => ToolOutcome::Success,
         };
         let output = content_text(&msg["result"]["content"]);
-        let (preview, cut) = preview(&output);
+        // A failed command without a structured exit code says it last.
+        let exit_code = msg["result"]["structuredContent"]["exit_code"]
+            .as_i64()
+            .and_then(|c| i32::try_from(c).ok())
+            .or_else(|| match outcome {
+                ToolOutcome::Error => exit_code(&output),
+                _ => None,
+            });
+        let printed = tool.live.take();
+        let (preview, cut) = match outcome {
+            // What it printed before it was cut short.
+            ToolOutcome::Interrupted if output.is_empty() => (printed.as_str(), false),
+            _ => preview(&output),
+        };
         out.push(CanonicalEvent::ItemResult {
             id: ItemId::tool(self.run, call_id),
             result: ToolResult {
@@ -734,6 +775,7 @@ impl PiMapper {
                 preview: preview.to_owned(),
                 full: cut.then(|| self.pos(at)),
                 patch: Vec::new(),
+                exit_code,
             },
         });
     }
@@ -965,9 +1007,10 @@ impl PiMapper {
                 id: ItemId::tool(self.run, call_id),
                 result: ToolResult {
                     outcome: ToolOutcome::Interrupted,
-                    preview: String::new(),
+                    preview: tool.live.take(),
                     full: None,
                     patch: Vec::new(),
+                    exit_code: None,
                 },
             });
         }
@@ -1115,6 +1158,15 @@ pub fn command_list(list: &Value) -> Option<Vec<AgentCommand>> {
 }
 
 /// The text blocks of a tool result's `content`, joined.
+/// The exit status at the end of a failed bash command's output.
+fn exit_code(output: &str) -> Option<i32> {
+    let last = output.lines().rev().find(|l| !l.trim().is_empty())?;
+    last.trim()
+        .strip_prefix("Command exited with code ")?
+        .parse()
+        .ok()
+}
+
 pub(crate) fn content_text(content: &Value) -> String {
     content
         .as_array()
@@ -1177,6 +1229,88 @@ mod tests {
 
     fn pi(kind: &str) -> (bool, Value) {
         (false, json!({"type": kind, "aborted": false}))
+    }
+
+    /// Feeds Pi's `lines`, a millisecond apart from `at_ms` each, and gives
+    /// every event.
+    fn feed(lines: &[(i64, Value)]) -> Vec<CanonicalEvent> {
+        let mut mapper = PiMapper::new(RunSeq(1));
+        let mut events = Vec::new();
+        for (ix, (at_ms, msg)) in lines.iter().enumerate() {
+            let line = format!("{msg}\n");
+            events.extend(mapper.evidence(RunEvidence::Out {
+                offset: ix as u64 * 1000,
+                line: line.as_bytes(),
+                at_ms: *at_ms,
+            }));
+        }
+        events
+    }
+
+    fn bash_line(kind: &str, extra: Value) -> Value {
+        let mut msg = json!({"type": kind, "toolCallId": "c1", "toolName": "bash",
+            "args": {"command": "cargo test"}});
+        for (k, v) in extra.as_object().unwrap() {
+            msg[k] = v.clone();
+        }
+        msg
+    }
+
+    fn partial(text: &str) -> Value {
+        json!({"partialResult": {"content": [{"type": "text", "text": text}]}})
+    }
+
+    #[test]
+    fn a_running_command_reports_its_output_and_exit_code() {
+        let ended = json!({"result": {"content": [{"type": "text",
+            "text": "a\nb\nc\n\nCommand exited with code 101"}]}, "isError": true});
+        let events = feed(&[
+            (0, pi("agent_start").1),
+            (0, bash_line("tool_execution_start", json!({}))),
+            (10, bash_line("tool_execution_update", partial("a\n"))),
+            (50, bash_line("tool_execution_update", partial("a\nb\n"))),
+            (60, bash_line("tool_execution_update", partial("a\nb\nc"))),
+            (
+                200,
+                bash_line("tool_execution_update", partial("a\nb\nc\n")),
+            ),
+            (300, bash_line("tool_execution_end", ended)),
+        ]);
+        let tails: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::ToolProgress { tail, .. } => Some(tail.as_str()),
+                _ => None,
+            })
+            .collect();
+        // A line still being written waits for the interval; ended lines
+        // show at once.
+        assert_eq!(tails, ["a\n", "a\nb\n", "a\nb\nc\n"]);
+        let result = events.iter().find_map(|e| match e {
+            CanonicalEvent::ItemResult { result, .. } => Some(result),
+            _ => None,
+        });
+        let result = result.expect("a result");
+        assert_eq!(result.outcome, ToolOutcome::Error);
+        assert_eq!(result.exit_code, Some(101));
+    }
+
+    #[test]
+    fn a_command_cut_short_by_the_turn_keeps_what_it_printed() {
+        let events = feed(&[
+            (0, pi("agent_start").1),
+            (0, bash_line("tool_execution_start", json!({}))),
+            (10, bash_line("tool_execution_update", partial("a\n"))),
+            (20, bash_line("tool_execution_update", partial("a\nb\n"))),
+            (30, json!({"type": "agent_settled", "aborted": true})),
+        ]);
+        let result = events.iter().find_map(|e| match e {
+            CanonicalEvent::ItemResult { result, .. } => Some(result),
+            _ => None,
+        });
+        let result = result.expect("a result");
+        assert_eq!(result.outcome, ToolOutcome::Interrupted);
+        assert_eq!(result.preview, "a\nb\n");
     }
 
     #[test]

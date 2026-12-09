@@ -17,6 +17,8 @@ pub struct Outcome {
     pub outcome: ToolOutcome,
     pub output: String,
     pub patch: Vec<Hunk>,
+    /// A command's exit status.
+    pub exit_code: Option<i32>,
 }
 
 /// Item types that aren't tool calls: the conversation's messages and
@@ -101,12 +103,14 @@ pub fn outcome(item: &Value, streamed: &str) -> Outcome {
     let status = item["status"].as_str().unwrap_or("completed");
     let failed = matches!(status, "failed" | "declined");
     let mut patch = Vec::new();
+    let mut exit_code = None;
     let (ok, output) = match item["type"].as_str().unwrap_or_default() {
         "commandExecution" => {
             let output = item["aggregatedOutput"]
                 .as_str()
                 .map_or_else(|| streamed.to_owned(), str::to_owned);
             let exit = item["exitCode"].as_i64();
+            exit_code = exit.and_then(|c| i32::try_from(c).ok());
             (!failed && exit.is_none_or(|c| c == 0), output)
         }
         "fileChange" => {
@@ -145,6 +149,7 @@ pub fn outcome(item: &Value, streamed: &str) -> Outcome {
         },
         output,
         patch,
+        exit_code,
     }
 }
 

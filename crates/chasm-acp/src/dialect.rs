@@ -33,6 +33,8 @@ pub trait Dialect: Send {
             name: call["title"].as_str().unwrap_or("tool").to_owned(),
             input: call.get("rawInput").cloned().unwrap_or(Value::Null),
             result: None,
+            ended_ms: None,
+            live_tail: None,
         }
     }
 

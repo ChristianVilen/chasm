@@ -51,6 +51,13 @@ pub enum CanonicalEvent {
         id: ItemId,
         result: ToolResult,
     },
+    /// The end of what a running tool call has printed so far, at most
+    /// [`TAIL_MAX`](crate::TAIL_MAX) bytes, replacing the last. Its result
+    /// still closes it.
+    ToolProgress {
+        id: ItemId,
+        tail: String,
+    },
     RequestOpened {
         id: RequestId,
         req: Request,

@@ -31,6 +31,8 @@ pub fn body(name: &str, input: &Value) -> ItemBody {
             name: name.to_owned(),
             input: input.clone(),
             result: None,
+            ended_ms: None,
+            live_tail: None,
         },
     }
 }
@@ -241,6 +243,10 @@ pub fn result(block: &Value) -> (ToolResult, bool) {
     } else {
         ToolOutcome::Success
     };
+    let exit_code = match outcome {
+        ToolOutcome::Error => exit_code(&output),
+        _ => None,
+    };
     let (preview, cut) = preview(&output);
     (
         ToolResult {
@@ -248,9 +254,21 @@ pub fn result(block: &Value) -> (ToolResult, bool) {
             preview: preview.to_owned(),
             full: None,
             patch: Vec::new(),
+            exit_code,
         },
         cut || partial,
     )
+}
+
+/// The exit status a failed command's output starts with.
+fn exit_code(output: &str) -> Option<i32> {
+    output
+        .lines()
+        .next()?
+        .trim()
+        .strip_prefix("Exit code ")?
+        .parse()
+        .ok()
 }
 
 /// The text of message `content`: a string, or its text blocks joined by
@@ -287,8 +305,20 @@ fn split_content(content: &Value) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_command_s_exit_code_leads_its_output() {
+        let block = |text: &str, error: bool| json!({"content": text, "is_error": error});
+        assert_eq!(
+            result(&block("Exit code 101\nfailed", true)).0.exit_code,
+            Some(101)
+        );
+        assert_eq!(result(&block("Exit code 1", false)).0.exit_code, None);
+        assert_eq!(result(&block("no such file", true)).0.exit_code, None);
+    }
 
     #[test]
     fn a_patch_keeps_its_first_bytes() {

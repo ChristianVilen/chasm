@@ -1413,6 +1413,7 @@ impl ChatView {
             name,
             input,
             result,
+            ..
         } = &item.body
         else {
             return div().into_any_element();
@@ -3200,6 +3201,7 @@ mod tests {
                     preview: String::new(),
                     full: None,
                     patch: Vec::new(),
+                    exit_code: None,
                 }),
                 ended_ms,
             },
@@ -3297,6 +3299,8 @@ mod tests {
                     name: name.into(),
                     input: serde_json::json!({ key: arg }),
                     result: None,
+                    ended_ms: None,
+                    live_tail: None,
                 },
             },
         }
@@ -3328,6 +3332,7 @@ mod tests {
                     preview: String::new(),
                     full: None,
                     patch: Vec::new(),
+                    exit_code: None,
                 });
             }
             row

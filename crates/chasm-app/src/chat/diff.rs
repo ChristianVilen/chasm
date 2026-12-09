@@ -938,6 +938,7 @@ mod tests {
             preview: String::new(),
             full: None,
             patch,
+            exit_code: None,
         }
     }
 

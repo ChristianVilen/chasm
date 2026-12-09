@@ -135,13 +135,19 @@ fn entry(item: &Item, paste: Paste) -> Option<String> {
             name,
             input,
             result: Some(result),
+            ..
         } => {
             let mut out = format!("Tool {name}");
             let subject = subject(input);
             if !subject.is_empty() {
                 out.push_str(&format!(": {subject}"));
             }
-            out.push_str(&format!(" ({})", outcome(result.outcome)));
+            match result.exit_code {
+                Some(code) if code != 0 => {
+                    out.push_str(&format!(" ({}, exit {code})", outcome(result.outcome)));
+                }
+                _ => out.push_str(&format!(" ({})", outcome(result.outcome))),
+            }
             // What a file read showed is on disk still.
             let keep = match (tool, result.outcome) {
                 (_, ToolOutcome::Error) => ERROR_BYTES,
@@ -364,7 +370,10 @@ mod tests {
                     preview: out.to_owned(),
                     full: None,
                     patch: Vec::new(),
+                    exit_code: None,
                 }),
+                ended_ms: None,
+                live_tail: None,
             },
         )
     }

@@ -347,6 +347,8 @@ pub(in crate::publish) mod tests {
             name: "Bash".into(),
             input: serde_json::json!({ "command": input }),
             result: None,
+            ended_ms: None,
+            live_tail: None,
         };
         item(
             ItemId::tool(RunSeq(1), &format!("t{n}")),

@@ -24,6 +24,7 @@ enum Op {
     Delta(u8, u8),
     Complete(u8, bool, u8),
     Result(u8, bool),
+    Progress(u8, u8),
     OpenRequest(bool),
     ResolveRequest(u8, u8),
     Task(u8, u8, Option<u8>),
@@ -48,6 +49,7 @@ fn op() -> impl Strategy<Value = Op> {
         6 => (b(), b()).prop_map(|(a, c)| Op::Delta(a, c)),
         6 => (b(), proptest::bool::weighted(0.3), b()).prop_map(|(a, c, d)| Op::Complete(a, c, d)),
         3 => (b(), any::<bool>()).prop_map(|(a, c)| Op::Result(a, c)),
+        2 => (b(), b()).prop_map(|(a, c)| Op::Progress(a, c)),
         2 => proptest::bool::weighted(0.2).prop_map(Op::OpenRequest),
         2 => (b(), b()).prop_map(|(a, c)| Op::ResolveRequest(a, c)),
         2 => (b(), b(), proptest::option::of(b())).prop_map(|(a, c, d)| Op::Task(a, c, d)),
@@ -258,6 +260,8 @@ impl Interp {
                         name: "Bash".into(),
                         input: serde_json::json!({ "command": "ls" }),
                         result: (t % 5 == 0).then(|| ok("inline")),
+                        ended_ms: None,
+                        live_tail: None,
                     },
                     _ => ItemBody::Subagent {
                         task: None,
@@ -296,10 +300,20 @@ impl Interp {
                     preview: "out".into(),
                     full: None,
                     patch: Vec::new(),
+                    exit_code: None,
                 };
                 self.push(CanonicalEvent::ItemResult {
                     id: k.id.clone(),
                     result,
+                });
+            }
+            Op::Progress(i, t) => {
+                let Some(k) = pick(&self.items, i) else {
+                    return;
+                };
+                self.push(CanonicalEvent::ToolProgress {
+                    id: k.id.clone(),
+                    tail: format!("line {}\n", t % 3),
                 });
             }
             Op::OpenRequest(stale) => {

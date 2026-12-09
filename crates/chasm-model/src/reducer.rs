@@ -30,6 +30,11 @@
 //! it whole; an item completed without a start keeps the completion's
 //! `at_ms`. Requests, notices and raw items come only from their own events.
 //!
+//! A tool call's `ended_ms` is the evidence time of its result, or of the
+//! turn or run that ended first, and its `live_tail` is the latest
+//! [`CanonicalEvent::ToolProgress`] until its result comes. A call cut
+//! short keeps that tail as its result's preview when the result has none.
+//!
 //! A subagent's `ended_ms` is the evidence time of what finished it: its
 //! result, or, for one whose task still runs when its result comes (a
 //! background subagent, whose result only says it started), the task's
@@ -336,6 +341,26 @@ impl State {
                     out.push(open.upsert());
                 } else {
                     self.close(ix, &mut out);
+                }
+            }
+            CanonicalEvent::ToolProgress { id, tail } => {
+                // A call whose input still streams hasn't started running.
+                let Some(open) = self
+                    .open
+                    .iter_mut()
+                    .find(|o| o.item.id == id && !o.is_streaming())
+                else {
+                    return out;
+                };
+                if let ItemBody::ToolCall {
+                    live_tail,
+                    result: None,
+                    ..
+                } = &mut open.item.body
+                    && live_tail.as_ref() != Some(&tail)
+                {
+                    *live_tail = Some(tail);
+                    out.push(open.upsert());
                 }
             }
             CanonicalEvent::RequestOpened { id, req } => {
@@ -757,6 +782,7 @@ impl State {
                                 name,
                                 input,
                                 result: None,
+                                ..
                             },
                             ItemBody::ToolCall {
                                 tool: new_tool,
@@ -811,6 +837,16 @@ impl State {
             }
             None => {
                 item.turn = self.current_turn();
+                if let ItemBody::ToolCall {
+                    live_tail,
+                    ended_ms,
+                    ..
+                } = &mut item.body
+                {
+                    // The reducer's alone.
+                    *live_tail = None;
+                    *ended_ms = None;
+                }
                 let background = task_runs(&self.live, &item);
                 if !awaiting_result(&item) && !background {
                     finish(&mut item, ev.at_ms);
@@ -916,6 +952,7 @@ impl State {
                         outcome: ToolOutcome::Interrupted,
                         preview: String::new(),
                         full: None,
+                        exit_code: None,
                         patch: Vec::new(),
                     },
                 );
@@ -1049,6 +1086,8 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
             name: String::new(),
             input: serde_json::Value::Null,
             result: None,
+            ended_ms: None,
+            live_tail: None,
         },
         ItemKind::Subagent {} => ItemBody::Subagent {
             task: None,
@@ -1080,11 +1119,28 @@ fn carry_attachments(from: &ItemBody, to: &mut ItemBody) {
     match (from, to) {
         (
             ItemBody::ToolCall {
-                result: Some(r), ..
+                result: from_result,
+                live_tail: from_tail,
+                ended_ms: from_ended,
+                ..
             },
-            ItemBody::ToolCall { result, .. },
+            ItemBody::ToolCall {
+                result,
+                live_tail,
+                ended_ms,
+                ..
+            },
         ) => {
-            result.get_or_insert_with(|| r.clone());
+            if result.is_none() {
+                result.clone_from(from_result);
+            }
+            // The reducer's alone.
+            *live_tail = if result.is_none() {
+                from_tail.clone()
+            } else {
+                None
+            };
+            *ended_ms = *from_ended;
         }
         (
             ItemBody::Subagent {
@@ -1136,16 +1192,34 @@ fn task_runs(live: &LiveState, item: &Item) -> bool {
         .any(|t| &t.id == id && t.status == TaskStatus::Running)
 }
 
-/// Records that subagent `item` finished at `at_ms`, unless it already had.
+/// Records that tool call or subagent `item` finished at `at_ms`, unless it
+/// already had.
 fn finish(item: &mut Item, at_ms: i64) {
-    if let ItemBody::Subagent { ended_ms, .. } = &mut item.body {
+    if let ItemBody::ToolCall { ended_ms, .. } | ItemBody::Subagent { ended_ms, .. } =
+        &mut item.body
+    {
         ended_ms.get_or_insert(at_ms);
     }
 }
 
-fn set_result(item: &mut Item, new: ToolResult) {
-    if let ItemBody::ToolCall { result, .. } | ItemBody::Subagent { result, .. } = &mut item.body {
-        *result = Some(new);
+/// Attaches `new` to `item`. A call cut short with no output of its own
+/// keeps what it printed while it ran.
+fn set_result(item: &mut Item, mut new: ToolResult) {
+    match &mut item.body {
+        ItemBody::ToolCall {
+            result, live_tail, ..
+        } => {
+            let printed = live_tail.take();
+            if new.outcome == ToolOutcome::Interrupted
+                && new.preview.is_empty()
+                && let Some(printed) = printed
+            {
+                new.preview = printed;
+            }
+            *result = Some(new);
+        }
+        ItemBody::Subagent { result, .. } => *result = Some(new),
+        _ => {}
     }
 }
 

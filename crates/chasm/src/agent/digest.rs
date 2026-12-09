@@ -328,7 +328,12 @@ pub fn tool_line(item: &Item) -> String {
                 Some(ToolOutcome::Error) => "error",
                 Some(ToolOutcome::Interrupted) => "interrupted",
             };
-            format!("{name} {} ({outcome})", input_summary(input))
+            match result.as_ref().and_then(|r| r.exit_code) {
+                Some(code) if code != 0 => {
+                    format!("{name} {} ({outcome}, exit {code})", input_summary(input))
+                }
+                _ => format!("{name} {} ({outcome})", input_summary(input)),
+            }
         }
         ItemBody::Subagent { description, .. } => {
             format!("subagent: {}", one_line(description, 100))

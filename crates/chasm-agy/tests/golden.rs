@@ -115,6 +115,7 @@ impl Played {
                     name,
                     input,
                     result,
+                    ..
                 } => Some((
                     *tool,
                     name.as_str(),

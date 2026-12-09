@@ -1,6 +1,6 @@
 //! One run of `codex app-server` as [`CanonicalEvent`]s.
 
-use chasm_model::{PREVIEW_MAX, preview, raw_json, raw_json_or_text};
+use chasm_model::{LiveTail, PREVIEW_MAX, preview, raw_json, raw_json_or_text};
 use std::collections::{HashMap, HashSet};
 
 use chasm_model::{
@@ -107,6 +107,8 @@ struct Tool {
     done: bool,
     /// Output Codex streamed, up to a little past what a preview holds.
     streamed: String,
+    /// The end of a command's streamed output, while it runs.
+    live: LiveTail,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -489,13 +491,22 @@ impl CodexMapper {
                     self.push_text(ix, "\n\n", at, out);
                 }
             }
-            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
+            method @ ("item/commandExecution/outputDelta" | "item/fileChange/outputDelta") => {
                 let native = params["itemId"].as_str().unwrap_or_default();
-                if let Some(tool) = self.tools.get_mut(native)
-                    && tool.streamed.len() <= PREVIEW_MAX
-                {
-                    tool.streamed
-                        .push_str(params["delta"].as_str().unwrap_or_default());
+                let delta = params["delta"].as_str().unwrap_or_default();
+                if let Some(tool) = self.tools.get_mut(native).filter(|t| !t.done) {
+                    if tool.streamed.len() <= PREVIEW_MAX {
+                        tool.streamed.push_str(delta);
+                    }
+                    if method == "item/commandExecution/outputDelta" {
+                        tool.live.push(delta);
+                        if let Some(tail) = tool.live.report(at.ms) {
+                            out.push(CanonicalEvent::ToolProgress {
+                                id: ItemId::tool(self.run, native),
+                                tail,
+                            });
+                        }
+                    }
                 }
             }
             "account/rateLimits/updated" => {
@@ -817,6 +828,8 @@ impl CodexMapper {
             name: call.name.clone(),
             input: call.input.clone(),
             result: None,
+            ended_ms: None,
+            live_tail: None,
         };
         out.push(CanonicalEvent::ItemStarted {
             id: id.clone(),
@@ -841,6 +854,7 @@ impl CodexMapper {
                 call,
                 done: false,
                 streamed: String::new(),
+                live: LiveTail::default(),
             },
         );
     }
@@ -879,11 +893,14 @@ impl CodexMapper {
                         name: call.name,
                         input: call.input,
                         result: None,
+                        ended_ms: None,
+                        live_tail: None,
                     },
                 },
             });
         }
         let streamed = std::mem::take(&mut tool.streamed);
+        tool.live.take();
         let ended = tools::outcome(item, &streamed);
         let (preview, cut) = preview(&ended.output);
         let whole = tools::whole(item);
@@ -894,6 +911,7 @@ impl CodexMapper {
                 preview: preview.to_owned(),
                 full: (cut && whole).then(|| self.pos(at)),
                 patch: ended.patch,
+                exit_code: ended.exit_code,
             },
         });
     }
@@ -1162,9 +1180,10 @@ impl CodexMapper {
                 id: ItemId::tool(self.run, native),
                 result: ToolResult {
                     outcome: ToolOutcome::Interrupted,
-                    preview: String::new(),
+                    preview: tool.live.take(),
                     full: None,
                     patch: Vec::new(),
+                    exit_code: None,
                 },
             });
         }
@@ -1364,6 +1383,85 @@ mod tests {
                 json!({"id": "o", "result": {"thread": {"id": "T"}, "model": "m", "reasoningEffort": "high"}}),
             ),
         ]
+    }
+
+    fn command(status: &str, rest: Value) -> Value {
+        let mut item = json!({"type": "commandExecution", "id": "c1",
+            "command": "/bin/zsh -lc 'cargo test'", "cwd": "/w", "status": status,
+            "aggregatedOutput": null, "exitCode": null});
+        for (k, v) in rest.as_object().unwrap() {
+            item[k] = v.clone();
+        }
+        item
+    }
+
+    /// A command that prints `a` and `b`, then what `end` sends.
+    fn printing(end: (bool, Value)) -> Vec<CanonicalEvent> {
+        let mut steps = opened().to_vec();
+        steps.extend([
+            turn_start("s"),
+            (
+                false,
+                json!({"method": "item/started", "params": {"threadId": "T", "turnId": "t",
+                    "item": command("inProgress", json!({}))}}),
+            ),
+        ]);
+        for delta in ["a\n", "b\n"] {
+            steps.push((
+                false,
+                json!({"method": "item/commandExecution/outputDelta",
+                    "params": {"threadId": "T", "turnId": "t", "itemId": "c1", "delta": delta}}),
+            ));
+        }
+        steps.push(end);
+        feed(&steps)
+    }
+
+    fn results(events: &[CanonicalEvent]) -> Vec<&ToolResult> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::ItemResult { result, .. } => Some(result),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_running_command_reports_its_output_and_exit_code() {
+        let events = printing((
+            false,
+            json!({"method": "item/completed", "params": {"threadId": "T", "turnId": "t",
+                "item": command("failed", json!({"aggregatedOutput": "a\nb\n", "exitCode": 101}))}}),
+        ));
+        let tails: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::ToolProgress { tail, .. } => Some(tail.as_str()),
+                _ => None,
+            })
+            .collect();
+        // Each line it ends shows at once.
+        assert_eq!(tails, ["a\n", "a\nb\n"]);
+        let [result] = results(&events)[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(result.outcome, ToolOutcome::Error);
+        assert_eq!(result.exit_code, Some(101));
+    }
+
+    #[test]
+    fn an_interrupted_command_keeps_what_it_printed() {
+        let events = printing((
+            false,
+            json!({"method": "turn/completed", "params": {"threadId": "T",
+                "turn": {"id": "t", "status": "interrupted"}}}),
+        ));
+        let [result] = results(&events)[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(result.outcome, ToolOutcome::Interrupted);
+        assert_eq!(result.preview, "a\nb\n");
     }
 
     #[test]

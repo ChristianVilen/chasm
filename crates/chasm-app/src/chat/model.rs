@@ -641,6 +641,8 @@ mod tests {
                 name: "Bash".into(),
                 input: serde_json::json!({"command": "ls"}),
                 result: None,
+                ended_ms: None,
+                live_tail: None,
             },
         )
     }
@@ -1277,7 +1279,10 @@ mod tests {
                     preview: String::new(),
                     full: None,
                     patch: Vec::new(),
+                    exit_code: None,
                 }),
+                ended_ms: None,
+                live_tail: None,
             },
         )
     }

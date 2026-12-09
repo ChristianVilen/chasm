@@ -225,6 +225,8 @@ fn bash(cmd: &str) -> ItemBody {
         name: "Bash".into(),
         input: json!({ "command": cmd }),
         result: None,
+        ended_ms: None,
+        live_tail: None,
     }
 }
 
@@ -234,6 +236,7 @@ fn ok(preview: &str) -> ToolResult {
         preview: preview.into(),
         full: None,
         patch: Vec::new(),
+        exit_code: None,
     }
 }
 
@@ -581,6 +584,105 @@ fn tool_call_is_upserted_by_its_result() {
     );
 }
 
+fn progress(id: &ItemId, tail: &str) -> CanonicalEvent {
+    CanonicalEvent::ToolProgress {
+        id: id.clone(),
+        tail: tail.into(),
+    }
+}
+
+fn live_tail_of(item: &Item) -> Option<&str> {
+    match &item.body {
+        ItemBody::ToolCall { live_tail, .. } => live_tail.as_deref(),
+        _ => None,
+    }
+}
+
+fn ended_ms_of(item: &Item) -> Option<i64> {
+    match &item.body {
+        ItemBody::ToolCall { ended_ms, .. } | ItemBody::Subagent { ended_ms, .. } => *ended_ms,
+        _ => None,
+    }
+}
+
+#[test]
+fn a_running_call_shows_its_output_until_its_result_replaces_it() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let tool = ItemId::tool(RunSeq(1), "call_1");
+    f.ev(completed(&tool, main(), None, bash("cargo build")));
+    let first = f.ev(progress(&tool, "Compiling a\n"));
+    let [ItemChange::Upsert { item, .. }] = first.as_slice() else {
+        panic!("{first:?}");
+    };
+    assert_eq!(live_tail_of(item), Some("Compiling a\n"));
+    assert_eq!(result_of(item), None);
+    assert_eq!(ended_ms_of(item), None);
+    // Still open and committable while it runs.
+    assert!(f.state.at_watermark());
+    assert_eq!(f.state.open_items().count(), 1);
+    // The same output again changes nothing.
+    assert!(f.ev(progress(&tool, "Compiling a\n")).is_empty());
+    f.ev(progress(&tool, "Compiling a\nCompiling b\n"));
+    // A provider's revised input keeps the output.
+    f.ev(completed(&tool, main(), None, bash("cargo build -q")));
+    assert_eq!(
+        live_tail_of(f.view.get(&tool)),
+        Some("Compiling a\nCompiling b\n")
+    );
+
+    f.ev(CanonicalEvent::ItemResult {
+        id: tool.clone(),
+        result: ok("Finished"),
+    });
+    let done = f.view.get(&tool);
+    assert_eq!(result_of(done), Some(&ok("Finished")));
+    assert_eq!(live_tail_of(done), None);
+    assert_eq!(ended_ms_of(done), Some(f.at_ms_of_last()));
+    assert_eq!(f.state.open_items().count(), 0);
+    // Output after the result is too late.
+    assert!(f.ev(progress(&tool, "late\n")).is_empty());
+}
+
+#[test]
+fn a_call_cut_short_keeps_what_it_printed() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let by_result = ItemId::tool(RunSeq(1), "call_1");
+    let by_run_end = ItemId::tool(RunSeq(1), "call_2");
+    let printed = ItemId::tool(RunSeq(1), "call_3");
+    for id in [&by_result, &by_run_end, &printed] {
+        f.ev(completed(id, main(), None, bash("npm run dev")));
+        f.ev(progress(id, "waiting\n"));
+    }
+    let cut = |preview: &str| ToolResult {
+        outcome: ToolOutcome::Interrupted,
+        ..ok(preview)
+    };
+    f.ev(CanonicalEvent::ItemResult {
+        id: by_result.clone(),
+        result: cut(""),
+    });
+    // A result with output of its own keeps it.
+    f.ev(CanonicalEvent::ItemResult {
+        id: printed.clone(),
+        result: cut("waiting\nready\n"),
+    });
+    f.ev(run_ended());
+    let end = f.at_ms_of_last();
+    assert_eq!(result_of(f.view.get(&by_result)), Some(&cut("waiting\n")));
+    assert_eq!(
+        result_of(f.view.get(&printed)),
+        Some(&cut("waiting\nready\n"))
+    );
+    let item = f.view.get(&by_run_end);
+    assert_eq!(result_of(item), Some(&cut("waiting\n")));
+    assert_eq!(live_tail_of(item), None);
+    assert_eq!(ended_ms_of(item), Some(end));
+}
+
 #[test]
 fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
     let mut f = Fold::new();
@@ -605,6 +707,8 @@ fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
         name: "Bash".into(),
         input: json!({"command": "ls -la"}),
         result: None,
+        ended_ms: None,
+        live_tail: None,
     };
     let revised = f.ev(completed(&tool, main(), None, other.clone()));
     assert!(matches!(&revised[..], [ItemChange::Upsert { item, .. }] if item.body == other));

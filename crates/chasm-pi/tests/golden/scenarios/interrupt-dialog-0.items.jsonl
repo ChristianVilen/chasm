@@ -1,5 +1,5 @@
 {"at_ms":667,"body":{"UserMessage":{"text":"Say hello."}},"id":"user:1-p1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
-{"at_ms":1166,"body":{"ToolCall":{"input":{},"name":"deploy","result":{"outcome":"Interrupted","preview":"Not deployed."},"tool":"Other"}},"id":"tool:1:call-1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
+{"at_ms":1166,"body":{"ToolCall":{"ended_ms":1478,"input":{},"name":"deploy","result":{"outcome":"Interrupted","preview":"Not deployed."},"tool":"Other"}},"id":"tool:1:call-1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
 {"at_ms":1250,"body":{"Request":{"id":{"provider":"confirm:d1","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Yes"},{"label":"No"}],"question":"Deploy?\n\nThis ships to production."}]}},"resolution":{"Denied":{}}}},"id":"req:1:confirm:d1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
 {"at_ms":1662,"body":{"Notice":{"notice":{"Interrupted":{}}}},"id":"notice:1:out:1662","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}
 {"at_ms":1662,"body":{"Notice":{"notice":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}},"id":"notice:1:life:0","scope":{"Main":{}},"status":"Complete"}

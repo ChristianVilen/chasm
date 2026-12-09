@@ -420,6 +420,7 @@ fn tool_calls_are_items_revised_by_updates_and_ended_by_their_result() {
                 preview: "a.txt".into(),
                 full: None,
                 patch: Vec::new(),
+                exit_code: None,
             },
         }]
     );

@@ -30,7 +30,7 @@
 {"at":"out:15194","event":{"ItemCompleted":{"item":{"at_ms":15194,"body":{"ToolCall":{"input":{"command":"touch b.txt","cwd":"/w"},"name":"Bash","tool":"Bash"}},"id":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:15778","event":{"RequestOpened":{"id":{"provider":"0","run":1},"req":{"Approval":{"input":{"command":"touch b.txt","cwd":"/w","reason":"The read-only sandbox blocked touch b.txt. Allow this command to create b.txt in the current directory?"},"item":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","tool":"Bash"}}}}}
 {"at":"in:8","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"0","run":1}}}}
-{"at":"out:16767","event":{"ItemResult":{"id":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","result":{"outcome":"Success","preview":""}}}}
+{"at":"out:16767","event":{"ItemResult":{"id":"tool:1:exec-21783421-92c3-45a7-a525-5b6d27dfd103","result":{"exit_code":0,"outcome":"Success","preview":""}}}}
 {"at":"out:17398","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":36608,"context_window":258400,"input_tokens":9789,"output_tokens":135}}}}
 {"at":"out:17398","event":{"Context":{"tokens":23333,"window":258400}}}
 {"at":"out:18348","event":{"ItemStarted":{"id":"msg:1:msg_007830fb916f5cc4016b15fff870ec87d2922fb968e520e311:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}

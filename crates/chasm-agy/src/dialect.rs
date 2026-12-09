@@ -86,6 +86,8 @@ impl Dialect for Agy {
             name: name.to_owned(),
             input,
             result: None,
+            ended_ms: None,
+            live_tail: None,
         }
     }
 
@@ -224,6 +226,8 @@ mod tests {
                 name: "write_file".into(),
                 input: json!({"file_path": "/w/note.txt", "content": "one"}),
                 result: None,
+                ended_ms: None,
+                live_tail: None,
             }
         );
         let subagent = json!({"toolCallId": "c", "name": "invoke_subagent", "title": "Research",

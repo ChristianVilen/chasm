@@ -1934,7 +1934,10 @@ pub(crate) mod tests {
                         .map(String::from)
                         .to_vec(),
                 }],
+                exit_code: None,
             }),
+            ended_ms: None,
+            live_tail: None,
         };
         let id = row.item.id.clone();
         let stats =
@@ -2026,7 +2029,10 @@ pub(crate) mod tests {
                     preview: "line 1\n".into(),
                     full: Some(full.clone()),
                     patch: Vec::new(),
+                    exit_code: None,
                 }),
+                ended_ms: None,
+                live_tail: None,
             };
             row
         };
@@ -2223,7 +2229,10 @@ pub(crate) mod tests {
                             .chain(["-a".into(), format!("+{line}")])
                             .collect(),
                     }],
+                    exit_code: None,
                 }),
+                ended_ms: None,
+                live_tail: None,
             };
             row
         };

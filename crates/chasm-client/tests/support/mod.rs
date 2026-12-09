@@ -424,6 +424,8 @@ impl Publisher {
             name: "Probe".into(),
             input: serde_json::json!({ "n": self.next_item }),
             result: None,
+            ended_ms: None,
+            live_tail: None,
         };
         self.add_item(id, ItemStatus::Complete, body)
     }
