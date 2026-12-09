@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Creates the local code signing identity chasm bundles are signed with; see
+# usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/signing-identity [--keychain PATH] [--check]
+
+Creates a self-signed code signing certificate and its private key in the
+keychain, once: when the keychain already holds the identity it only prints
+its SHA-1 hash. scripts/assemble-bundle, and so `just install`, `just
+package` and scripts/dev-bundle, sign with it, so every build of a bundle
+has the same designated requirement (its identifier and this certificate)
+and macOS keeps the privacy permissions granted to the previous build.
+
+The key lets /usr/bin/codesign use it without asking. The certificate is not
+marked as trusted: codesign doesn't need it to be, and nothing else should
+trust it. Creating it ends with a test signature, so any keychain prompt
+comes now rather than during a build.
+
+  --keychain PATH  default: the login keychain. codesign finds identities
+                   only in keychains on the search list
+                   (`security list-keychains`).
+  --check          create nothing; exit 1 if the identity is missing
+
+CHASM_SIGNING_IDENTITY names the identity (default "chasm local signing").
+USAGE
+}
+
+die() {
+  echo "signing-identity: $*" >&2
+  exit 1
+}
+
+keychain=""
+check=false
+while (($#)); do
+  case "$1" in
+    --keychain)
+      (($# >= 2)) || { usage >&2; exit 2; }
+      keychain=$2
+      shift
+      ;;
+    --check) check=true ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+[[ "$(uname -s)" == Darwin ]] || die "code signing identities exist only on macOS"
+name="${CHASM_SIGNING_IDENTITY:-chasm local signing}"
+[[ -n "$name" && "$name" != - ]] || die "CHASM_SIGNING_IDENTITY must name an identity, not '$name'"
+# The name goes into an openssl config and a subject line.
+[[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9\ ._-]*$ ]] || die "invalid identity name: $name"
+if [[ -z "$keychain" ]]; then
+  keychain="$(security login-keychain | sed 's/^ *"//; s/"$//')"
+fi
+[[ -f "$keychain" ]] || die "no keychain at $keychain"
+
+# The SHA-1 hash of the identity named $name in the keychain, if any. Without
+# -v, find-identity also lists the untrusted self-signed certificate.
+identity_hash() {
+  security find-identity -p codesigning "$keychain" |
+    awk -v name="\"$name\"" '
+      /Valid identities only/ { exit }
+      $2 ~ /^[0-9A-F]{40}$/ && index($0, " " name) { print $2; exit }'
+}
+
+hash="$(identity_hash)"
+if [[ -n "$hash" ]]; then
+  echo "$name: $hash in $keychain"
+  exit 0
+fi
+$check && die "no \"$name\" identity in $keychain; run scripts/signing-identity to create it"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+chmod 700 "$work"
+cat >"$work/cert.cnf" <<CNF
+[req]
+distinguished_name = dn
+prompt = no
+x509_extensions = ext
+[dn]
+CN = $name
+[ext]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+subjectKeyIdentifier = hash
+CNF
+# The system LibreSSL, whose PKCS#12 output `security import` reads, rather
+# than whichever openssl is first on PATH. Twenty years, so the certificate
+# outlives the machine.
+openssl=/usr/bin/openssl
+"$openssl" req -x509 -newkey rsa:2048 -nodes -days 7300 -config "$work/cert.cnf" \
+  -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null ||
+  die "openssl could not create the certificate"
+p12_pass="$("$openssl" rand -hex 16)"
+"$openssl" pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" \
+  -name "$name" -passout "pass:$p12_pass" -out "$work/identity.p12" ||
+  die "openssl could not export the identity"
+security import "$work/identity.p12" -k "$keychain" -f pkcs12 -P "$p12_pass" \
+  -T /usr/bin/codesign >/dev/null || die "security import failed"
+
+hash="$(identity_hash)"
+[[ -n "$hash" ]] || die "the imported identity is not in $keychain"
+echo "$name: created $hash in $keychain"
+
+if ! security list-keychains -d user | grep -qF "$(cd "$(dirname "$keychain")" && pwd -P)/$(basename "$keychain")"; then
+  echo "signing-identity: $keychain is not on the search list, where codesign looks" >&2
+  exit 0
+fi
+cp /usr/bin/true "$work/probe"
+codesign --force --timestamp=none --sign "$hash" "$work/probe" 2>/dev/null ||
+  die "codesign could not sign with the new identity"

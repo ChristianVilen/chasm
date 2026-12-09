@@ -60,10 +60,17 @@ dev-app-bundle *args:
 notify-example *args:
     scripts/dev-bundle "$@" notify-example
 
-# Build the release Chasm.app, ad hoc signed, into target/package (see
-# `scripts/package --help`); it replaces a bundle there in one rename
+# Build the release Chasm.app, signed with the identity
+# `just signing-identity` creates (ad hoc without it), into target/package
+# (see `scripts/package --help`); it replaces a bundle there in one rename
 package *args:
     scripts/package "$@"
+
+# Create, once, the self-signed code signing identity in the login keychain
+# that bundles are signed with, so macOS keeps a bundle's privacy permissions
+# across builds (see `scripts/signing-identity --help`)
+signing-identity *args:
+    scripts/signing-identity "$@"
 
 # Build the release Chasm.app and install or upgrade it in ~/Applications,
 # with its LaunchAgent and a `chasm` link in ~/.local/bin; sessions keep

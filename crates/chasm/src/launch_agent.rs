@@ -5,7 +5,7 @@
 //! resolved path, so replacing the bundle at that path in one rename
 //! upgrades the job with no new registration. It is a plist in
 //! `~/Library/LaunchAgents` loaded with `launchctl bootstrap`, which works
-//! for an ad hoc signed bundle without a Login Items approval.
+//! without a Developer ID signature or a Login Items approval.
 //!
 //! While the job is loaded, the app and `chasm ctl start` start chasmd with
 //! `launchctl kickstart` ([`daemon::kickstart_launch_agent`]) rather than

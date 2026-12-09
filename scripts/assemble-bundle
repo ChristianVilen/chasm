@@ -14,7 +14,7 @@ Copies EXECUTABLE and the HELPERs (binaries or scripts) into Contents/MacOS, eac
 debug symbols of a packed build (FILE.dSYM) if there are any, where panic
 backtraces find their file:line, and the chasm icon
 (assets/icon/chasm.icns) into Contents/Resources of a new bundle next to
-PATH.app, writes its Info.plist, signs it ad hoc (every executable in
+PATH.app, writes its Info.plist, signs it (every executable in
 Contents/MacOS first, then the bundle, which seals Info.plist) and verifies the
 signature. Then it takes PATH.app's place: if PATH.app is a bundle with
 the same ID (anything else there is an error), the two directories are
@@ -30,6 +30,13 @@ bundle keep their files. Nothing is registered or opened.
   --version X.Y.Z    CFBundleShortVersionString (default 0.1.0)
   --build N          CFBundleVersion (default 1)
   --no-symbols       leave out the FILE.dSYM debug symbols
+
+It signs with the identity scripts/signing-identity creates, "chasm local
+signing", or the one CHASM_SIGNING_IDENTITY names, so the bundle's designated
+requirement is its identifier and that certificate, the same for every
+build, and macOS keeps the privacy permissions it granted the previous
+build. Without that identity it signs ad hoc, with a requirement that names
+this build alone, and says so; CHASM_SIGNING_IDENTITY=- signs ad hoc quietly.
 USAGE
 }
 
@@ -142,6 +149,33 @@ ${channel_entry}  <key>NSHighResolutionCapable</key>
 PLIST
 plutil -lint -s "$contents/Info.plist"
 
+# The SHA-1 hash of a code signing identity on the keychain search list; the
+# self-signed one counts though it is not trusted.
+identity_hash() {
+  security find-identity -p codesigning |
+    awk -v name="\"$1\"" '
+      /Valid identities only/ { exit }
+      $2 ~ /^[0-9A-F]{40}$/ && index($0, " " name) { print $2; exit }'
+}
+identity="${CHASM_SIGNING_IDENTITY:-chasm local signing}"
+if [[ "$identity" != - ]]; then
+  sign_with="$(identity_hash "$identity")"
+  if [[ -z "$sign_with" ]]; then
+    [[ -z "${CHASM_SIGNING_IDENTITY:-}" ]] ||
+      die "no code signing identity \"$identity\" (CHASM_SIGNING_IDENTITY)"
+    echo "assemble-bundle: signing ad hoc, so macOS asks for its permissions again; run scripts/signing-identity once to create \"$identity\"" >&2
+    sign_with=-
+  fi
+else
+  sign_with=-
+fi
+# Executables without an Info.plist are identified by their file name, under
+# the bundle id, so they don't share an identity with another app's.
+sign() {
+  codesign --force --timestamp=none --prefix "$id." --sign "$sign_with" "$1" ||
+    die "codesign failed on $1; a locked keychain (security unlock-keychain) fails it, CHASM_SIGNING_IDENTITY=- signs ad hoc"
+}
+
 # Every executable in Contents/MacOS but the main one, whatever put it
 # there. The bundle's signature seals Info.plist and the main executable;
 # verification requires the rest to be signed already, and signing the main
@@ -149,9 +183,9 @@ plutil -lint -s "$contents/Info.plist"
 main="$(basename "${files[0]}")"
 for file in "$contents/MacOS"/*; do
   [[ -f "$file" && -x "$file" && "$(basename "$file")" != "$main" ]] &&
-    codesign --force --sign - "$file"
+    sign "$file"
 done
-codesign --force --sign - "$bundle"
+sign "$bundle"
 codesign --verify --strict "$bundle"
 
 if [[ -e "$out" || -L "$out" ]]; then

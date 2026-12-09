@@ -108,6 +108,29 @@ the binaries already in `target/release`.
 chasmd, and removes the link and the bundle. Running sessions keep going,
 and the channel's data stays where `chasm ctl channel` says.
 
+### Signing
+
+macOS keys privacy permissions (Documents, Desktop, iCloud Drive, the
+media library and so on) to an app's designated requirement, and the
+agents and shells that Chasm starts ask as Chasm. An ad hoc signed
+bundle's requirement is the hash of that build,
+so macOS asks again after every install. Run this once per Mac:
+
+```sh
+just signing-identity
+```
+
+It creates a self-signed code signing certificate, "chasm local signing",
+in the login keychain, and lets `codesign` use its key without asking.
+`just install`, `just package` and `scripts/dev-bundle` then sign every
+executable in the bundle with it, so each build's requirement is the same
+(its identifier and that certificate) and permissions granted once carry
+over to later builds. The first launch after switching from ad hoc
+signing asks for each permission one last time. Without the identity the
+bundle is signed ad hoc and the build says so.
+`CHASM_SIGNING_IDENTITY` names another identity, and
+`CHASM_SIGNING_IDENTITY=-` signs ad hoc.
+
 ## Crash reports
 
 Every Chasm binary writes a panic's message and backtrace to stderr and to
