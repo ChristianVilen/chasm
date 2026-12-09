@@ -12,8 +12,8 @@ run that starts while other slots are held also runs its tests on its share
 of the cores, unless the caller chose how many tests run at once.
 
 The build step also builds, into the same target directory, the workspace
-binaries that the selected packages' tests spawn from other packages: the
-fixtures of .config/nextest.toml's setup scripts. Each is copied to a path
+binaries that the selected packages' tests spawn: the fixtures of
+.config/nextest.toml's setup scripts. Each is copied to a path
 named by its content, which the run gets in the fixture's variable, so the
 tests never start a binary left over from an older build.
 """
@@ -183,7 +183,9 @@ def stable_copy(exe: Path, dir: Path) -> Path:
         try:
             os.link(tmp, path)
         except FileExistsError:
-            os.utime(path)
+            # Marked used in its access time: macOS assesses an executable
+            # again once its modification time changes.
+            os.utime(path, ns=(time.time_ns(), path.stat().st_mtime_ns))
     finally:
         tmp.unlink(missing_ok=True)
     prune(dir, exe.name)
@@ -197,12 +199,13 @@ def prune(dir: Path, name: str, keep: int = 3, min_age: float = 3600) -> None:
     copies = []
     for path in dir.glob(f"{name}-*"):
         try:
-            copies.append((path.stat().st_mtime, path))
+            stat = path.stat()
+            copies.append((max(stat.st_atime, stat.st_mtime), path))
         except FileNotFoundError:
             pass
     now = time.time()
-    for mtime, path in sorted(copies, reverse=True)[keep:]:
-        if now - mtime > min_age:
+    for used, path in sorted(copies, reverse=True)[keep:]:
+        if now - used > min_age:
             path.unlink(missing_ok=True)
 
 
