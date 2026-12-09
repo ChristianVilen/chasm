@@ -60,7 +60,7 @@ fn setup(cx: &mut TestAppContext, bundled: bool) -> Rc<Fake> {
     });
     cx.update(|cx| {
         // The test platform records posts only for an identified app.
-        cx.set_app_identity("dev.chasm.test", "chasm test");
+        cx.set_app_identity("fi.zendit.chasm.test", "chasm test");
         install(fake.clone(), cx);
     });
     fake

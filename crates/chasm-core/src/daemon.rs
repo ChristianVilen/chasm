@@ -71,7 +71,7 @@ pub fn lock_free(paths: &ChannelPaths) -> io::Result<bool> {
 /// The launchd label of the channel's LaunchAgent, which `chasm ctl
 /// launch-agent install` registers.
 pub fn launch_agent_label(paths: &ChannelPaths) -> String {
-    format!("dev.chasm.chasmd.{}", paths.channel)
+    format!("fi.zendit.chasm.chasmd.{}", paths.channel)
 }
 
 /// There is no launchd elsewhere than macOS, so no LaunchAgent job to

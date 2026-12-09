@@ -13,9 +13,9 @@ registers it with LaunchServices and opens it with `open`.
 
   app             chasm-app with chasmd, chasm-shim and chasm beside it, where
                   it finds them: "Chasm (<channel>).app", bundle id
-                  dev.Chasm.app.<id>
+                  fi.zendit.chasm.<id>
   notify-example  the chasm-ui notify_mac example: "chasm notify
-                  (<channel>).app", bundle id dev.chasm.notify.<id>
+                  (<channel>).app", bundle id fi.zendit.chasm.notify.<id>
 
 <channel> is the checkout's dev channel, which the binaries resolve on
 their own and the bundle's Info.plist names too, so a notification click
@@ -69,14 +69,14 @@ channel="$(env -u CHASM_CHANNEL "$debug/chasm" ctl channel | sed -n 's/^channel=
 case "$kind" in
   app)
     name="Chasm ($channel)"
-    id="$("$root/scripts/bundle-id" dev.Chasm.app "$channel")"
+    id="$("$root/scripts/bundle-id" fi.zendit.chasm "$channel")"
     executable=chasm-app
     files=()
     while IFS= read -r file; do files+=("$file"); done < <("$root/scripts/bundle-files" "$debug")
     ;;
   notify-example)
     name="chasm notify ($channel)"
-    id="$("$root/scripts/bundle-id" dev.chasm.notify "$channel")"
+    id="$("$root/scripts/bundle-id" fi.zendit.chasm.notify "$channel")"
     executable=notify_mac
     files=("$debug/examples/notify_mac")
     ;;

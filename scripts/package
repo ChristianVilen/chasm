@@ -17,9 +17,9 @@ installed, registered or opened.
 The bundle's Info.plist stores the channel as ChasmChannel; every binary in
 it runs on that channel unless CHASM_CHANNEL overrides it.
 
-  --channel CHANNEL  default stable: DIR/Chasm.app, bundle id dev.Chasm.app.
+  --channel CHANNEL  default stable: DIR/Chasm.app, bundle id fi.zendit.chasm.
                      Any other: DIR/Chasm (CHANNEL).app, with the bundle id
-                     `scripts/bundle-id dev.Chasm.app CHANNEL` prints, as
+                     `scripts/bundle-id fi.zendit.chasm CHANNEL` prints, as
                      scripts/dev-bundle names a channel's bundle.
   --out DIR          default target/package
   --no-build         use the binaries already in target/release
@@ -109,10 +109,10 @@ fi
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/crates/chasm-app/Cargo.toml" | head -1)"
 if [[ "$channel" == stable ]]; then
   name=chasm
-  id=dev.Chasm.app
+  id=fi.zendit.chasm
 else
   name="Chasm ($channel)"
-  id="$("$root/scripts/bundle-id" dev.Chasm.app "$channel")"
+  id="$("$root/scripts/bundle-id" fi.zendit.chasm "$channel")"
 fi
 
 "$root/scripts/assemble-bundle" --out "$out/$name.app" --id "$id" --name "$name" \

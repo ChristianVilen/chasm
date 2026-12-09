@@ -76,11 +76,11 @@ done
 # The names scripts/package gives the channel's bundle.
 if [[ "$channel" == stable ]]; then
   name=chasm
-  id=dev.Chasm.app
+  id=fi.zendit.chasm
   link_name=chasm
 else
   name="Chasm ($channel)"
-  id="$("$root/scripts/bundle-id" dev.Chasm.app "$channel")"
+  id="$("$root/scripts/bundle-id" fi.zendit.chasm "$channel")"
   link_name="chasm-$channel"
 fi
 
@@ -95,7 +95,7 @@ bundle="$dest/$name.app"
 cli="$bundle/Contents/MacOS/chasm"
 link="$bin_dir/$link_name"
 # What `chasm ctl launch-agent` names the channel's job.
-label="dev.chasm.chasmd.$channel"
+label="fi.zendit.chasm.chasmd.$channel"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 
 # The installed chasm on the channel its Info.plist names, with chasmd and
