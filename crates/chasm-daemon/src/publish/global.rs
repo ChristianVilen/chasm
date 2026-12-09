@@ -68,14 +68,15 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    AppConfig, AttentionRank, CommandEnd, DaemonPhase, DaemonRow, DiffStat, EffectiveAttention,
-    HarnessRow, HarnessUsage, Key, Op, ProfileRow, ProjectId, ProjectRow, PullRequest, Row,
-    RunStop, ServerMsg, SessionStatus, SessionSummary, SubId, TerminalCommand, TerminalKind,
-    TerminalLifecycle, TerminalRow, Topic, TopicSnapshot, WorktreeOpRow, WorktreeRef, WorktreeRow,
+    AppConfig, CommandEnd, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key, Op,
+    ProfileRow, ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg, SessionStatus,
+    SessionSummary, SubId, TerminalCommand, TerminalKind, TerminalLifecycle, TerminalRow, Topic,
+    TopicSnapshot, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use chasm_shim_protocol::Meta;
 use rusqlite::{Connection, OptionalExtension};
 
+use self::attention::Attention;
 use super::SessionFacts;
 use super::out::{Conn, ConnId};
 use crate::ctl::RunState;
@@ -84,6 +85,8 @@ use crate::projector::Projector;
 use crate::recovery::InterruptReason;
 use crate::source::parse_run;
 use crate::{Shared, cache, disposition, now_ms, seal};
+
+mod attention;
 
 /// Columns `mode` and `effort` of `sessions`, each while its current run
 /// hasn't been given it: once given, the agent's own report says what is
@@ -111,8 +114,6 @@ const PHASE_POLL: Duration = Duration::from_millis(250);
 /// The least time between two metadata changes of one terminal reaching
 /// subscribers; lifecycle changes go at once.
 const META_INTERVAL: Duration = Duration::from_millis(250);
-/// How long after failing to store a wake it is tried again.
-const WAKE_RETRY_MS: i64 = 1_000;
 /// The least rise of a terminal's activity time worth publishing alone.
 const ACTIVITY_STEP_MS: i64 = 5_000;
 
@@ -330,20 +331,7 @@ struct SessionEntry {
     real_cwd: PathBuf,
     created_ms: i64,
     facts: SessionFacts,
-    /// When the next cause in force lapses, if one is known to.
-    lapses_ms: Option<i64>,
-    /// The IDs of the causes in force as last published, most pressing
-    /// first.
-    active: Vec<String>,
-    /// The IDs of every cause in force since chasmd started, so that none
-    /// is raised twice. Causes in force while snoozed are known too.
-    known: HashSet<String>,
     disposition: disposition::Stored,
-    /// Its facts are whole and not yet checked for a cause that wakes
-    /// the snooze.
-    fresh: bool,
-    /// Writing a wake failed: it is tried again from then.
-    retry_ms: Option<i64>,
     /// A stop of one of its runs that hasn't completed.
     stop: Option<RunStop>,
 }
@@ -367,12 +355,7 @@ impl SessionEntry {
             real_cwd,
             created_ms,
             facts,
-            lapses_ms: None,
-            active: Vec::new(),
-            known: HashSet::new(),
             disposition,
-            fresh: false,
-            retry_ms: None,
             stop: None,
         }
     }
@@ -502,19 +485,8 @@ struct Actor {
     /// Sessions loaded from a checkpoint short of their run's end, until
     /// [`GlobalMsg::CatchUp`].
     stale: Vec<SessionId>,
-    /// Sessions being caught up: the causes their facts show were there
-    /// before chasmd started, so they come and go without attention edges.
-    seeding: HashSet<SessionId>,
-    /// No session's cause in force lapses before this.
-    next_lapse: Option<i64>,
-    /// When the startup scan finished; `None` until it has. Only a cause
-    /// that arose after it, in evidence time, is raised: what recovery,
-    /// catching up or a rebuilt cache replays arose before.
-    live_since: Option<i64>,
-    /// Attention edges waiting for the row updates before them to go out.
-    edges: Vec<ServerMsg>,
-    /// The snoozes recovery's facts may wake were checked once it finished.
-    rechecked: bool,
+    /// The sessions' attention edges, lapses and snooze wakes.
+    attention: Attention,
 }
 
 /// The `Workspace` topic's state.
@@ -614,11 +586,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         index: Index::default(),
         published: WorkspaceState::default(),
         stale: Vec::new(),
-        seeding: HashSet::new(),
-        next_lapse: None,
-        live_since: None,
-        edges: Vec::new(),
-        rechecked: false,
+        attention: Attention::default(),
     };
     actor.index.phase = Some(actor.phase());
     actor.load();
@@ -627,7 +595,7 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         let mut wait = actor.next_flush().map_or(PHASE_POLL, |at| {
             at.saturating_duration_since(Instant::now()).min(PHASE_POLL)
         });
-        if let Some(at) = actor.next_lapse {
+        if let Some(at) = actor.attention.next_lapse() {
             let left = u64::try_from(at.saturating_sub(now_ms())).unwrap_or(0);
             wait = wait.min(Duration::from_millis(left));
         }
@@ -823,8 +791,8 @@ impl Actor {
             entry.approvals = approvals;
             entry.chosen = chosen;
             entry.run_approvals = run_approvals;
-            entry.fresh = whole;
             entry.stop = crate::stop::pending(&self.setup.db, &id)?;
+            self.attention.loaded(session, whole);
             self.sessions.insert(session, entry);
         }
         Ok(())
@@ -950,7 +918,7 @@ impl Actor {
                         }
                         // Even unchanged, they are whole now, which may
                         // wake its snooze.
-                        entry.fresh = true;
+                        self.attention.reported(session);
                         if entry.facts == facts && entry.snooze().is_none() {
                             return;
                         }
@@ -964,7 +932,7 @@ impl Actor {
                         if !self.adopt(session, facts) {
                             return;
                         }
-                        self.sessions.get_mut(&session).expect("adopted").fresh = true;
+                        self.attention.reported(session);
                         self.update_usage();
                     }
                 }
@@ -1013,7 +981,7 @@ impl Actor {
             GlobalMsg::Phase => {}
             GlobalMsg::CatchUp => self.catch_up(),
             GlobalMsg::CaughtUp(session) => {
-                self.seeding.remove(&session);
+                self.attention.caught_up(session);
                 // Its facts are whole now: a cause that arose while chasmd
                 // was down wakes its snooze.
                 if self.sessions.contains_key(&session) {
@@ -1168,7 +1136,7 @@ impl Actor {
         let mut ops = Vec::new();
         for id in gone {
             self.sessions.remove(&id);
-            self.seeding.remove(&id);
+            self.attention.forget(id);
             self.stale.retain(|s| *s != id);
             if self.index.sessions.remove(&id).is_some() {
                 ops.push(Op::Remove(Key::Session { id }));
@@ -1566,7 +1534,7 @@ impl Actor {
         if stale.is_empty() {
             return;
         }
-        self.seeding.extend(stale.iter().copied());
+        self.attention.seed(stale.iter().copied());
         let shared = self.setup.shared.clone();
         let spawned = std::thread::Builder::new()
             .name("chasmd-catch-up".into())
@@ -1589,23 +1557,7 @@ impl Actor {
     /// Republishes the sessions with a cause that lapsed, such as a rate
     /// limit at its reset time.
     fn lapse_attention(&mut self) {
-        let now = now_ms();
-        if self.next_lapse.is_none_or(|at| now < at) {
-            return;
-        }
-        self.next_lapse = self
-            .sessions
-            .values()
-            .filter_map(|e| e.lapses_ms.filter(|at| now < *at))
-            .min();
-        let lapsed: Vec<SessionId> = self
-            .sessions
-            .iter()
-            .filter(|(_, e)| e.lapses_ms.is_some_and(|at| at <= now))
-            .map(|(id, _)| *id)
-            .collect();
-        // Each publishes when it lapses next, if it does.
-        for id in lapsed {
+        for id in self.attention.lapsed(now_ms()) {
             self.publish_session(id);
         }
     }
@@ -1619,19 +1571,25 @@ impl Actor {
     fn summarize(&mut self, id: SessionId) -> Option<Op> {
         let now = now_ms();
         let project = self.project_of(&self.sessions[&id].real_cwd);
-        self.reconcile(id, now);
-        self.track(id, now);
         let entry = self.sessions.get_mut(&id).expect("tracked");
-        let deadline = entry.snooze().and_then(|s| entry.retry_ms.or(s.until_ms));
-        entry.lapses_ms = entry
-            .facts
-            .next_lapse(now)
-            .into_iter()
-            .chain(deadline)
-            .min();
-        if let Some(at) = entry.lapses_ms {
-            self.next_lapse = Some(self.next_lapse.map_or(at, |next| next.min(at)));
-        }
+        self.attention.reconcile(
+            id,
+            now,
+            &entry.facts,
+            &mut entry.disposition,
+            &self.setup.db,
+            recovered(&self.setup.shared),
+        );
+        let entry = self.sessions.get_mut(&id).expect("tracked");
+        self.attention.track(
+            id,
+            &entry.facts,
+            entry.disposition.set_aside(),
+            now,
+            recovered(&self.setup.shared),
+        );
+        self.attention
+            .schedule(id, &entry.facts, entry.disposition.snooze.as_ref(), now);
         // Until it runs and its agent reports its own; read each time
         // the row is built, so it follows edits of the harness's settings.
         let defaults = matches!(entry.facts.status, SessionStatus::New {})
@@ -1700,64 +1658,6 @@ impl Actor {
         Some(Op::Upsert(Box::new(Row::Session(summary))))
     }
 
-    /// Queues the attention edges of session `id`'s causes in force at
-    /// `now`, against those last published: a cleared edge for each that
-    /// went, and a raised edge for each that is new and arose after the
-    /// startup scan. Before that scan finished, and while the session is
-    /// caught up, causes come and go silently.
-    fn track(&mut self, id: SessionId, now: i64) {
-        let live = self.live(id);
-        let entry = self.sessions.get_mut(&id).expect("tracked");
-        let in_force: Vec<&EffectiveAttention> = entry.facts.in_force_at(now).collect();
-        // A snoozed or settled session shows none: they clear when it is
-        // set aside, and are known, so none is raised when it wakes or is
-        // restored.
-        let next = if entry.disposition.set_aside() {
-            Vec::new()
-        } else {
-            in_force.clone()
-        };
-        if let Some(since) = live {
-            for cause_id in &entry.active {
-                if !next.iter().any(|a| &a.cause_id == cause_id) {
-                    self.edges.push(ServerMsg::AttentionCleared {
-                        cause_id: cause_id.clone(),
-                        session: id,
-                        at_ms: now,
-                    });
-                }
-            }
-            for a in &next {
-                if a.cause_ms > since && !entry.known.contains(&a.cause_id) {
-                    self.edges.push(ServerMsg::AttentionRaised {
-                        cause_id: a.cause_id.clone(),
-                        session: id,
-                        at_ms: a.cause_ms,
-                        reason: Some(a.reason.clone()),
-                    });
-                }
-            }
-        }
-        entry.active = next.iter().map(|a| a.cause_id.clone()).collect();
-        entry
-            .known
-            .extend(in_force.iter().map(|a| a.cause_id.clone()));
-    }
-
-    /// When the startup scan finished, if it has and session `id` isn't
-    /// being caught up: its facts are then whole, and its causes since
-    /// then are raised.
-    fn live(&mut self, id: SessionId) -> Option<i64> {
-        self.live_since().filter(|_| !self.seeding.contains(&id))
-    }
-
-    fn live_since(&mut self) -> Option<i64> {
-        if self.live_since.is_none() {
-            self.live_since = self.setup.shared.upgrade().and_then(|s| s.recovered_at());
-        }
-        self.live_since
-    }
-
     /// Session `id`'s stop that hasn't completed, if it has one.
     fn read_stop(&self, id: SessionId) -> Option<RunStop> {
         crate::stop::pending(&self.setup.db, &id.to_string())
@@ -1792,77 +1692,20 @@ impl Actor {
         }
         if let Ok(d) = read {
             entry.disposition = d;
-            entry.retry_ms = None;
-            entry.fresh |= entry.snooze().is_some();
+            self.attention
+                .disposition_read(id, entry.snooze().is_some());
         }
         self.publish_session(id);
     }
 
-    /// Ends session `id`'s snooze at its deadline, or, once its facts are
-    /// whole, on an urgent cause in force that wasn't open when it began.
-    /// A checkpoint short of its run's end may be stale, so what it shows
-    /// wakes nothing until the session actor reports.
-    fn reconcile(&mut self, id: SessionId, now: i64) {
-        let live = self.live(id).is_some();
-        let entry = self.sessions.get_mut(&id).expect("tracked");
-        let Some(snooze) = entry.snooze() else {
-            if live {
-                entry.fresh = false;
-            }
-            return;
-        };
-        if entry.retry_ms.is_some_and(|at| now < at) {
-            return;
-        }
-        let due = snooze.until_ms.is_some_and(|at| at <= now);
-        let needed = live
-            && entry.fresh
-            && entry.facts.in_force_at(now).any(|a| {
-                a.rank == AttentionRank::NeedsYou && !snooze.baseline.contains(&a.cause_id)
-            });
-        if live {
-            entry.fresh = false;
-        }
-        if !(due || needed) {
-            return;
-        }
-        let session = id.to_string();
-        let woke = disposition::wake_at(&self.setup.db, &session, entry.disposition.generation)
-            .and_then(|woke| match woke {
-                Some(generation) => Ok(disposition::Stored {
-                    generation,
-                    ..disposition::Stored::default()
-                }),
-                // An action changed it first; its Ack reads it again.
-                None => disposition::read(&self.setup.db, &session),
-            });
-        match woke {
-            Ok(d) => {
-                entry.disposition = d;
-                entry.retry_ms = None;
-            }
-            Err(e) => {
-                // Still snoozed, as stored: tried again in a moment.
-                eprintln!("chasmd: cannot wake session {id}: {e}");
-                entry.retry_ms = Some(now + WAKE_RETRY_MS);
-                entry.fresh |= needed;
-            }
-        }
-    }
-
     fn update_phase(&mut self) {
-        if !self.rechecked && self.live_since().is_some() {
-            self.rechecked = true;
-            // Recovery's facts are whole: they may wake snoozes.
-            let woken: Vec<SessionId> = self
-                .sessions
-                .iter()
-                .filter(|(_, e)| e.fresh && e.snooze().is_some())
-                .map(|(id, _)| *id)
-                .collect();
-            for id in woken {
-                self.publish_session(id);
-            }
+        // Recovery's facts are whole: they may wake snoozes.
+        let sessions = &self.sessions;
+        let woken = self.attention.recheck(recovered(&self.setup.shared), |id| {
+            sessions[&id].snooze().is_some()
+        });
+        for id in woken {
+            self.publish_session(id);
         }
         let phase = self.phase();
         if self.index.phase.as_ref() == Some(&phase) {
@@ -1952,7 +1795,7 @@ impl Actor {
                     .is_some()
             });
         }
-        for edge in std::mem::take(&mut self.edges) {
+        for edge in self.attention.take_edges() {
             self.broadcast(edge);
         }
     }
@@ -1961,6 +1804,11 @@ impl Actor {
         self.welcomed
             .retain(|_, conn| conn.push_global(msg.clone()));
     }
+}
+
+/// Reads when the startup scan finished from chasmd, if it is still up.
+fn recovered(shared: &Weak<Shared>) -> impl FnOnce() -> Option<i64> + '_ {
+    move || shared.upgrade().and_then(|s| s.recovered_at())
 }
 
 /// A session's live state as of its last checkpoint, with its current
