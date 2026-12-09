@@ -64,7 +64,7 @@ pub(crate) fn of_session(
         harness,
         claude_config.and_then(|c| c.into_os_string().into_string().ok()),
     ) {
-        env.insert("CLAUDE_CONFIG_DIR".to_owned(), config);
+        set_claude_config(&mut env, &home, config);
     }
     resolve(
         harness,
@@ -75,6 +75,16 @@ pub(crate) fn of_session(
         },
         model,
     )
+}
+
+/// Names Claude's configuration directory `config` in `env`, a child's,
+/// unless it is the default `~/.claude`, for which the variable is unset.
+pub(crate) fn set_claude_config(env: &mut HashMap<String, String>, home: &Path, config: String) {
+    if crate::profile::is_default_claude_dir(Path::new(&config), Some(home)) {
+        env.remove("CLAUDE_CONFIG_DIR");
+    } else {
+        env.insert("CLAUDE_CONFIG_DIR".to_owned(), config);
+    }
 }
 
 /// The defaults of a session of `harness` with settings in `src`.
@@ -270,6 +280,15 @@ fn agy(src: &Sources<'_>) -> StartDefaults {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_claude_config_is_never_named() {
+        let mut env = HashMap::from([("CLAUDE_CONFIG_DIR".to_owned(), "/x".to_owned())]);
+        set_claude_config(&mut env, Path::new("/h"), "/h/.claude/".to_owned());
+        assert!(!env.contains_key("CLAUDE_CONFIG_DIR"));
+        set_claude_config(&mut env, Path::new("/h"), "/h/.claude-work".to_owned());
+        assert_eq!(env["CLAUDE_CONFIG_DIR"], "/h/.claude-work");
+    }
 
     /// A home and a session directory, both empty, and an environment.
     struct Fixture {

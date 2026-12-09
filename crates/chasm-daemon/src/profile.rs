@@ -97,7 +97,17 @@ impl Profile {
         let mut dir = |key: &str, dir: &Path| {
             env.insert(key.to_owned(), dir.to_string_lossy().into_owned());
         };
-        dir("CLAUDE_CONFIG_DIR", &p.claude_dir);
+        // Claude keys its keychain login by the path in CLAUDE_CONFIG_DIR,
+        // so for its default directory the variable stays unset and the
+        // login a terminal `claude` uses applies.
+        let home = p
+            .env
+            .get("HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        if !is_default_claude_dir(&p.claude_dir, home.as_deref()) {
+            dir("CLAUDE_CONFIG_DIR", &p.claude_dir);
+        }
         dir("PI_CODING_AGENT_DIR", &p.pi_dir);
         dir("CODEX_HOME", &p.codex_dir);
         if let Some(gh) = &p.gh_config_dir {
@@ -667,6 +677,17 @@ const HARNESS_VARS: &[&str] = &[
 /// profile, for a shell's rc files to branch on.
 pub const PROFILE_ENV: &str = "CHASM_PROFILE";
 
+/// Whether `dir` is Claude's default configuration directory, `~/.claude`
+/// under `home`, whatever its trailing slashes or `.` components. Claude
+/// keys its keychain credentials by the path in `CLAUDE_CONFIG_DIR`, so
+/// the variable must stay unset for this directory to use the login a
+/// terminal `claude` has.
+pub(crate) fn is_default_claude_dir(dir: &Path, home: Option<&Path>) -> bool {
+    let Some(home) = home else { return false };
+    let norm = |p: &Path| p.components().collect::<PathBuf>();
+    norm(dir) == norm(&home.join(".claude"))
+}
+
 /// `path` with the home directory written `~`.
 fn tilde(path: &Path) -> String {
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -694,6 +715,47 @@ pub(crate) mod tests {
             }
         }
         p
+    }
+
+    #[test]
+    fn default_claude_dir_leaves_the_variable_unset() {
+        let home = tempfile::tempdir().unwrap();
+        let mut p = profile("p", home.path(), true);
+        p.env.insert(
+            "HOME".to_owned(),
+            home.path().to_string_lossy().into_owned(),
+        );
+        p.claude_dir = home.path().join(".claude");
+        let overlay = Profile::configured(p.clone()).overlay();
+        assert!(!overlay.contains_key("CLAUDE_CONFIG_DIR"));
+        assert!(overlay.contains_key("CODEX_HOME"));
+        p.claude_dir = home.path().join(".claude/");
+        assert!(
+            !Profile::configured(p.clone())
+                .overlay()
+                .contains_key("CLAUDE_CONFIG_DIR")
+        );
+        p.claude_dir = home.path().join(".claude-work");
+        assert_eq!(
+            Profile::configured(p).overlay()["CLAUDE_CONFIG_DIR"],
+            home.path().join(".claude-work").to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn default_claude_dir_is_normalised() {
+        let h = Path::new("/h");
+        assert!(is_default_claude_dir(Path::new("/h/.claude"), Some(h)));
+        assert!(is_default_claude_dir(Path::new("/h/.claude/"), Some(h)));
+        assert!(is_default_claude_dir(
+            Path::new("/h/./.claude"),
+            Some(Path::new("/h/"))
+        ));
+        assert!(!is_default_claude_dir(
+            Path::new("/h/.claude-work"),
+            Some(h)
+        ));
+        assert!(!is_default_claude_dir(Path::new("/h/.claude"), None));
     }
 
     #[test]
