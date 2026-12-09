@@ -154,6 +154,12 @@ pub fn cwd(pid: i32) -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
+/// Whether `pid` is alive. The kernel doesn't say why it named no working
+/// directory, so a live process counts as hiding it.
+pub fn hides_cwd(pid: i32) -> bool {
+    proc(pid).is_some()
+}
+
 /// Reads processes' arguments and environments, reusing one buffer.
 pub struct ArgsBuf {
     buf: Vec<u8>,

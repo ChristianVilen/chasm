@@ -36,8 +36,8 @@ pub fn working_in(dir: &Path) -> (Vec<Process>, bool) {
             continue;
         }
         let Some(cwd) = sample::cwd(p.pid) else {
-            // Gone since, or not ours to read.
-            complete &= sample::proc(p.pid).is_none();
+            // Gone or exiting since, or not ours to read.
+            complete &= !sample::hides_cwd(p.pid);
             continue;
         };
         if !cwd.starts_with(dir) {

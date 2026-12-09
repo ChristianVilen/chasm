@@ -139,6 +139,14 @@ pub fn cwd(pid: i32) -> Option<PathBuf> {
     (!path.as_os_str().is_empty()).then_some(path)
 }
 
+/// Whether reading the working directory of `pid` is refused. An exiting
+/// process has released it before it becomes a zombie, and reading it then
+/// fails as not found instead.
+pub fn hides_cwd(pid: i32) -> bool {
+    std::fs::read_link(format!("/proc/{pid}/cwd"))
+        .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied)
+}
+
 /// Reads processes' arguments and environments, reusing one buffer.
 pub struct ArgsBuf {
     buf: Vec<u8>,

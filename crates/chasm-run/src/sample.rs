@@ -81,6 +81,13 @@ pub fn cwd(pid: i32) -> Option<PathBuf> {
     os::cwd(pid)
 }
 
+/// Whether `pid` is alive and keeps its working directory from this user,
+/// once [`cwd`] has named none. A process that is exiting has no working
+/// directory left and hides nothing.
+pub fn hides_cwd(pid: i32) -> bool {
+    os::hides_cwd(pid)
+}
+
 /// Reads processes' arguments, reusing one buffer.
 pub struct ArgsReader {
     buf: os::ArgsBuf,
