@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use gpui::{
     App, FocusHandle, FontWeight, Hsla, IntoElement, RenderOnce, ScrollHandle, SharedString,
-    Window, anchored, div, ease_out_quint, point, prelude::*, px, svg,
+    Window, anchored, div, ease_out_quint, point, prelude::*, px, relative, svg,
 };
 
 use crate::shadow;
@@ -545,9 +545,13 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                             .child(subtitle)
                                     })),
                             )
+                            // At most two thirds of the row, so the label
+                            // keeps the rest whatever the detail says.
                             .children(item.detail.clone().map(|detail| {
                                 div()
                                     .flex_none()
+                                    .max_w(relative(0.65))
+                                    .truncate()
                                     .ml_auto()
                                     .pl(r(14.))
                                     .ty(ty::CAPTION)

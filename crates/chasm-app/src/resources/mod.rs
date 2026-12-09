@@ -579,11 +579,37 @@ pub fn stop_blocker(row: &AgentRow, s: Option<&JobsSnapshot>) -> Option<String> 
         return Some("prompt queued".to_owned());
     }
     if let Some(cmd) = &row.background {
-        return Some(format!("{cmd} is running"));
+        return Some(format!("{} is running", short_command(cmd)));
     }
     let command = s.and_then(|s| of_agent(s, row.id).find(|j| j.role == JobRole::Command {}));
-    command.map(|j| format!("{} is running", j.command))
+    command.map(|j| format!("{} is running", short_command(&j.command)))
 }
+
+/// `command` as a menu's hint names it: on one line, each path as its
+/// file name, cut before the word that would pass [`SHORT_COMMAND`].
+fn short_command(command: &str) -> String {
+    let mut short = String::new();
+    // A line continued with a backslash is one line.
+    for word in command.split_whitespace().filter(|w| *w != "\\") {
+        let word = match word.trim_end_matches('/').rsplit_once('/') {
+            Some((_, name)) if !name.is_empty() => name,
+            _ => word,
+        };
+        if !short.is_empty() && short.chars().count() + 1 + word.chars().count() > SHORT_COMMAND {
+            short.push_str(" …");
+            break;
+        }
+        if !short.is_empty() {
+            short.push(' ');
+        }
+        short.push_str(word);
+    }
+    short
+}
+
+/// The most characters [`short_command`] keeps of a command, at least
+/// its first word.
+const SHORT_COMMAND: usize = 16;
 
 /// The agents idle and waiting on nothing, which could be stopped now,
 /// among `rows`; with what stopping them frees.
@@ -946,6 +972,22 @@ mod tests {
             Some("npm test is running")
         );
         assert_eq!(idle_agents([&idle], &with_cmd).0, Vec::new());
+        // A command's paths name their files, and a long one is cut.
+        with_cmd.jobs.last_mut().unwrap().command =
+            "/opt/node/bin/node /Users/someone/code/tool/packages/mcp/dist/index.js --port 4000 --verbose"
+                .into();
+        assert_eq!(
+            stop_blocker(&idle, Some(&with_cmd)).as_deref(),
+            Some("node index.js … is running")
+        );
+        let background = AgentRow {
+            background: Some("cd /tmp/x &&\n  npm run dev".into()),
+            ..idle.clone()
+        };
+        assert_eq!(
+            stop_blocker(&background, None).as_deref(),
+            Some("cd x && npm run … is running")
+        );
         // Chasm's total leaves out what it didn't start.
         with_cmd
             .jobs
