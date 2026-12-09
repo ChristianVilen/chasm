@@ -7,9 +7,9 @@ use chasm_model::{
 use chasm_protocol::TimelineRow;
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, FontWeight,
-    Rgba, ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, prelude::*,
-    px, relative,
+    AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba,
+    ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
+    relative,
 };
 
 use std::collections::HashMap;
@@ -1237,20 +1237,66 @@ impl ChatView {
             if let Some(actions) = self.reply_actions(item, me) {
                 let active = self.mode == super::Mode::Active;
                 if self.latest_reply.as_ref() == Some(&item.id) {
-                    // A chat that doesn't take input keeps the actions'
-                    // room, so its rows are as tall whichever pane has
-                    // focus.
-                    let actions = match active {
+                    // The actions' room stays while they are hidden, and
+                    // in a chat that doesn't take input, so the reply is
+                    // as tall whether they show or not.
+                    let actions = match active && self.actions_shown(&item.id) {
                         true => actions,
                         false => div().h(style::r(REPLY_ACTIONS_H)),
                     };
                     body = body.child(actions.mt(style::space::S4).ml(style::r(-7.)));
+                    if active {
+                        return div()
+                            .id("reply")
+                            .debug_selector(|| "latest-reply".to_owned())
+                            .on_hover(self.reply_hover(item, false, me))
+                            .child(body)
+                            .into_any_element();
+                    }
                 } else if active {
                     return self.hover_actions(body, item, actions, me);
                 }
             }
         }
         body.into_any_element()
+    }
+
+    /// Whether a reply's actions show: while the pointer is on the reply
+    /// or on them, while the session forks from it, or while its Copy
+    /// says it copied.
+    fn actions_shown(&self, id: &chasm_model::ItemId) -> bool {
+        [&self.reply_hovered, &self.actions_hovered, &self.forking]
+            .iter()
+            .any(|h| h.as_ref() == Some(id))
+            || self.copying(&CopyOf::Reply(id.clone())).is_some()
+    }
+
+    /// Notes the pointer entering or leaving reply `item`, or its actions'
+    /// strip if `strip`.
+    fn reply_hover(
+        &self,
+        item: &Item,
+        strip: bool,
+        me: &WeakEntity<ChatView>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let (me, id) = (me.clone(), item.id.clone());
+        move |hovered: &bool, _: &mut Window, cx: &mut App| {
+            me.update(cx, |this, cx| {
+                let slot = match strip {
+                    true => &mut this.actions_hovered,
+                    false => &mut this.reply_hovered,
+                };
+                if *hovered {
+                    *slot = Some(id.clone());
+                } else if slot.as_ref() == Some(&id) {
+                    *slot = None;
+                } else {
+                    return;
+                }
+                cx.notify();
+            })
+            .ok();
+        }
     }
 
     /// Earlier reply `body` of row `ix`, whose `actions` take no height:
@@ -1264,30 +1310,7 @@ impl ChatView {
         actions: Div,
         me: &WeakEntity<ChatView>,
     ) -> AnyElement {
-        let hover = |strip: bool| {
-            let (me, id) = (me.clone(), item.id.clone());
-            move |hovered: &bool, _: &mut Window, cx: &mut App| {
-                me.update(cx, |this, cx| {
-                    let slot = match strip {
-                        true => &mut this.actions_hovered,
-                        false => &mut this.reply_hovered,
-                    };
-                    if *hovered {
-                        *slot = Some(id.clone());
-                    } else if slot.as_ref() == Some(&id) {
-                        *slot = None;
-                    } else {
-                        return;
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }
-        };
-        let shown = [&self.reply_hovered, &self.actions_hovered, &self.forking]
-            .iter()
-            .any(|h| h.as_ref() == Some(&item.id));
-        let strip = shown.then(|| {
+        let strip = self.actions_shown(&item.id).then(|| {
             let strip = div()
                 .id("reply-actions")
                 .absolute()
@@ -1297,14 +1320,14 @@ impl ChatView {
                 .h(style::r(STRIP))
                 .flex()
                 .items_center()
-                .on_hover(hover(true))
+                .on_hover(self.reply_hover(item, true, me))
                 .child(actions);
             Above(Some(strip.into_any_element()))
         });
         div()
             .id("reply")
             .relative()
-            .on_hover(hover(false))
+            .on_hover(self.reply_hover(item, false, me))
             .child(body)
             .children(strip)
             .into_any_element()
@@ -1321,7 +1344,7 @@ impl ChatView {
         if item.status != ItemStatus::Complete || text.trim().is_empty() {
             return None;
         }
-        let button = |id: &'static str, icon_: Icon, label: &'static str| {
+        let button = |id: &'static str, icon_: Icon, label: &'static str, color: Rgba| {
             div()
                 .id(id)
                 .group(id)
@@ -1332,28 +1355,37 @@ impl ChatView {
                 .px(style::r(7.))
                 .rounded(style::radius::R5)
                 .ty(style::ty::CAPTION)
-                .text_color(style::muted())
+                .text_color(color)
                 .cursor_pointer()
                 .hover(|s| s.bg(style::hover()).text_color(style::text()))
                 .child(
                     icon(icon_, style::icon::I11)
-                        .text_color(style::muted())
+                        .text_color(color)
                         .group_hover(id, |s| s.text_color(style::text())),
                 )
                 .child(label)
         };
-        let source = text.clone();
-        let copy = button("copy-reply", Icon::Copy, "Copy")
+        let of = CopyOf::Reply(item.id.clone());
+        let (glyph, label, color) = match self.copying(&of) {
+            Some(_) => (Icon::Check, "Copied", style::run()),
+            None => (Icon::Copy, "Copy", style::muted()),
+        };
+        let (source, copier) = (text.clone(), me.clone());
+        let copy = button("copy-reply", glyph, label, color)
+            .debug_selector(|| "copy-reply".to_owned())
             .tooltip_beside(|_, cx| crate::tabs::tip("Copy the reply as Markdown", cx))
             .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
+                let (of, source) = (of.clone(), source.clone());
+                copier
+                    .update(cx, |this, cx| this.copied(of, source, cx))
+                    .ok();
             });
         let mut row = div().flex().gap(style::r(2.)).child(copy);
         if resume_at.is_some() && item.scope == (ScopeId::Main {}) {
             let id = item.id.clone();
             let me = me.clone();
             row = row.child(
-                button("fork", Icon::Fork, "Fork from here")
+                button("fork", Icon::Fork, "Fork from here", style::muted())
                     .tooltip_beside(|_, cx| {
                         crate::tabs::tip("Start a new session with the conversation up to here", cx)
                     })
@@ -2250,6 +2282,7 @@ impl ChatView {
         let tip = match of {
             CopyOf::Output(_) => "Copy the whole output",
             CopyOf::Command(_) => "Copy the command",
+            CopyOf::Reply(_) => "Copy the reply as Markdown",
         };
         div()
             .id(id)

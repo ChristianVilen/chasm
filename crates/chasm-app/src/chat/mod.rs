@@ -1958,6 +1958,47 @@ pub(crate) mod tests {
         assert_eq!(cx.update(|_, cx| chats[0].read(cx).diffs.prepares), 1);
     }
 
+    /// The latest reply's Copy shows only under the pointer, in room kept
+    /// for it, and says it copied for a moment after the pointer leaves.
+    #[gpui::test]
+    fn a_reply_s_copy_shows_on_hover_and_says_it_copied(cx: &mut TestAppContext) {
+        use output::{CopyOf, Copying};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = chats[0].clone();
+        let source = "Done: **two** files.";
+        let row = reply(1, source, chasm_model::ItemStatus::Complete);
+        let id = row.item.id.clone();
+        serve_timeline(cx, 1, vec![row]);
+        chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+        find::tests::frames(cx);
+        let reply = cx.debug_bounds("latest-reply").expect("the reply");
+        assert!(cx.debug_bounds("copy-reply").is_none(), "shown unhovered");
+
+        cx.simulate_mouse_move(reply.center(), None, gpui::Modifiers::none());
+        find::tests::frames(cx);
+        let at = cx
+            .debug_bounds("copy-reply")
+            .expect("shown on hover")
+            .center();
+        assert_eq!(cx.debug_bounds("latest-reply"), Some(reply), "it moved");
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.simulate_click(at, gpui::Modifiers::none());
+        find::tests::frames(cx);
+        let clipboard = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(clipboard.as_deref(), Some(source));
+
+        // Away from the reply, it still says so.
+        let away = reply.bottom_right() + gpui::point(px(0.), px(200.));
+        cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+        find::tests::frames(cx);
+        assert_eq!(
+            chat.read_with(cx, |chat, _| chat.copying(&CopyOf::Reply(id)).cloned()),
+            Some(Copying::Copied)
+        );
+        assert!(cx.debug_bounds("copy-reply").is_some());
+    }
+
     /// A bash card's copy buttons: the command as run, and the whole
     /// output, read first where the well shows only its start.
     #[gpui::test]

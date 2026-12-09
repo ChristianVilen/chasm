@@ -142,13 +142,15 @@ impl Outputs {
     }
 }
 
-/// What a tool card's copy button copies.
+/// What a copy button copies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CopyOf {
     /// The whole output of the call.
     Output(ItemId),
     /// A command call's command.
     Command(ItemId),
+    /// A reply's Markdown source.
+    Reply(ItemId),
 }
 
 /// How the last copy asked went, shown on its button.
@@ -198,7 +200,7 @@ impl ChatView {
     pub(super) fn copied(&mut self, of: CopyOf, text: String, cx: &mut Context<Self>) {
         let text = match of {
             CopyOf::Output(_) => text.trim_end_matches('\n').to_owned(),
-            CopyOf::Command(_) => text,
+            CopyOf::Command(_) | CopyOf::Reply(_) => text,
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.settle_copy(of, Copying::Copied, COPIED_SHOWN, cx);
