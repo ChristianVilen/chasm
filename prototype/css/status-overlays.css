@@ -76,3 +76,6 @@ file picker that closes when it exits. The rest of the app is dimmed and gets no
 .recon { position: absolute; inset: 0; background: var(--bg); display: none; align-items: center; justify-content: center; flex-direction: column; gap: 8px; color: var(--muted); }
 .recon.on { display: flex; }
 .winwrap { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+
+/* a shell whose run is over, in its pane header and sidebar line */
+.ttag { flex: none; margin-left: 6px; font-size: 11px; color: var(--faint); } .ttag.fail { color: var(--fail); }

@@ -218,7 +218,7 @@ function shellLine(w, W, L, i, here) {
   const id = `win:${w.id}:${i}`, n = regId(id), on = here && W.cur === i, ts = leavesOf(L.root).map(x => TERMS[x]).filter(Boolean), run = ts.some(t => t.run), k = leavesOf(L.root).length;
   if (on) S.rowOn = id;
   const key = `w:${w.id}:${i}`;
-  return `<div class="fa ln sh recede ${on ? 'sel' : ''}" data-gowin="${w.id}:${i}"><div class="l1"><span class="gn" title="⌥${n}">${n < 10 ? n : ''}</span><span class="tic">${run ? '<span class="st running"></span>' : mi(MI.term, 13)}</span><span class="hbsp"></span><span class="ftt">${esc(winName(L))}</span>${termFlag(ts)}${lineChips(jobsAt(key), key)}${k > 1 ? `<span class="time">${k} panes</span>` : ''}</div></div>`;
+  return `<div class="fa ln sh recede ${on ? 'sel' : ''}" data-gowin="${w.id}:${i}"><div class="l1"><span class="gn" title="⌥${n}">${n < 10 ? n : ''}</span><span class="tic">${run ? '<span class="st running"></span>' : mi(MI.term, 13)}</span><span class="hbsp"></span><span class="ftt">${esc(winName(L))}</span>${ts.some(t => t.dead) ? '<span class="ttag fail">failed</span>' : ''}${termFlag(ts)}${lineChips(jobsAt(key), key)}${k > 1 ? `<span class="time">${k} panes</span>` : ''}</div></div>`;
 }
 // a process no chasm window started, found by its working directory: dim, unnumbered, and a click opens its menu
 function strayLine(j) {

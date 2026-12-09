@@ -21,7 +21,7 @@ function termPrompt(t) {
 function termHead(t) {
   const path = [pathOf(termWt(t)), ...t.dir].join('/');
   const acts = t.popup ? `<button class="pane-btn" data-popact="hide" title="Hide, the shell keeps running (⌃F p)">${mi(MI.x, 14)}</button>` : paneActs(t.id);
-  const h = `${t.run ? '<span class="st running"></span>' : mi(MI.term, 13)}<span class="pane-t">${esc(t.run ? t.run.cmd : 'zsh')}</span><span class="pane-p" title="${esc(path)}">${esc(path)}</span><span class="pane-acts">${acts}</span>`;
+  const h = `${t.run ? '<span class="st running"></span>' : mi(MI.term, 13)}<span class="pane-t">${esc(t.run ? t.run.cmd : 'zsh')}</span><span class="pane-p" title="${esc(path)}">${esc(path)}</span>${t.dead ? '<span class="ttag fail">failed</span>' : ''}<span class="pane-acts">${acts}</span>`;
   if (h !== t.headWas) { t.head.innerHTML = h; t.headWas = h; }
 }
 function termInput(t) {

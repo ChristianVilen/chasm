@@ -340,7 +340,7 @@ function reboot() {
   $('recon').classList.add('on'); $('reconText').textContent = 'Starting the daemon after a reboot…';
   for (const t of Object.values(TERMS)) {
     t.run = null; t.input = ''; t.cur = 0; t.dead = true;
-    termPrint(t, tc('y', '— The machine restarted and this shell ended. ↵ opens a new one in ' + [projOf(termWt(t)).name, ...t.dir].join('/') + ' —')); termInput(t);
+    termPrint(t, tc('y', `— The shell failed: the host restarted ↵ opens a new one in ${t.dir.length ? t.dir[t.dir.length - 1] : projOf(termWt(t)).name} —`)); termInput(t);
   }
   if (POP) popHide();
   STRAY.length = 0;
