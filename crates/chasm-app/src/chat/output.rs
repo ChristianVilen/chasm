@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use chasm_model::{ItemId, SpoolPos};
 use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq};
-use gpui::Context;
+use std::time::Duration;
+
+use gpui::{ClipboardItem, Context};
 
 use super::ChatView;
 
@@ -125,13 +127,115 @@ impl Outputs {
         Step::More { item, offset: read }
     }
 
+    /// The chunk of `item` awaited, if one is.
+    #[cfg(test)]
+    pub fn awaited(&self, item: &ItemId) -> Option<FetchId> {
+        match self.by_item.get(item) {
+            Some((_, State::Loading { req, .. })) => Some(*req),
+            _ => None,
+        }
+    }
+
     /// Drops what was read of items not in `keep`.
     pub fn retain(&mut self, keep: impl Fn(&ItemId) -> bool) {
         self.by_item.retain(|item, _| keep(item));
     }
 }
 
+/// What a tool card's copy button copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CopyOf {
+    /// The whole output of the call.
+    Output(ItemId),
+    /// A command call's command.
+    Command(ItemId),
+}
+
+/// How the last copy asked went, shown on its button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Copying {
+    /// The whole output, at this `full`, is being read to be copied.
+    Loading(SpoolPos),
+    Copied,
+    Failed,
+}
+
+/// How long a copy button says how its copy went.
+const COPIED_SHOWN: Duration = Duration::from_millis(1500);
+const FAILED_SHOWN: Duration = Duration::from_secs(4);
+
 impl ChatView {
+    /// How the last copy of `of` went, while its button says so.
+    pub(super) fn copying(&self, of: &CopyOf) -> Option<&Copying> {
+        self.copy.as_ref().filter(|(o, _)| o == of).map(|(_, c)| c)
+    }
+
+    /// Copies the whole output of `item`: its `preview` if that is all of
+    /// it, else what was read of its `full` output, reading it first if it
+    /// hasn't been.
+    pub(super) fn copy_output(
+        &mut self,
+        item: ItemId,
+        full: Option<SpoolPos>,
+        preview: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(full) = full else {
+            return self.copied(CopyOf::Output(item), preview.to_owned(), cx);
+        };
+        if let Some(Output::Loaded(text)) = self.outputs.get(&item, &full) {
+            let text = text.to_owned();
+            return self.copied(CopyOf::Output(item), text, cx);
+        }
+        self.load_output(item.clone(), full.clone(), cx);
+        self.copy = Some((CopyOf::Output(item), Copying::Loading(full)));
+        self.copy_timer = None;
+        cx.notify();
+    }
+
+    /// Puts `text` on the clipboard, and says so on the button of `of`:
+    /// an output without the newlines it ends in, a command as it is.
+    pub(super) fn copied(&mut self, of: CopyOf, text: String, cx: &mut Context<Self>) {
+        let text = match of {
+            CopyOf::Output(_) => text.trim_end_matches('\n').to_owned(),
+            CopyOf::Command(_) => text,
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.settle_copy(of, Copying::Copied, COPIED_SHOWN, cx);
+    }
+
+    /// Shows `state` on the button of `of` for `shown`.
+    fn settle_copy(&mut self, of: CopyOf, state: Copying, shown: Duration, cx: &mut Context<Self>) {
+        self.copy = Some((of.clone(), state.clone()));
+        self.copy_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(shown).await;
+            this.update(cx, |this, cx| {
+                if this.copy.as_ref() == Some(&(of, state)) {
+                    this.copy = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Copies the output a copy waits for, once it is read.
+    fn copy_read(&mut self, cx: &mut Context<Self>) {
+        let Some((CopyOf::Output(item), Copying::Loading(full))) = &self.copy else {
+            return;
+        };
+        let (item, read) = match self.outputs.get(item, full) {
+            Some(Output::Loading) => return,
+            Some(Output::Loaded(text)) => (item.clone(), Some(text.to_owned())),
+            Some(Output::Failed) | None => (item.clone(), None),
+        };
+        match read {
+            Some(text) => self.copied(CopyOf::Output(item), text, cx),
+            None => self.settle_copy(CopyOf::Output(item), Copying::Failed, FAILED_SHOWN, cx),
+        }
+    }
+
     /// Reads the whole output of `item`, whose result's `full` is `full`,
     /// unless that is already under way.
     pub(super) fn load_output(&mut self, item: ItemId, full: SpoolPos, cx: &mut Context<Self>) {
@@ -165,7 +269,7 @@ impl ChatView {
                 let req = self.ask_output(&item, offset, cx);
                 self.outputs.asked(&item, req);
             }
-            Step::Settled => {}
+            Step::Settled => self.copy_read(cx),
         }
         cx.notify();
         self.invalidate(cx);

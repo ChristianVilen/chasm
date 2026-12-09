@@ -18,6 +18,7 @@ use std::hash::{Hash, Hasher};
 use super::ChatView;
 use super::diff::Edit;
 use super::model::{Gap, Outcome, Row, RowKey, Status};
+use super::output::{CopyOf, Copying};
 use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -1418,8 +1419,25 @@ impl ChatView {
                 )
             }
         };
+        // A command copies as it was run, lines and all.
+        let command = (*tool == ToolKind::Bash)
+            .then(|| input.get("command").and_then(|c| c.as_str()))
+            .flatten()
+            .filter(|c| !c.is_empty())
+            .map(|command| {
+                let (id, command) = (item.id.clone(), command.to_owned());
+                self.copy_button(
+                    "copy-command",
+                    "tool-head",
+                    CopyOf::Command(item.id.clone()),
+                    move |this, cx| this.copied(CopyOf::Command(id.clone()), command.clone(), cx),
+                    cx,
+                )
+            });
         let header = div()
             .id("tool")
+            .debug_selector(|| "tool-head".to_owned())
+            .group("tool-head")
             .flex()
             .items_center()
             .gap_2()
@@ -1436,6 +1454,7 @@ impl ChatView {
             } else {
                 tool_summary(*tool, input)
             })
+            .children(command)
             .child(annotation.flex_none().ty(style::ty::CAPTION));
         let mut card = div()
             .flex()
@@ -2129,7 +2148,26 @@ impl ChatView {
                 };
                 let pre = pre(text, self.select_at(ix, next));
                 let output = well().child(pre.text_color(color));
-                out.push(self.capped(key, Well::Output, output, !partial, cx));
+                let output = self.capped(key, Well::Output, output, !partial, cx);
+                // Copies all of it, read first where the well shows a part.
+                let (id, full) = (edit.id.clone(), full.cloned());
+                let preview = result.map_or_else(String::new, |r| r.preview.clone());
+                let copy = self.copy_button(
+                    "copy-output",
+                    "tool-output",
+                    CopyOf::Output(edit.id.clone()),
+                    move |this, cx| this.copy_output(id.clone(), full.clone(), &preview, cx),
+                    cx,
+                );
+                out.push(
+                    div()
+                        .relative()
+                        .debug_selector(|| "tool-output".to_owned())
+                        .group("tool-output")
+                        .child(output)
+                        .child(copy.absolute().top(style::space::S4).right(style::space::S6))
+                        .into_any_element(),
+                );
             }
             ToolState::Interrupted => out.push(note(
                 "No result: the run ended or was stopped first. The tool may have finished outside Chasm's view.",
@@ -2190,6 +2228,60 @@ impl ChatView {
         let view = cx.entity_id();
         let colors = self.markup.syntax.clone();
         self.diffs.rows(edit, colors.as_ref(), view, select, cx)
+    }
+
+    /// A tool card's copy button, `id`, doing `copy`: shown while the
+    /// pointer is on `group`, or while it says how its copy of `of` went.
+    fn copy_button(
+        &self,
+        id: &'static str,
+        group: &'static str,
+        of: CopyOf,
+        copy: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let copying = self.copying(&of);
+        let (glyph, label, color) = match copying {
+            None => (Some(Icon::Copy), "Copy", style::muted()),
+            Some(Copying::Loading(_)) => (None, "Loading…", style::muted()),
+            Some(Copying::Copied) => (Some(Icon::Check), "Copied", style::run()),
+            Some(Copying::Failed) => (None, "Couldn't load the output", style::fail()),
+        };
+        let tip = match of {
+            CopyOf::Output(_) => "Copy the whole output",
+            CopyOf::Command(_) => "Copy the command",
+        };
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .group(id)
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(style::space::S5)
+            .h(style::r(REPLY_ACTIONS_H))
+            .px(style::r(7.))
+            .rounded(style::radius::R5)
+            .bg(style::panel())
+            .ty(style::ty::CAPTION)
+            .text_color(color)
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            .when(copying.is_none(), |d| {
+                d.invisible().group_hover(group, |s| s.visible())
+            })
+            .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // Not a click on the header, which opens or closes it.
+                cx.stop_propagation();
+                copy(this, cx);
+            }))
+            .children(glyph.map(|glyph| {
+                icon(glyph, style::icon::I11)
+                    .text_color(color)
+                    .group_hover(id, |s| s.text_color(style::text()))
+            }))
+            .child(label)
     }
 
     /// `well` at most [`WELL_MAX`] tall, scrolled by the wheel over it, at

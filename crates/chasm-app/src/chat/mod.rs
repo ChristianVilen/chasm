@@ -133,6 +133,9 @@ pub struct ChatView {
     actions_hovered: Option<chasm_model::ItemId>,
     /// Tool outputs read in full where their previews were cut short.
     outputs: output::Outputs,
+    /// The last copy a tool card's button made, while it says how it went.
+    copy: Option<(output::CopyOf, output::Copying)>,
+    copy_timer: Option<gpui::Task<()>>,
     /// Answers a question once its key-picked option has shown.
     pick_timer: Option<gpui::Task<()>>,
     /// The task dock above the composer.
@@ -405,6 +408,8 @@ impl ChatView {
             reply_hovered: None,
             actions_hovered: None,
             outputs: output::Outputs::default(),
+            copy: None,
+            copy_timer: None,
             pick_timer: None,
             tasks: tasks::TaskDock::default(),
             live,
@@ -844,12 +849,15 @@ impl ChatView {
             rows::Well::Pasted(i) => self.pasted.contains(&(k.clone(), *i)),
             _ => open.contains(k),
         });
+        // Outputs go with their calls, drawn on their own rows or as a run's
+        // members: a lone call is a run of one.
         let items: HashSet<&chasm_model::ItemId> = self
             .rows
             .iter()
-            .filter_map(|r| match &r.key {
-                RowKey::Item(_, id) => Some(id),
-                _ => None,
+            .flat_map(|r| match &r.key {
+                RowKey::Item(_, id) => std::slice::from_ref(id),
+                RowKey::Run(..) => r.members.as_slice(),
+                _ => &[],
             })
             .collect();
         self.outputs.retain(|id| items.contains(id));
@@ -1948,6 +1956,130 @@ pub(crate) mod tests {
         }
         assert_eq!(stats(cx), (jobs, told), "the edit was classified again");
         assert_eq!(cx.update(|_, cx| chats[0].read(cx).diffs.prepares), 1);
+    }
+
+    /// A bash card's copy buttons: the command as run, and the whole
+    /// output, read first where the well shows only its start.
+    #[gpui::test]
+    fn copy_buttons_copy_the_command_and_the_whole_output(cx: &mut TestAppContext) {
+        use chasm_model::{RunSeq, SpoolFile, SpoolPos, ToolKind, ToolOutcome, ToolResult};
+        use output::{CopyOf, Copying};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = chats[0].clone();
+        let command = "printf 'a\\n' \\\n  | cat\necho two";
+        let full = SpoolPos {
+            run: RunSeq(1),
+            file: SpoolFile::Out,
+            offset: 0,
+            len: 21,
+        };
+        let row = {
+            let mut row = reply(1, "", chasm_model::ItemStatus::Complete);
+            row.item.body = ItemBody::ToolCall {
+                tool: ToolKind::Bash,
+                name: "Bash".into(),
+                input: serde_json::json!({ "command": command }),
+                result: Some(ToolResult {
+                    outcome: ToolOutcome::Success,
+                    preview: "line 1\n".into(),
+                    full: Some(full.clone()),
+                    patch: Vec::new(),
+                }),
+            };
+            row
+        };
+        let id = row.item.id.clone();
+        serve_timeline(cx, 1, vec![row]);
+        chat.update(cx, |chat, cx| {
+            chat.toggle(RowKey::Run(ScopeId::Main {}, id.clone()), cx)
+        });
+        chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+        find::tests::frames(cx);
+        // Each button shows once the pointer is on what it copies.
+        let click = |over: &'static str, selector: &'static str, cx: &mut VisualTestContext| {
+            let on = cx.debug_bounds(over).expect(over).center();
+            cx.simulate_mouse_move(on, None, gpui::Modifiers::none());
+            find::tests::frames(cx);
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.simulate_click(at, gpui::Modifiers::none());
+            find::tests::frames(cx);
+        };
+        let clipboard = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
+        };
+        let copying = |of: CopyOf, cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| chat.copying(&of).cloned())
+        };
+        let answer = |body, cx: &mut VisualTestContext| {
+            chat.update(cx, |chat, cx| {
+                let req = chat.outputs.awaited(&id).expect("the output asked for");
+                chat.output_fetched(&crate::sync::Fetched { req, body }, cx);
+            });
+            find::tests::frames(cx);
+        };
+        let open = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| {
+                chat.model
+                    .is_open(&RowKey::Run(ScopeId::Main {}, id.clone()))
+            })
+        };
+
+        click("tool-head", "copy-command", cx);
+        assert_eq!(clipboard(cx).as_deref(), Some(command));
+        assert_eq!(
+            copying(CopyOf::Command(id.clone()), cx),
+            Some(Copying::Copied)
+        );
+        assert!(open(cx), "copying the command closed the card");
+
+        // Only the preview is here: the rest is read, then all of it
+        // copied. A read that fails says so, and copies nothing.
+        click("tool-output", "copy-output", cx);
+        assert_eq!(
+            copying(CopyOf::Output(id.clone()), cx),
+            Some(Copying::Loading(full.clone()))
+        );
+        answer(Err(chasm_protocol::FetchError::NotFound {}), cx);
+        assert_eq!(
+            copying(CopyOf::Output(id.clone()), cx),
+            Some(Copying::Failed)
+        );
+        assert_eq!(clipboard(cx).as_deref(), Some(command));
+
+        // Another try reads it again.
+        click("tool-output", "copy-output", cx);
+        assert_eq!(
+            copying(CopyOf::Output(id.clone()), cx),
+            Some(Copying::Loading(full.clone()))
+        );
+        let whole = "line 1\nline 2\nline 3\n";
+        answer(
+            Ok(chasm_protocol::FetchBody::ItemContent {
+                text: whole.into(),
+                offset: 0,
+                total: whole.len() as u64,
+            }),
+            cx,
+        );
+        assert_eq!(clipboard(cx).as_deref(), Some("line 1\nline 2\nline 3"));
+        assert_eq!(
+            copying(CopyOf::Output(id.clone()), cx),
+            Some(Copying::Copied)
+        );
+        // The well shows all of it now, as Show full output would have.
+        chat.update(cx, |chat, cx| chat.invalidate(cx));
+        find::tests::frames(cx);
+        assert!(
+            chat.read_with(cx, |chat, _| chat.outputs.get(&id, &full).is_some()),
+            "the output read was dropped"
+        );
+        // The button said so, then went back to Copy.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        find::tests::frames(cx);
+        assert_eq!(copying(CopyOf::Output(id.clone()), cx), None);
     }
 
     /// A trackpad pull past the transcript's bottom stretches it and
