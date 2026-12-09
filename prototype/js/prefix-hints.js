@@ -3,8 +3,8 @@
 // ?hints=card|bar|pane in the address does too. In each, the status bar's line turns into a strip at once, so a fast
 // ⌃F x sees nothing else, and nothing covers the composer.
 //   card  after a pause, every key in a grouped card over the panes
-//   bar   the strip lists each group's keys, keycaps only; ? opens the card
-//   pane  after a pause, a card on the focused pane with the keys that do something there; ? opens the full card
+//   bar   the strip lists each group's keys, keycaps only; / opens the card
+//   pane  after a pause, a card on the focused pane with the keys that do something there; / opens the full card
 const HINT_MODES = [['card', 'Card'], ['bar', 'Bar'], ['pane', 'Pane']];
 const HINT = {
   mode: [new URLSearchParams(location.search).get('hints'), localStorage.getItem('proto-hints')].find(m => HINT_MODES.some(([x]) => x === m)) || 'pane',
@@ -19,35 +19,33 @@ const RARE = () => false;
 const HINT_GROUPS = [
   ['Panes', [
     [['split-right', 'split-down'], ['v', 's'], 'split right / down'],
-    [['split-agent-right', 'split-agent-down'], ['V', 'S'], 'agent split right / down'],
     [['focus-left', 'focus-down', 'focus-up', 'focus-right'], ['h', 'j', 'k', 'l'], 'focus pane', X => X.multi],
-    [['swap-left', 'swap-down', 'swap-up', 'swap-right'], ['H', 'J', 'K', 'L'], 'move pane', X => X.multi],
-    [['swap-prev', 'swap-next'], ['{', '}'], 'swap with previous / next', X => X.multi],
+    [['swap-left', 'swap-down', 'swap-up', 'swap-right', 'swap-prev', 'swap-next'], ['m'], 'move pane…', X => X.multi],
     [['next-pane'], ['o'], 'next pane', X => X.multi],
     [['toggle-zoom'], ['z'], 'zoom', X => X.multi],
-    [['resize-left', 'resize-right', 'resize-up', 'resize-down'], ['<', '>', '-', '+'], 'resize', X => X.multi],
+    [['resize-left', 'resize-right', 'resize-up', 'resize-down'], ['r'], 'resize…', X => X.multi],
     [['close-pane'], ['x'], X => X && !X.term ? 'discard the draft' : 'close pane', X => X.term || X.draft, true],
   ]],
   ['Windows', [
-    [['new-shell-tab', 'new-agent-tab'], ['c', 't'], 'shell / agent window'],
-    [['new-shell-in', 'new-agent-in'], ['C', 'T'], 'shell / agent in…'],
-    [['next-tab', 'prev-tab'], ['n', 'N'], 'next / previous window', X => X.wins > 1],
+    [['new-shell-tab'], ['c'], 'shell window'],
+    [['new-shell-in'], ['i'], 'shell in…'],
+    [['next-tab', 'prev-tab'], ['n', 'b'], 'next / previous window', X => X.wins > 1],
     [[], ['1–9'], 'window by number', X => X.wins > 1],
     [['last-tab'], ['⇥'], 'last window', RARE],
     [['choose-window'], ['w'], 'choose a window…'],
     [['rename-tab'], [','], 'rename window', RARE],
-    [['close-tab'], ['&'], 'close window', null, true],
+    [['close-tab'], ['q'], 'close window', null, true],
+  ]],
+  ['Agents: t, then', [
+    [['new-agent-tab'], ['t c'], 'agent window'],
+    [['split-agent-right', 'split-agent-down'], ['t v', 't s'], 'agent split right / down'],
+    [['new-agent-in'], ['t i'], 'agent in…'],
+    [['new-worktree'], ['t n'], 'agent in a new worktree'],
   ]],
   ['Project', [
     [['next-attention'], ['Space'], 'next agent that needs you'],
-    [['prev-line', 'next-line'], ['(', ')'], 'sidebar up / down'],
-    [['toggle-focus'], ['F'], 'show only this project', RARE],
     [['toggle-changes'], ['d'], 'show changes'],
-    [['maximise-changes'], ['D'], 'maximise changes', RARE],
     [['open-in-editor'], ['e'], 'open in editor'],
-    [['automations'], ['A'], 'automations', RARE],
-    [['remove-worktree'], ['X'], 'remove worktree…', RARE, true],
-    [['clean-up-worktrees'], ['W'], 'clean up worktrees…', RARE],
   ]],
 ];
 // the keys a row shows: its own grouping while the commands have their built-in keys, else the keys now bound
@@ -104,11 +102,11 @@ function hintBar() {
 }
 // The strip in the status bar's place: the prefix, then the keys that leave it.
 function hintStrip(full) {
-  const pre = esc(keyShow(KEYS.prefixKey)), pal = hintKeys(['command-palette'], [':']);
+  const pre = esc(keyShow(KEYS.prefixKey)), pal = hintKeys(['command-palette'], [';']);
   // over a popup only p and a do anything
   if (POP) return `<b>${pre}</b><span class="sp"></span>${POP.kind === 'term' ? `<span>${hk('p')}hide the popup</span>` : ''}<span>${hk('a')}send ${pre} to the popup</span><span>${hk('esc')}cancel</span>`;
   const mid = HINT.mode === 'bar' && !full ? `<span class="bgs">${hintBar()}</span>` : '<span class="sp"></span>';
-  return `<b>${pre}</b>${mid}${full ? '' : `<span>${hk('?')}all keys</span>`}${pal.length ? `<span>${pal.map(hk).join('')}commands</span>` : ''}<span>${hk('a')}send ${pre} to the pane</span><span>${hk('esc')}cancel</span>`;
+  return `<b>${pre}</b>${mid}${full ? '' : `<span>${hk('/')}all keys</span>`}${pal.length ? `<span>${pal.map(hk).join('')}commands</span>` : ''}<span>${hk('a')}send ${pre} to the pane</span><span>${hk('esc')}cancel</span>`;
 }
 
 function hintShow(on) {

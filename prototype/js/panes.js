@@ -360,7 +360,10 @@ function paneKey(e) {
   // ⌃⌘ with h j k l or an arrow moves between panes, as in vim; adding ⇧ moves the divider instead
   const vim = { KeyH: [-1, 0], KeyL: [1, 0], KeyK: [0, -1], KeyJ: [0, 1] }[e.code] || ar;
   const hit = fn => { e.preventDefault(); fn(); return true; };
-  if (vim && e.metaKey && e.ctrlKey && !e.altKey) return hit(() => e.shiftKey ? paneGrow(...vim) : paneDir(...vim));
+  if (vim && e.metaKey && e.ctrlKey && !e.altKey && !e.shiftKey) return hit(() => paneDir(...vim));
+  // ⌃⌘N / ⌃⌘P next and previous window; ⌥⌘J / ⌥⌘K the sidebar's next and previous line
+  if (e.metaKey && e.ctrlKey && !e.altKey && !e.shiftKey && (e.code === 'KeyN' || e.code === 'KeyP')) return hit(() => winStep(e.code === 'KeyN' ? 1 : -1));
+  if (e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey && (e.code === 'KeyJ' || e.code === 'KeyK')) return hit(() => stepRow(e.code === 'KeyJ' ? 1 : -1));
   if (ar && mod && e.altKey) return hit(() => paneDir(...ar));
   if (e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyD') return hit(() => paneSplit(e.shiftKey ? 'col' : 'row'));
   if ((mod && e.shiftKey && e.key === 'Enter') || (e.metaKey && e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyZ')) return hit(() => paneAct('zoom', L.focus));
@@ -372,38 +375,58 @@ function paneKey(e) {
 
 // ⌃F arms a tmux-style prefix: the next key acts on panes and is never typed. The keys follow tmux with vim-style
 // splits: v puts the new pane beside, s below; a sends ⌃F itself on. Any other key, or a click, disarms it.
-function setPrefix(on) { S.prefix = on; hintShow(on); }
+function setPrefix(on) { S.prefix = on; S.psub = null; hintShow(on); }
+const winStep = d => { const w = curWt(); if (!w) return; const W = winsOf(w); if (W.list.length) winGo((W.cur + d + W.list.length) % W.list.length); };
+// After ⌃F: t waits for one more key and makes it an agent's; r and m stay on for h j k l until any other key.
+const SUBS = {
+  t: () => `<b>${esc(keyShow(KEYS.prefixKey))} t</b><span class="sp"></span><span>${hk('c')}agent window</span><span>${hk('v')}${hk('s')}agent split right / down</span><span>${hk('i')}agent in…</span><span>${hk('n')}in a new worktree</span><span>${hk('esc')}cancel</span>`,
+  r: () => `<b>Resize</b><span class="sp"></span><span>${hk('h')}${hk('j')}${hk('k')}${hk('l')}move the divider</span><span>${hk('esc')}done</span>`,
+  m: () => `<b>Move pane</b><span class="sp"></span><span>${hk('h')}${hk('j')}${hk('k')}${hk('l')}move</span><span>${hk('n')}${hk('b')}swap with next / previous</span><span>${hk('esc')}done</span>`,
+};
+function subStart(k) { hintShow(false); S.prefix = true; S.psub = k; const bar = $('prefix'); bar.classList.add('on'); bar.innerHTML = SUBS[k](); }
+const HJKL = { h: [-1, 0], l: [1, 0], k: [0, -1], j: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+function subKey(e, L) {
+  const k = e.key, sub = S.psub, d = HJKL[k];
+  if (sub === 't') {
+    setPrefix(false);
+    if (k === 'c' || k === 't') newAgent();
+    else if ((k === 'v' || k === 's') && L) newAgent(k === 'v' ? 'row' : 'col');
+    else if (k === 'i') openLauncher();
+    else if (k === 'n') openLauncher(null, true);
+    return true;
+  }
+  if (d && L && sub === 'r') { paneGrow(...d); return true; }
+  if (d && L && sub === 'm') { runCmd({ h: 'swap-left', j: 'swap-down', k: 'swap-up', l: 'swap-right', ArrowLeft: 'swap-left', ArrowDown: 'swap-down', ArrowUp: 'swap-up', ArrowRight: 'swap-right' }[k]); return true; }
+  if (sub === 'm' && (k === 'n' || k === 'b')) { runCmd(k === 'n' ? 'swap-next' : 'swap-prev'); return true; }
+  setPrefix(false); return true;
+}
 function prefixKey(e, L) {
   if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return true;
   e.preventDefault();
-  if (e.key === '?' && !POP && !('?' in KEYS.prefix)) return hintAll(), true;
+  if (S.psub) return subKey(e, L);
+  if ((e.key === '/' || e.key === '?') && !POP && !(e.key in KEYS.prefix)) return hintAll(), true;
   setPrefix(false);
   if (POP) { if (e.key === 'p' && POP.kind === 'term') popHide(); else if (e.key === 'a') sendCtrlF(); return true; }
   if (keysTake(e, 'prefix')) return true;
-  // c and t open a shell or an agent window in this worktree; C and T (or ⌃O and ⌃T) ask where first
-  if ((e.ctrlKey && e.key === 'o') || e.key === 'C') return openLauncher(null, false, 'term'), true;
-  if ((e.ctrlKey && e.key === 't') || e.key === 'T') return openLauncher(), true;
+  // c opens a shell window here and i asks where; t makes the next key an agent's
+  if (e.key === 'i') return openLauncher(null, false, 'term'), true;
+  if (e.key === 't') return subStart('t'), true;
   if (e.key === 'w') return openPicker(true), true;
-  if (e.key === 'F') return setFocus(!focused()), true;
   if (e.key === 'd') return chgToggle(), true;
-  if (e.key === 'D') return chgMax(), true;
   if (e.key === ' ') return nextAttention(), true;
   if (e.key === '(' || e.key === ')') return stepRow(e.key === ')' ? 1 : -1), true;
   if (e.key === 'c') return newWindow(), true;
-  if (e.key === 't') return newAgent(), true;
   if (!L) return true;
-  if (e.key === 'V' || e.key === 'S') return newAgent(e.key === 'V' ? 'row' : 'col'), true;
-  if (e.key === 'n' || e.key === 'N') { const W = winsOf(curWt()); return winGo((W.cur + (e.key === 'n' ? 1 : -1) + W.list.length) % W.list.length), true; }
+  if (e.key === 'r' || e.key === 'm') return subStart(e.key), true;
+  if (e.key === 'n' || e.key === 'b') return winStep(e.key === 'n' ? 1 : -1), true;
   if (/^[1-9]$/.test(e.key)) return winGo(+e.key - 1), true;
   if (e.key === 'Tab') return winGo(winsOf(curWt()).prev), true;
   if (e.key === ',') return renameWin(), true;
-  if (e.key === '&') return dropWin(curWt(), winsOf(curWt()).cur), true;
+  if (e.key === 'q' || e.key === '&') return dropWin(curWt(), winsOf(curWt()).cur), true;
   if (e.key === 'p') return popShell(), true;
   if (e.key === 'f' || (e.ctrlKey && e.code === 'KeyF')) return popPick(), true;
   const k = e.key, dir = { h: [-1, 0], l: [1, 0], k: [0, -1], j: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[k];
-  const grow = { '<': [-1, 0], '>': [1, 0], '+': [0, 1], '-': [0, -1] }[k];
   if (dir) paneDir(...dir);
-  else if (grow) paneGrow(...grow);
   else if (k === 'v' || k === '%') paneSplit('row');
   else if (k === 's' || k === '"') paneSplit('col');
   else if (k === 'z') paneAct('zoom', L.focus);
