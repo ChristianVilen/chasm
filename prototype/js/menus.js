@@ -68,7 +68,7 @@ function menuHtml(m) {
   }
   if (m.kind === 'wt') {
     const w = WORKTREES.find(x => x.id === m.arg);
-    return `<div class="mh">${esc(noGit(w) ? projOf(w).path : w.name)}</div>` + row('wtShell', 'New shell window here', '⌃F c') + row('wtAgent', 'New agent here', '⌃F t') + '<hr>' + row('wtProcs', 'Processes…', jobsIn(w).length ? fmtMem(tot(jobsIn(w), 'mb')) : 'nothing running') + '<hr>'
+    return `<div class="mh">${esc(noGit(w) ? projOf(w).path : w.name)}</div>` + row('wtEditor', noGit(w) ? 'Open folder in editor' : 'Open in editor', '⌘O') + row('wtFinder', 'Reveal in Finder') + '<hr>' + row('wtShell', 'New shell window here', '⌃F c') + row('wtAgent', 'New agent here', '⌃F t') + '<hr>' + row('wtProcs', 'Processes…', jobsIn(w).length ? fmtMem(tot(jobsIn(w), 'mb')) : 'nothing running') + '<hr>'
       + (S.intent[w.id]?.st === 'waiting' ? dis('Merged, waiting', esc(S.intent[w.id].hold || 'checking')) : armed(w) ? dis(`Removed when PR #${w.pr.n} merges`, 'remove on merge') : '')
       + (w.main ? dis('Remove worktree…', 'main worktree') : row('wtRemove', 'Remove worktree…'));
   }
@@ -159,6 +159,8 @@ function menuAct(act, v) {
   if (act === 'simDir') { const P = PROFILES[S.profile]; P.missing = P.missing === 'pi' ? null : 'pi'; return render(); }
   if (act === 'simAgy') { S.agyBin = S.agyBin === 'ok' ? 'missing' : S.agyBin === 'missing' ? 'old' : 'ok'; return render(); }
   if (act === 'wtProcs') return openProcs(m.arg);
+  if (act === 'wtEditor') return toast('Opens in your editor', pathOf(WORKTREES.find(x => x.id === m.arg)));
+  if (act === 'wtFinder') return toast('Revealed in Finder', pathOf(WORKTREES.find(x => x.id === m.arg)));
   if (act === 'wtShell' || act === 'wtAgent' || act === 'wtRemove') {
     const w = WORKTREES.find(x => x.id === m.arg);
     if (act === 'wtRemove') return openRemove(w.id);
