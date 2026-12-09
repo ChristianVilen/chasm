@@ -7,8 +7,10 @@
 //! instead lets the text out at a rate that follows the backlog: it trails
 //! the stream by about [`LAG`], so it catches up when far behind, slows
 //! down as it nears the end of what has arrived, and rides out stalls.
-//! Each character it lets out fades in over [`FADE`], which draws a soft
-//! gradient at the edge of the text.
+//! It lets out whole words, holding back one still arriving, and each word
+//! fades in over [`FADE`], easing out, so a word is mostly there at once
+//! and the newest few settle in behind the edge. No caret follows the
+//! text while it fades.
 //!
 //! The reveal is a prefix of the item's text that every reader of the
 //! text takes, so the rows, their parse, find and the minimap agree on
@@ -34,15 +36,15 @@ const RATE_EASE: f64 = 0.06;
 /// A backlog past this, as from text that arrived while the window was
 /// hidden, is shown at once but for this much.
 const MAX_BACKLOG: usize = 1500;
-/// How long a revealed character takes to fade in.
-pub const FADE: Duration = Duration::from_millis(220);
-/// The most characters a fade spans: a fast stream fades each in for
-/// less than [`FADE`], so the soft edge stays short.
-const FADE_CHARS: usize = 40;
+/// How long a revealed word takes to fade in.
+pub const FADE: Duration = Duration::from_millis(300);
+/// The most characters that fade at once, as when a long stretch is let
+/// out in one frame.
+const MAX_FADING: usize = 1500;
 
 /// How replies stream in, by `CHASM_STREAM_REVEAL`: `off` shows deltas as
 /// they arrive, `pace` reveals text at a steady rate, and `fade`, the
-/// default, also fades new characters in.
+/// default, also fades new words in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Off,
@@ -62,6 +64,12 @@ pub fn mode() -> Mode {
         Ok("pace") => Mode::Pace,
         _ => Mode::Fade,
     })
+}
+
+/// Whether a streaming reply ends in a caret: not while its words fade
+/// in, which shows that it is being written.
+pub fn caret() -> bool {
+    mode() != Mode::Fade
 }
 
 pub struct Reveals {
@@ -151,7 +159,7 @@ impl Reveals {
         let Some(r) = self.items.get(id) else {
             return Shown { text, status };
         };
-        let end = floor_char_boundary(text, r.pos as usize);
+        let end = word_end(text, r.pos as usize, !r.ended);
         Shown {
             text: &text[..end],
             // The caret stays until the text has faded in; a note on a
@@ -213,20 +221,41 @@ impl Reveals {
             return None;
         }
         let r = self.items.get(id)?;
+        // The text drawn ends at its last word: whitespace after it shows
+        // as nothing and takes no place in the alphas.
+        let text = text.trim_end();
         let mut alphas = Vec::new();
-        for (back, (start, _)) in text.char_indices().rev().enumerate() {
-            // A character is as old as the first mark past it; the first
-            // mark is older than the fade, so what it passed shows whole.
-            let ix = r.marks.partition_point(|(pos, _)| *pos <= start as f64);
-            let Some((_, at)) = r.marks.get(ix).filter(|_| ix > 0) else {
-                break;
-            };
-            let age = (now - *at).as_secs_f64() / FADE.as_secs_f64();
-            let t = age.max(back as f64 / FADE_CHARS as f64);
-            if t >= 1. {
-                break;
+        // The word being walked back through: where it starts and its
+        // opacity, which all its characters take.
+        let mut word: Option<(usize, f32)> = None;
+        for (start, c) in text.char_indices().rev().take(MAX_FADING) {
+            if c.is_whitespace() {
+                alphas.push(word.map_or(1., |(_, a)| a));
+                continue;
             }
-            alphas.push(ease(t) as f32);
+            let alpha = match word {
+                Some((from, alpha)) if start >= from => alpha,
+                _ => {
+                    let from = text[..start].rfind(char::is_whitespace).map_or(0, |ws| {
+                        ws + text[ws..].chars().next().map_or(1, char::len_utf8)
+                    });
+                    // A word shows once the reveal passes its start; the
+                    // first mark is older than the fade, so what it passed
+                    // shows whole.
+                    let ix = r.marks.partition_point(|(pos, _)| *pos <= from as f64);
+                    let Some((_, at)) = r.marks.get(ix).filter(|_| ix > 0) else {
+                        break;
+                    };
+                    let t = (now - *at).as_secs_f64() / FADE.as_secs_f64();
+                    if t >= 1. {
+                        break;
+                    }
+                    let alpha = ease_out(t) as f32;
+                    word = Some((from, alpha));
+                    alpha
+                }
+            };
+            alphas.push(alpha);
         }
         (!alphas.is_empty()).then(|| alphas.into())
     }
@@ -246,8 +275,31 @@ pub struct Tick {
     pub active: bool,
 }
 
-fn ease(t: f64) -> f64 {
-    t * t * (3. - 2. * t)
+fn ease_out(t: f64) -> f64 {
+    1. - (1. - t).powi(3)
+}
+
+/// Where the text shown ends with `at` bytes let out: at the end of the
+/// word `at` falls inside, or, while more may come, at its start if the word
+/// may not have all arrived.
+fn word_end(text: &str, at: usize, hold_partial: bool) -> usize {
+    if at >= text.len() {
+        return text.len();
+    }
+    let at = floor_char_boundary(text, at);
+    // Nothing of the next word is out yet.
+    if at == 0 || text[..at].ends_with(char::is_whitespace) {
+        return at;
+    }
+    if let Some(ws) = text[at..].find(char::is_whitespace) {
+        return at + ws;
+    }
+    if !hold_partial {
+        return text.len();
+    }
+    text[..at].rfind(char::is_whitespace).map_or(0, |ws| {
+        ws + text[ws..].chars().next().map_or(1, char::len_utf8)
+    })
 }
 
 fn floor_char_boundary(text: &str, mut ix: usize) -> usize {
@@ -274,7 +326,7 @@ mod tests {
         let mut now = Instant::now();
         let frame = Duration::from_millis(8);
         r.observe(&id(), "", ItemStatus::Streaming, Instant::now());
-        let text = "a".repeat(300);
+        let text = "word ".repeat(60);
         assert_eq!(r.observe(&id(), &text, ItemStatus::Streaming, now).text, "");
         for _ in 0..10 {
             now += frame;
@@ -296,6 +348,38 @@ mod tests {
             (300, ItemStatus::Complete)
         );
         assert!(r.items.is_empty());
+    }
+
+    #[test]
+    fn shows_whole_words_and_holds_one_arriving() {
+        assert_eq!(word_end("one two three", 5, true), 7);
+        assert_eq!(word_end("one two thr", 9, true), 8);
+        assert_eq!(word_end("one two thr", 9, false), 11);
+        assert_eq!(word_end("one two", 3, true), 3);
+        assert_eq!(word_end("on", 1, true), 0);
+        assert_eq!(word_end("one two", 0, true), 0);
+        assert_eq!(word_end("one two", 4, true), 4);
+    }
+
+    #[test]
+    fn a_word_fades_as_one() {
+        let mut r = Reveals::new(Mode::Fade);
+        let mut now = Instant::now();
+        r.observe(&id(), "", ItemStatus::Streaming, now);
+        let text = "alpha beta gamma delta ";
+        r.observe(&id(), text, ItemStatus::Streaming, now);
+        let frame = Duration::from_millis(16);
+        for _ in 0..6 {
+            now += frame;
+            r.tick(now, frame);
+        }
+        let shown = r.shown(&id(), text, ItemStatus::Streaming).text;
+        let alphas = r.fade(&id(), shown, now).unwrap();
+        let last = shown.split_whitespace().last().unwrap().len();
+        assert!(
+            alphas[..last].windows(2).all(|w| w[0] == w[1]),
+            "{alphas:?}"
+        );
     }
 
     #[test]

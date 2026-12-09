@@ -1314,8 +1314,10 @@ impl ChatView {
         // While it streams, the caret follows the last part's last word.
         let mut caret_inline = false;
         if let Some(part) = parts.get(n) {
-            caret_inline =
-                streaming && last && chasm_markup_view::ends_in_text(parsed.block(part), part.part);
+            caret_inline = streaming
+                && last
+                && super::reveal::caret()
+                && chasm_markup_view::ends_in_text(parsed.block(part), part.part);
             // The tail may still change, so it isn't highlighted yet.
             let style = if part.tail {
                 &self.markup_plain
@@ -1335,7 +1337,7 @@ impl ChatView {
             ));
         }
         if last {
-            body = text_end(body, status, !caret_inline);
+            body = text_end(body, status, !caret_inline && super::reveal::caret());
             if let Some(actions) = self.reply_actions(item, me)
                 && status == ItemStatus::Complete
             {
