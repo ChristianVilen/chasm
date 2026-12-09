@@ -49,13 +49,17 @@ function menuHtml(m) {
     + row('clIdle', `Idle worktrees: ${S.clo.idle ? 'listed after 14 days' : 'not listed'}`, 'decided: listed') + row('clBr', `Merged branches: ${S.clo.brDef ? 'deleted' : 'kept'} by default`, 'decided: on')
     + row('clFail', `Cleanup failures: ${S.clo.fail ? 'on' : 'off'}`, 'a changed row, a failed hook');
   if (m.kind === 'proj') {
-    const p = PROJECTS.find(x => x.id === m.arg), ws = WORKTREES.filter(w => w.project === p.id);
+    const p = PROJECTS.find(x => x.id === m.arg), ws = WORKTREES.filter(w => w.project === p.id), off = S.offline;
     const nl = SESSIONS.filter(x => live(x) && !x.draft && ws.includes(wtOf(x))).length, nt = ws.reduce((n, w) => n + termsOf(w).length, 0);
-    return `<div class="mh">${esc(p.name)}</div>` + (p.prErr ? `<div class="mrow dis" title="${esc(p.prErr)}"><span class="t">No PR status</span><span class="r">gh has no access</span></div><hr>` : '') + (noGitProj(p) ? row('projShell', 'New shell window', p.path) + row('projAgent', 'New agent', p.path) : row('projShell', 'New shell window in main') + row('projAgent', 'New agent in main')) + '<hr>' + (focused() && p.id === curProj() ? row('projUnfocus', 'Show all projects', '⌃F F') : row('projFocus', 'Focus on this project', '⌃F F')) + '<hr>'
-      + (!noGitProj(p) ? row('projClean', 'Clean up worktrees…') + row('projRemoved', 'Recently removed…') + row('projRom', 'Remove worktrees when their PR merges', S.rom[p.id] ? 'on' : 'off') + '<hr>'
-        : p.home ? '<div class="mrow dis"><span class="t">Folder · no worktrees</span><span class="r">Chasm never sets up git in Home</span></div><hr>' : row('projGit', 'Set up git…', 'git init, an empty first commit') + '<hr>')
-      + (multi() && !p.temp && !p.home ? Object.keys(PROFILES).filter(k => k !== p.profile).map(k => { const t = `Move to ${esc(PROFILES[k].label)}`, nb = SESSIONS.filter(x => live(x) && (busy(x) || x.state === 'approval') && ws.includes(wtOf(x))).length;
-        return nb ? dis(t, `wait for its ${nb} working agent${nb === 1 ? '' : 's'}`) : nt ? dis(t, 'close its terminals first') : `<button class="mrow" data-mact="projMove" data-v="${k}"><span class="t">${t}</span><span class="r">its next agents use ${esc(PROFILES[k].label)}'s accounts</span></button>`; }).join('') + '<hr>' : '')
+    const it = (a, t, r = '') => off ? dis(t, "chasmd isn't available") : row(a, t, r), cl = closingOf(p), what = closeSummary(cl);
+    return `<div class="mh">${esc(p.name)}</div>` + (p.prErr ? `<div class="mrow dis" title="${esc(p.prErr)}"><span class="t">No PR status</span><span class="r">gh has no access</span></div><hr>` : '') + (noGitProj(p) ? it('projAgent', 'New agent', p.path) + it('projShell', 'New shell', p.path) : it('projAgent', 'New agent') + it('projShell', 'New shell'))
+      + (!noGitProj(p) ? row('projClean', 'Clean up worktrees…') + row('projRemoved', 'Recently removed…') + row('projRom', 'Remove worktrees when their PR merges', S.rom[p.id] ? 'on' : 'off')
+        : p.home ? '<hr><div class="mrow dis"><span class="t">Folder · no worktrees</span><span class="r">Chasm never sets up git in Home</span></div>' : '<hr>' + row('projGit', 'Set up git…', 'git init, an empty first commit'))
+      + '<hr>' + (focused() && curProj() === p.id ? row('projUnfocus', 'Show all projects', '⌃F F') : row('projFocus', 'Focus on this project', '⌃F F'))
+      + (multi() && !p.temp && !p.home ? '<hr>' + Object.keys(PROFILES).filter(k => k !== p.profile).map(k => { const t = `Move to ${esc(PROFILES[k].label)}`, nb = SESSIONS.filter(x => live(x) && (busy(x) || x.state === 'approval') && ws.includes(wtOf(x))).length;
+        return off ? dis(t, "chasmd isn't available") : nb ? dis(t, `wait for its ${nb} working agent${nb === 1 ? '' : 's'}`) : nt ? dis(t, 'close its terminals first') : `<button class="mrow" data-mact="projMove" data-v="${k}"><span class="t">${t}</span><span class="r">its next agents use ${esc(PROFILES[k].label)}'s accounts</span></button>`; }).join('') : '')
+      + '<hr>' + (off ? dis('Close project', "chasmd isn't available") : what ? row('projClose', 'Close project', what) : dis('Close project', 'nothing to close'))
+      // a prototype extra: taking the project out of chasm altogether
       + (nl ? dis('Remove project…', `settle its ${nl} agent${nl === 1 ? '' : 's'} first`) : nt ? dis('Remove project…', 'close its terminals first') : row('projRemove', 'Remove project', 'from chasm, not from disk'));
   }
   if (m.kind === 'proc') {
@@ -74,9 +78,9 @@ function menuHtml(m) {
   }
   if (m.kind === 'wt') {
     const w = WORKTREES.find(x => x.id === m.arg);
-    return `<div class="mh">${esc(noGit(w) ? projOf(w).path : w.name)}</div>` + row('wtEditor', noGit(w) ? 'Open folder in editor' : 'Open in editor', '⌘O') + row('wtFinder', 'Reveal in Finder') + '<hr>' + row('wtShell', 'New shell window here', '⌃F c') + row('wtAgent', 'New agent here', '⌃F a') + '<hr>' + row('wtProcs', 'Processes…', jobsIn(w).length ? fmtMem(tot(jobsIn(w), 'mb')) : 'nothing running') + '<hr>'
+    return `<div class="mh mono">${esc(pathOf(w))}</div>` + row('wtEditor', 'Open in editor') + row('wtFinder', 'Reveal in Finder') + row('wtProcs', 'Processes…', jobsIn(w).length ? fmtMem(tot(jobsIn(w), 'mb')) : '') + '<hr>'
       + (S.intent[w.id]?.st === 'waiting' ? dis('Merged, waiting', esc(S.intent[w.id].hold || 'checking')) : armed(w) ? dis(`Removed when PR #${w.pr.n} merges`, 'remove on merge') : '')
-      + (w.main ? dis('Remove worktree…', 'main worktree') : row('wtRemove', 'Remove worktree…'));
+      + (w.main ? dis('Remove worktree…', 'main') : row('wtRemove', 'Remove worktree…'));
   }
   if (m.kind === 'hbeats') return hbPopHtml(s);
   if (m.kind === 'subs') { const c = current(); return '<div class="mh">Subagents in this turn</div>' + turnOfIdx(c, S.sub.i).filter(i => c.msgs[i].sub).map(i => `<button class="mrow" data-mact="sub" data-v="${i}"><span class="tic">${mi(MI.cdone, 13)}</span><span class="t">${esc(c.msgs[i].sub.title)}</span><span class="r">${fmtMs(c.msgs[i].ms)}</span></button>`).join(''); }
@@ -157,6 +161,7 @@ function menuAct(act, v) {
   if (act === 'projFocus' || act === 'projUnfocus') { closeMenu(); return setFocus(act === 'projFocus', m.arg); }
   if (act === 'projShell' || act === 'projAgent') { const w = WORKTREES.find(x => x.project === m.arg && x.main); if (act === 'projShell') return openTerm(w); select('wt:' + w.id); return newAgent(); }
   if (act === 'projRemove') return removeProject(PROJECTS.find(x => x.id === m.arg));
+  if (act === 'projClose') return closeProject(PROJECTS.find(x => x.id === m.arg));
   if (act === 'projMove') return moveProject(PROJECTS.find(x => x.id === m.arg), v);
   if (act === 'projClean') return openClean(m.arg);
   if (act === 'projGit') return npSetUpGit(PROJECTS.find(x => x.id === m.arg));

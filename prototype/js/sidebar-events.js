@@ -1,9 +1,12 @@
 // ports and runaway chips act before the line they sit on: a port opens in the browser, a chip opens its process's menu
 document.addEventListener('click', e => {
-  const c = e.target.closest('[data-port],[data-proc],[data-procmenu],[data-row],[data-res]'); if (!c) return;
+  const c = e.target.closest('[data-port],[data-proc],[data-procmenu],[data-row],[data-res],[data-wtnew],[data-wtmore]'); if (!c) return;
   e.stopPropagation(); e.preventDefault(); hidePeek(); if (S.menu) closeMenu();
   const d = c.dataset, r = c.getBoundingClientRect();
   if (d.res !== undefined) return S.procs ? closeProcs() : openProcs();
+  // a worktree header's hover strip: a new shell there, and the menu to open it elsewhere
+  if (d.wtnew) return openTerm(WORKTREES.find(x => x.id === d.wtnew));
+  if (d.wtmore) return openMenu('wt', d.wtmore, null, r.left, r.bottom + 4);
   if (d.port) return toast(`Opened http://localhost:${d.port}`, 'in the default browser');
   if (d.row) return openMenu('row', d.row, null, r.left, r.bottom + 4);
   openMenu('proc', d.proc || d.procmenu, null, r.left, r.bottom + 4, d.pid ? { pid: +d.pid } : {});

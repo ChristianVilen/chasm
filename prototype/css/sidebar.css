@@ -111,6 +111,11 @@
 .wtc.on { background: color-mix(in srgb, var(--text) 3%, transparent); border-color: var(--border); }
 .wth { display: flex; align-items: center; gap: 7px; height: 24px; padding: 0 8px 0 7px; border-radius: 6px; cursor: pointer; color: var(--muted); }
 .wth:hover .wname { color: var(--text); }
+/* the hover strip over the header's right end: New shell here, Open in… */
+.wth { position: relative; }
+.wth .wacts { display: none; position: absolute; top: 2px; right: 4px; gap: 1px; }
+.wth:hover .wacts { display: flex; }
+.wth:hover { padding-right: 52px; }
 .wth .wic { flex: none; display: flex; color: var(--faint); }
 .wic.open { color: var(--run); } .wic.draft { color: var(--draft); } .wic.merged { color: var(--merged); } .wic.bad { color: var(--fail); }
 .wth .wname { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11.5px var(--mono); color: var(--text2); }

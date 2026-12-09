@@ -294,6 +294,32 @@ function moveProject(p, k) {
   setProfile(k); S.proj[k] = p.id; S.fopen[p.id] = true; render();
   toast(`Moved ${p.name} to ${PROFILES[k].label}`, ss.length ? `Its ${ss.length} earlier session${ss.length === 1 ? '' : 's'} stay in ${PROFILES[from].label}, which they ran under` : `Its next agents and shells use ${PROFILES[k].label}'s accounts`);
 }
+// Closing a project settles its agents that can be settled and closes its windows and terminals. Agents working or
+// waiting on you are kept, with the windows showing them, so nothing that needs you is lost.
+function closingOf(p) {
+  const ws = WORKTREES.filter(w => w.project === p.id && !w.deleted), ag = SESSIONS.filter(x => live(x) && !x.draft && ws.includes(wtOf(x)));
+  const working = ag.filter(x => busy(x) || x.setup), waiting = ag.filter(x => !working.includes(x) && needsYou(x) && x.state !== 'done');
+  const kept = [...working, ...waiting], settle = ag.filter(x => !kept.includes(x));
+  const wins = ws.flatMap(w => fitChat(w).list.filter(L => !chatLeaves(L.root).some(n => kept.some(x => x.id === n.sid))).map(L => [w, L]));
+  const terms = wins.reduce((n, [, L]) => n + leavesOf(L.root).filter(id => TERMS[id]).length, 0);
+  return { ws, settle, wins, terms, working: working.length, waiting: waiting.length };
+}
+function closeSummary(c) {
+  const n = (k, one) => k ? `${k} ${one}${k === 1 ? '' : 's'}` : '';
+  return [n(c.settle.length, 'agent'), n(c.terms, 'terminal')].filter(Boolean).join(', ');
+}
+function closeProject(p) {
+  const c = closingOf(p);
+  c.settle.forEach(x => { x.state = 'closed'; x.done = false; x.snooze = null; x.settled = Date.now(); x.bg = null; });
+  for (const [w, L] of c.wins) {
+    const W = winsOf(w); leavesOf(L.root).forEach(id => delete TERMS[id]);
+    W.list.splice(W.list.indexOf(L), 1); W.cur = Math.min(W.cur, Math.max(0, W.list.length - 1));
+  }
+  const a = k => k === 1 ? '1 agent' : `${k} agents`;
+  if (c.working || c.waiting) toast(`${p.name}: kept ${c.working && c.waiting ? `${a(c.working)} working and ${c.waiting} waiting on you` : c.working ? `${a(c.working)} working` : `${a(c.waiting)} waiting on you`}`, '');
+  const cur = current(); if (cur && !live(cur)) S.sel[S.profile] = null;
+  pruneTemp(); render();
+}
 function removeProject(p) {
   const k = p.profile; p.profile = null;
   if (S.proj[k] === p.id) S.proj[k] = (PROJECTS.find(x => x.id === S.prevProj && x.profile === k) || PROJECTS.find(x => x.profile === k)).id;

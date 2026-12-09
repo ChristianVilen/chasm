@@ -200,7 +200,7 @@ function wtCard(w, ls) {
   for (const s of mine) if (chatWin(W, s.id) < 0) lines.push(agentLine(s, W, -1));
   lines.push(...jobsIn(w).filter(j => j.role === 'stray').map(strayLine));
   const pr = w.pr, ic = pr ? `<span class="wic ${pr.state === 'merged' ? 'merged' : pr.checks === 'fail' ? 'bad' : pr.state}">${mi(MI.pr, 13)}</span>` : `<span class="wic">${mi(noGit(w) ? MI.folder : MI.branch, 13)}</span>`;
-  return `<div class="wtc ${here ? 'on' : ''} ${lines.length ? '' : 'quiet'}"><div class="wth" data-gowin="${w.id}:" data-wtm="${w.id}">${ic}<span class="wname">${esc(noGit(w) ? projOf(w).path : w.name)}</span>${prBadge(w)}${wtTag(w)}${diffStat(w)}</div>${lines.join('')}</div>`;
+  return `<div class="wtc ${here ? 'on' : ''} ${lines.length ? '' : 'quiet'}"><div class="wth" data-gowin="${w.id}:" data-wtm="${w.id}">${ic}<span class="wname">${esc(noGit(w) ? projOf(w).path : w.name)}</span>${prBadge(w)}${wtTag(w)}${diffStat(w)}<span class="wacts">${S.offline ? '' : `<button class="ib" data-wtnew="${w.id}" title="New shell here">${mi(MI.plus, 12)}</button>`}<button class="ib" data-wtmore="${w.id}" title="Open in…">${mi(MI.more, 12)}</button></span></div>${lines.join('')}</div>`;
 }
 // a worktree has lines when it has a window, or a live agent shown in the sidebar
 const hasLines = (w, ls) => ls.some(s => s.wt === w.id) || STRAY.some(p => p.wt === w.id) || fitChat(w).list.some(L => !chatLeaves(L.root).length || chatLeaves(L.root).some(n => ls.some(s => s.id === n.sid)));
