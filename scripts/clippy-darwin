@@ -6,9 +6,39 @@
 # type-checks only: the C code of -sys crates goes through
 # scripts/darwin-cc, which needs clang and llvm-ar but no macOS SDK. Its own
 # target directory keeps it from waiting on scripts/clippy's.
+#
+# GPUI's Metal shaders compile only on a macOS host, so gpui_apple's build
+# script leaves no shaders.metallib for the renderer's include_bytes!. When
+# a run fails on just that, an empty one goes where the error says and the
+# run starts again: clippy never links the renderer. The output of that
+# first run is dropped, so its output is held until it ends.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+target_dir=$root/target/clippy-darwin
 export CC_aarch64_apple_darwin="$root/scripts/darwin-cc"
 export AR_aarch64_apple_darwin=llvm-ar
-exec "$root/scripts/clippy" --target aarch64-apple-darwin \
-  --target-dir "$root/target/clippy-darwin" "$@"
+clippy=("$root/scripts/clippy" --target aarch64-apple-darwin --target-dir "$target_dir" "$@")
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+status=0
+"${clippy[@]}" >"$tmp/out" 2>"$tmp/err" || status=$?
+missing=$(grep -ohE "couldn't read .[^\`\"]*/shaders\\.metallib" "$tmp/out" "$tmp/err" |
+  sed -E 's/^couldn.t read .//' | sort -u || true)
+if ((status == 0)) || [[ -z $missing ]]; then
+  cat "$tmp/out"
+  cat "$tmp/err" >&2
+  exit "$status"
+fi
+while IFS= read -r path; do
+  [[ $path == "$target_dir"/*/build/gpui_apple-*/out/shaders.metallib ]] || {
+    cat "$tmp/out"
+    cat "$tmp/err" >&2
+    echo "clippy-darwin: not placing a metallib outside $target_dir: $path" >&2
+    exit "$status"
+  }
+  : >"$path"
+done <<<"$missing"
+rm -rf "$tmp"
+trap - EXIT
+exec "${clippy[@]}"

@@ -2552,7 +2552,8 @@ mod tests {
         view.update(cx, |view, cx| {
             view.query.update(cx, |q, cx| q.set_text("yak", cx))
         });
-        cx.simulate_keystrokes("cmd-right cmd-backspace");
+        cx.simulate_keystrokes(chasm_editor::by_platform!("cmd-right", "end"));
+        cx.simulate_keystrokes("cmd-backspace");
         assert_eq!(asked.borrow().len(), 1);
         view.read_with(cx, |view, cx| assert_eq!(view.query.read(cx).text(), ""));
 

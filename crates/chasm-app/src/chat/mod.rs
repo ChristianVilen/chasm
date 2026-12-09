@@ -2684,7 +2684,7 @@ pub(crate) mod tests {
         assert_eq!(menu(&chat, cx), ["[Explore]"]);
         cx.simulate_keystrokes("tab");
         assert_eq!(text(&chat, cx), "@agent-Explore ");
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
         assert_eq!(text(&chat, cx), "/exp", "choosing wasn't one undo step");
     }
 
@@ -3001,7 +3001,7 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("up");
         assert_eq!(text(&chat, cx), "/commit");
         // Editing it ends the walk, and the menu answers it again.
-        cx.simulate_keystrokes("cmd-right");
+        cx.simulate_keystrokes(chasm_editor::by_platform!("cmd-right", "end"));
         cx.simulate_keystrokes("backspace");
         assert_eq!(text(&chat, cx), "/commi");
         chat.read_with(cx, |chat, _| assert!(!chat.recall.walking()));

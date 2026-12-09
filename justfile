@@ -30,9 +30,10 @@ check-fast-readonly:
     @checkle run fast-readonly
 
 # Run clippy and tests on chasm-app, chasm-editor, chasm-markup-view,
-# chasm-terminal-view and chasm-ui (builds gpui)
+# chasm-terminal-view and chasm-ui (builds gpui), on the Linux machine when it
+# can take them, like `check`
 check-app:
-    @checkle run app
+    @scripts/check-route app
 
 # Run clippy and fail on any warnings
 clippy:

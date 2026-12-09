@@ -69,6 +69,11 @@ name = "clippy-app"
 mode = "cargo"
 command = ["scripts/clippy", "--message-format=json", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
+[[check]]
+name = "clippy-darwin-app"
+mode = "cargo"
+command = ["scripts/clippy-darwin", "--message-format=json", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+
 # The cheap read-only checks every gate runs first.
 [[group]]
 name = "readonly"
@@ -104,3 +109,9 @@ checks = ["format-check", "readonly"]
 [[group]]
 name = "app"
 checks = ["clippy-app", "test-app"]
+
+# `app` as scripts/check-route runs it on a Linux machine, linting for the
+# macOS target too, where the AppKit code builds.
+[[group]]
+name = "remote-app"
+checks = ["clippy-app", "clippy-darwin-app", "test-app"]

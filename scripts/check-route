@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Usage: scripts/check-route check|check-all|check-pkg [PACKAGE]...
+# Usage: scripts/check-route check|check-all|app|check-pkg [PACKAGE]...
 #        scripts/check-route nextest [NEXTEST_ARG]...
 #        scripts/check-route setup
 #
-# Runs `just check`, `check-all`, `check-pkg` or scripts/nextest on the
-# Linux machine that
+# Runs `just check`, `check-all`, `check-app`, `check-pkg` or
+# scripts/nextest on the Linux machine that
 # CHASM_REMOTE_HOST names (an ssh host), or else here. With CHASM_REMOTE_HOST
 # unset, the machine is the ssh config's `chasm-remote` host, if it has one.
 # With no machine named, or CHASM_REMOTE=0, the check runs here as it is.
 # CHASM_REMOTE=1 fails instead of running here.
 #
 # The machine runs the check on a mirror of this checkout at the same path,
-# kept by rsync, so paths in its output are this checkout's. There, `check`
-# and `check-all` also lint for the macOS target (scripts/clippy-darwin).
+# kept by rsync, so paths in its output are this checkout's. There, `check`,
+# `check-all` and `app` also lint for the macOS target
+# (scripts/clippy-darwin).
 # Packages changed since main are worked out here, since the mirror has no
 # git history.
 #
@@ -44,10 +45,9 @@
 # A check that fails there is reported as it is, never run again here, and
 # its logs in target/check-logs are copied back.
 #
-# GPUI crates, outside the workspace's default members, are built and
-# tested only here. So is a scripts/nextest run started outside the
-# checkout's root, whose relative paths mean something else there, and one
-# that finds no tests there, as for macOS-only ones; that runs again here.
+# A scripts/nextest run started outside the checkout's root, whose relative
+# paths mean something else there, runs here. So does one that finds no
+# tests there, as for macOS-only ones: it runs again here.
 # A routed nextest run takes RUST_LOG, RUST_BACKTRACE and NEXTEST_* along.
 #
 # What runs here runs with CHASM_REMOTE=0, so the scripts/nextest it starts
@@ -73,19 +73,8 @@ if [[ -z ${CHASM_REMOTE_WAKE_RELAY+set} ]] &&
   CHASM_REMOTE_WAKE_RELAY="wake-relay"
 fi
 
-# Why a command naming these packages runs here: GPUI crates aren't
-# default members, and the machine doesn't build them.
+# Why the command runs here rather than on the machine.
 local_only=
-only_here() {
-  local default_members package
-  default_members=$(grep '^default-members' Cargo.toml)
-  for package; do
-    if [[ $default_members != *"\"crates/$package\""* ]]; then
-      local_only="$package is built only here"
-      return
-    fi
-  done
-}
 
 kind=${1-}
 shift || true
@@ -94,6 +83,10 @@ case $kind in
     here=(checkle run "$kind")
     there=(checkle run "remote-$kind")
     ;;
+  app)
+    here=(checkle run app)
+    there=(checkle run remote-app)
+    ;;
   check-pkg)
     (($#)) || {
       echo "usage: scripts/check-route check-pkg PACKAGE..." >&2
@@ -101,23 +94,12 @@ case $kind in
     }
     here=(scripts/check-pkg "$@")
     there=(scripts/check-pkg "$@")
-    only_here "$@"
     ;;
   nextest)
     here=("$root/scripts/nextest" "$@")
     there=(scripts/nextest "$@")
     here_dir=$started_in
     [[ $started_in == "$root" ]] || local_only="started outside the checkout's root"
-    args=("$@") packages=()
-    for ((i = 0; i < $#; i++)); do
-      case ${args[i]} in
-        -p | --package) packages+=("${args[i + 1]-}") ;;
-        --package=*) packages+=("${args[i]#*=}") ;;
-        -p?*) packages+=("${args[i]#-p}") ;;
-        --workspace | --all) local_only="the whole workspace's tests include GPUI crates" ;;
-      esac
-    done
-    ((${#packages[@]} == 0)) || only_here "${packages[@]}"
     ;;
   setup)
     [[ -n ${CHASM_REMOTE_HOST-} ]] || {
@@ -128,7 +110,7 @@ case $kind in
     here=(false)
     ;;
   *)
-    echo "usage: scripts/check-route check|check-all|check-pkg [PACKAGE]...|nextest [ARG]...|setup" >&2
+    echo "usage: scripts/check-route check|check-all|app|check-pkg [PACKAGE]...|nextest [ARG]...|setup" >&2
     exit 2
     ;;
 esac
@@ -349,7 +331,7 @@ case $status in
   4) [[ $kind != nextest ]] || run_here "no tests ran on $host" ;;
 esac
 # checkle's logs, read after a failure, come back to where they are read.
-if [[ $kind == check || $kind == check-all ]]; then
+if [[ $kind == check || $kind == check-all || $kind == app ]]; then
   mkdir -p target/check-logs
   rsync -a -e "$ssh_command" "$host:$root/target/check-logs/" target/check-logs/ 8>&- ||
     say "cannot copy the check logs from $host"

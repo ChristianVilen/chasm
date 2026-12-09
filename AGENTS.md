@@ -39,9 +39,12 @@ explicitly asked:
   `cargo test`, `cargo nextest` and `cargo clippy`; `cargo test --doc` is
   allowed.
 - Checks may run on a Linux machine; the first line says where
-  (`CHASM_REMOTE=0` keeps them here). A failure there is real: fix Linux-only
-  failures too, gating macOS-only code and tests with
-  `cfg(target_os = "macos")`.
+  (`CHASM_REMOTE=0` keeps them here). `just check-app`, `check-pkg` and
+  `scripts/nextest` of GPUI crates go there too. A failure there is real: fix
+  Linux-only failures too, gating macOS-only code and tests with
+  `cfg(target_os = "macos")`. GPUI tests run on gpui's headless test
+  platform; press editor keys through `chasm_editor::secondary!` or
+  `by_platform!`, since the editor's Linux keymap is Ctrl-based.
 - After changing scripts or hooks, run `just shellcheck`.
 - Skip tests for trivial edits with no logic change. Don't rerun after commit,
   rebase or merge unless relevant code changed; after a failure, read the log

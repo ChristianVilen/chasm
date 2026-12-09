@@ -278,22 +278,20 @@ route "it takes the logging settings along" ok 0 \
   RUST_LOG=debug -- nextest -p chasm-core
 route "one finding no tests there runs here" notests 0 "$nextest_there --test mac_only
 here: nextest --test mac_only (CHASM_REMOTE=0, in $repo)" -- nextest --test mac_only
-route "a GPUI crate's tests run here" ok 0 \
-  "here: nextest -p chasm-core -p chasm-app (CHASM_REMOTE=0, in $repo)" -- nextest -p chasm-core -p chasm-app
-route "--package=NAME counts" ok 0 \
-  "here: nextest --package=chasm-app (CHASM_REMOTE=0, in $repo)" -- nextest --package=chasm-app
-route "the whole workspace's run here" ok 0 \
-  "here: nextest --workspace (CHASM_REMOTE=0, in $repo)" -- nextest --workspace
+route "a GPUI crate's tests are routed" ok 0 \
+  "$nextest_there -p chasm-core -p chasm-app" -- nextest -p chasm-core -p chasm-app
+route "the whole workspace's are routed" ok 0 "$nextest_there --workspace" -- nextest --workspace
 mkdir -p "$repo/crates"
 route "one started outside the root runs here, where it started" ok 0 \
   "here: nextest -p chasm-core (CHASM_REMOTE=0, in $repo/crates)" IN="$repo/crates" -- nextest -p chasm-core
 route "CHASM_REMOTE=0 keeps it here" ok 0 \
   "here: nextest -p chasm-core (CHASM_REMOTE=0, in $repo)" CHASM_REMOTE=0 -- nextest -p chasm-core
-route "check-pkg of a GPUI crate runs here" ok 0 "here: check-pkg chasm-app" -- check-pkg chasm-app
-grep -q "chasm-app is built only here; running here" "$work/out" || {
-  echo "FAIL check-pkg of a GPUI crate says why"
-  fails=$((fails + 1))
-}
+route "check-pkg of a GPUI crate is routed" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run scripts/check-pkg chasm-app" \
+  -- check-pkg chasm-app
+route "check-app is routed" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run checkle run remote-app" -- app
+route "check-app runs here without a host" ok 0 "here: checkle run app" CHASM_REMOTE_HOST= -- app
 
 # A check of the checkout already routed: this one runs here.
 mkdir -p "$work/state"
