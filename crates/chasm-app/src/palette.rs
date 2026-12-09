@@ -2,12 +2,13 @@
 //! one by name. It opens with `command-palette`, on ⇧⌘P and on `:` after the
 //! prefix.
 //!
-//! Commands are named as the config file names them, so what a row says is
-//! what to write under `keys`. A command that can't run where the window
-//! is stays listed, dimmed, with the reason in place of its keys. The
-//! last [`RECENT`] commands run from here come first while nothing is
-//! typed; a command run by its key doesn't count, being one the user
-//! already knows.
+//! A command's name in the config file finds it as its title does, and
+//! hovering its keys shows that name, the one to write under `keys`, with
+//! the lines of the file that set its keys. A command that can't run where
+//! the window is stays listed, dimmed, with the reason in place of its
+//! keys. The last [`RECENT`] commands run from here come first while
+//! nothing is typed; a command run by its key doesn't count, being one the
+//! user already knows.
 //!
 //! "Open port…" lists the ports Chasm's processes and the others in its
 //! worktrees listen on instead, to open or copy one; "Stop process…" lists
@@ -888,16 +889,8 @@ impl Palette {
         self.scroll.scroll_to_item(self.selected);
     }
 
-    /// The highlighted item.
-    fn current(&self) -> Option<&Item> {
-        match self.lines.get(self.selected)? {
-            Line::Item { item, .. } => self.items.get(*item),
-            Line::Header(_) => None,
-        }
-    }
-
     /// Moves to the next or previous item, wrapping, over a disabled one
-    /// as over any other: its keys and reason are read under the list.
+    /// as over any other: its row says why it can't run.
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         if let Some((_, listed)) = &self.listing {
             if !listed.is_empty() {
@@ -1016,8 +1009,6 @@ impl Palette {
             );
         let end = match &item.blocked {
             Some(why) => div()
-                .flex_none()
-                .max_w(gpui::relative(0.52))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .ty(style::ty::CAPTION)
@@ -1035,6 +1026,14 @@ impl Palette {
                 .gap(style::r(8.))
                 .children(item.keys.iter().take(2).map(|k| self.cap(k))),
         };
+        let tip = key_tip(item, &self.prefix, &self.file);
+        let end = div()
+            .id(("palette-keys", at))
+            .flex_none()
+            .max_w(gpui::relative(0.52))
+            .overflow_hidden()
+            .child(end)
+            .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx));
         div()
             .id(("palette-row", at))
             .flex_none()
@@ -1224,89 +1223,32 @@ impl Palette {
         };
         div().child(SharedString::from(text))
     }
+}
 
-    /// The line under the list: the chosen command's config name, why it
-    /// can't run if so, and every key with where the file set it.
-    fn details(&self) -> gpui::Div {
-        let Some(item) = self.current() else {
-            return div();
-        };
-        let file = self.file.clone();
-        let at = |line: u32| format!("{file}:{line}");
-        let mut notes: Vec<gpui::AnyElement> = Vec::new();
-        for bound in &item.keys {
-            let note = div()
-                .flex()
-                .items_center()
-                .gap(style::r(5.))
-                .child(self.cap(bound))
-                .children(
-                    bound
-                        .line
-                        .map(|line| SharedString::from(format!("set at {}", at(line)))),
-                );
-            notes.push(note.into_any_element());
-        }
-        for lost in &item.lost {
-            let key = format!(
-                "{}{}",
-                if lost.direct {
-                    String::new()
-                } else {
-                    format!("{} ", self.prefix)
-                },
-                display_key(&lost.key)
-            );
-            let what = match &lost.now {
-                None => format!("unbound at {}", at(lost.line)),
-                Some(now) => format!("runs {now} at {}", at(lost.line)),
-            };
-            notes.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(style::r(5.))
-                    .child(
-                        div()
-                            .line_through()
-                            .text_color(style::faint())
-                            .child(SharedString::from(key)),
-                    )
-                    .child(SharedString::from(what))
-                    .into_any_element(),
-            );
-        }
-        let source = if item.keys.is_empty() {
-            div().child("No key; bind one under keys in config.yaml")
-        } else {
-            div()
-                .flex()
-                .items_center()
-                .gap(style::r(10.))
-                .children(notes)
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(style::r(10.))
-            .min_w_0()
-            .child(
-                div()
-                    .flex_none()
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(style::text2())
-                    .child(SharedString::from(item.name.clone())),
-            )
-            .children(item.blocked.clone().map(|why| {
-                div()
-                    .flex_none()
-                    .child(match why.ends_with(['.', '?', '!']) {
-                        true => why,
-                        false => SharedString::from(format!("{why}.")),
-                    })
-            }))
-            .child(source.min_w_0().overflow_hidden().whitespace_nowrap())
+/// What hovering a command's keys says: its name under `keys` in the
+/// config file `file`, every key that runs it, and the built-in keys the
+/// file took from it, with the lines that did.
+fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
+    let key = |key: &str, direct: bool| match direct {
+        true => display_key(key),
+        false => format!("{prefix} {}", display_key(key)),
+    };
+    let mut lines = vec![format!("{} under keys in {file}", item.name)];
+    for bound in &item.keys {
+        let shown = key(&bound.key, bound.direct);
+        lines.push(match bound.line {
+            Some(line) => format!("{shown}, set at {file}:{line}"),
+            None => shown,
+        });
     }
+    for lost in &item.lost {
+        let shown = key(&lost.key, lost.direct);
+        lines.push(match &lost.now {
+            None => format!("{shown} unbound at {file}:{}", lost.line),
+            Some(now) => format!("{shown} runs {now} at {file}:{}", lost.line),
+        });
+    }
+    lines.join("\n")
 }
 
 /// A key's cap, outlined in the accent when the config file set it.
@@ -1487,22 +1429,20 @@ impl Render for Palette {
                             })
                             .children(rows),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_h(style::r(30.))
-                            .px(style::r(16.))
-                            .py(style::r(6.))
-                            .border_t_1()
-                            .border_color(style::border())
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::muted())
-                            .child(if list.is_some() {
-                                self.listed_details()
-                            } else {
-                                self.details()
-                            }),
-                    )
+                    .when(list.is_some(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .min_h(style::r(30.))
+                                .px(style::r(16.))
+                                .py(style::r(6.))
+                                .border_t_1()
+                                .border_color(style::border())
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::muted())
+                                .child(self.listed_details()),
+                        )
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -1665,6 +1605,24 @@ mod tests {
         );
         assert_eq!(get("popup files").keys[0].key, "g");
         assert_eq!(get("popup files").keys[0].line, Some(6));
+        // Hovering the keys says the name and where the file set them.
+        let tip = |name: &str| key_tip(get(name), "^F", "config.yaml");
+        let (y, w) = (display_key("y"), display_key("w"));
+        assert_eq!(
+            tip("choose-window"),
+            format!(
+                "choose-window under keys in config.yaml\n^F {y}, set at config.yaml:4\n\
+                 ^F {w} unbound at config.yaml:5"
+            )
+        );
+        assert!(
+            tip("split-right").ends_with(&format!(
+                "\n{} runs toggle-zoom at config.yaml:9",
+                display_key("cmd-d")
+            )),
+            "{}",
+            tip("split-right")
+        );
     }
 
     #[test]
