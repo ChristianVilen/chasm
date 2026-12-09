@@ -174,13 +174,12 @@ function todoHtml(s, m, i) {
   const line = ([t, st]) => `<div class="tu ${stc(st)}">${mi(st === 'done' ? MI.check : st === 'now' ? MI.dot : MI.circ, 12)}<span>${esc(t)}</span>${prev && !pm.has(t) ? '<span class="tag">new</span>' : ''}</div>`;
   return `<div class="todo"><div class="th"><span>${prev ? 'Tasks' : 'Planned tasks'}</span><span class="cnt${done === n ? ' all' : ''}">${done}/${n}</span></div>${rows.length ? rows.map(line).join('') : '<div class="tu pend"><span>No changes</span></div>'}</div>`;
 }
-const REWIND = `<div class="rwd"><div class="t">Rewind to before this message?</div><div class="d">This message and everything after it leave the conversation, and the prompt goes back to the composer. Files on disk are kept.</div><div class="btns"><button class="btn quiet" data-act="rewindNo">Cancel<kbd>esc</kbd></button><button class="btn pri" data-act="rewindOk">Rewind<kbd>↵</kbd></button></div></div>`;
 function userHtml(s, m, i, canRewind) {
   if (m.src) return chasmPromptHtml(s, m, i);
   const n = m.user.split('\n').length, long = n > 8 || m.user.length > 600, key = 'u:' + s.id + ':' + i;
   const ut = userText(s, m.user), body = !long ? ut : S.open[key] ? `${ut}<button class="umore" data-copen="${key}">Show less</button>` : `<div class="ufade">${ut}</div><button class="umore" data-copen="${key}">Show more · ${n} lines</button>`;
   const steer = m.steer ? `<span class="ulab steer">${mi(MI.steer, 11)}Steer${m.read ? '' : '<span class="w">· waiting to be read</span>'}</span>` : '';
-  return `<div class="uwrap" data-mi="${i}">${steer}<div class="user">${body}</div>${m.paste ? `<span class="pchip">${mi(MI.paste, 12)}Pasted text<span class="s">${m.paste.lines.toLocaleString('en')} lines · ${m.paste.kb} KB</span></span>` : ''}${m.held ? '<span class="ulab held">Sends when the worktree is ready</span>' : ''}${canRewind ? `<div class="uacts"><button data-act="rewind" data-i="${i}" title="Rewind to before this message">${mi(MI.pencil, 11)}Edit from here</button></div>` : ''}</div>${S.rewind && S.rewind.sid === s.id && S.rewind.i === i ? REWIND : ''}`;
+  return `<div class="uwrap" data-mi="${i}">${steer}<div class="user">${body}</div>${m.paste ? `<span class="pchip">${mi(MI.paste, 12)}Pasted text<span class="s">${m.paste.lines.toLocaleString('en')} lines · ${m.paste.kb} KB</span></span>` : ''}${m.held ? '<span class="ulab held">Sends when the worktree is ready</span>' : ''}${canRewind ? `<div class="uacts"><button data-act="rewind" data-i="${i}" title="Go back to before this prompt and edit it, optionally restoring the files">${mi(MI.pencil, 11)}Edit from here</button></div>` : ''}</div>`;
 }
 function msgHtml(s, m, i, canRewind) {
   const last = i === s.msgs.length - 1;
@@ -215,6 +214,7 @@ function msgHtml(s, m, i, canRewind) {
   // a request chasm doesn't serve is refused on the spot, so the agent never waits on it
   if (m.unsup) return `<div class="unsup">${mi(MI.info, 12)}<span>${esc(m.unsup.what)}</span><code>${esc(m.unsup.method)}</code><span class="sp"></span><span class="w" title="chasm answers requests it doesn't serve with an error, and the agent carries on">Refused automatically</span></div>`;
   if (m.raw) return `<div class="raw"><div class="rh">${mi(MI.code)}Unrecognized event <code>${m.raw}</code><span class="sp"></span><span class="link" data-act="tui">Resume in CLI</span></div><pre class="mono">${esc(m.json)}</pre></div>`;
+  if (m.rewound) return `<div class="note rwn">${mi(MI.undo, 12)}<span>${esc(m.note)}</span>${last && !wtOf(s).deleted ? '<button class="link" data-act="undoRewind">Undo</button>' : ''}</div>`;
   if (m.note) return `<div class="note" ${m.tip ? `title="${esc(m.tip)}"` : ''}>${esc(m.note)}</div>`;
   return '';
 }

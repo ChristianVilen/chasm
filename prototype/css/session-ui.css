@@ -93,6 +93,9 @@
 /* remove worktree */
 .rmd .d { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 .rmd h2 .mono { font-size: 13px; }
+.rmd .d.faint { color: var(--faint); }
+.rwq { padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); color: var(--text2); font-size: 12.5px; line-height: 1.5; }
+.loss .k.d { color: var(--fail); }
 .apopts { display: flex; gap: 8px; } .apopts .btn { flex: 1; justify-content: center; gap: 8px; height: 34px; }
 .checking { display: flex; align-items: center; gap: 9px; height: 36px; color: var(--muted); font-size: 12.5px; }
 .loss { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; font-size: 12.5px; }

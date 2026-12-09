@@ -263,13 +263,6 @@ function decide(allow, s = current()) {
   else reply(s, "I won't run the tests. The change is in place but unverified; you can run `cargo test -p billing invoice::` yourself.");
   render();
 }
-function doRewind() {
-  const r = S.rewind, s = r && SESSIONS.find(x => x.id === r.sid); if (!s) return;
-  const m = s.msgs[r.i];
-  s.msgs = s.msgs.slice(0, r.i); s.pending = ''; s.steps = []; s.queue = []; s.stopping = null; if (live(s)) s.state = 'idle';
-  S.rewind = null; $('input').value = m.user; render(); $('input').focus();
-  toast('Rewound the conversation', 'The prompt is back in the composer. Files on disk are kept.');
-}
 // ↑ in an empty composer walks back through prompts you sent, this session's first
 function histStep(e) {
   const el = $('input'), up = e.key === 'ArrowUp';

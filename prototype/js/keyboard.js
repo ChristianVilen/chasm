@@ -58,7 +58,7 @@ document.addEventListener('keydown', e => {
   }
   const cs = current(), lm = cs ? lastMsg(cs) : {};
   if (S.rewind) {
-    if (e.key === 'Escape') { S.rewind = null; return renderMain(true); }
+    if (e.key === 'Escape') return closeRewind();
     if (e.key === 'Enter' && !typing) { e.preventDefault(); return doRewind(); }
   }
   if ((e.altKey || e.metaKey) && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return decide(true); }
