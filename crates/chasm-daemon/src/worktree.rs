@@ -1444,24 +1444,22 @@ fn run(
             }
         }
     };
+    // What a retry of this operation's action must find ordered before its
+    // Ack is queued with the map locked: a retry that finds no entry reads
+    // the receipt and queues its Ack after these, so the row, the terminals
+    // and the workspace are published, and the waiters acknowledged, first.
+    // What only starts work, spawning shims and waking the scheduler, runs
+    // after the lock is released, as nothing a retry reads depends on it.
     let mut running = shared.worktree_ops.0.lock().unwrap();
     let waiters = running.remove(&op.id);
-    // Queued with the map locked: a retry that finds no entry reads the
-    // receipt and queues its Ack after these.
     publish(shared, op.id, row);
+    let mut launches = Vec::with_capacity(terminals.len());
     for (terminal, effect) in terminals {
         shared.publish(GlobalMsg::Terminal(terminal));
-        crate::terminal::apply(shared, effect);
+        launches.push(effect);
     }
-    if let Some(session) = session {
-        // Its prompts, held during setup, may go now.
+    if session.is_some() {
         shared.publish(GlobalMsg::Workspace);
-        shared.poke(&session.to_string());
-    }
-    if matches!(op.plan, Plan::Remove(_)) {
-        // Its fence is down: what waited on it in the worktree, if the
-        // removal left it, may go now.
-        shared.engine().poke_all();
     }
     for conn in waiters.map(|w| w.conns).unwrap_or_default() {
         let conn = match conn {
@@ -1481,6 +1479,19 @@ fn run(
             done,
             disposition: None,
         }));
+    }
+    drop(running);
+    for effect in launches {
+        crate::terminal::apply(shared, effect);
+    }
+    if let Some(session) = session {
+        // Its prompts, held during setup, may go now.
+        shared.poke(&session.to_string());
+    }
+    if matches!(op.plan, Plan::Remove(_)) {
+        // Its fence is down: what waited on it in the worktree, if the
+        // removal left it, may go now.
+        shared.engine().poke_all();
     }
 }
 
