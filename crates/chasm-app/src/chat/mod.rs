@@ -139,16 +139,15 @@ pub struct ChatView {
     stash_open: bool,
     /// The pointer is over the Stash tab, which toggles the drawer.
     stash_tab_hovered: bool,
-    /// The main conversation's latest reply, whose actions show under it;
-    /// an earlier reply's show over the gap below it while the pointer is
-    /// on the reply (`reply_hovered`) or on them (`actions_hovered`), or
-    /// while the session forks from it (`forking`).
+    /// The main conversation's latest reply, whose actions show under it
+    /// if it ends its turn; an earlier reply's show in the same room while
+    /// the pointer is on the reply (`reply_hovered`) or while the session
+    /// forks from it (`forking`).
     latest_reply: Option<chasm_model::ItemId>,
     /// The row to scroll to once the rows are projected again.
     revealing: Option<RowKey>,
     forking: Option<chasm_model::ItemId>,
     reply_hovered: Option<chasm_model::ItemId>,
-    actions_hovered: Option<chasm_model::ItemId>,
     /// Tool outputs read in full where their previews were cut short.
     outputs: output::Outputs,
     /// The last copy a tool card's button made, while it says how it went.
@@ -450,7 +449,6 @@ impl ChatView {
             revealing: None,
             forking: None,
             reply_hovered: None,
-            actions_hovered: None,
             outputs: output::Outputs::default(),
             copy: None,
             copy_timer: None,
@@ -599,7 +597,6 @@ impl ChatView {
         // The hover listeners are drawn only while the chat is active, so
         // a pointer that left meanwhile would never clear these.
         self.reply_hovered = None;
-        self.actions_hovered = None;
         self.editor.update(cx, |editor, cx| {
             editor.set_read_only(mode != Mode::Active, cx)
         });
@@ -755,7 +752,8 @@ impl ChatView {
         };
         // A live row's call opens in place, on the live row.
         let live = matches!(run.key, RowKey::Live(..));
-        let (run_key, alone) = (run.key.clone(), run.members.len() == 1 && !run.held);
+        let alone = run.members.len() == 1 && !run.held && run.fold.is_none();
+        let run_key = run.key.clone();
         let item_key = RowKey::Item(ScopeId::Main {}, item.clone());
         if !live && !self.model.is_open(&run_key) {
             self.toggle(run_key.clone(), cx);
@@ -2149,8 +2147,9 @@ pub(crate) mod tests {
         assert_eq!(cx.update(|_, cx| chats[0].read(cx).diffs.prepares), 1);
     }
 
-    /// The latest reply's Copy shows only under the pointer, in room kept
-    /// for it, and says it copied for a moment after the pointer leaves.
+    /// The latest reply's Copy shows in room kept for it, which the
+    /// pointer coming doesn't move, and says it copied for a moment after
+    /// the pointer leaves.
     #[gpui::test]
     fn a_reply_s_copy_shows_on_hover_and_says_it_copied(cx: &mut TestAppContext) {
         use output::{CopyOf, Copying};
@@ -2164,14 +2163,11 @@ pub(crate) mod tests {
         chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
         find::tests::frames(cx);
         let reply = cx.debug_bounds("latest-reply").expect("the reply");
-        assert!(cx.debug_bounds("copy-reply").is_none(), "shown unhovered");
+        assert!(cx.debug_bounds("copy-reply").is_some(), "hidden unhovered");
 
         cx.simulate_mouse_move(reply.center(), None, gpui::Modifiers::none());
         find::tests::frames(cx);
-        let at = cx
-            .debug_bounds("copy-reply")
-            .expect("shown on hover")
-            .center();
+        let at = cx.debug_bounds("copy-reply").expect("shown").center();
         assert_eq!(cx.debug_bounds("latest-reply"), Some(reply), "it moved");
         cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
         cx.simulate_click(at, gpui::Modifiers::none());
@@ -3309,6 +3305,7 @@ pub(crate) mod tests {
         assert_eq!(
             chat.read_with(cx, |c, _| c.status),
             Some(model::Status::Ended {
+                turn,
                 outcome: model::Outcome::Completed,
                 ms: Some(4000),
             })

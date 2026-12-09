@@ -173,6 +173,8 @@ pub(super) enum CopyOf {
     Input(ItemId),
     /// A reply's Markdown source.
     Reply(ItemId),
+    /// A prompt as it was typed.
+    Prompt(ItemId),
 }
 
 /// How the last copy asked went, shown on its button.
@@ -222,7 +224,7 @@ impl ChatView {
     pub(super) fn copied(&mut self, of: CopyOf, text: String, cx: &mut Context<Self>) {
         let text = match of {
             CopyOf::Output(_) => text.trim_end_matches('\n').to_owned(),
-            CopyOf::Command(_) | CopyOf::Input(_) | CopyOf::Reply(_) => text,
+            CopyOf::Command(_) | CopyOf::Input(_) | CopyOf::Reply(_) | CopyOf::Prompt(_) => text,
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.settle_copy(of, Copying::Copied, COPIED_SHOWN, cx);

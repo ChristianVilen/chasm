@@ -135,7 +135,7 @@ impl ChatView {
                             },
                         text_total,
                         ..
-                    }) => self.text_part(item, text, *text_total, *n, ix, &me, cx),
+                    }) => self.text_part(item, text, *text_total, *n, row.ends_turn, ix, &me, cx),
                     _ => div().into_any_element(),
                 }
             }
@@ -159,7 +159,7 @@ impl ChatView {
                         &p.text,
                         &p.attachments,
                         None,
-                        Rewind::Room,
+                        None,
                         open,
                         None,
                         ix,
@@ -184,7 +184,7 @@ impl ChatView {
                 {
                     return frame(
                         &row,
-                        self.text_part(item, text, *text_total, 0, ix, &me, cx),
+                        self.text_part(item, text, *text_total, 0, row.ends_turn, ix, &me, cx),
                     );
                 }
                 let members = || -> Vec<TimelineRow> {
@@ -216,14 +216,16 @@ impl ChatView {
                     (RowKey::Live(scope, _), [call, thought @ ..]) => {
                         self.live(scope, call, thought.first(), ix, cx)
                     }
-                    (_, thoughts) if calls == 0 && is_thought(&thoughts[0]) => {
+                    (_, thoughts)
+                        if calls == 0 && row.fold.is_none() && is_thought(&thoughts[0]) =>
+                    {
                         let refs: Vec<&TimelineRow> = thoughts.iter().collect();
                         self.thoughts(&row.key, &refs, ix, cx)
                     }
                     // A lone call reads as a run of one; open, its card
                     // follows, open.
-                    (RowKey::Run(..), [one]) if !row.held => {
-                        let header = self.run(&row.key, &[one], cx);
+                    (RowKey::Run(..), [one]) if !row.held && row.fold.is_none() => {
+                        let header = self.run(&row.key, &[one], row.worked, cx);
                         if self.model.is_open(&row.key) {
                             let card = self.tool(&row.key, one, ix, true, cx);
                             div()
@@ -238,7 +240,7 @@ impl ChatView {
                     }
                     (RowKey::Run(..), members) => {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
-                        self.run(&row.key, &refs, cx)
+                        self.run(&row.key, &refs, row.worked, cx)
                     }
                     (_, [one, ..]) => {
                         // An item row's members are its skill's instructions.
@@ -283,7 +285,7 @@ impl ChatView {
             ),
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
-                self.text_part(item, text, row.text_total, 0, ix, &me, cx)
+                self.text_part(item, text, row.text_total, 0, false, ix, &me, cx)
             }
             ItemBody::Reasoning { .. } => self.thoughts(key, &[row], ix, cx),
             ItemBody::ToolCall {
@@ -361,16 +363,15 @@ impl ChatView {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // A prompt Chasm sent to the main conversation can be
-        // rewound to from the chat that takes input. Elsewhere it keeps the action's room, so a
-        // chat's rows are as tall whichever pane has focus.
+        // A prompt Chasm sent to the main conversation can be rewound to.
+        // Its actions show in the chat that takes input, beside the
+        // bubble, so they take no room.
         let rewindable =
             has_action && item.status == ItemStatus::Complete && item.scope == (ScopeId::Main {});
-        let rewind = match (rewindable, self.mode) {
-            (false, _) => Rewind::None,
-            (true, super::Mode::Active) => Rewind::To(item.id.clone()),
-            (true, _) => Rewind::Room,
-        };
+        let actions = (self.mode == super::Mode::Active && !text.is_empty()).then(|| {
+            let rewind = rewindable.then(|| item.id.clone());
+            self.prompt_actions(item, rewind, text, &group_name("prompt", key), cx)
+        });
         let sender = source.map(|source| match source {
             chasm_model::PromptSource::Agent { session } => Sender::Agent(*session),
             chasm_model::PromptSource::Chasm { reason } => Sender::Chasm(reason.clone()),
@@ -380,7 +381,7 @@ impl ChatView {
             text,
             attachments,
             sender,
-            rewind,
+            actions,
             open,
             instructions,
             ix,
@@ -869,7 +870,7 @@ impl ChatView {
         text: &str,
         attachments: &[chasm_model::Attachment],
         from: Option<Sender>,
-        rewind: Rewind,
+        actions: Option<AnyElement>,
         open: bool,
         instructions: Option<&TimelineRow>,
         ix: usize,
@@ -967,7 +968,17 @@ impl ChatView {
                         format!("Show more · {lines} lines")
                     })
             }));
-        let bubble = (!full.is_empty()).then_some(bubble);
+        // The actions go in the room beside the bubble, by its last line.
+        let bubble = (!full.is_empty()).then(|| {
+            div()
+                .flex()
+                .w_full()
+                .justify_end()
+                .items_end()
+                .gap(style::space::S4)
+                .children(actions)
+                .child(bubble)
+        });
         let sender = from.map(|from| match from {
             Sender::Agent(session) => div()
                 .id("from")
@@ -1033,12 +1044,6 @@ impl ChatView {
         // agent received with it.
         let skill = self.typed_skill_line(key, full, attachments.len(), instructions, ix, cx);
         let prompt_group = group_name("prompt", key);
-        let actions = match rewind {
-            Rewind::None => None,
-            // As tall as the action, which shows only under the pointer.
-            Rewind::Room => Some(div().h(style::r(REPLY_ACTIONS_H)).into_any_element()),
-            Rewind::To(to) => Some(self.rewind_action(to, &prompt_group, cx)),
-        };
         div()
             .group(prompt_group.clone())
             .child(Hover::probe(prompt_group))
@@ -1051,7 +1056,6 @@ impl ChatView {
             .children(pasted)
             .children(bubble)
             .children(skill)
-            .children(actions)
             .into_any_element()
     }
 
@@ -1135,57 +1139,64 @@ impl ChatView {
         out
     }
 
-    /// Edit from here, under a prompt, shown while the pointer is on it:
-    /// rewinds to before the prompt, which goes back to the composer.
-    /// chasmd rewinds only between turns, so while one runs or waits on
-    /// the user it is dimmed and says so.
-    fn rewind_action(
+    /// What can be done with prompt `item`, shown while the pointer is on
+    /// its row's `group` or while its Copy says it copied: copy its `text`,
+    /// rewind to before it if `rewind`, which sends it back to the
+    /// composer; then when it was sent. chasmd rewinds only between turns,
+    /// so while one runs or waits on the user, Edit from here is dimmed and
+    /// says so.
+    fn prompt_actions(
         &self,
-        to: chasm_model::ItemId,
+        item: &Item,
+        rewind: Option<chasm_model::ItemId>,
+        text: &str,
         group: &SharedString,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let of = CopyOf::Prompt(item.id.clone());
+        let copied = self.copying(&of).is_some();
+        let source = text.to_owned();
+        let copy = action_button(
+            "copy-prompt",
+            if copied { Icon::Check } else { Icon::Copy },
+            copied,
+        )
+        .tooltip_beside(move |_, cx| {
+            crate::tabs::tip(if copied { "Copied" } else { "Copy prompt" }, cx)
+        })
+        .on_click(cx.listener(move |this, _, _, cx| this.copied(of.clone(), source.clone(), cx)));
         let busy = matches!(
             self.status,
             Some(super::model::Status::Working { .. } | super::model::Status::Waiting)
         );
-        let tip = if busy {
-            "Available when the agent is idle"
-        } else {
-            "Go back to before this prompt and edit it"
-        };
-        let rewind = div()
-            .id("rewind")
-            .group("rewind")
-            .flex()
-            .items_center()
-            .gap(style::space::S5)
-            .h(style::r(REPLY_ACTIONS_H))
-            .px(style::r(7.))
-            .rounded(style::radius::R5)
-            .ty(style::ty::CAPTION)
-            .text_color(style::muted())
-            .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
-            .when(busy, |d| d.opacity(0.45))
-            .when(!busy, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                    .on_click(cx.listener(move |_, _, _, cx| {
+        let edit = rewind.map(|to| {
+            let tip = if busy {
+                "Edit from here: available when the agent is idle"
+            } else {
+                "Edit from here: go back to before this prompt and edit it"
+            };
+            action_button("rewind", Icon::Pencil, false)
+                .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+                .when(busy, |d| d.opacity(0.45).cursor_default())
+                .when(!busy, |d| {
+                    d.on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(super::RewindRequested { to: to.clone() })
                     }))
-            })
-            .child(
-                icon(Icon::Pencil, style::icon::I11)
-                    .text_color(style::muted())
-                    .when(!busy, |i| {
-                        i.group_hover("rewind", |s| s.text_color(style::text()))
-                    }),
-            )
-            .child("Edit from here");
+                })
+        });
         // With an ID, it keeps its hover state and is drawn again as
         // the pointer comes and goes.
-        Hover::revealed(div().id("prompt-actions").flex().mr(px(-7.)), group)
-            .child(rewind)
+        div()
+            .id("prompt-actions")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(style::r(2.))
+            .mb(style::r(2.))
+            .when(!copied, |d| Hover::revealed(d, group))
+            .child(copy)
+            .children(edit)
+            .child(action_time(item.at_ms))
             .into_any_element()
     }
 
@@ -1425,11 +1436,10 @@ impl ChatView {
     }
 
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
-    /// caret, or the note on a reply cut off, under it, or the reply's
-    /// actions (`.macts`), shown on hover.
-    /// Part `n` of a reply's text. Where the row carries only the start of
-    /// it, `total` bytes long whole, the last part is followed by a button
-    /// that reads the rest, and once read all of it is drawn.
+    /// caret, or the note on a reply cut off, under it, or, if the reply
+    /// `ends_turn`, its actions. Where the row carries only the start of
+    /// the reply, `total` bytes long whole, the last part is followed by a
+    /// button that reads the rest, and once read all of it is drawn.
     #[allow(clippy::too_many_arguments)]
     fn text_part(
         &mut self,
@@ -1437,6 +1447,7 @@ impl ChatView {
         text: &str,
         total: Option<u64>,
         n: usize,
+        ends_turn: bool,
         ix: usize,
         me: &WeakEntity<ChatView>,
         cx: &App,
@@ -1515,60 +1526,56 @@ impl ChatView {
             if let Some((total, loading, failed)) = cut {
                 body = body.child(cut_note(&item.id, total, loading, failed, me));
             }
-            if let Some(actions) = self.reply_actions(item, total, me)
+            let latest = self.latest_reply.as_ref() == Some(&item.id);
+            // Without turns to tell which reply ends one, the latest does.
+            let ends_turn = ends_turn || (latest && item.turn.is_none());
+            if ends_turn
                 && status == ItemStatus::Complete
+                && let Some(actions) = self.reply_actions(item, total, me)
             {
+                // Every turn's reply keeps its actions' room, shown or
+                // not, and in a chat that doesn't take input, so no reply
+                // changes height once its turn is over. The latest shows
+                // them; an earlier one, under the pointer.
                 let active = self.mode == super::Mode::Active;
-                if self.latest_reply.as_ref() == Some(&item.id) {
-                    // The actions' room stays while they are hidden, and
-                    // in a chat that doesn't take input, so the reply is
-                    // as tall whether they show or not.
-                    let actions = match active && self.actions_shown(&item.id) {
-                        true => actions,
-                        false => div().h(style::r(REPLY_ACTIONS_H)),
-                    };
-                    body = body.child(actions.mt(style::space::S4).ml(style::r(-7.)));
-                    if active {
-                        return div()
-                            .id("reply")
-                            .debug_selector(|| "latest-reply".to_owned())
-                            .on_hover(self.reply_hover(item, false, me))
-                            .child(body)
-                            .into_any_element();
-                    }
-                } else if active {
-                    return self.hover_actions(body, item, actions, me);
+                let actions = match active && (latest || self.actions_shown(&item.id)) {
+                    true => actions,
+                    false => div().h(style::r(REPLY_ACTIONS_H)),
+                };
+                body = body.child(actions.mt(style::space::S4).ml(style::r(-4.)));
+                if active {
+                    return div()
+                        .id("reply")
+                        .when(latest, |d| d.debug_selector(|| "latest-reply".to_owned()))
+                        .on_hover(self.reply_hover(item, me))
+                        .child(body)
+                        .into_any_element();
                 }
             }
         }
         body.into_any_element()
     }
 
-    /// Whether a reply's actions show: while the pointer is on the reply
-    /// or on them, while the session forks from it, or while its Copy
-    /// says it copied.
+    /// Whether an earlier reply's actions show: while the pointer is on
+    /// the reply, while the session forks from it, or while its Copy says
+    /// it copied.
     fn actions_shown(&self, id: &chasm_model::ItemId) -> bool {
-        [&self.reply_hovered, &self.actions_hovered, &self.forking]
+        [&self.reply_hovered, &self.forking]
             .iter()
             .any(|h| h.as_ref() == Some(id))
             || self.copying(&CopyOf::Reply(id.clone())).is_some()
     }
 
-    /// Notes the pointer entering or leaving reply `item`, or its actions'
-    /// strip if `strip`.
+    /// Notes the pointer entering or leaving reply `item`.
     fn reply_hover(
         &self,
         item: &Item,
-        strip: bool,
         me: &WeakEntity<ChatView>,
     ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
         let (me, id) = (me.clone(), item.id.clone());
         move |hovered: &bool, _: &mut Window, cx: &mut App| {
             me.update(cx, |this, cx| {
-                let slot = match strip {
-                    true => &mut this.actions_hovered,
-                    false => &mut this.reply_hovered,
-                };
+                let slot = &mut this.reply_hovered;
                 if *hovered {
                     *slot = Some(id.clone());
                 } else if slot.as_ref() == Some(&id) {
@@ -1582,44 +1589,11 @@ impl ChatView {
         }
     }
 
-    /// Earlier reply `body` of row `ix`, whose `actions` take no height:
-    /// they show in a strip over the gap below it while the pointer is on
-    /// the reply or on them, and are absent, catching no pointer, while it
-    /// isn't. They draw above the next row, within the transcript.
-    fn hover_actions(
-        &self,
-        body: Div,
-        item: &Item,
-        actions: Div,
-        me: &WeakEntity<ChatView>,
-    ) -> AnyElement {
-        let strip = self.actions_shown(&item.id).then(|| {
-            let strip = div()
-                .id("reply-actions")
-                .absolute()
-                .top(relative(1.))
-                .left(style::r(-7.))
-                .right_0()
-                .h(style::r(STRIP))
-                .flex()
-                .items_center()
-                .on_hover(self.reply_hover(item, true, me))
-                .child(actions);
-            Above(Some(strip.into_any_element()))
-        });
-        div()
-            .id("reply")
-            .relative()
-            .on_hover(self.reply_hover(item, false, me))
-            .child(body)
-            .children(strip)
-            .into_any_element()
-    }
-
-    /// What can be done with a complete reply, in a row of buttons
+    /// What can be done with a complete reply, in a row
     /// [`REPLY_ACTIONS_H`] high, scaled with the text: copy its Markdown
-    /// source, and, in the main conversation where the agent can continue
-    /// from there, fork the session from it.
+    /// source, fork the session from it in the main conversation where the
+    /// agent can continue from there, and quote it in the draft; then when
+    /// it came.
     fn reply_actions(
         &self,
         item: &Item,
@@ -1632,74 +1606,68 @@ impl ChatView {
         if item.status != ItemStatus::Complete || text.trim().is_empty() {
             return None;
         }
-        let button = |id: &'static str, icon_: Icon, label: &'static str, color: Rgba| {
-            div()
-                .id(id)
-                .group(id)
-                .flex()
-                .items_center()
-                .gap(style::space::S5)
-                .h(style::r(REPLY_ACTIONS_H))
-                .px(style::r(7.))
-                .rounded(style::radius::R5)
-                .ty(style::ty::CAPTION)
-                .text_color(color)
-                .cursor_pointer()
-                .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                .child(
-                    icon(icon_, style::icon::I11)
-                        .text_color(color)
-                        .group_hover(id, |s| s.text_color(style::text())),
-                )
-                .child(label)
-        };
         // Where the row has only the start of the reply, copying reads the
         // whole first.
         let of = match total {
             Some(_) => CopyOf::Output(item.id.clone()),
             None => CopyOf::Reply(item.id.clone()),
         };
-        let (glyph, label, color) = match self.copying(&of) {
-            Some(_) => (Icon::Check, "Copied", style::run()),
-            None => (Icon::Copy, "Copy", style::muted()),
-        };
+        let copied = self.copying(&of).is_some();
         let (source, copier) = (text.clone(), me.clone());
-        let copy = button("copy-reply", glyph, label, color)
-            .debug_selector(|| "copy-reply".to_owned())
-            .tooltip_beside(|_, cx| crate::tabs::tip("Copy the reply as Markdown", cx))
-            .on_click(move |_, _, cx| {
-                let (of, source) = (of.clone(), source.clone());
-                copier
-                    .update(cx, |this, cx| match (&of, total) {
-                        (CopyOf::Output(id), Some(total)) => {
-                            let whole = super::output::whole_text(total);
-                            this.copy_output(id.clone(), Some(whole), &source, cx)
-                        }
-                        _ => this.copied(of, source, cx),
-                    })
+        let copy = action_button(
+            "copy-reply",
+            if copied { Icon::Check } else { Icon::Copy },
+            copied,
+        )
+        .debug_selector(|| "copy-reply".to_owned())
+        .tooltip_beside(move |_, cx| {
+            crate::tabs::tip(if copied { "Copied" } else { "Copy reply" }, cx)
+        })
+        .on_click(move |_, _, cx| {
+            let (of, source) = (of.clone(), source.clone());
+            copier
+                .update(cx, |this, cx| match (&of, total) {
+                    (CopyOf::Output(id), Some(total)) => {
+                        let whole = super::output::whole_text(total);
+                        this.copy_output(id.clone(), Some(whole), &source, cx)
+                    }
+                    _ => this.copied(of, source, cx),
+                })
+                .ok();
+        });
+        let fork = (resume_at.is_some() && item.scope == (ScopeId::Main {})).then(|| {
+            let (id, me) = (item.id.clone(), me.clone());
+            action_button("fork", Icon::Fork, false)
+                .tooltip_beside(|_, cx| {
+                    crate::tabs::tip(
+                        "Fork from here: start a new session with the conversation up to here",
+                        cx,
+                    )
+                })
+                .on_click(move |_, _, cx| {
+                    me.update(cx, |_, cx| cx.emit(super::ForkRequested { at: id.clone() }))
+                        .ok();
+                })
+        });
+        let (quoted, quoter) = (text.clone(), me.clone());
+        let quote = action_button("quote-reply", Icon::Quote, false)
+            .tooltip_beside(|_, cx| crate::tabs::tip("Quote in reply", cx))
+            .on_click(move |_, window, cx| {
+                quoter
+                    .update(cx, |this, cx| this.append_quote(&quoted, window, cx))
                     .ok();
             });
         // Drawn only while shown, so each showing fades in from nothing.
         let shown = SharedString::from(format!("reply-actions-{:?}", item.id));
-        let mut row = div()
+        let row = div()
             .flex()
+            .items_center()
             .gap(style::r(2.))
             .child(Hover::appearance(shown.clone()))
-            .child(copy);
-        if resume_at.is_some() && item.scope == (ScopeId::Main {}) {
-            let id = item.id.clone();
-            let me = me.clone();
-            row = row.child(
-                button("fork", Icon::Fork, "Fork from here", style::muted())
-                    .tooltip_beside(|_, cx| {
-                        crate::tabs::tip("Start a new session with the conversation up to here", cx)
-                    })
-                    .on_click(move |_, _, cx| {
-                        me.update(cx, |_, cx| cx.emit(super::ForkRequested { at: id.clone() }))
-                            .ok();
-                    }),
-            );
-        }
+            .child(copy)
+            .children(fork)
+            .child(quote)
+            .child(action_time(item.at_ms));
         Some(Hover::appearing(row, &shown))
     }
 
@@ -2020,6 +1988,7 @@ impl ChatView {
         &mut self,
         key: &RowKey,
         members: &[&TimelineRow],
+        worked: Option<i64>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.model.is_open(key);
@@ -2059,14 +2028,25 @@ impl ChatView {
             }))
         };
         let Some(first) = running.first() else {
-            // One call names what it did, as a run's sentence would only
+            let header = fold_header(open, cx.listener(toggle(key)));
+            // A finished turn says how long it worked, then what it ran;
+            // one call names what it did, as a run's sentence would only
             // count it.
-            let what = match members {
-                [one] => what_call_did(one, &dirs),
-                _ => ellipsis(run_sentence(members)),
+            let header = match (worked, members) {
+                (Some(ms), _) => header
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(format!("Worked for {}", super::dock::duration(ms / 1000))),
+                    )
+                    .child(
+                        ellipsis(format!("· {}", lowercase_first(&run_sentence(members))))
+                            .text_color(style::faint()),
+                    ),
+                (None, [one]) => header.child(what_call_did(one, &dirs)),
+                (None, _) => header.child(ellipsis(run_sentence(members))),
             };
-            return counts(fold_header(open, cx.listener(toggle(key))).child(what))
-                .into_any_element();
+            return counts(header).into_any_element();
         };
         let done = count(ToolState::Done);
         let since_ms = running.iter().map(|i| i.at_ms).min().unwrap_or(first.at_ms);
@@ -2512,71 +2492,6 @@ pub(super) fn row_gap(gap: Gap) -> gpui::Rems {
 }
 
 /// A row placed in the centered column, indented under its subagents.
-/// An element drawn after the rows, so above the ones it overlaps and
-/// first to catch the pointer there, clipped as it would be in place.
-struct Above(Option<AnyElement>);
-
-impl IntoElement for Above {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl gpui::Element for Above {
-    type RequestLayoutState = ();
-    type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (gpui::LayoutId, ()) {
-        let child = self.0.as_mut().expect("laid out once");
-        (child.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: gpui::Bounds<gpui::Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        _: &mut App,
-    ) {
-        let child = self.0.take().expect("prepainted once");
-        let (offset, mask) = (window.element_offset(), window.content_mask());
-        window.defer_draw(child, offset, 0, Some(mask));
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&gpui::GlobalElementId>,
-        _: Option<&gpui::InspectorElementId>,
-        _: gpui::Bounds<gpui::Pixels>,
-        _: &mut (),
-        _: &mut (),
-        _: &mut Window,
-        _: &mut App,
-    ) {
-    }
-}
-
-/// The height of the strip an earlier reply's actions show in, below it.
-const STRIP: f32 = 16.;
-
 fn frame(row: &Row, content: AnyElement) -> AnyElement {
     let gap = row_gap(row.gap);
     let mut inner = div().w_full().max_w(style::column::MAX_WIDTH);
@@ -2602,15 +2517,6 @@ fn frame(row: &Row, content: AnyElement) -> AnyElement {
         .px(style::column::GUTTER)
         .child(inner)
         .into_any_element()
-}
-
-/// What a prompt offers under it.
-enum Rewind {
-    None,
-    /// Rewinding the session to before it.
-    To(chasm_model::ItemId),
-    /// Room for that, on a prompt on its way that will offer it.
-    Room,
 }
 
 /// The status row: what the running turn is doing, with how long it has
@@ -2651,7 +2557,7 @@ fn status_line(status: Status, cx: &gpui::App) -> AnyElement {
                 .child(elapsed)
         }
         Status::Waiting => row.child("Waiting for you"),
-        Status::Ended { outcome, ms } => {
+        Status::Ended { outcome, ms, .. } => {
             let what = match outcome {
                 Outcome::Completed => "Worked",
                 Outcome::Interrupted => "Stopped",
@@ -3332,6 +3238,7 @@ impl ChatView {
             CopyOf::Command(_) => "Copy the command",
             CopyOf::Input(_) => "Copy the input as JSON",
             CopyOf::Reply(_) => "Copy the reply as Markdown",
+            CopyOf::Prompt(_) => "Copy the prompt",
         };
         div()
             .id(id)
@@ -3553,6 +3460,50 @@ fn run_sentence(members: &[&TimelineRow]) -> String {
                 .is_some_and(|r| r.outcome != ToolOutcome::Success);
         Some((*tool, name.as_str(), input, failed))
     }))
+}
+
+/// An icon button among a reply's or a prompt's actions, its tooltip
+/// saying what it does; `done` once it did it, as a Copy that copied.
+fn action_button(id: &'static str, glyph: Icon, done: bool) -> Stateful<Div> {
+    let color = if done { style::run() } else { style::faint() };
+    div()
+        .id(id)
+        .group(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .size(style::r(REPLY_ACTIONS_H))
+        .rounded(style::radius::R5)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .child(
+            icon(glyph, style::icon::I12)
+                .text_color(color)
+                .when(!done, |i| {
+                    i.group_hover(id, |s| s.text_color(style::text()))
+                }),
+        )
+}
+
+/// When a reply or a prompt came, as the local time of day, after its
+/// actions.
+fn action_time(at_ms: i64) -> Div {
+    div()
+        .flex_none()
+        .pl(style::space::S4)
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .child(super::heartbeats::clock(at_ms, crate::sidebar::now_ms()))
+}
+
+/// `text` with its first letter lower case, to follow other words.
+fn lowercase_first(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(c) => c.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 /// Tool calls as one sentence ("Read 2 files and ran 3 commands"), each

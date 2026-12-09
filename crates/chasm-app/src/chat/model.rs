@@ -4,9 +4,11 @@
 //! of keyed [`Row`]s: one per item, consecutive tool calls and thoughts
 //! under one run row, and an expanded subagent's
 //! transcript right below its row. While its turn runs, a run that ends
-//! the transcript shows its latest call on a live row of its own. A
-//! skill's instructions take no row: they are a member of the row of the
-//! skill call or prompt they belong to. [`diff`]
+//! the transcript shows its latest call on a live row of its own. Once a
+//! turn that ran tools is over, everything between its prompt and the
+//! reply that ends it folds into one run row. A skill's instructions take
+//! no row: they are a member of the row of the skill call or prompt they
+//! belong to. [`diff`]
 //! compares two projections by key and says how to update the GPUI list:
 //! splices only for rows that came or went, and remeasures for rows that
 //! stayed but changed. A row that stays is never spliced, so the row at the
@@ -36,7 +38,8 @@ pub enum RowKey {
     /// Part `n` (from 1) of an item's text, which shows in a row per
     /// block so a growing text lays out only its last.
     Part(ScopeId, ItemId, usize),
-    /// Consecutive tool calls and thoughts, named by the first one.
+    /// Consecutive tool calls and thoughts, or a finished turn's work,
+    /// named by the first item.
     Run(ScopeId, ItemId),
     /// The line under a prompt that typed a skill, which opens on its
     /// own: never a row, as the prompt's row draws it.
@@ -74,6 +77,15 @@ pub struct Row {
     /// A run row with a live row below it: its header sums up its members
     /// even when there is only one.
     pub held: bool,
+    /// The turn a run row folds the work of, once it is over: its header
+    /// sums up its members even when there is only one.
+    pub fold: Option<TurnId>,
+    /// How long a folded turn worked, when it is the latest and that is
+    /// known.
+    pub worked: Option<i64>,
+    /// A reply that ends its turn, once the turn is over: it offers what
+    /// can be done with it.
+    pub ends_turn: bool,
     /// 0 in the main transcript, one more per enclosing subagent.
     pub depth: u8,
     pub gap: Gap,
@@ -117,8 +129,12 @@ pub enum Status {
     Working { since_ms: i64, prior_ms: i64 },
     /// A running turn waits for the user to answer a request.
     Waiting,
-    /// The latest turn ended after `ms` of work, if known.
-    Ended { outcome: Outcome, ms: Option<i64> },
+    /// The latest turn, `turn`, ended after `ms` of work, if known.
+    Ended {
+        turn: TurnId,
+        outcome: Outcome,
+        ms: Option<i64>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -151,6 +167,7 @@ pub fn status(live: &LiveState, sent_ms: Option<i64>) -> Option<Status> {
                 TurnOutcome::Error { .. } | TurnOutcome::SignedOut {} => Outcome::Failed,
             };
             Some(Status::Ended {
+                turn: end.turn,
                 outcome,
                 ms: live.last_worked_ms,
             })
@@ -193,6 +210,9 @@ pub struct ChatModel {
     open_files: HashSet<(TurnId, String)>,
     /// The skills a prompt can start, as typed (`/grill`).
     skills: HashSet<String>,
+    /// The main transcript's finished turns: the reply that ends each, if
+    /// one does, and whether its work folds, as it ran a tool.
+    ended: HashMap<TurnId, (Option<ItemId>, bool)>,
 }
 
 impl ChatModel {
@@ -255,7 +275,25 @@ impl ChatModel {
             self.is_open(&key).hash(&mut h);
             out.push((row(key, 0, h.finish()), Kind::User));
         }
-        if let Some(status) = tail.status {
+        // The latest turn's fold says how long it worked, in place of the
+        // status row saying so.
+        let folded = match tail.status {
+            Some(Status::Ended {
+                turn,
+                outcome: Outcome::Completed,
+                ms: Some(ms),
+            }) => (out.iter_mut().rev())
+                .find(|(r, _)| r.depth == 0 && r.fold == Some(turn))
+                .map(|(r, _)| {
+                    r.worked = Some(ms);
+                    let mut h = DefaultHasher::new();
+                    (r.ver, ms).hash(&mut h);
+                    r.ver = h.finish();
+                })
+                .is_some(),
+            _ => false,
+        };
+        if let Some(status) = tail.status.filter(|_| !folded) {
             // The clock ticks in place.
             let shape = match status {
                 Status::Working { .. } => Status::Working {
@@ -377,9 +415,12 @@ impl ChatModel {
             .map(|(at, item)| (item.item.turn, at))
             .collect();
         let mut resting: HashMap<TurnId, Vec<&TimelineRow>> = HashMap::new();
+        if main {
+            self.ended = ended(view, self.running);
+        }
         for (at, item) in view.rows.values().enumerate() {
             if main && item.item.turn != turn.0 {
-                self.flush_run(scope, depth, &mut run, false, out);
+                self.flush_run(scope, depth, &mut run, false, views, shown, out);
                 match turn.0 {
                     Some(t) if last[&turn.0] > at => {
                         resting.insert(t, std::mem::take(&mut turn.1));
@@ -399,7 +440,14 @@ impl ChatModel {
                 continue;
             }
             if let ItemBody::SkillInstructions { .. } = item.item.body {
-                self.attach(scope, item, out);
+                // A skill call in a fold not yet listed takes them as it
+                // is.
+                let folded = (item.item.turn.filter(|_| main))
+                    .and_then(|t| self.ended.get(&t))
+                    .is_some_and(|(_, folds)| *folds);
+                if !self.attach(scope, item, out) && folded {
+                    run.push(item);
+                }
                 continue;
             }
             // A wake-up the agent set has a row of its own.
@@ -419,6 +467,24 @@ impl ChatModel {
                         .next()
                         .is_none()
             });
+            // A finished turn's work folds, but for its prompt, the reply
+            // that ends it and notices, which stay in view.
+            let its_turn = item.item.turn.filter(|_| main);
+            let ended = its_turn.and_then(|t| self.ended.get(&t));
+            let ends_turn = ended.is_some_and(|(end, _)| end.as_ref() == Some(&item.item.id));
+            if let Some((_, true)) = ended
+                && !ends_turn
+                && !matches!(
+                    item.item.body,
+                    ItemBody::UserMessage { .. } | ItemBody::Notice { .. }
+                )
+            {
+                if !joins {
+                    self.flush_run(scope, depth, &mut run, false, views, shown, out);
+                }
+                run.push(item);
+                continue;
+            }
             // Thoughts are members of a run as calls are, so thinking
             // between calls doesn't split them, and thoughts in a row
             // share one row.
@@ -429,55 +495,47 @@ impl ChatModel {
             };
             if member {
                 if !joins {
-                    self.flush_run(scope, depth, &mut run, false, out);
+                    self.flush_run(scope, depth, &mut run, false, views, shown, out);
                 }
                 run.push(item);
                 continue;
             }
-            self.flush_run(scope, depth, &mut run, false, out);
-            let key = RowKey::Item(scope.clone(), item.item.id.clone());
-            let open = self.is_open(&key);
-            let kind = match item.item.body {
-                _ if skill => Kind::Other,
-                ItemBody::Subagent { .. } | ItemBody::ToolCall { .. } => Kind::Step,
-                ItemBody::UserMessage { .. } => Kind::User,
-                _ => Kind::Other,
-            };
-            let mut ver = rev_ver(item, open);
-            if let ItemBody::UserMessage { text, .. } = &item.item.body
-                && self.typed_skill(text).is_some()
-            {
-                let line = RowKey::Skill(scope.clone(), item.item.id.clone());
-                ver = rehash(ver, (true, self.is_open(&line)));
-            }
-            out.push((row(key, depth, ver), kind));
-            if let Some(child) = self.open_child(scope, item) {
-                self.scope(&child, depth + 1, views, shown, out);
+            self.flush_run(scope, depth, &mut run, false, views, shown, out);
+            let at = out.len();
+            self.push_item(scope, depth, item, views, shown, out);
+            if ends_turn {
+                // It gains room for its actions.
+                let row = &mut out[at].0;
+                row.ends_turn = true;
+                let mut h = DefaultHasher::new();
+                (row.ver, true).hash(&mut h);
+                row.ver = h.finish();
             }
         }
         // The transcript's last run is live while its turn runs.
         let live = main
             && self.running.is_some()
             && run.last().is_some_and(|r| r.item.turn == self.running);
-        self.flush_run(scope, depth, &mut run, live, out);
+        self.flush_run(scope, depth, &mut run, live, views, shown, out);
         if main {
             self.files(&turn, cut, out);
         }
     }
 
     /// Makes skill instructions `item` a member of the row of the call or
-    /// prompt it belongs to, if that row is shown.
-    fn attach(&self, scope: &ScopeId, item: &TimelineRow, out: &mut [(Row, Kind)]) {
+    /// prompt it belongs to, if that row is shown, and says whether it is.
+    fn attach(&self, scope: &ScopeId, item: &TimelineRow, out: &mut [(Row, Kind)]) -> bool {
         let Some(parent) = &item.item.parent else {
-            return;
+            return false;
         };
         let key = RowKey::Item(scope.clone(), parent.clone());
         let Some((row, _)) = out.iter_mut().rev().find(|(r, _)| r.key == key) else {
-            return;
+            return false;
         };
         row.members.push(item.item.id.clone());
         let fold = RowKey::Item(scope.clone(), item.item.id.clone());
         row.ver = rehash(row.ver, (item.rev, self.is_open(&fold)));
+        true
     }
 
     /// The files row of `turn`, once it is over, if it edited any file.
@@ -502,17 +560,58 @@ impl ChatModel {
         out.push((files, Kind::Other));
     }
 
+    /// An item's row, and below an open subagent's, its transcript.
+    fn push_item<'a>(
+        &mut self,
+        scope: &ScopeId,
+        depth: u8,
+        item: &TimelineRow,
+        views: &impl Fn(&ScopeId) -> Option<&'a TimelineView>,
+        shown: &mut HashSet<ScopeId>,
+        out: &mut Vec<(Row, Kind)>,
+    ) {
+        let key = RowKey::Item(scope.clone(), item.item.id.clone());
+        let open = self.is_open(&key);
+        let kind = match item.item.body {
+            ItemBody::ToolCall {
+                tool: ToolKind::Skill,
+                ..
+            } => Kind::Other,
+            ItemBody::Subagent { .. } | ItemBody::ToolCall { .. } => Kind::Step,
+            ItemBody::UserMessage { .. } => Kind::User,
+            _ => Kind::Other,
+        };
+        let mut ver = rev_ver(item, open);
+        if let ItemBody::UserMessage { text, .. } = &item.item.body
+            && self.typed_skill(text).is_some()
+        {
+            let line = RowKey::Skill(scope.clone(), item.item.id.clone());
+            ver = rehash(ver, (true, self.is_open(&line)));
+        }
+        out.push((row(key, depth, ver), kind));
+        if let Some(child) = self.open_child(scope, item) {
+            self.scope(&child, depth + 1, views, shown, out);
+        }
+    }
+
     /// Pushes `run`'s rows. A `live` run shows its latest call on a live
     /// row, below a run row of the calls and thoughts before it, if any.
-    fn flush_run(
-        &self,
+    /// A finished turn's fold, open, lists what it holds.
+    #[allow(clippy::too_many_arguments)]
+    fn flush_run<'a>(
+        &mut self,
         scope: &ScopeId,
         depth: u8,
         run: &mut Vec<&TimelineRow>,
         live: bool,
+        views: &impl Fn(&ScopeId) -> Option<&'a TimelineView>,
+        shown: &mut HashSet<ScopeId>,
         out: &mut Vec<(Row, Kind)>,
     ) {
         let Some(first) = run.first() else { return };
+        let fold = (first.item.turn).filter(|t| {
+            *scope == ScopeId::Main {} && self.ended.get(t).is_some_and(|(_, ran)| *ran)
+        });
         let first = first.item.id.clone();
         let latest = run.iter().rposition(is_call);
         let (head, tail) = match latest {
@@ -532,14 +631,25 @@ impl ChatModel {
             let mut header = row(key, depth, h.finish());
             header.members = head.iter().map(|m| m.item.id.clone()).collect();
             header.held = held;
+            header.fold = fold;
             out.push((header, Kind::Step));
             // Open, a run of thoughts shows their text and a lone call its
-            // card on the run's own row; a longer run lists its calls, and
-            // its thoughts between them, thoughts in a row as one.
+            // card on the run's own row; a longer run or a fold lists what
+            // it holds, thoughts in a row as one.
             let calls = head.iter().filter(|m| is_call(m)).count();
-            if open && calls > 0 && (head.len() > 1 || held) {
-                for group in head.chunk_by(|a, b| !is_call(a) && !is_call(b)) {
+            if open && ((calls > 0 && (head.len() > 1 || held)) || fold.is_some()) {
+                let head: Vec<&TimelineRow> = head.to_vec();
+                for group in head.chunk_by(|a, b| is_thought(a) && is_thought(b)) {
                     let [lead, rest @ ..] = group else { continue };
+                    if !is_thought(lead) {
+                        match lead.item.body {
+                            ItemBody::SkillInstructions { .. } => {
+                                self.attach(scope, lead, out);
+                            }
+                            _ => self.push_item(scope, depth, lead, views, shown, out),
+                        }
+                        continue;
+                    }
                     let key = RowKey::Item(scope.clone(), lead.item.id.clone());
                     let mut ver = rev_ver(lead, self.is_open(&key));
                     for member in rest {
@@ -574,6 +684,10 @@ impl ChatModel {
 
 fn is_call(row: &&TimelineRow) -> bool {
     matches!(row.item.body, ItemBody::ToolCall { .. })
+}
+
+fn is_thought(row: &&TimelineRow) -> bool {
+    matches!(row.item.body, ItemBody::Reasoning { .. })
 }
 
 /// Whether `row` has nothing to show: a thought with no text yet, finished
@@ -629,6 +743,36 @@ pub fn edit_path(row: &TimelineRow) -> &str {
     }
 }
 
+/// The finished turns of `view`, each with the reply that ends it (its
+/// last item, if that is text; notices don't count, as they stay out of
+/// the fold) and whether it ran a tool, so its work folds.
+fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Option<ItemId>, bool)> {
+    let mut turns: HashMap<TurnId, (&TimelineRow, bool)> = HashMap::new();
+    for row in view.rows.values() {
+        let Some(turn) = row.item.turn.filter(|t| Some(*t) != running) else {
+            continue;
+        };
+        if is_blank(row) || is_plain_approval(row) {
+            continue;
+        }
+        let call = matches!(row.item.body, ItemBody::ToolCall { .. });
+        let last = matches!(row.item.body, ItemBody::Notice { .. });
+        let entry = turns.entry(turn).or_insert((row, false));
+        if !last {
+            entry.0 = row;
+        }
+        entry.1 |= call;
+    }
+    turns
+        .into_iter()
+        .map(|(turn, (last, ran))| {
+            let reply = matches!(last.item.body, ItemBody::AssistantText { .. })
+                .then(|| last.item.id.clone());
+            (turn, (reply, ran))
+        })
+        .collect()
+}
+
 fn same_turn(a: &Option<TurnId>, b: &Option<TurnId>) -> bool {
     a == b
 }
@@ -638,6 +782,9 @@ fn row(key: RowKey, depth: u8, ver: u64) -> Row {
         key,
         members: Vec::new(),
         held: false,
+        fold: None,
+        worked: None,
+        ends_turn: false,
         depth,
         gap: Gap::None,
         ver,
@@ -681,11 +828,12 @@ pub fn split(rows: Vec<Row>, mut split: impl FnMut(&ScopeId, &ItemId) -> Vec<u64
         first.hash(&mut h);
         row.gap.hash(&mut h);
         row.ver = h.finish();
-        let depth = row.depth;
+        let (depth, ends_turn) = (row.depth, row.ends_turn);
         out.push(row);
         for (n, ver) in rest.iter().enumerate() {
             let mut part = self::row(RowKey::Part(scope.clone(), id.clone(), n + 1), depth, *ver);
             part.gap = Gap::None;
+            part.ends_turn = ends_turn;
             out.push(part);
         }
     }
@@ -1421,13 +1569,17 @@ mod tests {
         assert_eq!(keys(&thinking), keys(&two));
         assert_eq!(thinking[2].members, vec![main("i3"), main("i4")]);
 
-        // Once the turn ends, the run row holds everything and the live
-        // row goes.
+        // Once the turn ends, its work folds into one run row, the text
+        // before the calls with it, and the live row goes.
         model.set_running(None);
         let done = feed.project(&mut model);
-        assert_eq!(keys(&done)[1..], [run]);
-        assert_eq!(done[1].members, vec![main("i1"), main("i3"), main("i4")]);
-        assert!(!done[1].held);
+        assert_eq!(keys(&done), [RowKey::Run(ScopeId::Main {}, main("i0"))]);
+        assert_eq!(
+            done[0].members,
+            vec![main("i0"), main("i1"), main("i3"), main("i4")]
+        );
+        assert_eq!(done[0].fold, Some(turn(1)));
+        assert!(!done[0].held);
     }
 
     /// An approval allowed once takes no row, and the calls around it
@@ -1655,6 +1807,94 @@ mod tests {
         );
     }
 
+    fn prompt(pos: u64) -> TimelineRow {
+        item(
+            pos,
+            ItemBody::UserMessage {
+                text: format!("prompt {pos}"),
+                attachments: Vec::new(),
+                action: None,
+                source: None,
+            },
+        )
+    }
+
+    /// Once a turn that ran tools is over, its work folds into one run row
+    /// between its prompt and the reply that ends it, which alone offers
+    /// its actions; a turn that ran none folds nothing, and a running turn
+    /// stays unfolded.
+    #[test]
+    fn a_finished_turn_folds_its_work_under_its_prompt() {
+        let main = |n: &str| ItemId::user(n);
+        let item_key = |n: &str| RowKey::Item(ScopeId::Main {}, main(n));
+        let rows = vec![
+            in_turn(1, prompt(0)),
+            in_turn(1, text(1)),
+            in_turn(1, tool(2)),
+            in_turn(1, text(3)),
+            in_turn(2, prompt(4)),
+            in_turn(2, text(5)),
+            in_turn(3, prompt(6)),
+            in_turn(3, tool(7)),
+        ];
+        let feed = Feed::new(rows, 8, None);
+        let mut model = ChatModel::default();
+        model.set_running(Some(turn(3)));
+        let rows = feed.project(&mut model);
+        assert_eq!(
+            keys(&rows),
+            [
+                item_key("i0"),
+                RowKey::Run(ScopeId::Main {}, main("i1")),
+                item_key("i3"),
+                item_key("i4"),
+                item_key("i5"),
+                item_key("i6"),
+                RowKey::Live(ScopeId::Main {}, main("i7")),
+            ]
+        );
+        assert_eq!(rows[1].members, vec![main("i1"), main("i2")]);
+        assert_eq!(rows[1].fold, Some(turn(1)));
+        let ends: Vec<bool> = rows.iter().map(|r| r.ends_turn).collect();
+        assert_eq!(ends, [false, false, true, false, true, false, false]);
+
+        // Open, the fold lists what it holds.
+        model.toggle(RowKey::Run(ScopeId::Main {}, main("i1")));
+        let open = feed.project(&mut model);
+        assert_eq!(keys(&open)[2..4], [item_key("i1"), item_key("i2")]);
+    }
+
+    /// The latest turn's fold says how long it worked, in place of the
+    /// status row; a turn that failed keeps the status row.
+    #[test]
+    fn the_latest_fold_says_how_long_its_turn_worked() {
+        let feed = Feed::new(
+            vec![
+                in_turn(1, prompt(0)),
+                in_turn(1, tool(1)),
+                in_turn(1, text(2)),
+            ],
+            3,
+            None,
+        );
+        let mut model = ChatModel::default();
+        let ended = |outcome| Tail {
+            prompts: Vec::new(),
+            status: Some(Status::Ended {
+                turn: turn(1),
+                outcome,
+                ms: Some(4000),
+            }),
+        };
+        let done = feed.project_with(&mut model, &ended(Outcome::Completed));
+        assert_eq!(done.len(), 3);
+        assert_eq!(done[1].worked, Some(4000));
+        let failed = feed.project_with(&mut model, &ended(Outcome::Failed));
+        assert_eq!(failed.len(), 4);
+        assert_eq!(failed[1].worked, None);
+        assert_eq!(failed[3].key, RowKey::Status);
+    }
+
     /// An item of turn `n`.
     fn in_turn(n: u32, mut row: TimelineRow) -> TimelineRow {
         row.item.turn = Some(turn(n));
@@ -1842,6 +2082,10 @@ mod tests {
         let ended = Tail {
             prompts: Vec::new(),
             status: Some(Status::Ended {
+                turn: TurnId {
+                    run: chasm_model::RunSeq(1),
+                    n: 1,
+                },
                 outcome: Outcome::Completed,
                 ms: Some(4000),
             }),
