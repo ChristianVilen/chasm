@@ -40,6 +40,13 @@ actions!(
 /// The chooser's key context.
 pub const KEY_CONTEXT: &str = "Chooser";
 
+/// How tall a chooser's or the palette's list grows: half the window, and
+/// on a tall one about fifteen rows, which keep the list a glance.
+pub fn list_max_h(window: &Window) -> gpui::Pixels {
+    let rows = style::r(560.).to_pixels(window.rem_size());
+    (window.viewport_size().height * 0.5).min(rows)
+}
+
 /// After the editor's bindings, so these win in its search field.
 pub fn init(cx: &mut App) {
     let field = format!("{KEY_CONTEXT} > Editor");
@@ -992,7 +999,7 @@ impl Render for Chooser {
             .filter_map(|(at, ix)| Some(self.row(at, self.rows.get(*ix)?, cx)))
             .collect();
         let none = rows.is_empty();
-        let max_h = window.viewport_size().height * 0.5;
+        let max_h = list_max_h(window);
         div()
             .id("chooser-backdrop")
             .key_context(KEY_CONTEXT)

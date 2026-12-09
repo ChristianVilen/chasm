@@ -1360,7 +1360,7 @@ impl Render for Palette {
             None => self.command_rows(cx),
         };
         let none = rows.is_empty();
-        let max_h = window.viewport_size().height * 0.5;
+        let max_h = chooser::list_max_h(window);
         div()
             .id("chooser-backdrop")
             .key_context(chooser::KEY_CONTEXT)
