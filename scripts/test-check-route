@@ -28,6 +28,12 @@ fi
 while [[ $1 == -o ]]; do shift 2; done
 command=$2
 case $command in
+  # The wake relay: wakes the machine unless RELAY is `down`.
+  ??:??:??:??:??:??)
+    [[ ${RELAY-} == down ]] && exit 255
+    echo "relay $1 $command" >>"$LOG"
+    touch "$AWAKE"
+    ;;
   *probe*)
     [[ $MODE == offline ]] && exit 255
     # Asleep until scripts/wake-on-lan wakes it.
@@ -58,10 +64,13 @@ cat >"$bin/checkle" <<'EOF'
 echo "here: checkle $*" >>"$LOG"
 exit "${LOCAL_STATUS:-0}"
 EOF
+# Wakes the machine unless OFF_LAN, when the packet goes nowhere, or
+# NO_ROUTE, when it can't be sent.
 cat >"$repo/scripts/wake-on-lan" <<'EOF'
 #!/bin/sh
+[ -n "${NO_ROUTE-}" ] && exit 1
 echo "wake-on-lan $*" >>"$LOG"
-touch "$AWAKE"
+[ -n "${OFF_LAN-}" ] || touch "$AWAKE"
 EOF
 cat >"$repo/scripts/check-pkg" <<'EOF'
 #!/bin/sh
@@ -95,7 +104,7 @@ route() {
   : >|"$work/log"
   # The caller's own routing settings don't reach the cases.
   (cd "$in" && env -u CHASM_REMOTE -u CHASM_REMOTE_SLOTS -u CHASM_CHANGED_PACKAGES \
-    -u CHASM_REMOTE_SLOT_WAIT -u CHASM_REMOTE_WAKE_HOURS \
+    -u CHASM_REMOTE_SLOT_WAIT -u CHASM_REMOTE_WAKE_HOURS -u CHASM_REMOTE_WAKE_RELAY \
     -u RUST_LOG -u RUST_BACKTRACE "${host[@]}" \
     AWAKE="$work/awake" CHASM_REMOTE_WAKE_WAIT=2 \
     PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" FINGERPRINT="$fingerprint" \
@@ -151,7 +160,7 @@ route "a machine that suspends says how to wake it" ok 0 "$routed" SUSPENDS=1 --
 last_reached 20
 route "an asleep one is woken, and the check waits for it" asleep 0 "$wake_sent
 $routed" SUSPENDS=1 -- check
-grep -q "sent it a wake-up, waiting" "$work/out" || {
+grep -q "sent it a wake-up (from here), waiting" "$work/out" || {
   echo "FAIL waking says so"
   fails=$((fails + 1))
 }
@@ -171,6 +180,39 @@ route "nor one reached too long ago" offline 0 "here: checkle run check" -- chec
 route "one that stops suspending" ok 0 "$routed" -- check
 last_reached 20
 route "isn't woken" offline 0 "here: checkle run check" -- check
+
+# Off the machine's LAN, the wake relay wakes it.
+relay_sent="relay pi aa:bb:cc:dd:ee:ff"
+route "reached" ok 0 "$routed" SUSPENDS=1 -- check
+last_reached 20
+rm -f "$work/awake"
+route "off its LAN, the relay wakes it" asleep 0 "$wake_sent
+$relay_sent
+$routed" SUSPENDS=1 OFF_LAN=1 CHASM_REMOTE_WAKE_RELAY=pi -- check
+grep -q "sent it a wake-up (from here and through pi)" "$work/out" || {
+  echo "FAIL waking through the relay says so"
+  fails=$((fails + 1))
+}
+last_reached 20
+rm -f "$work/awake"
+route "the ssh config's wake-relay host is the relay" asleep 0 "$wake_sent
+relay wake-relay aa:bb:cc:dd:ee:ff
+$routed" SUSPENDS=1 OFF_LAN=1 ALIAS=192.0.2.9 -- check
+last_reached 20
+rm -f "$work/awake"
+route "with no route here, the relay alone wakes it" asleep 0 "$relay_sent
+$routed" SUSPENDS=1 NO_ROUTE=1 CHASM_REMOTE_WAKE_RELAY=pi -- check
+last_reached 20
+rm -f "$work/awake"
+route "with the relay down, the wake-up from here still goes" asleep 0 "$wake_sent
+$routed" SUSPENDS=1 RELAY=down CHASM_REMOTE_WAKE_RELAY=pi -- check
+last_reached 20
+rm -f "$work/awake"
+route "with no way to send a wake-up, it runs here" offline 0 "here: checkle run check" NO_ROUTE=1 RELAY=down CHASM_REMOTE_WAKE_RELAY=pi -- check
+grep -q "no wake-up could be sent" "$work/out" || {
+  echo "FAIL not sending says so"
+  fails=$((fails + 1))
+}
 
 # While one check wakes the machine, another waits for it, then looks again.
 route "reached" ok 0 "$routed" SUSPENDS=1 -- check

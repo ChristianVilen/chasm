@@ -24,7 +24,12 @@
 # after how many idle minutes, and where Wake-on-LAN reaches it. When it is
 # then unreachable, the check that finds it so sends a wake-up and waits up
 # to CHASM_REMOTE_WAKE_WAIT seconds (default 30) for it; checks of other
-# checkouts meanwhile wait for that one. No wake-up goes after one sent
+# checkouts meanwhile wait for that one. The wake-up goes from here, which
+# reaches the machine only on its LAN, and through the wake relay
+# CHASM_REMOTE_WAKE_RELAY names, an ssh host on that LAN that wakes the
+# machine for `ssh RELAY MAC` (such as a Wake-on-LAN relay for VPN
+# clients). With CHASM_REMOTE_WAKE_RELAY unset, the relay is the ssh
+# config's `wake-relay` host, if it has one. No wake-up goes after one sent
 # since the machine was last reached, when that was more than
 # CHASM_REMOTE_WAKE_HOURS ago (default 12), or sooner than its idle minutes
 # ago, when it can't have suspended itself: a machine shut down rather than
@@ -58,6 +63,10 @@ cd "$root"
 if [[ -z ${CHASM_REMOTE_HOST+set} ]] &&
   [[ $(ssh -G chasm-remote 2>/dev/null | awk '$1 == "hostname" { print $2 }') != chasm-remote ]]; then
   CHASM_REMOTE_HOST=chasm-remote
+fi
+if [[ -z ${CHASM_REMOTE_WAKE_RELAY+set} ]] &&
+  [[ $(ssh -G wake-relay 2>/dev/null | awk '$1 == "hostname" { print $2 }') != wake-relay ]]; then
+  CHASM_REMOTE_WAKE_RELAY="wake-relay"
 fi
 
 # Why a command naming these packages runs here: GPUI crates aren't
@@ -229,12 +238,21 @@ asleep() {
     { ((minutes <= 0)) || [[ -z $(find "$wake" -mmin "-$minutes") ]]; }
 }
 
-# Sends a wake-up and waits for the machine to answer.
+# Sends a wake-up, from here and through the wake relay, and waits for the
+# machine to answer.
 wake_up() {
-  local wait=${CHASM_REMOTE_WAKE_WAIT:-30} mac brd deadline
-  read -r mac brd _ <"$wake" && scripts/wake-on-lan "$mac" "$brd" 7>&- 8>&- || return 1
+  local wait=${CHASM_REMOTE_WAKE_WAIT:-30} relay=${CHASM_REMOTE_WAKE_RELAY-} mac brd deadline sent=
+  read -r mac brd _ <"$wake" || return 1
+  if scripts/wake-on-lan "$mac" "$brd" 2>/dev/null 7>&- 8>&-; then
+    sent="from here"
+  fi
+  if [[ -n $relay ]] &&
+    ssh -o BatchMode=yes -o ConnectTimeout=5 "$relay" "$mac" </dev/null >/dev/null 2>&1 7>&- 8>&-; then
+    sent="${sent:+$sent and }through $relay"
+  fi
+  [[ -n $sent ]] || run_here "$host is unreachable, and no wake-up could be sent"
   : >|"$wake.sent"
-  say "$host is unreachable, perhaps asleep; sent it a wake-up, waiting up to ${wait}s"
+  say "$host is unreachable, perhaps asleep; sent it a wake-up ($sent), waiting up to ${wait}s"
   deadline=$((SECONDS + wait))
   while ((SECONDS < deadline)); do
     sleep 1

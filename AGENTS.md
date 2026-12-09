@@ -70,7 +70,9 @@ explicitly asked:
   (`scripts/check-route`, when the ssh config has a `chasm-remote` host or
   `CHASM_REMOTE_HOST` names one), or here when it can't take them; the first
   line says where. The machine suspends when idle; the check that finds it
-  asleep wakes it and runs here. A failure there is real: fix Linux-only
+  asleep wakes it, also through the ssh config's `wake-relay` host when it
+  has one (for waking it off its LAN), and waits for it. A failure there is
+  real: fix Linux-only
   failures too, gating macOS-only code and tests with
   `cfg(target_os = "macos")`. There they also lint for the macOS target
   (`scripts/clippy-darwin`).
