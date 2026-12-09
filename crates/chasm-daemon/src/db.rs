@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_profiles.sql"),
     include_str!("../migrations/0003_profile_views.sql"),
     include_str!("../migrations/0004_session_parent.sql"),
+    include_str!("../migrations/0005_folder_projects.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they

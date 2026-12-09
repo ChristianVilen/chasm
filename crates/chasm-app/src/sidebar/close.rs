@@ -271,7 +271,8 @@ mod tests {
                 id: ProjectId("p".into()),
                 name: "acme".into(),
                 root: "/a".into(),
-                common_git_dir: "/a/.git".into(),
+                common_git_dir: Some("/a/.git".into()),
+                kind: Default::default(),
                 last_harness: None,
             }),
             Row::Worktree(WorktreeRow {

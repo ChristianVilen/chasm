@@ -35,11 +35,14 @@ pub struct Filter {
 
 /// Which directories' sessions are listed, by the directories that hold
 /// them: a session belongs to the deepest root that is its directory or
-/// contains it.
+/// contains it, or, for an exact root, that is its directory.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scope {
     /// Each root, with whether its sessions are listed.
     pub roots: Vec<(String, bool)>,
+    /// The roots that hold only their own directory: a folder project's
+    /// folder, whose sessions are only those started in it.
+    pub exact: Vec<String>,
     /// Whether sessions under no root are, those with no known directory
     /// among them.
     pub others: bool,
@@ -49,12 +52,13 @@ impl Scope {
     /// Whether a session that ran in `cwd` (empty when unknown) is listed.
     pub fn admits(&self, cwd: &str) -> bool {
         let holds = |root: &str| {
+            let exact = self.exact.iter().any(|e| e == root);
             // `/` holds every known directory.
             let root = root.trim_end_matches('/');
             !cwd.is_empty()
                 && cwd
                     .strip_prefix(root)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                    .is_some_and(|rest| rest.is_empty() || (!exact && rest.starts_with('/')))
         };
         self.roots
             .iter()

@@ -236,10 +236,21 @@ struct Sending {
     comments: Vec<Comment>,
 }
 
+/// A folder project's folder, which has no changes to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoGit {
+    pub path: String,
+    /// It is Home, which never gets git.
+    pub home: bool,
+}
+
 pub struct ChangesView {
     hub: Entity<SyncHub>,
     actions: Entity<Actions>,
     worktree: Option<WorktreeRef>,
+    /// Shown instead of changes: the selection is a folder project's
+    /// folder.
+    folder: Option<NoGit>,
     recipient: Option<Recipient>,
     scope: ChangeScope,
     listing: Listing,
@@ -379,6 +390,7 @@ impl ChangesView {
             hub,
             actions,
             worktree: None,
+            folder: None,
             recipient: None,
             scope: ChangeScope::Branch {},
             listing: Listing::Loading,
@@ -430,6 +442,56 @@ impl ChangesView {
             refocus: false,
             focus: cx.focus_handle(),
         }
+    }
+
+    /// Says `folder` has no changes to show, or with `None` shows those
+    /// of the target set.
+    pub fn set_folder(&mut self, folder: Option<NoGit>, cx: &mut Context<Self>) {
+        if folder != self.folder {
+            self.folder = folder;
+            cx.notify();
+        }
+    }
+
+    /// Why a folder project's folder has no changes, in place of them.
+    fn folder_note(&self, folder: &NoGit) -> AnyElement {
+        let line = |text: String| {
+            div()
+                .max_w(style::r(380.))
+                .text_center()
+                .ty(style::ty::LABEL)
+                .text_color(style::muted())
+                .child(SharedString::from(text))
+        };
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(style::space::S8)
+            .px(style::space::S20)
+            .child(
+                crate::icons::icon(crate::icons::Icon::Folder, style::icon::I22)
+                    .text_color(style::faint()),
+            )
+            .child(
+                div()
+                    .ty(style::ty::UI)
+                    .text_color(style::strong())
+                    .child("No changes to show"),
+            )
+            .child(line(format!(
+                "{} isn't a git repository, so there is no branch or uncommitted work to \
+                 compare. Turns' file changes, worktrees and pull requests need git too.",
+                crate::paths::tilde(&folder.path)
+            )))
+            .children(
+                folder.home.then(|| {
+                    line("Home stays a plain folder: Chasm never sets up git there.".into())
+                }),
+            )
+            .into_any_element()
     }
 
     /// Shows `worktree`'s changes, commenting to `recipient`, and asks
@@ -1608,10 +1670,14 @@ impl Render for ChangesView {
             .flex_col()
             .bg(style::bg())
             .child(self.header(cx))
-            .children(self.controls(cx))
-            .child(self.file_tree(cx))
-            .child(self.diff_view(cx))
-            .children(self.tray(window, cx))
+            .map(|d| match self.folder.clone() {
+                Some(folder) => d.child(self.folder_note(&folder)),
+                None => d
+                    .children(self.controls(cx))
+                    .child(self.file_tree(cx))
+                    .child(self.diff_view(cx))
+                    .children(self.tray(window, cx)),
+            })
     }
 }
 

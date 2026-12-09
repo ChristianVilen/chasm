@@ -977,6 +977,10 @@ pub struct Repo {
     pub path: String,
     /// Its project's name, else its directory's.
     pub name: String,
+    /// A git repository, or a folder project: Home, or one registered
+    /// outside every repository.
+    #[serde(default, skip_serializing_if = "crate::ProjectKind::is_git")]
+    pub kind: crate::ProjectKind,
     /// Its project, if it is registered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
@@ -1082,6 +1086,10 @@ pub struct HistoryScope {
     /// Roots whose sessions aren't, though a root above them is listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<String>,
+    /// Of those roots, the ones that hold only their own directory, not
+    /// those under it: folder projects' folders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exact: Vec<String>,
     /// Sessions under no root, and those with no known directory, are
     /// listed.
     #[serde(default, skip_serializing_if = "is_false")]

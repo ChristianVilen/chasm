@@ -10,7 +10,7 @@
 //! is guessed: an address that names no session or several is an error
 //! listing the candidates.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
@@ -97,12 +97,16 @@ pub fn handle(path: &str) -> Option<&str> {
 impl Agents {
     pub fn of(rows: &[Row]) -> Self {
         let mut projects = HashMap::new();
+        let mut folders = HashSet::new();
         let mut worktrees = Vec::new();
         let mut sessions = Vec::new();
         for row in rows {
             match row {
                 Row::Project(p) => {
                     projects.insert(p.id.clone(), p.name.clone());
+                    if p.kind.is_folder() {
+                        folders.insert(p.id.clone());
+                    }
                 }
                 Row::Worktree(w) => worktrees.push(WorktreeRef {
                     project: w.project.clone(),
@@ -121,7 +125,7 @@ impl Agents {
                     .as_ref()
                     .and_then(|p| projects.get(p))
                     .cloned(),
-                worktree: owner(&worktrees, &summary),
+                worktree: owner(&worktrees, &folders, &summary),
                 summary,
                 address: String::new(),
             })
@@ -269,11 +273,20 @@ impl Agents {
 
 /// The innermost worktree holding the session's directory, of its project
 /// if it has one.
-fn owner(worktrees: &[WorktreeRef], s: &SessionSummary) -> Option<WorktreeRef> {
+/// The innermost of `worktrees` holding `s`'s directory: a folder
+/// project's, of `folders`, only its own folder.
+fn owner(
+    worktrees: &[WorktreeRef],
+    folders: &HashSet<ProjectId>,
+    s: &SessionSummary,
+) -> Option<WorktreeRef> {
     worktrees
         .iter()
         .filter(|w| s.project.as_ref().is_none_or(|p| *p == w.project))
-        .filter(|w| Path::new(&s.cwd).starts_with(&w.path))
+        .filter(|w| match folders.contains(&w.project) {
+            true => Path::new(&s.cwd) == Path::new(&w.path),
+            false => Path::new(&s.cwd).starts_with(&w.path),
+        })
         .max_by_key(|w| w.path.len())
         .cloned()
 }
@@ -357,7 +370,8 @@ mod tests {
             id: ProjectId(id.into()),
             name: name.into(),
             root: format!("/code/{name}"),
-            common_git_dir: format!("/code/{name}/.git"),
+            kind: Default::default(),
+            common_git_dir: Some(format!("/code/{name}/.git")),
             last_harness: None,
             profile: None,
         })

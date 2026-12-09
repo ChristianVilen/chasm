@@ -115,7 +115,8 @@ impl ChangesView {
                                 .child("Changes"),
                         )
                     })
-                    .child(tabs)
+                    // A folder has no scopes to choose or changes to read.
+                    .when(self.folder.is_none(), |d| d.child(tabs))
                     .child(div().flex_1())
                     .child(
                         div()
@@ -123,7 +124,7 @@ impl ChangesView {
                             .items_center()
                             .gap(style::space::S2)
                             .child(maximise)
-                            .child(reload)
+                            .when(self.folder.is_none(), |d| d.child(reload))
                             .child(close),
                     ),
             )

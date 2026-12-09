@@ -220,7 +220,8 @@ mod tests {
             id: ProjectId("p".into()),
             name: "Chasm".into(),
             root: "/w".into(),
-            common_git_dir: "/w/.git".into(),
+            common_git_dir: Some("/w/.git".into()),
+            kind: Default::default(),
             last_harness: None,
         });
         rows.insert(project.key(), project);

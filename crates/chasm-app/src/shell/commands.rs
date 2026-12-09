@@ -86,6 +86,9 @@ impl Shell {
                 let in_view = self
                     .selected_worktree()
                     .and_then(|w| self.model.projects.iter().find(|p| p.id == w.project));
+                if let Some(no_git) = in_view.and_then(|p| p.no_git()) {
+                    return Some(format!("{no_git}.").into());
+                }
                 (in_view.is_none() && self.model.new_worktree_project(self.selected()).is_none())
                     .then(|| "No project to create a worktree in.".into())
             }
@@ -112,6 +115,7 @@ impl Shell {
                     .find(|t| t.path == w.path);
                 match listed {
                     None => why("The selected worktree is no longer listed."),
+                    Some(t) if t.folder => why("A folder project's folder isn't a worktree."),
                     Some(t) if t.main => why("The main worktree can't be removed."),
                     Some(_) => None,
                 }
@@ -287,9 +291,10 @@ impl Shell {
             .flat_map(|p| &p.worktrees)
             .find(|t| t.path == w.path)
             .ok_or("The selected worktree is no longer listed.")?;
-        match group.detached {
-            true => Err("HEAD is detached: no branch to copy."),
-            false => Ok(group.label.clone()),
+        match (group.folder, group.detached) {
+            (true, _) => Err("A folder isn't a git repository: it has no branch to copy."),
+            (false, true) => Err("HEAD is detached: no branch to copy."),
+            (false, false) => Ok(group.label.clone()),
         }
     }
 
@@ -307,6 +312,11 @@ impl Shell {
             changes_open: self.shown_changes().is_some(),
             changes_max: self.changes_maximised(),
             project_focus: self.focus_model(cx).focused,
+            folder: self.selected_worktree().is_some_and(|w| {
+                (self.model.projects.iter())
+                    .flat_map(|p| &p.worktrees)
+                    .any(|t| t.path == w.path && t.folder)
+            }),
             base: self.selected_worktree().and_then(|w| {
                 (self.model.projects.iter())
                     .flat_map(|p| &p.worktrees)

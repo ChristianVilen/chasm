@@ -52,7 +52,9 @@ use chasm_protocol::layout::{
     Window, WorkspaceSelection, WorktreeLayout, clean_name,
 };
 use chasm_protocol::wire::MAX_FRAME_LEN;
-use chasm_protocol::{ActResult, Created, ProjectId, Rejection, Row, TerminalCommand, WorktreeRef};
+use chasm_protocol::{
+    ActResult, Created, ProjectId, ProjectKind, Rejection, Row, TerminalCommand, WorktreeRef,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -294,36 +296,46 @@ pub(crate) fn shows_agent(action: &LayoutAction) -> Option<SessionId> {
 }
 
 /// The worktree `session` belongs to, as the Index assigns it: the deepest
-/// worktree of any registered project that holds its directory. A project
-/// git can't list has no worktrees, as in the Index. Asks git,
-/// so called outside the transaction; `None` for an unknown session or a
-/// directory no worktree holds.
+/// worktree of any registered project that holds its directory, or its
+/// profile's Home. A project git can't list has no worktrees, as in the
+/// Index. Asks git, so called outside the transaction; `None` for an
+/// unknown session or a directory no worktree holds.
 pub(crate) fn owner_of(shared: &Shared, session: SessionId) -> Result<Option<WorktreeRef>, String> {
-    let cwd: Option<String> = shared
+    let row: Option<(String, Option<String>)> = shared
         .db()
         .query_row(
-            "SELECT cwd FROM sessions WHERE session_id = ?1",
+            "SELECT cwd, profile_id FROM sessions WHERE session_id = ?1",
             [session.to_string()],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    match cwd {
-        Some(cwd) => owner_of_dir(shared, Path::new(&cwd)),
+    match row {
+        Some((cwd, profile)) => owner_of_dir_in(shared, Path::new(&cwd), profile.as_deref()),
         None => Ok(None),
     }
 }
 
-/// The deepest worktree of any registered project that holds `cwd`. Asks
-/// git.
+/// The deepest worktree of any registered project that holds `cwd`, or
+/// the active profile's Home. Asks git.
 pub(crate) fn owner_of_dir(shared: &Shared, cwd: &Path) -> Result<Option<WorktreeRef>, String> {
-    Ok(owner_in(&listed(shared, false)?, cwd))
+    owner_of_dir_in(shared, cwd, None)
+}
+
+/// [`owner_of_dir`], with `profile`'s Home rather than the active
+/// profile's.
+pub(crate) fn owner_of_dir_in(
+    shared: &Shared,
+    cwd: &Path,
+    profile: Option<&str>,
+) -> Result<Option<WorktreeRef>, String> {
+    Ok(owner_in(&listed(shared, false, profile)?, cwd))
 }
 
 /// The deepest of `listed` that holds `cwd`, as a worktree's key.
-fn owner_in(listed: &[(ProjectId, PathBuf)], cwd: &Path) -> Option<WorktreeRef> {
+fn owner_in(listed: &[Listed], cwd: &Path) -> Option<WorktreeRef> {
     let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
-    owner(listed, &cwd).and_then(|(project, path)| {
+    owner(listed, &cwd).and_then(|(project, path, _)| {
         Some(WorktreeRef {
             project: project.clone(),
             path: path.to_str()?.to_owned(),
@@ -331,23 +343,43 @@ fn owner_in(listed: &[(ProjectId, PathBuf)], cwd: &Path) -> Option<WorktreeRef> 
     })
 }
 
-/// The non-bare worktrees of every registered project, as git lists them.
-/// A project git can't list has none, as in the Index; if `strict`, only a
-/// project whose git directory is gone has none, and failing to list
-/// another is an error.
-fn listed(shared: &Shared, strict: bool) -> Result<Vec<(ProjectId, PathBuf)>, String> {
+/// A registered worktree: its project, its path and the project's kind,
+/// which says whether it holds the directories under it.
+type Listed = (ProjectId, PathBuf, ProjectKind);
+
+/// The non-bare worktrees of every registered project, as git lists them,
+/// and each folder project's folder: of each profile's Home, `profile`'s,
+/// or the active profile's. A project git can't list has none, as in the
+/// Index; if `strict`, only a project whose git directory is gone has
+/// none, and failing to list another is an error.
+fn listed(shared: &Shared, strict: bool, profile: Option<&str>) -> Result<Vec<Listed>, String> {
+    let config = crate::profile::current_config();
     let db = shared.db();
+    let active = match profile {
+        Some(profile) => profile.to_owned(),
+        None => crate::profile::active(&db, &config).map_err(|e| e.to_string())?,
+    };
     let projects = db
-        .prepare("SELECT project_id, root, common_git_dir FROM projects")
+        .prepare(
+            "SELECT project_id, root, common_git_dir, kind FROM projects \
+             WHERE kind <> 'home' OR profile_id = ?1",
+        )
         .and_then(|mut stmt| {
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<rusqlite::Result<Vec<(String, String, String)>>>()
+            stmt.query_map([&active], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<rusqlite::Result<Vec<(String, String, Option<String>, String)>>>()
         })
         .map_err(|e| e.to_string())?;
     drop(db);
     let tools = crate::worktree::tools()?;
     let mut listed = Vec::new();
-    for (project, root, git_dir) in projects {
+    for (project, root, git_dir, kind) in projects {
+        let Some(git_dir) = git_dir else {
+            let kind = crate::folder::kind_of(&kind);
+            listed.push((ProjectId(project), PathBuf::from(root), kind));
+            continue;
+        };
         let catalog = chasm_catalog::Project {
             git_dir: git_dir.into(),
             root: root.into(),
@@ -374,7 +406,7 @@ fn listed(shared: &Shared, strict: bool) -> Result<Vec<(ProjectId, PathBuf)>, St
             worktrees
                 .into_iter()
                 .filter(|w| !w.bare)
-                .map(|w| (ProjectId(project.clone()), w.path)),
+                .map(|w| (ProjectId(project.clone()), w.path, ProjectKind::Git)),
         );
     }
     Ok(listed)
@@ -410,10 +442,10 @@ pub(crate) fn resolve_target(
     if let Some(launch) = launch.filter(|l| !l.is_dir()) {
         return Err(format!("{} is not a directory", launch.display()));
     }
-    let listed = listed(shared, true)?;
+    let listed = listed(shared, true, None)?;
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
     let caller = canonical(caller);
-    let unique = |found: Vec<&(ProjectId, PathBuf)>, what: &Path| match found[..] {
+    let unique = |found: Vec<&Listed>, what: &Path| match found[..] {
         [] => Err(format!("no registered worktree holds {}", what.display())),
         [one] => Ok(one.clone()),
         _ => Err(format!(
@@ -422,12 +454,14 @@ pub(crate) fn resolve_target(
         )),
     };
     let deepest = |dir: &Path| {
-        let holding: Vec<_> = listed.iter().filter(|(_, w)| dir.starts_with(w)).collect();
-        let depth = holding.iter().map(|(_, w)| w.components().count()).max();
+        let holding: Vec<_> = (listed.iter())
+            .filter(|(_, w, kind)| crate::folder::holds(*kind, w, dir))
+            .collect();
+        let depth = holding.iter().map(|(_, w, _)| w.components().count()).max();
         unique(
             holding
                 .into_iter()
-                .filter(|(_, w)| Some(w.components().count()) == depth)
+                .filter(|(_, w, _)| Some(w.components().count()) == depth)
                 .collect(),
             dir,
         )
@@ -435,7 +469,7 @@ pub(crate) fn resolve_target(
     let target = match worktree {
         Some(path) => {
             let path = canonical(path);
-            let found: Vec<_> = listed.iter().filter(|(_, w)| *w == path).collect();
+            let found: Vec<_> = listed.iter().filter(|(_, w, _)| *w == path).collect();
             if found.is_empty() {
                 return Err(format!("{} is not a registered worktree", path.display()));
             }
@@ -562,7 +596,10 @@ pub(crate) fn prepare(
                 project: target.worktree.project.clone(),
                 path: root.clone(),
             };
-            if owner_of_dir(shared, Path::new(&dir))? != Some(key) {
+            // Home's, of its own profile.
+            let profile = crate::profile::of_project(shared, &key.project).ok();
+            let profile = profile.as_ref().map(|p| p.id.as_str());
+            if owner_of_dir_in(shared, Path::new(&dir), profile)? != Some(key) {
                 return Ok(Some(Err(Rejection::NotPlaceable {})));
             }
             dir
@@ -585,9 +622,16 @@ pub(crate) fn prepare(
         None => None,
     };
     Ok(Some(if let Some((harness, ask)) = agent {
-        let profile = match crate::profile::for_new(shared, Path::new(&dir)) {
+        // An agent in Home runs in the profile whose Home it is.
+        let profile = match crate::folder::is_home(Path::new(&dir)) {
+            true => crate::profile::of_project(shared, &target.worktree.project)
+                .map_err(|message| Rejection::Internal { message }),
+            false => crate::profile::for_new(shared, Path::new(&dir))
+                .map_err(|unplaced| unplaced.rejection(harness)),
+        };
+        let profile = match profile {
             Ok(profile) => profile,
-            Err(unplaced) => return Ok(Some(Err(unplaced.rejection(harness)))),
+            Err(rejection) => return Ok(Some(Err(rejection))),
         };
         if let Err(unavailable) = crate::harness::startable(harness, &profile) {
             return Ok(Some(Err(unavailable.into())));
@@ -1202,10 +1246,10 @@ pub(crate) fn owner_of_new(shared: &Shared, cwd: &Path) -> Result<Option<Worktre
     // Git finds `cwd` in the innermost repository holding it, so that
     // project's worktree holding it is the deepest of any project's, and
     // the listing registering it is the only one needed.
-    if let Some(Ok((_, worktrees))) = crate::worktree::refresh(shared, cwd) {
+    if let Some(Ok((row, worktrees))) = crate::worktree::refresh(shared, cwd) {
         let listed: Vec<_> = worktrees
             .into_iter()
-            .map(|w| (w.project, PathBuf::from(w.path)))
+            .map(|w| (w.project, PathBuf::from(w.path), row.kind))
             .collect();
         if let Some(owner) = owner_in(&listed, cwd) {
             return Ok(Some(owner));
@@ -1406,12 +1450,13 @@ fn placeable(
     }
 }
 
-/// The deepest of `listed` that holds `cwd`.
-fn owner<'a>(listed: &'a [(ProjectId, PathBuf)], cwd: &Path) -> Option<&'a (ProjectId, PathBuf)> {
+/// The deepest of `listed` that holds `cwd`: a folder project only its
+/// own folder.
+fn owner<'a>(listed: &'a [Listed], cwd: &Path) -> Option<&'a Listed> {
     listed
         .iter()
-        .filter(|(_, w)| cwd.starts_with(w))
-        .max_by_key(|(_, w)| w.components().count())
+        .filter(|(_, w, kind)| crate::folder::holds(*kind, w, cwd))
+        .max_by_key(|(_, w, _)| w.components().count())
 }
 
 #[cfg(test)]
@@ -1821,12 +1866,27 @@ mod tests {
     fn a_session_belongs_to_its_deepest_worktree() {
         // A repository nested in another's worktree owns its own sessions.
         let listed = [
-            (ProjectId("outer".into()), PathBuf::from("/r")),
-            (ProjectId("inner".into()), PathBuf::from("/r/nested")),
+            (
+                ProjectId("outer".into()),
+                PathBuf::from("/r"),
+                ProjectKind::Git,
+            ),
+            (
+                ProjectId("inner".into()),
+                PathBuf::from("/r/nested"),
+                ProjectKind::Git,
+            ),
+            (
+                ProjectId("home".into()),
+                PathBuf::from("/"),
+                ProjectKind::Home,
+            ),
         ];
         assert_eq!(owner(&listed, Path::new("/r/a")), Some(&listed[0]));
         assert_eq!(owner(&listed, Path::new("/r/nested/b")), Some(&listed[1]));
         assert_eq!(owner(&listed, Path::new("/rx")), None);
+        // A folder project holds only its own folder.
+        assert_eq!(owner(&listed, Path::new("/")), Some(&listed[2]));
     }
 
     #[test]

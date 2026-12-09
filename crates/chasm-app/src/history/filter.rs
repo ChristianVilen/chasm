@@ -140,6 +140,9 @@ impl Filters {
                     true => scope.include.push(w.path.clone()),
                     false => scope.exclude.push(w.path.clone()),
                 }
+                if w.folder {
+                    scope.exact.push(w.path.clone());
+                }
             }
         }
         Some(scope)
@@ -267,7 +270,8 @@ mod tests {
                 id: ProjectId(id.into()),
                 name: id.into(),
                 root: root.into(),
-                common_git_dir: format!("{root}/.git"),
+                common_git_dir: Some(format!("{root}/.git")),
+                kind: Default::default(),
                 last_harness: None,
             })
         };

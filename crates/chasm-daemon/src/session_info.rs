@@ -273,11 +273,24 @@ fn run_state(state: &RunState) -> String {
     }
 }
 
-/// The project, worktree and branch `cwd` is in, as git lists them.
+/// The project, worktree and branch `cwd` is in, as git lists them, or
+/// the folder project whose folder it is.
 fn place(shared: &Shared, cwd: &Path) -> Option<(Option<String>, Option<PathBuf>, Option<String>)> {
+    let real = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
+    let folder = (shared.db())
+        .query_row(
+            "SELECT name FROM projects WHERE kind <> 'git' AND root = ?1",
+            [real.to_string_lossy()],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if let Some(name) = folder {
+        return Some((Some(name), Some(real), None));
+    }
     let tools = crate::worktree::tools().ok()?;
     let catalog = chasm_catalog::Catalog::load(&tools, cwd).ok()?;
-    let real = cwd.canonicalize().unwrap_or_else(|_| cwd.to_owned());
     let worktree = (catalog.worktrees.iter())
         .filter(|w| real.starts_with(&w.path))
         .max_by_key(|w| w.path.as_os_str().len());

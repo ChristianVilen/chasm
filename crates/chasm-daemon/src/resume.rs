@@ -348,7 +348,7 @@ fn resume_from(
         attempt(tx, Some(&run_id))
     };
     let cwd = PathBuf::from(cwd);
-    let owner = launch::worktree_of(shared, &cwd);
+    let owner = launch::worktree_of(shared, &cwd, &profile.id);
     let owner = owner.as_ref();
     let ask_approvals = launch::asks_approvals(&shared.db(), session)?;
     let agent = launch::Agent {

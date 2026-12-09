@@ -1,7 +1,9 @@
 //! The repositories the app offers to open ([`FetchReq::Repos`]): the
-//! registered projects whose root is still there, and the git
-//! repositories directly under the project roots, each with the latest
-//! harness session found in it, and the profile it is in.
+//! registered projects whose root is still there, folder projects among
+//! them, the git repositories directly under the project roots, and Home,
+//! each with the latest harness session found in it, and the profile it
+//! is in. A folder project's latest session is one in its folder, not
+//! under it.
 //!
 //! The roots are the config file's `project_roots`, else `~/code`.
 //! Directories named `*__worktrees`, where a repository's worktrees go by
@@ -19,7 +21,7 @@ use chasm_config::Config;
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{INDEX_FILE, Searcher};
 use chasm_model::Harness;
-use chasm_protocol::{FetchBody, FetchError, ProjectId, Repo, RepoUse};
+use chasm_protocol::{FetchBody, FetchError, ProjectId, ProjectKind, Repo, RepoUse};
 use rusqlite::{Connection, OpenFlags};
 
 /// The suffix of the directory a repository's worktrees go in by
@@ -63,22 +65,25 @@ pub(crate) fn scan(roots: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
 }
 
 /// The repository of `repos` a session in `cwd` ran in: the deepest one
-/// holding it, or whose worktrees directory holds it. Walks up from
-/// `cwd`, so it costs a lookup per level rather than a comparison per
-/// repository.
-fn owner<V>(repos: &BTreeMap<String, V>, cwd: &str) -> Option<String> {
-    for dir in Path::new(cwd).ancestors() {
+/// holding it, or whose worktrees directory holds it; a folder project
+/// only if `cwd` is its folder. Walks up from `cwd`, so it costs a lookup
+/// per level rather than a comparison per repository.
+fn owner(repos: &BTreeMap<String, Repo>, cwd: &str) -> Option<String> {
+    for (depth, dir) in Path::new(cwd).ancestors().enumerate() {
         let Some(dir) = dir.to_str() else {
             continue;
         };
-        if repos.contains_key(dir) {
+        if repos
+            .get(dir)
+            .is_some_and(|r| depth == 0 || r.kind.is_git())
+        {
             return Some(dir.to_owned());
         }
         // A repository's worktrees directory is longer than its parent,
         // so the repository it is named after comes before the parent.
         if let Some(repo) = dir.strip_suffix(WORKTREES_SUFFIX)
             && !repo.ends_with('/')
-            && repos.contains_key(repo)
+            && repos.get(repo).is_some_and(|r| r.kind.is_git())
         {
             return Some(repo.to_owned());
         }
@@ -86,8 +91,9 @@ fn owner<V>(repos: &BTreeMap<String, V>, cwd: &str) -> Option<String> {
     None
 }
 
-/// A registered project: its ID, name and root.
-type Registered = (ProjectId, String, String);
+/// A project: its ID, `None` for Home before it is registered, name, root
+/// and kind.
+type Registered = (Option<ProjectId>, String, String, ProjectKind);
 
 /// Joins the registered projects, those found under the roots and the
 /// sessions' directories, with the harness and time of each directory's
@@ -98,7 +104,7 @@ fn join(
     sessions: Vec<(String, Harness, i64)>,
 ) -> Vec<Repo> {
     let mut repos: BTreeMap<String, Repo> = BTreeMap::new();
-    for (id, name, root) in registered {
+    for (id, name, root, kind) in registered {
         if !Path::new(&root).is_dir() {
             continue;
         }
@@ -107,7 +113,8 @@ fn join(
             Repo {
                 path: root,
                 name,
-                project: Some(id),
+                kind,
+                project: id,
                 root: None,
                 last: None,
                 profile: None,
@@ -123,6 +130,7 @@ fn join(
                 .file_name()
                 .map_or_else(|| key.clone(), |n| n.to_string_lossy().into_owned()),
             path: key,
+            kind: ProjectKind::Git,
             project: None,
             root: None,
             last: None,
@@ -149,10 +157,30 @@ fn open(paths: &ChannelPaths) -> rusqlite::Result<Connection> {
     Ok(db)
 }
 
-fn registered(db: &Connection) -> rusqlite::Result<Vec<Registered>> {
-    let mut stmt = db.prepare("SELECT project_id, name, root FROM projects")?;
-    let rows = stmt.query_map([], |r| Ok((ProjectId(r.get(0)?), r.get(1)?, r.get(2)?)))?;
-    rows.collect()
+/// The registered projects, and of each profile's Home, `home`: the
+/// active profile's, or else an unregistered one that opening registers.
+fn registered(
+    db: &Connection,
+    home: Option<&Path>,
+    active: &str,
+) -> rusqlite::Result<Vec<Registered>> {
+    let mut stmt = db.prepare(
+        "SELECT project_id, name, root, kind FROM projects WHERE kind <> 'home' \
+         UNION ALL SELECT project_id, name, root, kind FROM projects \
+         WHERE kind = 'home' AND profile_id = ?1",
+    )?;
+    let rows = stmt.query_map([active], |r| {
+        let kind = crate::folder::kind_of(&r.get::<_, String>(3)?);
+        Ok((Some(ProjectId(r.get(0)?)), r.get(1)?, r.get(2)?, kind))
+    })?;
+    let mut registered: Vec<Registered> = rows.collect::<rusqlite::Result<_>>()?;
+    if let Some(home) = home
+        && !registered.iter().any(|r| r.3 == ProjectKind::Home)
+    {
+        let root = home.to_string_lossy().into_owned();
+        registered.push((None, "Home".into(), root, ProjectKind::Home));
+    }
+    Ok(registered)
 }
 
 /// Answers [`FetchReq::Repos`](chasm_protocol::FetchReq::Repos). The
@@ -166,9 +194,14 @@ pub(crate) fn list(
     let db = open(paths).map_err(|e| FetchError::Internal {
         message: format!("cannot list projects: {e}"),
     })?;
-    let registered = registered(&db).map_err(|e| FetchError::Internal {
-        message: format!("cannot list projects: {e}"),
+    let active = crate::profile::active(&db, config).map_err(|e| FetchError::Internal {
+        message: format!("cannot read the active profile: {e}"),
     })?;
+    let home = crate::folder::home();
+    let registered =
+        registered(&db, home.as_deref(), &active).map_err(|e| FetchError::Internal {
+            message: format!("cannot list projects: {e}"),
+        })?;
     let found = scan(roots);
     let sessions = Searcher::open(&paths.data_dir.join(INDEX_FILE))
         .and_then(|s| s.latest_by_cwd())
@@ -188,6 +221,10 @@ fn place(db: &Connection, config: &Config, repos: &mut [Repo]) {
         return;
     }
     for repo in repos {
+        // Home is each profile's: listed in every one, never another's.
+        if repo.kind == ProjectKind::Home {
+            continue;
+        }
         let spot = crate::profile::Spot::of(Path::new(&repo.path));
         repo.profile = crate::profile::place(db, config, &spot).ok().map(|p| p.id);
     }
@@ -237,6 +274,28 @@ mod tests {
         );
     }
 
+    fn id(id: &str) -> Option<ProjectId> {
+        Some(ProjectId(id.into()))
+    }
+
+    #[test]
+    fn a_folder_project_s_latest_session_is_one_in_its_own_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(tmp.path()).unwrap();
+        fs::create_dir_all(home.join("Downloads")).unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let registered = vec![(id("h"), "Home".into(), s(&home), ProjectKind::Home)];
+        let sessions = vec![
+            (s(&home.join("Downloads")), Harness::Codex, 30),
+            (s(&home), Harness::Claude, 20),
+        ];
+        let repos = join(registered, Vec::new(), sessions);
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].kind, ProjectKind::Home);
+        let last = repos[0].last.as_ref().map(|l| (l.harness, l.at_ms));
+        assert_eq!(last, Some((Harness::Claude, 20)));
+    }
+
     #[test]
     fn joins_projects_repositories_and_their_latest_sessions() {
         let tmp = tempfile::tempdir().unwrap();
@@ -247,11 +306,21 @@ mod tests {
         }
         let s = |p: &Path| p.to_string_lossy().into_owned();
         let registered = vec![
-            (ProjectId("p1".into()), "chasm".into(), s(&code.join("chasm"))),
+            (
+                id("p1"),
+                "chasm".into(),
+                s(&code.join("chasm")),
+                ProjectKind::Git,
+            ),
             // Its root is gone: not offered.
-            (ProjectId("p2".into()), "old".into(), s(&root.join("old"))),
+            (
+                id("p2"),
+                "old".into(),
+                s(&root.join("old")),
+                ProjectKind::Git,
+            ),
             // Registered outside the roots.
-            (ProjectId("p3".into()), "far".into(), s(&root)),
+            (id("p3"), "far".into(), s(&root), ProjectKind::Git),
         ];
         let found = scan(std::slice::from_ref(&code));
         let sessions = vec![
@@ -306,6 +375,7 @@ mod tests {
             .map(|dir| Repo {
                 path: base.join(dir).to_string_lossy().into_owned(),
                 name: (*dir).into(),
+                kind: ProjectKind::Git,
                 project: None,
                 root: None,
                 last: None,

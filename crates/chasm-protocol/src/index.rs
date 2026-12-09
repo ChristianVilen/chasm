@@ -323,14 +323,47 @@ pub enum TerminalLifecycle {
     },
 }
 
+/// What a project is: a git repository, or a plain folder with no
+/// worktrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectKind {
+    #[default]
+    Git,
+    /// A directory outside every repository. It has one worktree, the
+    /// folder itself, with no branch, and owns only that exact directory,
+    /// not those under it.
+    Folder,
+    /// The home directory, a folder project each profile has its own of.
+    /// chasm never sets up git in it.
+    Home,
+}
+
+impl ProjectKind {
+    /// Whether it is a folder project, Home included: no git, no
+    /// worktrees but its one.
+    pub fn is_folder(self) -> bool {
+        self != Self::Git
+    }
+
+    /// Whether it is a git repository.
+    pub fn is_git(&self) -> bool {
+        *self == Self::Git
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectRow {
     pub id: ProjectId,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub kind: ProjectKind,
     pub name: String,
-    /// The main worktree.
+    /// The main worktree, or the folder of a folder project.
     pub root: String,
-    /// The canonical common git directory, which identifies the repository.
-    pub common_git_dir: String,
+    /// The canonical common git directory, which identifies the
+    /// repository; `None` for a folder project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub common_git_dir: Option<String>,
     /// The harness of the project's latest new session, if it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_harness: Option<Harness>,

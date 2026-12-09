@@ -47,8 +47,9 @@ use chasm_model::{
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
     AppConfig, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key, Op, ProfileRow,
-    ProjectId, ProjectRow, PullRequest, Row, RunStop, ServerMsg, SessionStatus, SessionSummary,
-    SubId, TerminalRow, Topic, TopicSnapshot, WorktreeOpRow, WorktreeRef, WorktreeRow,
+    ProjectId, ProjectKind, ProjectRow, PullRequest, Row, RunStop, ServerMsg, SessionStatus,
+    SessionSummary, SubId, TerminalRow, Topic, TopicSnapshot, WorktreeOpRow, WorktreeRef,
+    WorktreeRow,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -576,12 +577,12 @@ impl Actor {
         match projects(&self.setup.db) {
             Ok(rows) => {
                 for row in rows {
-                    let root = row.root.clone();
+                    let (id, root) = (row.id.clone(), row.root.clone());
                     self.index.projects.insert(row.id.clone(), row);
-                    // A registered project is read whatever else is listed.
-                    if self.cataloged.insert(root.clone()) {
-                        let _ = self.setup.catalog.send(super::catalog::Load::path(root));
-                    }
+                    // A registered project is read whatever else is listed;
+                    // by its id, as each profile's Home is at the same path.
+                    self.cataloged.insert(root.clone());
+                    let _ = (self.setup.catalog).send(super::catalog::Load::project(id, root));
                 }
             }
             Err(e) => eprintln!("chasmd: cannot list projects: {e}"),
@@ -864,14 +865,11 @@ impl Actor {
             GlobalMsg::Diffs { project, diffs } => self.diffs(project, diffs),
             GlobalMsg::Prs { project, prs } => self.prs(project, prs),
             GlobalMsg::Refresh => {
-                let roots: Vec<String> = self
-                    .index
-                    .projects
-                    .values()
-                    .map(|p| p.root.clone())
+                let projects: Vec<(ProjectId, String)> = (self.index.projects.values())
+                    .map(|p| (p.id.clone(), p.root.clone()))
                     .collect();
-                for root in roots {
-                    let _ = self.setup.catalog.send(super::catalog::Load::path(root));
+                for (id, root) in projects {
+                    let _ = (self.setup.catalog).send(super::catalog::Load::project(id, root));
                 }
             }
             GlobalMsg::Reload(root) => {
@@ -898,7 +896,12 @@ impl Actor {
                     terminals: (self.index.terminals.values())
                         .map(|t| (t.id, t.worktree.clone()))
                         .collect(),
+                    // Not a folder project's: every process in `~` isn't
+                    // Home's, and no removed worktree is beside one.
                     worktrees: (self.index.worktrees.values())
+                        .filter(|w| {
+                            (self.index.projects.get(&w.project)).is_some_and(|p| p.kind.is_git())
+                        })
                         .map(|w| WorktreeRef {
                             project: w.project.clone(),
                             path: w.path.clone(),
@@ -1114,7 +1117,9 @@ impl Actor {
             Ok(profile) => row.profile = profile,
             Err(e) => eprintln!("chasmd: cannot read project {}'s profile: {e}", row.id.0),
         }
-        if let Some(shared) = self.setup.shared.upgrade() {
+        if let Some(shared) = self.setup.shared.upgrade()
+            && row.kind.is_git()
+        {
             let listed: Vec<_> = (worktrees.iter())
                 .map(|w| (w.path.clone(), w.branch.clone()))
                 .collect();
@@ -1236,14 +1241,17 @@ impl Actor {
     }
 
     /// The project whose worktree holds `cwd`: the longest worktree path
-    /// it is in.
-    fn project_of(&self, cwd: &Path) -> Option<ProjectId> {
+    /// it is in, a folder project's only if `cwd` is its folder. Of each
+    /// profile's Home, that of `profile`.
+    fn project_of(&self, cwd: &Path, profile: &str) -> Option<ProjectId> {
         self.index
             .worktrees
             .values()
-            .filter(|w| cwd.starts_with(&w.path))
-            .max_by_key(|w| w.path.len())
-            .map(|w| w.project.clone())
+            .filter_map(|w| Some((w, self.index.projects.get(&w.project)?)))
+            .filter(|(w, p)| crate::folder::holds(p.kind, Path::new(&w.path), cwd))
+            .filter(|(_, p)| p.kind != ProjectKind::Home || p.profile.as_deref() == Some(profile))
+            .max_by_key(|(w, _)| w.path.len())
+            .map(|(w, _)| w.project.clone())
     }
 
     /// Has actors decode, one at a time, the sessions whose index facts
@@ -1290,7 +1298,8 @@ impl Actor {
     /// Updates the session's summary row; the op to publish if it changed.
     fn summarize(&mut self, id: SessionId) -> Option<Op> {
         let now = now_ms();
-        let project = self.project_of(&self.sessions[&id].real_cwd);
+        let entry = &self.sessions[&id];
+        let project = self.project_of(&entry.real_cwd, &entry.profile);
         let entry = self.sessions.get_mut(&id).expect("tracked");
         self.attention.reconcile(
             id,
@@ -1586,23 +1595,29 @@ fn cold_live(
     (live, true)
 }
 
+/// The columns of `projects` [`project_row`] reads, in its order.
+pub(crate) const PROJECT_COLUMNS: &str =
+    "project_id, name, root, common_git_dir, last_harness, profile_id, kind";
+
+/// A project's row, from a query of [`PROJECT_COLUMNS`].
+pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
+    Ok(ProjectRow {
+        id: ProjectId(r.get(0)?),
+        kind: crate::folder::kind_of(&r.get::<_, String>(6)?),
+        name: r.get(1)?,
+        root: r.get(2)?,
+        common_git_dir: r.get(3)?,
+        last_harness: last_harness(r, 4)?,
+        profile: r.get(5)?,
+    })
+}
+
 /// Every registered project.
 pub fn projects(db: &Connection) -> rusqlite::Result<Vec<ProjectRow>> {
-    let mut stmt = db.prepare(
-        "SELECT project_id, name, root, common_git_dir, last_harness, profile_id FROM projects \
-         ORDER BY created_at",
-    )?;
-    stmt.query_map([], |r| {
-        Ok(ProjectRow {
-            id: ProjectId(r.get(0)?),
-            name: r.get(1)?,
-            root: r.get(2)?,
-            common_git_dir: r.get(3)?,
-            last_harness: last_harness(r, 4)?,
-            profile: r.get(5)?,
-        })
-    })?
-    .collect()
+    let mut stmt = db.prepare(&format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY created_at"
+    ))?;
+    stmt.query_map([], project_row)?.collect()
 }
 
 /// Column `idx` of `row`, a `projects.last_harness`.

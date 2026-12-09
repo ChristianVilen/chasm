@@ -4,7 +4,12 @@
 //! A path given to the catalog, from `chasm ctl project add` or a session's
 //! working directory, registers the git project containing it in the
 //! `projects` table, and its row and worktrees go to the global actor. A
-//! path in no repository is left alone.
+//! path in no repository is left alone, unless the load [opens](Load::open)
+//! it: then the directory is registered as a [folder project](crate::folder),
+//! and the home directory as the active profile's Home. A folder project
+//! already registered at exactly the path is read without git, unless its
+//! folder became a repository's main checkout since: it is that
+//! repository's project from then on.
 //!
 //! A session's directory, or a path whose project the CLI asks for, is
 //! loaded only if no worktree the catalog has listed holds it: it would
@@ -25,8 +30,8 @@ use std::thread;
 use std::time::Duration;
 
 use chasm_catalog::{Catalog, Tools, Worktree};
-use chasm_protocol::{DiffStat, ProjectId, ProjectRow, WorktreeRow};
-use rusqlite::{Connection, params};
+use chasm_protocol::{DiffStat, ProjectId, ProjectKind, ProjectRow, WorktreeRow};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::global::GlobalMsg;
 
@@ -46,6 +51,13 @@ pub struct Load {
     /// Skipped if a worktree the catalog has listed holds the path; `done`
     /// is then told the project's id.
     pub unless_listed: bool,
+    /// Registers the directory as a folder project if no repository holds
+    /// it. Only an explicit open sets it: a session's directory never
+    /// makes a folder project.
+    pub open: bool,
+    /// The registered project to read again, which names a Home of
+    /// several at the same path.
+    pub project: Option<ProjectId>,
 }
 
 /// Whom a load tells what it came to.
@@ -70,6 +82,25 @@ impl Load {
             path: path.into(),
             done: None,
             unless_listed: false,
+            open: false,
+            project: None,
+        }
+    }
+
+    /// Registered project `id`, rooted at `root`, read again.
+    pub fn project(id: ProjectId, root: impl Into<PathBuf>) -> Self {
+        Self {
+            project: Some(id),
+            ..Self::path(root)
+        }
+    }
+
+    /// The path's project, a folder project if no repository holds it,
+    /// `done` told once it is loaded.
+    pub fn opened(path: impl Into<PathBuf>, done: Sender<Loaded>) -> Self {
+        Self {
+            open: true,
+            ..Self::waited(path, done)
         }
     }
 
@@ -134,6 +165,8 @@ pub fn spawn(
                 path,
                 done,
                 unless_listed,
+                open,
+                project,
             } = load;
             if unless_listed && let Some(id) = listing(&listed, &path) {
                 if let Some(Done::Id(done)) = done {
@@ -141,8 +174,22 @@ pub fn spawn(
                 }
                 continue;
             }
-            let loaded = match register(&db, &tools, &path, &crate::profile::current_config()) {
-                Ok((row, worktrees, catalog)) => {
+            let config = crate::profile::current_config();
+            let registered = register(&db, &tools, &path, open, project.as_ref(), &config);
+            let loaded = match registered {
+                // A folder project: no git to watch, diff or ask about pull
+                // requests.
+                Ok((row, worktrees, None)) => {
+                    let msg = GlobalMsg::Project {
+                        row: row.clone(),
+                        worktrees: worktrees.clone(),
+                    };
+                    if global.send(msg).is_err() {
+                        return;
+                    }
+                    Ok((row, worktrees))
+                }
+                Ok((row, worktrees, Some(catalog))) => {
                     let present: Vec<&Worktree> = catalog
                         .worktrees
                         .iter()
@@ -286,14 +333,81 @@ fn checked_out(i: usize, worktree: &Worktree) -> bool {
 
 /// Registers the project containing `path`, if not yet registered, in
 /// the profile its root is in under `config` ([`crate::profile::seed`]),
-/// and reads its worktrees. Their rows have no diff stats yet.
+/// and reads its worktrees. Their rows have no diff stats yet. A folder
+/// project's rows come with no catalog. `open` and `project` are
+/// [`Load`]'s.
 fn register(
     db: &Connection,
     tools: &Tools,
     path: &Path,
+    open: bool,
+    project: Option<&ProjectId>,
     config: &chasm_config::Config,
-) -> Result<(ProjectRow, Vec<WorktreeRow>, Catalog), String> {
-    let catalog = Catalog::load(tools, path).map_err(|e| e.to_string())?;
+) -> Result<(ProjectRow, Vec<WorktreeRow>, Option<Catalog>), String> {
+    path.symlink_metadata()
+        .map_err(|e| format!("resolve {}: {e}", path.display()))?;
+    let dir = if path.is_dir() {
+        crate::profile::canonical(path)
+    } else {
+        // A file is resolved from its directory, as the catalog does.
+        path.parent()
+            .map(crate::profile::canonical)
+            .unwrap_or_else(|| path.to_owned())
+    };
+    if let Some(row) = folder_at(db, config, &dir, project)? {
+        // Its folder is a repository's main checkout now, as after git
+        // init: the project is that repository's, under the same id.
+        if row.kind == ProjectKind::Folder
+            && Path::new(&row.root).join(".git").exists()
+            && let Ok(catalog) = Catalog::load(tools, Path::new(&row.root))
+            && catalog.project.root == Path::new(&row.root)
+        {
+            db.execute(
+                "UPDATE projects SET kind = 'git', common_git_dir = ?1 WHERE project_id = ?2",
+                params![catalog.project.git_dir.to_string_lossy(), row.id.0],
+            )
+            .map_err(|e| e.to_string())?;
+            return registered(db, config, catalog);
+        }
+        let worktree = folder_worktree(&row);
+        return Ok((row, vec![worktree], None));
+    }
+    // The home directory is only ever Home, opened: never a git project,
+    // even with a repository there.
+    if crate::folder::is_home(&dir) {
+        if !open {
+            return Err("the home directory is a project only once Home is opened".into());
+        }
+        let row = new_folder(db, config, &dir, ProjectKind::Home)?;
+        let worktree = folder_worktree(&row);
+        return Ok((row, vec![worktree], None));
+    }
+    let loaded = Catalog::load(tools, path);
+    let at_home = loaded
+        .as_ref()
+        .is_ok_and(|c| crate::folder::is_home(&crate::profile::canonical(&c.project.root)));
+    match loaded {
+        Ok(catalog) if !at_home => registered(db, config, catalog),
+        Ok(_) | Err(chasm_catalog::CatalogError::NotARepository { .. }) if open && path.is_dir() => {
+            let row = new_folder(db, config, &dir, ProjectKind::Folder)?;
+            let worktree = folder_worktree(&row);
+            Ok((row, vec![worktree], None))
+        }
+        Ok(catalog) => Err(format!(
+            "{} is in the home directory's repository, which chasm leaves alone",
+            catalog.project.root.display()
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Registers the repository of `catalog`, if not yet registered, and
+/// reads its rows.
+fn registered(
+    db: &Connection,
+    config: &chasm_config::Config,
+    catalog: Catalog,
+) -> Result<(ProjectRow, Vec<WorktreeRow>, Option<Catalog>), String> {
     let git_dir = catalog.project.git_dir.to_string_lossy().into_owned();
     let root = catalog.project.root.to_string_lossy().into_owned();
     let profile = crate::profile::seed(db, config, &catalog.project.root)?;
@@ -312,23 +426,8 @@ fn register(
         ],
     )
     .map_err(|e| e.to_string())?;
-    let row = db
-        .query_row(
-            "SELECT project_id, name, root, common_git_dir, last_harness, profile_id \
-             FROM projects WHERE common_git_dir = ?1",
-            [&git_dir],
-            |r| {
-                Ok(ProjectRow {
-                    id: ProjectId(r.get(0)?),
-                    name: r.get(1)?,
-                    root: r.get(2)?,
-                    common_git_dir: r.get(3)?,
-                    last_harness: super::global::last_harness(r, 4)?,
-                    profile: r.get(5)?,
-                })
-            },
-        )
-        .map_err(|e| e.to_string())?;
+    let row = project_where(db, "common_git_dir = ?1", &git_dir)?
+        .ok_or_else(|| format!("project {git_dir} is gone"))?;
     let worktrees = catalog
         .worktrees
         .iter()
@@ -347,7 +446,93 @@ fn register(
             pr: None,
         })
         .collect();
-    Ok((row, worktrees, catalog))
+    Ok((row, worktrees, Some(catalog)))
+}
+
+/// The folder project registered at exactly `dir`, or `project` if it is
+/// a folder project: for the home directory, the active profile's Home.
+fn folder_at(
+    db: &Connection,
+    config: &chasm_config::Config,
+    dir: &Path,
+    project: Option<&ProjectId>,
+) -> Result<Option<ProjectRow>, String> {
+    if let Some(id) = project {
+        return project_where(db, "project_id = ?1 AND kind <> 'git'", &id.0);
+    }
+    if crate::folder::is_home(dir) {
+        let active = crate::profile::active(db, config).map_err(|e| e.to_string())?;
+        return project_where(db, "kind = 'home' AND profile_id = ?1", &active);
+    }
+    project_where(db, "kind = 'folder' AND root = ?1", &dir.to_string_lossy())
+}
+
+/// Registers `dir` as a folder project of `kind`, if it isn't one: Home
+/// in the active profile, another in the profile its place is in.
+fn new_folder(
+    db: &Connection,
+    config: &chasm_config::Config,
+    dir: &Path,
+    kind: ProjectKind,
+) -> Result<ProjectRow, String> {
+    let (name, profile) = match kind {
+        ProjectKind::Home => (
+            "Home".to_owned(),
+            Some(crate::profile::active(db, config).map_err(|e| e.to_string())?),
+        ),
+        _ => (
+            dir.file_name()
+                .map_or_else(|| dir.to_string_lossy(), |n| n.to_string_lossy())
+                .into_owned(),
+            crate::profile::seed(db, config, dir)?,
+        ),
+    };
+    let root = dir.to_string_lossy().into_owned();
+    db.execute(
+        "INSERT INTO projects (project_id, kind, root, name, created_at, profile_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
+        params![
+            ulid::Ulid::generate().to_string(),
+            crate::folder::kind_text(kind),
+            root,
+            name,
+            crate::now_ms(),
+            profile
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    folder_at(db, config, dir, None)?.ok_or_else(|| format!("{root} has no project"))
+}
+
+/// The one worktree of folder project `row`: its folder, with no branch.
+fn folder_worktree(row: &ProjectRow) -> WorktreeRow {
+    WorktreeRow {
+        project: row.id.clone(),
+        path: row.root.clone(),
+        branch: None,
+        head: None,
+        main: true,
+        base: None,
+        locked: false,
+        prunable: false,
+        diff: None,
+        pr: None,
+    }
+}
+
+/// The registered project whose row matches `filter`, a condition on
+/// `?1`, `value`.
+fn project_where(db: &Connection, filter: &str, value: &str) -> Result<Option<ProjectRow>, String> {
+    db.query_row(
+        &format!(
+            "SELECT {} FROM projects WHERE {filter}",
+            super::global::PROJECT_COLUMNS
+        ),
+        [value],
+        super::global::project_row,
+    )
+    .optional()
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -445,3 +445,76 @@ fn a_resumed_session_keeps_the_profile_holding_it() {
     };
     assert_eq!(session_profile(&live, &session.to_string()), "work");
 }
+
+/// Each profile has its own Home, opened in the profile shown: a session
+/// or shell started in `~` runs in it, without asking for a profile, and
+/// Home never moves to another profile.
+#[test]
+fn each_profile_has_its_own_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let live = Live::with_config(&[&script(), &script()], &[], &config(&base));
+    let home = fs::canonicalize(live.env.home.path()).unwrap();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let open = |app: &mut App| match app.act(Action::OpenProject {
+        path: home.to_str().unwrap().into(),
+    }) {
+        ActResult::Done {
+            created: Some(Created::Project { project, .. }),
+            ..
+        } => project,
+        other => panic!("{other:?}"),
+    };
+    let profile_of = |app: &App, id: &ProjectId| {
+        let Some(View::Index(rows)) = app.store.get(index).map(|t| &t.view) else {
+            return None;
+        };
+        rows.values().find_map(|r| match r {
+            Row::Project(p) if p.id == *id => p.profile.clone(),
+            _ => None,
+        })
+    };
+
+    let personal = open(&mut app);
+    assert_eq!(profile_of(&app, &personal).as_deref(), Some("personal"));
+    let session = new_session(&live, home.clone());
+    assert_eq!(session_profile(&live, &session), "personal");
+
+    let activate = Action::SetActiveProfile {
+        profile: "work".into(),
+    };
+    assert!(matches!(app.act(activate), ActResult::Done { .. }));
+    let work = open(&mut app);
+    assert_ne!(work, personal);
+    assert_eq!(profile_of(&app, &work).as_deref(), Some("work"));
+    let session = new_session(&live, home.clone());
+    assert_eq!(session_profile(&live, &session), "work");
+    let shell = app.act(Action::CreateShell {
+        worktree: WorktreeRef {
+            project: work.clone(),
+            path: home.to_str().unwrap().into(),
+        },
+    });
+    assert!(
+        matches!(
+            shell,
+            ActResult::Done {
+                created: Some(Created::Terminal { .. }),
+                ..
+            }
+        ),
+        "{shell:?}"
+    );
+
+    let moved = app.act(Action::MoveProjectProfile {
+        project: personal,
+        profile: "work".into(),
+    });
+    assert_eq!(
+        moved,
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    );
+}

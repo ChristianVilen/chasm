@@ -754,7 +754,8 @@ mod tests {
                 id: ProjectId("p".into()),
                 name: "acme".into(),
                 root: "/a".into(),
-                common_git_dir: "/a/.git".into(),
+                common_git_dir: Some("/a/.git".into()),
+                kind: Default::default(),
                 last_harness: None,
             }),
             worktree("/a", Some("main"), true),
@@ -1250,7 +1251,8 @@ mod tests {
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
                 root: "/z".into(),
-                common_git_dir: "/z/.git".into(),
+                common_git_dir: Some("/z/.git".into()),
+                kind: Default::default(),
                 last_harness: None,
             }),
             Row::Worktree(WorktreeRow {
@@ -1464,7 +1466,8 @@ mod tests {
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
                 root: "/z".into(),
-                common_git_dir: "/z/.git".into(),
+                common_git_dir: Some("/z/.git".into()),
+                kind: Default::default(),
                 last_harness: None,
             }),
             Row::Worktree(WorktreeRow {
@@ -1543,7 +1546,8 @@ mod tests {
                     id: ProjectId("r".into()),
                     name: "omega".into(),
                     root: "/o".into(),
-                    common_git_dir: "/o/.git".into(),
+                    common_git_dir: Some("/o/.git".into()),
+                    kind: Default::default(),
                     ..p.clone()
                 }),
                 Row::Worktree(WorktreeRow {

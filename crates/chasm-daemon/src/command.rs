@@ -1998,11 +1998,12 @@ fn dismiss_runaway(
     });
 }
 
-/// Registers the repository holding `path` through the catalog, whose
-/// rows reach the global actor ahead of the `Ack` queued behind them. No
+/// Registers the repository holding `path` through the catalog, or the
+/// directory as a folder project if no repository holds it, whose rows
+/// reach the global actor ahead of the `Ack` queued behind them. No
 /// receipt is kept: registering again finds the same project.
 fn open_project(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, path: &str) {
-    let result = match crate::worktree::refresh(shared, Path::new(path)) {
+    let result = match crate::worktree::open(shared, Path::new(path)) {
         Some(Ok((row, _))) => ActResult::Done {
             created: Some(Created::Project {
                 project: row.id,

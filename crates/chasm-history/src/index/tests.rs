@@ -475,6 +475,7 @@ fn a_browse_filters_by_harness_time_and_place() {
             ("/code/acme".into(), true),
             ("/code/acme/.worktrees/feat".into(), false),
         ],
+        exact: Vec::new(),
         others: false,
     };
     assert_eq!(
@@ -490,6 +491,7 @@ fn a_browse_filters_by_harness_time_and_place() {
             ("/code/acme".into(), false),
             ("/code/acme/.worktrees/feat/".into(), true),
         ],
+        exact: Vec::new(),
         others: false,
     };
     assert_eq!(
@@ -501,6 +503,7 @@ fn a_browse_filters_by_harness_time_and_place() {
     );
     let others = Scope {
         roots: vec![("/code/acme".into(), false)],
+        exact: Vec::new(),
         others: true,
     };
     assert_eq!(
@@ -527,6 +530,7 @@ fn a_session_run_through_a_symlink_belongs_to_the_worktree_it_points_at() {
     f.sync();
     let scope = Scope {
         roots: vec![(at(&real), true)],
+        exact: Vec::new(),
         others: false,
     };
     let filter = Filter {
@@ -546,6 +550,7 @@ fn a_session_run_through_a_symlink_belongs_to_the_worktree_it_points_at() {
 fn a_scope_takes_the_deepest_root_by_whole_components() {
     let scope = Scope {
         roots: vec![("/a".into(), true), ("/a/b".into(), false)],
+        exact: Vec::new(),
         others: false,
     };
     assert!(scope.admits("/a"));
@@ -557,6 +562,7 @@ fn a_scope_takes_the_deepest_root_by_whole_components() {
     assert!(!scope.admits(""));
     let root = Scope {
         roots: vec![("/".into(), true), ("/x/".into(), false)],
+        exact: Vec::new(),
         others: false,
     };
     assert!(root.admits("/a"));
@@ -564,6 +570,22 @@ fn a_scope_takes_the_deepest_root_by_whole_components() {
     assert!(!root.admits("/x/y"));
     assert!(root.admits("/xy"));
     assert!(!root.admits(""));
+    // A folder project's folder holds only itself.
+    let home = Scope {
+        roots: vec![("/u".into(), true), ("/u/code".into(), false)],
+        exact: vec!["/u".into()],
+        others: false,
+    };
+    assert!(home.admits("/u"));
+    assert!(!home.admits("/u/Downloads"));
+    assert!(!home.admits("/u/code/x"));
+    let elsewhere = Scope {
+        exact: vec!["/u".into()],
+        roots: vec![("/u".into(), false)],
+        others: true,
+    };
+    assert!(!elsewhere.admits("/u"));
+    assert!(elsewhere.admits("/u/Downloads"));
 }
 
 #[test]

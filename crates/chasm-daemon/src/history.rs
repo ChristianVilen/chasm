@@ -410,6 +410,7 @@ fn browse_filter(filter: chasm_protocol::HistoryFilter) -> index::Filter {
             roots: (scope.include.into_iter().map(|r| (r, true)))
                 .chain(scope.exclude.into_iter().map(|r| (r, false)))
                 .collect(),
+            exact: scope.exact,
             others: scope.others,
         }),
         hidden: filter.hidden,

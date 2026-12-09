@@ -49,7 +49,7 @@ pub enum Continue {
 }
 
 /// The listed worktree holding `path`: the deepest whose directory is it
-/// or contains it.
+/// or contains it; a folder project's folder holds only itself.
 pub fn worktree_holding(model: &SidebarModel, path: &str) -> Option<(WorktreeRef, String, String)> {
     model
         .projects
@@ -57,9 +57,10 @@ pub fn worktree_holding(model: &SidebarModel, path: &str) -> Option<(WorktreeRef
         .flat_map(|p| p.worktrees.iter().map(move |w| (p, w)))
         .filter(|(_, w)| {
             path == w.path
-                || path
-                    .strip_prefix(w.path.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
+                || !w.folder
+                    && path
+                        .strip_prefix(w.path.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
         })
         .max_by_key(|(_, w)| w.path.len())
         .map(|(p, w)| {
@@ -782,7 +783,8 @@ mod tests {
                 id: ProjectId("p".into()),
                 name: "acme".into(),
                 root: "/code/acme".into(),
-                common_git_dir: "/code/acme/.git".into(),
+                common_git_dir: Some("/code/acme/.git".into()),
+                kind: Default::default(),
                 last_harness: None,
             }),
             worktree("/code/acme", "main", true),

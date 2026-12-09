@@ -198,7 +198,9 @@ enum Ctl {
 
 #[derive(Subcommand)]
 enum Project {
-    /// Register the git project containing a path
+    /// Register the git project containing a path; a directory in no
+    /// repository as a folder project (agents and shells, no worktrees),
+    /// and the home directory as Home
     Add { path: PathBuf },
     /// Read every project's worktrees again
     Refresh,
@@ -472,11 +474,13 @@ fn run() -> Result<ExitCode> {
             match request(&paths, ctl::Request::ProjectAdd { path })? {
                 Response::ProjectAdded {
                     project_id,
+                    kind,
                     name,
                     root,
                     worktrees,
                 } => {
                     println!("project={project_id}");
+                    println!("kind={kind}");
                     println!("name={name}");
                     println!("root={root}");
                     for worktree in worktrees {

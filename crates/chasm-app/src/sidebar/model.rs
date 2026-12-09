@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use chasm_model::{ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProfileRow,
-    ProjectId, PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind,
+    ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind,
     TerminalLifecycle, TerminalRow, WorktreeRef, WorktreeRow,
 };
 
@@ -56,6 +56,9 @@ pub struct ProjectGroup {
     pub id: ProjectId,
     pub name: String,
     pub root: String,
+    /// A git repository, or a folder project: a folder outside every
+    /// repository, or Home, whose one worktree is the folder.
+    pub kind: ProjectKind,
     /// The harness of its latest new session, if it had one.
     pub last_harness: Option<Harness>,
     /// Its profile; `None` until one is chosen for it.
@@ -69,13 +72,34 @@ pub struct ProjectGroup {
     pub loose_shells: Vec<ShellRow>,
 }
 
+impl ProjectGroup {
+    /// Why a folder project can't do what needs git, as chasmd says it;
+    /// `None` for a git repository.
+    pub fn no_git(&self) -> Option<String> {
+        match self.kind {
+            ProjectKind::Git => None,
+            ProjectKind::Home => {
+                Some("Home is a folder, not a git repository: Chasm never sets up git there".into())
+            }
+            ProjectKind::Folder => Some(format!(
+                "{} is a folder, not a git repository: worktrees need git",
+                self.name
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorktreeGroup {
     pub path: String,
-    /// The branch, or the directory name for a detached HEAD.
+    /// The branch, the directory name for a detached HEAD, or a folder
+    /// project's path.
     pub label: String,
-    /// Its HEAD is detached.
+    /// It has no branch: its HEAD is detached, or it is a folder
+    /// project's folder.
     pub detached: bool,
+    /// A folder project's folder, not a git worktree.
+    pub folder: bool,
     pub main: bool,
     /// The branch it rebases onto; see [`WorktreeRow::base`].
     pub base: Option<String>,
@@ -300,6 +324,7 @@ impl SidebarModel {
                             id: p.id.clone(),
                             name: p.name.clone(),
                             root: p.root.clone(),
+                            kind: p.kind,
                             last_harness: p.last_harness,
                             profile: p.profile.clone(),
                             worktrees: Vec::new(),
@@ -325,13 +350,16 @@ impl SidebarModel {
         }
         for w in worktrees {
             if let Some(project) = projects.get_mut(&w.project) {
+                let folder = project.kind.is_folder();
                 project.worktrees.push(WorktreeGroup {
                     path: w.path.clone(),
-                    label: w
-                        .branch
-                        .clone()
-                        .unwrap_or_else(|| basename(&w.path).to_owned()),
+                    label: match (&w.branch, folder) {
+                        (_, true) => crate::paths::tilde(&w.path),
+                        (Some(branch), false) => branch.clone(),
+                        (None, false) => basename(&w.path).to_owned(),
+                    },
                     detached: w.branch.is_none(),
+                    folder,
                     main: w.main,
                     base: w.base.clone(),
                     diff: w.diff,
@@ -356,11 +384,15 @@ impl SidebarModel {
             };
             row.project = Some(project.id.clone());
             let cwd = canonical(&s.cwd);
-            // The innermost worktree holding the cwd, by whole components.
+            // The innermost worktree holding the cwd, by whole components;
+            // a folder project's folder holds only itself.
             let worktree = project
                 .worktrees
                 .iter_mut()
-                .filter(|w| cwd.starts_with(&w.path) || Path::new(&s.cwd).starts_with(&w.path))
+                .filter(|w| match w.folder {
+                    true => cwd == Path::new(&w.path) || s.cwd == w.path,
+                    false => cwd.starts_with(&w.path) || Path::new(&s.cwd).starts_with(&w.path),
+                })
                 .max_by_key(|w| w.path.len());
             row.worktree = worktree.as_ref().map(|w| WorktreeRef {
                 project: project.id.clone(),
@@ -698,8 +730,8 @@ impl SidebarModel {
         })
     }
 
-    /// The project a new worktree goes in: the selected agent's or shell's,
-    /// else the first.
+    /// The git project a new worktree goes in: the selected shell's or
+    /// agent's, else the first. A folder project has none.
     pub fn new_worktree_project(&self, selected: Option<Selection>) -> Option<&ProjectGroup> {
         let shell_project = selected
             .and_then(Selection::terminal)
@@ -710,7 +742,8 @@ impl SidebarModel {
                 let project = self.agent(selected?.agent()?)?.project.as_ref()?;
                 self.projects.iter().find(|p| p.id == *project)
             })
-            .or(self.projects.first())
+            .filter(|p| p.kind.is_git())
+            .or_else(|| self.projects.iter().find(|p| p.kind.is_git()))
     }
 }
 
@@ -738,7 +771,8 @@ pub(crate) mod tests {
             id: ProjectId(id.into()),
             name: name.into(),
             root: root.into(),
-            common_git_dir: format!("{root}/.git"),
+            common_git_dir: Some(format!("{root}/.git")),
+            kind: Default::default(),
             last_harness: None,
         })
     }

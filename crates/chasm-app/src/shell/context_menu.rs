@@ -70,13 +70,19 @@ impl Shell {
                     _ => menu::FocusItem::Unavailable,
                 };
                 // Every other profile, with two or more.
+                // Home is each profile's own.
                 let moves: Vec<_> = (self.all.profiles.iter())
+                    .filter(|_| group.kind != ProjectKind::Home)
                     .filter(|p| self.all.multi() && group.profile.as_ref() != Some(&p.id))
                     .map(|p| (p.id.clone(), p.label.clone()))
                     .collect();
                 Some(menu::project_menu(
-                    id,
-                    &group.name,
+                    menu::MenuProject {
+                        id,
+                        name: &group.name,
+                        kind: group.kind,
+                        root: &group.root,
+                    },
                     &closing,
                     can_act,
                     focus,
@@ -109,9 +115,13 @@ impl Shell {
                 let group = (self.model.projects.iter())
                     .flat_map(|p| &p.worktrees)
                     .find(|w| w.path == worktree.path);
-                let main = group.is_some_and(|w| w.main);
+                let kind = match group {
+                    Some(w) if w.folder => menu::WorktreeKind::Folder,
+                    Some(w) if w.main => menu::WorktreeKind::Main,
+                    _ => menu::WorktreeKind::Linked,
+                };
                 let branch = group.filter(|w| !w.detached).map(|w| w.label.as_str());
-                Some(menu::worktree_menu(worktree, main, branch))
+                Some(menu::worktree_menu(worktree, kind, branch))
             }
         }
     }

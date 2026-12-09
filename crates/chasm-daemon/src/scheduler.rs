@@ -1482,7 +1482,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         eprintln!("chasmd: fork {session}: {reason}");
     }
     let cwd = PathBuf::from(cwd);
-    let owner = launch::worktree_of(shared, &cwd);
+    let owner = launch::worktree_of(shared, &cwd, &profile.id);
     let ask_approvals = launch::asks_approvals(&shared.db(), session)?;
     let agent = launch::Agent {
         driver,

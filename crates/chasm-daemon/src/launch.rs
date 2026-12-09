@@ -414,10 +414,10 @@ pub(crate) fn new_session(
     Ok((session, run.to_string(), state))
 }
 
-/// The worktree a run in `cwd` runs in: the deepest registered one that
-/// holds it, or none. Asks git.
-pub(crate) fn worktree_of(shared: &Shared, cwd: &Path) -> Option<WorktreeRef> {
-    crate::layout::owner_of_dir(shared, cwd).unwrap_or_else(|e| {
+/// The worktree a run of `profile` in `cwd` runs in: the deepest
+/// registered one that holds it, or the profile's Home; or none. Asks git.
+pub(crate) fn worktree_of(shared: &Shared, cwd: &Path, profile: &str) -> Option<WorktreeRef> {
+    crate::layout::owner_of_dir_in(shared, cwd, Some(profile)).unwrap_or_else(|e| {
         eprintln!("chasmd: cannot find the worktree of {}: {e}", cwd.display());
         None
     })

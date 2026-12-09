@@ -442,7 +442,10 @@ pub enum Action {
     AssignPlaceProfile { path: String, profile: String },
     /// Registers the git repository holding `path` as a project, if it
     /// isn't one already; `Done` names it with [`Created::Project`], after
-    /// its rows. Rejected as `NotARepository` for a path in none.
+    /// its rows. A directory in no repository is registered as a folder
+    /// project, and the home directory as the active profile's Home.
+    /// Rejected as `NotARepository` for a path that is neither, as one
+    /// that doesn't exist.
     OpenProject { path: String },
     /// Starts a new shell in `worktree`; `Done` names it with
     /// [`Created::Terminal`].
@@ -879,7 +882,8 @@ pub enum Rejection {
         path: String,
         worktree: String,
     },
-    /// `path` is in no git repository, or git couldn't read it.
+    /// `path` is in no git repository and can't be a folder project, or
+    /// git couldn't read it.
     NotARepository {
         path: String,
         message: String,

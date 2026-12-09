@@ -85,6 +85,9 @@ pub struct State {
     pub changes_open: bool,
     pub changes_max: bool,
     pub project_focus: bool,
+    /// The selection is a folder project's folder, which `open-in-editor`
+    /// opens.
+    pub folder: bool,
     /// The selected worktree's base, which `rebase-worktree` rebases onto.
     pub base: Option<String>,
 }
@@ -355,9 +358,11 @@ const SPECS: &[Spec] = &[
         Group::Worktrees,
         "branch create",
     ),
-    spec(
+    // Not a toggle: titled by what is selected.
+    toggle(
         "open-in-editor",
         "Open worktree in editor",
+        "Open folder in editor",
         Group::Worktrees,
         "zed code vscode",
     ),
@@ -479,6 +484,7 @@ pub fn items(
             "toggle-changes" => state.changes_open,
             "maximise-changes" => state.changes_max,
             "toggle-focus" => state.project_focus,
+            "open-in-editor" => state.folder,
             _ => false,
         };
         let title = match (spec.on_title, &state.base) {
@@ -1549,6 +1555,7 @@ mod tests {
             changes_open: true,
             changes_max: true,
             project_focus: true,
+            folder: true,
             base: Some("dev".into()),
         };
         assert_eq!(title(&off, "toggle-zoom"), "Zoom pane");
@@ -1560,6 +1567,9 @@ mod tests {
         // The rebase names its target once the worktree's base is known.
         assert_eq!(title(&off, "rebase-worktree"), "Rebase onto its base");
         assert_eq!(title(&on, "rebase-worktree"), "Rebase onto dev");
+        // A folder project's folder opens as a folder.
+        assert_eq!(title(&off, "open-in-editor"), "Open worktree in editor");
+        assert_eq!(title(&on, "open-in-editor"), "Open folder in editor");
     }
 
     #[test]

@@ -39,8 +39,8 @@ use chasm_editor::Editor;
 use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{Binding, LayoutAction, LayoutRev, PlaceResource, Placement};
 use chasm_protocol::{
-    ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, Refusal,
-    Rejection, Row, TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
+    ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, ProjectKind,
+    Refusal, Rejection, Row, TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
 };
 use chasm_shim_protocol::Rgb;
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
@@ -1734,6 +1734,11 @@ impl Shell {
         let in_view = self
             .selected_worktree()
             .and_then(|w| self.model.projects.iter().find(|p| p.id == w.project));
+        if let Some(no_git) = in_view.and_then(|p| p.no_git()) {
+            self.notice = Some(format!("{no_git}."));
+            cx.notify();
+            return;
+        }
         let Some(project) = in_view.or_else(|| self.model.new_worktree_project(self.selected()))
         else {
             self.notice = Some("No project to create a worktree in.".into());

@@ -10,8 +10,8 @@
 use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone};
 use chasm_model::{Harness, RunSeq, SessionId};
 use chasm_protocol::{
-    AttentionRank, Disposition, HarnessRow, ProjectId, RunStop, SessionStatus, SnoozeUntil,
-    StopState, WorktreeRef,
+    AttentionRank, Disposition, HarnessRow, ProjectId, ProjectKind, RunStop, SessionStatus,
+    SnoozeUntil, StopState, WorktreeRef,
 };
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
@@ -456,14 +456,37 @@ fn waiting_items<'a>(
     })
 }
 
+/// What a worktree is, for its menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeKind {
+    Main,
+    Linked,
+    /// A folder project's folder: no branch, and nothing to remove.
+    Folder,
+}
+
 /// A worktree's menu: open it in the editor or reveal it in Finder, both
 /// the app's own, so they don't wait for chasmd; copy its branch's name,
-/// `branch`, which a detached HEAD lacks; its processes; remove it.
+/// `branch`, which a detached HEAD lacks; its processes; remove it. A
+/// folder project's folder has only the first three.
 pub fn worktree_menu(
     worktree: &WorktreeRef,
-    main: bool,
+    kind: WorktreeKind,
     branch: Option<&str>,
 ) -> Vec<MenuItem<Pick>> {
+    let processes = item(
+        "Processes…",
+        None,
+        Some(Pick::Processes(Some(worktree.clone()))),
+    );
+    if kind == WorktreeKind::Folder {
+        return vec![
+            heading(crate::paths::tilde(&worktree.path)),
+            item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
+            item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
+            processes,
+        ];
+    }
     let copy = match branch {
         Some(branch) => item(
             "Copy branch name",
@@ -481,13 +504,9 @@ pub fn worktree_menu(
         item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
         item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
         copy,
-        item(
-            "Processes…",
-            None,
-            Some(Pick::Processes(Some(worktree.clone()))),
-        ),
+        processes,
         separator(),
-        if main {
+        if kind == WorktreeKind::Main {
             disabled(
                 "Remove worktree…",
                 Some("main".into()),
@@ -662,12 +681,23 @@ pub enum FocusItem {
     Unavailable,
 }
 
+/// The project a project's menu is for.
+#[derive(Clone, Copy, Debug)]
+pub struct MenuProject<'a> {
+    pub id: &'a ProjectId,
+    pub name: &'a str,
+    pub kind: ProjectKind,
+    /// Its main worktree, or its folder.
+    pub root: &'a str,
+}
+
 /// A project's menu: start an agent or a shell in its main worktree,
-/// list its removed worktrees, focus on it or show every project, move it
-/// to each profile of `moves` (ID and label), and close it.
+/// clean up and list its removed worktrees, focus on it or show every
+/// project, move it to each profile of `moves` (ID and label), and close
+/// it. A folder project's starts them in its folder, which it names, and
+/// has no worktrees to clean up; Home says it never gets git.
 pub fn project_menu(
-    id: &ProjectId,
-    name: &str,
+    project: MenuProject,
     closing: &super::close::Closing,
     can_act: bool,
     focus: FocusItem,
@@ -677,7 +707,33 @@ pub fn project_menu(
         true => item(label, detail, Some(pick)),
         false => disabled(label, detail, pick),
     };
+    let MenuProject { id, name, .. } = project;
     let close = Pick::CloseProject(id.clone());
+    let at = project
+        .kind
+        .is_folder()
+        .then(|| crate::paths::tilde(project.root));
+    let worktrees = match project.kind {
+        ProjectKind::Git => vec![
+            // The sheets fetch their lists themselves and say when they
+            // can't.
+            item("Clean up worktrees…", None, Some(Pick::CleanUp(id.clone()))),
+            item(
+                "Recently removed…",
+                None,
+                Some(Pick::RecentlyRemoved(id.clone())),
+            ),
+        ],
+        ProjectKind::Home => vec![
+            separator(),
+            disabled(
+                "Folder · no worktrees",
+                Some("Chasm never sets up git in Home".into()),
+                Pick::NewShell(id.clone()),
+            ),
+        ],
+        ProjectKind::Folder => Vec::new(),
+    };
     // chasmd says why it can't move, if it can't.
     let mut move_items = Vec::new();
     for (profile, label) in moves {
@@ -693,15 +749,11 @@ pub fn project_menu(
     }
     let mut items = vec![
         heading(name.to_owned()),
-        entry("New agent", None, Pick::NewAgent(id.clone())),
-        entry("New shell", None, Pick::NewShell(id.clone())),
-        // The sheets fetch their lists themselves and say when they can't.
-        item("Clean up worktrees…", None, Some(Pick::CleanUp(id.clone()))),
-        item(
-            "Recently removed…",
-            None,
-            Some(Pick::RecentlyRemoved(id.clone())),
-        ),
+        entry("New agent", at.clone(), Pick::NewAgent(id.clone())),
+        entry("New shell", at, Pick::NewShell(id.clone())),
+    ];
+    items.extend(worktrees);
+    items.extend([
         separator(),
         match focus {
             FocusItem::Unfocus => item("Show all projects", None, Some(Pick::Focus(None))),
@@ -722,7 +774,7 @@ pub fn project_menu(
             (true, None) => disabled("Close project", Some("nothing to close".into()), close),
             (true, Some(what)) => item("Close project", Some(what), Some(close)),
         },
-    ];
+    ]);
     // Before the close, below its separator.
     items.splice(items.len() - 2..items.len() - 2, move_items);
     items
@@ -1100,12 +1152,71 @@ pub(crate) mod tests {
         assert_eq!(items[5].action, Some(Pick::Show(rows[2].id)));
     }
 
+    fn acme(id: &ProjectId) -> MenuProject<'_> {
+        MenuProject {
+            id,
+            name: "acme",
+            kind: ProjectKind::Git,
+            root: "/src/acme",
+        }
+    }
+
+    #[test]
+    fn a_folder_project_s_menu_starts_things_in_its_folder_and_has_no_worktrees() {
+        let id = ProjectId("p".into());
+        let closing = super::super::close::Closing::default();
+        let home = crate::paths::home_dir().unwrap();
+        let notes = home.join("notes");
+        let menu = |kind, root: &str| {
+            let project = MenuProject {
+                id: &id,
+                name: "notes",
+                kind,
+                root,
+            };
+            shown(&project_menu(
+                project,
+                &closing,
+                true,
+                FocusItem::Focus,
+                &[],
+            ))
+        };
+        assert_eq!(
+            menu(ProjectKind::Folder, notes.to_str().unwrap()),
+            [
+                "New agent (~/notes)",
+                "New shell (~/notes)",
+                "Focus on this project (⌃F F)",
+                "-Close project (nothing to close)",
+            ]
+        );
+        assert_eq!(
+            menu(ProjectKind::Home, home.to_str().unwrap()),
+            [
+                "New agent (~)",
+                "New shell (~)",
+                "-Folder · no worktrees (Chasm never sets up git in Home)",
+                "Focus on this project (⌃F F)",
+                "-Close project (nothing to close)",
+            ]
+        );
+        let folder = WorktreeRef {
+            project: id.clone(),
+            path: notes.to_string_lossy().into_owned(),
+        };
+        assert_eq!(
+            shown(&worktree_menu(&folder, WorktreeKind::Folder, None)),
+            ["Open in editor", "Reveal in Finder", "Processes…"]
+        );
+    }
+
     #[test]
     fn a_projects_menu_offers_focus_mode() {
         let id = ProjectId("p".into());
         let closing = super::super::close::Closing::default();
         let focus = |item| {
-            let items = project_menu(&id, "acme", &closing, true, item, &[]);
+            let items = project_menu(acme(&id), &closing, true, item, &[]);
             (items.into_iter())
                 .find(|i| i.label.contains("project") && i.action.is_some())
                 .filter(|i| !i.label.starts_with("Close"))
@@ -1131,7 +1242,7 @@ pub(crate) mod tests {
         let id = ProjectId("p".into());
         let closing = super::super::close::Closing::default();
         let moves = [("work".to_owned(), "Work".to_owned())];
-        let items = project_menu(&id, "acme", &closing, true, FocusItem::Focus, &moves);
+        let items = project_menu(acme(&id), &closing, true, FocusItem::Focus, &moves);
         let labels: Vec<_> = items.iter().map(|i| i.label.to_string()).collect();
         assert_eq!(
             labels[labels.len() - 4..],
@@ -1142,7 +1253,7 @@ pub(crate) mod tests {
             moving.and_then(|i| i.action.clone()),
             Some(Pick::MoveProject(id.clone(), "work".into()))
         );
-        let offline = project_menu(&id, "acme", &closing, false, FocusItem::Focus, &moves);
+        let offline = project_menu(acme(&id), &closing, false, FocusItem::Focus, &moves);
         assert!(
             offline
                 .iter()
@@ -1154,7 +1265,7 @@ pub(crate) mod tests {
     fn recently_removed_is_on_the_project_not_its_worktrees() {
         let id = ProjectId("p".into());
         let closing = super::super::close::Closing::default();
-        let project = |can_act| project_menu(&id, "acme", &closing, can_act, FocusItem::Focus, &[]);
+        let project = |can_act| project_menu(acme(&id), &closing, can_act, FocusItem::Focus, &[]);
         assert_eq!(
             shown(&project(true)),
             [
@@ -1182,7 +1293,7 @@ pub(crate) mod tests {
                     project: id.clone(),
                     path: "/src/acme__worktrees/fix".into()
                 },
-                false,
+                WorktreeKind::Linked,
                 Some("fix/x"),
             )),
             [
@@ -1199,7 +1310,7 @@ pub(crate) mod tests {
             path: "/src/acme__worktrees/fix".into(),
         };
         let copy = |branch| {
-            worktree_menu(&fix, false, branch)
+            worktree_menu(&fix, WorktreeKind::Linked, branch)
                 .into_iter()
                 .find(|i| i.label == "Copy branch name")
                 .unwrap()

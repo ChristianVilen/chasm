@@ -985,7 +985,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         )
         .child(
             icon(
-                if group.pr.is_some() {
+                if group.folder {
+                    Icon::Folder
+                } else if group.pr.is_some() {
                     Icon::Pr
                 } else {
                     Icon::Branch
@@ -1008,7 +1010,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .ty(style::ty::CAPTION.mono())
                 .text_color(name_color)
                 .group_hover(group_name, |s| s.text_color(style::text()))
-                .child(SharedString::from(if group.detached {
+                .child(SharedString::from(if group.detached && !group.folder {
                     format!("{} (detached)", group.label)
                 } else {
                     group.label.clone()

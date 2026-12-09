@@ -95,7 +95,9 @@ pub fn unknown_at(path: &Path, config: &Config) -> Option<Unknown> {
 
 /// The profiles, projects and places of `db` under `config`.
 pub(crate) fn report(db: &Connection, config: &Config) -> rusqlite::Result<Report> {
-    let mut projects = db.prepare("SELECT root, profile_id FROM projects ORDER BY root")?;
+    // Each profile's Home is its own: none is listed.
+    let mut projects =
+        db.prepare("SELECT root, profile_id FROM projects WHERE kind <> 'home' ORDER BY root")?;
     let projects = projects
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -121,28 +123,37 @@ fn configured(config: &Config, id: &str) -> Result<Profile, String> {
     Profile::resolve(config, id)
 }
 
-/// A registered project: its ID, root, common git directory and profile.
+/// A registered project: its ID, root, common git directory (`None` for a
+/// folder project) and profile.
 struct Held {
     project: String,
     root: String,
-    common: String,
+    common: Option<String>,
     profile: Option<String>,
 }
 
-/// The registered project whose common git directory is `common`.
-fn project_holding(db: &Connection, common: Option<&Path>) -> Result<Option<Held>, String> {
-    let Some(common) = common else {
-        return Ok(None);
-    };
-    held(db, "common_git_dir", &common.to_string_lossy())
+/// The registered project holding `dir`, canonical, whose repository's
+/// common git directory is `common`: that repository's, else the folder
+/// project whose folder `dir` is. Home is no project here: each profile
+/// has its own.
+fn project_holding(
+    db: &Connection,
+    dir: &Path,
+    common: Option<&Path>,
+) -> Result<Option<Held>, String> {
+    match common {
+        Some(common) => held(db, "common_git_dir = ?1", &common.to_string_lossy()),
+        None => held(db, "kind = 'folder' AND root = ?1", &dir.to_string_lossy()),
+    }
 }
 
-/// The registered project whose `column` is `value`.
-fn held(db: &Connection, column: &str, value: &str) -> Result<Option<Held>, String> {
+/// The registered project whose row matches `filter`, a condition on
+/// `?1`, `value`.
+fn held(db: &Connection, filter: &str, value: &str) -> Result<Option<Held>, String> {
     db.query_row(
         &format!(
             "SELECT project_id, root, common_git_dir, profile_id FROM projects \
-             WHERE {column} = ?1"
+             WHERE {filter}"
         ),
         [value],
         |r| {
@@ -170,8 +181,11 @@ pub struct Moved {
 /// at work ([`self`]).
 pub(crate) fn move_project(shared: &Shared, dir: &Path, to: &str) -> Result<Moved, String> {
     let dir = profile::canonical(dir);
+    if crate::folder::is_home(&dir) {
+        return Err("Home is each profile's own, so it can't move to another".into());
+    }
     let common = profile::common_git_dir(&dir);
-    let held = project_holding(&shared.db(), common.as_deref())?.ok_or_else(|| {
+    let held = project_holding(&shared.db(), &dir, common.as_deref())?.ok_or_else(|| {
         format!(
             "{} is in no project chasm knows; add it with chasm ctl project add",
             dir.display()
@@ -184,7 +198,7 @@ pub(crate) fn move_project(shared: &Shared, dir: &Path, to: &str) -> Result<Move
 fn move_held(shared: &Shared, held: Held, to: &str) -> Result<Moved, String> {
     let config = shared.settings.config();
     let to = configured(&config, to)?.id;
-    if let Some(session) = working_session(shared, Path::new(&held.common))? {
+    if let Some(session) = working_session(shared, &held)? {
         return Err(format!(
             "session {session} of the project is at work; move it once it's idle"
         ));
@@ -239,10 +253,9 @@ fn open(db: &Connection, project: &str) -> rusqlite::Result<Option<&'static str>
     Ok(None)
 }
 
-/// A session in the project whose common git directory is `common`
-/// whose agent is at work: a turn or task runs, or a request waits on the
-/// user.
-fn working_session(shared: &Shared, common: &Path) -> Result<Option<String>, String> {
+/// A session in project `held` whose agent is at work: a turn or task
+/// runs, or a request waits on the user.
+fn working_session(shared: &Shared, held: &Held) -> Result<Option<String>, String> {
     let live: Vec<(String, String)> = {
         let db = shared.db();
         let mut stmt = db
@@ -258,8 +271,13 @@ fn working_session(shared: &Shared, common: &Path) -> Result<Option<String>, Str
             .map_err(|e| e.to_string())?
     };
     for (session, cwd) in live {
-        if profile::common_git_dir(&profile::canonical(Path::new(&cwd))).as_deref() != Some(common)
-        {
+        let cwd = profile::canonical(Path::new(&cwd));
+        let theirs = match &held.common {
+            Some(common) => profile::common_git_dir(&cwd).is_some_and(|c| c == Path::new(common)),
+            // A folder project's sessions are those in its folder.
+            None => cwd == Path::new(&held.root),
+        };
+        if !theirs {
             continue;
         }
         let live = shared.engine().live(&session)?;
@@ -304,8 +322,13 @@ pub(crate) fn place(shared: &Shared, dir: &Path, to: &str) -> Result<Placed, Str
     let rooted = profile::by_roots(profiles, &path)
         .flatten()
         .map(str::to_owned);
+    // A place there would hold every directory under it.
+    if crate::folder::is_home(&dir) {
+        return Err("the home directory can't be placed: each profile has its own Home".into());
+    }
     let db = shared.db();
-    if let Some(held) = project_holding(&db, common.as_deref())? {
+    let holding = project_holding(&db, &dir, common.as_deref())?;
+    if let Some(held) = holding {
         return match held.profile {
             None => {
                 let set = db
@@ -385,9 +408,13 @@ pub(crate) fn act(
     let known = |profile: &String| known(&shared.settings.config()).contains(profile);
     match action {
         Action::MoveProjectProfile { project, profile } => {
-            let held = held(&shared.db(), "project_id", &project.0)
-                .map_err(refused)?
-                .ok_or(Rejection::NotFound {})?;
+            let held = held(
+                &shared.db(),
+                "project_id = ?1 AND kind <> 'home'",
+                &project.0,
+            )
+            .map_err(refused)?
+            .ok_or(Rejection::NotFound {})?;
             if !known(profile) {
                 return Err(Rejection::NotFound {});
             }

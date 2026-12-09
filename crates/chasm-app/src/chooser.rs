@@ -18,7 +18,9 @@ use std::rc::Rc;
 use chasm_client::WorkspaceView;
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::WindowId;
-use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq, PullRequest, Repo, WorktreeRef};
+use chasm_protocol::{
+    FetchBody, FetchError, FetchId, FetchReq, ProjectKind, PullRequest, Repo, WorktreeRef,
+};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
     MouseButton, MouseDownEvent, Rgba, ScrollHandle, SharedString, Subscription, Window, actions,
@@ -140,7 +142,7 @@ pub fn window_rows(
             rows.push(Row {
                 target: Target::Worktree(worktree.clone()),
                 project: project.name.clone(),
-                glyph: None,
+                glyph: group.folder.then(|| (Icon::Folder, style::faint())),
                 panes: 0,
                 number: None,
                 title: group.label.clone(),
@@ -159,7 +161,10 @@ pub fn window_rows(
                     panes: tab.panes.len(),
                     number: Some(tab.number),
                     title: tab.name,
-                    detail: format!("{} › {}", project.name, group.label),
+                    detail: match group.folder {
+                        true => format!("{} · {}", project.name, group.label),
+                        false => format!("{} › {}", project.name, group.label),
+                    },
                     path: crate::paths::tilde(&group.path),
                     current: here && tab.active,
                     tabs: None,
@@ -175,6 +180,7 @@ pub fn window_rows(
 struct Entry<'a> {
     name: String,
     path: String,
+    kind: ProjectKind,
     group: Option<&'a sidebar::model::ProjectGroup>,
     /// The project root it is under.
     root: Option<String>,
@@ -266,6 +272,7 @@ pub fn project_rows(
         entries.push(Entry {
             name: group.name.clone(),
             path,
+            kind: group.kind,
             group: Some(group),
             root: None,
             used_ms,
@@ -290,6 +297,7 @@ pub fn project_rows(
         entries.push(Entry {
             name: repo.name.clone(),
             path: repo.path.clone(),
+            kind: repo.kind,
             group: None,
             root: repo.root.clone(),
             used_ms: None,
@@ -301,9 +309,19 @@ pub fn project_rows(
         .into_iter()
         .partition(|e| e.live > 0 || e.recency().is_some());
     recent.sort_by_key(|e| (e.live == 0, std::cmp::Reverse(e.recency())));
+    // Home, which every profile lists, ends them.
+    let key = |e: &Entry| e.kind == ProjectKind::Home;
     rest.sort_by(|a, b| {
-        (&a.root, a.name.to_lowercase(), &a.path).cmp(&(&b.root, b.name.to_lowercase(), &b.path))
+        (key(a), &a.root, a.name.to_lowercase(), &a.path).cmp(&(
+            key(b),
+            &b.root,
+            b.name.to_lowercase(),
+            &b.path,
+        ))
     });
+    let listed: Vec<String> = (recent.iter().chain(&rest))
+        .map(|e| e.path.clone())
+        .collect();
     let mut rows = Vec::new();
     let sections =
         recent
@@ -324,14 +342,23 @@ pub fn project_rows(
                 path: w.path.clone(),
             })
         });
+        // A folder project is named by its folder, and Home, before it
+        // is used, says what it is.
+        let folder = entry.kind.is_folder();
+        let tag = entry.tag(now_ms).or_else(|| {
+            (entry.kind == ProjectKind::Home).then(|| "folder · no worktrees".to_owned())
+        });
         rows.push(Row {
             target: main.map_or_else(|| Target::OpenRepo(entry.path.clone()), Target::NewShell),
             project: section.clone(),
-            glyph: Some((Icon::Repo, style::faint())),
+            glyph: Some((
+                if folder { Icon::Folder } else { Icon::Repo },
+                style::faint(),
+            )),
             title: entry.name.clone(),
             detail: entry.name.clone(),
             path: crate::paths::tilde(&entry.path),
-            tag: entry.tag(now_ms),
+            tag,
             live: entry.live > 0,
             ..Row::default()
         });
@@ -356,10 +383,9 @@ pub fn project_rows(
             });
         }
     }
+    // A directory listed already is found by its row.
     if let Some(dir) = typed_dir(query)
-        && !rows
-            .iter()
-            .any(|r| r.target == Target::OpenRepo(dir.clone()))
+        && !listed.contains(&dir)
     {
         rows.push(Row {
             target: Target::OpenRepo(dir.clone()),
@@ -405,8 +431,9 @@ pub fn complete_path(query: &str) -> Option<String> {
     }
     let (parent, prefix) = match query.rfind('/') {
         Some(at) => query.split_at(at + 1),
-        // `~` alone.
-        None => return Some(format!("{query}/")),
+        // `~` alone; `~name` is a search.
+        None if query == "~" => return Some(format!("{query}/")),
+        None => return None,
     };
     let mut names: Vec<String> = std::fs::read_dir(expand(parent))
         .ok()?
@@ -479,7 +506,12 @@ pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
             });
             let total = words.iter().try_fold(0i32, |total, w| {
                 let typed = crate::paths::tilde(w).to_lowercase();
-                let in_path = path.contains(typed.trim_end_matches('/')).then_some(PATH);
+                let typed = typed.trim_end_matches('/');
+                // A path typed whole finds its row as its name would.
+                let in_path = match path == typed {
+                    true => Some(EXACT),
+                    false => path.contains(typed).then_some(PATH),
+                };
                 let by_project = project
                     .as_ref()
                     .and_then(|(name, both)| score(w, name).max(score(w, both)))
@@ -750,8 +782,12 @@ impl Chooser {
         let selected = at == self.selected;
         let tab = matches!(row.target, Target::Tab(..));
         let picker = self.picker.is_some();
-        // A project's name in the picker, not a branch.
-        let project = picker && row.glyph.is_some_and(|(g, _)| g == Icon::Repo);
+        // A project's name in the picker, not a branch or a typed path.
+        let project = picker
+            && !row.project.is_empty()
+            && row
+                .glyph
+                .is_some_and(|(g, _)| matches!(g, Icon::Repo | Icon::Folder));
         let heading = match at.checked_sub(1) {
             _ if row.project.is_empty() || self.ranked => None,
             None => Some(true),
@@ -1205,7 +1241,8 @@ mod tests {
                 id: ProjectId("p".into()),
                 name: "acme".into(),
                 root: "/a".into(),
-                common_git_dir: "/a/.git".into(),
+                common_git_dir: Some("/a/.git".into()),
+                kind: Default::default(),
                 last_harness: None,
             }),
             worktree("/a", "main", true),
@@ -1306,6 +1343,7 @@ mod tests {
         Repo {
             path: path.into(),
             name: crate::paths::basename(path).into(),
+            kind: Default::default(),
             project: project.map(|p| ProjectId(p.into())),
             root: Some("/code".into()),
             last: last.map(|at_ms| chasm_protocol::RepoUse {
@@ -1522,6 +1560,55 @@ mod tests {
         assert_eq!(found("old"), ["old-widget-tools"]);
         // As does a clearly better match: both letters at word starts.
         assert_eq!(found("wt")[0], "old-widget-tools");
+    }
+
+    #[test]
+    fn picker_lists_folder_projects_by_their_folder_and_home_last_or_for_tilde() {
+        let home = crate::paths::home_dir().unwrap();
+        let home = home.to_str().unwrap();
+        let folder = |path: &str, name: &str, kind| Repo {
+            name: name.into(),
+            kind,
+            root: None,
+            ..repo(path, None, None)
+        };
+        let repos = [
+            folder(home, "Home", ProjectKind::Home),
+            repo("/code/zeta", None, None),
+            folder("/code/notes", "notes", ProjectKind::Folder),
+        ];
+        let model = model();
+        let rows = project_rows(&model, Some(&repos), None, "", 0);
+        let shown: Vec<_> = rank(&rows, "")
+            .into_iter()
+            .map(|ix| &rows[ix])
+            .filter(|r| matches!(r.target, Target::OpenRepo(_)))
+            .map(|r| (r.title.as_str(), r.glyph.map(|g| g.0), r.tag.as_deref()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("notes", Some(Icon::Folder), None),
+                ("zeta", Some(Icon::Repo), None),
+                ("Home", Some(Icon::Folder), Some("folder · no worktrees")),
+            ]
+        );
+        // `~` finds Home first, with no row for the path besides it; so
+        // does its name.
+        for typed in ["~", "~/", "home"] {
+            let rows = project_rows(&model, Some(&repos), None, typed, 0);
+            let shown = rank(&rows, typed);
+            assert_eq!(rows[shown[0]].title, "Home", "{typed}");
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| r.tag.as_deref() == Some("use this path")),
+                "{typed}"
+            );
+        }
+        // `~name` is a search, not a path to complete.
+        assert_eq!(complete_path("~notes"), None);
+        assert_eq!(complete_path("~"), Some("~/".into()));
     }
 
     #[test]

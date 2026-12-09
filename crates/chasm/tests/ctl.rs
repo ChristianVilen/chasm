@@ -434,9 +434,15 @@ fn act_open_project_registers_the_repository_once() {
     assert_eq!(first["root"], root.to_str().unwrap(), "{first}");
     // Opening it again finds the same project.
     assert_eq!(project(&repo)["project"], first["project"]);
+    // A directory in no repository opens as a folder project; one that
+    // isn't there is refused.
     let outside = home.path().join("plain");
     std::fs::create_dir_all(&outside).unwrap();
-    let (ok, out) = ctl(&["act", "open-project", outside.to_str().unwrap()]);
+    let folder = project(&outside);
+    let outside = std::fs::canonicalize(&outside).unwrap();
+    assert_eq!(folder["root"], outside.to_str().unwrap(), "{folder}");
+    let missing = home.path().join("missing");
+    let (ok, out) = ctl(&["act", "open-project", missing.to_str().unwrap()]);
     assert!(!ok && out.contains("NotARepository"), "{out}");
 
     // `ctl fetch` prints the answer's body: the project's uncommitted

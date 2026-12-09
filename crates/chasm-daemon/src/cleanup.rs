@@ -291,8 +291,9 @@ pub(crate) fn candidates(shared: &Shared, project: Option<&ProjectId>) -> FetchB
 /// still to be placed in a profile, as the sidebar lists them.
 fn shown_projects(db: &rusqlite::Connection, active: &str) -> rusqlite::Result<Vec<ProjectId>> {
     db.prepare(
+        // A folder project has no worktrees to clean up.
         "SELECT project_id FROM projects \
-         WHERE profile_id IS NULL OR profile_id = ?1 ORDER BY name",
+         WHERE kind = 'git' AND (profile_id IS NULL OR profile_id = ?1) ORDER BY name",
     )?
     .query_map([active], |r| r.get::<_, String>(0).map(ProjectId))?
     .collect()

@@ -590,6 +590,7 @@ pub mod icon {
     pub const I12: Rems = r(12.);
     pub const I13: Rems = r(13.);
     pub const I14: Rems = r(14.);
+    pub const I22: Rems = r(22.);
 }
 
 /// Durations of the prototype's transitions and animations.

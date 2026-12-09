@@ -408,15 +408,31 @@ pub(crate) fn for_new(shared: &crate::Shared, dir: &Path) -> Result<Profile, Unp
     place(&shared.db(), &config, &spot)
 }
 
-/// The profile of `spot`: its project's, for a directory in a project
-/// chasm knows; else, as [`placed`] says, that of where chasm registers the
-/// repository holding it, its main checkout, or of the directory itself
-/// outside a repository. `Err` says to choose one, as more than one could
-/// be meant.
+/// The profile of `spot`: the active one for the home directory, as each
+/// profile has its own Home; its project's, for a directory in a project
+/// chasm knows, or a folder project's folder; else, as [`placed`] says,
+/// that of where chasm registers the repository holding it, its main
+/// checkout, or of the directory itself outside a repository. `Err` says
+/// to choose one, as more than one could be meant.
 pub(crate) fn place(db: &Connection, config: &Config, spot: &Spot) -> Result<Profile, Unplaced> {
     let Some(profiles) = &config.profiles else {
         return Ok(Profile::implicit());
     };
+    if crate::folder::is_home(&spot.dir) {
+        let id = active(db, config).map_err(|e| format!("cannot read the active profile: {e}"))?;
+        return Ok(Profile::resolve(config, &id)?);
+    }
+    let folder: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT project_id, profile_id FROM projects WHERE kind = 'folder' AND root = ?1",
+            [spot.dir.to_string_lossy()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| format!("cannot read the projects: {e}"))?;
+    if let Some((project, id)) = folder {
+        return project_profile(db, config, &project, &spot.dir, id);
+    }
     if let Some(common) = &spot.common {
         let project: Option<(String, String, Option<String>)> = db
             .query_row(

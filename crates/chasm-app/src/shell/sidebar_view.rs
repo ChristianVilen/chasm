@@ -841,7 +841,8 @@ pub(super) mod tests {
                     id: q.clone(),
                     name: "zeta".into(),
                     root: "/v/0".into(),
-                    common_git_dir: "/v/0/.git".into(),
+                    common_git_dir: Some("/v/0/.git".into()),
+                    kind: Default::default(),
                     ..p
                 }),
                 Row::Worktree(w) => Row::Worktree(chasm_protocol::WorktreeRow {
@@ -929,7 +930,8 @@ pub(super) mod tests {
             id: project.clone(),
             name: "acme".into(),
             root: "/w/0".into(),
-            common_git_dir: "/w/0/.git".into(),
+            common_git_dir: Some("/w/0/.git".into()),
+            kind: Default::default(),
             last_harness: None,
         })];
         let mut n = 0;

@@ -201,7 +201,7 @@ pub(crate) enum Target {
 /// shell in it is a failed start, not an unknown target. Fails if git
 /// can't be asked, which may pass.
 pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target, String> {
-    let project: Option<(String, String)> = shared
+    let project: Option<(String, Option<String>)> = shared
         .db()
         .query_row(
             "SELECT root, common_git_dir FROM projects WHERE project_id = ?1",
@@ -212,6 +212,17 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
         .map_err(|e| e.to_string())?;
     let Some((root, git_dir)) = project else {
         return Ok(Target::Unknown);
+    };
+    let wanted = Path::new(&worktree.path);
+    // A folder project's one worktree is its folder.
+    let Some(git_dir) = git_dir else {
+        let same = wanted == Path::new(&root)
+            || fs::canonicalize(wanted).is_ok_and(|w| w == Path::new(&root));
+        return Ok(if same {
+            Target::Worktree(root)
+        } else {
+            Target::Unknown
+        });
     };
     let project = chasm_catalog::Project {
         git_dir: git_dir.into(),
@@ -224,7 +235,6 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
                 project.root.display()
             )
         })?;
-    let wanted = Path::new(&worktree.path);
     let canonical = fs::canonicalize(wanted).ok();
     Ok(listed
         .into_iter()

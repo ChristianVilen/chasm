@@ -40,6 +40,7 @@ mod direnv;
 pub(crate) mod discard;
 pub mod disposition;
 pub mod fold;
+pub(crate) mod folder;
 pub(crate) mod fork;
 mod git_lease;
 pub(crate) mod handover;

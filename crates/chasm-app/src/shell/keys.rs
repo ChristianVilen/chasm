@@ -725,6 +725,16 @@ impl Shell {
         let Some(view) = self.shown_changes().cloned() else {
             return false;
         };
+        let folder = worktree.as_ref().and_then(|w| {
+            let project = self.model.projects.iter().find(|p| p.id == w.project)?;
+            project.kind.is_folder().then(|| crate::changes::NoGit {
+                path: w.path.clone(),
+                home: project.kind == chasm_protocol::ProjectKind::Home,
+            })
+        });
+        view.update(cx, |view, cx| view.set_folder(folder.clone(), cx));
+        // A folder's changes aren't asked for.
+        let worktree = worktree.filter(|_| folder.is_none());
         let selected = self.selected().and_then(Selection::agent);
         let recipient = worktree.as_ref().and_then(|w| {
             let here = |a: &&AgentRow| a.worktree.as_ref() == Some(w);

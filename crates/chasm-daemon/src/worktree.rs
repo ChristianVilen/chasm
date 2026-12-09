@@ -746,7 +746,9 @@ fn plan(
         let db = shared.db();
         decided(&db, shared, action_id, hash)?;
     }
-    let Some(project) = project_of(shared, project_id).map_err(internal)? else {
+    let fail = |message: String| store_rejection(shared, action_id, hash, plan_failure(message));
+    // A folder project's says worktrees need git.
+    let Some(project) = project_of(shared, project_id).map_err(fail)? else {
         return Err(store_rejection(
             shared,
             action_id,
@@ -754,7 +756,6 @@ fn plan(
             rejected(Rejection::NotFound {}),
         ));
     };
-    let fail = |message: String| store_rejection(shared, action_id, hash, plan_failure(message));
     // One profile for the whole plan; admission checks the project is
     // still in it.
     let profile = crate::profile::of_project(shared, project_id).map_err(fail)?;
@@ -1047,24 +1048,28 @@ pub(crate) fn project_of(shared: &Shared, id: &ProjectId) -> Result<Option<Proje
 }
 
 /// The catalog of project `id`, checked to be still the repository it was
-/// registered as, its git stopped at `deadline` if given.
+/// registered as, its git stopped at `deadline` if given. A folder
+/// project has none: that is an error saying worktrees need git.
 pub(crate) fn catalog_of(
     shared: &Shared,
     id: &ProjectId,
     deadline: Option<std::time::Instant>,
 ) -> Result<Option<Catalog>, String> {
-    let row: Option<(String, String)> = shared
+    let row: Option<(String, Option<String>, String, String)> = shared
         .with_db(|db| {
             db.query_row(
-                "SELECT root, common_git_dir FROM projects WHERE project_id = ?1",
+                "SELECT root, common_git_dir, name, kind FROM projects WHERE project_id = ?1",
                 [&id.0],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
         })
         .map_err(|e| e.to_string())?;
-    let Some((root, git_dir)) = row else {
+    let Some((root, git_dir, name, kind)) = row else {
         return Ok(None);
+    };
+    let Some(git_dir) = git_dir else {
+        return Err(crate::folder::no_git(&name, crate::folder::kind_of(&kind)));
     };
     let tools = tools()?;
     let catalog =
@@ -1799,10 +1804,26 @@ fn steps(
 /// their rows are queued for the global actor. `None` if the catalog
 /// didn't answer in time.
 pub(crate) fn refresh(shared: &Shared, root: &Path) -> Option<Loaded> {
+    let (done, loaded) = mpsc::channel();
+    reload(shared, root, Load::waited(root, done), loaded)
+}
+
+/// [`refresh`], for an explicit open: a directory in no repository is
+/// registered as a folder project, the home directory as Home.
+pub(crate) fn open(shared: &Shared, path: &Path) -> Option<Loaded> {
+    let (done, loaded) = mpsc::channel();
+    reload(shared, path, Load::opened(path, done), loaded)
+}
+
+fn reload(
+    shared: &Shared,
+    root: &Path,
+    load: Load,
+    loaded: mpsc::Receiver<Loaded>,
+) -> Option<Loaded> {
     // What was measured of them may have changed too.
     crate::cleanup::forget_sizes(shared, root);
-    let (done, loaded) = mpsc::channel();
-    shared.load(Load::waited(root, done));
+    shared.load(load);
     let loaded = loaded.recv_timeout(REFRESH_TIMEOUT).ok();
     if let Some(Ok((row, _))) = &loaded {
         crate::cleanup::forget_sizes(shared, Path::new(&row.root));
@@ -2615,7 +2636,9 @@ fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult 
 /// trash: a stop of chasmd cuts its deleting short.
 pub(crate) fn sweep_trash(shared: &Shared) {
     let dirs: Result<Vec<String>, _> = shared.with_db(|db| {
-        db.prepare("SELECT common_git_dir FROM projects")?
+        // A folder project has no git dir, so its folder's trash, if it
+        // has one, is never swept.
+        db.prepare("SELECT common_git_dir FROM projects WHERE common_git_dir IS NOT NULL")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()
     });

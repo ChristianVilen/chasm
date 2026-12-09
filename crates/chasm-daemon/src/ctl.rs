@@ -191,6 +191,8 @@ pub enum Response {
     /// The project is registered.
     ProjectAdded {
         project_id: String,
+        /// `git`, `folder` or `home`.
+        kind: String,
         name: String,
         root: String,
         worktrees: Vec<String>,
