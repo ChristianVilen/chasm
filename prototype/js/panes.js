@@ -310,7 +310,7 @@ function paneRects(n, x, y, w, h, out = {}) {
   return paneRects(n.b, ax ? x : x + sa + 1, ax ? y + sa + 1 : y, ax ? w : avail - sa, ax ? avail - sa : h, out);
 }
 // the nearest pane in that direction that shares an edge span with the active one; it does not wrap
-function paneDir(dx, dy) {
+function paneNear(dx, dy) {
   const L = curLayout(), a = $('paneArea'), rs = paneRects(L.root, 0, 0, a.clientWidth, a.clientHeight), f = rs[L.focus], ax = dx ? 0 : 1, d = dx || dy;
   let best = null, bs = Infinity;
   for (const [id, r] of Object.entries(rs)) {
@@ -321,8 +321,9 @@ function paneDir(dx, dy) {
     const score = gap - over / 1e5;
     if (score < bs) { bs = score; best = id; }
   }
-  if (best) paneFocus(best);
+  return best;
 }
+function paneDir(dx, dy) { const to = paneNear(dx, dy); if (to) paneFocus(to); }
 // sizes are written straight to the two slots' flex-grow; nothing is rebuilt while a divider moves
 function setRatio(n, r) {
   const el = PEL.get(n), on = el && el.isConnected, ax = n.dir === 'row' ? 0 : 1, avail = on ? (ax ? el.clientHeight : el.clientWidth) - 1 : 0;

@@ -47,7 +47,7 @@ document.addEventListener('click', e => {
     focus: () => setFocus(!focused()),
     unfocus: () => setFocus(false),
     profmenu: () => S.profMenu ? (S.profMenu = false, renderChrome()) : openProfMenu(),
-    pick: openPicker, adhoc: () => openLauncher(), restart, simMenu: () => openMenu('sim', null, $('status').querySelector('[data-act=simMenu]')),
+    pick: openPicker, adhoc: () => newAgent(), restart, simMenu: () => openMenu('sim', null, $('status').querySelector('[data-act=simMenu]')),
     termhere: () => openTerm(wtOf(s)),
     newwin: () => openMenu('new', null, t), popup: popShell,
     allow: () => decide(true), deny: () => decide(false),

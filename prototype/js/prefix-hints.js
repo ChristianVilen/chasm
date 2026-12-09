@@ -47,7 +47,8 @@ const HINT_GROUPS = [
     [['maximise-changes'], ['D'], 'maximise changes', RARE],
     [['open-in-editor'], ['e'], 'open in editor'],
     [['automations'], ['A'], 'automations', RARE],
-    [['clean-worktrees'], ['X'], 'clean up worktrees…', RARE],
+    [['remove-worktree'], ['X'], 'remove worktree…', RARE, true],
+    [['clean-up-worktrees'], ['W'], 'clean up worktrees…', RARE],
   ]],
 ];
 // the keys a row shows: its own grouping while the commands have their built-in keys, else the keys now bound

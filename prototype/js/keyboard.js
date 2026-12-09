@@ -43,7 +43,7 @@ document.addEventListener('keydown', e => {
   }
   if (mod && e.key === 'z' && !typing && S.undo && !S.undo.btn) { e.preventDefault(); return undo(); }
   if (e.key === 'Escape' && S.sub && !typing) return closeSub();
-  if (mod && e.key === 't') { e.preventDefault(); return openLauncher(); }
+  if (mod && e.key === 't') { e.preventDefault(); return newAgent(); } // a blank session in this worktree; new-agent-in asks where
   if (mod && e.key === 'k') { e.preventDefault(); $('q').focus(); $('q').select(); return; }
   if (mod && e.key === 'n') { e.preventDefault(); return openLauncher(null, true); } // the launcher, already in new-worktree mode
   if (mod && e.key === 'j') { e.preventDefault(); return openPicker(); }

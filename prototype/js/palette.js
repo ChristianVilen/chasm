@@ -1,7 +1,7 @@
 // ---------- action palette ----------
 // ⌘⇧P, or ⌃F : as tmux's command prompt, lists every command with the keys that run it now, so a command without a
 // key is still one search away and every row teaches its key. Each command is named as the config file names it.
-const PAL_GROUPS = ['Windows', 'Panes', 'Agents', 'Worktrees', 'Processes', 'View', 'Popups', 'App'];
+const PAL_GROUPS = ['Windows', 'Panes', 'Agents', 'Worktrees', 'View', 'Popups', 'App'];
 // why a command can't run where you are now; '' when it can. The palette lists it anyway, with this reason.
 const whyWt = () => { const w = curWt(); return !w ? 'No worktree is selected' : w.deleted ? 'This worktree was removed' : ''; };
 const whyWin = () => whyWt() || (curLayout() ? '' : 'This worktree has no window open');
@@ -13,6 +13,7 @@ const CMDS = [
   { id: 'new-shell-tab', t: 'New shell window', g: 'Windows', kw: 'terminal tab create', run: newWindow, why: whyWt },
   { id: 'new-agent-tab', t: 'New agent window', g: 'Windows', kw: 'session tab create claude', run: () => newAgent(), why: whyWt },
   { id: 'new-shell-in', t: 'New shell window in…', g: 'Windows', kw: 'terminal tab worktree project', run: () => openLauncher(null, false, 'term') },
+  { id: 'new-agent-in', t: 'Open agent in project…', g: 'Windows', kw: 'session tab worktree project new', run: () => openLauncher() },
   { id: 'choose-window', t: 'Choose a window', g: 'Windows', kw: 'tree switch tab jump', run: () => openPicker(true) },
   { id: 'next-tab', t: 'Next window', g: 'Windows', kw: 'tab', run: tabStep(1), why: whyWins },
   { id: 'prev-tab', t: 'Previous window', g: 'Windows', kw: 'tab', run: tabStep(-1), why: whyWins },
@@ -25,6 +26,11 @@ const CMDS = [
   { id: 'split-agent-down', t: 'Split down with an agent', g: 'Panes', kw: 'horizontal below', run: () => newAgent('col'), why: whyWin },
   { id: 'next-pane', t: 'Next pane', g: 'Panes', kw: 'cycle focus', run: () => paneCycle(1), why: whyPanes },
   { id: 'prev-pane', t: 'Previous pane', g: 'Panes', kw: 'cycle focus', run: () => paneCycle(-1), why: whyPanes },
+  { id: 'swap-prev', t: 'Swap with the previous pane', g: 'Panes', kw: 'move reorder', run: () => paneSwapStep(-1), why: whyPanes },
+  { id: 'swap-next', t: 'Swap with the next pane', g: 'Panes', kw: 'move reorder', run: () => paneSwapStep(1), why: whyPanes },
+  ...[['left', -1, 0, 'to the left'], ['down', 0, 1, 'below'], ['up', 0, -1, 'above'], ['right', 1, 0, 'to the right']].map(([d, x, y, side]) => (
+    { id: 'swap-' + d, t: `Swap with the pane ${side}`, g: 'Panes', kw: 'move reorder', run: () => paneSwapDir(x, y), why: whySwap(x, y, side.replace('to the ', '')) })),
+  { id: 'rotate-panes', t: 'Rotate panes', g: 'Panes', kw: 'move reorder shift cycle', run: paneRotate, why: whyPanes },
   ...[['left', -1, 0], ['down', 0, 1], ['up', 0, -1], ['right', 1, 0]].flatMap(([d, x, y]) => [
     { id: 'focus-' + d, t: `Focus the pane ${d === 'down' ? 'below' : d === 'up' ? 'above' : 'to the ' + d}`, g: 'Panes', kw: 'move select ' + d, run: () => paneDir(x, y), why: whyPanes },
     { id: 'resize-' + d, t: `Move the divider ${d}`, g: 'Panes', kw: 'resize grow shrink ' + d, run: () => paneGrow(x, y), why: whyPanes }]),
@@ -34,15 +40,16 @@ const CMDS = [
   { id: 'toggle-popup', t: 'Popup shell', g: 'Panes', kw: 'scratch floating terminal', run: popShell, why: whyWt },
   { id: 'next-attention', t: 'Next agent that needs you', g: 'Agents', kw: 'attention waiting approval finished', run: nextAttention, why: () => SESSIONS.some(s => live(s) && !s.draft && !s.snooze && attnRank(s) < 2) ? '' : 'No agent is waiting or finished unread' },
   { id: 'search', t: 'Search past sessions', g: 'Agents', kw: 'history resume continue transcript', run: () => document.querySelector('[data-act="hist"]').click() },
-  { id: 'stop-process', t: 'Stop process…', g: 'Processes', kw: 'kill job server port memory cpu', run: () => palSub('stop'), keep: true, why: () => palJobs().length ? '' : 'Nothing is running' },
-  { id: 'open-port', t: 'Open port…', g: 'Processes', kw: 'browser localhost server url', run: () => palSub('open'), keep: true, why: () => palJobs().some(j => j.ports.length) ? '' : 'No port is open' },
-  { id: 'show-processes', t: 'Show processes', g: 'Processes', kw: 'memory cpu resources', run: () => openProcs() },
+  { id: 'stop-process', t: 'Stop process…', g: 'App', kw: 'kill job server port memory cpu', run: () => palSub('stop'), keep: true, why: () => palJobs().length ? '' : 'Nothing is running' },
+  { id: 'open-port', t: 'Open port…', g: 'App', kw: 'browser localhost server url', run: () => palSub('open'), keep: true, why: () => palJobs().some(j => j.ports.length) ? '' : 'No port is open' },
+  { id: 'show-processes', t: 'Show processes', g: 'App', kw: 'memory cpu resources', run: () => openProcs() },
   { id: 'find', t: 'Find in session', g: 'Agents', kw: 'search transcript text', run: openFind, why: () => current() ? '' : 'No session is open' },
   { id: 'next-line', t: 'Next sidebar line', g: 'Worktrees', kw: 'down agent worktree', run: () => stepRow(1) },
   { id: 'prev-line', t: 'Previous sidebar line', g: 'Worktrees', kw: 'up agent worktree', run: () => stepRow(-1) },
   { id: 'new-worktree', t: 'New worktree', g: 'Worktrees', kw: 'branch create', run: () => openLauncher(null, true), why: () => curWt() && noGit(curWt()) ? npNoWt(curWt()) : '' },
   { id: 'set-up-git', t: 'Set up git in this folder', g: 'Worktrees', kw: 'init repository create', run: () => npSetUpGit(projOf(curWt())), why: () => { const w = curWt(); return !w || !noGit(w) ? 'This project is a git repository already' : projOf(w).home ? 'Home stays a plain folder: Chasm never sets up git there' : ''; } },
-  { id: 'clean-worktrees', t: 'Clean up worktrees…', g: 'Worktrees', kw: 'remove stale merged prune disk space delete', run: () => openClean() },
+  { id: 'remove-worktree', t: 'Remove worktree…', g: 'Worktrees', kw: 'delete branch', run: () => openRemove(curWt().id), why: () => { const w = curWt(); return !w ? 'No worktree is selected to remove' : w.main ? 'The main worktree can\'t be removed' : w.deleted ? 'This worktree was removed' : ''; } },
+  { id: 'clean-up-worktrees', t: 'Clean up worktrees…', g: 'Worktrees', kw: 'remove stale merged prune disk space delete', run: () => openClean() },
   { id: 'recently-removed', t: 'Recently removed…', g: 'Worktrees', kw: 'restore deleted worktree snapshot undo', run: () => openRemoved() },
   { id: 'open-in-editor', t: () => curWt() && noGit(curWt()) ? 'Open folder in editor' : 'Open worktree in editor', g: 'Worktrees', kw: 'zed code vscode', run: () => toast('Opens in your editor', pathOf(curWt())), why: whyWt },
   { id: 'toggle-changes', t: () => CH.open ? 'Hide changes' : 'Show changes', g: 'View', kw: 'diff review files', run: () => chgToggle(), why: whyWt },
@@ -50,7 +57,7 @@ const CMDS = [
   { id: 'toggle-focus', t: () => focused() ? 'Show all projects' : 'Focus on this project', g: 'View', kw: 'sidebar filter', run: () => setFocus(!focused()) },
   { id: 'popup files', t: 'Files', g: 'Popups', kw: 'picker tmux-file-picker fzf', run: popPick, why: whyWt },
   { id: 'automations', t: 'Automations', g: 'App', kw: 'schedule scheduled cron runs jobs unattended', run: openAutos },
-  { id: 'switch-profile', t: 'Switch profile', g: 'App', kw: 'work hobby account', run: openProfMenu },
+  { id: 'switch-profile', t: 'Switch profile…', g: 'App', kw: 'work hobby account', run: openProfMenu },
   { id: 'open-config', t: 'Open config file', g: 'App', kw: 'settings keys keybindings rebind yaml preferences', run: () => toast('Opens config.yaml in your editor', '~/.config/chasm/config.yaml') },
 ];
 const palTitle = c => typeof c.t === 'function' ? c.t() : c.t;
@@ -58,15 +65,15 @@ const palTitle = c => typeof c.t === 'function' ? c.t() : c.t;
 const palJobs = () => jobs().filter(j => !['runtime', 'shell'].includes(j.role) && projOf(WORKTREES.find(w => w.id === j.wt)).profile === S.profile);
 function palSubRows() {
   const where = j => { const w = WORKTREES.find(x => x.id === j.wt); return projOf(w).name + ' › ' + w.name; };
-  if (PAL.sub === 'stop') return palJobs().sort((a, b) => !!b.runaway - !!a.runaway || b.mb - a.mb).map(j => ({ id: 'stop-process', sub: true, g: 'Processes', t: 'Stop ' + j.cmd, kw: where(j), info: `${fmtCpu(j.cpu)} · ${fmtMem(j.mb)}`, det: `${where(j)} · ${j.tree.length > 1 ? `${j.tree.length} processes, group ${j.pid}` : 'pid ' + j.pid}`, run: () => { stopJob(j.pid); render(); } }));
-  return palJobs().flatMap(j => j.ports.map(x => ({ id: 'open-port', sub: true, g: 'Processes', t: (x.http ? 'Open localhost:' : 'Copy localhost:') + x.port, kw: j.cmd + ' ' + where(j), info: j.cmd, det: `${where(j)} · ${x.http ? 'opens in the default browser' : 'not a web page, so this copies its address'}`,
+  if (PAL.sub === 'stop') return palJobs().sort((a, b) => !!b.runaway - !!a.runaway || b.mb - a.mb).map(j => ({ id: 'stop-process', sub: true, g: 'App', t: 'Stop ' + j.cmd, kw: where(j), info: `${fmtCpu(j.cpu)} · ${fmtMem(j.mb)}`, det: `${where(j)} · ${j.tree.length > 1 ? `${j.tree.length} processes, group ${j.pid}` : 'pid ' + j.pid}`, run: () => { stopJob(j.pid); render(); } }));
+  return palJobs().flatMap(j => j.ports.map(x => ({ id: 'open-port', sub: true, g: 'App', t: (x.http ? 'Open localhost:' : 'Copy localhost:') + x.port, kw: j.cmd + ' ' + where(j), info: j.cmd, det: `${where(j)} · ${x.http ? 'opens in the default browser' : 'not a web page, so this copies its address'}`,
     run: () => { if (x.http) return toast(`Opened http://localhost:${x.port}`, 'in the default browser'); navigator.clipboard?.writeText(`localhost:${x.port}`).catch(() => {}); toast('Copied', `localhost:${x.port}`); } })));
 }
 function palSub(k) { PAL.sub = k; PAL.i = 0; $('palQ').value = ''; renderPal(); $('palQ').focus(); }
 
 // The built-in keys, as chasm-config's tables have them: after the prefix, and without it. The prototype runs these
 // keys through its own handlers; a key the config file sets runs through runCmd.
-const KEYS_PREFIX = [['{', 'swap-prev'], ['}', 'swap-next'], ['shift-h', 'swap-left'], ['shift-j', 'swap-down'], ['shift-k', 'swap-up'], ['shift-l', 'swap-right'], ['c', 'new-shell-tab'], ['ctrl-o', 'new-shell-in'], ['shift-c', 'new-shell-in'], ['t', 'new-agent-tab'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['shift-v', 'split-agent-right'], ['shift-s', 'split-agent-down'], ['n', 'next-tab'], ['shift-n', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['(', 'prev-line'], [')', 'next-line'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['<', 'resize-left'], ['>', 'resize-right'], ['-', 'resize-up'], ['+', 'resize-down'], ['p', 'toggle-popup'], ['f', 'popup files'], ['space', 'next-attention'], ['shift-f', 'toggle-focus'], ['e', 'open-in-editor'], ['shift-a', 'automations'], ['shift-x', 'clean-worktrees'], ['d', 'toggle-changes'], ['shift-d', 'maximise-changes'], [':', 'command-palette']];
+const KEYS_PREFIX = [['{', 'swap-prev'], ['}', 'swap-next'], ['shift-h', 'swap-left'], ['shift-j', 'swap-down'], ['shift-k', 'swap-up'], ['shift-l', 'swap-right'], ['c', 'new-shell-tab'], ['ctrl-o', 'new-shell-in'], ['shift-c', 'new-shell-in'], ['t', 'new-agent-tab'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['shift-v', 'split-agent-right'], ['shift-s', 'split-agent-down'], ['n', 'next-tab'], ['shift-n', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['(', 'prev-line'], [')', 'next-line'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['<', 'resize-left'], ['>', 'resize-right'], ['-', 'resize-up'], ['+', 'resize-down'], ['p', 'toggle-popup'], ['f', 'popup files'], ['space', 'next-attention'], ['shift-f', 'toggle-focus'], ['e', 'open-in-editor'], ['shift-a', 'automations'], ['shift-w', 'clean-up-worktrees'], ['shift-x', 'remove-worktree'], ['ctrl-p', 'switch-profile'], ['d', 'toggle-changes'], ['shift-d', 'maximise-changes'], [':', 'command-palette']];
 const KEYS_DIRECT = [['shift-cmd-p', 'command-palette'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'next-pane'], ['cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['shift-ctrl-cmd-h', 'resize-left'], ['shift-ctrl-cmd-j', 'resize-down'], ['shift-ctrl-cmd-k', 'resize-up'], ['shift-ctrl-cmd-l', 'resize-right'], ['cmd-w', 'close-terminal'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['cmd-p', 'switch-profile'], ['alt-cmd-a', 'automations'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
 const PANE_KEYS = ['cmd-v', 'cmd-c', 'cmd-x', 'cmd-a', 'cmd-z', 'shift-cmd-z'];
 
@@ -188,7 +195,7 @@ function runCmd(name) {
   c.run();
 }
 // a key the file bound (or unbound), or a built-in key with no handler of its own; true when it was taken
-const KEYS_UNHANDLED = ['command-palette', 'open-in-editor', 'automations', 'clean-worktrees'];
+const KEYS_UNHANDLED = ['command-palette', 'open-in-editor', 'automations', 'clean-up-worktrees', 'remove-worktree', 'switch-profile', 'swap-prev', 'swap-next', 'swap-left', 'swap-down', 'swap-up', 'swap-right'];
 function keysTake(e, sec) {
   const c = keyOf(e); let b = KEYS[sec][c];
   if (b == null) b = keysBound(sec).find(x => keyCanon(x.k) === c && KEYS_UNHANDLED.includes(x.n))?.n;
