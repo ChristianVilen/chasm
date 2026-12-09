@@ -141,7 +141,8 @@ function finishTurn(s, vis) {
   renderList(); renderChrome(); if (vis) renderMain();
 }
 function stop(s = current()) {
-  if (!s || !busy(s) || s.stopping) return;
+  if (!s || !inTurn(s) || s.stopping) return;
+  if (s.state === 'approval') { const m = s.msgs.pop(); if (m.approval) s.msgs.push({ receipt: 'denied', cmd: m.cmd }); return finishStop(s); }
   if (s.harness === 'agy') return cancelAgy(s);
   s.stopping = Date.now(); renderChrome(); renderMain();
 }
@@ -172,7 +173,7 @@ const fAns = (m, k) => (m.fa[k] = m.fa[k] || { pick: [], other: '' });
 const fDone = (m, k) => { const a = m.fa[k]; return !!a && (a.pick.length > 0 || !!a.other); };
 const fText = (m, k) => { const a = m.fa[k], q = m.form[k]; return [...a.pick.map(j => q.opts[j].l), ...(a.other ? [a.other] : [])].join(', '); };
 const formSummary = m => m.form.length === 1 ? esc(m.form[0].q) : `${m.form.length} questions · ${esc(m.form[0].q)}`;
-const formPlaceholder = m => m.form.length === 1 ? 'Type your own answer' : `Type your own answer to question ${m.fi + 1}`;
+const formPlaceholder = m => `Type your own answer to question ${m.fi + 1}`;
 function formHtml(m) {
   const n = m.form.length, all = m.form.every((_, k) => fDone(m, k)), q = m.form[m.fi], a = fAns(m, m.fi);
   const opt = (o, j) => `<button class="opt ${a.pick.includes(j) ? 'on' : ''}" data-fopt="${j}"><kbd>${j + 1}</kbd>${q.multi ? `<span class="box">${a.pick.includes(j) ? mi(MI.check, 10) : ''}</span>` : ''}<div><div class="ol">${esc(o.l)}</div>${o.d ? `<div class="od">${esc(o.d)}</div>` : ''}</div></button>`;
@@ -231,10 +232,7 @@ function send(steer) {
   }
   if (m.ask) return answer(s, v);
   if (m.form) return formOther(s, v);
-  if (m.approval) { // sending while an approval waits denies it and gives the agent your message instead
-    s.msgs.pop(); s.msgs.push({ receipt: 'denied', cmd: m.cmd }); closeTurn(s); s.msgs.push(um);
-    reply(s, "Understood, I won't run that. Picking up from your note instead.", genericSteps()); return render();
-  }
+  if (m.approval) { s.queue.push(um); return renderMain(); } // the request stays open; the message runs after the turn
   if (busy(s)) {
     if (steer) { closeTurn(s); s.msgs.push({ ...um, steer: true, read: false }); s.t0 = s.steerAt = Date.now(); }
     else s.queue.push(um);

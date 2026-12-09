@@ -73,7 +73,7 @@ document.addEventListener('keydown', e => {
     e.preventDefault(); e.stopImmediatePropagation(); S.qpick = +e.key - 1; renderMain(true);
     return setTimeout(() => { if (lastMsg(cs).ask && S.qpick !== null) answer(cs, lm.opts[S.qpick].l); }, 200);
   }
-  if (e.key === 'Escape' && document.activeElement === $('input') && cs && busy(cs)) { e.preventDefault(); return stop(cs); }
+  if (e.key === 'Escape' && document.activeElement === $('input') && cs && inTurn(cs)) { e.preventDefault(); return stop(cs); }
   if (e.key === 'Escape') {
     if (S.profMenu) { S.profMenu = false; return renderChrome(); }
     if (inSearch) { S.q = $('q').value = ''; $('q').blur(); return renderList(); }

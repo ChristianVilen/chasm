@@ -3,8 +3,8 @@
 // Mac's memory pressure (memorystatus_vm_pressure_level) makes it amber or red. The hover lists worktrees by memory.
 function resItem() {
   const all = jobs(), mb = tot(all, 'mb'), h = worst(all);
-  if (S.pressure) return `<span class="res bad" data-res>${mi(MI.warn, 11)}Memory is low<span class="v">· Chasm uses ${fmtMem(mb)}</span></span>`;
-  return `<span class="res ${h ? 'hot' : ''}" data-res>${mi(h ? MI.warn : MI.gauge, 11)}<span class="v">${fmtMem(mb)}</span></span>`;
+  if (S.pressure) return `<span class="res bad" data-res>${mi(MI.mem, 11)}Memory is low<span class="v">· Chasm uses ${fmtMem(mb)}</span></span>`;
+  return `<span class="res ${h ? 'hot' : ''}" data-res>${mi(MI.gauge, 11)}<span class="v">${fmtMem(mb)}</span></span>`;
 }
 function resTip() {
   const ws = WORKTREES.map(w => [w, jobsIn(w)]).filter(([, js]) => js.length).sort((a, b) => tot(b[1], 'mb') - tot(a[1], 'mb'));

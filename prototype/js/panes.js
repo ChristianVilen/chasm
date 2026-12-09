@@ -131,9 +131,9 @@ function apEl(sid) { const el = APREV[sid] || (APREV[sid] = Object.assign(docume
 function apComposer(s) {
   const dock = taskDock(s, false);
   const max = CTXMAX[s.harness], pct = Math.min(1, s.ctx / max), col = pct > .9 ? 'var(--fail)' : pct > .7 ? 'var(--wait)' : 'var(--muted)', draft = (S.drafts[s.id] || '').trim();
-  const act = busy(s) ? '<span class="sendb"><span class="sq"></span>Stop<kbd>esc</kbd></span>' : '<span class="sendb">Send<kbd>↵</kbd></span>';
+  const act = inTurn(s) ? '<span class="sendb"><span class="sq"></span>Stop<kbd>esc</kbd></span>' : '<span class="sendb">Send<kbd>↵</kbd></span>';
   return `<div class="composer apv-comp" title="Click, or move here with ⌃⌘ H J K L, to talk to this agent"><div class="cdock">${dock}</div><div class="cbox">`
-    + `<div class="apv-ph ${draft ? 'has' : ''}">${draft ? esc(draft) : live(s) ? 'Message the agent · ↑ for previous prompts' : 'Send a message to resume this session'}</div>`
+    + `<div class="apv-ph ${draft ? 'has' : ''}">${draft ? esc(draft) : composerPh(s)}</div>`
     + `<div class="cfoot"><span class="cmeta"><span class="mpill">${hbHtml(s.harness)}${esc(mname(s.harness, s.model))}${mi(MI.down, 10)}</span></span><span class="ctxr">${ringSvg(pct, col)}<span>${Math.round(pct * 100)}%</span></span><span class="cact">${act}</span></div></div></div>`;
 }
 function apPaint(sid) {

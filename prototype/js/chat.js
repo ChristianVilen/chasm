@@ -62,6 +62,9 @@ const streaming = html => { const c = '<span class="cursor"></span>', r = /((?:<
 const hbHtml = h => HICON[h];
 const CTXMAX = { claude: 200000, pi: 400000, agy: 1048576 };
 const busy = s => s.state === 'running';
+// A turn waiting on an approval or an answer is still a turn: the composer queues what you write and offers Stop
+const inTurn = s => busy(s) || s.state === 'approval';
+const composerPh = s => inTurn(s) ? 'Queue a follow-up, or steer with ⌘↵' : `Message ${s.harness === 'claude' ? 'Claude' : hname(s.harness)}`;
 const fmtDur = sec => { sec = Math.max(0, Math.round(sec)); return sec < 60 ? sec + 's' : sec < 3600 ? `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s` : `${Math.floor(sec / 3600)}h ${String(Math.floor(sec / 60) % 60).padStart(2, '0')}m`; };
 const fmtMs = ms => ms < 60000 ? (ms / 1000).toFixed(1) + 's' : fmtDur(ms / 1000);
 const exitOf = m => m.exit !== undefined ? m.exit : /^exit (\d+)/.test(m.res || '') ? +RegExp.$1 : undefined;
@@ -317,7 +320,7 @@ function renderMain(keepScroll) {
   S.detached = c.scrollHeight - c.scrollTop - c.clientHeight > 48; updJump();
   const ro = !!w.deleted;
   $('cbox').classList.toggle('dis', ro); $('input').disabled = ro;
-  $('input').placeholder = ro ? 'Read-only: the worktree for this session was removed' : s.setup ? (s.msgs.some(m => m.user !== undefined) ? 'Add more while you wait' : 'Write the first prompt while the worktree is set up') : lastMsg(s).form ? formPlaceholder(lastMsg(s)) : lastMsg(s).ask ? 'Type your own answer' : s.stopping ? 'Queue a message to run after the stop' : live(s) ? 'Message the agent · ↑ for previous prompts' : 'Send a message to resume this session';
+  $('input').placeholder = ro ? 'Read-only: the worktree for this session was removed' : s.setup ? (s.msgs.some(m => m.user !== undefined) ? 'Add more while you wait' : 'Write the first prompt while the worktree is set up') : lastMsg(s).form ? formPlaceholder(lastMsg(s)) : lastMsg(s).ask ? 'Type your own answer to question 1' : composerPh(s);
   // the model belongs to the session; a change applies from the next turn, so a running one is not interrupted
   // agy runs on its default model, so its model shows without a menu; its approval setting sits beside it
   $('cmeta').innerHTML = ro ? '' : !caps(s).models ? `<span class="mpill ro" title="agy's default model. chasm doesn't choose agy models yet.">${hbHtml(s.harness)}${esc(mname(s.harness, s.model))}</span>${modePill(s)}${effortPill(s)}`
@@ -327,7 +330,7 @@ function renderMain(keepScroll) {
 // queue, task list, attachments, context and the send button: everything around the text box
 function renderComposer() {
   const s = current(); if (!s) return;
-  const v = !!$('input').value.trim() || !!S.paste, run = busy(s), m = lastMsg(s), hold = document.body.classList.contains('cmdheld');
+  const v = !!$('input').value.trim() || !!S.paste, run = inTurn(s), m = lastMsg(s), hold = document.body.classList.contains('cmdheld');
   let dock = '';
   // work the turn started that outlives it, such as a dev server
   if (s.bg) dock += `<div class="bgdock"><div class="bh">${mi(MI.term, 13)}<span>Running</span><code>${esc(s.bg.cmd)}</code><span class="f">· ${esc(s.bg.url)}</span><span class="sp"></span>${since(s.bg.t0)}<button data-act="bgdetails">${S.bgOpen ? 'Hide output' : 'Details'}</button><button data-act="bgstop">Stop</button></div>${S.bgOpen ? `<pre class="mono">${esc(s.bg.log)}</pre>` : ''}</div>`;
@@ -344,7 +347,6 @@ function renderComposer() {
     : s.stopping ? '<button class="sendb" disabled>Stopping…</button>'
     : run && !v ? `<button class="sendb" data-act="stop" title="${s.harness === 'agy' ? 'Stop the turn. agy cancels the running command.' : 'Stop the agent'}"><span class="sq"></span>Stop<kbd>esc</kbd></button>`
     : run ? (hold ? '<span class="kh"><kbd>↵</kbd>queue</span><button class="sendb pri" data-act="steer">Steer<kbd>⌘↵</kbd></button>' : '<span class="kh"><kbd>⌘↵</kbd>steer</span><button class="sendb pri" data-act="send">Queue<kbd>↵</kbd></button>')
-    : m.approval && v ? '<button class="sendb pri" data-act="send">Deny and send<kbd>↵</kbd></button>'
     : `<button class="sendb ${v ? 'pri' : ''}" data-act="send">Send<kbd>↵</kbd></button>`;
 }
 // while you type next to a pending approval, Enter belongs to the composer and the card says so
