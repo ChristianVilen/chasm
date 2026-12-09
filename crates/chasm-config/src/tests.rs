@@ -845,7 +845,7 @@ fn show_lists_the_terminal_font() {
     assert_eq!(value("terminal.line_height"), "1.5");
     assert_eq!(
         value("terminal.font_family"),
-        "(the first installed of Berkeley Mono, JetBrains Mono, SF Mono and Menlo)"
+        "(the first installed of JetBrains Mono, SF Mono and Menlo)"
     );
 }
 

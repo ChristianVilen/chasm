@@ -176,7 +176,7 @@ impl Eq for TerminalFont {}
 
 impl TerminalFont {
     /// The families tried, in order, without `terminal.font_family`.
-    pub const DEFAULT_STACK: &[&str] = &["Berkeley Mono", "JetBrains Mono", "SF Mono", "Menlo"];
+    pub const DEFAULT_STACK: &[&str] = &["JetBrains Mono", "SF Mono", "Menlo"];
     pub const DEFAULT_SIZE: f32 = 12.;
     pub const MIN_SIZE: f32 = 6.;
     pub const MAX_SIZE: f32 = 72.;
@@ -792,7 +792,7 @@ const KEYS: &[Key] = &[
                 _ => Some(format!("[{}]", family.join(", "))),
             }
         },
-        default: "the first installed of Berkeley Mono, JetBrains Mono, SF Mono and Menlo",
+        default: "the first installed of JetBrains Mono, SF Mono and Menlo",
     },
     Key {
         path: "terminal.font_size",

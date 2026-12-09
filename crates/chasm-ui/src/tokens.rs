@@ -327,7 +327,7 @@ pub mod font {
 
         #[test]
         fn picks_the_first_installed_family_of_the_stack() {
-            let installed = ["Berkeley Mono Trial", "Menlo", "jetbrains mono"].map(String::from);
+            let installed = ["JetBrains Mono NL", "Menlo", "jetbrains mono"].map(String::from);
             assert_eq!(pick(&installed), "jetbrains mono");
             assert_eq!(pick(&[]), editor::platform::MONO);
         }
