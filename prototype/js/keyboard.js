@@ -7,7 +7,7 @@ document.addEventListener('keydown', e => {
       if (e.key === 'Enter') { e.preventDefault(); return pickItem(L.i, m); }
       if (e.key === 'Tab') { e.preventDefault(); const it = L.items[L.i]; if (it && it.dir) { $('lQ').value = it.dir.path + '/'; L.i = 0; renderLauncher(); } return; }
     } else {
-      if (e.key === 'Tab') { e.preventDefault(); if (e.shiftKey) cycleHarn(); else if (!L.dir || L.dir.git) L.newWt = !L.newWt; return renderLauncher(); }
+      if (e.key === 'Tab') { e.preventDefault(); if (e.shiftKey) cycleHarn(); else if (canNewWt()) L.newWt = !L.newWt; return renderLauncher(); }
       if (e.key === 'Backspace' && !$('lQ').value) { e.preventDefault(); L.stage = 1; L.newWt = false; L.dir = null; return renderLauncher(); }
       if (e.key === 'Enter') { e.preventDefault(); return L.newWt && !$('lQ').value.trim() ? null : launch(m); }
     }

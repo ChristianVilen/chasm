@@ -129,3 +129,23 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: va
 .newbtn { flex: 1; height: 28px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); display: flex; align-items: center; justify-content: center; gap: 8px; }
 .newbtn:hover { background: var(--hover); color: var(--text); }
 .newbtn .cn { font: 10.5px var(--mono); color: var(--faint); }
+
+/* ---------- new projects in the launcher (new-project.js) ---------- */
+.prow.npnew .pic { color: var(--accent); }
+.prow.npnew .stitle b { color: var(--text); }
+.prow.npnew .tag .st { width: 8px; height: 8px; margin-right: 5px; vertical-align: -1px; }
+.prow.npbad { cursor: default; }
+.prow.npbad .pic { color: var(--fail); }
+.prow.npbad .stitle > span:first-child { color: var(--text2); }
+.npwhy { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fail); font-size: 12px; }
+.nperr { display: flex; align-items: flex-start; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); color: var(--fail); font-size: 12px; line-height: 1.45; }
+.nperr .mi { margin-top: 2px; }
+/* the Changes panel of a folder project */
+.npchg { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 360px; margin: 64px auto 0; padding: 0 16px; text-align: center; color: var(--faint); }
+.npchg .t { color: var(--text); font-weight: 600; }
+.npchg .d { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.npchg .d.dim { color: var(--faint); font-size: 11.5px; }
+.npchg .btn { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.lnote:has(.nperr) { height: auto; padding: 0; background: none; }
+.npchg { font-family: var(--ui); }
+.cr.loc .dim { color: var(--faint); }

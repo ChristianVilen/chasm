@@ -22,8 +22,11 @@ function answerProfile(k) {
   const a = S.askProf; S.askProf = null; $('apdlg').classList.remove('on'); if (!a) return;
   if (k) { DIRPROF[a.path] = k; $('launch').classList.add('on'); pickItem(a.i, a.bg); }
 }
+// a new worktree needs git: not in a folder project, nor in a directory without it
+const canNewWt = () => L.dir ? L.dir.git : !noGit(WORKTREES.find(x => x.id === L.wt) || {});
 function pickItem(i, bg) {
   const it = L.items[i]; if (!it) return;
+  if (it.np) return npPick(i, bg);
   const known = it.dir && dirProject(it.dir.path);
   if (it.dir && !known && !rootProfile(it.dir.path) && !DIRPROF[it.dir.path]) return askProfile(i, bg);
   if (known) { L.wt = WORKTREES.find(w => w.project === known.id && w.main).id; L.dir = null; } else if (it.dir) { L.dir = it.dir; L.wt = null; } else { L.wt = it.w.id; L.dir = null; }
@@ -34,7 +37,7 @@ function pickItem(i, bg) {
 function openLauncher(wtId, newWt, harness) {
   const cur = current();
   L.here = cur && !wtOf(cur).deleted ? cur.wt : null;
-  L.stage = wtId ? 2 : 1; L.dir = null; L.wt = wtId || null; L.i = 0; L.newWt = !!newWt; L.harness = harness || 'claude'; L.picked = !!harness;
+  L.stage = wtId ? 2 : 1; L.dir = null; NP.err = null; NP.busy = null; L.wt = wtId || null; L.i = 0; L.newWt = !!newWt; L.harness = harness || 'claude'; L.picked = !!harness;
   $('lQ').value = ''; $('launch').classList.add('on'); renderLauncher(); $('lQ').focus();
 }
 function renderLauncher() {
@@ -49,23 +52,29 @@ function renderLauncher() {
     if (q) {
       const dirs = DIRS.filter(d => isPath ? d.path.toLowerCase().startsWith(q.replace(/\/$/, '')) : fz(d.path, q) && !PROJECTS.some(p => p.path === d.path && p.profile === S.profile));
       L.items.push(...dirs.map(d => ({ dir: d })));
-      if (isPath && !dirs.some(d => d.path.toLowerCase() === q.replace(/\/$/, ''))) L.items.push({ dir: { path: $('lQ').value.trim().replace(/\/$/, ''), git: false, typed: true } });
+      const typed = npNorm($('lQ').value.trim());
+      if (isPath && typed !== '~' && npDir(typed) && !dirs.some(d => d.path.toLowerCase() === q.replace(/\/$/, ''))) L.items.push({ dir: { path: typed, git: npGit(typed), typed: true } });
     }
+    // Home: first for ~, else after the matches; then what the query offers to create
+    if (npHomeShown(q)) L.items[q.startsWith('~') ? 'unshift' : 'push']({ np: 'home' });
+    L.items.push(...npOffers($('lQ').value));
     L.i = Math.max(0, Math.min(L.i, L.items.length - 1));
     $('lQ').placeholder = L.harness === 'term' ? 'Terminal in…  project, branch, or ~/path' : 'New agent in…  project, branch, or ~/path';
     $('lList').innerHTML = L.items.map((it, i) => {
-      if (it.dir) { const known = dirProject(it.dir.path); return `<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(MI.folder)}</span><div class="sbody"><div class="stitle"><span class="mono">${esc(it.dir.path)}</span></div></div><span class="tag c">${known && known.profile !== S.profile ? `${PROFILES[known.profile].label} project` : it.dir.typed ? 'use this path' : known ? 'project' : it.dir.git ? 'git repo' : 'directory'}</span></div>`; }
+      if (it.np) return npRow(it, i);
+      if (it.dir) { const known = dirProject(it.dir.path); return `<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(MI.folder)}</span><div class="sbody"><div class="stitle"><span class="mono">${esc(it.dir.path)}</span></div></div><span class="tag c">${known && known.profile !== S.profile ? `${PROFILES[known.profile].label} project` : it.dir.typed ? 'use this path' : known ? 'project' : it.dir.git ? 'git repo' : 'folder · no worktrees'}</span></div>`; }
       const w = it.w, n = all.filter(s => (it.proj ? wtOf(s).project === w.project : s.wt === w.id) && live(s)).length; return `<div class="prow ${i === L.i ? 'sel' : ''}" data-lpick="${i}"><span class="pic">${mi(it.proj ? MI.repo : MI.branch)}</span>
       <div class="sbody"><div class="stitle"><b>${esc(projOf(w).name)}</b>${it.proj ? `${mi(MI.chev, 10)}<span class="mono">${esc(w.name)}</span><span class="pp">${esc(projOf(w).path)}</span>` : `${mi(MI.chev, 10)}<span class="mono">${esc(w.name)}</span>`}</div></div>
       ${it.proj ? '' : prBadge(w)}${n ? `<span class="tag c">${n} live</span>` : ''}${it.proj && w.project === curProj() ? '<span class="tag cur">current</span>' : ''}</div>`; }).join('') || '<div class="empty">Nothing matches. Type a path such as ~/code/thing.</div>';
-    $('lIcon').innerHTML = mi(MI.search, 15); $('lNote').innerHTML = '';
-    $('lFoot').innerHTML = '<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span>' + (L.harness === 'term' ? '<span class="kh"><kbd>↵</kbd>open terminal</span><span class="kh"><kbd>⌃↵</kbd>in background</span>' : '<span class="kh"><kbd>↵</kbd>next</span>') + '<span class="kh"><kbd>⇥</kbd>complete path</span><span class="kh end"><kbd>esc</kbd>close</span>';
+    $('lIcon').innerHTML = mi(MI.search, 15); $('lNote').innerHTML = npErrHtml();
+    const mk = (L.items[L.i] || {}).np, make = mk === 'create' ? 'create' : mk === 'init' ? 'set up git' : '';
+    $('lFoot').innerHTML = '<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span>' + (mk === 'bad' ? '' : L.harness === 'term' ? `<span class="kh"><kbd>↵</kbd>${make ? make + ', open terminal' : 'open terminal'}</span><span class="kh"><kbd>⌃↵</kbd>in background</span>` : `<span class="kh"><kbd>↵</kbd>${make ? make + ', then the agent' : 'next'}</span>`) + '<span class="kh"><kbd>⇥</kbd>complete path</span><span class="kh end"><kbd>esc</kbd>close</span>';
   } else {
     const w = L.dir ? { name: L.dir.git ? 'main' : 'no git' } : WORKTREES.find(x => x.id === L.wt), p = L.dir ? { name: L.dir.path } : projOf(w);
     $('lQ').placeholder = L.newWt ? 'Prompt (required, it names the branch)' : 'Prompt, or leave empty for a blank session';
-    const canWt = !L.dir || L.dir.git, br = slug($('lQ').value);
+    const canWt = canNewWt(), br = slug($('lQ').value);
     if (!L.picked) L.harness = L.dir ? 'claude' : defHarness(w);
-    $('lChips').innerHTML = `<span class="lproj">${mi(L.dir ? MI.folder : MI.repo)}<span${L.dir ? ' class="mono"' : ''}>${esc(p.name)}</span></span><div class="seg"><button class="${L.newWt ? '' : 'on'}" data-lmode="here">${w.main || L.dir ? 'main worktree' : `<span class="mono">${esc(w.name)}</span>`}</button>${canWt ? `<button class="${L.newWt ? 'on' : ''}" data-lmode="new">new worktree</button>` : ''}</div>
+    $('lChips').innerHTML = `<span class="lproj">${mi(L.dir || noGit(w) ? MI.folder : MI.repo)}<span${L.dir ? ' class="mono"' : ''}>${esc(p.name)}</span></span><div class="seg"><button class="${L.newWt ? '' : 'on'}" data-lmode="here">${noGit(w) || (L.dir && !L.dir.git) ? 'folder · no worktrees' : w.main || L.dir ? 'main worktree' : `<span class="mono">${esc(w.name)}</span>`}</button>${canWt ? `<button class="${L.newWt ? 'on' : ''}" data-lmode="new">new worktree</button>` : ''}</div>
       ${L.newWt ? `<span class="lbr ${br ? '' : 'ph'}">${mi(MI.branch, 13)}<span class="${br ? 'mono' : ''}">${esc(br || 'branch from prompt')}</span></span>` : ''}<span class="lsp"></span>${harnSeg(w)}`;
     const lh = w && !L.dir && projOf(w).lastHarness;
     $('lNote').innerHTML = !L.picked && lh && lh !== L.harness && !harnOk(lh) ? `${mi(MI.warn, 13)}<span>${hname(lh)} was last used here, but ${harnWhy(lh)}, so this starts ${hname(L.harness)}. ${harnFix(lh)} to use ${hname(lh)}.</span>` : '';

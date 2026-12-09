@@ -199,7 +199,7 @@ function wtCard(w, ls) {
   });
   for (const s of mine) if (chatWin(W, s.id) < 0) lines.push(agentLine(s, W, -1));
   lines.push(...jobsIn(w).filter(j => j.role === 'stray').map(strayLine));
-  const pr = w.pr, ic = pr ? `<span class="wic ${pr.state === 'merged' ? 'merged' : pr.checks === 'fail' ? 'bad' : pr.state}">${mi(MI.pr, 13)}</span>` : `<span class="wic">${mi(MI.branch, 13)}</span>`;
+  const pr = w.pr, ic = pr ? `<span class="wic ${pr.state === 'merged' ? 'merged' : pr.checks === 'fail' ? 'bad' : pr.state}">${mi(MI.pr, 13)}</span>` : `<span class="wic">${mi(noGit(w) ? MI.folder : MI.branch, 13)}</span>`;
   return `<div class="wtc ${here ? 'on' : ''} ${lines.length ? '' : 'quiet'}"><div class="wth" data-gowin="${w.id}:" data-wtm="${w.id}">${ic}<span class="wname">${esc(noGit(w) ? projOf(w).path : w.name)}</span>${prBadge(w)}${wtTag(w)}${diffStat(w)}</div>${lines.join('')}</div>`;
 }
 // a worktree has lines when it has a window, or a live agent shown in the sidebar
@@ -249,7 +249,7 @@ function vFocus(all, projs) {
     const pips = open ? '' : `<span class="pips">${ls.map(s => { const n = reg(s); return `<span class="pip ${isSel(s)}" data-sel="${s.id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(wtName(s))} · ${esc(s.title)}">${statusIcon(s)}</span>`; }).join('')}${tws.map(w => { const id = 'wt:' + w.id, n = regId(id); return `<span class="pip ${S.sel[S.profile] === id ? 'sel' : ''}" data-sel="${id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(w.name)} · ${esc(termTitle(w))}">${mi(MI.term, 12)}</span>`; }).join('')}</span>`;
     // folded, a runaway anywhere in the project shows on its header, so it is seen without unfolding
     const pw = WORKTREES.filter(w => w.project === p.id), ph = open ? null : worst(pw.flatMap(jobsIn));
-    const tmp = p.temp ? '<span class="ftmp" title="Not a project: it is listed while it has terminals or a new session open, and becomes a project when you send a first message in it">temporary</span>' : '';
+    const tmp = p.temp && !p.home ? '<span class="ftmp" title="Not a project: it is listed while it has terminals or a new session open, and becomes a project when you send a first message in it">temporary</span>' : '';
     // the other projects shrink to one count of what waits on you there; it opens the list of those agents
     const exit = !fo ? '' : (nw ? `<button class="npill" data-elsewhere="1" title="Agents waiting on you in other projects">${mi(MI.shield, 11)}${nw} elsewhere</button>` : '') + `<button class="fexit" data-act="unfocus" title="Show every project (⌃F F)">All projects</button>`;
     h += fo ? `<div class="fp cur foc" data-proj="${p.id}" title="${esc(p.path)}"><span class="tic">${mi(MI.focus, 13)}</span><span class="fname">${esc(p.name)}</span>${tmp}${exit}</div>`

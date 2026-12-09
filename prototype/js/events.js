@@ -97,7 +97,7 @@ document.addEventListener('click', e => {
 });
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); document.querySelector('#list [data-adhoc], #list [data-sel]')?.click(); } });
 document.addEventListener('change', e => { if (e.target.id === 'rmBr' && S.rm) { S.rm.br = e.target.checked; return renderRemove(); } if ('draftwt' in e.target.dataset) { current().wt = e.target.value; renderList(); renderMain(); $('input').focus(); } });
-$('lQ').addEventListener('input', () => { L.i = 0; renderLauncher(); });
+$('lQ').addEventListener('input', () => { L.i = 0; NP.err = null; renderLauncher(); });
 $('pickQ').addEventListener('input', () => { S.pickI = 0; renderPicker(); });
 $('q').addEventListener('input', e => { S.q = e.target.value.trim(); renderList(); });
 // the pointer moves the profile menu's highlight, so the keys and the mouse never show two rows lit

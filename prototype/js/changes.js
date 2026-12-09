@@ -246,6 +246,7 @@ function renderChg() {
     + (tests.length ? `<button class="ctl wide ${CH.tests ? '' : 'on'}" data-chact="tests" title="${CH.tests ? `Hide ${tests.length} test file${pl(tests.length)}` : `Show ${tests.length} hidden test file${pl(tests.length)}`}">${mi('<path d="M6 1.5h4M6.5 1.5v4.2L2.8 12.4A1.4 1.4 0 0 0 4 14.5h8a1.4 1.4 0 0 0 1.2-2.1L9.5 5.7V1.5"/><path d="M4.5 10h7"/>', 14)}${CH.tests ? '' : `<span class="bd">${tests.length}</span>`}</button>` : '')
     + '</div>';
   if (!w) h += '<div class="chdiff"><div class="msg">No worktree.</div></div>';
+  else if (noGit(w)) { el.innerHTML = `<div class="chgrip" id="chgrip" title="Drag to resize"></div><div class="chh"><span class="ttl">Changes</span><span class="sp"></span><button class="ib" data-chact="close" title="Close (⌃F d)">${mi(MI.x, 13)}</button></div>` + npChgEmpty(w); return; }
   else if (!files.length) h += `<div class="chdiff" id="chdiff"><div class="msg">${CH.scope === 'turn' && ts.length ? 'This turn changed no files.' : 'No changes.'}</div></div>`;
   else {
     if (CH.tree) h += `<div class="chtree" id="chtree">${chgTree(shown)}${CH.tests ? '' : `<div class="hid">${tests.length} test file${pl(tests.length)} hidden<button data-chact="tests">Show</button></div>`}</div>`;
