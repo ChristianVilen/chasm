@@ -54,7 +54,12 @@ pub fn link_script(link: &Path, script: &str) {
         let tmp = shared.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&tmp, script).unwrap();
         fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::rename(&tmp, &shared).unwrap();
+        // The first copy stays: tests racing to write it don't replace it.
+        match fs::hard_link(&tmp, &shared) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            linked => linked.unwrap(),
+        }
+        fs::remove_file(&tmp).unwrap();
     }
     match fs::hard_link(&shared, link) {
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
