@@ -12,6 +12,7 @@
 .crumbs .sep { width: 1px; height: 10px; background: var(--edge); }
 .crumbs .cr { display: flex; align-items: center; gap: 6px; }
 .crumbs .cr .dim { color: var(--faint); }
+.crumbs .cr.hot { margin: 0 -4px; padding: 1px 4px; border-radius: 4px; cursor: pointer; } .crumbs .cr.hot:hover { background: var(--hover); }
 .crumbs .loc { flex: 0 1 auto; min-width: 0; }
 .crumbs .loc .mi { color: var(--faint); margin: 0 -2px; }
 .crumbs .loc .mono { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--soft); }

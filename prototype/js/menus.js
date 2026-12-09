@@ -28,6 +28,7 @@ function menuHtml(m) {
     return `<div class="mh mmh">${hbHtml(s.harness)}${hname(s.harness)}</div>` + MODELS[s.harness].map(([id, n, d]) => `<button class="mrow mm ${id === cur ? 'on' : ''}" data-mact="model" data-v="${id}"><span class="mn">${n}</span><span class="md">${d}</span><span class="r">${id === cur ? mi(MI.check, 12) : ''}</span></button>`).join('')
   }
   if (m.kind === 'mode') return modeMenu(s);
+  if (m.kind === 'handover') return handoverMenu(s);
   if (m.kind === 'effort') return effortMenu(s);
   if (m.kind === 'new') {
     const r = (v, t, k) => `<button class="mrow" data-mact="new" data-v="${v}"><span class="t">${t}</span><span class="r">${k}</span></button>`;
@@ -133,6 +134,7 @@ function menuAct(act, v) {
   if (act === 'new') return { shell: newWindow, shellIn: () => openLauncher(null, false, 'term'), agent: () => newAgent(), agentR: () => newAgent('row'), agentD: () => newAgent('col'), shellR: () => paneSplit('row'), shellD: () => paneSplit('col') }[v]();
   if (act === 'model') return setModel(s, v);
   if (act === 'mode') return setMode(s, v);
+  if (act === 'handover') return handOver(s, v);
   if (act === 'effort') return setEffort(s, v);
   if (act === 'modeDef') { S.modeDef[s.harness] = v; return; }
   if (act === 'sub') { S.sub.i = +v; S.subKey = null; return renderMain(); }
