@@ -1261,6 +1261,7 @@ impl ChatView {
             div()
                 .flex()
                 .flex_col()
+                .children(self.launch_rows(can_act, cx))
                 .children(chips)
                 .child(
                     div()
@@ -1440,7 +1441,12 @@ impl ChatView {
             .cursor_pointer()
             .children(strip.map(|s| div().w_full().max_w(style::column::MAX_WIDTH).child(s)))
             .child(composer_box(
-                body.into_any_element(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(self.launch_rows(false, cx))
+                    .child(body)
+                    .into_any_element(),
                 foot(
                     live.map(|l| &l.state),
                     self.harness(),

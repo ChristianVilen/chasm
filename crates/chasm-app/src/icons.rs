@@ -86,7 +86,6 @@ icons! {
     Shield => "shield.svg",
     ShieldX => "shield-x.svg",
     SideBySide => "side-by-side.svg",
-    Spark => "spark.svg",
     Square => "square.svg",
     SplitDown => "split-down.svg",
     SplitRight => "split-right.svg",

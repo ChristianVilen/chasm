@@ -1,187 +1,223 @@
 //! A session before its first run: where it runs and the agent it starts,
-//! which can change until then. And, for one whose harness can't run now,
+//! which can change until then, on its composer. And, for one whose harness can't run now,
 //! why, over its transcript.
 
 use chasm_model::{Harness, ItemBody, Notice, ScopeId};
 use chasm_protocol::Action;
 use chasm_ui::tip::Beside as _;
-use gpui::{AnyElement, App, Context, Div, FontWeight, SharedString, div, prelude::*};
+use gpui::{AnyElement, App, Context, Div, SharedString, div, prelude::*};
 
 use super::ChatView;
-use super::facts::Facts;
+use super::facts::{Facts, Place};
 use super::ui::{Cap, kbd};
-use crate::harness::{CHOICES, mark, next_choice, unavailable};
+use crate::harness::{CHOICES, mark, next_choice, plain_mark, unavailable};
 use crate::icons::{Icon, icon};
+use crate::prefix::Cmd;
 use crate::style;
 use crate::style::Typed as _;
 
 impl ChatView {
-    /// The form over a session that never ran and shows nothing yet.
-    pub(super) fn blank_form(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The pane of a session that never ran and shows nothing yet: one
+    /// line over the composer saying where its agent works.
+    pub(super) fn blank_caption(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let facts = self.blank_facts(cx)?;
-        let can_act = self.mode == super::Mode::Active && self.hub.read(cx).state().can_act();
-        let location = match (&facts.project_name, &facts.worktree) {
-            (Some(project), Some((_, Some(branch)))) => format!("{project} › {branch}"),
-            (Some(project), _) => project.clone(),
-            (None, _) => crate::paths::tilde(&facts.cwd),
+        let place = match facts.place {
+            Some(Place::Main) => "The agent works in the main checkout.".to_owned(),
+            Some(Place::Worktree) => "The agent works in this branch's worktree.".to_owned(),
+            Some(Place::Folder) => format!(
+                "The agent works in {}, which isn't a git repository.",
+                crate::paths::tilde(&facts.cwd)
+            ),
+            Some(Place::Home) => "The agent works in your home folder.".to_owned(),
+            None => format!("The agent works in {}.", crate::paths::tilde(&facts.cwd)),
         };
-        let segments = CHOICES.into_iter().enumerate().map(|(i, h)| {
-            let chosen = h == facts.harness;
-            let why = unavailable(h, &facts.availability(h));
-            let pickable = can_act && why.is_none() && !chosen;
-            let tip = match &why {
-                Some((reason, fix)) if fix.is_empty() => SharedString::from(reason.clone()),
-                Some((reason, fix)) => SharedString::from(format!("{reason}. {fix}.")),
-                None => SharedString::from(match default_why(facts, h) {
-                    Some(why) => format!("{} · {why}", h.display_name()),
-                    None => h.display_name().to_owned(),
-                }),
-            };
-            div()
-                .id(SharedString::from(format!("blank-harness-{}", h.as_str())))
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(style::space::S6)
-                .h_full()
-                .px(style::space::S8)
-                .when(i > 0, |d| d.border_l_1().border_color(style::border()))
-                .text_color(if chosen {
-                    style::text()
-                } else {
-                    style::muted()
-                })
-                .when(chosen, |d| d.bg(style::sel()))
-                .when(why.is_some(), |d| d.opacity(0.4))
-                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
-                .child(mark(
-                    h,
-                    style::icon::I14,
-                    if chosen {
-                        style::text()
-                    } else {
-                        style::muted()
-                    },
-                    if chosen { 1. } else { 0.75 },
-                ))
-                .child(h.display_name())
-                .when(pickable, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.text_color(style::text()))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_harness(h, cx)))
-                })
-        });
-        let fallback = fallback_note(facts);
-        let row = |name: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(style::space::S12)
-                .min_h(style::r(44.))
-                .px(style::space::S14)
-                .child(
-                    div()
-                        .flex_none()
-                        .w(style::r(76.))
-                        .text_color(style::muted())
-                        .child(name),
-                )
-        };
+        let new_worktree = (facts.place == Some(Place::Main))
+            .then(|| crate::keymap::shortcut(Cmd::NewWorktree, cx))
+            .flatten();
         Some(
             div()
                 .size_full()
                 .flex()
                 .flex_col()
+                .justify_end()
                 .items_center()
-                .justify_center()
-                .gap(style::space::S8)
                 .px(style::column::GUTTER)
-                .ty(style::ty::LABEL)
+                .pb(style::space::S12)
                 .child(
                     div()
-                        .size(style::r(40.))
+                        .max_w(style::column::MAX_WIDTH)
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_center()
-                        .rounded(style::radius::R8)
-                        .border_1()
-                        .border_color(style::edge())
-                        .bg(style::panel())
-                        .child(icon(Icon::Spark, style::r(18.)).text_color(style::text())),
-                )
-                .child(
-                    div()
-                        .mt(style::space::S8)
-                        .ty(style::ty::BODY)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(style::strong())
-                        .child("New session"),
-                )
-                .child(
-                    div()
-                        .text_color(style::muted())
-                        .child("Choose the agent, then send the first message."),
-                )
-                .child(
-                    div()
-                        .mt(style::space::S12)
-                        .w_full()
-                        .max_w(style::r(480.))
-                        .flex()
-                        .flex_col()
-                        .border_1()
-                        .border_color(style::border())
-                        .rounded(style::radius::R8)
-                        .bg(style::panel())
-                        .overflow_hidden()
-                        .child(
-                            row("Location").child(
+                        .gap_x(style::space::S6)
+                        .gap_y(style::space::S4)
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child(SharedString::from(place))
+                        .when_some(new_worktree, |d, key| {
+                            d.child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .flex()
                                     .items_center()
                                     .gap(style::space::S6)
-                                    .ty(style::ty::CODE)
-                                    .text_color(style::text())
-                                    .child(
-                                        icon(Icon::Branch, style::icon::I12)
-                                            .text_color(style::muted()),
-                                    )
-                                    .child(div().min_w_0().truncate().child(location)),
-                            ),
-                        )
-                        .child(
-                            row("Agent")
-                                .border_t_1()
-                                .border_color(style::border())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .h(style::r(28.))
-                                        .border_1()
-                                        .border_color(style::border())
-                                        .rounded(style::radius::R6)
-                                        .bg(style::bg())
-                                        .overflow_hidden()
-                                        .children(segments),
-                                ),
-                        )
-                        .children(fallback),
+                                    .child(kbd(key, Cap::Outline))
+                                    .child("starts in a new worktree instead."),
+                            )
+                        }),
                 )
+                .into_any_element(),
+        )
+    }
+
+    /// The composer's first rows while the session never ran: why it
+    /// can't start its agent or the project's last one, if so, then the
+    /// agent it starts, which can change until then, and where it runs.
+    pub(super) fn launch_rows(&self, can_act: bool, cx: &Context<Self>) -> Option<Div> {
+        let facts = self.blank_facts(cx)?;
+        let can_act = can_act && self.mode == super::Mode::Active;
+        let inert = self.mode == super::Mode::ReadOnly;
+        let own_unavailable = facts.unavailable().is_some();
+        // The agents that can run, and its own even if it can't.
+        let shown: Vec<_> = CHOICES
+            .into_iter()
+            .filter(|h| *h == facts.harness || facts.availability(*h).ready())
+            .collect();
+        let agent = if shown.len() > 1 {
+            let segments = shown.into_iter().map(|h| {
+                let chosen = h == facts.harness;
+                let tip = SharedString::from(match default_why(facts, h) {
+                    Some(why) => format!("{} · {why}", h.display_name()),
+                    None => h.display_name().to_owned(),
+                });
+                div()
+                    .id(SharedString::from(format!("blank-harness-{}", h.as_str())))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S6)
+                    .h_full()
+                    .px(style::space::S8)
+                    .rounded(style::radius::R5)
+                    .when(!inert, |d| {
+                        d.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                    })
+                    .map(|d| match chosen {
+                        true => d.bg(style::sel()).text_color(style::text()).child(mark(
+                            h,
+                            style::icon::I14,
+                            style::text(),
+                            1.,
+                        )),
+                        false => d.text_color(style::muted()).child(plain_mark(
+                            h,
+                            style::icon::I14,
+                            style::muted(),
+                            0.7,
+                        )),
+                    })
+                    .child(h.display_name())
+                    .when(chosen && own_unavailable, |d| d.opacity(0.4))
+                    .when(can_act && !chosen, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_harness(h, cx)))
+                    })
+            });
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(style::space::S6)
+                        .h(style::height::H26)
+                        .gap(style::r(2.))
+                        .children(segments),
+                )
+                .child(kbd("⇧⇥", Cap::Outline))
+        } else {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::space::S6)
+                .pl(style::space::S8)
+                .text_color(style::text2())
+                .when(own_unavailable, |d| d.opacity(0.4))
+                .child(mark(facts.harness, style::icon::I14, style::text2(), 1.))
+                .child(facts.harness.display_name())
+        };
+        let (icon_kind, kind) = match facts.place {
+            Some(Place::Main) => (Icon::Branch, Some("main checkout")),
+            Some(Place::Worktree) => (Icon::Branch, Some("worktree")),
+            Some(Place::Folder) => (Icon::Folder, Some("folder, no git")),
+            Some(Place::Home) => (Icon::Folder, Some("~")),
+            None => (Icon::Folder, None),
+        };
+        let name = match (&facts.project_name, &facts.worktree) {
+            (Some(project), Some((_, Some(branch)))) => format!("{project} › {branch}"),
+            (Some(project), _) => project.clone(),
+            (None, _) => crate::paths::tilde(&facts.cwd),
+        };
+        let location = div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(style::space::S6)
+            .child(
+                icon(icon_kind, style::icon::I12)
+                    .flex_none()
+                    .text_color(style::muted()),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .ty(style::ty::CODE)
+                    .text_color(style::text2())
+                    .child(name),
+            )
+            .when_some(kind, |d, kind| {
+                // It gives way before the name does.
+                d.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .map(|mut d| {
+                            d.style().flex_shrink = Some(1000.);
+                            d
+                        })
                         .ty(style::ty::CAPTION)
                         .text_color(style::faint())
-                        .child(kbd("⇧⇥", Cap::Outline))
-                        .child("switches the agent. No worktree is created."),
+                        .child(format!("· {kind}")),
                 )
-                .into_any_element(),
+            });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .children(own_note(facts).or_else(|| fallback_note(facts)))
+                .child(
+                    div()
+                        .flex()
+                        .overflow_hidden()
+                        .items_center()
+                        .gap(style::space::S8)
+                        .min_h(style::r(38.))
+                        .pl(style::space::S6)
+                        .pr(style::space::S12)
+                        .border_b_1()
+                        .border_color(style::border())
+                        .ty(style::ty::LABEL)
+                        .whitespace_nowrap()
+                        .child(agent)
+                        .child(location),
+                ),
         )
     }
 
@@ -237,8 +273,8 @@ impl ChatView {
     }
 
     /// The session's facts while it never ran, shows nothing and holds no
-    /// prompt, so its form shows.
-    fn blank_facts(&self, cx: &App) -> Option<&Facts> {
+    /// prompt, so it shows where it runs and the agent it starts.
+    pub(super) fn blank_facts(&self, cx: &App) -> Option<&Facts> {
         self.facts
             .as_ref()
             .filter(|f| f.blank && self.unstarted(cx) && !self.rows.iter().any(|r| r.key.is_item()))
@@ -325,6 +361,19 @@ fn default_why(facts: &Facts, harness: Harness) -> Option<String> {
     }
 }
 
+/// The session's own harness can't run, so it can't start.
+fn own_note(facts: &Facts) -> Option<Div> {
+    let (reason, fix) = facts.unavailable()?;
+    let then = if fix.is_empty() {
+        String::new()
+    } else {
+        format!(" {fix}, or choose another agent.")
+    };
+    Some(launch_note(format!(
+        "{reason}, so this session can't start.{then}"
+    )))
+}
+
 /// The project's last harness can't run, so the session starts Claude Code.
 fn fallback_note(facts: &Facts) -> Option<Div> {
     let last = facts.last_harness.filter(|h| *h != Harness::Claude)?;
@@ -338,13 +387,17 @@ fn fallback_note(facts: &Facts) -> Option<Div> {
     } else {
         format!(" {fix} to use {name}.")
     };
-    Some(
-        note_row()
-            .border_t_1()
-            .child(div().flex_1().min_w_0().child(SharedString::from(format!(
-                "{name} was last used here, but {reason}, so this starts Claude Code.{fix}"
-            )))),
-    )
+    Some(launch_note(format!(
+        "{name} was last used here, but {reason}, so this starts Claude Code.{fix}"
+    )))
+}
+
+/// A warning at the top of the composer.
+fn launch_note(text: String) -> Div {
+    note_row()
+        .border_b_1()
+        .rounded_t(style::radius::R9)
+        .child(div().flex_1().min_w_0().child(SharedString::from(text)))
 }
 
 /// A warning's row (`.lnote`): 12px text in the waiting tone.

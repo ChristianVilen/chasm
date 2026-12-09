@@ -238,8 +238,8 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A session not yet run shows its form in place of a transcript.
-        if self.blank_form(cx).is_some() {
+        // A session not yet run has no transcript.
+        if self.blank_facts(cx).is_some() {
             return;
         }
         if self.find.is_none() {

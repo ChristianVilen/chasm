@@ -1190,9 +1190,9 @@ impl Render for ChatView {
         let quote_menu = self.render_quote_menu(cx);
         // An inactive chat recedes (`.apv .conv`).
         let opacity = if self.mode == Mode::ReadOnly { 0.7 } else { 1. };
-        // A session that never ran shows what it will start instead.
-        let body = match self.blank_form(cx) {
-            Some(form) => div().size_full().opacity(opacity).child(form),
+        // A session that never ran says where it runs instead.
+        let body = match self.blank_caption(cx) {
+            Some(caption) => div().size_full().opacity(opacity).child(caption),
             None => div()
                 .size_full()
                 .relative()
@@ -1357,6 +1357,7 @@ pub(crate) mod tests {
                     project: None,
                     project_name: None,
                     worktree: None,
+                    place: None,
                     cwd: String::new(),
                     setup: None,
                 });
@@ -3064,6 +3065,7 @@ pub(crate) mod tests {
                 project: None,
                 project_name: None,
                 worktree: None,
+                place: None,
                 cwd,
                 setup: None,
             });

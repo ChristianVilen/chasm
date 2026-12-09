@@ -450,6 +450,7 @@ mod tests {
                 project: None,
                 project_name: None,
                 worktree: None,
+                place: None,
                 cwd: "/w".into(),
                 setup: Some(Box::new(WorktreeOpRow {
                     id: op,

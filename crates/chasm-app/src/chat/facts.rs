@@ -7,8 +7,22 @@ use std::path::Path;
 
 use chasm_model::{AgentMode, ApprovalMode, Harness, HarnessCaps, SessionId};
 use chasm_protocol::{
-    Availability, HarnessRow, Key, ProjectId, Row, SessionStatus, WorktreeOpRow, WorktreeRef,
+    Availability, HarnessRow, Key, ProjectId, ProjectKind, Row, SessionStatus, WorktreeOpRow,
+    WorktreeRef,
 };
+
+/// What kind of place a session runs in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    /// A git project's main worktree.
+    Main,
+    /// A git project's linked worktree.
+    Worktree,
+    /// A folder project, outside every repository.
+    Folder,
+    /// The home folder.
+    Home,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Facts {
@@ -42,6 +56,9 @@ pub(super) struct Facts {
     pub project_name: Option<String>,
     /// The worktree its cwd is in, the innermost, and its branch.
     pub worktree: Option<(WorktreeRef, Option<String>)>,
+    /// What kind of place its cwd is, when its project and worktree are
+    /// known or its worktree is being made.
+    pub place: Option<Place>,
     pub cwd: String,
     /// The setup of the new worktree it was made in, while its prompts
     /// wait on it.
@@ -58,6 +75,7 @@ impl Facts {
         let mut profiles = Vec::new();
         let mut project = None;
         let mut worktree: Option<(WorktreeRef, Option<String>)> = None;
+        let mut main = false;
         let mut setup = None;
         for row in rows.values() {
             match row {
@@ -77,6 +95,7 @@ impl Facts {
                             .as_ref()
                             .is_none_or(|(k, _)| k.path.len() < w.path.len()) =>
                 {
+                    main = w.main;
                     worktree = Some((
                         WorktreeRef {
                             project: w.project.clone(),
@@ -110,6 +129,13 @@ impl Facts {
             .and_then(|p| Some((p, p.profile.as_deref()?)))
             .filter(|(_, owner)| *owner != s.profile)
             .map(|(p, owner)| (label(&s.profile), p.name.clone(), label(owner)));
+        let place = project.and_then(|p| match p.kind {
+            ProjectKind::Folder => Some(Place::Folder),
+            ProjectKind::Home => Some(Place::Home),
+            ProjectKind::Git if main => Some(Place::Main),
+            // Or the new one it waits on.
+            ProjectKind::Git => (worktree.is_some() || setup.is_some()).then_some(Place::Worktree),
+        });
         let recall = std::iter::once(session)
             .chain(others.into_iter().map(|(_, id)| id))
             .collect();
@@ -129,6 +155,7 @@ impl Facts {
             project: s.project.clone(),
             project_name: project.map(|p| p.name.clone()),
             worktree,
+            place,
             cwd: s.cwd.clone(),
             setup,
         })
@@ -153,7 +180,7 @@ mod tests {
     use chasm_protocol::{DaemonPhase, DaemonRow, HarnessRow};
 
     use super::*;
-    use crate::sidebar::model::tests::{of, profile_row, project, session};
+    use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
 
     fn facts(rows: Vec<Row>, profiles: Vec<chasm_protocol::ProfileRow>) -> Facts {
         let mut rows: HashMap<Key, Row> = rows.into_iter().map(|r| (r.key(), r)).collect();
@@ -211,5 +238,29 @@ mod tests {
         let rows = vec![of("home", session(1, "/a", None, SessionStatus::Idle {}))];
         let f = facts(rows, vec![profile_row("home", "Home"), work]);
         assert!(f.unavailable().is_none());
+    }
+
+    #[test]
+    fn a_session_s_place_is_its_project_s_kind_and_worktree_s() {
+        let place = |kind: ProjectKind, cwd: &str| {
+            let Row::Project(mut p) = project("p", "acme", "/a") else {
+                unreachable!()
+            };
+            p.kind = kind;
+            let rows = vec![
+                of("home", Row::Project(p)),
+                of("home", worktree("p", "/a", Some("main"), true)),
+                of("home", worktree("p", "/a/wt", Some("fix"), false)),
+                of("home", session(1, cwd, Some("p"), SessionStatus::New {})),
+            ];
+            facts(rows, vec![profile_row("home", "Home")]).place
+        };
+        assert_eq!(place(ProjectKind::Git, "/a"), Some(Place::Main));
+        assert_eq!(place(ProjectKind::Git, "/a/src"), Some(Place::Main));
+        assert_eq!(place(ProjectKind::Git, "/a/wt/src"), Some(Place::Worktree));
+        assert_eq!(place(ProjectKind::Folder, "/a"), Some(Place::Folder));
+        assert_eq!(place(ProjectKind::Home, "/a"), Some(Place::Home));
+        // Outside every worktree it reads, it's not known.
+        assert_eq!(place(ProjectKind::Git, "/b"), None);
     }
 }
