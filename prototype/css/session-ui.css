@@ -87,6 +87,12 @@
 .wsetup .s .e { flex: none; color: var(--faint); font: 11px var(--mono); }
 .wsetup pre { margin: 2px 0 4px 20px; padding: 6px 10px; height: calc(4 * 1.55em + 14px); overflow: hidden; background: var(--well); border: 1px solid var(--border); border-radius: 6px; color: var(--muted); font-size: 11.5px; line-height: 1.55; white-space: pre; }
 .wsetup .sbtn { display: flex; gap: 8px; margin-top: 9px; }
+.wsetup.bad { border-color: color-mix(in srgb, var(--fail) 45%, transparent); }
+.wsetup .sth.f { color: var(--fail); } .wsetup .sth.w { color: var(--wait); }
+.wsetup .pbar.bad i { background: var(--fail); }
+.wsetup .s.s-bad > .mi { color: var(--fail); } .wsetup .s.s-int > .mi { color: var(--wait); } .wsetup .s.s-bad, .wsetup .s.s-int { color: var(--strong); }
+.wsetup pre.long { height: auto; max-height: calc(10 * 1.55em + 14px); }
+.wsetup .why { margin-top: 4px; color: var(--text2); }
 .ulab.held { color: var(--wait); }
 .cact .kh.w { color: var(--wait); }
 

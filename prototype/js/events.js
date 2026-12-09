@@ -92,7 +92,7 @@ document.addEventListener('click', e => {
     stash: () => { S.stashOpen = !S.stashOpen; renderComposer(); },
     unstash: () => { const x = s.stash.splice(+d.i, 1)[0], cur = $('input').value; if (cur.trim()) s.stash.unshift({ t: cur, at: Date.now() }); $('input').value = x.t; S.stashOpen = false; composing(); renderComposer(); $('input').focus(); },
     stashrm: () => { s.stash.splice(+d.i, 1); if (!s.stash.length) S.stashOpen = false; renderComposer(); },
-    setupCancel: () => { const w = wtOf(s); WORKTREES.splice(WORKTREES.indexOf(w), 1); SESSIONS = SESSIONS.filter(x => x !== s); toast('Setup canceled', `Removed ${w.name}`); jump(w.project); },
+    setupStop: () => setupStop(s), setupRetry: () => setupRetry(s), setupGoOn: () => setupGoOn(s),
     tui: () => toast('Resuming in the CLI', s.harness === 'claude' ? `${envPrefix()}claude --resume ${s.id}` : `PI_CODING_AGENT_DIR=${PROFILES[S.profile].env.PI_CODING_AGENT_DIR} pi --session ${s.id}`),
   })[d.act]?.();
 });

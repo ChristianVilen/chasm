@@ -1,28 +1,45 @@
 // ---------- worktree setup ----------
-// a new worktree's session opens at once; the first prompt waits until setup finishes
+// A new worktree's session opens at once; the first prompt waits until setup finishes. The card lists chasmd's steps,
+// the hook's by its command, with the running step's last lines of output. Stop interrupts it; a failed or
+// interrupted setup says why, and offers Retry (Retry hook for a hook), Open terminal and Continue anyway.
+// Simulate… can make the next hook fail.
 function startSetup(s) {
   const js = wtOf(s).project === 'console', hook = js ? 'pnpm install' : 'cargo fetch --locked';
   const log = js ? ['Lockfile is up to date, resolution step is skipped', 'Progress: resolved 1184, reused 1160, downloaded 0, added 0', 'Progress: resolved 1184, reused 1160, downloaded 18, added 402', 'node_modules/.pnpm/esbuild@0.24.0/node_modules/esbuild: Running postinstall script...', 'node_modules/.pnpm/esbuild@0.24.0/node_modules/esbuild: Running postinstall script, done in 412ms', 'Progress: resolved 1184, reused 1160, downloaded 18, added 1184, done', 'dependencies: + react 19.0.0 + vite 6.0.3 (and 212 more)', 'Done in 6.8s']
     : ['    Updating crates.io index', '     Locking 0 packages to latest compatible versions', '  Downloaded tokio v1.42.0', '  Downloaded sqlx-core v0.9.1', '  Downloaded rust_decimal v1.36.0', '  Downloaded 41 crates (9.8 MB) in 2.91s', '  Downloaded proptest v1.5.0', '    Finished fetching dependencies'];
-  s.setup = { t0: Date.now(), i: 0, hook, log, shown: [], steps: [{ t: 'Fetch <code>origin/main</code>', ms: 900 }, { t: 'Create worktree', ms: 500 }, { t: `Run post-create hook <code>${hook}</code>`, ms: 7000, hook: true }, { t: `Start ${hname(s.harness)}`, ms: 1100 }] };
+  const fails = S.setupFail; S.setupFail = false;
+  s.setup = { t0: Date.now(), i: 0, hook, log, shown: [], fails, steps: [{ t: 'Create worktree', ms: 500 }, { t: 'Copy and link files', ms: 400 }, { t: `<code>${esc(hook)}</code>`, ms: 7000, hook: true }] };
 }
 function setupHtml(s) {
-  const u = s.setup, now = Date.now(), total = u.steps.reduce((a, x) => a + x.ms, 0);
-  const pct = Math.round(u.steps.reduce((a, x, k) => a + (x.dur ? x.ms : k === u.i && x.t0 ? Math.min(x.ms, now - x.t0) : 0), 0) / total * 100);
-  return `<div class="wsetup" id="setup"><div class="sth">Setting up<span class="mono">${esc(wtName(s))}</span><span class="sp"></span><span class="pc">${pct}% · ${fmtDur((now - u.t0) / 1000)}</span></div><div class="pbar"><i style="width:${pct}%"></i></div>
-    ${u.steps.map((x, k) => `<div class="s s-${x.dur ? 'ok' : k === u.i ? 'now' : 'todo'}">${x.dur ? mi(MI.check, 12) : k === u.i ? '<span class="st running"></span>' : mi(MI.circ, 12)}<span class="t">${x.t}</span><span class="e">${x.dur ? fmtMs(x.dur) : k === u.i && x.t0 ? fmtDur((now - x.t0) / 1000) : ''}</span></div>${x.hook && u.shown.length ? `<pre class="mono">${esc(u.shown.slice(-4).join('\n'))}</pre>` : ''}`).join('')}
-    <div class="sbtn"><button class="btn" data-act="term">${mi(MI.term, 13)}Open terminal</button><button class="btn quiet" data-act="setupCancel">Cancel</button></div></div>`;
+  const u = s.setup, now = Date.now(), n = u.steps.length, at = Math.min(u.i, n), stopped = !!u.stop;
+  const [title, tone] = u.stop === 'failed' ? ['Setup failed in', 'f'] : u.stop ? ['Setup interrupted in', 'w'] : ['Setting up', ''];
+  const glyph = k => k < at ? mi(MI.check, 12) : k > at ? mi(MI.circ, 12) : u.stop === 'failed' ? mi(MI.x, 12) : u.stop ? mi(MI.warn, 12) : '<span class="st running"></span>';
+  const log = u.shown.slice(stopped ? -10 : -4);
+  const btns = (stopped ? `<button class="btn pri" data-act="setupRetry">${u.steps[at] && u.steps[at].hook ? 'Retry hook' : 'Retry'}</button>` : '')
+    + `<button class="btn" data-act="term">${mi(MI.term, 13)}Open terminal</button>`
+    + (stopped ? '<button class="btn" data-act="setupGoOn">Continue anyway</button>' : '<button class="btn quiet" data-act="setupStop">Stop</button>');
+  return `<div class="wsetup ${u.stop === 'failed' ? 'bad' : ''}" id="setup"><div class="sth ${tone}">${title}<span class="mono">${esc(wtName(s))}</span><span class="sp"></span><span class="pc">${Math.min(at + 1, n)} of ${n}</span></div><div class="pbar ${u.stop === 'failed' ? 'bad' : ''}"><i style="width:${Math.round(at / n * 100)}%"></i></div>
+    ${u.steps.map((x, k) => `<div class="s s-${k < at ? 'ok' : k === at ? (u.stop === 'failed' ? 'bad' : u.stop ? 'int' : 'now') : 'todo'}">${glyph(k)}<span class="t">${x.t}</span><span class="e">${x.dur ? fmtMs(x.dur) : k === at && x.t0 && !stopped ? fmtDur((now - x.t0) / 1000) : ''}</span></div>${k === at && log.length ? `<pre class="mono ${stopped ? 'long' : ''}">${esc(log.join('\n'))}</pre>` : ''}`).join('')}
+    ${u.why ? `<div class="why">${esc(u.why)}</div>` : ''}<div class="sbtn">${btns}</div></div>`;
 }
 function stepSetup(s, now) {
   const u = s.setup, st = u.steps[u.i], vis = current() === s;
+  if (u.stop) return;
   if (!st.t0) st.t0 = now;
   if (st.hook && u.shown.length < u.log.length && now - st.t0 > (u.shown.length + 1) * st.ms / (u.log.length + 1)) u.shown.push(u.log[u.shown.length]);
+  if (st.hook && u.fails && u.shown.length >= 4) {
+    u.shown.push(u.hook === 'pnpm install' ? 'ERR_PNPM_FETCH_401  GET https://npm.internal.example/@console%2fui: Unauthorized - 401' : 'error: failed to get `billing-proto` as a dependency of package `billing v0.4.0`', u.hook === 'pnpm install' ? 'No authorization header was set for the request.' : 'Caused by: failed to authenticate when downloading repository: ssh://git@git.internal.example/billing-proto.git');
+    u.stop = 'failed'; u.why = 'post_create exited with status 1'; renderList(); if (vis) renderMain(); return;
+  }
   if (now - st.t0 >= st.ms) { st.dur = now - st.t0; if (++u.i >= u.steps.length) return finishSetup(s, vis); }
   if (vis && tick % 6 === 0 && $('setup')) $('setup').outerHTML = setupHtml(s);
 }
+function setupStop(s) { const u = s.setup; u.stop = 'interrupted'; u.why = 'Stopped before it finished'; renderMain(); }
+// Retry runs the step it stopped at again; Continue anyway skips it and goes on with the rest
+function setupRetry(s) { const u = s.setup, st = u.steps[u.i]; Object.assign(u, { stop: null, why: '', fails: false, shown: [] }); st.t0 = null; renderMain(); }
+function setupGoOn(s) { const u = s.setup; u.steps[u.i].dur = 0; Object.assign(u, { stop: null, why: '', shown: [] }); if (++u.i >= u.steps.length) return finishSetup(s, true); renderMain(); }
 function finishSetup(s, vis) {
-  const hook = s.setup.hook; s.setup = null;
-  s.msgs.push({ note: `Worktree ready · ${hook} exit 0` });
+  s.setup = null;
   const held = s.msgs.find(m => m.held);
   if (!held && s.queue.length) s.msgs.push(s.queue.shift());
   if (held || s.msgs.some(m => m.user !== undefined)) { if (held) held.held = false; reply(s, "I'll start by reading the project layout and recent commits on `main`, then come back with a short plan before changing anything."); }
