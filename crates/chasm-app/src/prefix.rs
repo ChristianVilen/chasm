@@ -373,7 +373,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
     (
         "Windows",
         &[
-            row(&["new-agent-tab"], &["⌘T", "⌃T"], "agent window"),
+            row(&["new-agent-tab"], &["⌘T"], "agent window"),
             row(&["new-shell-tab"], &["⇧⌘T"], "shell window"),
             row(&["new-agent-in"], &["⌘I"], "agent in…"),
             row(&["new-shell-in"], &["⇧⌘I"], "shell in…"),
@@ -399,7 +399,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
     (
         "Project",
         &[
-            row(&["new-worktree"], &["⌘N", "⌃N"], "new worktree"),
+            row(&["new-worktree"], &["⌘N"], "new worktree"),
             row(
                 &[
                     "line-1", "line-2", "line-3", "line-4", "line-5", "line-6", "line-7", "line-8",

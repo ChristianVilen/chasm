@@ -117,7 +117,6 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 | Key | Command |
 |---|---|
 | ⌘T | `new-agent-tab` |
-| ⌃T | `new-agent-tab` |
 | ⇧⌘T | `new-shell-tab` |
 | ⌘I | `new-agent-in` |
 | ⇧⌘I | `new-shell-in` |
@@ -142,7 +141,6 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 
 | Key | Command |
 |---|---|
-| ⌃N | `new-worktree` |
 | ⌘N | `new-worktree` |
 | ⌥⌘J | `next-line` |
 | ⌥⌘K | `prev-line` |
@@ -176,9 +174,6 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 | ⌘+ | `text-larger` |
 | ⌘- | `text-smaller` |
 | ⌘0 | `text-reset` |
-
-Two keys, ⌃T and ⌃N, start an agent in a new tab and a worktree. They reach
-the app from the composer and the sidebar, not from a terminal.
 
 ## What stays fixed
 

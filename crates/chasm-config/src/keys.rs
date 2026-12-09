@@ -359,8 +359,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
 ];
 
 /// The keys that run a command without the prefix. Every key has ⌘, which a
-/// terminal never takes, except ⌃T and ⌃N, which don't reach the app from a
-/// terminal. They avoid the combinations macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H,
+/// terminal never takes. They avoid the combinations macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H,
 /// ⌘M, ⌘Q, ⌥⌘D, ⌃⌘D, ⇧⌘/ and the screenshot keys) and the ⌃⌥ ones window
 /// managers take. Commands left out are bound by the user or run from the
 /// palette.
@@ -401,8 +400,6 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("shift-cmd-t", "new-shell-tab"),
     ("cmd-i", "new-agent-in"),
     ("shift-cmd-i", "new-shell-in"),
-    ("ctrl-t", "new-agent-tab"),
-    ("ctrl-n", "new-worktree"),
     ("cmd-w", "close-pane"),
     ("shift-cmd-w", "close-tab"),
     ("shift-cmd-r", "rename-tab"),
