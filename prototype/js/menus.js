@@ -28,11 +28,11 @@ function menuHtml(m) {
   }
   if (m.kind === 'new') {
     const r = (v, t, k) => `<button class="mrow" data-mact="new" data-v="${v}"><span class="t">${t}</span><span class="r">${k}</span></button>`;
-    return '<div class="mh">New window</div>' + r('shell', 'Shell', '⌃F c') + r('agent', 'Agent', '⌃F t') + r('shellIn', 'Shell in another project…', '⌃F ⌃O') + '<hr><div class="mh">Split the active pane</div>' + r('agentR', 'Agent to the right', '⌃F V') + r('agentD', 'Agent below', '⌃F S') + r('shellR', 'Shell to the right', '⌃F v') + r('shellD', 'Shell below', '⌃F s');
+    return '<div class="mh">New window</div>' + r('shell', 'Shell', '⌃F c') + r('agent', 'Agent', '⌃F a') + r('shellIn', 'Shell in another project…', '⌃F i') + '<hr><div class="mh">Split the active pane</div>' + r('agentR', 'Agent to the right', '⌃F a v') + r('agentD', 'Agent below', '⌃F a s') + r('shellR', 'Shell to the right', '⌃F v') + r('shellD', 'Shell below', '⌃F s');
   }
   if (m.kind === 'pane') {
     const L = curLayout(), prow = (v, t, r) => `<button class="mrow" data-mact="pane" data-v="${v}"><span class="t">${t}</span><span class="r">${r}</span></button>`;
-    return '<div class="mh">Terminal</div>' + prow('splitR', 'Split right', '⌘D') + prow('splitD', 'Split down', '⇧⌘D') + `<button class="mrow" data-mact="new" data-v="agentR"><span class="t">Agent to the right</span><span class="r">⌃F V</span></button><button class="mrow" data-mact="new" data-v="agentD"><span class="t">Agent below</span><span class="r">⌃F S</span></button>` + (L.root.k === 'split' ? prow('zoom', L.zoom ? 'Show every pane' : 'Zoom pane', '⌃⌘Z') : '')
+    return '<div class="mh">Terminal</div>' + prow('splitR', 'Split right', '⌘D') + prow('splitD', 'Split down', '⇧⌘D') + `<button class="mrow" data-mact="new" data-v="agentR"><span class="t">Agent to the right</span><span class="r">⌃F a v</span></button><button class="mrow" data-mact="new" data-v="agentD"><span class="t">Agent below</span><span class="r">⌃F a s</span></button>` + (L.root.k === 'split' ? prow('zoom', L.zoom ? 'Show every pane' : 'Zoom pane', '⌃⌘Z') : '')
       + `<div class="mrow dis"><span class="t">Move between panes</span><span class="r">⌃⌘ H J K L</span></div><div class="mrow dis"><span class="t">Resize</span><span class="r">⇧⌃⌘ H J K L</span></div><div class="mrow dis"><span class="t">Pane prefix</span><span class="r">⌃F</span></div><div class="mrow dis"><span class="t">Popup shell</span><span class="r">⌃F p</span></div><div class="mrow dis"><span class="t">Pick files</span><span class="r">⌃F f</span></div><hr>` + prow('clear', 'Clear', '⌃L') + prow('close', 'Close terminal', '⌘W');
   }
   if (m.kind === 'clscope') return clScopeMenu();
@@ -68,7 +68,7 @@ function menuHtml(m) {
   }
   if (m.kind === 'wt') {
     const w = WORKTREES.find(x => x.id === m.arg);
-    return `<div class="mh">${esc(noGit(w) ? projOf(w).path : w.name)}</div>` + row('wtEditor', noGit(w) ? 'Open folder in editor' : 'Open in editor', '⌘O') + row('wtFinder', 'Reveal in Finder') + '<hr>' + row('wtShell', 'New shell window here', '⌃F c') + row('wtAgent', 'New agent here', '⌃F t') + '<hr>' + row('wtProcs', 'Processes…', jobsIn(w).length ? fmtMem(tot(jobsIn(w), 'mb')) : 'nothing running') + '<hr>'
+    return `<div class="mh">${esc(noGit(w) ? projOf(w).path : w.name)}</div>` + row('wtEditor', noGit(w) ? 'Open folder in editor' : 'Open in editor', '⌘O') + row('wtFinder', 'Reveal in Finder') + '<hr>' + row('wtShell', 'New shell window here', '⌃F c') + row('wtAgent', 'New agent here', '⌃F a') + '<hr>' + row('wtProcs', 'Processes…', jobsIn(w).length ? fmtMem(tot(jobsIn(w), 'mb')) : 'nothing running') + '<hr>'
       + (S.intent[w.id]?.st === 'waiting' ? dis('Merged, waiting', esc(S.intent[w.id].hold || 'checking')) : armed(w) ? dis(`Removed when PR #${w.pr.n} merges`, 'remove on merge') : '')
       + (w.main ? dis('Remove worktree…', 'main worktree') : row('wtRemove', 'Remove worktree…'));
   }

@@ -377,9 +377,9 @@ function paneKey(e) {
 // splits: v puts the new pane beside, s below; a sends ⌃F itself on. Any other key, or a click, disarms it.
 function setPrefix(on) { S.prefix = on; S.psub = null; hintShow(on); }
 const winStep = d => { const w = curWt(); if (!w) return; const W = winsOf(w); if (W.list.length) winGo((W.cur + d + W.list.length) % W.list.length); };
-// After ⌃F: t waits for one more key and makes it an agent's; r and m stay on for h j k l until any other key.
+// After ⌃F: a waits for one more key and makes it an agent's; r and m stay on for h j k l until any other key.
 const SUBS = {
-  t: () => `<b>${esc(keyShow(KEYS.prefixKey))} t</b><span class="sp"></span><span>${hk('c')}agent window</span><span>${hk('v')}${hk('s')}agent split right / down</span><span>${hk('i')}agent in…</span><span>${hk('n')}in a new worktree</span><span>${hk('esc')}cancel</span>`,
+  a: () => `<b>${esc(keyShow(KEYS.prefixKey))} a</b><span class="sp"></span><span>${hk('c')}agent window</span><span>${hk('v')}${hk('s')}agent split right / down</span><span>${hk('i')}agent in…</span><span>${hk('n')}in a new worktree</span><span>${hk('esc')}cancel</span>`,
   r: () => `<b>Resize</b><span class="sp"></span><span>${hk('h')}${hk('j')}${hk('k')}${hk('l')}move the divider</span><span>${hk('esc')}done</span>`,
   m: () => `<b>Move pane</b><span class="sp"></span><span>${hk('h')}${hk('j')}${hk('k')}${hk('l')}move</span><span>${hk('n')}${hk('b')}swap with next / previous</span><span>${hk('esc')}done</span>`,
 };
@@ -387,9 +387,9 @@ function subStart(k) { hintShow(false); S.prefix = true; S.psub = k; const bar =
 const HJKL = { h: [-1, 0], l: [1, 0], k: [0, -1], j: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 function subKey(e, L) {
   const k = e.key, sub = S.psub, d = HJKL[k];
-  if (sub === 't') {
+  if (sub === 'a') {
     setPrefix(false);
-    if (k === 'c' || k === 't') newAgent();
+    if (k === 'c' || k === 'a') newAgent();
     else if ((k === 'v' || k === 's') && L) newAgent(k === 'v' ? 'row' : 'col');
     else if (k === 'i') openLauncher();
     else if (k === 'n') openLauncher(null, true);
@@ -406,11 +406,12 @@ function prefixKey(e, L) {
   if (S.psub) return subKey(e, L);
   if ((e.key === '/' || e.key === '?') && !POP && !(e.key in KEYS.prefix)) return hintAll(), true;
   setPrefix(false);
-  if (POP) { if (e.key === 'p' && POP.kind === 'term') popHide(); else if (e.key === 'a') sendCtrlF(); return true; }
+  if (POP) { if (e.key === 'p' && POP.kind === 'term') popHide(); else if (e.ctrlKey && e.code === 'KeyF') sendCtrlF(); return true; }
   if (keysTake(e, 'prefix')) return true;
-  // c opens a shell window here and i asks where; t makes the next key an agent's
+  // c opens a shell window here and i asks where; a makes the next key an agent's; ⌃F again sends ⌃F on
   if (e.key === 'i') return openLauncher(null, false, 'term'), true;
-  if (e.key === 't') return subStart('t'), true;
+  if (e.ctrlKey && e.code === 'KeyF') return sendCtrlF(), true;
+  if (e.key === 'a') return subStart('a'), true;
   if (e.key === 'w') return openPicker(true), true;
   if (e.key === 'd') return chgToggle(), true;
   if (e.key === ' ') return nextAttention(), true;
@@ -424,7 +425,7 @@ function prefixKey(e, L) {
   if (e.key === ',') return renameWin(), true;
   if (e.key === 'q' || e.key === '&') return dropWin(curWt(), winsOf(curWt()).cur), true;
   if (e.key === 'p') return popShell(), true;
-  if (e.key === 'f' || (e.ctrlKey && e.code === 'KeyF')) return popPick(), true;
+  if (e.key === 'f') return popPick(), true;
   const k = e.key, dir = { h: [-1, 0], l: [1, 0], k: [0, -1], j: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[k];
   if (dir) paneDir(...dir);
   else if (k === 'v' || k === '%') paneSplit('row');
@@ -433,7 +434,6 @@ function prefixKey(e, L) {
   else if (k === 'x' && L.focus !== 'chat') paneClose(L.focus);
   else if (k === 'x' && unsent(current())) closeDraft(current());
   else if (k === 'o') paneCycle(1);
-  else if (k === 'a') sendCtrlF();
   return true;
 }
 // a literal ⌃F is forward-char, in the shell and in the composer alike

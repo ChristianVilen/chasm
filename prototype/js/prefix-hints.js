@@ -36,11 +36,11 @@ const HINT_GROUPS = [
     [['rename-tab'], [','], 'rename window', RARE],
     [['close-tab'], ['q'], 'close window', null, true],
   ]],
-  ['Agents: t, then', [
-    [['new-agent-tab'], ['t c'], 'agent window'],
-    [['split-agent-right', 'split-agent-down'], ['t v', 't s'], 'agent split right / down'],
-    [['new-agent-in'], ['t i'], 'agent in…'],
-    [['new-worktree'], ['t n'], 'agent in a new worktree'],
+  ['Agents: a, then', [
+    [['new-agent-tab'], ['a c'], 'agent window'],
+    [['split-agent-right', 'split-agent-down'], ['a v', 'a s'], 'agent split right / down'],
+    [['new-agent-in'], ['a i'], 'agent in…'],
+    [['new-worktree'], ['a n'], 'agent in a new worktree'],
   ]],
   ['Project', [
     [['next-attention'], ['Space'], 'next agent that needs you'],
@@ -104,9 +104,9 @@ function hintBar() {
 function hintStrip(full) {
   const pre = esc(keyShow(KEYS.prefixKey)), pal = hintKeys(['command-palette'], [';']);
   // over a popup only p and a do anything
-  if (POP) return `<b>${pre}</b><span class="sp"></span>${POP.kind === 'term' ? `<span>${hk('p')}hide the popup</span>` : ''}<span>${hk('a')}send ${pre} to the popup</span><span>${hk('esc')}cancel</span>`;
+  if (POP) return `<b>${pre}</b><span class="sp"></span>${POP.kind === 'term' ? `<span>${hk('p')}hide the popup</span>` : ''}<span>${hk(pre)}send ${pre} to the popup</span><span>${hk('esc')}cancel</span>`;
   const mid = HINT.mode === 'bar' && !full ? `<span class="bgs">${hintBar()}</span>` : '<span class="sp"></span>';
-  return `<b>${pre}</b>${mid}${full ? '' : `<span>${hk('/')}all keys</span>`}${pal.length ? `<span>${pal.map(hk).join('')}commands</span>` : ''}<span>${hk('a')}send ${pre} to the pane</span><span>${hk('esc')}cancel</span>`;
+  return `<b>${pre}</b>${mid}${full ? '' : `<span>${hk('/')}all keys</span>`}${pal.length ? `<span>${pal.map(hk).join('')}commands</span>` : ''}<span>${hk(pre)}send ${pre} to the pane</span><span>${hk('esc')}cancel</span>`;
 }
 
 function hintShow(on) {
