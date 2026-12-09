@@ -70,7 +70,7 @@ function npOffers(raw) {
   return [...roots.flatMap(([p, k]) => npDir(p) && !npGit(p) ? npHere(p, k) : []), ...roots.flatMap(([p, k]) => npDir(p) ? [] : npNew(p, k))];
 }
 // Home matches its name and ~; with nothing typed it ends the list
-const npHomeShown = q => !q || q === '~' || q === '~/' || fz('home', q);
+const npHomeShown = q => !PROJECTS.some(p => p.home && p.profile === S.profile) && (!q || q === '~' || q === '~/' || fz('home', q));
 function npRow(it, i) {
   const sel = i === L.i ? 'sel' : '', other = it.prof && multi() && it.prof !== S.profile ? ` · ${PROFILES[it.prof].label}` : '';
   if (it.np === 'home') return `<div class="prow ${sel}" data-lpick="${i}"><span class="pic">${mi(MI.folder)}</span><div class="sbody"><div class="stitle"><b>Home</b><span class="pp">~</span></div></div><span class="tag c">folder · no worktrees</span></div>`;
