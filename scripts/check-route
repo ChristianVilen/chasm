@@ -168,6 +168,9 @@ ssh_opts=(
   -o ControlMaster=auto -o "ControlPath=$state/cm-%C" -o ControlPersist=10m
   -o ServerAliveInterval=5 -o ServerAliveCountMax=3
 )
+# ssh and its options as one word for rsync's -e, which splits it with
+# shell quoting; the state path may hold spaces.
+ssh_command=$(printf '%q ' ssh "${ssh_opts[@]}")
 # Runs a command there, quoted for its shell.
 # shellcheck disable=SC2029 # Quoted here on purpose.
 remote() { ssh "${ssh_opts[@]}" "$host" "$(printf '%q ' "$@")" 7>&- 8>&-; }
@@ -194,14 +197,14 @@ while IFS= read -r line; do
   [[ $line == "worktree "* ]] && checkouts+=("${line#worktree }")
 done < <(git worktree list --porcelain)
 
-# Makes the mirror's directory, removes the mirrors of checkouts that are
-# gone, and prints the machine's setup fingerprint, then `wake MAC
-# BROADCAST MINUTES` if it suspends itself after MINUTES idle.
+# Makes the mirror's directory (failing if it can't), removes the mirrors of
+# checkouts that are gone, and prints the machine's setup fingerprint, then
+# `wake MAC BROADCAST MINUTES` if it suspends itself after MINUTES idle.
 read -r -d '' probe <<'PROBE' || true
 root=$1 repo=$2
 shift 2
 state=${CHASM_REMOTE_STATE:-$HOME/.cache/chasm/remote}
-mkdir -p "$root"
+mkdir -p "$root" || exit 1
 for entry in "$state"/mirrors/*; do
   [[ -f $entry ]] || continue
   IFS=$'\t' read -r path from <"$entry" || continue
@@ -223,8 +226,15 @@ if systemctl is-enabled --quiet chasm-remote-idle.timer 2>/dev/null; then
   fi
 fi
 PROBE
+# Probes the machine, failing with ssh's status 255 if it can't be reached.
+# A probe that ran and failed means the mirror can't be prepared there: the
+# check runs here.
 probe_it() {
-  probed=$(remote bash -c "$probe" probe "$root" "$repo" "${checkouts[@]}" </dev/null)
+  local status=0
+  probed=$(remote bash -c "$probe" probe "$root" "$repo" "${checkouts[@]}" </dev/null) ||
+    status=$?
+  ((status == 0 || status == 255)) || run_here "cannot prepare the mirror on $host"
+  return "$status"
 }
 
 # Whether the machine, unreachable, has likely suspended itself: no wake-up
@@ -288,7 +298,7 @@ rm -f "$wake.sent"
 
 rsync -a --delete --filter=':- .gitignore' \
   --exclude=/.git --exclude=/target --exclude=/history \
-  -e "ssh ${ssh_opts[*]}" ./ "$host:$root/" 8>&- ||
+  -e "$ssh_command" ./ "$host:$root/" 8>&- ||
   run_here "cannot sync to $host"
 
 if [[ $kind == setup ]]; then
@@ -325,7 +335,7 @@ esac
 # checkle's logs, read after a failure, come back to where they are read.
 if [[ $kind == check || $kind == check-all ]]; then
   mkdir -p target/check-logs
-  rsync -a -e "ssh ${ssh_opts[*]}" "$host:$root/target/check-logs/" target/check-logs/ 8>&- ||
+  rsync -a -e "$ssh_command" "$host:$root/target/check-logs/" target/check-logs/ 8>&- ||
     say "cannot copy the check logs from $host"
 fi
 exit "$status"

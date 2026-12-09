@@ -38,6 +38,7 @@ case $command in
     [[ $MODE == offline ]] && exit 255
     # Asleep until scripts/wake-on-lan wakes it.
     [[ $MODE == asleep && ! -f $AWAKE ]] && exit 255
+    [[ $MODE == unpreparable ]] && exit 1
     [[ $MODE == stale ]] && echo old || echo "$FINGERPRINT"
     if [[ -n ${SUSPENDS-} ]]; then
       echo "wake aa:bb:cc:dd:ee:ff 192.0.2.255 15"
@@ -58,6 +59,12 @@ EOF
 cat >"$bin/rsync" <<'EOF'
 #!/bin/sh
 echo "rsync" >>"$LOG"
+# rsync's -e word, one option to a line the way rsync splits it.
+[ "$1" = -a ] || exit 0
+for arg do
+  [ "$prev" = -e ] && printf '%s\n' "$arg" | xargs printf '%s\n' >|"$RSYNC_SSH"
+  prev=$arg
+done
 EOF
 cat >"$bin/checkle" <<'EOF'
 #!/bin/sh
@@ -107,7 +114,8 @@ route() {
     -u CHASM_REMOTE_SLOT_WAIT -u CHASM_REMOTE_WAKE_HOURS -u CHASM_REMOTE_WAKE_RELAY \
     -u RUST_LOG -u RUST_BACKTRACE "${host[@]}" \
     AWAKE="$work/awake" CHASM_REMOTE_WAKE_WAIT=2 \
-    PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" FINGERPRINT="$fingerprint" \
+    PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" RSYNC_SSH="$work/rsync-ssh" \
+    FINGERPRINT="$fingerprint" \
     CHASM_REMOTE_LOCAL_STATE="$work/state" "${env[@]}" \
     "$repo/scripts/check-route" "$@") >"$work/out" 2>&1 || status=$?
   local got
@@ -135,6 +143,25 @@ route "check-all passes no packages" ok 0 \
 route "a failure there isn't rerun" fail 1 \
   "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run checkle run remote-check-all" -- check-all
 route "offline runs here" offline 3 "here: checkle run check-all" LOCAL_STATUS=3 -- check-all
+route "a mirror that can't be prepared runs here" unpreparable 0 "here: checkle run check" -- check
+grep -q "cannot prepare the mirror on pc; running here" "$work/out" || {
+  echo "FAIL a failed probe says the mirror can't be prepared"
+  fails=$((fails + 1))
+}
+route "a lost connection runs here, unreachable" offline 0 "here: checkle run check" -- check
+grep -q "pc is unreachable; running here" "$work/out" || {
+  echo "FAIL a lost connection says unreachable"
+  fails=$((fails + 1))
+}
+# rsync gets ssh's options whole when the state path holds spaces.
+route "a state path with spaces" ok 0 \
+  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" \
+  "CHASM_REMOTE_LOCAL_STATE=$work/state dir" -- check
+grep -qxF "ControlPath=$work/state dir/cm-%C" "$work/rsync-ssh" || {
+  echo "FAIL rsync's ssh command splits a state path with spaces"
+  sed 's/^/  got: /' "$work/rsync-ssh"
+  fails=$((fails + 1))
+}
 route "stale setup runs here" stale 0 "here: checkle run check" -- check
 route "a lost connection runs here" lost 0 \
   "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run checkle run remote-check-all
