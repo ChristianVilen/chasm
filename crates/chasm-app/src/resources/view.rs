@@ -440,7 +440,7 @@ impl Table<'_> {
             .copied()
             .filter(|j| j.owner == JobOwner::Stray {});
         let (listed, counted): (Vec<&Job>, Vec<&Job>) =
-            strays.partition(|j| self.listed.is_none_or(|l| super::lists(l, j)));
+            strays.partition(|_| self.listed.is_none_or(|l| l == OutsideProcesses::All));
         for j in listed {
             rows.push(
                 row()

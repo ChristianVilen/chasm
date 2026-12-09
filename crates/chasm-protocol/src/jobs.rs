@@ -107,14 +107,6 @@ pub struct Job {
     pub ports: Vec<Port>,
 }
 
-impl Job {
-    /// Whether it is worth a line of its own wherever processes outside
-    /// chasm are only counted: it listens on a port or is running away.
-    pub fn notable(&self) -> bool {
-        !self.ports.is_empty() || self.runaway.is_some()
-    }
-}
-
 /// A port a job listens on, which a browser reaches as `localhost`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Port {

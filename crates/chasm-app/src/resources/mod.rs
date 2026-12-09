@@ -456,10 +456,9 @@ pub struct StrayLine {
     pub chip: Option<Chip>,
 }
 
-/// The lines of processes Chasm didn't start, those
-/// `sidebar.outside_processes` lists: at the end of their live worktree's
-/// card, or, unless it lists none, every one in a card of their removed
-/// one.
+/// The lines of processes Chasm didn't start, when
+/// `sidebar.outside_processes` is `all`: at the end of their live
+/// worktree's card, or in a card of their removed one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Strays {
     live: Vec<(WorktreeRef, Vec<StrayLine>)>,
@@ -469,19 +468,14 @@ pub struct Strays {
 impl Strays {
     pub fn of(s: &JobsSnapshot, now_ms: i64, listed: OutsideProcesses) -> Self {
         let mut strays = Self::default();
+        if listed != OutsideProcesses::All {
+            return strays;
+        }
         for job in &s.jobs {
             let (JobOwner::Stray {}, Some(w)) = (&job.owner, &job.worktree) else {
                 continue;
             };
             let gone = s.removed.iter().find(|g| g.worktree == *w);
-            // A removed worktree's shows: nothing else does.
-            let shown = match gone {
-                Some(_) => listed != OutsideProcesses::None,
-                None => lists(listed, job),
-            };
-            if !shown {
-                continue;
-            }
             let line = StrayLine {
                 pid: job.pid,
                 start_us: job.start_us,
@@ -540,16 +534,6 @@ impl Strays {
             self.live.iter().map(|(w, _)| w.clone()).collect(),
             self.removed.iter().map(|(g, _)| g.clone()).collect(),
         )
-    }
-}
-
-/// Whether a process outside Chasm gets a line of its own where
-/// `sidebar.outside_processes` is `listed`.
-pub fn lists(listed: OutsideProcesses, job: &Job) -> bool {
-    match listed {
-        OutsideProcesses::Notable => job.notable(),
-        OutsideProcesses::All => true,
-        OutsideProcesses::None => false,
     }
 }
 
@@ -791,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn only_notable_processes_outside_chasm_get_lines_by_default() {
+    fn processes_outside_chasm_get_lines_only_when_all_are_listed() {
         let wt = WorktreeRef {
             project: ProjectId("p".into()),
             path: "/a".into(),
@@ -834,19 +818,19 @@ mod tests {
             },
             branch: None,
         }];
-        let notable = Strays::of(&s, 0, OutsideProcesses::Notable);
-        assert_eq!(notable.of_removed(&s.removed[0])[0].pid, 7);
+        let all = Strays::of(&s, 0, OutsideProcesses::All);
+        assert_eq!(all.of_removed(&s.removed[0])[0].pid, 7);
         let pids = |listed| -> Vec<(i32, usize)> {
             let strays = Strays::of(&s, 0, listed);
             (strays.of_worktree(&wt).iter())
                 .map(|l| (l.pid, l.more))
                 .collect()
         };
-        assert_eq!(pids(OutsideProcesses::Notable), [(1, 0), (2, 0)]);
         assert_eq!(pids(OutsideProcesses::All), [(1, 0), (2, 0), (3, 2)]);
         assert!(pids(OutsideProcesses::None).is_empty());
-        // A worktree with none listed gets no card of its own for them.
-        let none = Strays::of(&s, 0, OutsideProcesses::None);
+        // By default none get a line, a removed worktree's either, and no
+        // card of their own.
+        let none = Strays::of(&s, 0, OutsideProcesses::default());
         assert!(none.shape().0.is_empty() && none.shape().1.is_empty());
     }
 

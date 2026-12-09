@@ -253,28 +253,26 @@ pub struct Sidebar {
     /// if it is a shell. tmux, interactive shells such as a tmux pane's
     /// or a terminal tab's (what they run counts on its own) and
     /// workmux's own helpers are never among them. The worktree's hover
-    /// card counts those without a line, and the Processes popover and
-    /// Stop process… list them all. Those in a removed worktree get a
-    /// line unless it is `none`. Default `notable`.
+    /// card counts those without a line, and the Processes popover, Stop
+    /// process…, the remove sheet, `chasm agent remove` and worktree
+    /// cleanup list them all. Those in a removed worktree get a line only
+    /// with `all` too. Default `none`.
     pub outside_processes: OutsideProcesses,
 }
 
 /// The values of `sidebar.outside_processes`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum OutsideProcesses {
-    /// `notable`: those listening on a port or running away.
-    #[default]
-    Notable,
     /// `all`: every one.
     All,
     /// `none`: none.
+    #[default]
     None,
 }
 
 impl OutsideProcesses {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Notable => "notable",
             Self::All => "all",
             Self::None => "none",
         }
@@ -906,12 +904,11 @@ const KEYS: &[Key] = &[
     Key {
         path: "sidebar.outside_processes",
         set: |c, n, _| {
-            let text = scalar(n, "notable, all or none")?;
+            let text = scalar(n, "all or none")?;
             c.sidebar.outside_processes = match text.trim() {
-                "notable" => OutsideProcesses::Notable,
                 "all" => OutsideProcesses::All,
                 "none" => OutsideProcesses::None,
-                _ => return Err(format!("expected notable, all or none, not {text:?}")),
+                _ => return Err(format!("expected all or none, not {text:?}")),
             };
             Ok(())
         },
