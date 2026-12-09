@@ -28,6 +28,10 @@ pub struct SessionInfo {
     pub runs: Vec<RunInfo>,
     /// The configuration directory the latest run's harness used.
     pub config_dir: Option<PathBuf>,
+    /// The names, never the values, of the variables direnv gave the latest
+    /// run, empty if none; `None` before a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direnv: Option<Vec<String>>,
     pub channel: String,
     /// chasmd's build.
     pub build: String,
@@ -95,6 +99,12 @@ impl SessionInfo {
         };
         line("runs", Some(&runs));
         line("config dir", path(&self.config_dir).as_deref());
+        // Names only: the values may be secrets.
+        let direnv = self.direnv.as_ref().map(|keys| match keys.is_empty() {
+            true => "none".to_owned(),
+            false => keys.join(", "),
+        });
+        line("direnv variables", direnv.as_deref());
         line("channel", Some(&self.channel));
         line("chasm build", Some(&self.build));
         line("chasmd socket", Some(&self.socket.display().to_string()));
@@ -151,6 +161,7 @@ mod tests {
                 },
             ],
             config_dir: Some("/home/u/.claude".into()),
+            direnv: Some(vec!["GH_HOST".into(), "PATH".into()]),
             channel: "dev".into(),
             build: "abc1234".into(),
             socket: "/tmp/chasm-501/dev/chasmd.sock".into(),
@@ -177,6 +188,7 @@ mod tests {
              transcript: /home/u/.claude/projects/-work-acme/fedeaf18.jsonl\n\
              runs: 3 (current, pid 4242, running), 2\n\
              config dir: /home/u/.claude\n\
+             direnv variables: GH_HOST, PATH\n\
              channel: dev\n\
              chasm build: abc1234\n\
              chasmd socket: /tmp/chasm-501/dev/chasmd.sock\n\
@@ -202,6 +214,6 @@ mod tests {
         info.title = Some("one\nbranch: forged".into());
         let lines = info.to_lines();
         assert!(lines.contains("\ntitle: one\\nbranch: forged\n"), "{lines}");
-        assert_eq!(lines.lines().count(), 19);
+        assert_eq!(lines.lines().count(), 20);
     }
 }

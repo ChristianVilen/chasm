@@ -383,6 +383,7 @@ fn start(scenario: &str, tmp: &Path) -> (Shim, UnixStream) {
         sync_markers: Vec::new(),
         redact: Vec::new(),
         scrollback: None,
+        direnv_keys: Vec::new(),
     };
     session_dir::write_json_atomic(&dir, session_dir::INTENT, &intent).unwrap();
     let paths = ChannelPaths::new(

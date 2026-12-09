@@ -59,6 +59,11 @@ impl Fixture {
     }
 
     fn with_config(config: &str) -> Self {
+        Self::with_chasmd_vars(config, &[])
+    }
+
+    /// One whose chasmd also has `vars` in its environment.
+    fn with_chasmd_vars(config: &str, vars: &[(&'static str, &'static str)]) -> Self {
         let repo = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(repo.path()).unwrap().join("repo");
         fs::create_dir(&root).unwrap();
@@ -89,7 +94,7 @@ impl Fixture {
                 worktree.to_str().unwrap(),
             ],
         );
-        let live = Live::with_config(&[], &[], config);
+        let live = Live::with_config(&[], vars, config);
         // Read by a login shell after the system's profile, which can set
         // a prompt that retitles the window, as Arch's does: a test's shell
         // prints only what the test types.
@@ -756,6 +761,7 @@ fn failed_starts_are_visible_and_survive_restarts() {
         sync_markers: Vec::new(),
         redact: Vec::new(),
         scrollback: None,
+        direnv_keys: Vec::new(),
     };
     session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
     fx.live.start();
@@ -2065,6 +2071,76 @@ fn resources_made_outside_the_layout_path_get_tabs_that_survive_restarts() {
     assert_eq!(after.layouts, before.layouts);
     assert_eq!(after.selection, before.selection);
     assert_eq!(after.layouts[&owner].rev, LayoutRev(layout.rev.0 + 1));
+}
+
+/// A command gets the environment direnv gives its directory, as a shell
+/// started there would have; an interactive shell leaves that to the
+/// user's own hook, so direnv isn't run for it.
+#[test]
+fn a_command_gets_direnv_s_environment_and_a_shell_does_not_run_direnv() {
+    use chasm_protocol::layout::{LayoutAction as L, LayoutTarget, PlaceResource, Placement};
+    let bin = tempfile::tempdir().unwrap();
+    let script = bin.path().join("direnv");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\npwd >> '{}/calls'\necho '{{\"GH_HOST\":\"ghe.example.com\"}}'\n",
+            bin.path().display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path: &'static str =
+        Box::leak(format!("{}:/usr/bin:/bin", bin.path().display()).into_boxed_str());
+    let fx = Fixture::with_chasmd_vars(&shell_config(Path::new("/bin/sh")), &[("PATH", path)]);
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let owner = fx.worktree_ref();
+    let _shell = placed(layout_action(
+        &mut app,
+        L::Place {
+            target: LayoutTarget {
+                worktree: owner.clone(),
+                base_rev: None,
+            },
+            resource: PlaceResource::Shell { cwd: None },
+            at: Placement::NewTab {
+                name: None,
+                activate: true,
+            },
+        },
+    ));
+    let calls = || fs::read_to_string(bin.path().join("calls")).unwrap_or_default();
+    assert_eq!(calls(), "", "an interactive shell doesn't run direnv");
+
+    let rev = workspace(&app, ws).unwrap().layouts[&owner].rev;
+    placed(layout_action(
+        &mut app,
+        L::Place {
+            target: LayoutTarget {
+                worktree: owner,
+                base_rev: Some(rev),
+            },
+            resource: PlaceResource::Command {
+                command: "echo \"$GH_HOST\" > out".into(),
+                cwd: None,
+                remain_on_exit: true,
+            },
+            at: Placement::NewTab {
+                name: None,
+                activate: false,
+            },
+        },
+    ));
+    let out = fx.worktree.join("out");
+    wait_until("the command's output", || out.exists());
+    wait_until("the command to finish", || {
+        fs::read_to_string(&out).is_ok_and(|o| !o.is_empty())
+    });
+    assert_eq!(fs::read_to_string(&out).unwrap(), "ghe.example.com\n");
+    assert_eq!(calls().lines().count(), 1);
 }
 
 #[test]

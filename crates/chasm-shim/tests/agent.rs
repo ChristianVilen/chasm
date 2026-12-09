@@ -96,6 +96,7 @@ impl Session {
             sync_markers: vec![r#""type":"result""#.to_owned()],
             redact,
             scrollback: None,
+            direnv_keys: Vec::new(),
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
         let paths = ChannelPaths::new(

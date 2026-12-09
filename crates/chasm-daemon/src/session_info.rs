@@ -117,16 +117,16 @@ pub(crate) fn info(shared: &Shared, session: SessionId) -> Result<SessionInfo, F
     let harness_version = latest
         .filter(|_| claude)
         .and_then(|run| claude_version(source.as_ref(), &id, run));
-    let cwd = latest
-        .and_then(|run| source.intent(&id, run).ok().flatten())
-        .and_then(|intent| intent.cwd)
-        .or(stored.cwd.clone());
+    let intent = latest.and_then(|run| source.intent(&id, run).ok().flatten());
+    let direnv = intent.as_ref().map(|i| i.direnv_keys.clone());
+    let cwd = intent.and_then(|i| i.cwd).or(stored.cwd.clone());
     let place = cwd.as_deref().and_then(|cwd| place(shared, cwd));
     let (project, worktree, branch) = place.unwrap_or_default();
     let paths = &shared.paths;
     let session_dir = paths.data_dir.join(chasm_run::SESSIONS_DIR).join(&id);
     Ok(SessionInfo {
         session,
+        direnv,
         title: stored.title,
         harness,
         harness_version,

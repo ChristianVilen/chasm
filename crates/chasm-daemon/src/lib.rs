@@ -36,6 +36,7 @@ pub mod command;
 mod config;
 pub mod ctl;
 pub mod db;
+mod direnv;
 pub(crate) mod discard;
 pub mod disposition;
 pub mod fold;

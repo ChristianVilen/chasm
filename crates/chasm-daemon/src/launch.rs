@@ -198,6 +198,60 @@ pub(crate) fn agent_env(
     Ok(env)
 }
 
+/// Merges the environment direnv gives `cwd` into `env`, a child's, when
+/// `agents.direnv` is on, as a shell started there would have it. Returns
+/// the names of the variables it set or unset, for the run's record.
+///
+/// Precedence, lowest first: chasmd's allowlist and the harness's login
+/// settings, then direnv's, then what chasm sets: the profile's overlay,
+/// the harness's own variables, a configured profile's agent login and API
+/// settings (what its children never take from chasmd), anything `fixed`
+/// names, `CHASM_*` and the
+/// variables `managed_env` and the run's own setup add afterwards. direnv
+/// can't change those keys, so one `.envrc` can't send a profile's agent
+/// to another account or make `chasm` reach another daemon.
+///
+/// A direnv that is missing, blocked, failing or slow is skipped, and
+/// logged unless it is missing; the launch goes on.
+pub(crate) fn direnv_env(
+    shared: &Shared,
+    profile: &Profile,
+    env: &mut BTreeMap<String, String>,
+    cwd: &Path,
+    what: &str,
+    fixed: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    if !shared.settings.config().agents.direnv {
+        return Vec::new();
+    }
+    // What `.envrc` runs with: chasmd's allowlist alone, no credentials.
+    let Ok(base) = child_env(&Profile::implicit(), None, std::env::vars_os(), |_| false) else {
+        return Vec::new();
+    };
+    // Not `vars()`, which panics on a variable that isn't UTF-8.
+    let parent: BTreeMap<String, String> = std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect();
+    let exports = match crate::direnv::export(&base, &parent, cwd) {
+        Ok(exports) => exports,
+        Err(skipped) => {
+            crate::direnv::log_skipped(what, cwd, &skipped);
+            return Vec::new();
+        }
+    };
+    let overlay = profile.overlay();
+    let controlled = |key: &str| {
+        overlay.contains_key(key)
+            || key.starts_with("CHASM_")
+            || key == "WORKMUX_DISABLE_SET_WINDOW_STATUS"
+            // A configured profile takes none of chasmd's own credentials,
+            // so an `.envrc` can't hand it one either.
+            || (profile.is_configured() && shell_inherits(key))
+            || fixed(key)
+    };
+    crate::direnv::apply(env, exports, crate::direnv::Controlled(&controlled))
+}
+
 /// Adds to `env`, a [`child_env`] of a run chasmd starts, what lets a `chasm`
 /// run inside it reach this chasmd: its channel as
 /// [`CHANNEL_ENV`](chasm_core::channel::CHANNEL_ENV), the directory of the
@@ -459,6 +513,10 @@ pub(crate) fn launch_run(
         let shim = shim_bin()?;
         let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
         let mut env = agent_env(profile, driver, Some(&run_token))?;
+        let driver_env = driver.env();
+        let direnv_keys = direnv_env(shared, profile, &mut env, &cwd, "an agent", |key| {
+            driver_env.iter().any(|(k, _)| *k == key)
+        });
         let launch = crate::harness::Launch {
             resume,
             fork_at,
@@ -484,13 +542,16 @@ pub(crate) fn launch_run(
             cwd: Some(cwd),
             env: env
                 .iter()
-                .filter(|(key, _)| !is_secret(key) && !profile.sets(key))
+                .filter(|(key, _)| {
+                    !is_secret(key) && !profile.sets(key) && !direnv_keys.contains(key)
+                })
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
             sync_markers: driver.sync_markers(),
             redact: driver.redactions(),
             size: None,
             scrollback: None,
+            direnv_keys,
         };
         create_dir_synced(&dir)
             .and_then(|()| session_dir::write_json_atomic(&dir, INTENT, &intent))

@@ -188,6 +188,7 @@ impl Env {
             sync_markers: vec![r#""type":"result""#.to_owned()],
             redact: Vec::new(),
             scrollback: None,
+            direnv_keys: Vec::new(),
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
         (dir, fake)
@@ -234,6 +235,7 @@ impl Env {
             sync_markers: Vec::new(),
             redact: Vec::new(),
             scrollback: None,
+            direnv_keys: Vec::new(),
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
         (dir, cwd)

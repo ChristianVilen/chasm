@@ -105,6 +105,10 @@ pub struct Intent {
     /// the shim's default if absent. The shim caps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scrollback: Option<usize>,
+    /// The names, never the values, of the variables direnv gave the child,
+    /// which are left out of `env`: they may hold secrets under any name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direnv_keys: Vec<String>,
 }
 
 /// The spawned child, written while it is held before exec, so a child

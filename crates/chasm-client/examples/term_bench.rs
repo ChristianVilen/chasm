@@ -150,6 +150,7 @@ impl Run {
             sync_markers: Vec::new(),
             redact: Vec::new(),
             scrollback: opts.scrollback,
+            direnv_keys: Vec::new(),
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).map_err(|e| e.to_string())?;
         paths.ensure_shim_socket_dir().map_err(|e| e.to_string())?;

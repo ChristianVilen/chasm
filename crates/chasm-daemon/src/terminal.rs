@@ -867,6 +867,22 @@ fn start(
         std::env::vars_os(),
         launch::shell_inherits,
     )?;
+    // An interactive shell loads direnv through the user's own hook; a
+    // command doesn't, so it gets direnv's environment here.
+    let direnv_keys = match program {
+        Program::Shell => Vec::new(),
+        Program::Command(_) => launch::direnv_env(
+            shared,
+            &profile,
+            &mut env,
+            cwd,
+            "a terminal command",
+            |key| {
+                matches!(key, "SHELL" | "TERM" | "COLORTERM")
+                    || extra_env.iter().any(|(k, _)| k == key)
+            },
+        ),
+    };
     launch::managed_env(&shared.paths, &mut env, None);
     env.insert("SHELL".to_owned(), shell.clone());
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
@@ -884,13 +900,16 @@ fn start(
         cwd: Some(cwd.to_owned()),
         env: env
             .iter()
-            .filter(|(key, _)| !launch::is_secret(key) && !profile.sets(key))
+            .filter(|(key, _)| {
+                !launch::is_secret(key) && !profile.sets(key) && !direnv_keys.contains(key)
+            })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         size: Some(SIZE),
         sync_markers: Vec::new(),
         redact: Vec::new(),
         scrollback: config.terminal.scrollback,
+        direnv_keys,
     };
     let dir = run_dir(&shared.paths, terminal, run);
     launch::create_dir_synced(&dir)

@@ -863,6 +863,12 @@ fn titles_are_generated_with_haiku_unless_set_otherwise() {
 }
 
 #[test]
+fn direnv_is_on_unless_turned_off() {
+    assert!(config("").agents.direnv);
+    assert!(!config("agents: { direnv: false }\n").agents.direnv);
+}
+
+#[test]
 fn idle_stop_auto_continue_and_keep_awake_are_on_by_default() {
     let c = Config::default();
     assert_eq!(c.agents.idle_stop, Some(Duration::from_secs(3600)));

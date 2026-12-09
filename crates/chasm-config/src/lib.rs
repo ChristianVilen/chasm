@@ -306,6 +306,23 @@ pub struct Agents {
     /// prompt to continue once the limit resets, unless the user sent it
     /// anything since or settled or snoozed it. Default `true`.
     pub auto_continue: bool,
+    /// `agents.direnv`: start an agent in a folder with the environment
+    /// direnv gives it, as a shell started there would, so a parent
+    /// folder's `.envrc` setting `GH_HOST` reaches the agent. chasmd runs
+    /// `direnv export json` in the run's directory when `direnv` is on its
+    /// `PATH`, and the same for a command run in a terminal
+    /// (`chasm terminal create --command`) or a popup; an interactive shell
+    /// terminal loads direnv through the user's own shell hook instead.
+    /// direnv's trust applies: an `.envrc` that isn't allowed is skipped,
+    /// never allowed by Chasm (run `direnv allow`). A missing, failing or
+    /// slow (over 3 seconds) direnv is skipped and the run starts without
+    /// it. What chasm sets wins over direnv: a profile's variables (its
+    /// harness directories and `env`), the agent login and API settings
+    /// a configured profile keeps out, a harness's own variables, `CHASM_*`,
+    /// and the `chasm` directory first on `PATH`. `chasm ctl session info` lists
+    /// the names, never the values, of the variables applied to a session's
+    /// latest run. Default `true`.
+    pub direnv: bool,
     /// `agents.presets.<name>`: a named way to start an agent, which
     /// `chasm agent new --agent <name>` applies. Each has the optional keys
     /// `harness` (`claude`, `agy`, `pi` or `codex`; default `claude`),
@@ -338,6 +355,7 @@ impl Default for Agents {
             default_mode: BTreeMap::new(),
             idle_stop: Some(Duration::from_secs(3600)),
             auto_continue: true,
+            direnv: true,
             presets: BTreeMap::new(),
         }
     }
@@ -899,6 +917,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.agents.auto_continue.to_string()),
+        default: "",
+    },
+    Key {
+        path: "agents.direnv",
+        set: |c, n, _| {
+            c.agents.direnv = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.agents.direnv.to_string()),
         default: "",
     },
     Key {

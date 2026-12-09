@@ -10,6 +10,7 @@ mod attention;
 mod codex;
 mod commands;
 mod config;
+mod direnv;
 mod git_calls;
 mod jobs;
 mod live;
