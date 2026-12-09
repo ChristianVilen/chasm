@@ -2387,7 +2387,7 @@ impl Shell {
                 style::fail()
             };
             return Some(
-                strip(tone, notice, None)
+                strip(tone, notice, None, cx)
                     .when_some(restore, |strip, project| {
                         strip.child(button("restore-removed", "Restore checkout…").on_click(
                             cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -2426,7 +2426,7 @@ impl Shell {
             ),
             ConnState::Ready if state.daemon_ready() => {
                 return match held {
-                    Some(held) => Some(strip(style::wait(), held, None).into_any_element()),
+                    Some(held) => Some(strip(style::wait(), held, None, cx).into_any_element()),
                     None => self.config_banner(cx),
                 };
             }
@@ -2485,6 +2485,7 @@ impl Shell {
                     chasm_ui::selectable::SelectableText::new("banner-detail-text", d)
                         .into_any_element()
                 }),
+                cx,
             )
             .children(retry.then(|| {
                 button("retry", "Retry").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -2694,16 +2695,19 @@ fn read_only() -> Div {
 }
 
 /// A line across the window's top, about the connection or a failure.
+/// Its text and the buttons added after it share a centre line; the dot
+/// sits beside the text's first line.
 fn strip(
     tone: gpui::Rgba,
     message: String,
     detail: Option<gpui::AnyElement>,
+    cx: &App,
 ) -> gpui::Stateful<Div> {
     div()
         .id("banner")
         .flex_none()
         .flex()
-        .items_start()
+        .items_center()
         .gap_3()
         .px_4()
         .py_2()
@@ -2712,8 +2716,15 @@ fn strip(
         .border_color(style::border())
         .child(
             div()
-                .mt(style::r(5.))
-                .child(sidebar::status_dot(tone, false)),
+                .flex_none()
+                .h(style::ty::UI.line)
+                .flex()
+                .items_center()
+                .child(crate::icons::beside_text(
+                    sidebar::status_dot(tone, false),
+                    style::ty::UI,
+                    cx,
+                )),
         )
         .child(
             div()

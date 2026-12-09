@@ -53,7 +53,7 @@ impl Shell {
         let (tone, message) = summary(&config.diagnostics, &file);
         let shown = config.diagnostics.clone();
         Some(
-            strip(tone, message, Some(detail))
+            strip(tone, message, Some(detail), cx)
                 .child(button("open-config", "Open config.yaml").on_click(
                     cx.listener(|this, _: &ClickEvent, _, cx| this.open_config(None, cx)),
                 ))

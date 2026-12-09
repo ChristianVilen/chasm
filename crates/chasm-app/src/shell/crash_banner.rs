@@ -65,6 +65,7 @@ impl Shell {
             style::fail(),
             message,
             Some(SharedString::from(detail).into_any_element()),
+            cx,
         )
         .child(
             button("show-crash-log", "Show crash log").on_click(cx.listener(
