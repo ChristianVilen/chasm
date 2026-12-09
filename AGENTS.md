@@ -35,6 +35,9 @@ explicitly asked:
 - Run clippy and tests by hand through `scripts/clippy` and
   `scripts/nextest --target-dir target/test`, not plain cargo: they reuse
   `just check`'s builds and share the machine's test slots. Don't pass `-j`.
+  A Claude Code hook (`scripts/claude-cargo-guard.py`) blocks plain
+  `cargo test`, `cargo nextest` and `cargo clippy`; `cargo test --doc` is
+  allowed.
 - Checks may run on a Linux machine; the first line says where
   (`CHASM_REMOTE=0` keeps them here). A failure there is real: fix Linux-only
   failures too, gating macOS-only code and tests with
