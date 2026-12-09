@@ -888,7 +888,7 @@ impl ChatView {
             Rewind::None => None,
             // As tall as the action, which shows only under the pointer.
             Rewind::Room => Some(div().h(style::r(REPLY_ACTIONS_H)).into_any_element()),
-            Rewind::To(to) => Some(self.rewind_action(to, full, cx)),
+            Rewind::To(to) => Some(self.rewind_action(to, cx)),
         };
         div()
             .group("prompt")
@@ -943,13 +943,18 @@ impl ChatView {
 
     /// Edit from here, under a prompt, shown while the pointer is on it:
     /// rewinds to before the prompt, which goes back to the composer.
-    fn rewind_action(
-        &self,
-        to: chasm_model::ItemId,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let text = text.to_owned();
+    /// chasmd rewinds only between turns, so while one runs or waits on
+    /// the user it is dimmed and says so.
+    fn rewind_action(&self, to: chasm_model::ItemId, cx: &mut Context<Self>) -> AnyElement {
+        let busy = matches!(
+            self.status,
+            Some(super::model::Status::Working { .. } | super::model::Status::Waiting)
+        );
+        let tip = if busy {
+            "Available when the agent is idle"
+        } else {
+            "Go back to before this prompt and edit it"
+        };
         let rewind = div()
             .id("rewind")
             .group("rewind")
@@ -961,24 +966,21 @@ impl ChatView {
             .rounded(style::radius::R5)
             .ty(style::ty::CAPTION)
             .text_color(style::muted())
-            .cursor_pointer()
-            .hover(|s| s.bg(style::hover()).text_color(style::text()))
-            .tooltip_beside(|_, cx| {
-                crate::tabs::tip(
-                    "Go back to before this prompt and edit it, optionally restoring the files",
-                    cx,
-                )
+            .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+            .when(busy, |d| d.opacity(0.45))
+            .when(!busy, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(super::RewindRequested { to: to.clone() })
+                    }))
             })
-            .on_click(cx.listener(move |_, _, _, cx| {
-                cx.emit(super::RewindRequested {
-                    to: to.clone(),
-                    text: text.clone(),
-                })
-            }))
             .child(
                 icon(Icon::Pencil, style::icon::I11)
                     .text_color(style::muted())
-                    .group_hover("rewind", |s| s.text_color(style::text())),
+                    .when(!busy, |i| {
+                        i.group_hover("rewind", |s| s.text_color(style::text()))
+                    }),
             )
             .child("Edit from here");
         // With an ID, it keeps its hover state and is drawn again as

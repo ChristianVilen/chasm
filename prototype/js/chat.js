@@ -183,7 +183,7 @@ function userHtml(s, m, i, canRewind) {
   const n = m.user.split('\n').length, long = n > 8 || m.user.length > 600, key = 'u:' + s.id + ':' + i;
   const ut = userText(s, m.user), body = !long ? ut : S.open[key] ? `${ut}<button class="umore" data-copen="${key}">Show less</button>` : `<div class="ufade">${ut}</div><button class="umore" data-copen="${key}">Show more · ${n} lines</button>`;
   const steer = m.steer ? `<span class="ulab steer">${mi(MI.steer, 11)}Steer${m.read ? '' : '<span class="w">· waiting to be read</span>'}</span>` : '';
-  return `<div class="uwrap" data-mi="${i}">${steer}<div class="user">${body}</div>${m.paste ? `<span class="pchip">${mi(MI.paste, 12)}Pasted text<span class="s">${m.paste.lines.toLocaleString('en')} lines · ${m.paste.kb} KB</span></span>` : ''}${m.held ? '<span class="ulab held">Sends when the worktree is ready</span>' : ''}${canRewind ? `<div class="uacts"><button data-act="rewind" data-i="${i}" title="Go back to before this prompt and edit it, optionally restoring the files">${mi(MI.pencil, 11)}Edit from here</button></div>` : ''}</div>`;
+  return `<div class="uwrap" data-mi="${i}">${steer}<div class="user">${body}</div>${m.paste ? `<span class="pchip">${mi(MI.paste, 12)}Pasted text<span class="s">${m.paste.lines.toLocaleString('en')} lines · ${m.paste.kb} KB</span></span>` : ''}${m.held ? '<span class="ulab held">Sends when the worktree is ready</span>' : ''}${canRewind ? `<div class="uacts">${canRewind === 'busy' ? `<button disabled title="Available when the agent is idle">` : `<button data-act="rewind" data-i="${i}" title="Go back to before this prompt and edit it">`}${mi(MI.pencil, 11)}Edit from here</button></div>` : ''}</div>`;
 }
 function msgHtml(s, m, i, canRewind) {
   const last = i === s.msgs.length - 1;
@@ -255,7 +255,8 @@ function liveHtml(s) {
 const NEWDIV = '<div class="newdiv" id="newdiv">New<span>since you last looked</span></div>';
 function convHtml(s) {
   const turns = turnsOf(s), active = busy(s) || !!lastMsg(s).approval || !!lastMsg(s).ask || !!lastMsg(s).form, w = wtOf(s);
-  const canRewind = !busy(s) && !w.deleted && !s.sub && !s.setup;
+  // chasmd rewinds between turns: while one runs, Edit from here shows dimmed
+  const canRewind = !w.deleted && !s.sub && !s.setup && (busy(s) ? 'busy' : 'idle');
   let nd = s.newAt, h = '';
   // `lv` is the call running now; it joins the run of calls before it
   const rows = (list, lv) => {

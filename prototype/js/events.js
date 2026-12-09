@@ -61,7 +61,7 @@ document.addEventListener('click', e => {
     unpaste: () => { S.paste = null; renderComposer(); $('input').focus(); },
     copydiff: () => toast('Copied the diff', 'Unified diff for every file this turn changed'),
     rewind: () => openRewind(s, +d.i), undoRewind: () => undoRewind(s),
-    rewindOk: doRewind, rewindNo: closeRewind,
+    rewindOk: doRewind, rewindFiles: () => doRewind(true), rewindNo: closeRewind,
     qedit: () => { const q = s.queue.splice(+d.i, 1)[0]; $('input').value = q.user; renderMain(true); $('input').focus(); },
     qrm: () => { s.queue.splice(+d.i, 1); renderMain(true); },
     qsend: () => { const q = s.queue.splice(+d.i, 1)[0]; if (busy(s)) { closeTurn(s); s.msgs.push({ ...q, steer: true }); s.t0 = Date.now(); } else { s.msgs.push(q); reply(s, FOLLOW, genericSteps()); } render(); },

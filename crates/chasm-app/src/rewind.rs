@@ -1,7 +1,7 @@
-//! The sheet that rewinds a session to before one of its prompts: what
-//! leaves the conversation, what restoring the files would change, and
-//! the choice to restore them, from chasmd's preview, before the user
-//! confirms.
+//! The sheet that rewinds a session to before one of its prompts, which
+//! goes back to the composer: a confirm of one sentence, with a line on
+//! the files changed since and the choice to restore them, from chasmd's
+//! preview.
 
 use chasm_model::{ActionId, ItemId, SessionId};
 use chasm_protocol::{ActResult, Action, FetchBody, FetchId, FetchReq, RewindFiles, RewindPreview};
@@ -13,22 +13,23 @@ use gpui::{
 use crate::actions::draft::describe;
 use crate::fmt::plural;
 use crate::icons::Icon;
-use crate::sheet::{
-    Look, block, button, checkbox, checking, fetch_error, line, note, sheet, title,
-};
+use crate::sheet::{Look, block, button, checking, fetch_error, line, note, sheet, title};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, SyncHub};
 
-/// Paths the sheet lists before summing up the rest.
-const PATHS_SHOWN: usize = 8;
-/// Characters of the prompt the sheet quotes.
-const QUOTED: usize = 160;
+/// Paths the files line names before counting the rest.
+const PATHS_NAMED: usize = 3;
 
-actions!(rewind, [Dismiss]);
+actions!(rewind, [Dismiss, Confirm]);
+
+const KEY_CONTEXT: &str = "RewindSheet";
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some("RewindSheet"))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", Confirm, Some(KEY_CONTEXT)),
+    ]);
 }
 
 /// What the sheet asks of the shell: either way, to close it.
@@ -53,9 +54,6 @@ pub struct Rewind {
     hub: Entity<SyncHub>,
     session: SessionId,
     to: ItemId,
-    /// The prompt's text, quoted.
-    prompt: String,
-    files: bool,
     stage: Stage,
     focus: FocusHandle,
 }
@@ -72,7 +70,6 @@ impl Rewind {
     pub fn new(
         session: SessionId,
         to: ItemId,
-        prompt: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -92,8 +89,6 @@ impl Rewind {
             hub,
             session,
             to,
-            prompt,
-            files: false,
             stage: Stage::Unavailable(String::new()),
             focus,
         };
@@ -128,7 +123,8 @@ impl Rewind {
         cx.notify();
     }
 
-    fn confirm(&mut self, cx: &mut Context<Self>) {
+    /// Rewinds, restoring the files too if `files` and they differ.
+    fn confirm(&mut self, files: bool, cx: &mut Context<Self>) {
         let Stage::Review { preview, error } = &mut self.stage else {
             return;
         };
@@ -143,7 +139,7 @@ impl Rewind {
         let action = Action::Rewind {
             session: self.session,
             to: self.to.clone(),
-            files: self.files && restorable(preview),
+            files: files && restorable(preview),
         };
         let preview = preview.clone();
         let id = self.hub.update(cx, |hub, _| hub.act(action));
@@ -187,7 +183,12 @@ impl Rewind {
                         ))
                         .into_any_element();
                 }
-                let mut c = col();
+                let mut c =
+                    col().child(div().debug_selector(|| "rewind-removed".into()).child(note(
+                        "The chat goes back to before this prompt, which returns to the \
+                         composer.",
+                        style::muted(),
+                    )));
                 if !preview.tasks.is_empty() {
                     let rows = (preview.tasks.iter())
                         .map(|t| line("•", style::muted(), t.clone(), String::new()))
@@ -199,109 +200,76 @@ impl Rewind {
                         rows,
                     ));
                 }
-                c = c.child(self.files_part(preview, cx));
-                c.when_some(error.clone(), |c, e| c.child(note(&e, style::fail())))
+                c.children(files_part(preview))
+                    .when_some(error.clone(), |c, e| c.child(note(&e, style::fail())))
                     .into_any_element()
             }
         }
     }
+}
 
-    /// Whether the files can be restored too, and what that changes.
-    fn files_part(&self, preview: &RewindPreview, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let col = div()
-            .debug_selector(|| "rewind-files".into())
-            .flex()
-            .flex_col()
-            .gap(px(8.));
-        match &preview.files {
-            RewindFiles::Unavailable { reason } => col
-                .child(note(
-                    &format!("The files can't be restored: {reason}"),
-                    style::muted(),
-                ))
-                .into_any_element(),
-            RewindFiles::Available { changed: 0, .. } => col
-                .child(note(
-                    "The files are as they were before this prompt.",
-                    style::muted(),
-                ))
-                .into_any_element(),
-            RewindFiles::Available {
-                paths,
-                changed,
-                commits_since,
-                sharing,
-            } => {
-                let mut col = col.child(
-                    checkbox("rewind-files", "Also restore files", self.files).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.files = !this.files;
-                            cx.notify();
-                        }),
+/// A line on the files changed since, which stay unless restored, and
+/// what restoring them would also touch; none if nothing changed.
+fn files_part(preview: &RewindPreview) -> Option<gpui::AnyElement> {
+    let col = div()
+        .debug_selector(|| "rewind-files".into())
+        .flex()
+        .flex_col()
+        .gap(px(4.));
+    match &preview.files {
+        RewindFiles::Available { changed: 0, .. } => None,
+        RewindFiles::Unavailable { reason } if reason.is_empty() => None,
+        RewindFiles::Unavailable { reason } => Some(
+            col.child(note(
+                &format!("Files stay as they are; they can't be restored: {reason}"),
+                style::faint(),
+            ))
+            .into_any_element(),
+        ),
+        RewindFiles::Available {
+            paths,
+            changed,
+            commits_since,
+            sharing,
+        } => {
+            let mut col = col.child(note(&changed_line(paths, *changed), style::faint()));
+            if *commits_since > 0 {
+                col = col.child(note(
+                    &format!(
+                        "Restoring leaves the {} since, and the branch, where they are.",
+                        plural(*commits_since as usize, "commit", "commits")
                     ),
-                );
-                if !self.files {
-                    return col
-                        .child(note(
-                            &format!(
-                                "{} changed since stay as they are.",
-                                plural(*changed as usize, "file", "files")
-                            ),
-                            style::faint(),
-                        ))
-                        .into_any_element();
-                }
-                let mut rows: Vec<_> = (paths.iter().take(PATHS_SHOWN))
-                    .map(|(status, path)| {
-                        let (color, what) = match status {
-                            // From now to then: an added path comes back.
-                            'A' => (style::run(), "brought back"),
-                            'D' => (style::fail(), "deleted"),
-                            _ => (style::wait(), "changed back"),
-                        };
-                        line(&status.to_string(), color, path.clone(), what.into())
-                    })
-                    .collect();
-                let rest = *changed as usize - paths.len().min(PATHS_SHOWN);
-                if rest > 0 {
-                    rows.push(line(
-                        " ",
-                        style::muted(),
-                        format!("and {rest} more"),
-                        String::new(),
-                    ));
-                }
-                col = col.child(block(
-                    Icon::Undo,
-                    format!(
-                        "{} go back to before this prompt",
-                        plural(*changed as usize, "file", "files")
+                    style::faint(),
+                ));
+            }
+            if !sharing.is_empty() {
+                col = col.child(note(
+                    &format!(
+                        "Restoring also undoes the edits of {}, in this worktree too.",
+                        sharing.join(", ")
                     ),
                     style::wait(),
-                    rows,
                 ));
-                if *commits_since > 0 {
-                    col = col.child(note(
-                        &format!(
-                            "{} made since stay, and the branch with them; only the files go back.",
-                            plural(*commits_since as usize, "commit", "commits")
-                        ),
-                        style::muted(),
-                    ));
-                }
-                if !sharing.is_empty() {
-                    col = col.child(note(
-                        &format!(
-                            "Also in this worktree: {}. Their edits go back too.",
-                            sharing.join(", ")
-                        ),
-                        style::wait(),
-                    ));
-                }
-                col.into_any_element()
             }
+            Some(col.into_any_element())
         }
     }
+}
+
+/// "N files changed since this prompt: a, b, c and 2 more."
+fn changed_line(paths: &[(char, String)], changed: u32) -> String {
+    let named: Vec<&str> = (paths.iter().take(PATHS_NAMED))
+        .map(|(_, p)| crate::paths::basename(p))
+        .collect();
+    let rest = (changed as usize).saturating_sub(named.len());
+    let list = match rest {
+        0 => named.join(", "),
+        _ => format!("{} and {rest} more", named.join(", ")),
+    };
+    format!(
+        "{} changed since this prompt: {list}.",
+        plural(changed as usize, "file", "files")
+    )
 }
 
 /// Whether the preview's files can be restored and differ.
@@ -309,52 +277,42 @@ fn restorable(preview: &RewindPreview) -> bool {
     matches!(preview.files, RewindFiles::Available { changed, .. } if changed > 0)
 }
 
-/// The start of `text` on one line, at most [`QUOTED`] characters.
-fn quoted(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(QUOTED) {
-        Some((at, _)) => format!("“{}…”", &line[..at]),
-        None => format!("“{line}”"),
-    }
-}
-
 impl Render for Rewind {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only a preview that can go ahead offers to.
         let review = match &self.stage {
-            Stage::Review { preview, .. } => Some((
-                preview.refused.is_some(),
-                preview.prompts,
-                self.files && restorable(preview),
-            )),
+            Stage::Review { preview, .. } if preview.refused.is_none() => Some(restorable(preview)),
             _ => None,
         };
         let retry = matches!(self.stage, Stage::Unavailable(_));
+        let kbd = |k: &'static str| {
+            div()
+                .ty(style::ty::MICRO)
+                .text_color(style::faint())
+                .child(k)
+        };
         let mut buttons = div().flex().gap(px(8.)).justify_end().child(
             button("rewind-cancel", "Cancel", Look::Quiet)
-                .child(
-                    div()
-                        .ty(style::ty::MICRO)
-                        .text_color(style::faint())
-                        .child("esc"),
-                )
+                .child(kbd("esc"))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(RewindEvent::Dismissed))),
         );
-        if let Some((refused, _, files)) = review {
-            let label = if files {
-                "Rewind and restore files"
+        if let Some(restorable) = review {
+            if restorable {
+                buttons = buttons.child(
+                    button("rewind-restore", "Restore files too", Look::Danger)
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm(true, cx))),
+                );
+            }
+            let label = if restorable {
+                "Rewind, keep files"
             } else {
                 "Rewind"
             };
             buttons = buttons.child(
-                button(
-                    "rewind-confirm",
-                    label,
-                    if files { Look::Danger } else { Look::Plain },
-                )
-                .when(refused, |b| b.opacity(0.45).cursor_default())
-                .when(!refused, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
-                }),
+                button("rewind-confirm", label, Look::Plain)
+                    .debug_selector(|| "rewind-confirm".into())
+                    .child(kbd("↵"))
+                    .on_click(cx.listener(|this, _, _, cx| this.confirm(false, cx))),
             );
         } else if retry {
             buttons = buttons.child(
@@ -362,29 +320,9 @@ impl Render for Rewind {
                     .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
             );
         }
-        let removed = match review {
-            Some((_, 2, _)) => "This prompt and the one after it leave the conversation, and \
-                                the agent goes on from before it. The prompt goes back to the \
-                                composer."
-                .to_owned(),
-            Some((_, n, _)) if n > 2 => format!(
-                "This prompt and the {} after it leave the conversation, and the agent \
-                 goes on from before it. The prompt goes back to the composer.",
-                plural(n as usize - 1, "prompt", "prompts")
-            ),
-            _ => "This prompt and what followed it leave the conversation, and the agent \
-                  goes on from before it. The prompt goes back to the composer."
-                .to_owned(),
-        };
-        // What a rewind does shows only for one that can go ahead.
-        let can_go = match &self.stage {
-            Stage::Review { preview, .. } => preview.refused.is_none(),
-            Stage::Rewinding(..) => true,
-            Stage::Checking(_) | Stage::Unavailable(_) => false,
-        };
         let body = self.body(cx);
         sheet(
-            "RewindSheet",
+            KEY_CONTEXT,
             &self.focus,
             window,
             div()
@@ -392,37 +330,11 @@ impl Render for Rewind {
                 .flex_col()
                 .gap(px(12.))
                 .child(title("Edit from here?", ""))
-                .child(
-                    div()
-                        .px(px(11.))
-                        .py(px(8.))
-                        .rounded(style::radius::R8)
-                        .bg(style::panel2())
-                        .border_1()
-                        .border_color(style::border())
-                        .child(note(&quoted(&self.prompt), style::text2())),
-                )
-                .when(can_go, |c| {
-                    c.child(
-                        div()
-                            .debug_selector(|| "rewind-removed".into())
-                            .child(note(&removed, style::muted())),
-                    )
-                })
                 .child(body)
-                .when(can_go, |c| {
-                    c.child(
-                        div()
-                            .debug_selector(|| "rewind-undo-note".into())
-                            .child(note(
-                                "You can undo it until you send the next prompt.",
-                                style::faint(),
-                            )),
-                    )
-                })
                 .child(buttons),
         )
         .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(RewindEvent::Dismissed)))
+        .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(false, cx)))
     }
 }
 
@@ -456,8 +368,7 @@ mod tests {
         cx.debug_bounds(selector).is_some()
     }
 
-    /// A refused rewind says only why: not what it would do to the files
-    /// or that it could be undone.
+    /// A refused rewind says only why: not what it would do.
     #[gpui::test]
     fn a_refused_rewind_says_only_why(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -468,7 +379,6 @@ mod tests {
             Rewind::new(
                 format!("{:026}", 1).parse().unwrap(),
                 ItemId::message_block(chasm_model::RunSeq(1), "m", 0),
-                "fix it".into(),
                 window,
                 cx,
             )
@@ -489,15 +399,31 @@ mod tests {
             cx,
         );
         assert!(shows(cx, "rewind-refused"));
-        for part in ["rewind-files", "rewind-removed", "rewind-undo-note"] {
+        for part in ["rewind-removed", "rewind-confirm"] {
             assert!(!shows(cx, part), "{part}");
         }
 
         review(None, &sheet, cx);
         assert!(!shows(cx, "rewind-refused"));
-        for part in ["rewind-files", "rewind-removed", "rewind-undo-note"] {
+        for part in ["rewind-removed", "rewind-confirm"] {
             assert!(shows(cx, part), "{part}");
         }
+
+        // Files that can't be restored say why, in one line.
+        sheet.update(cx, |sheet, cx| {
+            let mut p = preview(None);
+            p.files = RewindFiles::Unavailable {
+                reason: "the session's directory isn't in a git repository".into(),
+            };
+            sheet.stage = Stage::Review {
+                preview: Box::new(p),
+                error: None,
+            };
+            cx.notify();
+        });
+        frames(cx);
+        assert!(shows(cx, "rewind-files"));
+        assert!(shows(cx, "rewind-confirm"));
 
         // Nor with no preview at all.
         sheet.update(cx, |sheet, cx| {
@@ -506,6 +432,21 @@ mod tests {
         });
         frames(cx);
         assert!(!shows(cx, "rewind-removed"));
-        assert!(!shows(cx, "rewind-undo-note"));
+        assert!(!shows(cx, "rewind-confirm"));
+    }
+
+    #[test]
+    fn the_files_line_names_a_few_and_counts_the_rest() {
+        let paths = |names: &[&str]| -> Vec<(char, String)> {
+            names.iter().map(|n| ('M', format!("src/{n}"))).collect()
+        };
+        assert_eq!(
+            changed_line(&paths(&["a.rs"]), 1),
+            "1 file changed since this prompt: a.rs."
+        );
+        assert_eq!(
+            changed_line(&paths(&["a.rs", "b.rs", "c.rs", "d.rs"]), 6),
+            "6 files changed since this prompt: a.rs, b.rs, c.rs and 3 more."
+        );
     }
 }

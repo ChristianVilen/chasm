@@ -145,11 +145,10 @@ enum PendingSheet {
     RecentlyRemoved(ProjectId),
     /// Cleanup of the project's worktrees, else of every project's.
     Cleanup(Option<ProjectId>),
-    /// Rewinding `session` to before its prompt `to`, of `text`.
+    /// Rewinding `session` to before its prompt `to`.
     Rewind {
         session: SessionId,
         to: ItemId,
-        text: String,
     },
     /// Deleting a past session from History.
     DeleteHistory(Box<HistoryHit>),
@@ -1951,8 +1950,8 @@ impl Shell {
                 });
                 (view.into(), sub)
             }
-            PendingSheet::Rewind { session, to, text } => {
-                let view = cx.new(|cx| Rewind::new(session, to, text, window, cx));
+            PendingSheet::Rewind { session, to } => {
+                let view = cx.new(|cx| Rewind::new(session, to, window, cx));
                 let sub = cx.subscribe_in(&view, window, |this, _, _: &RewindEvent, _, cx| {
                     this.sheet = None;
                     this.focus_selected = true;

@@ -239,7 +239,6 @@ impl Shell {
             this.pending_sheet = Some(PendingSheet::Rewind {
                 session,
                 to: rewind.to.clone(),
-                text: rewind.text.clone(),
             });
             cx.notify();
         })
