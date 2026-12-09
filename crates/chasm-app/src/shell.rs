@@ -903,7 +903,7 @@ impl Shell {
     /// terminal under the popup, and none while the window isn't key or is
     /// off screen.
     pub(crate) fn visible_leaves(&self) -> Vec<Selection> {
-        let covered = self.sheet.is_some() || self.chooser.is_some();
+        let covered = self.hides_tabs();
         // History covers the tabs, and a popup shows over it.
         let overlay = match &self.popup {
             _ if covered => Overlay::Sheet,
@@ -1660,12 +1660,7 @@ impl Shell {
     /// the shown agent works.
     fn new_agent(&mut self, cx: &mut Context<Self>) {
         self.commit_rename(cx);
-        if !self.hub.read(cx).state().can_act()
-            || self.new_agent.is_some()
-            || self.sheet.is_some()
-            || self.popup.is_some()
-            || self.chooser.is_some()
-        {
+        if !self.hub.read(cx).state().can_act() || self.new_agent.is_some() || self.modal_open() {
             return;
         }
         let worktree = match &self.loose {
@@ -1704,11 +1699,7 @@ impl Shell {
 
     fn new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename(cx);
-        if self.sheet.is_some()
-            || self.popup.is_some()
-            || self.chooser.is_some()
-            || !self.hub.read(cx).state().can_act()
-        {
+        if self.modal_open() || !self.hub.read(cx).state().can_act() {
             return;
         }
         let in_view = self
@@ -1782,7 +1773,7 @@ impl Shell {
         let Some(pending) = self.pending_sheet.take() else {
             return;
         };
-        if self.sheet.is_some() || self.popup.is_some() || self.chooser.is_some() {
+        if self.modal_open() {
             return;
         }
         let on_event = |this: &mut Self, event: &RemoveEvent, cx: &mut Context<Self>| {
@@ -2197,16 +2188,7 @@ impl Shell {
     /// Gives focus to the selection once, when its view exists.
     fn focus_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The popup and the armed prefix keep focus until they're done.
-        if !self.focus_selected
-            || self.sheet.is_some()
-            || self.chooser.is_some()
-            || self.popup.is_some()
-            || self.renaming.is_some()
-            || self.prefix.is_armed()
-            || self.menu.is_some()
-            || self.processes.is_some()
-            || self.switcher.is_some()
-        {
+        if !self.focus_selected || self.holds_focus() {
             return;
         }
         if let Some(open) = &self.history {
@@ -2274,7 +2256,61 @@ impl Shell {
         )
     }
 
-    /// Whether an overlay covers the window and takes the pointer.
+    /// Whether a sheet, the popup or the chooser is open. Each takes the
+    /// keys and the pointer, so nothing that opens another of them, or
+    /// starts a rename, runs meanwhile.
+    fn modal_open(&self) -> bool {
+        self.sheet.is_some() || self.popup.is_some() || self.chooser.is_some()
+    }
+
+    /// Whether the keys go to an overlay's own input: [`Self::modal_open`],
+    /// or a name being edited in place. The keymap's commands don't run
+    /// then, and neither does a popup or the switcher open.
+    fn keys_taken(&self) -> bool {
+        self.modal_open() || self.renaming.is_some()
+    }
+
+    /// Whether something is drawn over the panes, so they show but don't
+    /// take input: [`Self::keys_taken`], or the profile switcher.
+    fn overlays_panes(&self) -> bool {
+        self.keys_taken() || self.switcher.is_some()
+    }
+
+    /// Whether a sheet or the chooser replaces the tabs on screen, so no
+    /// agent or terminal of theirs is in view.
+    fn hides_tabs(&self) -> bool {
+        self.sheet.is_some() || self.chooser.is_some()
+    }
+
+    /// Whether an overlay keeps the focus until it is done, so the
+    /// selection isn't given it: any overlay, the armed prefix, a menu or
+    /// the resource popover.
+    fn holds_focus(&self) -> bool {
+        self.overlays_panes()
+            || self.prefix.is_armed()
+            || self.menu.is_some()
+            || self.processes.is_some()
+    }
+
+    /// Whether the prefix can't be armed now: a sheet, the chooser, a name
+    /// being edited or a menu has the keys, or it is armed already. The
+    /// popup doesn't prevent it, as the prefix works in it.
+    fn prefix_blocked(&self) -> bool {
+        self.sheet.is_some()
+            || self.chooser.is_some()
+            || self.renaming.is_some()
+            || self.prefix.is_armed()
+            || self.menu.is_some()
+    }
+
+    /// Whether the sidebar's hover cards and the peek must stay hidden:
+    /// [`Self::covered`], or the chooser.
+    fn sidebar_covered(&self) -> bool {
+        self.covered() || self.chooser.is_some()
+    }
+
+    /// Whether an overlay covers the window and takes the pointer. The
+    /// chooser isn't counted: see [`Self::sidebar_covered`].
     fn covered(&self) -> bool {
         self.processes.is_some()
             || self.sheet.is_some()

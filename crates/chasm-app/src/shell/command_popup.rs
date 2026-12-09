@@ -96,11 +96,7 @@ impl Shell {
             }
             return;
         }
-        if self.sheet.is_some()
-            || self.chooser.is_some()
-            || self.renaming.is_some()
-            || self.history.is_some()
-        {
+        if self.keys_taken() || self.history.is_some() {
             return;
         }
         let Some(def) = self.interaction.popups.get(&call.name).cloned() else {

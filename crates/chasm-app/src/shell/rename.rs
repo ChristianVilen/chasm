@@ -89,11 +89,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.hub.read(cx).state().can_act()
-            || self.popup.is_some()
-            || self.sheet.is_some()
-            || self.chooser.is_some()
-        {
+        if !self.hub.read(cx).state().can_act() || self.modal_open() {
             return;
         }
         let name = match self.hub.read(cx).view(&self.workspace) {
@@ -183,11 +179,7 @@ impl Shell {
     /// Opens the editor that renames `session` in its pane's header,
     /// showing it first.
     pub(super) fn start_session_rename(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        if !self.hub.read(cx).state().can_act()
-            || self.popup.is_some()
-            || self.sheet.is_some()
-            || self.chooser.is_some()
-        {
+        if !self.hub.read(cx).state().can_act() || self.modal_open() {
             return;
         }
         if self.model.agent(session).is_none() {

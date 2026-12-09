@@ -279,11 +279,7 @@ impl Shell {
     /// that went or under an overlay that opened.
     pub(super) fn reconcile_resources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
-        let overlaid = self.sheet.is_some()
-            || self.chooser.is_some()
-            || self.switcher.is_some()
-            || self.popup.is_some()
-            || self.renaming.is_some();
+        let overlaid = self.overlays_panes();
         if let Some(open) = &self.processes
             && (overlaid
                 || open

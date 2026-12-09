@@ -182,12 +182,7 @@ impl Shell {
         {
             old.update(cx, |chat, cx| chat.set_mode(chat::Mode::ReadOnly, cx));
         }
-        let overlay = self.sheet.is_some()
-            || self.popup.is_some()
-            || self.chooser.is_some()
-            || self.switcher.is_some()
-            || self.renaming.is_some();
-        let mode = chat::Mode::of(true, overlay);
+        let mode = chat::Mode::of(true, self.overlays_panes());
         for (pane, binding) in &leaves {
             let slot = self.slots.entry(*pane).or_insert_with(|| Slot {
                 binding: binding.clone(),

@@ -419,7 +419,7 @@ impl Shell {
             marks,
             actions: self.actions_shown.sidebar.clone(),
             peek,
-            covered: self.covered() || self.chooser.is_some(),
+            covered: self.sidebar_covered(),
             fullscreen: self.fullscreen,
             text_size: self.text_size,
             width: self.sidebar_width,

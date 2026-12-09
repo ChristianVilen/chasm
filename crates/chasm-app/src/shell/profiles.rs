@@ -114,11 +114,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        if self.sheet.is_some()
-            || self.chooser.is_some()
-            || self.popup.is_some()
-            || self.renaming.is_some()
-        {
+        if self.keys_taken() {
             return;
         }
         let Some(active) = self
@@ -387,13 +383,7 @@ impl Shell {
             return;
         };
         let active = self.profile.clone().filter(|_| self.all.multi());
-        let busy = self.assigning.is_some()
-            || self.sheet.is_some()
-            || self.chooser.is_some()
-            || self.popup.is_some()
-            || self.renaming.is_some()
-            || self.switcher.is_some()
-            || self.switch_pending();
+        let busy = self.assigning.is_some() || self.overlays_panes() || self.switch_pending();
         let Some(active) = active.filter(|_| !busy) else {
             self.notice = Some(nothing_started(&unplaced.path));
             return cx.notify();

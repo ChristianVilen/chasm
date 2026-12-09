@@ -5,12 +5,7 @@ use super::*;
 
 impl Shell {
     pub(super) fn arm_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet.is_some()
-            || self.chooser.is_some()
-            || self.renaming.is_some()
-            || self.prefix.is_armed()
-            || self.menu.is_some()
-        {
+        if self.prefix_blocked() {
             return;
         }
         self.prefix.arm(window.focused(cx));

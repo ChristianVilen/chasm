@@ -137,11 +137,7 @@ impl Shell {
             }
             _ => {}
         }
-        if self.popup.is_some()
-            || self.sheet.is_some()
-            || self.chooser.is_some()
-            || self.renaming.is_some()
-        {
+        if self.keys_taken() {
             return;
         }
         if let Some(why) = self.blocked(cmd, cx) {
@@ -558,7 +554,7 @@ impl Shell {
 
     /// Shows History in the main area, or gives it the keys if it shows.
     pub(super) fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.popup.is_some() || self.sheet.is_some() || self.chooser.is_some() {
+        if self.modal_open() {
             return;
         }
         self.traversal = None;
