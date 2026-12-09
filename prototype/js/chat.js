@@ -64,7 +64,10 @@ const fmtDur = sec => { sec = Math.max(0, Math.round(sec)); return sec < 60 ? se
 const fmtMs = ms => ms < 60000 ? (ms / 1000).toFixed(1) + 's' : fmtDur(ms / 1000);
 const exitOf = m => m.exit !== undefined ? m.exit : /^exit (\d+)/.test(m.res || '') ? +RegExp.$1 : undefined;
 const msOf = m => m.ms || 700 + (m.arg.length * 97) % 4000;
-const failed = m => !!m.tool && (exitOf(m) || 0) !== 0;
+// a call cut short is interrupted, not failed, whatever exit code it ended with
+const failed = m => !!m.tool && !m.cancelled && (exitOf(m) || 0) !== 0;
+const stopped = m => !!m.tool && !!m.cancelled;
+const stopHtml = n => n ? `<span class="stop">· ${n} interrupted</span>` : '';
 const kTok = n => Math.round(n / 1000) + 'k';
 const cds = (a, d) => `<span class="cds"><span class="a">+${a}</span><span class="d">−${d}</span></span>`;
 // A diff as the agent's terminal shows it: one line-number column (the new file's, the old file's for removed lines),
@@ -131,13 +134,13 @@ function liveCall(s) {
   return { tool: st.tool, arg: st.arg, live: true, t0: st.t0, out: (st.out || '').split('\n').slice(0, shownLines(st)).join('\n'), stream: st.tool === 'Bash' && s.harness !== 'claude' };
 }
 const runHtml = (key, ms, keys) => {
-  const open = S.open[key], bad = ms.filter(failed).length, cur = ms.find(m => m.live);
+  const open = S.open[key], bad = ms.filter(failed).length, cut = ms.filter(stopped).length, cur = ms.find(m => m.live);
   // while one of its calls runs, the folded run names it, its time, and its last printed line
   if (cur) {
-    const done = ms.length - 1 - bad, last = cur.stream ? printed(cur.out).slice(-1) : [];
-    return `<div class="run"><div class="rh" data-copen="${key}"><span class="st running"></span><span class="txt">${(VERB[cur.tool] || ['Working'])[0]} <code>${esc(cur.arg)}</code></span><span class="on">${ticking(cur.t0, '', '')}</span>${done ? `<span class="n">· ${done} done</span>` : ''}${bad ? `<span class="bad">· ${bad} failed</span>` : ''}</div>${last.length && !open ? `<div class="rtail">${esc(last[0])}</div>` : ''}${open ? `<div class="rb">${ms.map((m, k) => toolHtml(m, keys[k])).join('')}</div>` : ''}</div>`;
+    const done = ms.length - 1 - bad - cut, last = cur.stream ? printed(cur.out).slice(-1) : [];
+    return `<div class="run"><div class="rh" data-copen="${key}"><span class="st running"></span><span class="txt">${(VERB[cur.tool] || ['Working'])[0]} <code>${esc(cur.arg)}</code></span><span class="on">${ticking(cur.t0, '', '')}</span>${done ? `<span class="n">· ${done} done</span>` : ''}${bad ? `<span class="bad">· ${bad} failed</span>` : ''}${stopHtml(cut)}</div>${last.length && !open ? `<div class="rtail">${esc(last[0])}</div>` : ''}${open ? `<div class="rb">${ms.map((m, k) => toolHtml(m, keys[k])).join('')}</div>` : ''}</div>`;
   }
-  return `<div class="run"><div class="rh" data-copen="${key}">${mi(MI.chev, 11, open ? 'o' : '')}<span class="txt">${runSentence(ms)}</span>${bad ? `<span class="bad">· ${bad} failed</span>` : ''}</div>${open ? `<div class="rb">${ms.map((m, k) => toolHtml(m, keys[k])).join('')}</div>` : ''}</div>`;
+  return `<div class="run"><div class="rh" data-copen="${key}">${mi(MI.chev, 11, open ? 'o' : '')}<span class="txt">${runSentence(ms)}</span>${bad ? `<span class="bad">· ${bad} failed</span>` : ''}${stopHtml(cut)}</div>${open ? `<div class="rb">${ms.map((m, k) => toolHtml(m, keys[k])).join('')}</div>` : ''}</div>`;
 };
 // pending items render as "pend": "todo" is the list container's class
 const stc = st => st === 'todo' ? 'pend' : st;
@@ -218,14 +221,14 @@ function msgHtml(s, m, i, canRewind) {
 const turnsOf = s => { const t = []; s.msgs.forEach((m, i) => { if (m.user !== undefined || m.compact || !t.length || s.msgs[i - 1].compact) t.push([]); t[t.length - 1].push(i); }); return t; };
 const stepCount = ms => ms.filter(m => m.tool || m.think || m.todo).length;
 function foldHtml(s, ti, ms, open) {
-  const n = stepCount(ms), bad = ms.filter(failed).length, stopped = ms.some(m => m.note === 'Stopped' || m.note === 'Force stopped');
+  const n = stepCount(ms), bad = ms.filter(failed).length, cut = ms.filter(stopped).length, halted = ms.some(m => m.note === 'Stopped' || m.note === 'Force stopped');
   const u = ms[0].user !== undefined ? ms[0] : null, secs = (u && u.secs) || 14 + n * 11;
-  return `<div class="tfold" data-copen="fold:${s.id}:${ti}">${mi(MI.chev, 11, open ? 'o' : '')}<span>${stopped ? 'Stopped after' : 'Worked for'} ${fmtDur(secs)}</span><span class="n">· ${n} step${n === 1 ? '' : 's'}</span>${bad ? `<span class="bad">· ${bad} failed</span>` : ''}</div>`;
+  return `<div class="tfold" data-copen="fold:${s.id}:${ti}">${mi(MI.chev, 11, open ? 'o' : '')}<span>${halted ? 'Stopped after' : 'Worked for'} ${fmtDur(secs)}</span><span class="n">· ${n} step${n === 1 ? '' : 's'}</span>${bad ? `<span class="bad">· ${bad} failed</span>` : ''}${stopHtml(cut)}</div>`;
 }
 // every file a finished turn edited, with its combined diff
 function filesHtml(s, ti, ms) {
   const by = new Map();
-  for (const m of ms) if ((m.tool === 'Edit' || m.tool === 'Write') && !failed(m)) { const f = by.get(m.arg) || { a: 0, d: 0, outs: [] }; f.a += +((m.res || '').match(/\+(\d+)/) || [0, 0])[1]; f.d += +((m.res || '').match(/−(\d+)/) || [0, 0])[1]; f.outs.push(m.out || ''); by.set(m.arg, f); }
+  for (const m of ms) if ((m.tool === 'Edit' || m.tool === 'Write') && !failed(m) && !stopped(m)) { const f = by.get(m.arg) || { a: 0, d: 0, outs: [] }; f.a += +((m.res || '').match(/\+(\d+)/) || [0, 0])[1]; f.d += +((m.res || '').match(/−(\d+)/) || [0, 0])[1]; f.outs.push(m.out || ''); by.set(m.arg, f); }
   if (!by.size) return '';
   let A = 0, D = 0; by.forEach(f => { A += f.a; D += f.d; });
   return `<div class="cf"><div class="cfh"><span>${by.size} changed file${by.size === 1 ? '' : 's'}</span>${cds(A, D)}<span class="sp"></span><button data-act="copydiff">Copy diff</button></div>${[...by].map(([p, f], k) => { const key = `file:${s.id}:${ti}:${k}`, j = p.lastIndexOf('/'); return `<div class="cfr" data-copen="${key}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span class="b">${esc(p.slice(j + 1))}</span><span class="p">${esc(p.slice(0, j + 1))}</span>${cds(f.a, f.d)}</div>${S.open[key] ? `<pre class="mono">${f.outs.map(o => dlines(o, p)).join('')}</pre>` : ''}`; }).join('')}</div>`;

@@ -212,6 +212,7 @@
 .tfold .mi, .run .rh .mi, .thought .h .mi, .todo .th .mi { width: 12px; height: 12px; color: var(--faint); }
 .tfold .n { color: var(--faint); }
 .tfold .bad, .run .bad { color: var(--fail); flex: none; }
+.tfold .stop, .run .stop { color: var(--wait); flex: none; }
 .run .txt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run .rb { display: flex; flex-direction: column; gap: 14px; margin: 6px 0 2px 7px; padding-left: 14px; border-left: 1px solid var(--border); }
 .thought .b { color: var(--faint); font-size: 12.5px; line-height: 1.55; padding: 2px 0 0 22px; }

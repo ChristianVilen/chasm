@@ -1413,13 +1413,20 @@ impl ChatView {
             name,
             input,
             result,
-            ..
+            live_tail,
+            ended_ms,
         } = &item.body
         else {
             return div().into_any_element();
         };
-        let open = self.model.is_open(key);
         let state = tool_state(item.status, result.as_ref());
+        // A finished command that printed nothing has nothing to open.
+        let still = *tool == ToolKind::Bash
+            && state == ToolState::Done
+            && result
+                .as_ref()
+                .is_some_and(|r| r.full.is_none() && r.preview.trim().is_empty());
+        let open = self.model.is_open(key) && !still;
         let edit = Edit {
             id: &item.id,
             rev: row.rev,
@@ -1432,10 +1439,28 @@ impl ChatView {
             ToolKind::Edit | ToolKind::Write => self.diffs.counts(&edit),
             _ => None,
         };
+        // Status reads in gray; only the slot's icon is coloured.
+        let took = |what: String| match ended_ms {
+            Some(end) => format!("{what}{DOT}{}", whole_secs(*end - item.at_ms)),
+            None => what,
+        };
         let annotation = match state {
-            ToolState::Failed => text("failed".to_owned(), style::fail()),
-            ToolState::Interrupted => text("interrupted".to_owned(), style::wait()),
-            ToolState::Running => text("running…".to_owned(), style::run()),
+            ToolState::Running => ticking(
+                ElementId::Name(format!("tool-time-{}", item.id).into()),
+                item.at_ms,
+                |ms| match ms {
+                    ..2000 => "Running".to_owned(),
+                    _ => format!("Running{DOT}{}", whole_secs(ms)),
+                },
+            ),
+            ToolState::Interrupted => text(took("Interrupted".to_owned()), style::faint()),
+            ToolState::Failed => {
+                let what = match result.as_ref().and_then(|r| r.exit_code) {
+                    Some(code) if code != 0 => format!("Exit {code}"),
+                    _ => "Failed".to_owned(),
+                };
+                text(took(what), style::faint())
+            }
             // An edit shows what it changed: "+3 −1", or "+3".
             ToolState::Done if let Some((added, removed)) = diffed => div()
                 .flex()
@@ -1444,14 +1469,39 @@ impl ChatView {
                 .when(removed > 0, |d| {
                     d.child(text(format!("−{removed}"), style::fail()))
                 }),
+            ToolState::Done if still => text(took("No output".to_owned()), style::faint()),
             ToolState::Done => {
-                let n = result.as_ref().map_or(0, |r| r.preview.lines().count());
-                text(
-                    format!("{n} line{}", if n == 1 { "" } else { "s" }),
-                    style::faint(),
-                )
+                let n = result.as_ref().map_or(0, |r| printed(&r.preview).count());
+                let lines = format!("{n} line{}", if n == 1 { "" } else { "s" });
+                // A command says how long it took.
+                let lines = if *tool == ToolKind::Bash {
+                    took(lines)
+                } else {
+                    lines
+                };
+                text(lines, style::faint())
             }
         };
+        let slot = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(style::icon::I12)
+            .children(match state {
+                ToolState::Running => Some(ui::spinner(style::icon::I10, style::run())),
+                ToolState::Failed => Some(
+                    icon(Icon::X, style::icon::I11)
+                        .text_color(style::fail())
+                        .into_any_element(),
+                ),
+                ToolState::Interrupted => Some(
+                    icon(Icon::Square, style::icon::I12)
+                        .text_color(style::wait())
+                        .into_any_element(),
+                ),
+                ToolState::Done => None,
+            });
         // A command copies as it was run, lines and all.
         let command = (*tool == ToolKind::Bash)
             .then(|| input.get("command").and_then(|c| c.as_str()))
@@ -1476,11 +1526,20 @@ impl ChatView {
             .gap_2()
             .h(style::height::H28)
             .px(style::space::S10)
-            .cursor_pointer()
-            .hover(|s| s.bg(style::panel()))
+            .when(!still, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(style::panel()))
+                    .on_click(cx.listener(toggle(key)))
+            })
             .when(open, |d| d.bg(style::panel()))
-            .on_click(cx.listener(toggle(key)))
-            .child(ui::chevron(open, style::icon::I12))
+            // A row that doesn't open keeps the chevron's width, so its
+            // command lines up with the rows around it.
+            .child(if still {
+                div().flex_none().size(style::icon::I12).into_any_element()
+            } else {
+                ui::chevron(open, style::icon::I12).into_any_element()
+            })
+            .child(slot)
             .child(tool_name(name))
             .child(if open {
                 selectable_tool_summary(*tool, input, self.select_at(ix, 0))
@@ -1498,12 +1557,20 @@ impl ChatView {
             .overflow_hidden()
             .child(header);
         if open {
-            card = card.children(self.tool_details(key, &edit, state, ix, cx));
+            let live = live_tail.as_deref().filter(|_| state == ToolState::Running);
+            card = card.children(self.tool_details(key, &edit, state, live, ix, cx));
+        } else if state == ToolState::Running
+            && let Some(tail) = live_tail.as_deref().map(|t| last_printed(t, 2))
+            && !tail.is_empty()
+        {
+            card = card.child(live_tail_well(tail));
         }
         card.into_any_element()
     }
 
     /// Several tool calls as one sentence; open, the calls follow as rows.
+    /// While any runs, the header names it instead, with how long it has
+    /// run and how many are done, and its last line shows below.
     fn run(
         &mut self,
         key: &RowKey,
@@ -1518,15 +1585,16 @@ impl ChatView {
                 _ => ToolState::Done,
             })
             .collect();
-        let failed = states.iter().filter(|s| **s == ToolState::Failed).count();
-        let interrupted = states
+        let count = |state| states.iter().filter(|s| **s == state).count();
+        let (failed, interrupted) = (count(ToolState::Failed), count(ToolState::Interrupted));
+        let running: Vec<&Item> = members
             .iter()
-            .filter(|s| **s == ToolState::Interrupted)
-            .count();
-        let running = states.contains(&ToolState::Running);
-        fold_header(open, cx.listener(toggle(key)))
-            .child(ellipsis(run_sentence(members)))
-            .children((failed > 0).then(|| {
+            .zip(&states)
+            .filter(|(_, s)| **s == ToolState::Running)
+            .map(|(m, _)| &m.item)
+            .collect();
+        let counts = |row: Stateful<Div>| {
+            row.children((failed > 0).then(|| {
                 div()
                     .flex_none()
                     .text_color(style::fail())
@@ -1538,14 +1606,225 @@ impl ChatView {
                     .text_color(style::wait())
                     .child(format!("· {interrupted} interrupted"))
             }))
-            .children(running.then(|| {
+        };
+        let Some(first) = running.first() else {
+            return counts(
+                fold_header(open, cx.listener(toggle(key))).child(ellipsis(run_sentence(members))),
+            )
+            .into_any_element();
+        };
+        let done = count(ToolState::Done);
+        let since_ms = running.iter().map(|i| i.at_ms).min().unwrap_or(first.at_ms);
+        let what = match running.as_slice() {
+            [one] => {
+                let ItemBody::ToolCall { tool, input, .. } = &one.body else {
+                    unreachable!("a run holds tool calls");
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S5)
+                    .min_w_0()
+                    .child(div().flex_none().child(tool_verb(*tool)))
+                    .child(
+                        ellipsis(tool_arg(*tool, input))
+                            .ty(style::ty::CAPTION.mono())
+                            .text_color(style::soft()),
+                    )
+            }
+            many => {
+                let commands = many.iter().all(|i| {
+                    matches!(
+                        i.body,
+                        ItemBody::ToolCall {
+                            tool: ToolKind::Bash,
+                            ..
+                        }
+                    )
+                });
+                let what = if commands { "commands" } else { "tools" };
+                div()
+                    .min_w_0()
+                    .child(format!("Running {} {what}", many.len()))
+            }
+        };
+        // The time shows from two seconds, taking no room before.
+        let time = div().flex_none().text_color(style::run()).with_animation(
+            ElementId::Name(format!("run-time-{}", first.id).into()),
+            gpui::Animation::new(std::time::Duration::from_secs(1))
+                .repeat()
+                .with_max_fps(1.),
+            move |el, _| match crate::sidebar::now_ms() - since_ms {
+                ms @ 2000.. => el.ml(style::space::S8).child(whole_secs(ms)),
+                _ => el,
+            },
+        );
+        let spinner = ui::spinner(style::icon::I11, style::run());
+        let header = foldable(fold_row(spinner), cx.listener(toggle(key)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .child(what)
+                    .child(time),
+            )
+            .children((done > 0).then(|| {
                 div()
                     .flex_none()
-                    .text_color(style::run())
-                    .child("· running")
-            }))
+                    .text_color(style::faint())
+                    .child(format!("· {done} done"))
+            }));
+        // One line under the header: what the call printed last, or the
+        // commands when several run.
+        let lines: Vec<String> = match running.as_slice() {
+            [one] => match &one.body {
+                ItemBody::ToolCall {
+                    live_tail: Some(tail),
+                    ..
+                } => last_printed(tail, 1),
+                _ => Vec::new(),
+            },
+            many => many
+                .iter()
+                .filter_map(|i| match &i.body {
+                    ItemBody::ToolCall {
+                        tool: ToolKind::Bash,
+                        input,
+                        ..
+                    } => Some(format!("$ {}", tool_arg(ToolKind::Bash, input))),
+                    ItemBody::ToolCall { tool, input, .. } => {
+                        Some(format!("{} {}", tool_verb(*tool), tool_arg(*tool, input)))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(counts(header))
+            .when(!open && !lines.is_empty(), |d| {
+                d.child(
+                    div()
+                        .my(style::space::S2)
+                        .ml(style::r(7.))
+                        .pl(style::r(14.))
+                        .border_l_1()
+                        .border_color(style::border())
+                        .ty(style::ty::CAPTION.code())
+                        .text_color(style::muted())
+                        .children(lines.into_iter().map(ellipsis)),
+                )
+            })
             .into_any_element()
     }
+}
+
+/// What separates a call's status from its time.
+const DOT: &str = " · ";
+
+/// `ms` in whole seconds, as `9s` or `3m 05s`; under half a second, `<1s`.
+fn whole_secs(ms: i64) -> String {
+    match (ms.max(0) + 500) / 1000 {
+        0 => "<1s".to_owned(),
+        secs => super::dock::duration(secs),
+    }
+}
+
+/// `label` of the time since `since_ms`, gray, kept current each second.
+fn ticking(id: ElementId, since_ms: i64, label: impl Fn(i64) -> String + 'static) -> Div {
+    div().child(
+        div().flex_none().text_color(style::faint()).with_animation(
+            id,
+            gpui::Animation::new(std::time::Duration::from_secs(1))
+                .repeat()
+                .with_max_fps(1.),
+            move |el, _| el.child(label(crate::sidebar::now_ms() - since_ms)),
+        ),
+    )
+}
+
+/// What a running call of `tool` is doing, as a folded run names it.
+fn tool_verb(tool: ToolKind) -> &'static str {
+    match tool {
+        ToolKind::Bash => "Running",
+        ToolKind::Read => "Reading",
+        ToolKind::Edit => "Editing",
+        ToolKind::Write => "Writing",
+        ToolKind::Glob | ToolKind::Grep | ToolKind::WebSearch => "Searching",
+        ToolKind::WebFetch => "Fetching",
+        ToolKind::Mcp | ToolKind::Other => "Working on",
+    }
+}
+
+/// The lines of `output` that print something, as a terminal shows them:
+/// each line's last text written after a carriage return, without escape
+/// sequences, trimmed.
+fn printed(output: &str) -> impl Iterator<Item = String> + '_ {
+    output.lines().filter_map(|line| {
+        line.rsplit('\r')
+            .map(|part| strip_escapes(part).trim().to_owned())
+            .find(|part| !part.is_empty())
+    })
+}
+
+/// The last `n` lines `output` printed.
+fn last_printed(output: &str, n: usize) -> Vec<String> {
+    let lines: Vec<String> = printed(output).collect();
+    lines[lines.len().saturating_sub(n)..].to_vec()
+}
+
+/// `line` without ANSI escape sequences.
+fn strip_escapes(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            // A control sequence runs to its final byte, `@` to `~`.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // An operating system command (a link, a title) runs to BEL or
+            // to ESC `\`.
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\u{7}' || (c == '\u{1b}' && chars.next() == Some('\\')) {
+                        break;
+                    }
+                }
+            }
+            // Any other escape is two characters.
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A running call's last two lines (`.ttail`), in a well two lines high
+/// however many it has, so it doesn't grow line by line.
+fn live_tail_well(lines: Vec<String>) -> Div {
+    let line = style::ty::CAPTION.code().line;
+    div()
+        .flex()
+        .flex_col()
+        .h(gpui::Rems(line.0 * 2. + style::r(9.).0))
+        .pt(style::space::S4)
+        .px(style::space::S10)
+        .border_t_1()
+        .border_color(style::border())
+        .bg(style::well())
+        .ty(style::ty::CAPTION.code())
+        .text_color(style::muted())
+        .children(lines.into_iter().map(ellipsis))
 }
 
 /// A tool call's name, as its header shows it.
@@ -2084,6 +2363,7 @@ impl ChatView {
         key: &RowKey,
         edit: &Edit,
         state: ToolState,
+        live: Option<&str>,
         ix: usize,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -2159,9 +2439,13 @@ impl ChatView {
             _ => None,
         };
         let partial = partial && whole.is_none();
+        // A running call shows what it has printed so far.
         let text = whole.unwrap_or_else(|| {
             result
-                .map_or("", |r| r.preview.trim_end_matches('\n'))
+                .map(|r| r.preview.as_str())
+                .or(live)
+                .unwrap_or_default()
+                .trim_end_matches('\n')
                 .to_owned()
         });
         let note = |text: &'static str, color| {
@@ -2184,7 +2468,11 @@ impl ChatView {
                 let output = self.capped(key, Well::Output, output, !partial, cx);
                 // Copies all of it, read first where the well shows a part.
                 let (id, full) = (edit.id.clone(), full.cloned());
-                let preview = result.map_or_else(String::new, |r| r.preview.clone());
+                let preview = result
+                    .map(|r| r.preview.as_str())
+                    .or(live)
+                    .unwrap_or_default()
+                    .to_owned();
                 let copy = self.copy_button(
                     "copy-output",
                     "tool-output",
@@ -3116,6 +3404,28 @@ mod tests {
     use chasm_protocol::{ItemRev, TimelinePos};
 
     use super::*;
+
+    #[test]
+    fn a_tail_shows_the_last_lines_a_terminal_would() {
+        let out =
+            "  Compiling a\n\n\u{1b}[1;32m   Compiling\u{1b}[0m b\nprogress 10%\rprogress 90%\r\n";
+        assert_eq!(last_printed(out, 2), ["Compiling b", "progress 90%"]);
+        assert_eq!(last_printed(out, 1), ["progress 90%"]);
+        assert_eq!(printed(out).count(), 3);
+        // A progress bar mid-redraw shows its last state.
+        assert_eq!(last_printed("10%\r50%\r", 1), ["50%"]);
+        let link = "\u{1b}]8;;file:///a.rs\u{7}a.rs\u{1b}]8;;\u{1b}\\ \u{1b}[?25lok";
+        assert_eq!(last_printed(link, 1), ["a.rs ok"]);
+        assert!(last_printed("\n  \n", 2).is_empty());
+    }
+
+    #[test]
+    fn durations_round_to_whole_seconds() {
+        assert_eq!(whole_secs(499), "<1s");
+        assert_eq!(whole_secs(500), "1s");
+        assert_eq!(whole_secs(9_500), "10s");
+        assert_eq!(whole_secs(-5), "<1s");
+    }
 
     #[test]
     fn always_allow_names_what_it_granted() {
