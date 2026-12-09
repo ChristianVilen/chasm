@@ -10,7 +10,9 @@ use chasm_protocol::{
     ActResult, Action, ClientKind, FetchBody, FetchError, FetchId, FetchReq, Repo, Topic,
     WorktreeRef,
 };
-use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task};
+use gpui::{
+    App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task, WeakEntity,
+};
 
 use super::leases::Leases;
 use super::state::{AttentionEdge, Budget, SyncState};
@@ -19,8 +21,20 @@ use super::state::{AttentionEdge, Budget, SyncState};
 /// When it is full the thread waits, and so in turn does the socket.
 const PUMP_CAPACITY: usize = 256;
 
+/// What to do with one action's result.
+type AckReply = Box<dyn FnOnce(ActResult, &mut App)>;
+
+/// What to do with one fetch's result.
+type FetchReply = Box<dyn FnOnce(Result<FetchBody, FetchError>, &mut App)>;
+
 pub struct SyncHub {
     client: Client,
+    /// The replies owed to whoever asked for an action's own result, which
+    /// run once it is emitted as [`Acked`].
+    ack_replies: HashMap<ActionId, AckReply>,
+    /// The same for fetches, run once the result is emitted as
+    /// [`Fetched`].
+    fetch_replies: HashMap<FetchId, FetchReply>,
     state: SyncState,
     leases: Leases,
     /// The cell of every live or lingering subscription.
@@ -182,6 +196,8 @@ impl SyncHub {
         });
         Self {
             client,
+            ack_replies: HashMap::new(),
+            fetch_replies: HashMap::new(),
             state: SyncState::default(),
             leases: Leases::default(),
             cells: HashMap::new(),
@@ -253,7 +269,17 @@ impl SyncHub {
             cx.notify();
         }
         for (id, result) in changes.acks {
-            cx.emit(Acked { id, result });
+            let reply = self.ack_replies.remove(&id);
+            cx.emit(Acked {
+                id,
+                result: result.clone(),
+            });
+            // Deferred, not called here: the reply may read the hub, which
+            // this update holds. The effect queue is in order, so it runs
+            // right after the subscribers of the emit before it.
+            if let Some(reply) = reply {
+                cx.defer(move |cx| reply(result, cx));
+            }
         }
         for (req, body) in changes.fetches {
             self.fetched(req, body, cx);
@@ -274,7 +300,15 @@ impl SyncHub {
         if let Ok(FetchBody::Repos { repos }) = &body {
             self.repos = Some(repos.clone());
         }
-        cx.emit(Fetched { req, body });
+        let reply = self.fetch_replies.remove(&req);
+        cx.emit(Fetched {
+            req,
+            body: body.clone(),
+        });
+        // Deferred like an action's reply, and for the same reason.
+        if let Some(reply) = reply {
+            cx.defer(move |cx| reply(body, cx));
+        }
     }
 
     /// A fetch's result as if chasmd sent it.
@@ -407,6 +441,57 @@ impl SyncHub {
         self.client.act(action)
     }
 
+    /// [`Self::act`], and `reply` is called with the result, on `view`,
+    /// right after [`Acked`] is emitted for it: after the state the
+    /// result belongs to is in, and after the subscribers of the emit
+    /// have seen it. The reply is dropped unrun if `view` is gone by
+    /// then. The result is also emitted as [`Acked`] as for any action.
+    pub fn act_then<V: 'static>(
+        &mut self,
+        action: Action,
+        view: WeakEntity<V>,
+        reply: impl FnOnce(&mut V, ActionId, ActResult, &mut Context<V>) + 'static,
+    ) -> ActionId {
+        let id = self.act(action);
+        self.on_acked(id, view, reply);
+        id
+    }
+
+    /// Calls `reply` as [`Self::act_then`] does for the action `id`, one
+    /// already sent. Nothing is called if its result was emitted already.
+    pub fn on_acked<V: 'static>(
+        &mut self,
+        id: ActionId,
+        view: WeakEntity<V>,
+        reply: impl FnOnce(&mut V, ActionId, ActResult, &mut Context<V>) + 'static,
+    ) {
+        self.ack_replies.insert(
+            id,
+            Box::new(move |result, cx| {
+                view.update(cx, |view, cx| reply(view, id, result, cx)).ok();
+            }),
+        );
+    }
+
+    /// [`Self::fetch`], and `reply` is called with the result, on `view`,
+    /// right after [`Fetched`] is emitted for it, as [`Self::act_then`]
+    /// does for an action.
+    pub fn fetch_then<V: 'static>(
+        &mut self,
+        what: FetchReq,
+        view: WeakEntity<V>,
+        reply: impl FnOnce(&mut V, FetchId, Result<FetchBody, FetchError>, &mut Context<V>) + 'static,
+    ) -> FetchId {
+        let id = self.fetch(what);
+        self.fetch_replies.insert(
+            id,
+            Box::new(move |body, cx| {
+                view.update(cx, |view, cx| reply(view, id, body, cx)).ok();
+            }),
+        );
+        id
+    }
+
     /// Sends a one-shot read; its result is emitted as [`Fetched`] under
     /// the returned ID, an error at once while not connected and when the
     /// connection drops before it arrives.
@@ -460,5 +545,134 @@ impl SyncHub {
     /// [`Self::act`] under a chosen ID.
     pub fn act_with_id(&mut self, id: ActionId, action: Action) {
         self.client.act_with_id(id, action);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    /// What a view saw, in order.
+    #[derive(Default)]
+    struct Seen(Vec<String>);
+
+    fn setup(cx: &mut TestAppContext) -> (Entity<SyncHub>, Entity<Seen>) {
+        let hub = cx.update(SyncHub::init_offline);
+        (hub, cx.new(|_| Seen::default()))
+    }
+
+    fn done() -> ActResult {
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        }
+    }
+
+    fn ack(id: ActionId, cx: &mut TestAppContext, hub: &Entity<SyncHub>) {
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![Event::Ack {
+                    action_id: id,
+                    result: done(),
+                }],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+    }
+
+    fn action() -> Action {
+        Action::SetUiState {
+            ui_state: "{}".into(),
+            profile: None,
+        }
+    }
+
+    #[gpui::test]
+    fn an_action_hears_its_own_result_only(cx: &mut TestAppContext) {
+        let (hub, seen) = setup(cx);
+        let (mine, other) = hub.update(cx, |hub, _| {
+            let mine = hub.act_then(
+                action(),
+                seen.downgrade(),
+                |seen: &mut Seen, id, result, _| seen.0.push(format!("{id:?} {result:?}")),
+            );
+            (mine, hub.act(action()))
+        });
+        ack(other, cx, &hub);
+        seen.read_with(cx, |seen, _| assert!(seen.0.is_empty()));
+        ack(mine, cx, &hub);
+        seen.read_with(cx, |seen, _| {
+            assert_eq!(seen.0, [format!("{mine:?} {:?}", done())])
+        });
+        // Once only.
+        ack(mine, cx, &hub);
+        seen.read_with(cx, |seen, _| assert_eq!(seen.0.len(), 1));
+    }
+
+    #[gpui::test]
+    fn the_reply_runs_after_the_broadcast_and_can_read_the_hub(cx: &mut TestAppContext) {
+        let (hub, seen) = setup(cx);
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let heard = order.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&hub, move |_, _: &Acked, _| {
+                heard.borrow_mut().push("broadcast")
+            })
+        });
+        let (replies, reading) = (order.clone(), hub.clone());
+        let id = hub.update(cx, |hub, _| {
+            hub.act_then(action(), seen.downgrade(), move |_: &mut Seen, _, _, cx| {
+                // Would panic if the reply ran inside the hub's own update.
+                let _ = reading.read(cx).state();
+                replies.borrow_mut().push("reply")
+            })
+        });
+        ack(id, cx, &hub);
+        assert_eq!(*order.borrow(), ["broadcast", "reply"]);
+    }
+
+    #[gpui::test]
+    fn a_dropped_view_drops_the_reply(cx: &mut TestAppContext) {
+        let (hub, seen) = setup(cx);
+        let ran = Rc::new(RefCell::new(false));
+        let flag = ran.clone();
+        let id = hub.update(cx, |hub, _| {
+            hub.act_then(action(), seen.downgrade(), move |_: &mut Seen, _, _, _| {
+                *flag.borrow_mut() = true
+            })
+        });
+        drop(seen);
+        cx.run_until_parked();
+        ack(id, cx, &hub);
+        assert!(!*ran.borrow());
+    }
+
+    #[gpui::test]
+    fn a_fetch_hears_its_own_result(cx: &mut TestAppContext) {
+        let (hub, seen) = setup(cx);
+        let (req, other) = hub.update(cx, |hub, _| {
+            let req = hub.fetch_then(
+                FetchReq::Repos {},
+                seen.downgrade(),
+                |seen: &mut Seen, _, body, _| seen.0.push(format!("{body:?}")),
+            );
+            (req, hub.fetch(FetchReq::Repos {}))
+        });
+        hub.update(cx, |hub, cx| {
+            hub.answer(other, Err(FetchError::NotFound {}), cx)
+        });
+        cx.run_until_parked();
+        seen.read_with(cx, |seen, _| assert!(seen.0.is_empty()));
+        hub.update(cx, |hub, cx| {
+            hub.answer(req, Err(FetchError::NotFound {}), cx)
+        });
+        cx.run_until_parked();
+        seen.read_with(cx, |seen, _| assert_eq!(seen.0.len(), 1));
     }
 }

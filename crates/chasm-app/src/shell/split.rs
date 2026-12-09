@@ -765,21 +765,25 @@ impl Shell {
             expected_run: run,
             fallback_to_worktree: fallback,
         };
-        let action = self.hub.update(cx, |hub, _| hub.act(action));
+        let action = self.act_then(action, cx, Self::reopened);
         self.reopening.insert(action, (id, run));
         self.notice = None;
         cx.notify();
     }
 
-    /// Takes a `ReopenTerminal`'s result; false if it isn't one.
-    pub(super) fn reopened(
+    /// chasmd answered the `ReopenTerminal` `action`.
+    fn reopened(
         &mut self,
         action: ActionId,
-        reason: Option<&Rejection>,
+        result: chasm_protocol::ActResult,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let Some((id, run)) = self.reopening.remove(&action) else {
-            return false;
+            return;
+        };
+        let reason = match &result {
+            chasm_protocol::ActResult::Rejected { reason } => Some(reason),
+            chasm_protocol::ActResult::Done { .. } => None,
         };
         match reason {
             None => {
@@ -808,7 +812,6 @@ impl Shell {
             }
         }
         cx.notify();
-        true
     }
 
     fn agent_pane(

@@ -74,7 +74,7 @@ use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::status_bar::{self, StatusBar};
 use crate::style;
 use crate::style::Typed as _;
-use crate::sync::{Acked, AttentionEdge, AttentionEdges, Fetched, Lease, SyncHub};
+use crate::sync::{Acked, AttentionEdge, AttentionEdges, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TextSize};
 use crate::titlebar;
@@ -452,10 +452,6 @@ impl Shell {
         let hub = SyncHub::global(cx);
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
-        })
-        .detach();
-        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.debug_info_fetched(fetched, cx)
         })
         .detach();
         cx.subscribe(&hub, |this: &mut Self, _, edges: &AttentionEdges, cx| {
@@ -1558,7 +1554,37 @@ impl Shell {
             ui_state: blob,
             profile,
         };
-        self.ui_sent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        self.ui_sent = Some(self.act_then(action, cx, Self::ui_state_saved));
+    }
+
+    /// chasmd answered the `SetUiState` `id`, unless another was sent since.
+    fn ui_state_saved(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
+        if self.ui_sent != Some(id) {
+            return;
+        }
+        self.ui_sent = None;
+        if let ActResult::Rejected { reason } = &result {
+            self.notice = Some(format!(
+                "Couldn't keep the folds and text size: {}",
+                describe(reason)
+            ));
+            cx.notify();
+        }
+        // What changed meanwhile.
+        self.save_ui_state(cx);
+    }
+
+    /// [`SyncHub::act_then`] for this window: `reply` is dropped if the
+    /// window is gone when the result arrives.
+    pub(super) fn act_then(
+        &mut self,
+        action: Action,
+        cx: &mut Context<Self>,
+        reply: impl FnOnce(&mut Self, ActionId, ActResult, &mut Context<Self>) + 'static,
+    ) -> ActionId {
+        let this = cx.weak_entity();
+        self.hub
+            .update(cx, |hub, _| hub.act_then(action, this, reply))
     }
 
     /// A quiet worktree's line: selects it, with a shell in a new tab
@@ -1612,7 +1638,7 @@ impl Shell {
         self.notice = None;
         chat.update(cx, |chat, cx| chat.set_forking(Some(at.clone()), cx));
         let action = Action::ForkSession { session, at };
-        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        let id = self.act_then(action, cx, Self::forked);
         self.forking = Some((id, chat.downgrade()));
         cx.notify();
     }
@@ -1625,7 +1651,7 @@ impl Shell {
         }
         self.notice = None;
         let action = Action::HandOver { session, to };
-        self.handing_over = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        self.handing_over = Some(self.act_then(action, cx, Self::handed_over));
         cx.notify();
     }
 
@@ -1719,7 +1745,7 @@ impl Shell {
             match event {
                 SheetEvent::Created(session) => this.show(Selection::Agent(*session), cx),
                 SheetEvent::OpenWorktree(worktree) => this.select_worktree(worktree.clone(), cx),
-                SheetEvent::DismissedCreating(id) => this.creating = Some(*id),
+                SheetEvent::DismissedCreating(id) => this.track_creating(*id, cx),
                 SheetEvent::Dismissed => {}
             }
             this.sheet = None;
@@ -1955,24 +1981,7 @@ impl Shell {
         }
         // A conflict it sends again.
         self.send_layout(cx);
-        if self.is_switch(acked.id) {
-            self.switched(&acked.result, cx);
-            return;
-        }
         if self.moved(acked, cx) || self.assigned_place(acked, cx) {
-            return;
-        }
-        if self.ui_sent == Some(acked.id) {
-            self.ui_sent = None;
-            if let ActResult::Rejected { reason } = &acked.result {
-                self.notice = Some(format!(
-                    "Couldn't keep the folds and text size: {}",
-                    describe(reason)
-                ));
-                cx.notify();
-            }
-            // What changed meanwhile.
-            self.save_ui_state(cx);
             return;
         }
         if self.command_acked(acked.id, &acked.result, cx) {
@@ -1999,111 +2008,152 @@ impl Shell {
                 self.notice = Some(format!("No popup shell: {}", describe(reason)));
             }
             cx.notify();
-            return;
         }
-        let rejection = match &acked.result {
-            ActResult::Rejected { reason } => Some(reason),
-            ActResult::Done { .. } => None,
+    }
+
+    /// chasmd answered the `OpenProject` `id`; its repository's shell or
+    /// agent opens once it is a project. Nothing happens if another open
+    /// was asked for since.
+    pub(super) fn project_opened(
+        &mut self,
+        id: ActionId,
+        result: ActResult,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, opens)) = self.opening.filter(|(open, _)| *open == id) else {
+            return;
         };
-        if self.reopened(acked.id, rejection, cx) {
-            return;
-        }
-        if let Some((_, opens)) = self.opening.filter(|(id, _)| *id == acked.id) {
-            self.opening = None;
-            match &acked.result {
-                ActResult::Done {
-                    created: Some(Created::Project { project, root }),
-                    ..
-                } => {
-                    let worktree = WorktreeRef {
-                        project: project.clone(),
-                        path: root.clone(),
-                    };
-                    self.open_in(worktree, opens, cx);
-                }
-                ActResult::Done { .. } => {}
-                ActResult::Rejected { reason } => {
-                    self.notice = Some(format!("Couldn't open the project: {}", describe(reason)));
-                }
+        self.opening = None;
+        match &result {
+            ActResult::Done {
+                created: Some(Created::Project { project, root }),
+                ..
+            } => {
+                let worktree = WorktreeRef {
+                    project: project.clone(),
+                    path: root.clone(),
+                };
+                self.open_in(worktree, opens, cx);
             }
-            cx.notify();
-            return;
-        }
-        if self.creating == Some(acked.id) {
-            self.creating = None;
-            match &acked.result {
-                // Its checkout's setup failed; the agent's chat shows it.
-                ActResult::Rejected {
-                    reason: Rejection::WorktreeFailed(failure),
-                } if !matches!(
-                    failure.stage,
-                    WorktreeStage::Plan
-                        | WorktreeStage::Fetch
-                        | WorktreeStage::Create
-                        | WorktreeStage::Session
-                ) =>
-                {
-                    self.notice = Some(format!(
-                        "The new worktree's setup failed: {}",
-                        failure.message
-                    ));
-                    cx.notify();
-                }
-                ActResult::Rejected { reason } => {
-                    self.notice = Some(format!("No new worktree: {}", describe(reason)));
-                    cx.notify();
-                }
-                ActResult::Done { .. } => {}
+            ActResult::Done { .. } => {}
+            ActResult::Rejected { reason } => {
+                self.notice = Some(format!("Couldn't open the project: {}", describe(reason)));
             }
+        }
+        cx.notify();
+    }
+
+    /// Follows the worktree creation `id`, still going after its sheet was
+    /// dismissed, until chasmd answers.
+    fn track_creating(&mut self, id: ActionId, cx: &mut Context<Self>) {
+        self.creating = Some(id);
+        let this = cx.weak_entity();
+        self.hub
+            .update(cx, |hub, _| hub.on_acked(id, this, Self::worktree_created));
+    }
+
+    /// chasmd answered the creation `id` of a worktree whose sheet is gone;
+    /// nothing happens if another has been tracked since.
+    fn worktree_created(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
+        if self.creating != Some(id) {
             return;
         }
-        if let Some(terminal) = self.closing.remove(&acked.id) {
-            if let ActResult::Rejected { reason } = &acked.result {
-                let name = self.model.shell(terminal).map_or("shell", |s| s.name());
-                self.notice = Some(format!("Couldn't close {name}: {}", describe(reason)));
+        self.creating = None;
+        match &result {
+            // Its checkout's setup failed; the agent's chat shows it.
+            ActResult::Rejected {
+                reason: Rejection::WorktreeFailed(failure),
+            } if !matches!(
+                failure.stage,
+                WorktreeStage::Plan
+                    | WorktreeStage::Fetch
+                    | WorktreeStage::Create
+                    | WorktreeStage::Session
+            ) =>
+            {
+                self.notice = Some(format!(
+                    "The new worktree's setup failed: {}",
+                    failure.message
+                ));
+                cx.notify();
             }
-            cx.notify();
-            return;
-        }
-        if self.handing_over == Some(acked.id) {
-            self.handing_over = None;
-            match &acked.result {
-                ActResult::Done {
-                    created: Some(Created::Session { session }),
-                    ..
-                } => self.show(Selection::Agent(*session), cx),
-                ActResult::Done { .. } => {}
-                ActResult::Rejected { reason } => {
-                    self.notice = Some(format!("Couldn't hand over: {}", describe(reason)));
-                }
+            ActResult::Rejected { reason } => {
+                self.notice = Some(format!("No new worktree: {}", describe(reason)));
+                cx.notify();
             }
-            cx.notify();
+            ActResult::Done { .. } => {}
+        }
+    }
+
+    /// chasmd answered the `CloseTerminal` `id`.
+    pub(super) fn terminal_closed(
+        &mut self,
+        id: ActionId,
+        result: ActResult,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(terminal) = self.closing.remove(&id) else {
+            return;
+        };
+        if let ActResult::Rejected { reason } = &result {
+            let name = self.model.shell(terminal).map_or("shell", |s| s.name());
+            self.notice = Some(format!("Couldn't close {name}: {}", describe(reason)));
+        }
+        cx.notify();
+    }
+
+    /// chasmd answered the `HandOver` `id`; its session is shown.
+    fn handed_over(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
+        if self.handing_over != Some(id) {
             return;
         }
-        if let Some((id, chat)) = &self.forking
-            && *id == acked.id
-        {
-            chat.update(cx, |chat, cx| chat.set_forking(None, cx)).ok();
-            self.forking = None;
-            match &acked.result {
-                ActResult::Done {
-                    created: Some(Created::Session { session }),
-                    ..
-                } => self.show(Selection::Agent(*session), cx),
-                ActResult::Done { .. } => {}
-                ActResult::Rejected { reason } => {
-                    self.notice = Some(format!("Couldn't fork: {}", describe(reason)));
-                }
+        self.handing_over = None;
+        match &result {
+            ActResult::Done {
+                created: Some(Created::Session { session }),
+                ..
+            } => self.show(Selection::Agent(*session), cx),
+            ActResult::Done { .. } => {}
+            ActResult::Rejected { reason } => {
+                self.notice = Some(format!("Couldn't hand over: {}", describe(reason)));
             }
-            cx.notify();
-            return;
         }
-        if self.new_agent != Some(acked.id) {
+        cx.notify();
+    }
+
+    /// chasmd answered the `ForkSession` `id`; its session is shown.
+    fn forked(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
+        let Some((_, chat)) = self.forking.take_if(|(fork, _)| *fork == id) else {
+            return;
+        };
+        chat.update(cx, |chat, cx| chat.set_forking(None, cx)).ok();
+        match &result {
+            ActResult::Done {
+                created: Some(Created::Session { session }),
+                ..
+            } => self.show(Selection::Agent(*session), cx),
+            ActResult::Done { .. } => {}
+            ActResult::Rejected { reason } => {
+                self.notice = Some(format!("Couldn't fork: {}", describe(reason)));
+            }
+        }
+        cx.notify();
+    }
+
+    /// chasmd answered the `NewSession` `id` of `new_agent`; its session is
+    /// shown.
+    pub(super) fn agent_started(
+        &mut self,
+        id: ActionId,
+        result: ActResult,
+        cx: &mut Context<Self>,
+    ) {
+        if self.new_agent != Some(id) {
             return;
         }
         self.new_agent = None;
         let action = self.new_agent_action.take();
-        match &acked.result {
+        match &result {
             ActResult::Done {
                 created: Some(Created::Session { session }),
                 ..

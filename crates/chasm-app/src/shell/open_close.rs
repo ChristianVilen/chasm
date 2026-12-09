@@ -119,7 +119,7 @@ impl Shell {
             return;
         }
         let action = Action::OpenProject { path };
-        self.opening = Some((self.hub.update(cx, |hub, _| hub.act(action)), opens));
+        self.opening = Some((self.act_then(action, cx, Self::project_opened), opens));
     }
 
     /// Opens a shell, or an agent as ⌃T does, in a new tab of `worktree`,
@@ -141,7 +141,7 @@ impl Shell {
             return;
         }
         let action = Action::CloseTerminal { terminal };
-        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        let id = self.act_then(action, cx, Self::terminal_closed);
         self.closing.insert(id, terminal);
         cx.notify();
     }

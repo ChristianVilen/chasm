@@ -2,11 +2,10 @@
 //! report, as `chasm ctl session info` prints it.
 
 use chasm_model::SessionId;
-use chasm_protocol::{FetchBody, FetchReq};
+use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq};
 use gpui::{ClipboardItem, Context};
 
 use super::Shell;
-use crate::sync::Fetched;
 
 impl Shell {
     /// Asks chasmd for `session`'s debug info, to copy once it answers.
@@ -15,16 +14,25 @@ impl Shell {
             return self.hint("chasmd isn't connected.", cx);
         }
         let what = FetchReq::SessionInfo { session };
-        self.debug_info = Some(self.hub.update(cx, |hub, _| hub.fetch(what)));
+        let this = cx.weak_entity();
+        self.debug_info = Some(self.hub.update(cx, |hub, _| {
+            hub.fetch_then(what, this, Self::debug_info_fetched)
+        }));
     }
 
-    /// Copies the debug info asked for last, when it is `fetched`.
-    pub(super) fn debug_info_fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        if self.debug_info != Some(fetched.req) {
+    /// Copies the debug info `req` asked for, if it is the one asked for
+    /// last.
+    fn debug_info_fetched(
+        &mut self,
+        req: FetchId,
+        body: Result<FetchBody, FetchError>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.debug_info != Some(req) {
             return;
         }
         self.debug_info = None;
-        match &fetched.body {
+        match &body {
             Ok(FetchBody::SessionInfo { info }) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(info.to_lines()));
                 self.hint("Copied debug info", cx);

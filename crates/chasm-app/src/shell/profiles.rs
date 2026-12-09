@@ -223,20 +223,19 @@ impl Shell {
         let action = Action::SetActiveProfile {
             profile: profile.to_owned(),
         };
-        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        let id = self.act_then(action, cx, Self::switched);
         self.switching = Some((id, profile.to_owned()));
         true
     }
 
-    /// Whether `id` is the `SetActiveProfile` on its way.
-    pub(super) fn is_switch(&self, id: ActionId) -> bool {
-        self.switching.as_ref().is_some_and(|(s, _)| *s == id)
-    }
-
-    /// chasmd answered the `SetActiveProfile` on its way.
-    pub(super) fn switched(&mut self, result: &ActResult, cx: &mut Context<Self>) {
+    /// chasmd answered the `SetActiveProfile` `id`; nothing happens if it
+    /// isn't the one on its way.
+    fn switched(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
+        if self.switching.as_ref().is_none_or(|(s, _)| *s != id) {
+            return;
+        }
         self.switching = None;
-        if let ActResult::Rejected { reason } = result {
+        if let ActResult::Rejected { reason } = &result {
             self.pending_jump = None;
             traversal::refused(&mut self.traversal);
             self.notice = Some(format!("Couldn't switch profile: {}", describe(reason)));
@@ -399,7 +398,7 @@ impl Shell {
     /// once chasmd has it.
     pub(super) fn start_agent(&mut self, action: Action, cx: &mut Context<Self>) {
         self.new_agent_action = Some(action.clone());
-        self.new_agent = Some(self.hub.update(cx, |hub, _| hub.act(action)));
+        self.new_agent = Some(self.act_then(action, cx, Self::agent_started));
     }
 
     /// Gives the place of `unplaced` to `profile`, to start it again.
