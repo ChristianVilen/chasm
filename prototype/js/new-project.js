@@ -117,7 +117,7 @@ function npPick(i, bg, agent) {
     const p = npRegister(it.path, k);
     toast(it.np === 'create' ? `Created ${it.path}` : `Set up git in ${it.path}`, it.np === 'create' ? 'git init and an empty first commit' : 'git init and an empty first commit · its files stay untracked');
     if (p.profile !== S.profile) setProfile(p.profile);
-    if (!agent) L.harness = 'term';
+    if (!agent) L.harness = 'term'; else if (L.harness === 'term') L.harness = 'claude';
     npOpen(p, bg);
   }, 700);
 }
