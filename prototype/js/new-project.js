@@ -103,7 +103,8 @@ function npOpen(p, bg) {
   if (L.harness === 'term') { $('lQ').value = ''; return launch(bg); }
   L.stage = 2; $('lQ').value = ''; renderLauncher(); $('lQ').focus();
 }
-function npPick(i, bg) {
+// ↵ makes the project and opens a terminal in it; ⌘↵ goes on to the agent's form instead
+function npPick(i, bg, agent) {
   const it = L.items[i];
   if (it.np === 'bad' || NP.busy) return;
   if (it.np === 'home') return npOpen(npHome(), bg);
@@ -116,6 +117,7 @@ function npPick(i, bg) {
     const p = npRegister(it.path, k);
     toast(it.np === 'create' ? `Created ${it.path}` : `Set up git in ${it.path}`, it.np === 'create' ? 'git init and an empty first commit' : 'git init and an empty first commit · its files stay untracked');
     if (p.profile !== S.profile) setProfile(p.profile);
+    if (!agent) L.harness = 'term';
     npOpen(p, bg);
   }, 700);
 }
