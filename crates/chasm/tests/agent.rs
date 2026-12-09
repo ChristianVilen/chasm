@@ -1,148 +1,12 @@
 //! `chasm agent` against a live chasmd whose agents are fake-claude.
 
-use std::ffi::OsString;
+mod support;
+
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Command;
 
-use chasm_claude_rpc::scenario;
-
-/// A chasmd on a channel of its own, with a registered project whose
-/// agents answer prompts by their first word (`done`, `approval`, …).
-/// Dropping it ends chasmd and every shim and agent it started.
-struct Chasm {
-    /// First, to drop before the home its runs' records are in.
-    _end: chasm_run::procs::ChannelGuard,
-    channel: String,
-    home: tempfile::TempDir,
-    fake: tempfile::TempDir,
-    vars: Vec<(&'static str, OsString)>,
-    repo: PathBuf,
-}
-
-impl Chasm {
-    fn start(name: &str, agents: usize) -> Self {
-        let chasm = Self::prepare(name, agents);
-        chasm.up();
-        chasm
-    }
-
-    /// The channel, before its chasmd starts.
-    fn prepare(name: &str, agents: usize) -> Self {
-        let home = tempfile::tempdir().unwrap();
-        let fake = tempfile::tempdir().unwrap();
-        for n in 0..agents {
-            std::fs::write(fake.path().join(format!("script-{n}")), "### respond\n").unwrap();
-        }
-        // Records each run's CHASM_SESSION before playing its script.
-        let claude = home.path().join("claude");
-        std::fs::write(
-            &claude,
-            format!(
-                "#!/bin/sh\n\
-                 echo \"$CHASM_SESSION\" >> '{fake}/sessions'\n\
-                 FAKE_CLAUDE_DIR='{fake}' exec '{bin}' \"$@\"\n",
-                fake = fake.path().display(),
-                bin = scenario::fake_claude().display(),
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let repo = home.path().join("proj");
-        std::fs::create_dir(&repo).unwrap();
-        for args in [
-            &["init", "-q", "-b", "main"][..],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "init",
-            ],
-        ] {
-            assert!(
-                Command::new("git")
-                    .current_dir(&repo)
-                    .args(args)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
-        }
-        let channel = format!("test-agent-{name}-{}", std::process::id());
-        let uid = std::os::unix::fs::MetadataExt::uid(&home.path().metadata().unwrap());
-        let paths = chasm_core::channel::ChannelPaths::new(
-            chasm_core::channel::Channel::parse(&channel).unwrap(),
-            home.path(),
-            uid,
-        );
-        Self {
-            _end: chasm_run::procs::ChannelGuard::new(paths),
-            channel,
-            home,
-            fake,
-            vars: vec![
-                (
-                    "CHASMD_BIN",
-                    scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN").into(),
-                ),
-                (
-                    "CHASM_SHIM_BIN",
-                    scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN").into(),
-                ),
-                ("CHASM_CLAUDE_BIN", claude.into()),
-            ],
-            repo,
-        }
-    }
-
-    /// Starts chasmd and registers the project.
-    fn up(&self) {
-        self.ok(&["ctl", "start"]);
-        self.ok(&["ctl", "project", "add", self.repo.to_str().unwrap()]);
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(chasm_bin());
-        cmd.args(args)
-            .current_dir(&self.repo)
-            .env("CHASM_CHANNEL", &self.channel)
-            .env("HOME", self.home.path())
-            .env_remove("CHASM_SESSION")
-            .env_remove("CHASM_WORKTREE")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .envs(self.vars.iter().map(|(k, v)| (k, v)));
-        cmd
-    }
-
-    fn run(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-
-    /// Runs `args`, which must succeed, and returns its stdout.
-    fn ok(&self, args: &[&str]) -> String {
-        let out = self.run(args);
-        assert!(out.status.success(), "{args:?}: {}", text(&out));
-        String::from_utf8(out.stdout).unwrap()
-    }
-
-    fn sessions(&self) -> String {
-        std::fs::read_to_string(self.fake.path().join("sessions")).unwrap_or_default()
-    }
-}
-
-fn text(out: &Output) -> String {
-    format!(
-        "exit {:?}\n{}{}",
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
-}
+use support::{Chasm, text};
 
 /// The address `new` printed.
 fn started(stdout: &str) -> String {
@@ -578,11 +442,6 @@ fn clean_lists_then_removes_what_nothing_holds() {
     );
     let removed = chasm.ok(&["worktree", "removed"]);
     assert!(removed.contains("spare"), "{removed}");
-}
-
-/// The `chasm` under test; see [`chasm_claude_rpc::scenario::own_bin`].
-fn chasm_bin() -> std::path::PathBuf {
-    chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }
 
 #[test]

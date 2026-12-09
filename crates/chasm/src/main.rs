@@ -14,6 +14,7 @@ use chasm_run::session_dir;
 
 mod act;
 mod agent;
+mod closed_stdout;
 mod config;
 mod history;
 mod launch_agent;
@@ -249,6 +250,11 @@ const TAIL_POLL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<ExitCode> {
     chasm_core::crash::install("chasm", chasm_build::BUILD_ID);
+    closed_stdout::install();
+    run().inspect_err(closed_stdout::check)
+}
+
+fn run() -> Result<ExitCode> {
     let command = Cli::parse().command;
     if let Commands::Skill { topic } = command {
         print!(

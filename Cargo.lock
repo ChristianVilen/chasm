@@ -1910,6 +1910,7 @@ dependencies = [
  "chasm-protocol",
  "chasm-run",
  "chasm-worktree",
+ "libc",
  "serde",
  "serde_json",
  "shlex",
