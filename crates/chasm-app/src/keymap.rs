@@ -294,6 +294,16 @@ impl Keymap {
         Some(format!("{} {}", display_key(prefix), display_key(key)))
     }
 
+    /// Like `shortcut`, but the prefix and its key come first when there is
+    /// a prefix, as in the hints that teach the prefix.
+    pub fn prefix_shortcut(&self, cmd: Cmd) -> Option<String> {
+        let prefixed = self.prefix_key.as_deref().and_then(|prefix| {
+            let key = self.keys_of(cmd).next()?;
+            Some(format!("{} {}", display_key(prefix), display_key(key)))
+        });
+        prefixed.or_else(|| self.shortcut(cmd))
+    }
+
     /// The built-in keys after `leader`, with their commands' names.
     pub fn defaults_after<'a>(
         &'a self,
@@ -551,6 +561,11 @@ impl Global for Current {}
 /// if no key runs it.
 pub fn shortcut(cmd: Cmd, cx: &App) -> Option<String> {
     cx.try_global::<Current>()?.0.shortcut(cmd)
+}
+
+/// `Keymap::prefix_shortcut` of the keymap in force.
+pub fn prefix_shortcut(cmd: Cmd, cx: &App) -> Option<String> {
+    cx.try_global::<Current>()?.0.prefix_shortcut(cmd)
 }
 
 /// `text` with the key of `cmd` after it, as "Close (⌘B)", or alone when
@@ -876,6 +891,21 @@ mod tests {
             keymap.direct.len(),
             chasm_config::DEFAULT_DIRECT.len(),
             "every direct key names a command the app has"
+        );
+    }
+
+    #[test]
+    fn prefix_shortcut_prefers_the_prefix_and_falls_back_to_a_chord() {
+        let keymap = Keymap::default();
+        assert_eq!(
+            keymap.prefix_shortcut(Cmd::NewShellIn).as_deref(),
+            Some("⌃F i")
+        );
+        assert_eq!(keymap.shortcut(Cmd::NewShellIn).as_deref(), Some("⇧⌘I"));
+        let keymap = configured("keys:\n  prefix_key: none\n");
+        assert_eq!(
+            keymap.prefix_shortcut(Cmd::NewShellIn).as_deref(),
+            Some("⇧⌘I")
         );
     }
 

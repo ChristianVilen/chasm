@@ -420,7 +420,7 @@ impl Shell {
             strays: self.strays.clone(),
             peek_memory,
             profile: self.profile_button(),
-            open_key: self.keymap.shortcut(crate::prefix::Cmd::NewShellIn),
+            open_key: self.keymap.prefix_shortcut(crate::prefix::Cmd::NewShellIn),
         }
     }
 
