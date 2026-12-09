@@ -1550,7 +1550,8 @@ fn cold_live(
         projector.begin_run(seq);
     }
     let by_chasm = seal::stopped_by_chasm(db, session, run).ok().flatten();
-    let outcome = crate::session::outcome(end, by_chasm);
+    let detail = seal::detail(db, session, run).ok().flatten();
+    let outcome = crate::session::outcome(end, by_chasm, detail);
     projector.end(outcome, ended_ms);
     let mut live = projector.live().clone();
     // What was open at the checkpoint may have finished in the tail not

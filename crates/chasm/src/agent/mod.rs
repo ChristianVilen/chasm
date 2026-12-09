@@ -722,7 +722,7 @@ fn send(
     let start = (!wait.wait && !running).then(|| {
         let watch = wait::Watch::follow_start(&mut ctx.chasmd, agent.id());
         match digest::State::of(agent) {
-            digest::State::Failed => watch.after_failure(),
+            digest::State::Failed => watch.after_failure(&live),
             _ => watch,
         }
     });

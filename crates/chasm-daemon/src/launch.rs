@@ -400,6 +400,9 @@ pub(crate) fn start_run(
 pub(crate) enum NotStarted {
     /// A removal holds its directory; it may start once the removal ends.
     Fenced(String),
+    /// The agent couldn't be launched: its run can't be prepared. The
+    /// caller may record that as a failed run ([`fail_run`]).
+    Unlaunchable(String),
     Failed(String),
 }
 
@@ -412,7 +415,7 @@ impl From<String> for NotStarted {
 impl From<NotStarted> for String {
     fn from(e: NotStarted) -> Self {
         match e {
-            NotStarted::Fenced(e) | NotStarted::Failed(e) => e,
+            NotStarted::Fenced(e) | NotStarted::Unlaunchable(e) | NotStarted::Failed(e) => e,
         }
     }
 }
@@ -443,9 +446,8 @@ pub(crate) fn launch_run(
         }
     };
     gate()?;
-    let shim = shim_bin()?;
-    let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
-    let mut env = agent_env(profile, driver, Some(&run_token))?;
+    let fence = cwd.clone();
+    let run = run.to_string();
     // The rules the session's earlier runs were allowed; a new session,
     // not recorded yet, has none.
     let allow_rules = match shared.engine().live(session) {
@@ -453,44 +455,52 @@ pub(crate) fn launch_run(
         Err(_) if resume.is_none() => Vec::new(),
         Err(e) => return Err(format!("cannot read its allowed rules: {e}").into()),
     };
-    let launch = crate::harness::Launch {
-        resume,
-        fork_at,
-        ask_approvals,
-        allow_rules: &allow_rules,
-    };
-    let argv = driver.argv(&env, &shared.paths.data_dir, launch)?;
-    // Building the arguments may have found chasm's plugin unwritable, or
-    // writable again.
-    shared.publish(crate::publish::global::GlobalMsg::Daemon);
-    // A session in no registered worktree runs without one.
-    managed_env(&shared.paths, &mut env, owner.map(|w| w.path.as_str()));
-    env.insert(SESSION_ENV.to_owned(), session.to_owned());
-    let run = run.to_string();
+    let prepared = (|| -> Result<_, String> {
+        let shim = shim_bin()?;
+        let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
+        let mut env = agent_env(profile, driver, Some(&run_token))?;
+        let launch = crate::harness::Launch {
+            resume,
+            fork_at,
+            ask_approvals,
+            allow_rules: &allow_rules,
+        };
+        let argv = driver.argv(&env, &shared.paths.data_dir, launch)?;
+        // Building the arguments may have found chasm's plugin unwritable, or
+        // writable again.
+        shared.publish(crate::publish::global::GlobalMsg::Daemon);
+        // A session in no registered worktree runs without one.
+        managed_env(&shared.paths, &mut env, owner.map(|w| w.path.as_str()));
+        env.insert(SESSION_ENV.to_owned(), session.to_owned());
 
-    let dir = run_dir(&shared.paths, session, &run);
-    let fence = cwd.clone();
-    let intent = Intent {
-        session_id: session.to_owned(),
-        run_id: run.clone(),
-        kind: ShimKind::Agent,
-        run_token,
-        channel: shared.paths.channel.to_string(),
-        argv,
-        cwd: Some(cwd),
-        env: env
-            .iter()
-            .filter(|(key, _)| !is_secret(key) && !profile.sets(key))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        sync_markers: driver.sync_markers(),
-        redact: driver.redactions(),
-        size: None,
-        scrollback: None,
+        let dir = run_dir(&shared.paths, session, &run);
+        let intent = Intent {
+            session_id: session.to_owned(),
+            run_id: run.clone(),
+            kind: ShimKind::Agent,
+            run_token,
+            channel: shared.paths.channel.to_string(),
+            argv,
+            cwd: Some(cwd),
+            env: env
+                .iter()
+                .filter(|(key, _)| !is_secret(key) && !profile.sets(key))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            sync_markers: driver.sync_markers(),
+            redact: driver.redactions(),
+            size: None,
+            scrollback: None,
+        };
+        create_dir_synced(&dir)
+            .and_then(|()| session_dir::write_json_atomic(&dir, INTENT, &intent))
+            .map_err(|e| format!("cannot write {INTENT}: {e}"))?;
+        Ok((shim, env, dir))
+    })();
+    let (shim, env, dir) = match prepared {
+        Ok(prepared) => prepared,
+        Err(detail) => return Err(NotStarted::Unlaunchable(detail)),
     };
-    create_dir_synced(&dir)
-        .and_then(|()| session_dir::write_json_atomic(&dir, INTENT, &intent))
-        .map_err(|e| format!("cannot write {INTENT}: {e}"))?;
     let recorded = (|| {
         let mut db = shared.db();
         // Under the write lock, which shutdown may take meanwhile.
@@ -550,6 +560,35 @@ fn commit_run(
     record(&tx)?;
     tx.commit()
         .map_err(|e| NotStarted::Failed(format!("cannot record run {run}: {e}")))
+}
+
+/// Makes run `run` of `session` the one `record` commits to, as
+/// [`launch_run`] does, and ends it at once as a failed start with
+/// `detail`: an agent that can't be launched, such as one whose binary is
+/// gone, shows as failed with that reason rather than as never started.
+pub(crate) fn fail_run(
+    shared: &Arc<Shared>,
+    session: &str,
+    run: &str,
+    cwd: &Path,
+    record: impl FnOnce(&rusqlite::Transaction) -> Result<(), String>,
+    detail: &str,
+) -> Result<(), NotStarted> {
+    commit_run(&mut shared.db(), session, run, cwd, |tx| {
+        record(tx)?;
+        seal::record_failed(tx, session, run, detail, now_ms())
+            .map_err(|e| format!("cannot record the failed start of {session}: {e}"))
+    })?;
+    eprintln!("chasmd: session {session}: {detail}");
+    let dir = run_dir(&shared.paths, session, run);
+    create_dir_synced(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    shared.set_run(recovery::status(session, run, RunState::Starting));
+    if let Ok(id) = session.parse::<SessionId>() {
+        shared.publish(crate::publish::global::GlobalMsg::Session(id));
+    }
+    let (shared, session, run) = (shared.clone(), session.to_owned(), run.to_owned());
+    thread::spawn(move || recovery::recover_launched(&shared, &session, &run, &dir));
+    Ok(())
 }
 
 /// Spawns the `kind` shim for the run in `dir` and follows it in the

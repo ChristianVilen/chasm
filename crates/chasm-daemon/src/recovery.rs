@@ -747,7 +747,7 @@ fn follow(
 
 /// Why a run whose shim never recorded a child failed, when nothing more
 /// is known.
-const NEVER_STARTED: &str = "the shim never started the child";
+pub(crate) const NEVER_STARTED: &str = "the shim never started the child";
 
 /// Handles a run whose lock is free: decides how it ended, settles its
 /// pending rows as dead and removes its shim's stale socket. A run already

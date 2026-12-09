@@ -1404,48 +1404,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
         .last()
         .copied();
     let run = RunSeq(last.map_or(1, |r| r.0 + 1));
-    let (resume, fork_at, (driver, profile)) = {
-        let db = shared.db();
-        let (resume, fork_at): (Option<String>, Option<String>) = db
-            .query_row(
-                "SELECT s.resume_from, f.resume_at FROM sessions s \
-                 LEFT JOIN session_forks f ON f.session_id = s.session_id \
-                 WHERE s.session_id = ?1",
-                [session],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|e| format!("cannot read the session: {e}"))?;
-        (
-            resume,
-            fork_at,
-            crate::harness::session_launcher(&db, &shared.settings.config(), session)?,
-        )
-    };
-    // The source's transcript may have been cleaned up since the fork was
-    // made; this puts it back. One that can't be is the agent's to report.
-    let pending = crate::fork::pending(&shared.db(), session)?;
-    if let (Some(sid), Some(fork)) = (&resume, pending)
-        && let Err(reason) = driver.fork_check(
-            shared,
-            &profile,
-            &fork.source,
-            sid,
-            crate::harness::ForkAt::stored(&fork.resume_at),
-        )
-    {
-        eprintln!("chasmd: fork {session}: {reason}");
-    }
-    let cwd = PathBuf::from(cwd);
-    let owner = launch::worktree_of(shared, &cwd);
-    let ask_approvals = launch::asks_approvals(&shared.db(), session)?;
-    let agent = launch::Agent {
-        driver,
-        profile: &profile,
-        resume: resume.as_deref(),
-        fork_at: fork_at.as_deref().map(crate::harness::ForkAt::stored),
-        ask_approvals,
-    };
-    launch::launch_run(shared, session, run, cwd, owner.as_ref(), agent, |tx| {
+    let record = |tx: &rusqlite::Transaction| -> Result<(), String> {
         // A prompt edited or removed since the queue was read leaves
         // nothing to start it for.
         let queued: bool = tx
@@ -1473,9 +1432,75 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
             1 => Ok(()),
             _ => Err(format!("session {session} has a run already")),
         }
-    })
-    .map(drop)
-    .map_err(String::from)
+    };
+    let (resume, fork_at, launcher) = {
+        let db = shared.db();
+        let (resume, fork_at): (Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT s.resume_from, f.resume_at FROM sessions s \
+                 LEFT JOIN session_forks f ON f.session_id = s.session_id \
+                 WHERE s.session_id = ?1",
+                [session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| format!("cannot read the session: {e}"))?;
+        (
+            resume,
+            fork_at,
+            crate::harness::session_launcher(&db, &shared.settings.config(), session),
+        )
+    };
+    // An agent that can't be launched fails its run, which the session
+    // shows with the reason.
+    let (driver, profile) = match launcher {
+        Ok(launcher) => launcher,
+        Err(e) => {
+            launch::fail_run(
+                shared,
+                session,
+                &run.to_string(),
+                Path::new(&cwd),
+                record,
+                &e,
+            )
+            .map_err(String::from)?;
+            return Err(e);
+        }
+    };
+    // The source's transcript may have been cleaned up since the fork was
+    // made; this puts it back. One that can't be is the agent's to report.
+    let pending = crate::fork::pending(&shared.db(), session)?;
+    if let (Some(sid), Some(fork)) = (&resume, pending)
+        && let Err(reason) = driver.fork_check(
+            shared,
+            &profile,
+            &fork.source,
+            sid,
+            crate::harness::ForkAt::stored(&fork.resume_at),
+        )
+    {
+        eprintln!("chasmd: fork {session}: {reason}");
+    }
+    let cwd = PathBuf::from(cwd);
+    let owner = launch::worktree_of(shared, &cwd);
+    let ask_approvals = launch::asks_approvals(&shared.db(), session)?;
+    let agent = launch::Agent {
+        driver,
+        profile: &profile,
+        resume: resume.as_deref(),
+        fork_at: fork_at.as_deref().map(crate::harness::ForkAt::stored),
+        ask_approvals,
+    };
+    let fence = cwd.clone();
+    match launch::launch_run(shared, session, run, cwd, owner.as_ref(), agent, record) {
+        Ok(_) => Ok(()),
+        Err(launch::NotStarted::Unlaunchable(e)) => {
+            launch::fail_run(shared, session, &run.to_string(), &fence, record, &e)
+                .map_err(String::from)?;
+            Err(e)
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[cfg(test)]

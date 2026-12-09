@@ -361,11 +361,20 @@ fn resume_from(
         },
         ask_approvals,
     };
+    let fence = cwd.clone();
     let state = match expected {
         None => launch::start_run(shared, session, run, cwd, owner, agent, record)?,
         Some(_) => match launch::launch_run(shared, session, run, cwd, owner, agent, record) {
             Ok(_) => RunState::Starting,
             Err(launch::NotStarted::Fenced(_)) => return Ok(Resumed::Fenced),
+            // The run is recorded as failed, so the prompt that asked for
+            // it isn't retried and the session shows why.
+            Err(launch::NotStarted::Unlaunchable(e)) => {
+                launch::fail_run(shared, session, &run_id, &fence, record, &e)
+                    .map_err(String::from)?;
+                shared.engine().control_changed(session);
+                return Err(e);
+            }
             Err(launch::NotStarted::Failed(e)) => return Err(e),
         },
     };

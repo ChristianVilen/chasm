@@ -669,3 +669,26 @@ fn new_takes_a_model_and_effort_and_refuses_unknown_ones() {
     assert!(text(&out).contains("unknown model"), "{}", text(&out));
     assert!(worktrees(&chasm, &[]).iter().all(|(a, _)| a != "v"));
 }
+
+#[test]
+fn new_and_send_fail_at_once_with_the_reason_when_the_agent_cannot_launch() {
+    let chasm = Chasm::start("nolaunch", 1);
+    let claude = chasm.home.path().join("claude");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let began = std::time::Instant::now();
+    let out = chasm.run(&["agent", "new", "done first"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("not an executable"), "{}", text(&out));
+    assert!(began.elapsed().as_secs() < 30, "{}", text(&out));
+
+    // Sent to the failed agent, a prompt fails at once too, rather than
+    // waiting out the start.
+    let out = chasm.run(&["agent", "send", "proj", "done again"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("did not start its turn"),
+        "{}",
+        text(&out)
+    );
+    assert!(began.elapsed().as_secs() < 30, "{}", text(&out));
+}

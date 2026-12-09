@@ -11,7 +11,9 @@ use std::time::Instant;
 
 use anyhow::Result;
 use chasm_client::{TopicHandle, View};
-use chasm_model::{ActionId, ItemBody, ScopeId, SessionId, TurnId, TurnState};
+use chasm_model::{
+    ActionId, ItemBody, RunOutcome, RunSeq, RunState, ScopeId, SessionId, TurnId, TurnState,
+};
 use chasm_protocol::{AttentionReason, LiveSnapshot, OutboxStatus, Row, SessionStatus, Topic};
 
 use super::Ctx;
@@ -57,9 +59,9 @@ pub struct Watch {
     index: TopicHandle,
     /// The `Send` whose turn the wait is for.
     fence: Option<ActionId>,
-    /// The agent had failed before the prompt went, so its failed state
-    /// says nothing of the prompt.
-    already_failed: bool,
+    /// The run whose failure the agent was in before the prompt went,
+    /// which says nothing of the prompt; a later run's failure does.
+    failed_run: Option<RunSeq>,
 }
 
 impl Watch {
@@ -91,7 +93,7 @@ impl Watch {
             }),
             index: chasmd.follow(Topic::Index {}),
             fence: None,
-            already_failed: false,
+            failed_run: None,
         }
     }
 
@@ -100,9 +102,9 @@ impl Watch {
         self.fence = Some(action);
     }
 
-    /// Ignores a failure the agent was in already, in [`Self::started`].
-    pub fn after_failure(mut self) -> Self {
-        self.already_failed = true;
+    /// Ignores the failure the agent is in already, in [`Self::started`].
+    pub fn after_failure(mut self, live: &LiveSnapshot) -> Self {
+        self.failed_run = ended_run(live);
         self
     }
 
@@ -125,7 +127,7 @@ impl Watch {
         let delivered = timeline.rows.values().any(|r| {
             matches!(&r.item.body, ItemBody::UserMessage { action: Some(a), .. } if *a == action)
         });
-        start_outcome(agent, live, action, delivered, self.already_failed)
+        start_outcome(agent, live, action, delivered, self.failed_run)
     }
 
     /// How the wait ended, if it has.
@@ -251,7 +253,7 @@ fn start_outcome(
     live: &LiveSnapshot,
     action: ActionId,
     delivered: bool,
-    already_failed: bool,
+    failed_run: Option<RunSeq>,
 ) -> Option<Result<(), String>> {
     if delivered {
         return Some(Ok(()));
@@ -270,12 +272,31 @@ fn start_outcome(
     if let Some(reason) = &live.resume_blocked {
         return Some(Err(format!("it can't be resumed: {reason}")));
     }
-    if !already_failed && state(agent, live) == State::Failed {
+    // A run that failed to start, by `live`, which the index may lag.
+    if let RunState::Ended {
+        run,
+        outcome: RunOutcome::SpawnFailed { message },
+        ..
+    } = &live.state.run
+        && Some(*run) != failed_run
+    {
+        return Some(Err(message.clone()));
+    }
+    // Without a failure from before, the index's says it too.
+    if failed_run.is_none() && state(agent, live) == State::Failed {
         return Some(Err(
             failure(agent).unwrap_or_else(|| "its run failed".to_owned())
         ));
     }
     None
+}
+
+/// The run that has ended, if the latest has.
+fn ended_run(live: &LiveSnapshot) -> Option<RunSeq> {
+    match live.state.run {
+        RunState::Ended { run, .. } => Some(run),
+        _ => None,
+    }
 }
 
 /// Why the agent's run failed, in full, if it says.
@@ -563,9 +584,9 @@ mod tests {
         let action: ActionId = ACTION.parse().unwrap();
         let idle = agent(SessionStatus::Idle {});
         let quiet = live(TurnState::Idle {}, None);
-        assert_eq!(start_outcome(&idle, &quiet, action, false, false), None);
+        assert_eq!(start_outcome(&idle, &quiet, action, false, None), None);
         assert_eq!(
-            start_outcome(&idle, &quiet, action, true, false),
+            start_outcome(&idle, &quiet, action, true, None),
             Some(Ok(()))
         );
         // The run failed to start, with its reason in full.
@@ -573,15 +594,33 @@ mod tests {
             message: "no such model".into(),
         });
         assert_eq!(
-            start_outcome(&failed, &quiet, action, false, false),
+            start_outcome(&failed, &quiet, action, false, None),
             Some(Err("no such model".to_owned()))
         );
-        // A failure from before the prompt says nothing of it.
-        assert_eq!(start_outcome(&failed, &quiet, action, false, true), None);
+        // A failure from before the prompt says nothing of it, a later
+        // run's does.
+        let mut ended = live(TurnState::Idle {}, None);
+        ended.state.run = RunState::Ended {
+            run: RunSeq(1),
+            outcome: chasm_model::RunOutcome::SpawnFailed {
+                message: "x".into(),
+            },
+            at_ms: 0,
+            cut_turn: None,
+            cut_tasks: false,
+        };
+        assert_eq!(
+            start_outcome(&failed, &ended, action, false, Some(RunSeq(1))),
+            None
+        );
+        assert!(matches!(
+            start_outcome(&failed, &ended, action, false, Some(RunSeq(0))),
+            Some(Err(_))
+        ));
         // The agent can't be resumed.
         let mut blocked = live(TurnState::Idle {}, None);
         blocked.resume_blocked = Some("its transcript is gone".into());
-        let ended = start_outcome(&idle, &blocked, action, false, true);
+        let ended = start_outcome(&idle, &blocked, action, false, None);
         assert!(
             matches!(&ended, Some(Err(r)) if r.contains("transcript is gone")),
             "{ended:?}"
