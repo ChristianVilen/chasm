@@ -42,7 +42,8 @@ use crate::source::RunSource;
 pub(crate) struct Pi;
 
 /// Whether Pi takes `key` from chasmd's environment: its own settings and
-/// the API keys and endpoints of the providers it can call. Pi signs in to
+/// the API keys and endpoints of the providers it can call, besides the
+/// proxy and certificate variables every child takes. Pi signs in to
 /// subscriptions through its own auth file otherwise. A session's own file
 /// and ID are chasm's to give.
 pub(crate) fn inherits(key: &str) -> bool {
@@ -77,10 +78,6 @@ pub(crate) fn inherits(key: &str) -> bool {
     key.starts_with("PI_")
         || key.ends_with("_API_KEY")
         || PROVIDERS.iter().any(|p| key.starts_with(p))
-        || matches!(
-            key,
-            "HTTP_PROXY" | "HTTPS_PROXY" | "NO_PROXY" | "http_proxy" | "https_proxy" | "no_proxy"
-        )
 }
 
 /// Lines that end a turn: Pi settling after an agent run, and a prompt
@@ -1107,7 +1104,6 @@ mod tests {
             "DEEPSEEK_API_KEY",
             "SOME_VENDOR_API_KEY",
             "AWS_PROFILE",
-            "HTTPS_PROXY",
         ] {
             assert!(inherits(key), "{key}");
         }

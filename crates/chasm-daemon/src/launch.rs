@@ -814,6 +814,32 @@ mod tests {
     }
 
     #[test]
+    fn every_child_takes_the_proxy_and_certificate_variables() {
+        let keys = [
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "no_proxy",
+            "SSL_CERT_FILE",
+        ];
+        let parent: Vec<_> = keys
+            .iter()
+            .map(|k| (OsString::from(k), OsString::from("v")))
+            .collect();
+        for provider in [
+            crate::harness::codex::inherits,
+            crate::harness::pi::inherits,
+        ] {
+            let env = child_env(&Profile::implicit(), None, parent.clone(), provider).unwrap();
+            for key in keys {
+                assert_eq!(env[key], "v", "{key}");
+            }
+        }
+    }
+
+    #[test]
     fn credentials_stay_out_of_the_intent() {
         for key in [
             "ANTHROPIC_API_KEY",

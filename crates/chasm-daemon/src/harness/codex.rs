@@ -43,8 +43,9 @@ pub(crate) struct Codex;
 
 /// Whether Codex takes `key` from chasmd's environment: its own settings
 /// (`CODEX_HOME` and the like) and the API keys and endpoints of the
-/// providers it can call. Codex signs in to a ChatGPT account through its
-/// own auth file otherwise. What a Codex running chasmd tells the commands
+/// providers it can call, besides the proxy and certificate variables every
+/// child takes. Codex signs in to a ChatGPT account through its own auth
+/// file otherwise. What a Codex running chasmd tells the commands
 /// it runs is the command's, not chasmd's.
 pub(crate) fn inherits(key: &str) -> bool {
     const PER_COMMAND: &[&str] = &[
@@ -62,16 +63,6 @@ pub(crate) fn inherits(key: &str) -> bool {
         || key.starts_with("OPENAI_")
         || key.starts_with("AZURE_")
         || key.ends_with("_API_KEY")
-        || matches!(
-            key,
-            "HTTP_PROXY"
-                | "HTTPS_PROXY"
-                | "NO_PROXY"
-                | "http_proxy"
-                | "https_proxy"
-                | "no_proxy"
-                | "SSL_CERT_FILE"
-        )
 }
 
 /// The line that ends a turn.
@@ -1207,7 +1198,6 @@ mod tests {
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
             "AZURE_OPENAI_API_KEY",
-            "HTTPS_PROXY",
         ] {
             assert!(inherits(key), "{key}");
         }
