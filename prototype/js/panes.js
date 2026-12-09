@@ -214,7 +214,8 @@ function newAgent(dir) {
   S.q = $('q').value = ''; select(id); const L2 = curLayout(); if (L2) L2.focus = 'chat'; S.kb = false; syncPanes(); $('input').focus(); renderChrome();
 }
 function newWindow() {
-  const w = curWt(); if (!w) return toast('No worktree here', 'Select an agent or a worktree first, or pick one with ⌃F ⌃O');
+  // nowhere to be "here": ask where, as newAgent does
+  const w = curWt(); if (!w) return openLauncher(null, false, 'term');
   if (w.deleted) return toast('No terminal here', 'This worktree was removed, so there is no directory to open a shell in');
   openTerm(w);
 }
@@ -379,8 +380,9 @@ function prefixKey(e, L) {
   setPrefix(false);
   if (POP) { if (e.key === 'p' && POP.kind === 'term') popHide(); else if (e.key === 'a') sendCtrlF(); return true; }
   if (keysTake(e, 'prefix')) return true;
-  // c is tmux's new-window, in this worktree; ⌃O (or C) asks where
+  // c and t open a shell or an agent window in this worktree; C and T (or ⌃O and ⌃T) ask where first
   if ((e.ctrlKey && e.key === 'o') || e.key === 'C') return openLauncher(null, false, 'term'), true;
+  if ((e.ctrlKey && e.key === 't') || e.key === 'T') return openLauncher(), true;
   if (e.key === 'w') return openPicker(true), true;
   if (e.key === 'F') return setFocus(!focused()), true;
   if (e.key === 'd') return chgToggle(), true;

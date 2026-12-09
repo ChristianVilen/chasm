@@ -29,9 +29,8 @@ const HINT_GROUPS = [
     [['close-pane'], ['x'], X => X && !X.term ? 'discard the draft' : 'close pane', X => X.term || X.draft, true],
   ]],
   ['Windows', [
-    [['new-shell-tab'], ['c'], 'new shell window'],
-    [['new-agent-tab'], ['t'], 'new agent window'],
-    [['new-shell-in'], ['⌃O'], 'new window elsewhere…'],
+    [['new-shell-tab', 'new-agent-tab'], ['c', 't'], 'shell / agent window'],
+    [['new-shell-in', 'new-agent-in'], ['C', 'T'], 'shell / agent in…'],
     [['next-tab', 'prev-tab'], ['n', 'N'], 'next / previous window', X => X.wins > 1],
     [[], ['1–9'], 'window by number', X => X.wins > 1],
     [['last-tab'], ['⇥'], 'last window', RARE],
