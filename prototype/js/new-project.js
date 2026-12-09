@@ -1,5 +1,5 @@
 // ---------- new projects and folder projects, from the launcher ----------
-// Typing a name no project has offers to create it in each profile's root, the shown profile's first; a typed path
+// Typing a name no project has offers to create it in each of the shown profile's roots; a typed path
 // that doesn't exist offers to create it there. Creating runs git init and makes an empty first commit, so the
 // project's worktrees branch from a commit. An existing directory outside every repository opens as a folder
 // project: agents and terminals, no worktrees. Its row is followed by one that sets git up in it, except in Home, a
@@ -64,7 +64,8 @@ function npOffers(raw) {
   if (/\s/.test(q) || q.includes('/') || PROJECTS.some(x => x.profile === S.profile && x.name.toLowerCase() === q.toLowerCase())) return [];
   const why = npNameWhy(q);
   if (why) return npBad(q, why);
-  const roots = Object.keys(PROFILES).sort((a, b) => (b === S.profile) - (a === S.profile)).flatMap(k => PROFILES[k].roots.map(r => [r + '/' + q, k]));
+  // only the shown profile's roots: another profile's are reached by switching to it, or by a typed path
+  const roots = PROFILES[S.profile].roots.map(r => [r + '/' + q, S.profile]);
   // setting git up in a folder that is there comes before creating one elsewhere
   return [...roots.flatMap(([p, k]) => npDir(p) && !npGit(p) ? npHere(p, k) : []), ...roots.flatMap(([p, k]) => npDir(p) ? [] : npNew(p, k))];
 }
