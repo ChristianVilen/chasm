@@ -1,8 +1,10 @@
 //! The chat pane's rows, without GPUI.
 //!
 //! [`ChatModel::project`] turns the shown timeline scopes into a flat list
-//! of keyed [`Row`]s: one per item, consecutive tool calls under one run
-//! row, and an expanded subagent's transcript right below its row. A
+//! of keyed [`Row`]s: one per item, consecutive tool calls and the
+//! thoughts between them under one run row, and an expanded subagent's
+//! transcript right below its row. While its turn runs, a run that ends
+//! the transcript shows its latest call on a live row of its own. A
 //! skill's instructions take no row: they are a member of the row of the
 //! skill call or prompt they belong to. [`diff`]
 //! compares two projections by key and says how to update the GPUI list:
@@ -39,6 +41,10 @@ pub enum RowKey {
     /// The line under a prompt that typed a skill, which opens on its
     /// own: never a row, as the prompt's row draws it.
     Skill(ScopeId, ItemId),
+    /// The latest call of the run named by the same item while its turn
+    /// runs, with the thought after it, if any. It keeps its key as calls
+    /// come, so it stays in place.
+    Live(ScopeId, ItemId),
     /// An expanded subagent whose transcript hasn't arrived yet.
     Pending(ScopeId),
     /// The files a finished turn of the main transcript edited.
@@ -52,7 +58,7 @@ impl RowKey {
     pub fn is_item(&self) -> bool {
         matches!(
             self,
-            Self::Item(..) | Self::Part(..) | Self::Run(..) | Self::Files(..)
+            Self::Item(..) | Self::Part(..) | Self::Run(..) | Self::Live(..) | Self::Files(..)
         )
     }
 }
@@ -60,9 +66,13 @@ impl RowKey {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub key: RowKey,
-    /// The tool calls of a run row, oldest first, the edits of a files
-    /// row, or the skill instructions of an item row.
+    /// The tool calls and thoughts of a run row, oldest first; the call
+    /// and thought of a live row; the edits of a files row; or the skill
+    /// instructions of an item row.
     pub members: Vec<ItemId>,
+    /// A run row with a live row below it: its header sums up its members
+    /// even when there is only one.
+    pub held: bool,
     /// 0 in the main transcript, one more per enclosing subagent.
     pub depth: u8,
     pub gap: Gap,
@@ -359,7 +369,7 @@ impl ChatModel {
         let mut turn: (Option<TurnId>, Vec<&TimelineRow>) = (None, Vec::new());
         for item in view.rows.values() {
             if main && item.item.turn != turn.0 {
-                self.flush_run(scope, depth, &mut run, out);
+                self.flush_run(scope, depth, &mut run, false, out);
                 self.files(&turn, cut, out);
                 turn = (item.item.turn, Vec::new());
             }
@@ -386,24 +396,32 @@ impl ChatModel {
                     ..
                 }
             );
+            let joins = run.last().is_some_and(|last| {
+                same_turn(&last.item.turn, &item.item.turn)
+                    && seams
+                        .range((Excluded(last.pos), Included(item.pos)))
+                        .next()
+                        .is_none()
+            });
             if let ItemBody::ToolCall { .. } = item.item.body
                 && !wake_up
                 && !skill
             {
-                let joins = run.last().is_some_and(|last| {
-                    same_turn(&last.item.turn, &item.item.turn)
-                        && seams
-                            .range((Excluded(last.pos), Included(item.pos)))
-                            .next()
-                            .is_none()
-                });
                 if !joins {
-                    self.flush_run(scope, depth, &mut run, out);
+                    self.flush_run(scope, depth, &mut run, false, out);
                 }
                 run.push(item);
                 continue;
             }
-            self.flush_run(scope, depth, &mut run, out);
+            // A thought after a call joins its run, so thinking between
+            // calls doesn't split them.
+            if let ItemBody::Reasoning { .. } = item.item.body
+                && joins
+            {
+                run.push(item);
+                continue;
+            }
+            self.flush_run(scope, depth, &mut run, false, out);
             let key = RowKey::Item(scope.clone(), item.item.id.clone());
             let open = self.is_open(&key);
             let kind = match item.item.body {
@@ -424,7 +442,11 @@ impl ChatModel {
                 self.scope(&child, depth + 1, views, shown, out);
             }
         }
-        self.flush_run(scope, depth, &mut run, out);
+        // The transcript's last run is live while its turn runs.
+        let live = main
+            && self.running.is_some()
+            && run.last().is_some_and(|r| r.item.turn == self.running);
+        self.flush_run(scope, depth, &mut run, live, out);
         if main {
             self.files(&turn, cut, out);
         }
@@ -467,45 +489,76 @@ impl ChatModel {
         out.push((files, Kind::Other));
     }
 
+    /// Pushes `run`'s rows. A `live` run shows its latest call on a live
+    /// row, below a run row of the calls and thoughts before it, if any.
     fn flush_run(
         &self,
         scope: &ScopeId,
         depth: u8,
         run: &mut Vec<&TimelineRow>,
+        live: bool,
         out: &mut Vec<(Row, Kind)>,
     ) {
         let Some(first) = run.first() else { return };
-        let key = RowKey::Run(scope.clone(), first.item.id.clone());
-        let open = self.is_open(&key);
-        let mut h = DefaultHasher::new();
-        open.hash(&mut h);
-        for member in run.iter() {
-            member.rev.hash(&mut h);
-            member.item.id.hash(&mut h);
-        }
-        let mut header = row(key, depth, h.finish());
-        header.members = run.iter().map(|m| m.item.id.clone()).collect();
-        out.push((header, Kind::Step));
-        // A lone call shows its own output; a longer run lists its calls.
-        if open && run.len() > 1 {
-            for member in run.iter() {
-                let key = RowKey::Item(scope.clone(), member.item.id.clone());
-                let open = self.is_open(&key);
-                out.push((row(key, depth, rev_ver(member, open)), Kind::Step));
+        let first = first.item.id.clone();
+        let latest = run
+            .iter()
+            .rposition(|m| matches!(m.item.body, ItemBody::ToolCall { .. }));
+        let (head, tail) = match latest {
+            Some(at) if live => run.split_at(at),
+            _ => (run.as_slice(), &[][..]),
+        };
+        if !head.is_empty() {
+            let key = RowKey::Run(scope.clone(), first.clone());
+            let open = self.is_open(&key);
+            let held = !tail.is_empty();
+            let mut h = DefaultHasher::new();
+            (open, held).hash(&mut h);
+            for member in head {
+                member.rev.hash(&mut h);
+                member.item.id.hash(&mut h);
             }
+            let mut header = row(key, depth, h.finish());
+            header.members = head.iter().map(|m| m.item.id.clone()).collect();
+            header.held = held;
+            out.push((header, Kind::Step));
+            // A lone call shows its own output; a longer run lists its calls.
+            if open && (head.len() > 1 || held) {
+                for member in head {
+                    let key = RowKey::Item(scope.clone(), member.item.id.clone());
+                    let open = self.is_open(&key);
+                    out.push((row(key, depth, rev_ver(member, open)), Kind::Step));
+                }
+            }
+        }
+        if let [call, after @ ..] = tail {
+            // The thought shown is the latest one after the call.
+            let thought = after.last();
+            let call_key = RowKey::Item(scope.clone(), call.item.id.clone());
+            let mut h = DefaultHasher::new();
+            self.is_open(&call_key).hash(&mut h);
+            for member in std::iter::once(call).chain(thought) {
+                member.rev.hash(&mut h);
+                member.item.id.hash(&mut h);
+            }
+            let mut live = row(RowKey::Live(scope.clone(), first), depth, h.finish());
+            live.members = std::iter::once(call)
+                .chain(thought)
+                .map(|m| m.item.id.clone())
+                .collect();
+            out.push((live, Kind::Step));
         }
         run.clear();
     }
 }
 
-/// Whether `row` has nothing to show: finished text, a thought or a plan
-/// that is blank, or a task list with no tasks.
+/// Whether `row` has nothing to show: a thought with no text yet, finished
+/// text or a plan that is blank, or a task list with no tasks.
 pub fn is_blank(row: &TimelineRow) -> bool {
     let finished = row.item.status != ItemStatus::Streaming;
     match &row.item.body {
-        ItemBody::Reasoning { text } | ItemBody::AssistantText { text, .. } => {
-            finished && text.trim().is_empty()
-        }
+        ItemBody::Reasoning { text } => text.trim().is_empty(),
+        ItemBody::AssistantText { text, .. } => finished && text.trim().is_empty(),
         ItemBody::Plan { markdown } => finished && markdown.trim().is_empty(),
         ItemBody::TodoList { todos } => todos.is_empty(),
         _ => false,
@@ -560,6 +613,7 @@ fn row(key: RowKey, depth: u8, ver: u64) -> Row {
     Row {
         key,
         members: Vec::new(),
+        held: false,
         depth,
         gap: Gap::None,
         ver,
@@ -1207,15 +1261,65 @@ mod tests {
         );
         let rows = feed.project(&mut model);
         let key = |n: &str| ItemId::user(n);
-        assert_eq!(
-            keys(&rows),
-            vec![
-                RowKey::Run(ScopeId::Main {}, key("i0")),
-                RowKey::Item(ScopeId::Main {}, key("i6")),
-                RowKey::Item(ScopeId::Main {}, key("i7")),
-            ]
+        // The thought with text joins the run, after the calls; the blank
+        // ones, finished or not, show nowhere.
+        assert_eq!(keys(&rows), vec![RowKey::Run(ScopeId::Main {}, key("i0"))]);
+        assert_eq!(rows[0].members, vec![key("i0"), key("i5"), key("i6")]);
+    }
+
+    /// While its turn runs, the transcript's last run shows its latest call
+    /// on a live row that keeps its key as calls come; the run row above
+    /// holds the calls and thoughts before it.
+    #[test]
+    fn a_running_turns_last_run_shows_its_latest_call_live() {
+        let thought = |pos, text: &str| {
+            let mut row = item(pos, ItemBody::Reasoning { text: text.into() });
+            row.item.status = ItemStatus::Streaming;
+            in_turn(1, row)
+        };
+        let main = |n: &str| ItemId::user(n);
+        let (run, live) = (
+            RowKey::Run(ScopeId::Main {}, main("i1")),
+            RowKey::Live(ScopeId::Main {}, main("i1")),
         );
-        assert_eq!(rows[0].members.len(), 2);
+        let mut model = ChatModel::default();
+        model.set_running(Some(turn(1)));
+        let mut feed = Feed::new(vec![in_turn(1, text(0)), in_turn(1, tool(1))], 2, None);
+
+        // One call: only the live row.
+        let one = feed.project(&mut model);
+        assert_eq!(keys(&one)[1..], [live.clone()]);
+        assert_eq!(one[1].members, vec![main("i1")]);
+
+        // A thought without text yet shows nowhere and splits nothing.
+        feed.delta(vec![upsert(thought(2, "")), Op::Len { len: 3 }]);
+        let blank = feed.project(&mut model);
+        assert_eq!(keys(&blank), keys(&one));
+
+        // The next call moves the first into a held run row above.
+        feed.delta(vec![upsert(in_turn(1, tool(3))), Op::Len { len: 4 }]);
+        let two = feed.project(&mut model);
+        assert_eq!(keys(&two)[1..], [run.clone(), live.clone()]);
+        assert_eq!(two[1].members, vec![main("i1")]);
+        assert!(two[1].held);
+        assert_eq!(two[2].members, vec![main("i3")]);
+
+        // A thought with text after the latest call shows on the live row.
+        feed.delta(vec![
+            upsert(thought(4, "Check the log.")),
+            Op::Len { len: 5 },
+        ]);
+        let thinking = feed.project(&mut model);
+        assert_eq!(keys(&thinking), keys(&two));
+        assert_eq!(thinking[2].members, vec![main("i3"), main("i4")]);
+
+        // Once the turn ends, the run row holds everything and the live
+        // row goes.
+        model.set_running(None);
+        let done = feed.project(&mut model);
+        assert_eq!(keys(&done)[1..], [run]);
+        assert_eq!(done[1].members, vec![main("i1"), main("i3"), main("i4")]);
+        assert!(!done[1].held);
     }
 
     /// An approval allowed once takes no row, and the calls around it

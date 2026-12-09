@@ -710,19 +710,24 @@ impl ChatView {
     /// in, and scrolls to it.
     pub(super) fn reveal_item(&mut self, item: &chasm_model::ItemId, cx: &mut Context<Self>) {
         let Some(run) = (self.rows.iter()).find(|r| {
-            matches!(r.key, RowKey::Run(ScopeId::Main {}, _)) && r.members.contains(item)
+            matches!(
+                r.key,
+                RowKey::Run(ScopeId::Main {}, _) | RowKey::Live(ScopeId::Main {}, _)
+            ) && r.members.contains(item)
         }) else {
             return;
         };
-        let (run_key, alone) = (run.key.clone(), run.members.len() == 1);
+        // A live row's call opens in place, on the live row.
+        let live = matches!(run.key, RowKey::Live(..));
+        let (run_key, alone) = (run.key.clone(), run.members.len() == 1 && !run.held);
         let item_key = RowKey::Item(ScopeId::Main {}, item.clone());
-        if !self.model.is_open(&run_key) {
+        if !live && !self.model.is_open(&run_key) {
             self.toggle(run_key.clone(), cx);
         }
         if !alone && !self.model.is_open(&item_key) {
             self.toggle(item_key.clone(), cx);
         }
-        self.revealing = Some(if alone { run_key } else { item_key });
+        self.revealing = Some(if alone || live { run_key } else { item_key });
         self.invalidate(cx);
     }
 
@@ -870,10 +875,17 @@ impl ChatView {
         }
         // Wells go with their cards: a collapsed run or subagent takes its
         // calls' cards, and their scroll positions, with it.
-        let open: HashSet<&RowKey> = self
-            .rows
-            .iter()
-            .map(|r| &r.key)
+        // A live row's card is its call's.
+        let cards: Vec<RowKey> = (self.rows.iter())
+            .filter_map(|r| match &r.key {
+                RowKey::Live(scope, _) => {
+                    (r.members.first()).map(|id| RowKey::Item(scope.clone(), id.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        let open: HashSet<&RowKey> = (self.rows.iter().map(|r| &r.key))
+            .chain(&cards)
             .filter(|k| self.model.is_open(k) || matches!(k, RowKey::Files(_)))
             .collect();
         // A skill's instructions open on their own, in a row that may not.
@@ -890,7 +902,7 @@ impl ChatView {
             .iter()
             .flat_map(|r| match &r.key {
                 RowKey::Item(_, id) => std::slice::from_ref(id),
-                RowKey::Run(..) => r.members.as_slice(),
+                RowKey::Run(..) | RowKey::Live(..) => r.members.as_slice(),
                 _ => &[],
             })
             .collect();

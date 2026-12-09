@@ -283,7 +283,8 @@ impl ChatView {
             .flat_map(|r| match &r.key {
                 RowKey::Item(ScopeId::Main {}, id)
                 | RowKey::Part(ScopeId::Main {}, id, _)
-                | RowKey::Run(ScopeId::Main {}, id) => {
+                | RowKey::Run(ScopeId::Main {}, id)
+                | RowKey::Live(ScopeId::Main {}, id) => {
                     std::iter::once(id).chain(r.members.iter()).collect()
                 }
                 _ => Vec::new(),

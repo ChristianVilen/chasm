@@ -93,7 +93,7 @@ impl ChatView {
                     _ => div().into_any_element(),
                 }
             }
-            RowKey::Item(scope, id) | RowKey::Run(scope, id) => {
+            RowKey::Item(scope, id) | RowKey::Run(scope, id) | RowKey::Live(scope, id) => {
                 let hub = self.hub.clone();
                 let hub = hub.read(cx);
                 let view = self.view(hub, scope);
@@ -141,7 +141,7 @@ impl ChatView {
                     return frame(&row, self.text_part(item, text, 0, ix, &me));
                 }
                 let items: Vec<TimelineRow> = match &row.key {
-                    RowKey::Run(..) => row
+                    RowKey::Run(..) | RowKey::Live(..) => row
                         .members
                         .iter()
                         .filter_map(|m| view.get(m))
@@ -151,7 +151,10 @@ impl ChatView {
                 };
                 match (&row.key, items.as_slice()) {
                     (_, []) => div().into_any_element(),
-                    (RowKey::Run(..), [one]) => self.tool(&row.key, one, ix, cx),
+                    (RowKey::Live(scope, _), [call, thought @ ..]) => {
+                        self.live(scope, call, thought.first(), ix, cx)
+                    }
+                    (RowKey::Run(..), [one]) if !row.held => self.tool(&row.key, one, ix, cx),
                     (RowKey::Run(..), members) => {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
                         self.run(&row.key, &refs, cx)
@@ -1693,6 +1696,67 @@ impl ChatView {
         card.into_any_element()
     }
 
+    /// A run's latest call while its turn runs, as its card, with the
+    /// thought after it, if any, as a line below.
+    fn live(
+        &mut self,
+        scope: &ScopeId,
+        call: &TimelineRow,
+        thought: Option<&TimelineRow>,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // The card opens as the call does wherever else it shows.
+        let key = RowKey::Item(scope.clone(), call.item.id.clone());
+        let card = self.tool(&key, call, ix, cx);
+        let Some(Item {
+            body: ItemBody::Reasoning { text },
+            status,
+            ..
+        }) = thought.map(|t| &t.item)
+        else {
+            return card;
+        };
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // One slot for either glyph, so the text stays put as it ends.
+        let glyph = if *status == ItemStatus::Streaming {
+            ui::spinner(style::icon::I10, style::run())
+        } else {
+            icon(Icon::Brain, style::icon::I12)
+                .text_color(style::faint())
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(card)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(style::height::H24)
+                    .mt(style::space::S2)
+                    .ml(style::r(7.))
+                    .pl(style::r(14.))
+                    .border_l_1()
+                    .border_color(style::border())
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(style::icon::I12)
+                            .child(glyph),
+                    )
+                    .child(ellipsis(words).italic()),
+            )
+            .into_any_element()
+    }
+
     /// Several tool calls as one sentence; open, the calls follow as rows.
     /// While any runs, the header names it instead, with how long it has
     /// run and how many are done, and its last line shows below.
@@ -1703,6 +1767,11 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.model.is_open(key);
+        // Thoughts in the run show only when it opens.
+        let members: Vec<&TimelineRow> = (members.iter().copied())
+            .filter(|m| matches!(m.item.body, ItemBody::ToolCall { .. }))
+            .collect();
+        let members = members.as_slice();
         let states: Vec<ToolState> = members
             .iter()
             .map(|m| match &m.item.body {
