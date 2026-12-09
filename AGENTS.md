@@ -68,6 +68,9 @@ explicitly asked:
 - Never wait with a fixed `sleep`. Poll for the condition, such as a log
   line, a state file or a port, in a short loop with a timeout, and show the
   log tail if it fails.
+- Don't run a demo for simple changes (wording, a colour, spacing, a small
+  fix the tests cover). Save demos for behaviour and layout you can't check
+  otherwise.
 - Shallow clones of reference projects (`orca`, `paseo`, `t3code`) live in
   `~/code/refs/`; read them there rather than cloning, and don't edit them
   (`git -C ~/code/refs/<name> pull --depth 1` updates one).
