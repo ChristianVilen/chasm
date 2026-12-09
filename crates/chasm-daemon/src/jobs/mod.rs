@@ -37,6 +37,7 @@
 //! those it never is.
 
 pub(crate) mod classify;
+mod mcp;
 mod probe;
 mod usage;
 
@@ -48,7 +49,7 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_model::{ActionId, RunSeq, SessionId, TerminalId};
+use chasm_model::{ActionId, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, GoneWorktree, Host, Job, JobOwner, JobProc, JobRole, JobsSnapshot, MemoryPressure,
     Port, ProjectId, ServerMsg, SubId, TopicSnapshot, WorktreeRef,
@@ -218,9 +219,9 @@ enum Probe {
 /// Who owns which process, as the global actor publishes it.
 #[derive(Clone, Debug, Default)]
 pub struct Owners {
-    /// Each session's directory, symlinks resolved, and when its running
-    /// turn started.
-    pub sessions: Vec<(SessionId, PathBuf, Option<i64>)>,
+    /// Each session's directory, symlinks resolved, when its running turn
+    /// started, and its harness.
+    pub sessions: Vec<(SessionId, PathBuf, Option<i64>, Harness)>,
     pub terminals: Vec<(TerminalId, WorktreeRef)>,
     pub worktrees: Vec<WorktreeRef>,
 }
@@ -306,6 +307,7 @@ struct Worker {
     /// again.
     commands: HashMap<(i32, u64), (String, String)>,
     args: Option<ArgsReader>,
+    pi_mcp: mcp::PiConfigs,
     /// The strays the last full sample found: pid, start, worktree.
     strays: Vec<(i32, u64, WorktreeRef)>,
     /// The processes the last full sample found are never strays nor
@@ -362,6 +364,7 @@ impl Worker {
             tracks: HashMap::new(),
             commands: HashMap::new(),
             args: ArgsReader::new().ok(),
+            pi_mcp: mcp::PiConfigs::default(),
             strays: Vec::new(),
             never: Vec::new(),
             owners: Owners::default(),
@@ -605,7 +608,7 @@ impl Worker {
         };
         let Some(table) = read_table() else { return };
         self.listen.begin_sweep();
-        let (mut grouped, claimed) = classify::group(&table, &roots, sample::sid);
+        let (mut grouped, claimed) = self.group(&table, &roots);
         if full {
             self.find_strays(&table, &claimed);
             self.list_gone();
@@ -699,7 +702,7 @@ impl Worker {
         drop(shared);
         let Some(table) = read_table() else { return };
         self.listen.begin_sweep();
-        let (grouped, _) = classify::group(&table, &roots, sample::sid);
+        let (grouped, _) = self.group(&table, &roots);
         let mut latest = self.latest.take().expect("checked above");
         let before = latest.jobs.len();
         let alive = |pid: i32, start: u64| table.get(pid).is_some_and(|p| p.start_us == start);
@@ -773,13 +776,22 @@ impl Worker {
         for (owner, run, kind, child, start_us) in runs {
             let root = match kind {
                 ShimKind::Agent => {
-                    let Some((session, cwd, _)) = self
+                    let Some((session, cwd, _, harness)) = self
                         .owners
                         .sessions
                         .iter()
-                        .find(|(s, _, _)| s.to_string() == owner)
+                        .find(|(s, ..)| s.to_string() == owner)
                     else {
                         continue;
+                    };
+                    // Pi starts its MCP servers in sessions of their own,
+                    // as configured for Pi's own environment.
+                    let mcp = match harness {
+                        Harness::Pi => (self.args.as_mut())
+                            .and_then(|r| r.env(child))
+                            .map(|env| self.pi_mcp.servers(&env, cwd))
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
                     };
                     if let Some(run) = crate::source::parse_run(&run) {
                         self.runs.insert(*session, run);
@@ -793,6 +805,7 @@ impl Worker {
                             .owners
                             .worktree_of(cwd)
                             .map(|i| self.owners.worktrees[i].clone()),
+                        mcp,
                     }
                 }
                 ShimKind::Pty => {
@@ -813,12 +826,20 @@ impl Worker {
                         child,
                         start_us,
                         worktree: Some(worktree.clone()),
+                        mcp: Vec::new(),
                     }
                 }
             };
             roots.push(root);
         }
         roots
+    }
+
+    /// The jobs under `roots` and every pid they hold, as
+    /// [`classify::group`] finds them.
+    fn group(&mut self, table: &Table, roots: &[Root]) -> (Vec<Grouped>, HashSet<i32>) {
+        let args = &mut self.args;
+        classify::group(table, roots, sample::sid, |pid| args.as_mut()?.args(pid))
     }
 
     /// The job process `pid`, started at `start_us`, is in now.
@@ -840,7 +861,7 @@ impl Worker {
         {
             return Resolved::Gone;
         }
-        let (mut grouped, claimed) = classify::group(&table, &roots, sample::sid);
+        let (mut grouped, claimed) = self.group(&table, &roots);
         grouped.extend(self.stray_jobs(&table, &claimed));
         // chasmd and what runs it; the shims it runs are among the roots.
         let me = std::process::id() as i32;
@@ -1315,8 +1336,8 @@ impl Worker {
                 .owners
                 .sessions
                 .iter()
-                .find(|(s, _, _)| s == session)
-                .and_then(|(_, _, turn)| *turn)
+                .find(|(s, ..)| s == session)
+                .and_then(|(_, _, turn, _)| *turn)
                 .is_some_and(|turn| started_ms >= turn - TURN_SLACK_MS),
             _ => false,
         }

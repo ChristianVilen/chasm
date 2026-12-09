@@ -893,7 +893,7 @@ impl Actor {
             GlobalMsg::JobOwners(reply) => {
                 let _ = reply.send(crate::jobs::Owners {
                     sessions: (self.sessions.iter())
-                        .map(|(id, e)| (*id, e.real_cwd.clone(), e.facts.turn_since_ms))
+                        .map(|(id, e)| (*id, e.real_cwd.clone(), e.facts.turn_since_ms, e.harness))
                         .collect(),
                     terminals: (self.index.terminals.values())
                         .map(|t| (t.id, t.worktree.clone()))

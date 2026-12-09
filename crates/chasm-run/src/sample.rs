@@ -2,6 +2,7 @@
 //! each process's CPU time, memory footprint, session, working directory
 //! and arguments, and the host's memory. Nothing is signalled.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 
@@ -110,6 +111,21 @@ impl ArgsReader {
                 .collect(),
         )
     }
+
+    /// The environment of `pid`, or `None` if it can't be read: it is gone
+    /// or not this user's. A platform binary's reads empty on macOS.
+    pub fn env(&mut self, pid: i32) -> Option<BTreeMap<String, String>> {
+        let (_, env) = self.buf.read(pid)?;
+        Some(
+            env.into_iter()
+                .filter_map(|entry| {
+                    let entry = String::from_utf8_lossy(entry);
+                    let (key, value) = entry.split_once('=')?;
+                    Some((key.to_owned(), value.to_owned()))
+                })
+                .collect(),
+        )
+    }
 }
 
 /// How short of memory the host is, as the kernel reports it.
@@ -176,8 +192,10 @@ mod tests {
         assert!(u.footprint > 0);
         assert!(resident(me).unwrap() > 0);
         assert_eq!(cwd(me), std::env::current_dir().ok());
-        let args = ArgsReader::new().unwrap().args(me).unwrap();
-        assert!(!args.is_empty());
+        let mut reader = ArgsReader::new().unwrap();
+        assert!(!reader.args(me).unwrap().is_empty());
+        let env = reader.env(me).unwrap();
+        assert_eq!(env.get("PATH"), std::env::var("PATH").ok().as_ref());
         assert!(memory_size().unwrap() > 0);
         let used = memory_used().unwrap();
         assert!(used > 0 && used < memory_size().unwrap(), "{used}");

@@ -5,7 +5,9 @@
 //! `runtime`: its helpers and MCP servers stay there. Each tool call runs
 //! in a session of its own (Claude's and Codex's both call `setsid`), so a
 //! descendant in another session leads, with everything below it, one
-//! `command`. Under a shell, the terminal's foreground group is the
+//! `command`. A CLI that starts its MCP servers in sessions of their own
+//! names them ([`Root::mcp`]): a direct child running one is runtime, with
+//! everything below it. Under a shell, the terminal's foreground group is the
 //! `foreground` job, another group a background `command`, and the rest
 //! the `shell`. A stray is found by its working directory; a process tree
 //! working in one worktree is one job, with the trees whose tops share its
@@ -15,6 +17,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_protocol::{JobOwner, JobRole, WorktreeRef};
 use chasm_run::sample::Proc;
+
+use super::mcp::Server;
 
 /// The process table one sample reads, indexed.
 pub(crate) struct Table {
@@ -83,6 +87,8 @@ pub(crate) struct Root {
     /// it.
     pub start_us: Option<u64>,
     pub worktree: Option<WorktreeRef>,
+    /// The MCP servers an agent's CLI starts in sessions of their own.
+    pub mcp: Vec<Server>,
 }
 
 /// One job's processes.
@@ -101,11 +107,13 @@ pub(crate) struct Grouped {
 }
 
 /// The jobs under `roots`, and every pid they hold, shims included.
-/// `sid` reads a process's session.
+/// `sid` reads a process's session, and `args` its arguments, its program
+/// first.
 pub(crate) fn group(
     table: &Table,
     roots: &[Root],
     sid: impl Fn(i32) -> Option<i32>,
+    mut args: impl FnMut(i32) -> Option<Vec<String>>,
 ) -> (Vec<Grouped>, HashSet<i32>) {
     let mut jobs = Vec::new();
     let mut claimed = HashSet::new();
@@ -137,7 +145,8 @@ pub(crate) fn group(
         if root.shell {
             jobs.extend(shell_jobs(table, child, &tree, job));
         } else {
-            jobs.extend(agent_jobs(table, child.pid, &tree, &sid, job));
+            let mcp = mcp_servers(table, child.pid, &root.mcp, &sid, &mut args);
+            jobs.extend(agent_jobs(table, child.pid, &tree, &sid, &mcp, job));
         }
     }
     for job in &mut jobs {
@@ -147,11 +156,45 @@ pub(crate) fn group(
     (jobs, claimed)
 }
 
+/// The direct children of `cli` outside its session that run one of
+/// `servers`, each server held by its eldest: a CLI starts one process a
+/// server, so a later one is a command that happens to run the same.
+fn mcp_servers(
+    table: &Table,
+    cli: i32,
+    servers: &[Server],
+    sid: &impl Fn(i32) -> Option<i32>,
+    args: &mut impl FnMut(i32) -> Option<Vec<String>>,
+) -> HashSet<i32> {
+    if servers.is_empty() {
+        return HashSet::new();
+    }
+    let session = sid(cli);
+    let mut children: Vec<&Proc> = (table.children(cli).iter())
+        .map(|&c| &table.procs[c])
+        .filter(|p| session.is_none() || sid(p.pid) != session)
+        .collect();
+    children.sort_by_key(|p| (p.start_us, p.pid));
+    let mut free: Vec<&Server> = servers.iter().collect();
+    let mut found = HashSet::new();
+    for child in children {
+        let Some(argv) = args(child.pid) else {
+            continue;
+        };
+        if let Some(at) = free.iter().position(|s| s.runs(&argv)) {
+            free.remove(at);
+            found.insert(child.pid);
+        }
+    }
+    found
+}
+
 fn agent_jobs(
     table: &Table,
     cli: i32,
     tree: &[i32],
     sid: &impl Fn(i32) -> Option<i32>,
+    mcp: &HashSet<i32>,
     job: impl Fn(JobRole, i32, Vec<i32>) -> Grouped,
 ) -> Vec<Grouped> {
     let in_tree: HashSet<i32> = tree.iter().copied().collect();
@@ -169,6 +212,8 @@ fn agent_jobs(
             if session.is_some() && sid(c) == session {
                 runtime.push(c);
                 stack.push(c);
+            } else if mcp.contains(&c) {
+                runtime.extend(table.tree(c).into_iter().filter(|p| in_tree.contains(p)));
             } else {
                 let members: Vec<i32> = table
                     .tree(c)
@@ -525,6 +570,7 @@ mod tests {
             child,
             start_us: Some(child as u64),
             worktree: Some(wt("/code/web")),
+            mcp: Vec::new(),
         }
     }
 
@@ -567,7 +613,12 @@ mod tests {
             (32, 30),
         ]
         .into();
-        let (jobs, claimed) = group(&table, &[agent(11)], |pid| sessions.get(&pid).copied());
+        let (jobs, claimed) = group(
+            &table,
+            &[agent(11)],
+            |pid| sessions.get(&pid).copied(),
+            |_| None,
+        );
         assert_eq!(
             summary(&jobs),
             vec![
@@ -581,11 +632,69 @@ mod tests {
     }
 
     #[test]
+    fn a_detached_mcp_server_the_cli_names_is_runtime_and_a_command_is_not() {
+        // shim 10 → pi 11 (session 10), each child in a session of its own:
+        //   → node 12 running the configured server → 13 (setsid again)
+        //   → node 20 running the same, started later
+        //   → node 30 running a dev server
+        //   → sh 40 running another server's script with other arguments
+        let table = Table::new(vec![
+            p(10, 1, 10),
+            p(11, 10, 11),
+            p(12, 11, 12),
+            p(13, 12, 13),
+            p(20, 11, 20),
+            p(30, 11, 30),
+            p(40, 11, 40),
+        ]);
+        let argv: HashMap<i32, &str> = [
+            (12, "/opt/node/bin/node /srv/mcp/index.js"),
+            (13, "/opt/chrome --headless"),
+            (20, "/opt/node/bin/node /srv/mcp/index.js"),
+            (30, "/opt/node/bin/node /code/web/node_modules/.bin/vite"),
+            (40, "/bin/sh /srv/bin/probe-mcp --other"),
+        ]
+        .into();
+        let args = |pid| Some(argv.get(&pid)?.split(' ').map(str::to_owned).collect());
+        let mut root = agent(11);
+        root.mcp = vec![
+            Server {
+                command: "/opt/node/bin/node".into(),
+                args: vec!["/srv/mcp/index.js".into()],
+            },
+            Server {
+                command: "/srv/bin/probe-mcp".into(),
+                args: vec!["--flag".into()],
+            },
+        ];
+        let sid = |pid| Some(if pid <= 11 { 10 } else { pid });
+        let (jobs, _) = group(&table, std::slice::from_ref(&root), sid, args);
+        assert_eq!(
+            summary(&jobs),
+            vec![
+                (JobRole::Runtime {}, 11, vec![11, 12, 13]),
+                (JobRole::Command {}, 20, vec![20]),
+                (JobRole::Command {}, 30, vec![30]),
+                (JobRole::Command {}, 40, vec![40]),
+            ]
+        );
+        // Without servers named, every child is a command.
+        root.mcp.clear();
+        let (jobs, _) = group(&table, &[root], sid, args);
+        assert_eq!(
+            jobs.iter()
+                .filter(|j| j.role == JobRole::Command {})
+                .count(),
+            4
+        );
+    }
+
+    #[test]
     fn a_reused_pid_is_not_the_agent() {
         let table = Table::new(vec![p(10, 1, 10), p(11, 10, 11)]);
         let mut root = agent(11);
         root.start_us = Some(5);
-        let (jobs, claimed) = group(&table, &[root], |_| Some(10));
+        let (jobs, claimed) = group(&table, &[root], |_| Some(10), |_| None);
         assert!(jobs.is_empty());
         assert!(claimed.is_empty());
     }
@@ -610,8 +719,9 @@ mod tests {
             child: 40,
             start_us: Some(40),
             worktree: None,
+            mcp: Vec::new(),
         };
-        let (jobs, _) = group(&table, &[root], |_| None);
+        let (jobs, _) = group(&table, &[root], |_| None, |_| None);
         assert_eq!(
             summary(&jobs),
             vec![
@@ -641,8 +751,9 @@ mod tests {
             child: 40,
             start_us: Some(40),
             worktree: None,
+            mcp: Vec::new(),
         };
-        let (jobs, _) = group(&table, &[root], |_| None);
+        let (jobs, _) = group(&table, &[root], |_| None, |_| None);
         assert_eq!(
             summary(&jobs),
             vec![
