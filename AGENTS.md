@@ -65,6 +65,9 @@ explicitly asked:
   through `scripts/demo-app`. Never use `front --visible` unless the user asks
   to watch. Links, Open In and Reveal in Finder open the user's own apps, so
   don't click them in a demo.
+- Never wait with a fixed `sleep`. Poll for the condition, such as a log
+  line, a state file or a port, in a short loop with a timeout, and show the
+  log tail if it fails.
 - Shallow clones of reference projects (`orca`, `paseo`, `t3code`) live in
   `~/code/refs/`; read them there rather than cloning, and don't edit them
   (`git -C ~/code/refs/<name> pull --depth 1` updates one).
