@@ -198,6 +198,9 @@ pub struct ChatView {
     prompt_docs: markdown::PromptDocs,
     /// Edits drawn as diffs.
     diffs: diff::DiffCache,
+    /// Per item whose status glyph this view saw while the item ran:
+    /// whether it still runs, and when that last changed.
+    glyphs: HashMap<chasm_model::ItemId, (bool, std::time::Instant)>,
     setup_acted: Option<setup::SetupActed>,
     markup: Rc<MarkupStyle>,
     /// For the block of a message that is still streaming.
@@ -471,6 +474,7 @@ impl ChatView {
             markdown: MarkdownCache::default(),
             prompt_docs: markdown::PromptDocs::default(),
             diffs: diff::DiffCache::default(),
+            glyphs: HashMap::new(),
             setup_acted: None,
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),

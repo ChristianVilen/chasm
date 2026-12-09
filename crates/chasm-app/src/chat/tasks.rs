@@ -15,6 +15,7 @@ use gpui::{
 
 use super::ChatView;
 use super::dock::duration;
+use super::ui;
 use crate::icons::{Icon, icon};
 use crate::sidebar::now_ms;
 use crate::style;
@@ -69,7 +70,7 @@ impl ChatView {
         let turned = self.tasks.turned.filter(|_| !inert);
         let chevron = div().flex_none().flex().with_animation(
             ElementId::NamedInteger("task-chevron".into(), u64::from(open)),
-            Animation::new(style::motion::CHEVRON).with_easing(ease_out),
+            Animation::new(style::motion::CHEVRON).with_easing(ui::ease_out),
             move |el, t| {
                 let t = if turned.is_some_and(|at| at.elapsed() < style::motion::CHEVRON) {
                     t
@@ -264,9 +265,4 @@ fn row() -> Div {
         .gap(style::space::S8)
         .px(style::space::S12)
         .py(style::space::S4)
-}
-
-/// CSS's `ease-out`, near enough.
-fn ease_out(t: f32) -> f32 {
-    1. - (1. - t) * (1. - t)
 }

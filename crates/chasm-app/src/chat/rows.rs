@@ -1803,26 +1803,20 @@ impl ChatView {
                 text(lines, style::faint())
             }
         };
-        let slot = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(style::icon::I12)
-            .children(match state {
-                ToolState::Running => Some(ui::spinner(style::icon::I10, style::run())),
-                ToolState::Failed => Some(
-                    icon(Icon::X, style::icon::I11)
-                        .text_color(style::fail())
-                        .into_any_element(),
-                ),
-                ToolState::Interrupted => Some(
-                    icon(Icon::Square, style::icon::I12)
-                        .text_color(style::wait())
-                        .into_any_element(),
-                ),
-                ToolState::Done => None,
-            });
+        let outcome = match state {
+            ToolState::Running | ToolState::Done => None,
+            ToolState::Failed => Some(
+                icon(Icon::X, style::icon::I11)
+                    .text_color(style::fail())
+                    .into_any_element(),
+            ),
+            ToolState::Interrupted => Some(
+                icon(Icon::Square, style::icon::I12)
+                    .text_color(style::wait())
+                    .into_any_element(),
+            ),
+        };
+        let slot = self.glyph_slot(&item.id, state == ToolState::Running, outcome, cx);
         let head_group = group_name("tool-head", key);
         // A command copies as it was run, lines and all.
         let command = (*tool == ToolKind::Bash)
@@ -1917,6 +1911,7 @@ impl ChatView {
         let key = RowKey::Item(scope.clone(), call.item.id.clone());
         let card = self.tool(&key, call, ix, false, cx);
         let Some(Item {
+            id: thought_id,
             body: ItemBody::Reasoning { text },
             status,
             ..
@@ -1925,14 +1920,11 @@ impl ChatView {
             return card;
         };
         let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        // One slot for either glyph, so the text stays put as it ends.
-        let glyph = if *status == ItemStatus::Streaming {
-            ui::spinner(style::icon::I10, style::run())
-        } else {
-            icon(Icon::Brain, style::icon::I12)
-                .text_color(style::faint())
-                .into_any_element()
-        };
+        let brain = icon(Icon::Brain, style::icon::I12)
+            .text_color(style::faint())
+            .into_any_element();
+        let streaming = *status == ItemStatus::Streaming;
+        let glyph = self.glyph_slot(&thought_id, streaming, Some(brain), cx);
         div()
             .flex()
             .flex_col()
@@ -1950,18 +1942,75 @@ impl ChatView {
                     .border_color(style::border())
                     .ty(style::ty::CAPTION)
                     .text_color(style::faint())
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(style::icon::I12)
-                            .child(glyph),
-                    )
+                    .child(glyph)
                     .child(ellipsis(words).italic()),
             )
             .into_any_element()
+    }
+
+    /// An item's status glyph in one fixed slot, so what follows stays put:
+    /// a spinner while it runs, then `outcome`, if any. A spinner this view
+    /// sees appear fades in, and one it sees end fades into `outcome`.
+    fn glyph_slot(
+        &mut self,
+        id: &chasm_model::ItemId,
+        running: bool,
+        outcome: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let changed = match self.glyphs.get(id) {
+            Some(&(was, at)) if was == running => Some(at),
+            Some(_) => {
+                let now = std::time::Instant::now();
+                self.glyphs.insert(id.clone(), (running, now));
+                Some(now)
+            }
+            None if running => {
+                let now = std::time::Instant::now();
+                self.glyphs.insert(id.clone(), (true, now));
+                Some(now)
+            }
+            // It ended before this view drew it.
+            None => None,
+        };
+        let changed =
+            changed.filter(|at| !cx.reduce_motion() && at.elapsed() < style::motion::GLYPH);
+        let slot = div().flex_none().relative().size(style::icon::I12);
+        let layer = |glyph: AnyElement| {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph)
+        };
+        let spinner = || ui::spinner(style::icon::I10, style::run());
+        let Some(at) = changed else {
+            let glyph = if running { Some(spinner()) } else { outcome };
+            return slot.children(glyph.map(layer)).into_any_element();
+        };
+        let fade = move |el: Div, rising: bool| {
+            let t = ui::ease_out(at.elapsed().as_secs_f32() / style::motion::GLYPH.as_secs_f32());
+            el.opacity(if rising { t } else { 1. - t })
+        };
+        let animate = |glyph: AnyElement, rising: bool| {
+            layer(glyph)
+                .with_animation(
+                    ElementId::Name(format!("glyph-{id}-{running}-{rising}").into()),
+                    gpui::Animation::new(style::motion::GLYPH),
+                    move |el, _| fade(el, rising),
+                )
+                .into_any_element()
+        };
+        let layers = if running {
+            vec![animate(spinner(), true)]
+        } else {
+            let mut layers = vec![animate(spinner(), false)];
+            layers.extend(outcome.map(|o| animate(o, true)));
+            layers
+        };
+        slot.children(layers).into_any_element()
     }
 
     /// Several tool calls as one sentence; open, the calls follow as rows.

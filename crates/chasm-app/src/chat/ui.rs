@@ -194,3 +194,9 @@ pub fn inline_caret(zoom: f32) -> chasm_ui::inline_text::Trailing {
         }),
     }
 }
+
+/// CSS's `ease-out`, near enough, for `t` in 0..=1; later `t` hold at 1.
+pub fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    1. - (1. - t) * (1. - t)
+}
