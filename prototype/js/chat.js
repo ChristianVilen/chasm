@@ -193,7 +193,7 @@ function msgHtml(s, m, i, canRewind) {
   // agy subagents run as a tool; chasm can't read their transcripts, so the row doesn't open
   if (m.sub && !caps(s).subItems) return `<div class="subrow plain" title="chasm doesn't show agy subagent transcripts yet">${mi(MI.agent, 13)}<span class="role">${esc(m.sub.role)}</span><span class="t">${esc(m.sub.title)}</span><span class="d">Done in ${fmtMs(m.ms)}</span><span class="na">Details not shown for agy</span></div>`;
   if (m.sub) return `<div class="subrow" data-sub="${i}" title="Open the subagent's transcript">${mi(MI.agent, 13)}<span class="role">${esc(m.sub.role)}</span><span class="t">${esc(m.sub.title)}</span><span class="d">Done in ${fmtMs(m.ms)}</span><span class="open">Open transcript${mi(MI.chev, 11)}</span></div>`;
-  if (m.think) { const key = 'think:' + s.id + ':' + i; return `<div class="thought"><div class="h" data-copen="${key}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span>Thought for ${fmtDur(m.secs || 6)}</span></div>${S.open[key] ? `<div class="b">${esc(m.think)}</div>` : ''}</div>`; }
+  if (m.think) { const key = 'think:' + s.id + ':' + i; return `<div class="thought"><div class="h" data-copen="${key}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span>Thought</span></div>${S.open[key] ? `<div class="b">${esc(m.think)}</div>` : ''}</div>`; }
   if (m.todo) return todoHtml(s, m, i);
   if (m.wake) return wakeSetHtml(s, m);
   if (m.receipt && m.by === 'chasm') return `<div class="receipt chasm">${mi(MI.shieldx, 13, 'no')}<span class="gby">Chasm</span><span class="w">Denied: ${esc(m.why)}</span><span class="mono">${esc(m.cmd)}</span></div>`;
