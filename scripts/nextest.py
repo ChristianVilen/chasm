@@ -7,7 +7,9 @@ CHASM_TEST_SLOT_DIR (default ~/.cache/chasm/test-slots), so it is freed when
 this process exits, however it exits. CHASM_TEST_SLOTS=0 runs without one.
 
 Tests of many runs at once flake on timing and run slower in total than the
-same runs queued, so parallel agents share the slots rather than the CPU.
+same runs queued, so parallel agents share the slots rather than the CPU. A
+run that starts while other slots are held also runs its tests on its share
+of the cores, unless the caller chose how many tests run at once.
 
 The build step also builds, into the same target directory, the workspace
 binaries that the selected packages' tests spawn from other packages: the
@@ -237,17 +239,52 @@ def main() -> int:
         return status
     held = take_slot(slots)
     try:
-        return run(["cargo", "nextest", "run", *args])
+        return run(["cargo", "nextest", "run", *share_cores(args, slots), *args])
     finally:
         os.close(held)
 
 
-def take_slot(slots: int) -> int:
-    """Waits for one of `slots` slot files to be free and locks it."""
+def share_cores(args: list[str], slots: int) -> list[str]:
+    """`--test-threads` for this run's share of the cores among the slots held
+    now, if others are held and neither `args` nor the environment says."""
+    chosen = {"-j", "--test-threads"}
+    before_dashdash = args[: args.index("--")] if "--" in args else args
+    if os.environ.get("NEXTEST_TEST_THREADS") or any(
+        a.split("=", 1)[0] in chosen or (a.startswith("-j") and len(a) > 2)
+        for a in before_dashdash
+    ):
+        return []
+    held = sum(1 for path in slot_paths(slots) if is_held(path))
+    if held <= 1:
+        return []
+    return ["--test-threads", str(max(2, (os.cpu_count() or 2) // held))]
+
+
+def is_held(path: Path) -> bool:
+    """Whether a run holds slot file `path`; this one's included."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
+def slot_paths(slots: int) -> list[Path]:
     cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     root = Path(os.environ.get("CHASM_TEST_SLOT_DIR") or cache / "chasm" / "test-slots")
-    root.mkdir(parents=True, exist_ok=True)
-    paths = [root / f"slot-{n}" for n in range(slots)]
+    return [root / f"slot-{n}" for n in range(slots)]
+
+
+def take_slot(slots: int) -> int:
+    """Waits for one of `slots` slot files to be free and locks it."""
+    paths = slot_paths(slots)
+    paths[0].parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     said = False
     while True:
