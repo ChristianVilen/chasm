@@ -20,12 +20,18 @@
 # needs `just remote-setup`, has all its check slots taken, already runs a
 # check of this checkout, or the connection is lost before the check ends.
 #
-# A machine that suspends itself when idle (scripts/remote-idle) says so and
-# where Wake-on-LAN reaches it. When it is then unreachable, the check that
-# finds it so sends one wake-up and runs here; the checks after it go to the
-# machine once it is up. No wake-up goes when the machine was last reached
-# more than CHASM_REMOTE_WAKE_HOURS ago (default 12), or after one sent since
-# it was: a machine shut down rather than suspended may boot another system.
+# A machine that suspends itself when idle (scripts/remote-idle) says so,
+# after how many idle minutes, and where Wake-on-LAN reaches it. When it is
+# then unreachable, the check that finds it so sends a wake-up and waits up
+# to CHASM_REMOTE_WAKE_WAIT seconds (default 30) for it; checks of other
+# checkouts meanwhile wait for that one. No wake-up goes after one sent
+# since the machine was last reached, when that was more than
+# CHASM_REMOTE_WAKE_HOURS ago (default 12), or sooner than its idle minutes
+# ago, when it can't have suspended itself: a machine shut down rather than
+# suspended may boot another system.
+#
+# The machine's check slots are waited for up to CHASM_REMOTE_SLOT_WAIT
+# seconds (default 20; see scripts/remote-run).
 # A check that fails there is reported as it is, never run again here, and
 # its logs in target/check-logs are copied back.
 #
@@ -119,7 +125,7 @@ say() { echo "check-route: $*" >&2; }
 
 # Runs the check here.
 exec_here() {
-  exec 8>&-
+  exec 7>&- 8>&-
   cd "$here_dir"
   CHASM_REMOTE=0 exec "${here[@]}"
 }
@@ -143,8 +149,9 @@ fi
 
 state=${CHASM_REMOTE_LOCAL_STATE:-$HOME/.cache/chasm/remote}
 mkdir -p "$state"
-# Where Wake-on-LAN reaches the machine (`MAC BROADCAST`), written when it
-# is reached; `.sent` once a wake-up went since.
+# Where Wake-on-LAN reaches the machine and after how long idle it
+# suspends (`MAC BROADCAST MINUTES`), written when it is reached; `.sent`
+# once a wake-up went since. `.lock` is held while one is woken.
 wake=$state/wake-$(printf '%s' "$host" | cksum | cut -d' ' -f1)
 # One connection serves every check; it stays open a while after the last.
 ssh_opts=(
@@ -154,16 +161,21 @@ ssh_opts=(
 )
 # Runs a command there, quoted for its shell.
 # shellcheck disable=SC2029 # Quoted here on purpose.
-remote() { ssh "${ssh_opts[@]}" "$host" "$(printf '%q ' "$@")" 8>&-; }
+remote() { ssh "${ssh_opts[@]}" "$host" "$(printf '%q ' "$@")" 7>&- 8>&-; }
+
+# Locks the open file of FD, held until it is closed; with -n, only if
+# free. What this script starts doesn't get the locked fds, since ssh's
+# shared connection outlives the check.
+lock() {
+  perl -MFcntl=:flock -e 'open(my $f, ">>&=", $ARGV[0]) or exit 2;
+    flock($f, LOCK_EX | ($ARGV[1] ? LOCK_NB : 0)) or exit 1' "$1" "${2:+1}"
+}
 
 # One routed check of a checkout at a time: two would sync into one mirror
-# at once. The lock is on fd 8's open file, held until this process exits;
-# what it starts doesn't get fd 8, since ssh's shared connection outlives
-# the check.
+# at once. fd 8 holds it until this process exits.
 key=$(printf '%s' "$root" | cksum | cut -d' ' -f1)
 exec 8>>"$state/lock-$key"
-perl -MFcntl=:flock -e 'open(my $f, ">>&=", 8) or exit 2; flock($f, LOCK_EX | LOCK_NB) or exit 1' ||
-  run_here "a check of this checkout already runs on $host"
+lock 8 -n || run_here "a check of this checkout already runs on $host"
 
 # This checkout's repository, and the checkouts it has now: the mirrors of
 # its other checkouts are removed.
@@ -175,7 +187,7 @@ done < <(git worktree list --porcelain)
 
 # Makes the mirror's directory, removes the mirrors of checkouts that are
 # gone, and prints the machine's setup fingerprint, then `wake MAC
-# BROADCAST` if it suspends itself when idle.
+# BROADCAST MINUTES` if it suspends itself after MINUTES idle.
 read -r -d '' probe <<'PROBE' || true
 root=$1 repo=$2
 shift 2
@@ -197,22 +209,54 @@ if systemctl is-enabled --quiet chasm-remote-idle.timer 2>/dev/null; then
   dev=$(ip -4 route show default | awk '{ print $5; exit }')
   brd=$(ip -4 -o addr show dev "$dev" | awk '{ for (i = 1; i < NF; i++) if ($i == "brd") { print $(i + 1); exit } }')
   if [[ -n $brd ]]; then
-    printf 'wake %s %s\n' "$(<"/sys/class/net/$dev/address")" "$brd"
+    printf 'wake %s %s %s\n' "$(<"/sys/class/net/$dev/address")" "$brd" \
+      "$(cat "$state/idle-minutes" 2>/dev/null || echo 15)"
   fi
 fi
 PROBE
-# Wakes a machine that suspends itself, once, if it was reached lately.
-unreachable() {
-  local hours=${CHASM_REMOTE_WAKE_HOURS:-12} mac brd
-  if [[ -f $wake && ! -f $wake.sent && -n $(find "$wake" -mmin "-$((hours * 60))") ]] &&
-    read -r mac brd <"$wake" && scripts/wake-on-lan "$mac" "$brd" 8>&-; then
-    : >|"$wake.sent"
-    run_here "$host is unreachable, perhaps asleep; sent it a wake-up"
-  fi
-  run_here "$host is unreachable"
+probe_it() {
+  probed=$(remote bash -c "$probe" probe "$root" "$repo" "${checkouts[@]}" </dev/null)
 }
-probed=$(remote bash -c "$probe" probe "$root" "$repo" "${checkouts[@]}" </dev/null) ||
-  unreachable
+
+# Whether the machine, unreachable, has likely suspended itself: no wake-up
+# went since it was last reached, within CHASM_REMOTE_WAKE_HOURS but no
+# sooner than its idle minutes (less one, the idle timer's period) ago.
+asleep() {
+  local hours=${CHASM_REMOTE_WAKE_HOURS:-12} minutes
+  [[ -f $wake && ! -f $wake.sent ]] && read -r _ _ minutes <"$wake" || return 1
+  minutes=$((${minutes:-1} - 1))
+  [[ -n $(find "$wake" -mmin "-$((hours * 60))") ]] &&
+    { ((minutes <= 0)) || [[ -z $(find "$wake" -mmin "-$minutes") ]]; }
+}
+
+# Sends a wake-up and waits for the machine to answer.
+wake_up() {
+  local wait=${CHASM_REMOTE_WAKE_WAIT:-30} mac brd deadline
+  read -r mac brd _ <"$wake" && scripts/wake-on-lan "$mac" "$brd" 7>&- 8>&- || return 1
+  : >|"$wake.sent"
+  say "$host is unreachable, perhaps asleep; sent it a wake-up, waiting up to ${wait}s"
+  deadline=$((SECONDS + wait))
+  while ((SECONDS < deadline)); do
+    sleep 1
+    ! probe_it || return 0
+  done
+  return 1
+}
+
+if ! probe_it; then
+  # One check wakes the machine; any other meanwhile waits for it, then
+  # looks again.
+  exec 7>>"$wake.lock"
+  if ! lock 7 -n; then
+    lock 7
+    probe_it || run_here "$host is unreachable"
+  elif ! asleep; then
+    run_here "$host is unreachable"
+  else
+    wake_up || run_here "$host didn't wake within ${CHASM_REMOTE_WAKE_WAIT:-30}s"
+  fi
+  exec 7>&-
+fi
 fingerprint=$(sed -n 1p <<<"$probed")
 reach=$(sed -n 's/^wake //p' <<<"$probed")
 if [[ -n $reach ]]; then
@@ -249,7 +293,8 @@ if [[ $kind == nextest ]]; then
   done < <(compgen -e)
 fi
 status=0
-remote env "CHASM_REMOTE_REPO=$repo" "CHASM_CHANGED_PACKAGES=$changed" "${forward[@]}" \
+remote env "CHASM_REMOTE_REPO=$repo" "CHASM_CHANGED_PACKAGES=$changed" \
+  "CHASM_REMOTE_SLOT_WAIT=${CHASM_REMOTE_SLOT_WAIT-}" "${forward[@]}" \
   "$root/scripts/remote-run" "${there[@]}" < <(heartbeat 8>&-) || status=$?
 kill "$!" 2>/dev/null || true
 case $status in

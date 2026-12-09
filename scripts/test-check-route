@@ -30,9 +30,11 @@ command=$2
 case $command in
   *probe*)
     [[ $MODE == offline ]] && exit 255
+    # Asleep until scripts/wake-on-lan wakes it.
+    [[ $MODE == asleep && ! -f $AWAKE ]] && exit 255
     [[ $MODE == stale ]] && echo old || echo "$FINGERPRINT"
     if [[ -n ${SUSPENDS-} ]]; then
-      echo "wake aa:bb:cc:dd:ee:ff 192.0.2.255"
+      echo "wake aa:bb:cc:dd:ee:ff 192.0.2.255 15"
     fi
     ;;
   *remote-run*)
@@ -59,6 +61,7 @@ EOF
 cat >"$repo/scripts/wake-on-lan" <<'EOF'
 #!/bin/sh
 echo "wake-on-lan $*" >>"$LOG"
+touch "$AWAKE"
 EOF
 cat >"$repo/scripts/check-pkg" <<'EOF'
 #!/bin/sh
@@ -92,12 +95,14 @@ route() {
   : >|"$work/log"
   # The caller's own routing settings don't reach the cases.
   (cd "$in" && env -u CHASM_REMOTE -u CHASM_REMOTE_SLOTS -u CHASM_CHANGED_PACKAGES \
+    -u CHASM_REMOTE_SLOT_WAIT -u CHASM_REMOTE_WAKE_HOURS \
     -u RUST_LOG -u RUST_BACKTRACE "${host[@]}" \
+    AWAKE="$work/awake" CHASM_REMOTE_WAKE_WAIT=2 \
     PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" FINGERPRINT="$fingerprint" \
     CHASM_REMOTE_LOCAL_STATE="$work/state" "${env[@]}" \
     "$repo/scripts/check-route" "$@") >"$work/out" 2>&1 || status=$?
   local got
-  got=$(grep -v '^rsync$' "$work/log" | sed 's/CHASM_REMOTE_REPO=[^ ]* //; s/ *$//' || true)
+  got=$(grep -v '^rsync$' "$work/log" | sed 's/CHASM_REMOTE_REPO=[^ ]* //; s/CHASM_REMOTE_SLOT_WAIT= //; s/ *$//' || true)
   if [[ $status != "$want_status" || $got != "$want_log" ]]; then
     echo "FAIL $name: status $status (want $want_status)"
     echo "  log:  ${got//$'\n'/ | }"
@@ -134,30 +139,49 @@ grep -q "pc is unreachable; CHASM_REMOTE=1" "$work/out" || {
   fails=$((fails + 1))
 }
 
-# A machine that suspends itself is woken once when it can't be reached.
-wake_log="wake-on-lan aa:bb:cc:dd:ee:ff 192.0.2.255
-here: checkle run check"
-route "a machine that suspends says where to wake it" ok 0 \
-  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" \
-  SUSPENDS=1 -- check
-route "an unreachable one is woken" offline 0 "$wake_log" -- check
-grep -q "sent it a wake-up" "$work/out" || {
+# A machine that suspends itself is woken when it can't be reached, once
+# it has been out of reach long enough to have suspended itself.
+routed="remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check"
+wake_sent="wake-on-lan aa:bb:cc:dd:ee:ff 192.0.2.255"
+# Makes the machine's last contact MINUTES ago.
+last_reached() {
+  perl -e 'my $t = time - $ARGV[0] * 60; utime $t, $t, @ARGV[1 .. $#ARGV]' "$1" "$work"/state/wake-*[0-9]
+}
+route "a machine that suspends says how to wake it" ok 0 "$routed" SUSPENDS=1 -- check
+last_reached 20
+route "an asleep one is woken, and the check waits for it" asleep 0 "$wake_sent
+$routed" SUSPENDS=1 -- check
+grep -q "sent it a wake-up, waiting" "$work/out" || {
   echo "FAIL waking says so"
   fails=$((fails + 1))
 }
+last_reached 20
+rm -f "$work/awake"
+route "one that doesn't wake runs here" offline 0 "$wake_sent
+here: checkle run check" -- check
+grep -q "didn't wake within 2s" "$work/out" || {
+  echo "FAIL not waking says so"
+  fails=$((fails + 1))
+}
 route "it is woken once" offline 0 "here: checkle run check" -- check
-route "reaching it again" ok 0 \
-  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" \
-  SUSPENDS=1 -- check
-route "lets it be woken again" offline 0 "$wake_log" -- check
-route "and reached again" ok 0 \
-  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" \
-  SUSPENDS=1 -- check
-touch -t 202001010000 "$work"/state/wake-*[0-9]
-route "one reached too long ago isn't woken" offline 0 "here: checkle run check" -- check
-route "one that stops suspending" ok 0 \
-  "remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check" -- check
+route "reaching it again" ok 0 "$routed" SUSPENDS=1 -- check
+route "one gone sooner than it suspends isn't woken" offline 0 "here: checkle run check" -- check
+last_reached $((13 * 60))
+route "nor one reached too long ago" offline 0 "here: checkle run check" -- check
+route "one that stops suspending" ok 0 "$routed" -- check
+last_reached 20
 route "isn't woken" offline 0 "here: checkle run check" -- check
+
+# While one check wakes the machine, another waits for it, then looks again.
+route "reached" ok 0 "$routed" SUSPENDS=1 -- check
+last_reached 20
+wake_lock=$(echo "$work"/state/wake-*[0-9]).lock
+perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die;
+  print "held\n"; $| = 1; sleep 2' "$wake_lock" >"$work/held" &
+holder=$!
+until [[ -s $work/held ]] || ! kill -0 "$holder" 2>/dev/null; do sleep 0.05; done
+route "a check meanwhile doesn't wake it again" offline 0 "here: checkle run check" -- check
+wait "$holder"
 
 # scripts/nextest's runs.
 nextest_there="remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run scripts/nextest"
@@ -221,9 +245,14 @@ if command -v flock >/dev/null && command -v setsid >/dev/null; then
   flock "$state/slots/1" sleep 30 >/dev/null 2>&1 &
   slot_holder=$!
   until ! flock -n "$state/slots/1" true; do sleep 0.05; done
-  run "has no free slot" 75 true
+  CHASM_REMOTE_SLOT_WAIT=1 run "has no free slot" 75 true
   pkill -P "$slot_holder" || true
   kill "$slot_holder" 2>/dev/null || true
+  wait "$slot_holder" 2>/dev/null || true
+  flock "$state/slots/1" sleep 1 >/dev/null 2>&1 &
+  slot_holder=$!
+  until ! flock -n "$state/slots/1" true; do sleep 0.05; done
+  CHASM_REMOTE_SLOT_WAIT=10 run "waits for a slot" 0 true
   wait "$slot_holder" 2>/dev/null || true
 
   # The heartbeat stops: the command's whole process group is ended.
