@@ -102,11 +102,11 @@ function hintBar() {
 }
 // The strip in the status bar's place: the prefix, then the keys that leave it.
 function hintStrip(full) {
-  const pre = esc(keyShow(KEYS.prefixKey)), pal = hintKeys(['command-palette'], [';']);
+  const pre = esc(keyShow(KEYS.prefixKey)), pal = hintKeys(['command-palette'], [':']);
   // over a popup only p and a do anything
   if (POP) return `<b>${pre}</b><span class="sp"></span>${POP.kind === 'term' ? `<span>${hk('p')}hide the popup</span>` : ''}<span>${hk(pre)}send ${pre} to the popup</span><span>${hk('esc')}cancel</span>`;
   const mid = HINT.mode === 'bar' && !full ? `<span class="bgs">${hintBar()}</span>` : '<span class="sp"></span>';
-  return `<b>${pre}</b>${mid}${full ? '' : `<span>${hk('/')}all keys</span>`}${pal.length ? `<span>${pal.map(hk).join('')}commands</span>` : ''}<span>${hk(pre)}send ${pre} to the pane</span><span>${hk('esc')}cancel</span>`;
+  return `<b>${pre}</b>${mid}${full ? '' : `<span>${hk('?')}all keys</span>`}${pal.length ? `<span>${pal.map(hk).join('')}commands</span>` : ''}<span>${hk(pre)}send ${pre} to the pane</span><span>${hk('esc')}cancel</span>`;
 }
 
 function hintShow(on) {

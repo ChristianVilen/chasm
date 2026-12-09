@@ -63,7 +63,7 @@ impl Shell {
         }
     }
 
-    /// The card of every key `/` or `?` opens while the prefix is armed, over the
+    /// The card of every key `?` opens while the prefix is armed, over the
     /// tabs' column under its strip, stopping above a composer under it.
     /// It is laid out once the panes are, in this frame, so it goes by
     /// where they are now.
@@ -170,7 +170,7 @@ impl Shell {
         if event.is_held {
             return;
         }
-        // `/` or `?` shows every key and leaves the prefix armed for one.
+        // `?` shows every key and leaves the prefix armed for one.
         if self.prefix.is_armed()
             && leader.is_none()
             && self.popup.is_none()

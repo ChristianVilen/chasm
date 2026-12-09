@@ -1590,7 +1590,7 @@ mod tests {
         let none = items.iter().find(|i| i.name == "open-config").unwrap();
         assert!(none.keys.is_empty());
         // The palette's own keys are on no row, but run it.
-        assert_eq!(Keymap::default().bound_to(Cmd::CommandPalette).len(), 3);
+        assert_eq!(Keymap::default().bound_to(Cmd::CommandPalette).len(), 2);
         // A sequence shows its keys spaced.
         let agent = items
             .iter()

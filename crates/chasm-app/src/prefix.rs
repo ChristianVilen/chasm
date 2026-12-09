@@ -13,8 +13,8 @@
 //! commands run from the prefix itself, which keeps focus.
 //!
 //! While armed, a [`strip`] takes the status bar's place, naming the
-//! sequence's keys once its first is pressed. `/` or `?`, unless a binding
-//! takes it, opens the [`card`] of every key and leaves the prefix armed
+//! sequence's keys once its first is pressed. `?`, unless a binding takes
+//! it, opens the [`card`] of every key and leaves the prefix armed
 //! for the key that follows.
 
 use chasm_protocol::layout::{Axis, Direction};
@@ -501,26 +501,22 @@ fn popup_lines(keymap: &Keymap, popups: &BTreeMap<String, chasm_config::Popup>) 
         .collect()
 }
 
-/// Whether `keystroke` is `/` or `?`, which open the card while the
-/// prefix stays armed, unless the keymap binds it.
+/// The key that opens the card while the prefix stays armed, unless the
+/// keymap binds it.
+const CARD_KEY: &str = "?";
+
+/// Whether `keystroke` is [`CARD_KEY`], unbound, which opens the card.
 pub fn asks_for_card(keymap: &Keymap, keystroke: &Keystroke) -> bool {
     keymap.step(None, keystroke) == Step::None
-        && card_keys()
-            .any(|k| keystroke.should_match(&gpui::KeybindingKeystroke::from_keystroke(k)))
+        && Keystroke::parse_with_os(CARD_KEY, gpui::OperatingSystem::Mac)
+            .is_ok_and(|k| keystroke.should_match(&gpui::KeybindingKeystroke::from_keystroke(k)))
 }
 
-/// The first of `/` and `?` left to open the card: the keymap binds it to
-/// nothing.
+/// [`CARD_KEY`], if the keymap leaves it to open the card.
 fn card_key(keymap: &Keymap) -> Option<&'static str> {
-    (["/", "?"].into_iter()).find(|k| {
-        Keystroke::parse_with_os(k, gpui::OperatingSystem::Mac)
-            .is_ok_and(|q| keymap.step(None, &q) == Step::None)
-    })
-}
-
-fn card_keys() -> impl Iterator<Item = Keystroke> {
-    (["/", "?"].into_iter())
-        .filter_map(|k| Keystroke::parse_with_os(k, gpui::OperatingSystem::Mac).ok())
+    Keystroke::parse_with_os(CARD_KEY, gpui::OperatingSystem::Mac)
+        .is_ok_and(|k| keymap.step(None, &k) == Step::None)
+        .then_some(CARD_KEY)
 }
 
 /// Binds the keys no binding may take from the armed prefix: `global` are
@@ -540,7 +536,7 @@ pub struct Prefix {
     pub focus: FocusHandle,
     /// Armed, with what had focus before.
     armed: Option<Option<FocusHandle>>,
-    /// Whether the armed prefix shows its card, as `/` or `?` asks.
+    /// Whether the armed prefix shows its card, as `?` asks.
     card: bool,
     /// The first key of a sequence, pressed: the prefix waits for the key
     /// after it.
@@ -647,7 +643,7 @@ impl Prefix {
 /// What the armed prefix is over, which sets what its strip offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Over {
-    /// The panes: every key works, and `/` or `?` opens the card.
+    /// The panes: every key works, and `?` opens the card.
     Panes,
     /// A popup, where only the keys that act on it work; `shell` if it is
     /// the popup shell, which `p` hides.
@@ -684,7 +680,7 @@ pub fn strip(keymap: &Keymap, over: Over, card: bool, leader: Option<&Leader>) -
                 .filter(|_| !card)
                 .and_then(|k| entry(vec![k.into()], "all keys".into())),
             entry(
-                shown(&["command-palette"], &[";"], keymap),
+                shown(&["command-palette"], &[":"], keymap),
                 "commands".into(),
             ),
             send("pane"),
@@ -896,7 +892,7 @@ fn columns(heights: &[usize], n: usize) -> Vec<std::ops::Range<usize>> {
 /// A line of the card is this tall.
 const LINE: f32 = 22.;
 
-/// The card `/` or `?` opens over the panes: every key, grouped, the groups
+/// The card `?` opens over the panes: every key, grouped, the groups
 /// flowing into `n` columns, headed with where they act. Keys that do
 /// nothing `here` are dimmed, and keys that close something tinted. Its
 /// keys scroll when the card is given less height than they need.
@@ -1220,21 +1216,17 @@ mod tests {
     }
 
     #[test]
-    fn slash_or_question_mark_opens_the_card_and_keeps_the_prefix_armed() {
+    fn question_mark_opens_the_card_and_keeps_the_prefix_armed() {
         let keymap = Keymap::default();
         let slash = typed("/", Modifiers::none(), Some("/"));
         let question = typed("/", Modifiers::shift(), Some("?"));
-        assert!(asks_for_card(&keymap, &slash));
         assert!(asks_for_card(&keymap, &question));
+        assert!(!asks_for_card(&keymap, &slash), "/ is left free");
         assert!(!asks_for_card(&keymap, &ks("x")));
-        assert_eq!(card_key(&keymap), Some("/"));
-        // A binding wins, and the strip offers the other.
-        let (keymap, _) = configured("keys:\n  prefix:\n    '/': toggle-zoom\n");
-        assert!(!asks_for_card(&keymap, &slash));
-        assert!(asks_for_card(&keymap, &question));
         assert_eq!(card_key(&keymap), Some("?"));
-        let (keymap, _) =
-            configured("keys:\n  prefix:\n    '/': toggle-zoom\n    '?': toggle-zoom\n");
+        // A binding wins, and the strip offers no key for the card.
+        let (keymap, _) = configured("keys:\n  prefix:\n    '?': toggle-zoom\n");
+        assert!(!asks_for_card(&keymap, &question));
         assert_eq!(card_key(&keymap), None);
 
         let mut prefix = Prefix::new(gpui::TestAppContext::single().update(|cx| cx.focus_handle()));
@@ -1332,7 +1324,6 @@ mod tests {
             (typed("space", none, Some(" ")), NextAttention),
             (typed("d", none, Some("d")), ToggleChanges),
             (typed("e", none, Some("e")), OpenInEditor),
-            (typed(";", none, Some(";")), CommandPalette),
             (typed(":", none, Some(":")), CommandPalette),
             // A symbol typed with a modifier on another layout matches
             // by what it types.

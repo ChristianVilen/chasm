@@ -299,7 +299,6 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("space", "next-attention"),
     ("e", "open-in-editor"),
     ("d", "toggle-changes"),
-    (";", "command-palette"),
     (":", "command-palette"),
 ];
 

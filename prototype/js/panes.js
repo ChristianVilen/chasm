@@ -404,7 +404,7 @@ function prefixKey(e, L) {
   if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return true;
   e.preventDefault();
   if (S.psub) return subKey(e, L);
-  if ((e.key === '/' || e.key === '?') && !POP && !(e.key in KEYS.prefix)) return hintAll(), true;
+  if (e.key === '?' && !POP && !(e.key in KEYS.prefix)) return hintAll(), true;
   setPrefix(false);
   if (POP) { if (e.key === 'p' && POP.kind === 'term') popHide(); else if (e.ctrlKey && e.code === 'KeyF') sendCtrlF(); return true; }
   if (keysTake(e, 'prefix')) return true;
