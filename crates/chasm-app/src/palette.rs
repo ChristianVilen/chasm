@@ -374,6 +374,12 @@ const SPECS: &[Spec] = &[
         "branch update main sync",
     ),
     spec(
+        "copy-branch-name",
+        "Copy branch name",
+        Group::Worktrees,
+        "clipboard git",
+    ),
+    spec(
         "clean-up-worktrees",
         "Clean up worktrees…",
         Group::Worktrees,

@@ -60,6 +60,7 @@ impl Shell {
             Cmd::CopyDebugInfo if !self.hub.read(cx).state().can_act() => {
                 return why("chasmd isn't connected; it knows the session's details.");
             }
+            Cmd::CopyBranchName => return self.selected_branch().err().and_then(why),
             Cmd::OpenInEditor => {
                 return self
                     .selected_worktree()
@@ -275,6 +276,20 @@ impl Shell {
                 }
             })
             .collect()
+    }
+
+    /// The selected worktree's branch, or why it has none to copy.
+    pub(super) fn selected_branch(&self) -> Result<String, &'static str> {
+        let w = self.selected_worktree().ok_or("Not in a git worktree.")?;
+        let group = (self.model.projects.iter())
+            .filter(|p| p.id == w.project)
+            .flat_map(|p| &p.worktrees)
+            .find(|t| t.path == w.path)
+            .ok_or("The selected worktree is no longer listed.")?;
+        match group.detached {
+            true => Err("HEAD is detached: no branch to copy."),
+            false => Ok(group.label.clone()),
+        }
     }
 
     /// Opens the palette over the window, listing every command with the

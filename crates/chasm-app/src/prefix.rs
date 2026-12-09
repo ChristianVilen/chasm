@@ -110,6 +110,8 @@ pub enum Cmd {
     /// Rebases the selected worktree's branch onto its base, as `chasm
     /// worktree rebase` does.
     RebaseWorktree,
+    /// Copies the selected worktree's branch name.
+    CopyBranchName,
     /// Edits the shown session's name in its pane's header, as its menu's
     /// "Rename" does.
     RenameSession,

@@ -106,13 +106,12 @@ impl Shell {
                 Some(menu::handover_menu(row, &self.model.harnesses, ctx))
             }
             MenuTarget::Worktree(worktree) => {
-                let main = self
-                    .model
-                    .projects
-                    .iter()
+                let group = (self.model.projects.iter())
                     .flat_map(|p| &p.worktrees)
-                    .any(|w| w.main && w.path == worktree.path);
-                Some(menu::worktree_menu(worktree, main))
+                    .find(|w| w.path == worktree.path);
+                let main = group.is_some_and(|w| w.main);
+                let branch = group.filter(|w| !w.detached).map(|w| w.label.as_str());
+                Some(menu::worktree_menu(worktree, main, branch))
             }
         }
     }
@@ -175,9 +174,7 @@ impl Shell {
                         menu::Pick::Focus(None) => this.set_focused(false, cx),
                         menu::Pick::Processes(scope) => this.open_processes(scope, window, cx),
                         menu::Pick::OpenUrl(url) => cx.open_url(&url),
-                        menu::Pick::Copy(text) => {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text))
-                        }
+                        menu::Pick::Copy(text) => this.copy(text, cx),
                         menu::Pick::DismissRunaway { pid, start_us } => {
                             this.hub.update(cx, |hub, _| {
                                 hub.act(chasm_protocol::Action::DismissRunaway { pid, start_us })

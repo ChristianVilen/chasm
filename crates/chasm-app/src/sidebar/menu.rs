@@ -457,12 +457,30 @@ fn waiting_items<'a>(
 }
 
 /// A worktree's menu: open it in the editor or reveal it in Finder, both
-/// the app's own, so they don't wait for chasmd; its processes; remove it.
-pub fn worktree_menu(worktree: &WorktreeRef, main: bool) -> Vec<MenuItem<Pick>> {
+/// the app's own, so they don't wait for chasmd; copy its branch's name,
+/// `branch`, which a detached HEAD lacks; its processes; remove it.
+pub fn worktree_menu(
+    worktree: &WorktreeRef,
+    main: bool,
+    branch: Option<&str>,
+) -> Vec<MenuItem<Pick>> {
+    let copy = match branch {
+        Some(branch) => item(
+            "Copy branch name",
+            None,
+            Some(Pick::Copy(branch.to_owned())),
+        ),
+        None => disabled(
+            "Copy branch name",
+            Some("detached".into()),
+            Pick::Copy(String::new()),
+        ),
+    };
     vec![
         heading(crate::paths::tilde(&worktree.path)),
         item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
         item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
+        copy,
         item(
             "Processes…",
             None,
@@ -1168,15 +1186,32 @@ pub(crate) mod tests {
                     project: id.clone(),
                     path: "/src/acme__worktrees/fix".into()
                 },
-                false
+                false,
+                Some("fix/x"),
             )),
             [
                 "Open in editor",
                 "Reveal in Finder",
+                "Copy branch name",
                 "Processes…",
                 "Remove worktree…"
             ]
         );
+        // A detached HEAD has no branch to copy: the item says so.
+        let fix = WorktreeRef {
+            project: id.clone(),
+            path: "/src/acme__worktrees/fix".into(),
+        };
+        let copy = |branch| {
+            worktree_menu(&fix, false, branch)
+                .into_iter()
+                .find(|i| i.label == "Copy branch name")
+                .unwrap()
+        };
+        assert_eq!(copy(Some("fix/x")).action, Some(Pick::Copy("fix/x".into())));
+        let detached = copy(None);
+        assert!(!detached.enabled);
+        assert_eq!(detached.detail.as_deref(), Some("detached"));
     }
 
     #[test]

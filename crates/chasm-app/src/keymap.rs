@@ -301,6 +301,7 @@ impl Cmd {
             "remove-worktree" => RemoveWorktree,
             "clean-up-worktrees" => CleanUpWorktrees,
             "rebase-worktree" => RebaseWorktree,
+            "copy-branch-name" => CopyBranchName,
             "rename-session" => RenameSession,
             "copy-debug-info" => CopyDebugInfo,
             "toggle-focus" => ToggleFocus,

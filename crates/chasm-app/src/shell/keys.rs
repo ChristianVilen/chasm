@@ -93,6 +93,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::RemoveWorktree
         | Cmd::CleanUpWorktrees
         | Cmd::RebaseWorktree
+        | Cmd::CopyBranchName
         | Cmd::NewShellIn
         | Cmd::NewAgentIn
         | Cmd::ChooseWindow
@@ -161,6 +162,12 @@ impl Shell {
             Cmd::OpenInEditor => {
                 if let Some(worktree) = self.selected_worktree() {
                     self.open_worktree(&worktree.path, OpenIn::Editor, cx);
+                }
+                return;
+            }
+            Cmd::CopyBranchName => {
+                if let Ok(branch) = self.selected_branch() {
+                    self.copy(branch, cx);
                 }
                 return;
             }
@@ -969,6 +976,12 @@ impl Shell {
             cx,
         );
         self.select_worktree(worktree, cx);
+    }
+
+    /// Puts `text` on the clipboard and says so.
+    pub(super) fn copy(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+        self.hint(format!("Copied {text}"), cx);
     }
 
     /// Says `text` in the bar's place for a moment.
