@@ -246,7 +246,7 @@ function vFocus(all, projs) {
     // unfolded, the rows show their own state, so the summary is left out
     const sum = open ? '' : needs ? `<button class="npill" data-needs="${p.id}" title="Show the agents waiting on you">${mi(MI.shield, 11)}${needs} need${needs === 1 ? 's' : ''} you</button>`
       : done ? `<span class="fsum d">${done} finished</span>` : run ? `<span class="fsum r">${run} working</span>` : `<span class="fsum">${ls.length ? ls.length + ' idle' : nt ? `${nt} terminal${nt === 1 ? '' : 's'}` : 'no agents'}</span>`;
-    const pips = open ? '' : `<span class="pips">${ls.map(s => { const n = reg(s); return `<span class="pip ${isSel(s)}" data-sel="${s.id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(wtName(s))} · ${esc(s.title)}">${statusIcon(s)}</span>`; }).join('')}${tws.map(w => { const id = 'wt:' + w.id, n = regId(id); return `<span class="pip ${S.sel[S.profile] === id ? 'sel' : ''}" data-sel="${id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(w.name)} · ${esc(termTitle(w))}">${mi(MI.term, 12)}</span>`; }).join('')}</span>`;
+    const pips = open ? '' : `<span class="pips">${ls.map(s => { const n = reg(s); return `<span class="pip ${isSel(s)}" ${needsYou(s) ? 'data-must="1"' : ''} data-sel="${s.id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(wtName(s))} · ${esc(s.title)}">${statusIcon(s)}</span>`; }).join('')}${tws.map(w => { const id = 'wt:' + w.id, n = regId(id); return `<span class="pip ${S.sel[S.profile] === id ? 'sel' : ''}" data-sel="${id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(w.name)} · ${esc(termTitle(w))}">${mi(MI.term, 12)}</span>`; }).join('')}</span>`;
     // folded, a runaway anywhere in the project shows on its header, so it is seen without unfolding
     const pw = WORKTREES.filter(w => w.project === p.id), ph = open ? null : worst(pw.flatMap(jobsIn));
     const tmp = p.temp && !p.home ? '<span class="ftmp" title="Not a project: it is listed while it has terminals or a new session open, and becomes a project when you send a first message in it">temporary</span>' : '';
@@ -291,4 +291,20 @@ function shelfHtml(all) {
   const zz = all.filter(s => s.snooze); if (!zz.length) return '';
   return `<div class="fpast" data-open="snoozed">${chev(S.open.snoozed)}Snoozed<span class="n">${zz.length}</span></div>` + (S.open.snoozed ? '<div class="fbody">' + zz.map(s => `<div class="fa zz ${isSel(s)}" data-sel="${s.id}"><div class="l1"><span class="gn"></span><span class="tic">${mi(MI.alarm, 13)}</span><span class="ftt">${esc(s.title)}</span><span class="time" title="${s.snooze.at ? (s.snooze.at <= Date.now() ? 'Waking now' : `Snoozed until ${esc(s.snooze.label)}`) : 'Snoozed until it needs you'}">${s.snooze.at ? wakesIn(s.snooze.at) : 'until needed'}</span><span class="racts"><button class="ib" data-wake="${s.id}" title="Wake">${mi(MI.undo, 12)}</button></span></div><div class="l2"><span class="name">${esc(wtName(s))}</span><span class="sp"></span>${hb(s)}</div></div>`).join('') + '</div>' : '');
 }
-function renderList() { const fb = $('focBtn'); fb.classList.toggle('on', focused()); fb.title = focused() ? 'Show all projects (⌃F F)' : 'Focus on this project (⌃F F)'; $('list').innerHTML = listHtml(); if (typeof paintTabs === 'function') paintTabs(); }
+function renderList() { const fb = $('focBtn'); fb.classList.toggle('on', focused()); fb.title = focused() ? 'Show all projects (⌃F F)' : 'Focus on this project (⌃F F)'; $('list').innerHTML = listHtml(); fitPips(); if (typeof paintTabs === 'function') paintTabs(); }
+// A folded heading's pips that don't fit give way to "+N", which unfolds the project as the heading does: as many as
+// fit beside it, the ones that need you first and then the others in order.
+function fitPips() {
+  for (const box of document.querySelectorAll('#list .pips')) {
+    const ps = [...box.children], n = ps.length; if (!n) continue;
+    const room = box.clientWidth, gap = 3, w = ps[0].offsetWidth, width = k => k ? k * w + (k - 1) * gap : 0;
+    const most = Math.min(n, Math.max(0, Math.floor((room + gap) / (w + gap)))); if (most === n) continue;
+    const more = document.createElement('span'); more.className = 'pmore mono'; box.append(more);
+    const marker = h => { more.textContent = '+' + h; return more.offsetWidth; };
+    let shown = 0; for (let k = most; k >= 1; k--) if (width(k) + gap + marker(n - k) <= room) { shown = k; break; }
+    let must = Math.min(shown, ps.filter(p => p.dataset.must).length), extra = shown - must;
+    for (const p of ps) { const keep = p.dataset.must ? must-- > 0 : extra-- > 0; if (!keep) p.remove(); }
+    const name = box.closest('.fp').querySelector('.fname').textContent;
+    more.textContent = '+' + (n - shown); more.title = `${n - shown} more; unfold ${name} to see them`;
+  }
+}

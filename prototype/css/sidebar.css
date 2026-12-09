@@ -48,6 +48,7 @@
 .fp.foc .npill + .fexit { margin-left: 0; }
 .pips { display: flex; align-items: center; gap: 3px; flex: 0 1 auto; min-width: 0; overflow: hidden; flex-wrap: wrap; height: 18px; } /* pips that don't fit wrap out of sight whole */
 .pip { flex: none; }
+.pmore { flex: none; height: 20px; padding: 0 4px; display: flex; align-items: center; color: var(--muted); font-size: 11px; }
 .pip { width: 20px; height: 20px; padding: 0; gap: 4px; display: flex; align-items: center; justify-content: center; border-radius: 5px; }
 .pn { font: 10px var(--mono); color: var(--muted); }
 .pip:hover .pn { color: var(--text); }
