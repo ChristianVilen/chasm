@@ -543,8 +543,8 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
         Err(e) => return (internal(e), Effects::default()),
     };
     let allocated = prepared.session();
-    let put_back = match &prepared.undo {
-        Some(Ok(Some(put_back))) => Some(put_back.clone()),
+    let put_back = match &prepared.kind {
+        Prep::UndoRewind(Ok(Some(put_back))) => Some(put_back.clone()),
         _ => None,
     };
     let (result, fx) = execute_with(shared, action_id, &hash, action, prepared);
@@ -584,40 +584,92 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
 struct Prepared {
     /// The worktree it names, as git lists it.
     worktree: Option<terminal::Target>,
-    /// The worktree of the session a layout action shows, or of a
-    /// `NewSession`'s directory.
+    /// The worktree of the session a layout action shows, of a
+    /// `SetHarness`'s or a first `Send`'s session, or of a new session's
+    /// directory.
     owner: Option<WorktreeRef>,
-    /// A `NewSession`'s, `ForkSession`'s or `HandOver`'s session.
-    allocated: Option<Result<Allocated, Rejection>>,
-    /// What a `ForkSession` copies.
-    fork: Option<crate::fork::Fork>,
-    /// What a `HandOver` carries on.
-    handover: Option<crate::handover::HandOver>,
-    /// Where a forking `NewSession` forks the session it resumes.
-    fork_tip: Option<crate::fork::Past>,
-    /// A layout `Place`'s new resource.
-    fresh: Option<Result<crate::layout::Fresh, Rejection>>,
-    /// Where a `ReopenTerminal` starts its run.
-    reopen: Option<terminal::Reopen>,
-    /// What an `EnsurePopup` found about the popup's current run.
-    popup: Option<terminal::PopupRun>,
     /// A `Settle`'s session is being resumed, as seen under the database
     /// lock: a resume that starts later sees it settled.
     resuming: bool,
-    /// What a `Send` gives the agent, its attachments read from the store.
-    content: Option<Result<Vec<PromptContent>, Rejection>>,
-    /// A `Rewind`'s prompt and files.
-    rewind: Option<Result<crate::rewind::Prepared, Rejection>>,
-    /// The files an `UndoRewind` put back, if its rewind restored them.
-    undo: Option<Result<Option<crate::rewind::PutBack>, Rejection>>,
     /// The modes new sessions start in by harness, for a `NewSession` or
     /// `SetHarness` (`agents.default_mode`).
     default_modes: std::collections::BTreeMap<Harness, AgentMode>,
-    /// A `StopAgent`'s writes to the agent as of before its state was
-    /// read, and whether chasm continues turns a rate limit failed.
-    stop_agent: Option<StopAgentSeen>,
     /// The config in force, for the profiles sessions start in.
     config: std::sync::Arc<chasm_config::Config>,
+    /// What only its own kind of action needs.
+    kind: Prep,
+}
+
+/// What a session-creating action allocated, with what it carries on from.
+type Spawn<T> = Result<(Allocated, T), Rejection>;
+
+/// What one kind of action looked up or made before its transaction.
+#[derive(Default)]
+enum Prep {
+    #[default]
+    None,
+    /// A `NewSession`'s session, and where it forks the session it resumes
+    /// if it forks.
+    NewSession(Spawn<Option<crate::fork::Past>>),
+    /// A `ForkSession`'s session, and what it copies.
+    ForkSession(Spawn<crate::fork::Fork>),
+    /// A `HandOver`'s session, and what it carries on.
+    HandOver(Spawn<crate::handover::HandOver>),
+    /// What a `Send` gives the agent, its attachments read from the store.
+    Send(Result<Vec<PromptContent>, Rejection>),
+    /// A `Rewind`'s prompt and files.
+    Rewind(Box<Result<crate::rewind::Prepared, Rejection>>),
+    /// The files an `UndoRewind` put back, if its rewind restored them.
+    UndoRewind(Result<Option<crate::rewind::PutBack>, Rejection>),
+    /// A layout `Place`'s new resource, if it places one.
+    Layout(Option<Result<crate::layout::Fresh, Rejection>>),
+    /// Where a `ReopenTerminal` starts its run.
+    Reopen(terminal::Reopen),
+    /// What an `EnsurePopup` found about the popup's current run.
+    Popup(Option<terminal::PopupRun>),
+    /// A `StopAgent`'s writes to the agent as of before its state was
+    /// read, and whether chasm continues turns a rate limit failed.
+    StopAgent(Option<StopAgentSeen>),
+}
+
+/// Takes the one kind of preparation its action made, which [`prepare`]
+/// made for it.
+macro_rules! taken {
+    ($name:ident, $variant:ident, $ty:ty) => {
+        fn $name(self) -> $ty {
+            let Prep::$variant(prepared) = self else {
+                unreachable!("prepared before deciding")
+            };
+            prepared
+        }
+    };
+}
+
+impl Prep {
+    taken!(new_session, NewSession, Spawn<Option<crate::fork::Past>>);
+    taken!(fork_session, ForkSession, Spawn<crate::fork::Fork>);
+    taken!(hand_over, HandOver, Spawn<crate::handover::HandOver>);
+    taken!(send, Send, Result<Vec<PromptContent>, Rejection>);
+    taken!(
+        undo_rewind,
+        UndoRewind,
+        Result<Option<crate::rewind::PutBack>, Rejection>
+    );
+
+    fn rewind(self) -> Result<crate::rewind::Prepared, Rejection> {
+        let Prep::Rewind(prepared) = self else {
+            unreachable!("prepared before deciding")
+        };
+        *prepared
+    }
+
+    /// What a `StopAgent` saw, unless its session was unknown.
+    fn stop_agent_seen(self) -> Option<StopAgentSeen> {
+        match self {
+            Prep::StopAgent(seen) => seen,
+            _ => None,
+        }
+    }
 }
 
 /// What a `StopAgent` saw before its transaction.
@@ -631,12 +683,21 @@ struct StopAgentSeen {
 }
 
 impl Prepared {
+    /// What a session-creating action allocated, if it did.
+    fn allocated(&self) -> Option<&Allocated> {
+        match &self.kind {
+            Prep::NewSession(Ok((allocated, _)))
+            | Prep::ForkSession(Ok((allocated, _)))
+            | Prep::HandOver(Ok((allocated, _))) => Some(allocated),
+            _ => None,
+        }
+    }
+
     /// The session it allocated a directory for.
     fn session(&self) -> Option<SessionId> {
-        match (&self.allocated, &self.fresh) {
-            (Some(Ok((session, ..))), _) => Some(*session),
-            (_, Some(Ok(fresh))) => fresh.session(),
-            _ => None,
+        match &self.kind {
+            Prep::Layout(Some(Ok(fresh))) => fresh.session(),
+            _ => self.allocated().map(|(session, ..)| *session),
         }
     }
 }
@@ -660,18 +721,25 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
     ) {
         prepared.default_modes = shared.settings.config().agents.default_mode.clone();
     }
-    if let Action::Send {
-        text, attachments, ..
-    } = action
-    {
-        // Reads the attachments from the store.
-        prepared.content = Some(
-            attach::check(&shared.paths, attachments)
-                .map(|()| attach::content(&shared.paths, text, attachments))
-                .map_err(|reason| Rejection::BadAttachment { reason }),
-        );
-    }
     match action {
+        Action::Send {
+            session,
+            text,
+            attachments,
+            ..
+        } => {
+            // Reads the attachments from the store.
+            prepared.kind = Prep::Send(
+                attach::check(&shared.paths, attachments)
+                    .map(|()| attach::content(&shared.paths, text, attachments))
+                    .map_err(|reason| Rejection::BadAttachment { reason }),
+            );
+            // A session's first prompt makes its harness the project's last
+            // used; git is asked only for that one.
+            if !prompted(&shared.db(), &session.to_string()).map_err(|e| e.to_string())? {
+                prepared.owner = crate::layout::owner_of(shared, *session)?;
+            }
+        }
         Action::NewSession {
             cwd,
             harness,
@@ -691,14 +759,14 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                 match known.unwrap_or_else(|| crate::profile::for_new(shared, Path::new(cwd))) {
                     Ok(profile) => profile,
                     Err(unplaced) => {
-                        prepared.allocated = Some(Err(unplaced.rejection(*harness)));
+                        prepared.kind = Prep::NewSession(Err(unplaced.rejection(*harness)));
                         return Ok(prepared);
                     }
                 };
             let driver = match crate::harness::startable(*harness, &profile) {
                 Ok(driver) => driver,
                 Err(unavailable) => {
-                    prepared.allocated = Some(Err(unavailable.into()));
+                    prepared.kind = Prep::NewSession(Err(unavailable.into()));
                     return Ok(prepared);
                 }
             };
@@ -708,6 +776,7 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             {
                 return Err(format!("{resume:?} is not a {harness} session ID"));
             }
+            let mut fork_tip = None;
             if *fork {
                 let tip = match (harness, resume) {
                     (_, None) => Err(Rejection::CannotFork {
@@ -727,65 +796,66 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                     }),
                 };
                 match tip {
-                    Ok(tip) => prepared.fork_tip = Some(tip),
+                    Ok(tip) => fork_tip = Some(tip),
                     Err(reason) => {
-                        prepared.allocated = Some(Err(reason));
+                        prepared.kind = Prep::NewSession(Err(reason));
                         return Ok(prepared);
                     }
                 }
             }
             // Before allocating, which leaves a directory to remove.
             prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
-            prepared.allocated = Some(allocate(shared, cwd, &profile));
+            prepared.kind = Prep::NewSession(
+                allocate(shared, cwd, &profile).map(|allocated| (allocated, fork_tip)),
+            );
         }
-        Action::ForkSession { session, at } => match crate::fork::prepare(shared, *session, at) {
-            Ok(fork) => {
-                prepared.owner = crate::layout::owner_of_new(shared, Path::new(&fork.cwd))?;
-                prepared.allocated = Some(allocate(shared, &fork.cwd, &fork.profile));
-                prepared.fork = Some(fork);
-            }
-            Err(reason) => prepared.allocated = Some(Err(reason)),
-        },
-        Action::HandOver { session, to } => match crate::handover::prepare(shared, *session, *to) {
-            Ok(handover) => {
-                prepared.owner = crate::layout::owner_of_new(shared, Path::new(&handover.cwd))?;
-                prepared.allocated = Some(allocate(shared, &handover.cwd, &handover.profile));
-                prepared.handover = Some(handover);
-            }
-            Err(reason) => prepared.allocated = Some(Err(reason)),
-        },
+        Action::ForkSession { session, at } => {
+            prepared.kind = Prep::ForkSession(match crate::fork::prepare(shared, *session, at) {
+                Ok(fork) => {
+                    prepared.owner = crate::layout::owner_of_new(shared, Path::new(&fork.cwd))?;
+                    allocate(shared, &fork.cwd, &fork.profile).map(|allocated| (allocated, fork))
+                }
+                Err(reason) => Err(reason),
+            });
+        }
+        Action::HandOver { session, to } => {
+            prepared.kind = Prep::HandOver(match crate::handover::prepare(shared, *session, *to) {
+                Ok(handover) => {
+                    prepared.owner = crate::layout::owner_of_new(shared, Path::new(&handover.cwd))?;
+                    allocate(shared, &handover.cwd, &handover.profile)
+                        .map(|allocated| (allocated, handover))
+                }
+                Err(reason) => Err(reason),
+            });
+        }
         Action::SetHarness { session, .. } => {
             prepared.owner = crate::layout::owner_of(shared, *session)?;
         }
         Action::Rewind { session, to, files } => {
-            prepared.rewind = Some(crate::rewind::prepare(shared, *session, to, *files));
+            prepared.kind = Prep::Rewind(Box::new(crate::rewind::prepare(
+                shared, *session, to, *files,
+            )));
         }
         // An undo answers once the files are back.
         Action::UndoRewind { session, rewind } => {
-            prepared.undo = Some(crate::rewind::put_back(
+            prepared.kind = Prep::UndoRewind(crate::rewind::put_back(
                 shared, action_id, *session, *rewind,
             ));
-        }
-        // A session's first prompt makes its harness the project's last
-        // used; git is asked only for that one.
-        Action::Send { session, .. }
-            if !prompted(&shared.db(), &session.to_string()).map_err(|e| e.to_string())? =>
-        {
-            prepared.owner = crate::layout::owner_of(shared, *session)?;
         }
         Action::Layout(layout) => {
             prepared.owner = match crate::layout::shows_agent(layout) {
                 Some(session) => crate::layout::owner_of(shared, session)?,
                 None => None,
             };
-            prepared.fresh = crate::layout::prepare(shared, layout, worktree.as_ref())?;
+            prepared.kind =
+                Prep::Layout(crate::layout::prepare(shared, layout, worktree.as_ref())?);
         }
         Action::ReopenTerminal {
             terminal,
             expected_run,
             fallback_to_worktree,
         } => {
-            prepared.reopen = Some(terminal::prepare_reopen(
+            prepared.kind = Prep::Reopen(terminal::prepare_reopen(
                 shared,
                 *terminal,
                 *expected_run,
@@ -794,7 +864,7 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         }
         Action::EnsurePopup { worktree: w } => {
             if let Some(terminal::Target::Worktree(path)) = &worktree {
-                prepared.popup = terminal::prepare_popup(shared, &w.project.0, path)?;
+                prepared.kind = Prep::Popup(terminal::prepare_popup(shared, &w.project.0, path)?);
             }
         }
         _ => {}
@@ -822,11 +892,11 @@ fn execute_with(
     };
     // Before its state is read, so a write that state may miss shows.
     if let (Some(s), Action::StopAgent { .. }, true) = (&session, action, known) {
-        prepared.stop_agent = match crate::idle_stop::writes_mark(&shared.db(), s) {
-            Ok(writes_mark) => Some(StopAgentSeen {
+        prepared.kind = match crate::idle_stop::writes_mark(&shared.db(), s) {
+            Ok(writes_mark) => Prep::StopAgent(Some(StopAgentSeen {
                 writes_mark,
                 continuing: shared.settings.config().agents.auto_continue,
-            }),
+            })),
             Err(e) => return (internal(e), fx),
         };
     }
@@ -858,17 +928,14 @@ fn execute_with(
     let starts_in = crate::removal::starts_in(
         &tx,
         action,
-        match &prepared.allocated {
-            Some(Ok((_, cwd, _))) => Some(cwd.as_str()),
-            _ => None,
-        },
+        prepared.allocated().map(|(_, cwd, _)| cwd.as_str()),
         match &prepared.worktree {
             Some(terminal::Target::Worktree(path)) => Some(path.as_str()),
             _ => None,
         },
-        matches!(prepared.fresh, Some(Ok(_))),
-        match &prepared.reopen {
-            Some(terminal::Reopen::In(cwd)) => Some(cwd.as_str()),
+        matches!(prepared.kind, Prep::Layout(Some(Ok(_)))),
+        match &prepared.kind {
+            Prep::Reopen(terminal::Reopen::In(cwd)) => Some(cwd.as_str()),
             _ => None,
         },
     )
@@ -1350,13 +1417,16 @@ fn decide(
             unreachable!("{action:?} is not transactional")
         }
         Action::Layout(layout) => {
+            let Prep::Layout(fresh) = prepared.kind else {
+                unreachable!("prepared before deciding")
+            };
             let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
             crate::layout::decide(
                 tx,
                 layout,
                 prepared.worktree.as_ref(),
                 prepared.owner.as_ref(),
-                prepared.fresh,
+                fresh,
                 terminals,
                 discarded,
             )?
@@ -1365,14 +1435,21 @@ fn decide(
         | Action::EnsurePopup { .. }
         | Action::RunPopup { .. }
         | Action::CloseTerminal { .. }
-        | Action::ReopenTerminal { .. } => terminal::decide(
-            tx,
-            action,
-            prepared.worktree.as_ref(),
-            prepared.reopen,
-            prepared.popup,
-            &mut fx.terminals,
-        )?,
+        | Action::ReopenTerminal { .. } => {
+            let (reopen, popup) = match prepared.kind {
+                Prep::Reopen(reopen) => (Some(reopen), None),
+                Prep::Popup(popup) => (None, popup),
+                _ => (None, None),
+            };
+            terminal::decide(
+                tx,
+                action,
+                prepared.worktree.as_ref(),
+                reopen,
+                popup,
+                &mut fx.terminals,
+            )?
+        }
         Action::SetUiState { ui_state, profile } => {
             let profile = match profile {
                 Some(p) if !crate::ownership::known(&config).contains(p) => {
@@ -2095,13 +2172,21 @@ mod tests {
         // A removal that finished after the fork was prepared took its
         // directory, and its row: no fence is up.
         let gone = dir.path().join("worktree").to_string_lossy().into_owned();
+        let allocated = || {
+            (
+                SessionId(ulid::Ulid::generate()),
+                gone.clone(),
+                "default".to_owned(),
+            )
+        };
         let chat = (
             Action::ForkSession {
                 session: source,
                 at: chasm_model::ItemId::message_block(chasm_model::RunSeq(1), "m", 0),
             },
-            Prepared {
-                fork: Some(crate::fork::Fork {
+            Prep::ForkSession(Ok((
+                allocated(),
+                crate::fork::Fork {
                     cwd: gone.clone(),
                     profile: Profile::implicit(),
                     harness: Harness::Claude,
@@ -2109,9 +2194,8 @@ mod tests {
                     provider: "p".into(),
                     resume_at: "m".into(),
                     items: Vec::new(),
-                }),
-                ..Prepared::default()
-            },
+                },
+            ))),
         );
         // History's Fork.
         let history = (
@@ -2122,23 +2206,19 @@ mod tests {
                 fork: true,
                 ask_approvals: false,
             },
-            Prepared {
-                fork_tip: Some(crate::fork::Past {
+            Prep::NewSession(Ok((
+                allocated(),
+                Some(crate::fork::Past {
                     resume_at: "m".into(),
                     model: None,
                     mode: None,
                 }),
-                ..Prepared::default()
-            },
+            ))),
         );
-        for (action, prepared) in [chat, history] {
+        for (action, kind) in [chat, history] {
             let prepared = Prepared {
-                allocated: Some(Ok((
-                    SessionId(ulid::Ulid::generate()),
-                    gone.clone(),
-                    "default".to_owned(),
-                ))),
-                ..prepared
+                kind,
+                ..Prepared::default()
             };
             let result = decide(
                 &db,

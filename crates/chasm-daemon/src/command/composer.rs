@@ -16,7 +16,7 @@ pub(super) fn decide(
         config,
         ..
     } = env;
-    let Prepared { owner, content, .. } = prepared;
+    let Prepared { owner, kind, .. } = prepared;
     Ok(match action {
         Action::SetDraft {
             session,
@@ -132,7 +132,7 @@ pub(super) fn decide(
             {
                 return Ok(rejected(reason));
             }
-            let content = match content.expect("prepared before deciding") {
+            let content = match kind.send() {
                 Ok(content) => content,
                 Err(reason) => return Ok(rejected(reason)),
             };

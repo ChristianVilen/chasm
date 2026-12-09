@@ -18,14 +18,8 @@ pub(super) fn decide(
     } = env;
     let Prepared {
         owner,
-        allocated,
-        fork,
-        handover,
-        fork_tip,
-        rewind: rewound,
-        undo: put_back,
         default_modes,
-        stop_agent: stop_seen,
+        kind,
         ..
     } = prepared;
     Ok(match action {
@@ -34,11 +28,11 @@ pub(super) fn decide(
             resume,
             ask_approvals,
             ..
-        } => match allocated.expect("allocated before deciding") {
+        } => match kind.new_session() {
             // A chasm session runs it already: that one is the answer, and
             // no second session resumes the same conversation. A fork is a
             // conversation of its own.
-            Ok(_)
+            Ok((_, fork_tip))
                 if fork_tip.is_none()
                     && let Some(existing) = resume
                         .as_deref()
@@ -53,7 +47,7 @@ pub(super) fn decide(
             }
             // The session it forks from is putting files back for a
             // rewind not recorded yet: what it would copy is about to go.
-            Ok(_)
+            Ok((_, fork_tip))
                 if fork_tip.is_some()
                     && let Some(native) = resume
                     && let Some(owner) = fork_owner(tx, *harness, native)?
@@ -63,13 +57,13 @@ pub(super) fn decide(
             }
             // A removal that ended since it was prepared took its
             // directory; one still running is fenced above.
-            Ok((_, cwd, _)) if !Path::new(&cwd).is_dir() => rejected(match fork_tip {
+            Ok(((_, cwd, _), fork_tip)) if !Path::new(&cwd).is_dir() => rejected(match fork_tip {
                 Some(_) => Rejection::CannotFork {
                     reason: format!("{cwd} is gone"),
                 },
                 None => Rejection::NotFound {},
             }),
-            Ok((session, cwd, profile)) => {
+            Ok(((session, cwd, profile), fork_tip)) => {
                 insert_session(tx, session, &profile, &cwd, *harness, *ask_approvals, now)?;
                 start_mode(
                     tx,
@@ -104,20 +98,18 @@ pub(super) fn decide(
         },
         Action::ForkSession {
             session: source, ..
-        } => match (allocated.expect("allocated before deciding"), fork) {
+        } => match kind.fork_session() {
             // A removal that ended since it was prepared took its
             // directory; one still running is fenced above.
-            (Ok((_, cwd, _)), Some(_)) if !Path::new(&cwd).is_dir() => {
-                rejected(Rejection::CannotFork {
-                    reason: format!("{cwd} is gone"),
-                })
-            }
+            Ok(((_, cwd, _), _)) if !Path::new(&cwd).is_dir() => rejected(Rejection::CannotFork {
+                reason: format!("{cwd} is gone"),
+            }),
             // Putting files back for a rewind not recorded yet: what it
             // would copy is about to go.
-            (Ok(_), Some(_)) if crate::rewind::stepping(tx, &source.to_string())? => {
+            Ok(_) if crate::rewind::stepping(tx, &source.to_string())? => {
                 rejected(Rejection::WorktreeBusy {})
             }
-            (Ok((session, cwd, profile)), Some(fork)) => {
+            Ok(((session, cwd, profile), fork)) => {
                 insert_session(
                     tx,
                     session,
@@ -136,23 +128,22 @@ pub(super) fn decide(
                     draft_rev: None,
                 }
             }
-            (Err(reason), _) => rejected(reason),
-            (Ok(_), None) => unreachable!("a fork is allocated with what it copies"),
+            Err(reason) => rejected(reason),
         },
         Action::HandOver {
             session: source,
             to,
-        } => match (allocated.expect("allocated before deciding"), handover) {
+        } => match kind.hand_over() {
             // A removal that ended since it was prepared took its
             // directory; one still running is fenced above.
-            (Ok((_, cwd, _)), Some(_)) if !Path::new(&cwd).is_dir() => {
+            Ok(((_, cwd, _), _)) if !Path::new(&cwd).is_dir() => {
                 rejected(Rejection::CannotHandOver {
                     reason: format!("{cwd} is gone"),
                 })
             }
             // Its conversation changed, or is about to, since it was
             // copied.
-            (Ok(_), Some(handover))
+            Ok((_, handover))
                 if crate::handover::mark(tx, &source.to_string())? != handover.mark
                     || crate::handover::prompting(tx, &source.to_string())? =>
             {
@@ -160,7 +151,7 @@ pub(super) fn decide(
                     reason: BusyReason::Prompt {},
                 })
             }
-            (Ok((session, cwd, profile)), Some(handover)) => {
+            Ok(((session, cwd, profile), handover)) => {
                 insert_session(
                     tx,
                     session,
@@ -180,14 +171,13 @@ pub(super) fn decide(
                     draft_rev: None,
                 }
             }
-            (Err(reason), _) => rejected(reason),
-            (Ok(_), None) => unreachable!("a handover is allocated with what it carries"),
+            Err(reason) => rejected(reason),
         },
         Action::Settle { session } => settle(env, fx, *session)?,
         Action::StopAgent {
             session,
             expected_run,
-        } => stop_agent(env, fx, (*session, *expected_run), stop_seen)?,
+        } => stop_agent(env, fx, (*session, *expected_run), kind.stop_agent_seen())?,
         Action::DiscardUntouched {} => {
             fx.discarded = crate::discard::discard_all(tx)?;
             done()
@@ -204,12 +194,12 @@ pub(super) fn decide(
             }
             done()
         }
-        Action::Rewind { session, .. } => match rewound.expect("prepared before deciding") {
+        Action::Rewind { session, .. } => match kind.rewind() {
             Ok(prepared) => rewind(env, fx, *session, prepared)?,
             Err(reason) => rejected(reason),
         },
         Action::UndoRewind { session, rewind } => {
-            let put_back = match put_back.expect("prepared before deciding") {
+            let put_back = match kind.undo_rewind() {
                 Ok(put_back) => put_back,
                 Err(reason) => return Ok(rejected(reason)),
             };
