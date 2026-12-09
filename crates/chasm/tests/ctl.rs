@@ -53,7 +53,7 @@ fn rejects_invalid_channel() {
 fn ended(channel: &str, home: &std::path::Path) -> chasm_run::procs::ChannelGuard {
     let uid = current_uid().parse().unwrap();
     let channel = chasm_core::channel::Channel::parse(channel).unwrap();
-    chasm_run::procs::ChannelGuard(chasm_core::channel::ChannelPaths::new(channel, home, uid))
+    chasm_run::procs::ChannelGuard::new(chasm_core::channel::ChannelPaths::new(channel, home, uid))
 }
 
 fn current_uid() -> String {

@@ -81,7 +81,7 @@ impl Chasm {
             uid,
         );
         Self {
-            _end: chasm_run::procs::ChannelGuard(paths),
+            _end: chasm_run::procs::ChannelGuard::new(paths),
             channel,
             home,
             fake,

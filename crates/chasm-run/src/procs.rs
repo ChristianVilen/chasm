@@ -431,8 +431,11 @@ pub fn signal_group_with(child: &crate::session_dir::ChildInfo, sig: i32) -> boo
 /// `child.json` records name as [`run_members`] finds them, and the
 /// descendants and, for session leaders, sessions' members of all those.
 /// The latter cover the shims' children and what they started, whose
-/// environment macOS may withhold.
-pub fn channel_processes(paths: &ChannelPaths) -> io::Result<Vec<ProcInfo>> {
+/// environment macOS may withhold. Only processes started at
+/// `not_before_us` or later are read for marks of the channel: reading
+/// one is most of what a scan costs, and on macOS under load a scan of
+/// every process takes a fifth of a second.
+pub fn channel_processes(paths: &ChannelPaths, not_before_us: u64) -> io::Result<Vec<ProcInfo>> {
     // SAFETY: no preconditions.
     let uid = unsafe { libc::geteuid() };
     let procs: Vec<ProcInfo> = os::all_pids()?
@@ -454,7 +457,7 @@ pub fn channel_processes(paths: &ChannelPaths) -> io::Result<Vec<ProcInfo>> {
     let mut found: Vec<i32> = Vec::new();
     for p in procs
         .iter()
-        .filter(|p| !p.zombie && !spared.contains(&p.pid))
+        .filter(|p| !p.zombie && p.start_us >= not_before_us && !spared.contains(&p.pid))
     {
         let Some((args, env)) = buf.read(p.pid) else {
             continue;
@@ -511,13 +514,13 @@ pub fn channel_processes(paths: &ChannelPaths) -> io::Result<Vec<ProcInfo>> {
 /// not. They are all stopped first, so none starts another before the
 /// rest are found, then killed, and looked for again until none are left.
 /// Fails, keeping the directory, if that takes longer than `timeout`.
-pub fn end_channel(paths: &ChannelPaths, timeout: Duration) -> io::Result<()> {
+pub fn end_channel(paths: &ChannelPaths, not_before_us: u64, timeout: Duration) -> io::Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
         let mut stopped: Vec<ProcInfo> = Vec::new();
         let mut failed = None;
         loop {
-            let found = match channel_processes(paths) {
+            let found = match channel_processes(paths, not_before_us) {
                 Ok(found) => found,
                 Err(e) => {
                     failed = Some(e);
@@ -586,15 +589,35 @@ pub fn end_channel(paths: &ChannelPaths, timeout: Duration) -> io::Result<()> {
 /// Ends its channel with [`end_channel`] when dropped, as a test that runs
 /// chasmd or shims on a channel of its own does whether it passes or
 /// panics. Processes outliving that fail a test that hasn't already.
-pub struct ChannelGuard(pub ChannelPaths);
+/// Its channel's processes start after the guard: older ones are only
+/// found below or in the session of one of those.
+pub struct ChannelGuard {
+    paths: ChannelPaths,
+    not_before_us: u64,
+}
+
+impl ChannelGuard {
+    pub fn new(paths: ChannelPaths) -> Self {
+        // A margin for start times Linux records to the boot's whole second.
+        const MARGIN: Duration = Duration::from_secs(5);
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_sub(MARGIN);
+        Self {
+            paths,
+            not_before_us: since.as_micros() as u64,
+        }
+    }
+}
 
 impl Drop for ChannelGuard {
     fn drop(&mut self) {
-        if let Err(e) = end_channel(&self.0, Duration::from_secs(30)) {
+        if let Err(e) = end_channel(&self.paths, self.not_before_us, Duration::from_secs(30)) {
             if std::thread::panicking() {
-                eprintln!("ending channel {}: {e}", self.0.channel);
+                eprintln!("ending channel {}: {e}", self.paths.channel);
             } else {
-                panic!("ending channel {}: {e}", self.0.channel);
+                panic!("ending channel {}: {e}", self.paths.channel);
             }
         }
     }
@@ -751,7 +774,7 @@ mod tests {
         let channel = Channel::parse(&format!("test-{}-guard", std::process::id())).unwrap();
         let paths = ChannelPaths::new(channel, home.path(), uid);
         // Ends what the test leaves if it fails before its own guard does.
-        let _cleanup = ChannelGuard(paths.clone());
+        let _cleanup = ChannelGuard::new(paths.clone());
         paths.ensure_shim_socket_dir().unwrap();
         // As a shim names its run directory: a process of the channel,
         // with a child of its own that names nothing.
@@ -777,7 +800,7 @@ mod tests {
             assert!(Instant::now() < deadline, "no child");
             std::thread::sleep(Duration::from_millis(10));
         };
-        let found: Vec<i32> = channel_processes(&paths)
+        let found: Vec<i32> = channel_processes(&paths, 0)
             .unwrap()
             .iter()
             .map(|p| p.pid)
@@ -788,7 +811,7 @@ mod tests {
 
         let guarded = paths.clone();
         let unwound = std::panic::catch_unwind(move || {
-            let _end = ChannelGuard(guarded);
+            let _end = ChannelGuard::new(guarded);
             panic!("a failing test");
         });
         assert!(unwound.is_err());
@@ -800,7 +823,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!paths.runtime_dir.exists());
-        assert!(channel_processes(&paths).unwrap().is_empty());
+        assert!(channel_processes(&paths, 0).unwrap().is_empty());
         assert!(
             signal_same(&proc_info(other_pid as i32).unwrap(), 0),
             "another process was ended"

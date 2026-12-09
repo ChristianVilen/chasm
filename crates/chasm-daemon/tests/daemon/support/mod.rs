@@ -107,7 +107,7 @@ impl Env {
         let home = tempfile::tempdir().unwrap();
         let paths = ChannelPaths::new(Channel::parse(&channel).unwrap(), home.path(), uid());
         Self {
-            _end: ChannelGuard(paths.clone()),
+            _end: ChannelGuard::new(paths.clone()),
             home,
             paths,
         }

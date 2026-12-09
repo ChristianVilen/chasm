@@ -88,7 +88,7 @@ mod tests {
     fn socket_is_unlinked_only_if_still_ours() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = paths(tmp.path(), "unlink");
-        let _end = chasm_run::procs::ChannelGuard(paths.clone());
+        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
         let lock = DaemonLock::try_acquire(tmp.path()).unwrap().unwrap();
 
         let guard = SocketGuard::publish(&paths, &lock).unwrap();
@@ -115,7 +115,7 @@ mod tests {
     fn stale_socket_is_replaced() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = paths(tmp.path(), "stale");
-        let _end = chasm_run::procs::ChannelGuard(paths.clone());
+        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
         let lock = DaemonLock::try_acquire(tmp.path()).unwrap().unwrap();
         // As after kill -9: the file stays, nothing listens.
         paths.ensure_runtime_dir().unwrap();

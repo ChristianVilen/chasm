@@ -984,7 +984,7 @@ fn a_dropped_env_ends_a_shim_still_starting() {
     assert_eq!(shim.wait().unwrap().signal(), Some(libc::SIGKILL));
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(!paths.runtime_dir.exists());
-    assert_eq!(procs::channel_processes(&paths).unwrap(), vec![]);
+    assert_eq!(procs::channel_processes(&paths, 0).unwrap(), vec![]);
 }
 
 /// A run's child that outlives its shim, as a PTY's shell that ignores the
