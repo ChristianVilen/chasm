@@ -287,6 +287,8 @@ function renderMain(keepScroll) {
   const s = current(), c = $('conv');
   syncPanes(); renderBtw();
   $('composer').style.display = s ? '' : 'none';
+  const ew = !s && wtSel(S.sel[S.profile] || '');
+  if (ew && !winsOf(ew).list.length) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('mmap').classList.remove('on'); c.innerHTML = `<div class="blank"><div class="bs">${esc(noGit(ew) ? projOf(ew).path : ew.name)} has no windows.</div><div class="bbtns"><button class="btn" data-act="emptyShell" ${S.offline ? "disabled" : ""}>New Shell</button><button class="btn" data-act="emptyAgent" ${S.offline ? "disabled" : ""}>New Agent</button></div></div>`; return; }
   if (!s) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('mmap').classList.remove('on'); c.innerHTML = `<div class="blank"><div class="bic">${mi(MI.spark, 18)}</div><div class="bt">No session selected</div><div class="kline"><kbd>⌘K</kbd>to search<span>·</span><kbd>⌃T</kbd>for a new agent<span>·</span><kbd>⌃F</kbd><kbd>⌃O</kbd>for a terminal</div></div>`; return; }
   if (S.sub && S.sub.sid === s.id) return renderSub(s, s.msgs[S.sub.i]);
   $('composer').style.display = '';

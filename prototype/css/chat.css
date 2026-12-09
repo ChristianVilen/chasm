@@ -337,6 +337,7 @@ body.composing .appr .ahint { display: flex; }
 .blank .bic { width: 40px; height: 40px; margin-bottom: 6px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 11px; background: var(--panel); color: var(--muted); }
 .blank .bt { color: var(--strong); font-size: 15px; font-weight: 600; }
 .blank .bs { color: var(--muted); font-size: 12.5px; }
+.blank .bbtns { display: flex; gap: 8px; margin-top: 4px; }
 .bform { width: 420px; max-width: 100%; margin: 12px 0 6px; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
 .brow { display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 10px 0 14px; }
 .brow + .brow { border-top: 1px solid var(--border); }

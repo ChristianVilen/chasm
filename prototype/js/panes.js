@@ -21,7 +21,7 @@ const setWin = (W, i) => { if (i !== W.cur) { W.prev = W.cur; W.cur = i; } };
 const curLayout = () => { const w = curWt(); if (!w) return null; const W = fitChat(w); return W.list[W.cur] || null; };
 // The selected agent's chat is the one live chat pane, 'chat'. Another agent split into the same window is 'a:<id>'
 // and shows a read-only preview; moving to it selects that agent, and the live chat moves there.
-const leafId = n => n.k !== 'chat' ? n.id : n.sid === S.sel[S.profile] ? 'chat' : 'a:' + n.sid;
+const leafId = n => n.k !== 'chat' ? n.id : !n.sid || n.sid === S.sel[S.profile] ? 'chat' : 'a:' + n.sid;
 const leavesOf = n => n.k === 'split' ? [...leavesOf(n.a), ...leavesOf(n.b)] : [leafId(n)];
 const leafNode = (r, id) => r.k !== 'split' ? (leafId(r) === id ? r : null) : leafNode(r.a, id) || leafNode(r.b, id);
 const parentOf = (r, n) => r.k !== 'split' ? null : r.a === n || r.b === n ? r : parentOf(r.a, n) || parentOf(r.b, n);
@@ -92,7 +92,7 @@ function syncPanes() {
     chat.style.display = vis.includes('chat') ? '' : 'none';
     if (vis.includes('chat') && chatKeep) { c.scrollTop = chatKeep.det ? chatKeep.top : c.scrollHeight; S.detached = chatKeep.det; }
     for (const id of vis) { const t = TERMS[id]; if (t) t.scr.scrollTop = t.stick ? t.scr.scrollHeight : t.top; }
-    for (const id of vis) if (id.startsWith('a:') && APREV[id.slice(2)]) { const c = APREV[id.slice(2)].querySelector('.conv'); c.scrollTop = c.scrollHeight; }
+    for (const id of vis) if (id.startsWith('a:') && APREV[id.slice(2)]) { const c = APREV[id.slice(2)].querySelector('.conv'); if (c) c.scrollTop = c.scrollHeight; }
     if (act && act !== document.body && act.isConnected) act.focus();
   }
   PV = { vis, sig, wt: w ? w.id : '' };
@@ -175,11 +175,13 @@ function paneClose(id) {
   swapNode(L, p, sib); delete TERMS[id];
   paneFocus(L.focus === id ? ls[first ? 0 : ls.length - 1] : L.focus, !!S.kb); renderList();
 }
-// The worktree's last window closed: a temporary directory with nothing left open stops being listed, and the view
-// goes back to the project's agents.
+// The worktree's last window closed: the worktree stays in view and offers a new shell or agent. A temporary
+// directory with nothing left open stops being listed, and the view goes back to the project's agents.
 function closeWt(w) {
   delete WINS[w.id]; S.kb = false;
-  pruneTemp(); jump(curProj());
+  pruneTemp();
+  if (!WORKTREES.includes(w)) return jump(curProj());
+  S.sel[S.profile] = 'wt:' + w.id; render();
 }
 // Opens a terminal in a new window at the end of a worktree's windows, as tmux's new-window does. With a live agent
 // there the agent stays selected; without one the worktree is shown on its own.
