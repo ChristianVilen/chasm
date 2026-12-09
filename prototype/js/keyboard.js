@@ -4,6 +4,7 @@ document.addEventListener('keydown', e => {
     if (e.key === 'Escape') return $('launch').classList.remove('on');
     if (L.stage === 1) {
       if (down || up) { e.preventDefault(); L.i += down ? 1 : -1; return renderLauncher(); }
+      if (e.key === 'Enter' && e.metaKey && !e.ctrlKey && L.harness !== 'term') { e.preventDefault(); L.harness = 'term'; return pickItem(L.i, false); }
       if (e.key === 'Enter') { e.preventDefault(); return pickItem(L.i, m); }
       if (e.key === 'Tab') { e.preventDefault(); const it = L.items[L.i]; if (it && it.dir) { $('lQ').value = it.dir.path + '/'; L.i = 0; renderLauncher(); } return; }
     } else {
