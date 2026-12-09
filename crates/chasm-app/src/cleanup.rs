@@ -722,6 +722,17 @@ impl Cleanup {
                     ))),
             )
         })
+        .when(
+            self.shown()
+                .any(|(_, r)| (r.holds().iter()).any(|h| matches!(h, Hold::IgnoredFiles { .. }))),
+            |d| {
+                d.child(
+                    div()
+                        .text_color(style::faint())
+                        .child("Ignored files go with the worktree"),
+                )
+            },
+        )
         .when(linked > 0, |d| {
             d.child(
                 div()
@@ -762,48 +773,54 @@ impl Cleanup {
                 items.push((Some(id.clone()), name.clone(), count(Some(id))));
             }
         }
-        div()
-            .absolute()
-            .top(style::r(30.))
-            .left_0()
-            .min_w(style::r(200.))
-            .py(style::r(4.))
-            .rounded(style::radius::R8)
-            .border_1()
-            .border_color(style::edge())
-            .bg(style::panel2())
-            .shadow(modal_shadow())
-            .children(items.into_iter().enumerate().map(|(n, (id, name, count))| {
-                let chosen = id == self.scope;
-                div()
-                    .id(("cleanup-scope", n))
-                    .flex()
-                    .justify_between()
-                    .gap(style::r(16.))
-                    .px(style::r(10.))
-                    .py(style::r(4.))
-                    .ty(style::ty::LABEL)
-                    .text_color(if chosen {
-                        style::strong()
-                    } else {
-                        style::text2()
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(style::hover()))
-                    .child(SharedString::from(name))
-                    .child(
-                        div()
-                            .text_color(style::faint())
-                            .child(SharedString::from(count.to_string())),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.scope = id.clone();
-                        this.scope_open = false;
-                        this.pump(cx);
-                        cx.notify();
-                    }))
-            }))
-            .into_any_element()
+        // Deferred, so it draws over the rows and headings after it, and
+        // occluding, so none of them takes its pointer.
+        gpui::deferred(
+            div()
+                .absolute()
+                .top(style::r(30.))
+                .left_0()
+                .min_w(style::r(200.))
+                .occlude()
+                .py(style::r(4.))
+                .rounded(style::radius::R8)
+                .border_1()
+                .border_color(style::edge())
+                .bg(style::panel2())
+                .shadow(modal_shadow())
+                .children(items.into_iter().enumerate().map(|(n, (id, name, count))| {
+                    let chosen = id == self.scope;
+                    div()
+                        .id(("cleanup-scope", n))
+                        .flex()
+                        .justify_between()
+                        .gap(style::r(16.))
+                        .px(style::r(10.))
+                        .py(style::r(4.))
+                        .ty(style::ty::LABEL)
+                        .text_color(if chosen {
+                            style::strong()
+                        } else {
+                            style::text2()
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::hover()))
+                        .child(SharedString::from(name))
+                        .child(
+                            div()
+                                .text_color(style::faint())
+                                .child(SharedString::from(count.to_string())),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.scope = id.clone();
+                            this.scope_open = false;
+                            this.pump(cx);
+                            cx.notify();
+                        }))
+                })),
+        )
+        .with_priority(1)
+        .into_any_element()
     }
 
     fn group_header(
@@ -905,6 +922,7 @@ impl Cleanup {
         let worktree = div()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap(style::r(2.))
@@ -913,7 +931,7 @@ impl Cleanup {
                     .flex()
                     .items_center()
                     .gap(style::r(6.))
-                    .when(self.scope.is_none(), |d| {
+                    .when(self.scope.is_none() && !r.project.is_empty(), |d| {
                         d.child(
                             div()
                                 .ty(style::ty::CAPTION.mono())
@@ -1093,7 +1111,7 @@ impl Cleanup {
                 },
             ))
             .child(worktree)
-            .child(self.notes(r))
+            .child(self.notes(i, r))
             .child(active)
             .child(
                 div()
@@ -1110,22 +1128,45 @@ impl Cleanup {
 
     /// What needs a look: the hard holds, ignored files deleted for good,
     /// the soft holds, what removal stops, and what a run found.
-    fn notes(&self, r: &Row) -> gpui::Div {
+    fn notes(&self, i: usize, r: &Row) -> gpui::Div {
         let mut col = div()
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap(style::r(3.))
             .ty(style::ty::CAPTION);
+        // One line that ends in an ellipsis rather than reaching into the
+        // next column, whole in its tooltip.
+        let line = std::cell::Cell::new(0usize);
         let warn = |text: String, color: gpui::Rgba| {
+            let n = line.replace(line.get() + 1);
+            let tip = text.clone();
             div()
+                .id(("cleanup-note", i * 16 + n))
                 .flex()
-                .items_start()
+                .items_center()
                 .gap(style::r(5.))
+                .min_w_0()
                 .text_color(color)
-                .child(icon(Icon::Warn, style::icon::I11).text_color(color))
-                .child(SharedString::from(text))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(icon(Icon::Warn, style::icon::I11).text_color(color)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(SharedString::from(text)),
+                )
+                .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
         };
         match &r.status {
             Status::Changed(changes) => {
@@ -1158,11 +1199,11 @@ impl Cleanup {
                     let shown: Vec<&str> = paths.iter().take(2).map(String::as_str).collect();
                     let more = paths.len().saturating_sub(shown.len());
                     let text = if more > 0 {
-                        format!("{} and {more} more deleted permanently", shown.join(", "))
+                        format!("ignored: {} and {more} more", shown.join(", "))
                     } else {
-                        format!("{} deleted permanently", shown.join(", "))
+                        format!("ignored: {}", shown.join(", "))
                     };
-                    col = col.child(warn(text, style::fail()));
+                    col = col.child(warn(text, style::wait()));
                 }
                 h => chips.push(h.label()),
             }

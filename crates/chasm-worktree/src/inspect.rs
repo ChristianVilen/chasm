@@ -427,11 +427,14 @@ fn interrupted(
 }
 
 /// Whether the ignored `entry` of the worktree at `root` holds nothing
-/// removing it loses: a symbolic link, whose target stays, or workmux's
-/// own directory of agent prompts.
+/// removing it loses: a symbolic link, whose target stays, workmux's own
+/// directory of agent prompts, or what a tool's disposable cache holds.
 fn leaves_nothing(root: &Path, entry: &str) -> bool {
     let at = root.join(entry.trim_end_matches('/'));
     if fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
+        return true;
+    }
+    if in_cache_dir(root, entry) {
         return true;
     }
     if let Some(name) = entry.strip_prefix(".workmux/")
@@ -452,6 +455,39 @@ fn leaves_nothing(root: &Path, entry: &str) -> bool {
                 })
             })
         })
+}
+
+/// Whether the ignored `entry` is, or lies in, a directory of `root` that
+/// a tool marks as its disposable cache, by the convention that it can be
+/// rebuilt: it holds a `CACHEDIR.TAG`, or its own `.gitignore` ignores
+/// everything with a lone `*`, as `.pytest_cache` and `.ruff_cache` do.
+fn in_cache_dir(root: &Path, entry: &str) -> bool {
+    let path = Path::new(entry.trim_end_matches('/'));
+    // A directory entry may be the cache itself; a file's own directory
+    // is its first candidate.
+    let first = match entry.ends_with('/') {
+        true => Some(path),
+        false => path.parent(),
+    };
+    first
+        .into_iter()
+        .flat_map(Path::ancestors)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .any(|dir| is_cache_dir(&root.join(dir)))
+}
+
+fn is_cache_dir(dir: &Path) -> bool {
+    if fs::symlink_metadata(dir.join("CACHEDIR.TAG")).is_ok_and(|m| m.is_file()) {
+        return true;
+    }
+    let Ok(ignore) = fs::read_to_string(dir.join(".gitignore")) else {
+        return false;
+    };
+    let mut rules = ignore
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    rules.next() == Some("*") && rules.next().is_none()
 }
 
 /// The commits on HEAD that no remote or tag has, nor a local branch
@@ -569,4 +605,63 @@ pub(crate) fn covered(
         known.extend(entries(k)?);
     }
     Ok(entries(tree)?.is_subset(&known))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, file: &str, text: &str) {
+        let at = root.join(file);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, text).unwrap();
+    }
+
+    #[test]
+    fn a_cache_that_ignores_itself_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, ".acme-cache/.gitignore", "*\n");
+        write(root, ".acme-cache/index.bin", "");
+        write(root, "tools/deep/.gitignore", "# all of it\n*\n");
+        write(root, "tools/deep/sub/x.bin", "");
+        assert!(leaves_nothing(root, ".acme-cache/"));
+        assert!(leaves_nothing(root, ".acme-cache/.gitignore"));
+        assert!(leaves_nothing(root, ".acme-cache/index.bin"));
+        assert!(leaves_nothing(root, "tools/deep/sub/x.bin"));
+        assert!(leaves_nothing(root, "tools/deep/sub/"));
+    }
+
+    #[test]
+    fn a_directory_with_a_cache_tag_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            "out/CACHEDIR.TAG",
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        );
+        write(root, "out/a/b.o", "");
+        assert!(leaves_nothing(root, "out/"));
+        assert!(leaves_nothing(root, "out/a/b.o"));
+    }
+
+    #[test]
+    fn real_ignored_files_still_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "data/app.db", "");
+        // A partial ignore file doesn't make its directory a cache.
+        write(root, "notes/.gitignore", "*.tmp\n");
+        write(root, "notes/todo.tmp", "");
+        write(root, "mixed/.gitignore", "*\n!keep.txt\n");
+        write(root, "mixed/app.db", "");
+        write(root, ".env", "");
+        assert!(!leaves_nothing(root, "data/app.db"));
+        assert!(!leaves_nothing(root, "notes/todo.tmp"));
+        assert!(!leaves_nothing(root, "mixed/app.db"));
+        assert!(!leaves_nothing(root, ".env"));
+        // The cache check stays inside the worktree.
+        assert!(!leaves_nothing(root, "data/"));
+    }
 }

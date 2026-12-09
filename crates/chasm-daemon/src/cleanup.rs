@@ -260,7 +260,7 @@ fn reasons(
 }
 
 /// Answers `CleanupCandidates`: the worktrees of `project`, else of every
-/// project, but main and locked ones; the lock of a checkout that never
+/// project of the active profile, but main and locked ones; the lock of a checkout that never
 /// finished, which removal takes off, doesn't count. A project that can't be read is
 /// listed as failed; the others still answer.
 pub(crate) fn candidates(shared: &Shared, project: Option<&ProjectId>) -> FetchBody {
@@ -268,9 +268,8 @@ pub(crate) fn candidates(shared: &Shared, project: Option<&ProjectId>) -> FetchB
         Some(id) => vec![id.clone()],
         None => shared
             .with_db(|db| {
-                db.prepare("SELECT project_id FROM projects ORDER BY name")?
-                    .query_map([], |r| r.get::<_, String>(0).map(ProjectId))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
+                let active = crate::profile::active(db, &crate::profile::current_config())?;
+                shown_projects(db, &active)
             })
             .unwrap_or_else(|e| {
                 eprintln!("chasmd: cannot list projects: {e}");
@@ -286,6 +285,17 @@ pub(crate) fn candidates(shared: &Shared, project: Option<&ProjectId>) -> FetchB
         }
     }
     FetchBody::CleanupCandidates { rows, failed }
+}
+
+/// The projects the app shows under profile `active`: its own and those
+/// still to be placed in a profile, as the sidebar lists them.
+fn shown_projects(db: &rusqlite::Connection, active: &str) -> rusqlite::Result<Vec<ProjectId>> {
+    db.prepare(
+        "SELECT project_id FROM projects \
+         WHERE profile_id IS NULL OR profile_id = ?1 ORDER BY name",
+    )?
+    .query_map([active], |r| r.get::<_, String>(0).map(ProjectId))?
+    .collect()
 }
 
 fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCandidate>, String> {
@@ -517,6 +527,34 @@ mod tests {
             operation: false,
             last_activity_ms: None,
         }
+    }
+
+    #[test]
+    fn only_the_active_profiles_projects_are_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join("test.sqlite")).unwrap();
+        for (id, name, profile) in [
+            ("p-acme", "acme", Some("work")),
+            ("p-notes", "notes", Some("personal")),
+            ("p-new", "new", None),
+            ("p-zed", "zed", Some("personal")),
+        ] {
+            db.execute(
+                "INSERT INTO projects (project_id, common_git_dir, root, name, created_at, \
+                 profile_id) VALUES (?1, ?2, ?2, ?3, 0, ?4)",
+                rusqlite::params![id, format!("/src/{name}/.git"), name, profile],
+            )
+            .unwrap();
+        }
+        let ids = |active| -> Vec<String> {
+            shown_projects(&db, active)
+                .unwrap()
+                .into_iter()
+                .map(|p| p.0)
+                .collect()
+        };
+        assert_eq!(ids("work"), ["p-acme", "p-new"]);
+        assert_eq!(ids("personal"), ["p-new", "p-notes", "p-zed"]);
     }
 
     #[test]
