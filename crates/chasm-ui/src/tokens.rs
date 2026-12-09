@@ -618,8 +618,8 @@ pub mod motion {
     pub const MENU_FADE_IN: Duration = Duration::from_millis(100);
     /// One turn of a spinner (`spin .9s linear infinite`).
     pub const SPIN: Duration = Duration::from_millis(900);
-    /// One blink of the streaming caret (`blink 1s steps(2)`).
-    pub const CARET_BLINK: Duration = Duration::from_millis(1000);
+    /// One breath of the streaming caret (`caret-pulse 1.2s ease-in-out`).
+    pub const CARET_PULSE: Duration = Duration::from_millis(1200);
     /// One blink of a focused terminal's cursor (`term-blink 1.1s steps(1)`).
     pub const TERMINAL_BLINK: Duration = Duration::from_millis(1100);
     /// One pass of the shimmer over text being written (`shim 1.6s linear`).

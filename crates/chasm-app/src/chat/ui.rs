@@ -166,28 +166,28 @@ pub fn shimmer(text: impl Into<SharedString>) -> AnyElement {
     crate::icons::shimmer(text, style::muted(), style::strong())
 }
 
-/// The block that ends a reply still being written, blinking
-/// (`.cursor`, `blink 1s steps(2)`).
+/// The dot that ends a reply still being written, breathing
+/// (`.cursor`, `caret-pulse 1.2s ease-in-out infinite`).
 pub fn caret() -> AnyElement {
-    crate::icons::caret(CARET, style::radius::R1, style::accent().into())
+    crate::icons::caret(CARET, style::radius::R3, style::muted().into())
 }
 
-/// The streaming caret's size (`.cursor`).
-const CARET: gpui::Size<gpui::Pixels> = gpui::size(px(7.), px(15.));
+/// The streaming caret's size (`.cursor`): a round dot.
+const CARET: gpui::Size<gpui::Pixels> = gpui::size(px(6.), px(6.));
 
 /// The streaming caret drawn after the last word of a reply's text
-/// (`.cursor`: 2 px after it, its bottom 2.5 px below the baseline), at
-/// the text `zoom`.
+/// (`.cursor`: 4 px after it, its bottom half a pixel above the
+/// baseline, about the middle of a lowercase letter), at the text `zoom`.
 pub fn inline_caret(zoom: f32) -> chasm_ui::inline_text::Trailing {
     chasm_ui::inline_text::Trailing {
         size: CARET.map(|d| d * zoom),
-        gap: px(2.) * zoom,
-        drop: px(2.5) * zoom,
-        paint: std::rc::Rc::new(|bounds, window, cx| {
+        gap: px(4.) * zoom,
+        drop: px(-0.5) * zoom,
+        paint: std::rc::Rc::new(move |bounds, window, cx| {
             crate::icons::paint_caret(
                 bounds,
-                style::radius::R1,
-                style::accent().into(),
+                style::radius::R3 * zoom,
+                style::muted().into(),
                 window,
                 cx,
             )

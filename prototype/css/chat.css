@@ -45,8 +45,8 @@
 .asst .tr { display: flex; } .asst .tr + .tr { border-top: 1px solid var(--border); }
 .asst .tr.h { background: var(--panel); color: var(--muted); font-weight: 600; font-size: 12px; }
 .asst .td { flex: 1; padding: 6px 12px; min-width: 0; }
-.cursor { display: inline-block; width: 7px; height: 15px; border-radius: 1px; background: var(--accent); vertical-align: -2.5px; margin-left: 2px; animation: blink 1s steps(2) infinite; }
-@keyframes blink { 50% { opacity: 0; } }
+.cursor { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); vertical-align: .5px; margin-left: 4px; animation: caret-pulse 1.2s ease-in-out infinite; }
+@keyframes caret-pulse { 50% { opacity: .35; } }
 .tool { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 /* consecutive step rows (tool calls, subagents) sit 6px apart instead of the column's 14px */
 .tool + .tool, .tool + .subrow, .subrow + .tool { margin-top: -8px; }

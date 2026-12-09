@@ -216,16 +216,11 @@ enum Ink {
 }
 
 impl Ink {
-    /// How long until the ink looks different.
-    fn next_change(&self, cx: &mut App) -> Duration {
+    /// How long one frame of the ink lasts.
+    fn frame(&self) -> Duration {
         match self {
             Ink::Glyph { .. } | Ink::Shimmer(_) => SPIN_FRAME,
-            // It changes at each half of its blink.
-            Ink::Caret { .. } => {
-                let half = (motion::CARET_BLINK / 2).max(SPIN_FRAME);
-                let phase = SpinClock::phase(half, cx);
-                half.mul_f32(1. - phase).max(Duration::from_millis(1))
-            }
+            Ink::Caret { .. } => CARET_FRAME,
         }
     }
 
@@ -266,16 +261,17 @@ impl Ink {
                 text.paint(bounds.origin, delta, opacity, window, cx);
             }
             Ink::Caret { color, radius } => {
-                // `steps(2)`: shown the first half of each blink.
+                // Breathes from its full color down to CARET_DIM of it
+                // and back; held at full when still.
                 let delta = if still {
                     0.
                 } else {
-                    SpinClock::phase(motion::CARET_BLINK, cx)
+                    SpinClock::phase(motion::CARET_PULSE, cx)
                 };
-                if delta < 0.5 {
-                    let color = color.opacity(opacity);
-                    window.paint_quad(fill(bounds, color).corner_radii(Corners::all(*radius)));
-                }
+                let wave = 0.5 + 0.5 * (delta * std::f32::consts::TAU).cos();
+                let alpha = CARET_DIM + (1. - CARET_DIM) * wave;
+                let color = color.opacity(color.a * alpha * opacity);
+                window.paint_quad(fill(bounds, color).corner_radii(Corners::all(*radius)));
             }
         }
     }
@@ -294,6 +290,13 @@ impl Default for SpinClock {
         }
     }
 }
+
+/// How faint the streaming caret gets at the low of its breath, as a
+/// share of its color's opacity (`caret-pulse`'s `opacity: .35`).
+const CARET_DIM: f32 = 0.35;
+
+/// The caret's slow breath looks smooth at 15 frames a second.
+const CARET_FRAME: Duration = Duration::from_micros(1_000_000 / 15);
 
 /// A 14 px ring looks smooth at 30 frames a second, and redraws the
 /// window half as often as at the display's rate.
@@ -660,8 +663,8 @@ impl Element for SpinLayer {
                     }
                 }
             });
-            let change = slot.ink.next_change(cx);
-            next = Some(next.map_or(change, |next| next.min(change)));
+            let frame = slot.ink.frame();
+            next = Some(next.map_or(frame, |next| next.min(frame)));
         }
         cx.default_global::<SpinClock>().slots.extend(slots);
         if let Some(next) = next
@@ -765,8 +768,7 @@ fn hand_over(ink: Ink, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App
         return true;
     }
     if !cx.reduce_motion() && visible {
-        let next = ink.next_change(cx);
-        SpinClock::book(next, window, cx);
+        SpinClock::book(ink.frame(), window, cx);
     }
     false
 }
@@ -785,9 +787,9 @@ pub fn shimmer(text: impl Into<SharedString>, low: Rgba, high: Rgba) -> AnyEleme
     .into_any_element()
 }
 
-/// A block `size` large at the design's text size, scaled with the
-/// window's rem, with corners of `radius`, blinking once per
-/// [`motion::CARET_BLINK`]: shown for the first half.
+/// A box `size` large at the design's text size, scaled with the
+/// window's rem, with corners of `radius`, breathing once per
+/// [`motion::CARET_PULSE`].
 pub fn caret(size: Size<Pixels>, radius: Pixels, color: Hsla) -> AnyElement {
     Live::Caret {
         size,
@@ -1197,15 +1199,15 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn a_caret_alone_draws_only_as_it_blinks(cx: &mut TestAppContext) {
+    fn a_caret_alone_draws_at_its_own_frame_rate(cx: &mut TestAppContext) {
         let (_root, cx) = mount_with(cx, false, true);
         cx.run_until_parked();
         let painted = layer_paints();
         assert!(painted > 0, "the layer drew no caret");
-        // Two seconds of frames: four halves of a blink.
+        // Two seconds of a spinner's frames: half as many of the caret's.
         tick(cx, 60);
-        let blinks = layer_paints() - painted;
-        assert!((3..=5).contains(&blinks), "{blinks} draws in two blinks");
+        let draws = layer_paints() - painted;
+        assert!((28..=32).contains(&draws), "{draws} draws in two seconds");
     }
 
     #[gpui::test]
