@@ -35,3 +35,8 @@ function applyFind() {
   S.find.go = false;
   $('fcount').textContent = n ? `${S.find.i + 1}/${n}` : 'No matches'; $('fcount').classList.toggle('none', !n);
 }
+// ⌘G and ⇧⌘G step to the next and previous match while the focus is in the bar
+document.addEventListener('keydown', e => {
+  if (!S.find || !e.metaKey || e.ctrlKey || e.altKey || e.code !== 'KeyG' || !$('findbar').contains(document.activeElement)) return;
+  e.preventDefault(); e.stopImmediatePropagation(); runFind(e.shiftKey ? -1 : 1);
+}, true);
