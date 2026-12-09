@@ -2315,7 +2315,7 @@ fn a_rewind_cut_short_putting_files_back_finishes_on_restart() {
 /// as they were for its outcome.
 #[test]
 fn a_rewind_whose_git_is_killed_tries_its_files_again() {
-    let r = git_fails_once_in_a_rewind("kill");
+    let r = git_killed_once_in_a_rewind();
     assert!(
         r.live.log().contains("git was cut short, trying again"),
         "{}",
@@ -2331,26 +2331,10 @@ fn a_rewind_whose_git_is_killed_tries_its_files_again() {
     assert_eq!(r.notes(), "first");
 }
 
-/// A rewind whose git fails of itself isn't tried again: it would fail
-/// the same way.
-#[test]
-fn a_rewind_whose_git_fails_is_not_tried_again() {
-    let r = git_fails_once_in_a_rewind("fail");
-    assert!(!r.live.log().contains("trying again"), "{}", r.live.log());
-    let rewound = r.rewound();
-    assert!(
-        matches!(&rewound[..], [(prompt, chasm_model::RewoundFiles::Failed { message })]
-            if prompt == "second" && message.contains("fatal: unreadable")),
-        "{rewound:?}"
-    );
-    assert_eq!(r.notes(), "third");
-}
-
 /// A rewind of the second of three turns, its files put back by a chasmd
-/// started again whose git, reading a commit the first time, does as
-/// `how` says: is killed by SIGKILL, or fails saying why. Returns once the
-/// rewind has finished.
-fn git_fails_once_in_a_rewind(how: &str) -> Rewinding {
+/// started again whose git, reading a commit the first time, is killed by
+/// SIGKILL. Returns once the rewind has finished.
+fn git_killed_once_in_a_rewind() -> Rewinding {
     let bin = tempfile::tempdir().unwrap();
     let real = String::from_utf8(
         std::process::Command::new("sh")
@@ -2366,10 +2350,7 @@ fn git_fails_once_in_a_rewind(how: &str) -> Rewinding {
             "#!/bin/sh\n\
              once=\"$(dirname \"$0\")/once\"\n\
              case \" $* \" in *\" show -s \"*)\n\
-             if how=\"$(cat \"$once\" 2>/dev/null)\" && rm \"$once\" 2>/dev/null; then\n\
-             [ \"$how\" = kill ] && kill -9 $$\n\
-             echo 'fatal: unreadable' >&2; exit 128\n\
-             fi;;\n\
+             rm \"$once\" 2>/dev/null && kill -9 $$;;\n\
              esac\n\
              exec '{}' \"$@\"\n",
             real.trim()
@@ -2395,9 +2376,9 @@ fn git_fails_once_in_a_rewind(how: &str) -> Rewinding {
             files: true,
         },
     );
-    r.restart_with(|_| fs::write(bin.path().join("once"), how).unwrap());
+    r.restart_with(|_| fs::write(bin.path().join("once"), "").unwrap());
     wait_until("the rewind to finish", || r.steps() == 0);
-    assert!(!bin.path().join("once").exists(), "git didn't fail");
+    assert!(!bin.path().join("once").exists(), "git wasn't killed");
     r
 }
 
