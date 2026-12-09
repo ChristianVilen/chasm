@@ -22,8 +22,10 @@
 #
 # The check runs here instead, saying why, when the machine is unreachable,
 # fails that setup or is set up again by another checkout meanwhile, has
-# all its check slots taken, already runs a check of this checkout, or the
-# connection is lost before the check ends.
+# all its check slots taken, or the connection is lost before the check
+# ends. A check started while another of the same checkout runs there waits
+# up to CHASM_REMOTE_CHECKOUT_WAIT seconds (default 300) for it, then runs
+# here.
 #
 # A machine that suspends itself when idle (scripts/remote-idle) says so,
 # after how many idle minutes, and where Wake-on-LAN reaches it. When it is
@@ -162,18 +164,35 @@ ssh_command=$(printf '%q ' ssh "${ssh_opts[@]}")
 remote() { ssh "${ssh_opts[@]}" "$host" "$(printf '%q ' "$@")" 7>&- 8>&-; }
 
 # Locks the open file of FD, held until it is closed; with -n, only if
-# free. What this script starts doesn't get the locked fds, since ssh's
-# shared connection outlives the check.
+# free, and with -t SECONDS, waiting that long at most. What this script
+# starts doesn't get the locked fds, since ssh's shared connection outlives
+# the check.
 lock() {
+  local wait=-1
+  case ${2-} in
+    -n) wait=0 ;;
+    -t) wait=$3 ;;
+  esac
   perl -MFcntl=:flock -e 'open(my $f, ">>&=", $ARGV[0]) or exit 2;
-    flock($f, LOCK_EX | ($ARGV[1] ? LOCK_NB : 0)) or exit 1' "$1" "${2:+1}"
+    my $wait = $ARGV[1];
+    exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1) if $wait == 0;
+    local $SIG{ALRM} = sub { exit 1 };
+    alarm $wait if $wait > 0;
+    flock($f, LOCK_EX) or exit 1' "$1" "$wait"
 }
 
 # One routed check of a checkout at a time: two would sync into one mirror
-# at once. fd 8 holds it until this process exits.
+# at once, and the second's sync would change the files the first checks.
+# Another waits for it, then routes as usual. fd 8 holds it until this
+# process exits.
 key=$(printf '%s' "$root" | cksum | cut -d' ' -f1)
 exec 8>>"$state/lock-$key"
-lock 8 -n || run_here "a check of this checkout already runs on $host"
+if ! lock 8 -n; then
+  checkout_wait=${CHASM_REMOTE_CHECKOUT_WAIT:-300}
+  say "a check of this checkout runs on $host; waiting up to ${checkout_wait}s for it"
+  lock 8 -t "$checkout_wait" ||
+    run_here "a check of this checkout still runs on $host after ${checkout_wait}s"
+fi
 
 # This checkout's repository, and the checkouts it has now: the mirrors of
 # its other checkouts are removed.

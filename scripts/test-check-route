@@ -116,7 +116,7 @@ route() {
   : >|"$work/log"
   # The caller's own routing settings don't reach the cases.
   (cd "$in" && env -u CHASM_REMOTE -u CHASM_REMOTE_SLOTS -u CHASM_CHANGED_PACKAGES \
-    -u CHASM_REMOTE_SLOT_WAIT -u CHASM_REMOTE_WAKE_HOURS -u CHASM_REMOTE_WAKE_RELAY \
+    -u CHASM_REMOTE_SLOT_WAIT -u CHASM_REMOTE_CHECKOUT_WAIT -u CHASM_REMOTE_WAKE_HOURS -u CHASM_REMOTE_WAKE_RELAY \
     -u RUST_LOG -u RUST_BACKTRACE "${host[@]}" \
     AWAKE="$work/awake" CHASM_REMOTE_WAKE_WAIT=2 \
     PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" RSYNC_SSH="$work/rsync-ssh" \
@@ -293,14 +293,32 @@ route "check-app is routed" ok 0 \
   "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run checkle run remote-app" -- app
 route "check-app runs here without a host" ok 0 "here: checkle run app" CHASM_REMOTE_HOST= -- app
 
-# A check of the checkout already routed: this one runs here.
+# A check of the checkout already routed: this one waits for it, then
+# routes, or runs here once it has waited long enough.
 mkdir -p "$work/state"
 key=$(printf '%s' "$repo" | cksum | cut -d' ' -f1)
-perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die;
-  print "held\n"; $| = 1; sleep 30' "$work/state/lock-$key" >"$work/held" &
-holder=$!
-until [[ -s $work/held ]]; do sleep 0.05; done
-route "a second check of a checkout runs here" ok 0 "here: checkle run check" -- check
+# hold_checkout SECONDS: another check holds the checkout that long.
+hold_checkout() {
+  : >|"$work/held"
+  perl -MFcntl=:flock -e 'open(my $f, ">>", $ARGV[0]) or die; flock($f, LOCK_EX) or die;
+    print "held\n"; $| = 1; sleep $ARGV[1]' "$work/state/lock-$key" "$1" >"$work/held" &
+  holder=$!
+  until [[ -s $work/held ]]; do sleep 0.05; done
+}
+hold_checkout 1
+route "a second check of a checkout waits for the first" ok 0 "$routed" -- check
+grep -q "a check of this checkout runs on pc; waiting up to 300s" "$work/out" || {
+  echo "FAIL waiting for the checkout says so"
+  fails=$((fails + 1))
+}
+wait "$holder"
+hold_checkout 30
+route "one that waits too long runs here" ok 0 "here: checkle run check" \
+  CHASM_REMOTE_CHECKOUT_WAIT=1 -- check
+grep -q "still runs on pc after 1s; running here" "$work/out" || {
+  echo "FAIL waiting too long says so"
+  fails=$((fails + 1))
+}
 kill "$holder"
 
 # scripts/remote-run, where it runs: it needs flock and setsid.
