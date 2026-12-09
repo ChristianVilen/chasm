@@ -7,7 +7,7 @@
 //! [`DEMO_AGY_ENV`] turns it on, and says what agy's install looks like:
 //! `ready`, `missing` or `old`. Any other value leaves agy's own driver.
 
-use chasm_claude_rpc::protocol::Content;
+use chasm_model::PromptContent;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -182,7 +182,7 @@ impl HarnessDriver for DemoAgy {
         &self,
         intent: &str,
         action: ActionId,
-        content: &[Content],
+        content: &[PromptContent],
         session: Option<&str>,
         harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {

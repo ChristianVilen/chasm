@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
-use chasm_claude_rpc::protocol::Content;
+use chasm_model::PromptContent;
 use chasm_model::{
     ActionId, CanonicalEvent, Harness, ItemBody, ItemId, ItemKind, ItemStatus, RunEvidence,
     RunMapper, RunOutcome, RunSeq, ScopeId, TurnOutcome, TurnState,
@@ -340,7 +340,7 @@ fn follow_up(
         .prompt(
             &format!("aside-{action}"),
             action,
-            &[Content::Text(text)],
+            &[PromptContent::Text(text)],
             Some("aside"),
             &open.harness_env,
         )

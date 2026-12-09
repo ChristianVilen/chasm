@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use chasm_claude_rpc::protocol::{Content, user_message};
+use chasm_claude_rpc::protocol::user_message;
 use chasm_model::AlwaysOffer;
+use chasm_model::PromptContent;
 use chasm_model::{ActionId, CommandKind, Request, RunMapper, RunSeq, TaskId, TurnCause};
 use chasm_protocol::QuestionAnswer;
 use rusqlite::Connection;
@@ -143,7 +144,7 @@ impl HarnessDriver for Claude {
         &self,
         _intent: &str,
         action: ActionId,
-        content: &[Content],
+        content: &[PromptContent],
         _session: Option<&str>,
         _harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
@@ -727,7 +728,7 @@ mod tests {
             .prompt(
                 "",
                 action,
-                &[Content::Text("hi".into())],
+                &[PromptContent::Text("hi".into())],
                 None,
                 &BTreeMap::new(),
             )
@@ -736,7 +737,7 @@ mod tests {
         assert_eq!(v["uuid"], action.user_uuid());
         assert_eq!(v["message"]["content"], "hi");
         assert!(line.ends_with(b"\n"));
-        let image = Content::Image {
+        let image = PromptContent::Image {
             media_type: "image/png".into(),
             data: "iVBORw==".into(),
         };
@@ -744,7 +745,7 @@ mod tests {
             .prompt(
                 "",
                 action,
-                &[image, Content::Text("what?".into())],
+                &[image, PromptContent::Text("what?".into())],
                 None,
                 &BTreeMap::new(),
             )

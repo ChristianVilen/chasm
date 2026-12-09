@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::profile::Profile;
-use chasm_claude_rpc::protocol::Content;
+use chasm_model::PromptContent;
 use chasm_model::{
     ActionId, Handshake, LiveState, ModelOption, Request, RunHandshake, RunMapper, RunSeq, TaskId,
     TurnCause,
@@ -252,7 +252,7 @@ impl HarnessDriver for Pi {
         &self,
         intent: &str,
         action: ActionId,
-        content: &[Content],
+        content: &[PromptContent],
         session: Option<&str>,
         _harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
@@ -261,8 +261,8 @@ impl HarnessDriver for Pi {
         let mut images = Vec::new();
         for part in content {
             match part {
-                Content::Text(t) => text.push(t.as_str()),
-                Content::Image { media_type, data } => {
+                PromptContent::Text(t) => text.push(t.as_str()),
+                PromptContent::Image { media_type, data } => {
                     images.push((media_type.as_str(), data.as_str()));
                 }
             }
@@ -1082,7 +1082,10 @@ mod tests {
     #[test]
     fn a_prompt_waits_for_the_session_and_joins_its_text() {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-        let content = [Content::Text("a".into()), Content::Text("b".into())];
+        let content = [
+            PromptContent::Text("a".into()),
+            PromptContent::Text("b".into()),
+        ];
         assert!(
             Pi.prompt("i", action, &content, None, &BTreeMap::new())
                 .is_none()

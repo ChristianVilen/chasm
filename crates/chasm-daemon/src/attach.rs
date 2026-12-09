@@ -5,9 +5,9 @@
 use std::fs;
 
 use base64::Engine;
-use chasm_claude_rpc::protocol::Content;
 use chasm_core::attachments;
 use chasm_core::channel::ChannelPaths;
+use chasm_model::PromptContent;
 use chasm_model::{Attachment, IMAGE_TYPES, MAX_ATTACHMENTS};
 use chasm_shim_protocol::MAX_WRITE;
 
@@ -98,10 +98,10 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
 /// then `text` unless it is empty. An attachment whose file can't be read,
 /// or no longer holds what it named, becomes a note saying so, so the
 /// prompt still goes.
-pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Vec<Content> {
-    let mut content: Vec<Content> = attachments.iter().map(|a| part(paths, a)).collect();
+pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Vec<PromptContent> {
+    let mut content: Vec<PromptContent> = attachments.iter().map(|a| part(paths, a)).collect();
     if !text.is_empty() || content.is_empty() {
-        content.push(Content::Text(text.to_owned()));
+        content.push(PromptContent::Text(text.to_owned()));
     }
     content
 }
@@ -110,31 +110,35 @@ pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> 
 /// can't be read.
 pub fn pasted(paths: &ChannelPaths, a: &Attachment) -> Option<String> {
     match (a, part(paths, a)) {
-        (Attachment::Text { .. }, Content::Text(text)) if !text.starts_with("[attachment ") => {
+        (Attachment::Text { .. }, PromptContent::Text(text))
+            if !text.starts_with("[attachment ") =>
+        {
             Some(text)
         }
         _ => None,
     }
 }
 
-fn part(paths: &ChannelPaths, a: &Attachment) -> Content {
+fn part(paths: &ChannelPaths, a: &Attachment) -> PromptContent {
     let bytes = match fs::read(attachments::path(paths, a.blob().as_str())) {
         Ok(bytes) if attachments::id_of(&bytes) == a.blob().as_str() => bytes,
         Ok(_) => {
             eprintln!("chasmd: attachment {} changed in the store", a.blob());
-            return Content::Text(format!("[attachment {} is missing]", a.blob()));
+            return PromptContent::Text(format!("[attachment {} is missing]", a.blob()));
         }
         Err(e) => {
             eprintln!("chasmd: cannot read attachment {}: {e}", a.blob());
-            return Content::Text(format!("[attachment {} is missing]", a.blob()));
+            return PromptContent::Text(format!("[attachment {} is missing]", a.blob()));
         }
     };
     match a {
-        Attachment::Image { media_type, .. } => Content::Image {
+        Attachment::Image { media_type, .. } => PromptContent::Image {
             media_type: media_type.clone(),
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
         },
-        Attachment::Text { .. } => Content::Text(String::from_utf8_lossy(&bytes).into_owned()),
+        Attachment::Text { .. } => {
+            PromptContent::Text(String::from_utf8_lossy(&bytes).into_owned())
+        }
     }
 }
 
@@ -172,16 +176,19 @@ mod tests {
         assert_eq!(
             content(&paths, "what is it?", &atts),
             [
-                Content::Image {
+                PromptContent::Image {
                     media_type: "image/png".into(),
                     data: "iVBORw==".into()
                 },
-                Content::Text("long\npaste".into()),
-                Content::Text("what is it?".into()),
+                PromptContent::Text("long\npaste".into()),
+                PromptContent::Text("what is it?".into()),
             ]
         );
         assert_eq!(content(&paths, "", &atts[..1]).len(), 1);
-        assert_eq!(content(&paths, "hi", &[]), [Content::Text("hi".into())]);
+        assert_eq!(
+            content(&paths, "hi", &[]),
+            [PromptContent::Text("hi".into())]
+        );
         assert_eq!(from_json(&to_json(&atts)), atts);
     }
 
@@ -255,7 +262,7 @@ mod tests {
         };
         assert_eq!(
             content(&paths, "", &[text]),
-            [Content::Text(format!("[attachment {id} is missing]"))]
+            [PromptContent::Text(format!("[attachment {id} is missing]"))]
         );
         // Storing the bytes again mends it.
         attachments::store(&paths, b"abc").unwrap();

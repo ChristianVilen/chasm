@@ -53,7 +53,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
 
-use chasm_claude_rpc::protocol::Content;
+use chasm_model::PromptContent;
 use chasm_model::{
     ActionId, AgentMode, Attachment, Harness, LiveState, PromptSource, Request, RequestId,
     RunState, SessionId, TaskStatus, TerminalId, TurnId, TurnState,
@@ -605,7 +605,7 @@ struct Prepared {
     /// lock: a resume that starts later sees it settled.
     resuming: bool,
     /// What a `Send` gives the agent, its attachments read from the store.
-    content: Option<Result<Vec<Content>, Rejection>>,
+    content: Option<Result<Vec<PromptContent>, Rejection>>,
     /// A `Rewind`'s prompt and files.
     rewind: Option<Result<crate::rewind::Prepared, Rejection>>,
     /// The files an `UndoRewind` put back, if its rewind restored them.

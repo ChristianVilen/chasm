@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use chasm_claude_rpc::protocol::Content;
+use chasm_model::PromptContent;
 use chasm_model::{
     ActionId, AlwaysOffer, Harness, LiveState, Question, Request, RunMapper, RunSeq, TaskId,
     TurnCause,
@@ -119,7 +119,7 @@ pub(crate) trait HarnessDriver: Sync {
         &self,
         intent: &str,
         action: ActionId,
-        content: &[Content],
+        content: &[PromptContent],
         session: Option<&str>,
         harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>>;
@@ -131,7 +131,7 @@ pub(crate) trait HarnessDriver: Sync {
         &self,
         intent: &str,
         action: ActionId,
-        content: &[Content],
+        content: &[PromptContent],
         session: Option<&str>,
         _turn: Option<&str>,
         harness_env: &BTreeMap<String, String>,
@@ -590,7 +590,7 @@ pub(crate) fn session_driver(
 pub(crate) fn prompt_fits(
     driver: &dyn HarnessDriver,
     action: ActionId,
-    content: &[Content],
+    content: &[PromptContent],
     max: usize,
     harness_env: &BTreeMap<String, String>,
 ) -> bool {

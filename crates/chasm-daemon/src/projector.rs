@@ -709,7 +709,7 @@ mod tests {
                 &self,
                 _: &str,
                 _: ActionId,
-                _: &[chasm_claude_rpc::protocol::Content],
+                _: &[chasm_model::PromptContent],
                 _: Option<&str>,
                 _: &std::collections::BTreeMap<String, String>,
             ) -> Option<Vec<u8>> {

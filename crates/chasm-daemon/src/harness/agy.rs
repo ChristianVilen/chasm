@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use chasm_acp::wire::{self, Id};
 use chasm_agy::form;
-use chasm_claude_rpc::protocol::Content;
 use chasm_history::agy::LatestCall;
+use chasm_model::PromptContent;
 use chasm_model::{
     ActionId, AgentMode, AlwaysOffer, ApprovalOptions, Handshake, LiveState, ModelCall, Request,
     RunHandshake, RunMapper, RunSeq, TaskId, TurnCause,
@@ -156,7 +156,7 @@ impl HarnessDriver for Agy {
         &self,
         intent: &str,
         action: ActionId,
-        content: &[Content],
+        content: &[PromptContent],
         session: Option<&str>,
         _harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
@@ -165,8 +165,8 @@ impl HarnessDriver for Agy {
         let blocks = content
             .iter()
             .map(|part| match part {
-                Content::Text(text) => wire::text_block(text),
-                Content::Image { media_type, data } => wire::image_block(media_type, data),
+                PromptContent::Text(text) => wire::text_block(text),
+                PromptContent::Image { media_type, data } => wire::image_block(media_type, data),
             })
             .collect();
         Some(wire::prompt_blocks(id, session?, blocks, Some(action)).to_line())
@@ -548,7 +548,7 @@ mod tests {
     #[test]
     fn prompts_and_cancels_wait_for_the_session() {
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
-        let hi = [Content::Text("hi".into())];
+        let hi = [PromptContent::Text("hi".into())];
         assert_eq!(
             Agy.prompt("dispatch:a", action, &hi, None, &BTreeMap::new()),
             None
@@ -564,7 +564,7 @@ mod tests {
             prompt["params"]["_meta"]["chasm"]["action"],
             action.to_string()
         );
-        let image = Content::Image {
+        let image = PromptContent::Image {
             media_type: "image/png".into(),
             data: "iVBORw==".into(),
         };

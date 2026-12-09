@@ -754,7 +754,7 @@ fn plan(
                     && !crate::harness::prompt_fits(
                         driver,
                         action_id,
-                        &[chasm_claude_rpc::protocol::Content::Text(text.clone())],
+                        &[chasm_model::PromptContent::Text(text.clone())],
                         MAX_WRITE,
                         &profile.harness_env(),
                     )

@@ -78,7 +78,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Weak};
 use std::thread;
 
-use chasm_claude_rpc::protocol::Content;
+use chasm_model::PromptContent;
 use chasm_model::{ActionId, Attachment, LiveState, Request, RunSeq, RunState, TurnState};
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -1206,7 +1206,7 @@ fn prepare(
     // Commands the user stopped go ahead of the prompt, steer or not.
     let owed_notes = crate::stop_job::owed(&shared.db(), session).map_err(|e| e.to_string())?;
     if let Some(text) = crate::stop_job::note(&owed_notes) {
-        content.insert(0, Content::Text(text));
+        content.insert(0, PromptContent::Text(text));
     }
     let notes: Vec<i64> = owed_notes.iter().map(|n| n.id).collect();
     // An agent a rewind or handover started afresh gets the conversation
@@ -1224,7 +1224,7 @@ fn prepare(
         let budget = (MAX_WRITE / 2).saturating_sub(carried as usize * 2 + prompt.text.len());
         let paste = |a: &Attachment| crate::attach::pasted(&shared.paths, a);
         if let Some(text) = crate::carry::text(&items, budget, owed.cause, &paste) {
-            content.insert(0, Content::Text(text));
+            content.insert(0, PromptContent::Text(text));
             catch_up = Some(owed.action);
         }
     }

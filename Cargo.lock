@@ -2002,6 +2002,7 @@ name = "chasm-claude-rpc"
 version = "0.1.0"
 dependencies = [
  "chasm-fake",
+ "chasm-model",
  "libc",
  "serde_json",
  "tempfile",

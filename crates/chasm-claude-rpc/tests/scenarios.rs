@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
-use chasm_claude_rpc::protocol::{Content, result_error, user_message};
+use chasm_claude_rpc::protocol::{result_error, user_message};
 use chasm_claude_rpc::scenario;
+use chasm_model::PromptContent;
 use serde_json::{Value, json};
 
 mod support;
@@ -151,7 +152,7 @@ fn installed(name: &str) -> tempfile::TempDir {
 }
 
 fn prompt(text: &str, uuid: &str) -> String {
-    user_message(&[Content::Text(text.into())], Some(uuid))
+    user_message(&[PromptContent::Text(text.into())], Some(uuid))
 }
 
 fn all_json(records: Vec<Record>) -> Vec<Value> {

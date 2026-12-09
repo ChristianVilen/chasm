@@ -23,8 +23,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use chasm_claude_rpc::protocol::Content;
 use chasm_codex::wire;
+use chasm_model::PromptContent;
 use chasm_model::{
     ActionId, AlwaysOffer, Handshake, LiveState, Request, RunHandshake, RunMapper, RunSeq, TaskId,
     TurnCause,
@@ -278,7 +278,7 @@ impl HarnessDriver for Codex {
         &self,
         intent: &str,
         action: ActionId,
-        content: &[Content],
+        content: &[PromptContent],
         session: Option<&str>,
         harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
@@ -300,7 +300,7 @@ impl HarnessDriver for Codex {
         &self,
         intent: &str,
         action: ActionId,
-        content: &[Content],
+        content: &[PromptContent],
         session: Option<&str>,
         turn: Option<&str>,
         harness_env: &BTreeMap<String, String>,
@@ -632,12 +632,12 @@ fn turn_of(
 
 /// A prompt's texts, in order, a custom prompt's expanded from the
 /// Codex home of `env`.
-fn texts(content: &[Content], env: &BTreeMap<String, String>) -> Vec<String> {
+fn texts(content: &[PromptContent], env: &BTreeMap<String, String>) -> Vec<String> {
     let texts: Vec<&str> = content
         .iter()
         .filter_map(|part| match part {
-            Content::Text(t) => Some(t.as_str()),
-            Content::Image { .. } => None,
+            PromptContent::Text(t) => Some(t.as_str()),
+            PromptContent::Image { .. } => None,
         })
         .collect();
     let last = texts.len().saturating_sub(1);
@@ -657,12 +657,12 @@ fn texts(content: &[Content], env: &BTreeMap<String, String>) -> Vec<String> {
 }
 
 /// A prompt's images, as `(media type, base64 data)`.
-fn images(content: &[Content]) -> Vec<(&str, &str)> {
+fn images(content: &[PromptContent]) -> Vec<(&str, &str)> {
     content
         .iter()
         .filter_map(|part| match part {
-            Content::Image { media_type, data } => Some((media_type.as_str(), data.as_str())),
-            Content::Text(_) => None,
+            PromptContent::Image { media_type, data } => Some((media_type.as_str(), data.as_str())),
+            PromptContent::Text(_) => None,
         })
         .collect()
 }
@@ -1036,7 +1036,10 @@ mod tests {
     #[test]
     fn a_prompt_and_choices_go_to_the_thread() {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-        let content = [Content::Text("a".into()), Content::Text("b".into())];
+        let content = [
+            PromptContent::Text("a".into()),
+            PromptContent::Text("b".into()),
+        ];
         assert!(
             Codex
                 .prompt("i", action, &content, None, &BTreeMap::new())
@@ -1082,7 +1085,7 @@ mod tests {
     #[test]
     fn a_steer_joins_the_turn_codex_named() {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-        let content = [Content::Text("also".into())];
+        let content = [PromptContent::Text("also".into())];
         assert!(
             Codex
                 .steer("i", action, &content, Some(THREAD), None, &BTreeMap::new())

@@ -1,18 +1,8 @@
 //! Envelopes of the stream-json control protocol and the few frame fields
 //! that need interpreting.
 
+use chasm_model::PromptContent;
 use serde_json::{Value, json};
-
-/// Part of a user message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Content {
-    Text(String),
-    /// Base64 image data.
-    Image {
-        media_type: String,
-        data: String,
-    },
-}
 
 /// `value` as one stdin line.
 fn line(value: Value) -> String {
@@ -24,19 +14,20 @@ fn line(value: Value) -> String {
 /// A user message. Text alone is sent as a string. claude keeps `uuid`: it
 /// comes back on the `--replay-user-messages` echo and names the message's
 /// line in the session JSONL, and a uuid claude has seen is not run again.
-pub fn user_message(content: &[Content], uuid: Option<&str>) -> String {
+pub fn user_message(content: &[PromptContent], uuid: Option<&str>) -> String {
     let content = match content {
-        [Content::Text(text)] => json!(text),
+        [PromptContent::Text(text)] => json!(text),
         content => json!(
             content
                 .iter()
                 .map(|part| match part {
-                    Content::Text(text) => json!({"type": "text", "text": text}),
-                    Content::Image { media_type, data } => json!({"type": "image", "source": {
-                        "type": "base64",
-                        "media_type": media_type,
-                        "data": data,
-                    }}),
+                    PromptContent::Text(text) => json!({"type": "text", "text": text}),
+                    PromptContent::Image { media_type, data } =>
+                        json!({"type": "image", "source": {
+                            "type": "base64",
+                            "media_type": media_type,
+                            "data": data,
+                        }}),
                 })
                 .collect::<Vec<_>>()
         ),
@@ -88,20 +79,20 @@ mod tests {
 
     #[test]
     fn user_messages_carry_text_images_and_uuid() {
-        let line = |content: &[Content], uuid| -> Value {
+        let line = |content: &[PromptContent], uuid| -> Value {
             serde_json::from_str(&user_message(content, uuid)).unwrap()
         };
-        let text = [Content::Text("hi".into())];
+        let text = [PromptContent::Text("hi".into())];
         assert_eq!(line(&text, None)["message"]["content"], json!("hi"));
         assert!(line(&text, None).get("uuid").is_none());
         assert_eq!(line(&text, Some("u-1"))["uuid"], json!("u-1"));
         let content = [
-            Content::Text("look".into()),
-            Content::Image {
+            PromptContent::Text("look".into()),
+            PromptContent::Image {
                 media_type: "image/png".into(),
                 data: "iVBOR".into(),
             },
-            Content::Text("and".into()),
+            PromptContent::Text("and".into()),
         ];
         assert_eq!(
             line(&content, None)["message"]["content"],
