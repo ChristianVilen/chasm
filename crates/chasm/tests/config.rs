@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn chasm_config(file: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_chasm"))
+    Command::new(chasm_bin())
         .arg("config")
         .args(args)
         .env("CHASM_CHANNEL", "test-config")
@@ -92,4 +92,9 @@ fn show_annotates_each_setting_with_its_source() {
     fs::write(&file, "editor: [\n").unwrap();
     let out = chasm_config(&file, &["show"]);
     assert!(!out.status.success());
+}
+
+/// The `chasm` under test; see [`chasm_claude_rpc::scenario::own_bin`].
+fn chasm_bin() -> std::path::PathBuf {
+    chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }

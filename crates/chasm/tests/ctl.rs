@@ -1,7 +1,7 @@
 use std::process::{Command, Output};
 
 fn ctl_channel(channel: Option<&str>) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_chasm"));
+    let mut cmd = Command::new(chasm_bin());
     cmd.args(["ctl", "channel"]);
     match channel {
         Some(channel) => cmd.env("CHASM_CHANNEL", channel),
@@ -66,7 +66,7 @@ fn status_and_stop_without_chasmd() {
     let channel = format!("test-ctl-none-{}", std::process::id());
     let home = std::env::temp_dir().join(&channel);
     let run = |sub: &str| {
-        Command::new(env!("CARGO_BIN_EXE_chasm"))
+        Command::new(chasm_bin())
             .args(["ctl", sub])
             .env("CHASM_CHANNEL", &channel)
             .env("HOME", &home)
@@ -103,7 +103,7 @@ fn start_status_and_stop_a_live_chasmd() {
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |sub: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
+        let out = Command::new(chasm_bin())
             .args(["ctl", sub])
             .env("CHASM_CHANNEL", &channel)
             .env("CHASMD_BIN", &wrapper)
@@ -153,7 +153,7 @@ fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
         .unwrap()
         .unwrap();
     let ctl = |sub: &str| {
-        Command::new(env!("CARGO_BIN_EXE_chasm"))
+        Command::new(chasm_bin())
             .args(["ctl", sub])
             .env("CHASM_CHANNEL", &channel)
             .env("CHASMD_BIN", &chasmd)
@@ -240,7 +240,7 @@ fn stop_replaces_a_chasmd_of_an_older_protocol() {
     let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let old = old_chasmd(paths.clone(), &data_dir);
     let ctl = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
+        let out = Command::new(chasm_bin())
             .arg("ctl")
             .args(args)
             .env("CHASM_CHANNEL", &channel)
@@ -320,7 +320,7 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     std::fs::write(&claude, "#!/bin/sh\nexec sleep 600\n").unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let ctl = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_chasm"))
+        Command::new(chasm_bin())
             .arg("ctl")
             .args(args)
             .env("CHASM_CHANNEL", &channel)
@@ -399,7 +399,7 @@ fn act_open_project_registers_the_repository_once() {
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "init"]);
     let ctl = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
+        let out = Command::new(chasm_bin())
             .arg("ctl")
             .args(args)
             .env("CHASM_CHANNEL", &channel)
@@ -459,4 +459,9 @@ fn act_open_project_registers_the_repository_once() {
     let (ok, out) = ctl(&["fetch", &request.to_string()]);
     let body: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     assert!(!ok && body["error"].is_object(), "{out}");
+}
+
+/// The `chasm` under test; see [`chasm_claude_rpc::scenario::own_bin`].
+fn chasm_bin() -> std::path::PathBuf {
+    chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }

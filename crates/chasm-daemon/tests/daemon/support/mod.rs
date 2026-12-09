@@ -310,18 +310,21 @@ impl Env {
             .append(true)
             .open(self.chasmd_log())
             .unwrap();
-        Command::new(env!("CARGO_BIN_EXE_chasmd"))
-            .env("HOME", self.home.path())
-            .env(chasm_config::CONFIG_ENV, self.config_path())
-            .env("CHASM_CHANNEL", self.paths.channel.as_str())
-            // No test asks a model for a title unless it says so.
-            .env(chasm_daemon::titles::TITLE_BIN_ENV, "")
-            .envs(vars.iter().copied())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .spawn()
-            .unwrap()
+        Command::new(chasm_claude_rpc::scenario::own_bin(
+            "CHASM_TEST_CHASMD_BIN",
+            env!("CARGO_BIN_EXE_chasmd"),
+        ))
+        .env("HOME", self.home.path())
+        .env(chasm_config::CONFIG_ENV, self.config_path())
+        .env("CHASM_CHANNEL", self.paths.channel.as_str())
+        // No test asks a model for a title unless it says so.
+        .env(chasm_daemon::titles::TITLE_BIN_ENV, "")
+        .envs(vars.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap()
     }
 
     /// Waits until no chasmd holds the channel's lock. A killed chasmd can

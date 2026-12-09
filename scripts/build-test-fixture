@@ -2,7 +2,7 @@
 # build-test-fixture <package> <binary> <variable>
 #
 # Nextest setup script (.config/nextest.toml): builds a workspace binary
-# that tests in other packages spawn, once per test run, and hands its path
+# that tests spawn, once per test run, and hands its path
 # to the tests as <variable> through $NEXTEST_ENV. Without it each test
 # process runs its own `cargo build` for it
 # (chasm_claude_rpc::scenario::cargo_bin), and those builds serialize on

@@ -57,7 +57,10 @@ impl Fake {
     /// Starts the fake with `config` as its `CLAUDE_CONFIG_DIR`, where
     /// respond mode writes the transcript; none without.
     fn start_with(dir: &Path, args: &[&str], config: Option<&Path>) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_fake-claude"));
+        let mut command = Command::new(chasm_claude_rpc::scenario::own_bin(
+            chasm_claude_rpc::scenario::FAKE_CLAUDE_ENV,
+            env!("CARGO_BIN_EXE_fake-claude"),
+        ));
         command.args(args).env("FAKE_CLAUDE_DIR", dir);
         match config {
             Some(config) => command.env("CLAUDE_CONFIG_DIR", config),

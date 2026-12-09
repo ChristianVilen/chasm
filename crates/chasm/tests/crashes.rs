@@ -35,7 +35,7 @@ fn crashes_dir(home: &Path) -> PathBuf {
 fn panics_leave_a_report_with_source_lines() {
     let home = tempfile::tempdir().unwrap();
     let binaries = [
-        ("chasm", PathBuf::from(env!("CARGO_BIN_EXE_chasm"))),
+        ("chasm", chasm_bin()),
         (
             "chasmd",
             cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN"),
@@ -80,7 +80,7 @@ fn panics_leave_a_report_with_source_lines() {
         );
     }
 
-    let out = Command::new(env!("CARGO_BIN_EXE_chasm"))
+    let out = Command::new(chasm_bin())
         .args(["ctl", "crashes"])
         .env("HOME", home.path())
         .env_remove("CHASM_TEST_PANIC")
@@ -95,4 +95,9 @@ fn panics_leave_a_report_with_source_lines() {
             "{stdout}"
         );
     }
+}
+
+/// The `chasm` under test; see [`chasm_claude_rpc::scenario::own_bin`].
+fn chasm_bin() -> PathBuf {
+    chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }

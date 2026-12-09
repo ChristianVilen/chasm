@@ -12,7 +12,14 @@ use chasm_agy::scenario::{self, SCENARIOS, Step};
 use serde_json::Value;
 
 fn spawn(dir: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_fake-agy"))
+    // The fixture's copy when there is one, as chasm_claude_rpc's own_bin
+    // finds it: cargo on macOS replaces its own on every build, and macOS
+    // assesses each new executable on its first run.
+    let fake = std::env::var_os("CHASM_FAKE_AGY").map_or_else(
+        || env!("CARGO_BIN_EXE_fake-agy").into(),
+        std::path::PathBuf::from,
+    );
+    Command::new(fake)
         .args(["acp", "--disable-telemetry"])
         .env("FAKE_AGY_DIR", dir)
         .stdin(Stdio::piped())

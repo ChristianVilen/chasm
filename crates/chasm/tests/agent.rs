@@ -107,7 +107,7 @@ impl Chasm {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_chasm"));
+        let mut cmd = Command::new(chasm_bin());
         cmd.args(args)
             .current_dir(&self.repo)
             .env("CHASM_CHANNEL", &self.channel)
@@ -578,4 +578,9 @@ fn clean_lists_then_removes_what_nothing_holds() {
     );
     let removed = chasm.ok(&["worktree", "removed"]);
     assert!(removed.contains("spare"), "{removed}");
+}
+
+/// The `chasm` under test; see [`chasm_claude_rpc::scenario::own_bin`].
+fn chasm_bin() -> std::path::PathBuf {
+    chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }

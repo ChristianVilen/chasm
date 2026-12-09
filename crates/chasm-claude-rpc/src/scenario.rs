@@ -54,6 +54,17 @@ pub fn fake_claude() -> &'static Path {
     PATH.get_or_init(|| cargo_bin("chasm-claude-rpc", "fake-claude", FAKE_CLAUDE_ENV))
 }
 
+/// A binary of the calling test's own package: `built`, the path
+/// `env!("CARGO_BIN_EXE_<bin>")` names, unless the fixture variable `env`
+/// names a copy. Cargo on macOS replaces `built` with a new file on every
+/// build, even one that changes nothing, and macOS assesses each new
+/// executable on its first run, which holds up every test starting it at
+/// once for about a second, in each run. A fixture's copy is the same file
+/// from one run to the next while the binary is unchanged.
+pub fn own_bin(env: &str, built: &str) -> PathBuf {
+    std::env::var_os(env).map_or_else(|| built.into(), PathBuf::from)
+}
+
 /// Path of an up-to-date binary `bin` of workspace package `package`
 /// (a directory under `crates/`), for tests in other packages. `env`, if
 /// set, names a prebuilt binary to use instead: under nextest,

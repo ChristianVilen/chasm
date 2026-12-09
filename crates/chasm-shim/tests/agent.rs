@@ -105,7 +105,10 @@ impl Session {
             unsafe { libc::geteuid() },
         );
         let socket = paths.shim_socket_path(SESSION_ID, &run_id).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_chasm-shim"));
+        let mut command = Command::new(chasm_claude_rpc::scenario::own_bin(
+            "CHASM_TEST_SHIM_BIN",
+            env!("CARGO_BIN_EXE_chasm-shim"),
+        ));
         command
             .arg("--agent")
             .arg(&dir)
