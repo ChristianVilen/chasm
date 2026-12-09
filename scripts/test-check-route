@@ -44,6 +44,11 @@ case $command in
       echo "wake aa:bb:cc:dd:ee:ff 192.0.2.255 15"
     fi
     ;;
+  *remote-setup*)
+    echo "remote: $command" >>"$LOG"
+    [[ $MODE == stale ]] || exit 1
+    exit "${SETUP_STATUS:-0}"
+    ;;
   *remote-run*)
     echo "remote: $command" >>"$LOG"
     case $MODE in
@@ -129,6 +134,7 @@ route() {
   fi
 }
 
+routed="remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check"
 route "no host runs here" ok 0 "here: checkle run check" CHASM_REMOTE_HOST= -- check
 route "unset host without a chasm-remote alias runs here" ok 0 "here: checkle run check" \
   NO_HOST -- check
@@ -162,7 +168,19 @@ grep -qxF "ControlPath=$work/state dir/cm-%C" "$work/rsync-ssh" || {
   sed 's/^/  got: /' "$work/rsync-ssh"
   fails=$((fails + 1))
 }
-route "stale setup runs here" stale 0 "here: checkle run check" -- check
+route "a machine set up by another remote-setup is set up again" stale 0 \
+  "remote: $repo/scripts/remote-setup
+$routed" -- check
+grep -q "pc was set up by another scripts/remote-setup; setting it up again" "$work/out" || {
+  echo "FAIL setting up again says so"
+  fails=$((fails + 1))
+}
+route "a failed setup runs here" stale 0 "remote: $repo/scripts/remote-setup
+here: checkle run check" SETUP_STATUS=1 -- check
+grep -q "setting up pc failed; running here" "$work/out" || {
+  echo "FAIL a failed setup says so"
+  fails=$((fails + 1))
+}
 route "a lost connection runs here" lost 0 \
   "remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run checkle run remote-check-all
 here: checkle run check-all" -- check-all
@@ -177,7 +195,6 @@ grep -q "pc is unreachable; CHASM_REMOTE=1" "$work/out" || {
 
 # A machine that suspends itself is woken when it can't be reached, once
 # it has been out of reach long enough to have suspended itself.
-routed="remote: env CHASM_CHANGED_PACKAGES=chasm-core $repo/scripts/remote-run checkle run remote-check"
 wake_sent="wake-on-lan aa:bb:cc:dd:ee:ff 192.0.2.255"
 # Makes the machine's last contact MINUTES ago.
 last_reached() {

@@ -19,8 +19,9 @@
 # scripts/remote-idle. check-route wakes it with Wake-on-LAN.
 #
 # --fingerprint prints the fingerprint of this checkout's setup: a hash of
-# what this script installs. A checkout whose fingerprint differs from the
-# machine's recorded one runs its checks locally until setup runs again.
+# what this script installs. scripts/check-route runs setup again before a
+# check whose checkout's fingerprint differs from the machine's recorded
+# one. Setups on the machine run one at a time.
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
@@ -60,6 +61,11 @@ if ((${#missing[@]})); then
   echo "remote-setup: install these first: ${missing[*]}" >&2
   exit 1
 fi
+
+# One setup at a time: fd 9 holds the lock until this process exits.
+mkdir -p "$state"
+exec 9>>"$state/setup.lock"
+flock 9
 
 cd "$root"
 toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)

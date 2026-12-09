@@ -11,7 +11,7 @@
 # Exit status:
 #   75   every slot stayed taken, or the caller left while waiting for one;
 #        COMMAND didn't run
-#   76   the machine needs `just remote-setup`; COMMAND didn't run
+#   76   the machine was set up by another scripts/remote-setup; COMMAND didn't run
 #   254  COMMAND exited 255, which ssh keeps for a lost connection
 #   else COMMAND's status
 #

@@ -16,9 +16,13 @@
 # Packages changed since main are worked out here, since the mirror has no
 # git history.
 #
+# A machine set up by another version of scripts/remote-setup, as after a
+# change to it, is set up again by this checkout's first, saying so.
+#
 # The check runs here instead, saying why, when the machine is unreachable,
-# needs `just remote-setup`, has all its check slots taken, already runs a
-# check of this checkout, or the connection is lost before the check ends.
+# fails that setup or is set up again by another checkout meanwhile, has
+# all its check slots taken, already runs a check of this checkout, or the
+# connection is lost before the check ends.
 #
 # A machine that suspends itself when idle (scripts/remote-idle) says so,
 # after how many idle minutes, and where Wake-on-LAN reaches it. When it is
@@ -293,8 +297,8 @@ else
   rm -f "$wake"
 fi
 rm -f "$wake.sent"
-[[ $kind == setup || $fingerprint == "$(scripts/remote-setup --fingerprint)" ]] ||
-  run_here "$host needs \`just remote-setup\`"
+stale=
+[[ $kind == setup || $fingerprint == "$(scripts/remote-setup --fingerprint)" ]] || stale=1
 
 rsync -a --delete --filter=':- .gitignore' \
   --exclude=/.git --exclude=/target --exclude=/history \
@@ -306,6 +310,14 @@ if [[ $kind == setup ]]; then
   remote env "CHASM_REMOTE_SLOTS=${CHASM_REMOTE_SLOTS-}" \
     "CHASM_REMOTE_IDLE_MINUTES=${CHASM_REMOTE_IDLE_MINUTES-}" "$root/scripts/remote-setup" </dev/null
   exit
+fi
+
+# A machine set up by another version of scripts/remote-setup is set up
+# again by this one, which the check then runs with.
+if [[ -n $stale ]]; then
+  say "$host was set up by another scripts/remote-setup; setting it up again"
+  remote "$root/scripts/remote-setup" </dev/null >&2 ||
+    run_here "setting up $host failed"
 fi
 
 changed=
@@ -328,7 +340,7 @@ kill "$!" 2>/dev/null || true
 case $status in
   255) run_here "lost the connection to $host" ;;
   75) run_here "$host has no free check slot" ;;
-  76) run_here "$host needs \`just remote-setup\`" ;;
+  76) run_here "$host was set up by another scripts/remote-setup meanwhile" ;;
   # nextest's status for a run without tests.
   4) [[ $kind != nextest ]] || run_here "no tests ran on $host" ;;
 esac
