@@ -848,6 +848,68 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn the_size_keys_move_the_focused_terminals_size_alone(cx: &mut TestAppContext) {
+        use gpui::Focusable as _;
+        cx.update(chasm_ui::theme::init);
+        let (shell, cx) = mount(cx);
+        let id = "00000000000000000000000001".parse().unwrap();
+        shell.update_in(cx, |shell, window, cx| {
+            shell.workspace_loaded = true;
+            shell.mount(id, chasm_model::RunSeq(1), false, window, cx);
+        });
+        let font = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                (
+                    chasm_terminal_view::TerminalFont::from_theme(cx).size,
+                    chasm_ui::theme::zoom(cx),
+                )
+            })
+        };
+        let base = font(cx);
+        // The actions the keys run; the pane isn't drawn, so a key press
+        // has no path through it to the shell.
+        let press = |cx: &mut VisualTestContext, larger: Option<bool>| {
+            shell.update_in(cx, |shell, window, cx| shell.step_size(larger, window, cx));
+        };
+
+        // With a terminal focused, the keys size the terminal alone.
+        shell.update_in(cx, |shell, window, cx| {
+            let handle = shell.terminals[&id].pane.focus_handle(cx);
+            window.focus(&handle, cx);
+        });
+        press(cx, Some(true));
+        press(cx, Some(true));
+        cx.run_until_parked();
+        assert_eq!(font(cx), (base.0 + gpui::px(2.), base.1));
+        let (text, terminal, hint) = shell.read_with(cx, |shell, _| {
+            let hint = shell.hint.as_ref().map(|(text, _)| text.to_string());
+            (shell.text_size.offset, shell.terminal_size.offset, hint)
+        });
+        assert_eq!((text, terminal), (0, 2));
+        assert_eq!(hint.as_deref(), Some("Terminal size 14pt"));
+
+        press(cx, Some(false));
+        cx.run_until_parked();
+        assert_eq!(font(cx), (base.0 + gpui::px(1.), base.1));
+        press(cx, None);
+        cx.run_until_parked();
+        assert_eq!(font(cx), base);
+        press(cx, Some(true));
+
+        // Without one, they size the UI's text and leave terminals be.
+        shell.update_in(cx, |shell, window, cx| {
+            window.focus(&shell.focus, cx);
+        });
+        press(cx, Some(true));
+        cx.run_until_parked();
+        let (text, terminal) = shell.read_with(cx, |shell, _| {
+            (shell.text_size.offset, shell.terminal_size.offset)
+        });
+        assert_eq!((text, terminal), (1, 1));
+        assert_eq!(font(cx), (base.0 + gpui::px(1.), 15. / 14.));
+    }
+
+    #[gpui::test]
     fn focus_mode_is_kept_and_follows_the_worktree_in_view(cx: &mut TestAppContext) {
         use chasm_client::Event;
         use chasm_protocol::{ProjectId, Row, ServerMsg, SubId, Topic, TopicSnapshot, WorktreeRef};

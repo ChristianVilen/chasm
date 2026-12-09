@@ -64,7 +64,7 @@ impl Default for TerminalFont {
 }
 
 impl TerminalFont {
-    /// The config's terminal font at the theme's text zoom: its first
+    /// The config's terminal font at the theme's terminal size: its first
     /// family, else the built-in one, with the rest as fallbacks.
     pub fn from_theme(cx: &App) -> Self {
         let font = chasm_ui::theme::terminal_font(cx);
@@ -74,7 +74,10 @@ impl TerminalFont {
                 .first()
                 .map_or_else(chasm_ui::tokens::font::code_mono, |f| f.clone().into()),
             fallbacks: font.family.iter().skip(1).cloned().collect(),
-            size: gpui::px(font.size * chasm_ui::theme::zoom(cx)),
+            size: gpui::px((font.size + chasm_ui::theme::terminal_offset(cx)).clamp(
+                chasm_config::TerminalFont::MIN_SIZE,
+                chasm_config::TerminalFont::MAX_SIZE,
+            )),
             line_height: font.line_height,
         }
     }

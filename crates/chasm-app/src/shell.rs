@@ -77,7 +77,7 @@ use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, AttentionEdge, AttentionEdges, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
-use crate::text_size::{self, TextSize};
+use crate::text_size::{self, TerminalSize, TextSize};
 use crate::titlebar;
 use crate::workspace::{self, LayoutOps, Outcome, Overlay, Place, Selection};
 use marks::Seen;
@@ -357,7 +357,10 @@ pub struct Shell {
     /// The text size: `ui.text_size` from chasmd's config, and the offset
     /// ⌘= and ⌘- keep in the `ui_state`.
     text_size: TextSize,
-    /// Folds or the text size changed since last stored.
+    /// The terminals' size: `terminal.font_size`, and the offset ⌘= and ⌘-
+    /// keep in the `ui_state` when a terminal has focus.
+    terminal_size: TerminalSize,
+    /// Folds or a size changed since last stored.
     ui_dirty: bool,
     /// The `ui_state` the folds and text size were last read from; `None`
     /// before the first `Workspace`.
@@ -632,6 +635,7 @@ impl Shell {
             pending_insert: None,
             folds: Folds::default(),
             text_size: TextSize::default(),
+            terminal_size: TerminalSize::default(),
             ui_dirty: false,
             ui_state_seen: None,
             ui_sent: None,
@@ -996,6 +1000,8 @@ impl Shell {
         let terminal_font = (view.config.as_ref())
             .map(|c| c.terminal_font.clone())
             .unwrap_or_default();
+        let mut terminal_size = self.terminal_size;
+        terminal_size.base = terminal_font.size;
         if let Some(config) = &view.config {
             self.config_dismissed.read(&config.diagnostics);
         }
@@ -1019,10 +1025,12 @@ impl Shell {
             if first || (self.ui_sent.is_none() && !self.ui_dirty) {
                 self.folds = Folds::parse(view.ui_state.as_deref());
                 text_size.offset = text_size::parse(view.ui_state.as_deref());
+                terminal_size.offset = text_size::parse_terminal(view.ui_state.as_deref());
                 self.ui_dirty = false;
             }
         }
         self.text_size = text_size;
+        self.terminal_size = terminal_size;
         // A renamed tab that went away takes its editor with it.
         let renamed_gone = self.renaming.as_ref().is_some_and(|r| match &r.target {
             RenameTarget::Tab { worktree, window } => view
@@ -1085,6 +1093,7 @@ impl Shell {
         self.workspace_loaded = true;
         self.save_ui_state(cx);
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
+        chasm_ui::theme::set_terminal_offset(f32::from(self.terminal_size.offset), cx);
         if cx.try_global::<chasm_terminal_view::CursorBlink>() != Some(&blink) {
             cx.set_global(blink);
         }
@@ -1453,6 +1462,55 @@ impl Shell {
         }
     }
 
+    /// Whether a terminal has the keys.
+    fn terminal_focused(&self, window: &Window, cx: &App) -> bool {
+        (self.terminals.values()).any(|m| m.pane.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// ⌘= (`Some(true)`), ⌘- (`Some(false)`) or ⌘0 (`None`): the size of
+    /// the terminal with focus, else of the UI's text, a step larger,
+    /// smaller or back at its configured size.
+    pub(super) fn step_size(
+        &mut self,
+        larger: Option<bool>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal_focused(window, cx) {
+            self.step_terminal_size(larger, cx);
+        } else {
+            self.step_text_size(larger, cx);
+        }
+    }
+
+    /// [`Self::step_text_size`] for the terminals' size, which the UI's
+    /// text size leaves alone.
+    fn step_terminal_size(&mut self, larger: Option<bool>, cx: &mut Context<Self>) {
+        if !self.workspace_loaded {
+            return;
+        }
+        let next = match larger {
+            Some(up) => self.terminal_size.step(up),
+            None => Some(self.terminal_size.reset()),
+        };
+        let Some(next) = next else {
+            let limit = if larger == Some(true) {
+                "largest"
+            } else {
+                "smallest"
+            };
+            let size = self.terminal_size.size();
+            return self.hint(format!("Terminal size {size}pt, the {limit}"), cx);
+        };
+        if next != self.terminal_size {
+            self.terminal_size = next;
+            chasm_ui::theme::set_terminal_offset(f32::from(next.offset), cx);
+            self.ui_dirty = true;
+            self.save_ui_state(cx);
+        }
+        self.hint(format!("Terminal size {}pt", next.size()), cx);
+    }
+
     /// ⌘= (`Some(true)`), ⌘- (`Some(false)`) or ⌘0 (`None`): the text
     /// size a step larger, smaller or back at `ui.text_size`, stored, and
     /// said for a moment.
@@ -1553,6 +1611,7 @@ impl Shell {
         self.ui_dirty = false;
         let Some(blob) = (self.folds.patch(current))
             .and_then(|blob| text_size::patch(self.text_size.offset, Some(&blob)))
+            .and_then(|blob| text_size::patch_terminal(self.terminal_size.offset, Some(&blob)))
         else {
             return;
         };
@@ -3065,13 +3124,11 @@ impl Shell {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ArmPrefix, window, cx| this.arm_prefix(window, cx)))
             .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| this.run(*cmd, window, cx)))
+            .on_action(cx.listener(|this, _: &TextLarger, w, cx| this.step_size(Some(true), w, cx)))
             .on_action(
-                cx.listener(|this, _: &TextLarger, _, cx| this.step_text_size(Some(true), cx)),
+                cx.listener(|this, _: &TextSmaller, w, cx| this.step_size(Some(false), w, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &TextSmaller, _, cx| this.step_text_size(Some(false), cx)),
-            )
-            .on_action(cx.listener(|this, _: &TextReset, _, cx| this.step_text_size(None, cx)))
+            .on_action(cx.listener(|this, _: &TextReset, w, cx| this.step_size(None, w, cx)))
             // A divider is let go wherever the mouse is, over what lets
             // the window see it or not.
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {

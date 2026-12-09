@@ -168,10 +168,11 @@ impl Shell {
             {
                 return self.close_changes(cx);
             }
-            // The text size is the window's, wherever the keys are.
-            Cmd::TextLarger => return self.step_text_size(Some(true), cx),
-            Cmd::TextSmaller => return self.step_text_size(Some(false), cx),
-            Cmd::TextReset => return self.step_text_size(None, cx),
+            // The text size is the window's, wherever the keys are, but a
+            // focused terminal has a size of its own.
+            Cmd::TextLarger => return self.step_size(Some(true), window, cx),
+            Cmd::TextSmaller => return self.step_size(Some(false), window, cx),
+            Cmd::TextReset => return self.step_size(None, window, cx),
             // Find acts on what has focus: the chat or the terminal.
             Cmd::Find => return self.dispatch_find(Find::Open, window, cx),
             Cmd::FindNext => return self.dispatch_find(Find::Next, window, cx),

@@ -135,7 +135,7 @@ impl TerminalPane {
             view.set_font(TerminalFont::from_theme(cx), cx);
             view
         });
-        // The config's font and the text zoom are the theme's.
+        // The config's font and the terminal size are the theme's.
         cx.observe_global::<chasm_ui::theme::Theme>(|pane: &mut Self, cx| {
             let font = TerminalFont::from_theme(cx);
             pane.view.update(cx, |view, cx| view.set_font(font, cx));

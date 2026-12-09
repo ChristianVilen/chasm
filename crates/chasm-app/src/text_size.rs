@@ -4,14 +4,19 @@
 //! `Workspace` topic's `ui_state` blob, so a changed `ui.text_size` moves
 //! the gestures' size with it.
 //!
-//! The size scales the whole UI, terminals included, like a browser's
+//! The size scales the whole UI, terminals excepted, like a browser's
 //! zoom: [`TextSize::scale`] is the text zoom of `chasm_ui::theme`, which sets the
 //! window's rem the design tokens are in.
+//!
+//! Terminals have a size of their own, [`TerminalSize`]: `terminal.font_size`
+//! moved by the same keys while a terminal has focus, and kept under the
+//! `terminal_size_offset` key beside the other.
 
-use chasm_config::Ui;
+use chasm_config::{TerminalFont, Ui};
 use serde_json::{Map, Value};
 
 const KEY: &str = "text_size_offset";
+const TERMINAL_KEY: &str = "terminal_size_offset";
 
 /// The configured size and the gestures' offset from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,17 +74,57 @@ impl TextSize {
     }
 }
 
-/// The offset kept in a blob; 0 when it has none or isn't readable.
-pub fn parse(blob: Option<&str>) -> i8 {
+/// The terminal's configured size and the gestures' offset from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalSize {
+    /// `terminal.font_size`.
+    pub base: f32,
+    /// Points added by ⌘= and taken by ⌘- over a terminal.
+    pub offset: i8,
+}
+
+impl Default for TerminalSize {
+    fn default() -> Self {
+        Self {
+            base: TerminalFont::DEFAULT_SIZE,
+            offset: 0,
+        }
+    }
+}
+
+impl TerminalSize {
+    /// The size shown in points, kept within what the font supports.
+    pub fn size(self) -> f32 {
+        (self.base + f32::from(self.offset)).clamp(TerminalFont::MIN_SIZE, TerminalFont::MAX_SIZE)
+    }
+
+    /// One point larger (`up`) or smaller, measured from the size shown,
+    /// so a step back from a limit is never lost; `None` at the limit.
+    pub fn step(self, up: bool) -> Option<Self> {
+        let size = self.size();
+        let next = if up { size + 1. } else { size - 1. };
+        let next = next.clamp(TerminalFont::MIN_SIZE, TerminalFont::MAX_SIZE);
+        if next == size {
+            return None;
+        }
+        let offset = (next - self.base).round().clamp(-127., 127.) as i8;
+        Some(Self { offset, ..self })
+    }
+
+    /// Back at `terminal.font_size`.
+    pub fn reset(self) -> Self {
+        Self { offset: 0, ..self }
+    }
+}
+
+fn read(key: &str, blob: Option<&str>) -> i8 {
     blob.and_then(|b| serde_json::from_str::<Value>(b).ok())
-        .and_then(|v| v.get(KEY)?.as_i64())
+        .and_then(|v| v.get(key)?.as_i64())
         .and_then(|n| i8::try_from(n).ok())
         .unwrap_or(0)
 }
 
-/// `blob` with `offset` in it, none for 0, and the rest kept; `None` if
-/// `blob` isn't a JSON object, which it would lose.
-pub fn patch(offset: i8, blob: Option<&str>) -> Option<String> {
+fn write(key: &str, offset: i8, blob: Option<&str>) -> Option<String> {
     let mut root = match blob {
         None => Map::new(),
         Some(b) => match serde_json::from_str::<Value>(b).ok()? {
@@ -88,11 +133,34 @@ pub fn patch(offset: i8, blob: Option<&str>) -> Option<String> {
         },
     };
     if offset == 0 {
-        root.remove(KEY);
+        root.remove(key);
     } else {
-        root.insert(KEY.into(), offset.into());
+        root.insert(key.into(), offset.into());
     }
     Some(Value::Object(root).to_string())
+}
+
+/// The text size offset kept in a blob; 0 when it has none or isn't
+/// readable.
+pub fn parse(blob: Option<&str>) -> i8 {
+    read(KEY, blob)
+}
+
+/// `blob` with `offset` in it, none for 0, and the rest kept; `None` if
+/// `blob` isn't a JSON object, which it would lose.
+pub fn patch(offset: i8, blob: Option<&str>) -> Option<String> {
+    write(KEY, offset, blob)
+}
+
+/// The terminal size offset kept in a blob; 0 when it has none or isn't
+/// readable.
+pub fn parse_terminal(blob: Option<&str>) -> i8 {
+    read(TERMINAL_KEY, blob)
+}
+
+/// [`patch`] for the terminal size offset.
+pub fn patch_terminal(offset: i8, blob: Option<&str>) -> Option<String> {
+    write(TERMINAL_KEY, offset, blob)
 }
 
 #[cfg(test)]
@@ -164,5 +232,36 @@ mod tests {
         assert_eq!(parse(Some(r#"{"text_size_offset":300}"#)), 0);
         assert_eq!(patch(1, Some("not json")), None);
         assert_eq!(patch(1, Some("[1]")), None);
+    }
+
+    #[test]
+    fn the_terminal_size_steps_a_point_within_the_limits() {
+        let t = TerminalSize::default();
+        assert_eq!(t.size(), 12.);
+        assert_eq!(t.step(true).map(|t| (t.size(), t.offset)), Some((13., 1)));
+        let mut t = t;
+        while let Some(next) = t.step(false) {
+            t = next;
+        }
+        assert_eq!(t.size(), TerminalFont::MIN_SIZE);
+        assert_eq!(t.step(false), None);
+        assert_eq!(t.reset(), TerminalSize::default());
+        // A step from a limit's overshoot is visible at once.
+        let over = TerminalSize {
+            base: 70.,
+            offset: 10,
+        };
+        assert_eq!(over.size(), TerminalFont::MAX_SIZE);
+        assert_eq!(over.step(true), None);
+        assert_eq!(over.step(false).map(TerminalSize::size), Some(71.));
+    }
+
+    #[test]
+    fn the_two_offsets_are_kept_apart() {
+        let blob = patch(2, Some(&patch_terminal(-3, None).unwrap())).unwrap();
+        assert_eq!((parse(Some(&blob)), parse_terminal(Some(&blob))), (2, -3));
+        let blob = patch_terminal(0, Some(&blob)).unwrap();
+        assert_eq!((parse(Some(&blob)), parse_terminal(Some(&blob))), (2, 0));
+        assert!(!blob.contains(TERMINAL_KEY));
     }
 }

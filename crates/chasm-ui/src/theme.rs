@@ -21,9 +21,13 @@ pub struct Theme {
     pub palette: Palette,
     /// The size of the UI's text relative to the design's: windows set
     /// their rem from it ([`rem`]), and editors made or styled here, and
-    /// the chat's markdown, scale with it, and so do terminals.
+    /// the chat's markdown, scale with it. Terminals don't: they have
+    /// [`Theme::terminal_offset`].
     pub zoom: f32,
-    /// The config's terminal font, its size before the zoom. Its first
+    /// Points added to the terminal font's size, moved apart from the
+    /// text zoom.
+    pub terminal_offset: f32,
+    /// The config's terminal font, its size before the offset. Its first
     /// family is also content's mono family
     /// ([`crate::tokens::font::code_mono`]).
     pub terminal_font: chasm_config::TerminalFont,
@@ -59,6 +63,7 @@ pub fn init(cx: &mut App) {
         dark: system::system_dark(cx),
         palette: Palette::dark(),
         zoom: 1.,
+        terminal_offset: 0.,
         terminal_font: chasm_config::TerminalFont::default(),
         _observer: observer,
     });
@@ -93,6 +98,21 @@ pub fn set_zoom(zoom: f32, cx: &mut App) {
     }
 }
 
+/// Sets the points terminals' text is larger than the config's size and
+/// redraws every window at it; nothing before [`init`].
+pub fn set_terminal_offset(offset: f32, cx: &mut App) {
+    if cx.has_global::<Theme>() && get(cx).terminal_offset != offset {
+        cx.global_mut::<Theme>().terminal_offset = offset;
+        cx.refresh_windows();
+    }
+}
+
+/// Points terminals' text is larger than the config's size; 0 before
+/// [`init`].
+pub fn terminal_offset(cx: &App) -> f32 {
+    cx.try_global::<Theme>().map_or(0., |t| t.terminal_offset)
+}
+
 /// Sets the terminal font, and its first family as content's mono family, and
 /// redraws every window with them; nothing before [`init`].
 pub fn set_terminal_font(font: chasm_config::TerminalFont, cx: &mut App) {
@@ -105,7 +125,7 @@ pub fn set_terminal_font(font: chasm_config::TerminalFont, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// The config's terminal font, its size before the zoom; the default
+/// The config's terminal font, its size before the offset; the default
 /// before [`init`].
 pub fn terminal_font(cx: &App) -> chasm_config::TerminalFont {
     cx.try_global::<Theme>()

@@ -159,10 +159,10 @@ pub struct TerminalFont {
     /// the first installed of [`TerminalFont::DEFAULT_STACK`]. Empty for
     /// the default.
     pub family: Vec<String>,
-    /// `terminal.font_size`: the size in points at 100% text size, from
+    /// `terminal.font_size`: the size in points, from
     /// [`TerminalFont::MIN_SIZE`] to [`TerminalFont::MAX_SIZE`]. Terminals
-    /// scale with the rest of the app's text: a `ui.text_size` other than
-    /// 14, and ⌘= and ⌘-, change it by the same ratio. Default 12.
+    /// don't follow `ui.text_size`: ⌘= and ⌘- with a terminal focused
+    /// change their size from this, and ⌘0 goes back to it. Default 12.
     pub size: f32,
     /// `terminal.line_height`: the height of a line as a multiple of the
     /// size, from [`TerminalFont::MIN_LINE_HEIGHT`] to
@@ -240,9 +240,10 @@ impl Worktree {
 pub struct Ui {
     /// `ui.text_size`: the size in pixels of the app's body text, from
     /// [`Ui::MIN_TEXT_SIZE`] to [`Ui::MAX_TEXT_SIZE`]; the rest of its
-    /// text, and the rows and icons around it, scale with it. Terminals
-    /// scale with it too, from `terminal.font_size` at 14. ⌘= and ⌘-
-    /// change the size from this, and ⌘0 goes back to it. Default 14.
+    /// text, and the rows and icons around it, scale with it; terminals
+    /// have their own size, `terminal.font_size`. ⌘= and ⌘- change the
+    /// size from this unless a terminal has focus, and ⌘0 goes back to
+    /// it. Default 14.
     pub text_size: u8,
 }
 
