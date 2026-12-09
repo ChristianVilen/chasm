@@ -163,8 +163,14 @@ function paneSplit(dir, id) {
 // closing a terminal gives its space to its sibling; the pane next to it becomes active
 function paneClose(id) {
   if (TERMS[id] && TERMS[id].popup) return popKill(TERMS[id]);
-  const L = curLayout(), n = L && id !== 'chat' && leafNode(L.root, id); if (!n) return;
+  const L = curLayout(), n = L && leafNode(L.root, id); if (!n) return;
   if (n === L.root) { delete TERMS[id]; return dropWin(curWt(), winsOf(curWt()).cur); }
+  // an agent's pane closes as its window would: the agent keeps running and keeps its sidebar line; an empty one goes
+  if (n.k === 'chat') {
+    const s = SESSIONS.find(x => x.id === n.sid);
+    if (unsent(s)) { SESSIONS = SESSIONS.filter(x => x !== s); delete S.drafts[s.id]; } else if (s) { s.hidden = true; toast('Pane closed', `“${s.title}” keeps running; select it in the sidebar to open it again`); }
+    if (s && S.sel[S.profile] === s.id) S.sel[S.profile] = 'wt:' + curWt().id;
+  }
   const p = parentOf(L.root, n), first = p.a === n, sib = first ? p.b : p.a, ls = leavesOf(sib);
   swapNode(L, p, sib); delete TERMS[id];
   paneFocus(L.focus === id ? ls[first ? 0 : ls.length - 1] : L.focus, !!S.kb); renderList();
@@ -357,7 +363,7 @@ function paneKey(e) {
   if (e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyD') return hit(() => paneSplit(e.shiftKey ? 'col' : 'row'));
   if ((mod && e.shiftKey && e.key === 'Enter') || (e.metaKey && e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyZ')) return hit(() => paneAct('zoom', L.focus));
   if (e.metaKey && !e.altKey && !e.shiftKey && (e.code === 'BracketRight' || e.code === 'BracketLeft')) return hit(() => paneCycle(e.code === 'BracketRight' ? 1 : -1));
-  if (e.metaKey && e.key === 'w' && L.focus !== 'chat') return hit(() => paneClose(L.focus));
+  if (L && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'w') return hit(() => paneClose(L.focus));
   const t = termHasKeys();
   return t ? termKey(e, t) : false;
 }
