@@ -1,7 +1,7 @@
 //! One run's stream-json stdout as [`CanonicalEvent`]s.
 
 use chasm_model::raw_json;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
@@ -95,6 +95,12 @@ pub struct Mapper {
     commands: crate::commands::Catalog,
     /// The notification keys shown in the turn: one shows once a turn.
     notified: HashSet<String>,
+    /// Main-scope `Skill` calls, by `tool_use_id`.
+    skill_calls: HashSet<String>,
+    /// The main-scope `Skill` calls whose results loaded their skills, in
+    /// order, until the instructions Claude got with each, which follow the
+    /// results, or the next model output or turn result.
+    skill_loaded: VecDeque<String>,
     /// What the turn's failed Stop hooks wrote, for the notification that
     /// tells of them.
     hook_errors: Vec<String>,
@@ -207,6 +213,8 @@ impl Mapper {
             windows: HashMap::new(),
             commands: Default::default(),
             notified: HashSet::new(),
+            skill_calls: HashSet::new(),
+            skill_loaded: VecDeque::new(),
             hook_errors: Vec::new(),
         }
     }
@@ -562,7 +570,22 @@ impl Mapper {
             // A subagent's prompt, which its subagent item already holds.
             return true;
         }
-        if COMMAND_OUTPUT.iter().any(|start| text.starts_with(start))
+        let command_output = COMMAND_OUTPUT.iter().any(|start| text.starts_with(start));
+        if (frame["isSynthetic"] == true || frame["isMeta"] == true)
+            && frame["isCompactSummary"] != true
+            && !command_output
+            && !text.trim().is_empty()
+            && let Some(uuid) = frame["uuid"].as_str()
+            && let Some(call) = self.skill_call(frame)
+        {
+            let id = ItemId::skill_instructions(uuid);
+            let parent = Some(ItemId::tool(self.run, &call));
+            let body = ItemBody::SkillInstructions { text };
+            let item = self.item(id, ScopeId::Main {}, parent, body, ItemStatus::Complete, at);
+            out.push(CanonicalEvent::ItemCompleted { item });
+            return true;
+        }
+        if command_output
             || frame["isSynthetic"] == true
             || frame["isCompactSummary"] == true
             || frame["isMeta"] == true
@@ -577,6 +600,20 @@ impl Mapper {
             return true;
         }
         false
+    }
+
+    /// The `Skill` call whose instructions user message `frame` carries:
+    /// the one it names, or the first loaded whose instructions haven't
+    /// come.
+    fn skill_call(&mut self, frame: &Value) -> Option<String> {
+        match frame["sourceToolUseID"].as_str() {
+            Some(call) => {
+                let named = self.skill_calls.contains(call).then(|| call.to_owned());
+                self.skill_loaded.retain(|loaded| loaded != call);
+                named
+            }
+            None => self.skill_loaded.pop_front(),
+        }
     }
 
     /// The echo of a user message: the prompt of the running turn or one
@@ -627,6 +664,7 @@ impl Mapper {
         if parent.is_none() {
             self.ensure_turn(out);
             self.measure(message, message_id, out);
+            self.skill_loaded.clear();
         }
         // An interrupt cut the message short; this is what it got to.
         let status = if frame["aborted"] == true {
@@ -665,6 +703,9 @@ impl Mapper {
                     let name = block["name"].as_str().unwrap_or_default();
                     let body = tools::body(name, &block["input"]);
                     self.tools.insert(tool_id.to_owned(), accepts_result(&body));
+                    if parent.is_none() && name == "Skill" {
+                        self.skill_calls.insert(tool_id.to_owned());
+                    }
                     if parent.is_none() && tools::changes_todos(name) {
                         let call = self.todo_calls.entry(tool_id.to_owned()).or_default();
                         call.call = Some((name.to_owned(), block["input"].clone()));
@@ -808,6 +849,8 @@ impl Mapper {
     }
 
     fn result(&mut self, frame: &Value, out: &mut Vec<CanonicalEvent>) {
+        // A turn's instructions come in the turn.
+        self.skill_loaded.clear();
         let usage = &frame["usage"];
         let tokens = |key: &str| usage[key].as_u64().unwrap_or(0);
         let total_cost = frame["total_cost_usd"].as_f64();
@@ -1056,6 +1099,9 @@ impl Mapper {
         }
         if result.outcome == ToolOutcome::Success {
             result.patch = tools::patch(applied);
+            if frame["parent_tool_use_id"].is_null() && self.skill_calls.contains(tool_id) {
+                self.skill_loaded.push_back(tool_id.to_owned());
+            }
         }
         // A foreground task ends with its call.
         if let Some(task) = self

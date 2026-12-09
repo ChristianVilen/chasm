@@ -100,6 +100,7 @@ pub enum ItemKind {
     Plan {},
     Request {},
     Notice {},
+    SkillInstructions {},
     Raw {},
 }
 
@@ -181,6 +182,12 @@ pub enum ItemBody {
     Notice {
         notice: Notice,
     },
+    /// The instructions the agent received with a skill, as it received
+    /// them: the item's `parent` is the skill call
+    /// ([`ToolKind::Skill`]) or the prompt that named the skill.
+    SkillInstructions {
+        text: String,
+    },
     /// A frame the mapper didn't recognize, shown as is.
     Raw {
         at: SpoolPos,
@@ -200,6 +207,7 @@ impl ItemBody {
             ItemBody::Plan { .. } => ItemKind::Plan {},
             ItemBody::Request { .. } => ItemKind::Request {},
             ItemBody::Notice { .. } => ItemKind::Notice {},
+            ItemBody::SkillInstructions { .. } => ItemKind::SkillInstructions {},
             ItemBody::Raw { .. } => ItemKind::Raw {},
         }
     }
@@ -218,6 +226,9 @@ pub enum ToolKind {
     WebFetch,
     WebSearch,
     Mcp,
+    /// The agent loading a skill: input `skill`, the skill's name, and
+    /// `args`, what it was given, if anything.
+    Skill,
     Other,
 }
 

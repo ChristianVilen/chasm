@@ -214,6 +214,12 @@ impl ItemId {
         Self(format!("user:{uuid}"))
     }
 
+    /// The instructions a skill gave, from the provider's message `uuid`
+    /// that carried them.
+    pub fn skill_instructions(uuid: &str) -> Self {
+        Self(format!("skill:{uuid}"))
+    }
+
     /// The user message a `Send` action produces.
     pub fn for_action(action: ActionId) -> Self {
         Self::user(&action.user_uuid())

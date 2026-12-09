@@ -39,6 +39,7 @@ mod recall;
 mod rows;
 mod settings;
 mod setup;
+mod skill;
 mod stash;
 mod tasks;
 pub mod ui;
@@ -603,6 +604,8 @@ impl ChatView {
             self.live_shown = live;
             if new_commands {
                 self.choices_changed(completion::Kind::Command, cx);
+                // A prompt that starts a skill says so under it.
+                self.dirty = true;
             }
             if new_turn {
                 self.dirty = true;
@@ -843,8 +846,11 @@ impl ChatView {
             .map(|r| &r.key)
             .filter(|k| self.model.is_open(k) || matches!(k, RowKey::Files(_)))
             .collect();
+        // A skill's instructions open on their own, in a row that may not.
+        let shown: HashSet<&RowKey> = self.rows.iter().map(|r| &r.key).collect();
         self.wells.retain(|(k, w), _| match w {
             rows::Well::Pasted(i) => self.pasted.contains(&(k.clone(), *i)),
+            rows::Well::Instructions => shown.contains(k),
             _ => open.contains(k),
         });
         // Outputs go with their calls, drawn on their own rows or as a run's
@@ -880,6 +886,12 @@ impl ChatView {
             _ => None,
         };
         self.model.set_running(running);
+        let harness = self.harness();
+        let skills = (self.live_ref(cx).map_or(&[][..], |l| l.commands()).iter())
+            .filter(|c| c.kind == chasm_model::CommandKind::Skill)
+            .map(|c| c.invocation(harness))
+            .collect();
+        self.model.set_skills(skills);
         let tail = self.tail(cx);
         loop {
             let hub = self.hub.clone();

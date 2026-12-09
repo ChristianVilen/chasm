@@ -1127,6 +1127,9 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
         ItemKind::Plan {} => ItemBody::Plan {
             markdown: String::new(),
         },
+        ItemKind::SkillInstructions {} => ItemBody::SkillInstructions {
+            text: String::new(),
+        },
         ItemKind::Request {} | ItemKind::Notice {} | ItemKind::Raw {} => return None,
     })
 }

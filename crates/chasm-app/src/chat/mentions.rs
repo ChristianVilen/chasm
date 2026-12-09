@@ -109,9 +109,18 @@ pub fn needs_quotes(path: &str) -> bool {
 /// Whether `typed` names one of the agent's commands or skills as
 /// `harness` takes it.
 pub fn has_command(commands: &[AgentCommand], typed: &str, harness: Harness) -> bool {
+    command(commands, typed, harness).is_some()
+}
+
+/// The agent's command or skill `typed` names as `harness` takes it.
+pub fn command<'a>(
+    commands: &'a [AgentCommand],
+    typed: &str,
+    harness: Harness,
+) -> Option<&'a AgentCommand> {
     commands
         .iter()
-        .any(|c| c.kind != CommandKind::Agent && c.invocation(harness) == typed)
+        .find(|c| c.kind != CommandKind::Agent && c.invocation(harness) == typed)
 }
 
 /// Whether the agent has subagent `name`.

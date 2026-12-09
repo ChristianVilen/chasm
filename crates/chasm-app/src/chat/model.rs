@@ -2,7 +2,9 @@
 //!
 //! [`ChatModel::project`] turns the shown timeline scopes into a flat list
 //! of keyed [`Row`]s: one per item, consecutive tool calls under one run
-//! row, and an expanded subagent's transcript right below its row. [`diff`]
+//! row, and an expanded subagent's transcript right below its row. A
+//! skill's instructions take no row: they are a member of the row of the
+//! skill call or prompt they belong to. [`diff`]
 //! compares two projections by key and says how to update the GPUI list:
 //! splices only for rows that came or went, and remeasures for rows that
 //! stayed but changed. A row that stays is never spliced, so the row at the
@@ -34,6 +36,9 @@ pub enum RowKey {
     Part(ScopeId, ItemId, usize),
     /// Consecutive tool calls, named by the first one.
     Run(ScopeId, ItemId),
+    /// The line under a prompt that typed a skill, which opens on its
+    /// own: never a row, as the prompt's row draws it.
+    Skill(ScopeId, ItemId),
     /// An expanded subagent whose transcript hasn't arrived yet.
     Pending(ScopeId),
     /// The files a finished turn of the main transcript edited.
@@ -55,8 +60,8 @@ impl RowKey {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub key: RowKey,
-    /// The tool calls of a run row, oldest first, or the edits of a files
-    /// row.
+    /// The tool calls of a run row, oldest first, the edits of a files
+    /// row, or the skill instructions of an item row.
     pub members: Vec<ItemId>,
     /// 0 in the main transcript, one more per enclosing subagent.
     pub depth: u8,
@@ -164,6 +169,8 @@ pub struct ChatModel {
     running: Option<TurnId>,
     /// The files opened in a files row, by turn and path.
     open_files: HashSet<(TurnId, String)>,
+    /// The skills a prompt can start, as typed (`/grill`).
+    skills: HashSet<String>,
 }
 
 impl ChatModel {
@@ -189,6 +196,17 @@ impl ChatModel {
     }
 
     /// Sets the turn that is running, whose files row waits for its end.
+    /// Takes the skills a prompt can start, as typed.
+    pub fn set_skills(&mut self, skills: HashSet<String>) {
+        self.skills = skills;
+    }
+
+    /// The skill `prompt` starts, as typed, if its first word names one.
+    pub fn typed_skill<'a>(&self, prompt: &'a str) -> Option<&'a str> {
+        let word = prompt.split_whitespace().next()?;
+        (prompt.starts_with(word) && self.skills.contains(word)).then_some(word)
+    }
+
     pub fn set_running(&mut self, turn: Option<TurnId>) {
         self.running = turn;
     }
@@ -343,10 +361,23 @@ impl ChatModel {
             if is_blank(item) || is_plain_approval(item) {
                 continue;
             }
+            if let ItemBody::SkillInstructions { .. } = item.item.body {
+                self.attach(scope, item, out);
+                continue;
+            }
             // A wake-up the agent set has a row of its own.
             let wake_up = super::heartbeats::wake_up_set(&item.item.body).is_some();
+            // So does a skill call, which changes how the agent goes on.
+            let skill = matches!(
+                item.item.body,
+                ItemBody::ToolCall {
+                    tool: ToolKind::Skill,
+                    ..
+                }
+            );
             if let ItemBody::ToolCall { .. } = item.item.body
                 && !wake_up
+                && !skill
             {
                 let joins = run.last().is_some_and(|last| {
                     same_turn(&last.item.turn, &item.item.turn)
@@ -365,11 +396,19 @@ impl ChatModel {
             let key = RowKey::Item(scope.clone(), item.item.id.clone());
             let open = self.is_open(&key);
             let kind = match item.item.body {
+                _ if skill => Kind::Other,
                 ItemBody::Subagent { .. } | ItemBody::ToolCall { .. } => Kind::Step,
                 ItemBody::UserMessage { .. } => Kind::User,
                 _ => Kind::Other,
             };
-            out.push((row(key, depth, rev_ver(item, open)), kind));
+            let mut ver = rev_ver(item, open);
+            if let ItemBody::UserMessage { text, .. } = &item.item.body
+                && self.typed_skill(text).is_some()
+            {
+                let line = RowKey::Skill(scope.clone(), item.item.id.clone());
+                ver = rehash(ver, (true, self.is_open(&line)));
+            }
+            out.push((row(key, depth, ver), kind));
             if let Some(child) = self.open_child(scope, item) {
                 self.scope(&child, depth + 1, views, shown, out);
             }
@@ -378,6 +417,21 @@ impl ChatModel {
         if main {
             self.files(&turn, cut, out);
         }
+    }
+
+    /// Makes skill instructions `item` a member of the row of the call or
+    /// prompt it belongs to, if that row is shown.
+    fn attach(&self, scope: &ScopeId, item: &TimelineRow, out: &mut [(Row, Kind)]) {
+        let Some(parent) = &item.item.parent else {
+            return;
+        };
+        let key = RowKey::Item(scope.clone(), parent.clone());
+        let Some((row, _)) = out.iter_mut().rev().find(|(r, _)| r.key == key) else {
+            return;
+        };
+        row.members.push(item.item.id.clone());
+        let fold = RowKey::Item(scope.clone(), item.item.id.clone());
+        row.ver = rehash(row.ver, (item.rev, self.is_open(&fold)));
     }
 
     /// The files row of `turn`, once it is over, if it edited any file.
@@ -499,6 +553,14 @@ fn row(key: RowKey, depth: u8, ver: u64) -> Row {
         gap: Gap::None,
         ver,
     }
+}
+
+/// `ver` changed by `what`.
+fn rehash(ver: u64, what: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    ver.hash(&mut h);
+    what.hash(&mut h);
+    h.finish()
 }
 
 fn rev_ver(row: &TimelineRow, open: bool) -> u64 {
@@ -986,6 +1048,70 @@ mod tests {
         assert_eq!(grown[1].key, run);
         let patch = diff(&open, &grown);
         replay(&open, &grown, &patch);
+    }
+
+    #[test]
+    fn a_skill_call_breaks_the_run_and_holds_its_instructions() {
+        let mut model = ChatModel::default();
+        let skill = item(
+            1,
+            ItemBody::ToolCall {
+                tool: ToolKind::Skill,
+                name: "Skill".into(),
+                input: serde_json::json!({"skill": "grill"}),
+                result: None,
+                ended_ms: None,
+                live_tail: None,
+            },
+        );
+        let mut instructions = item(
+            2,
+            ItemBody::SkillInstructions {
+                text: "# Grill".into(),
+            },
+        );
+        instructions.item.parent = Some(ItemId::user("i1"));
+        let feed = Feed::new(vec![tool(0), skill, instructions, tool(3)], 4, None);
+        let rows = feed.project(&mut model);
+        let main = || ScopeId::Main {};
+        assert_eq!(
+            keys(&rows),
+            vec![
+                RowKey::Run(main(), ItemId::user("i0")),
+                RowKey::Item(main(), ItemId::user("i1")),
+                RowKey::Run(main(), ItemId::user("i3")),
+            ]
+        );
+        assert_eq!(rows[1].members, vec![ItemId::user("i2")]);
+
+        // Opening the instructions redraws the call's row.
+        model.toggle(RowKey::Item(main(), ItemId::user("i2")));
+        let open = feed.project(&mut model);
+        assert_ne!(rows[1].ver, open[1].ver);
+    }
+
+    #[test]
+    fn a_typed_skill_s_line_opens_with_its_prompt() {
+        let mut model = ChatModel::default();
+        model.set_skills(["/grill".to_owned()].into());
+        let prompt = |text: &str| {
+            item(
+                0,
+                ItemBody::UserMessage {
+                    text: text.into(),
+                    attachments: Vec::new(),
+                    action: None,
+                    source: None,
+                },
+            )
+        };
+        assert_eq!(model.typed_skill("/grill an idea"), Some("/grill"));
+        assert_eq!(model.typed_skill(" /grill"), None);
+        assert_eq!(model.typed_skill("/grillx"), None);
+        let feed = Feed::new(vec![prompt("/grill an idea")], 1, None);
+        let rows = feed.project(&mut model);
+        model.toggle(RowKey::Skill(ScopeId::Main {}, ItemId::user("i0")));
+        assert_ne!(rows[0].ver, feed.project(&mut model)[0].ver);
     }
 
     #[test]

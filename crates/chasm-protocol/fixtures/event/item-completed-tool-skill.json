@@ -1,0 +1,30 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "tool:toolu_31",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 4
+      },
+      "status": "Complete",
+      "at_ms": 1764850060000,
+      "body": {
+        "ToolCall": {
+          "tool": "Skill",
+          "name": "Skill",
+          "input": {
+            "skill": "grill",
+            "args": "a way to purge sessions"
+          },
+          "result": {
+            "outcome": "Success",
+            "preview": "Launching skill: grill"
+          }
+        }
+      }
+    }
+  }
+}

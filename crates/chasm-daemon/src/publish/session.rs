@@ -882,6 +882,7 @@ fn item_content(
         | ItemBody::Reasoning { text }
         | ItemBody::UserMessage { text, .. } => text.clone(),
         ItemBody::Plan { markdown } => markdown.clone(),
+        ItemBody::SkillInstructions { text } => text.clone(),
         _ => return Err(FetchError::NotFound {}),
     };
     Ok(chunk(&text, offset, max.min(CHUNK_BYTES)))

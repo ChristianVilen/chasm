@@ -17,14 +17,19 @@
 //!   by its `uuid`. An echo with no lifecycle frame starts the turn itself;
 //!   an echo repeated is dropped. Slash command output, synthetic and meta
 //!   messages and the interrupt sentinel (`[Request interrupted by user…]`)
-//!   give nothing: the turn's result reports the interrupt.
+//!   give nothing: the turn's result reports the interrupt. The exception
+//!   is the synthetic or meta message carrying a skill's instructions,
+//!   which follows a main-scope `Skill` call's successful result (or names
+//!   the call as `sourceToolUseID`): it is a `SkillInstructions` item
+//!   under that call.
 //! - `stream_event` content blocks start items and stream text, thinking
 //!   and tool input deltas. Final `assistant` frames complete them, or
 //!   complete items that never streamed with the frame's time. Block
 //!   indexes count over all final frames of a message. A final frame
 //!   marked `aborted` completes its items interrupted.
 //! - `tool_use` blocks become tool calls, except `Agent`/`Task` (subagent),
-//!   `TodoWrite` (todo list) and `ExitPlanMode` (plan). Frames with a
+//!   `TodoWrite` (todo list) and `ExitPlanMode` (plan); `Skill` is a
+//!   `ToolKind::Skill` call. Frames with a
 //!   `parent_tool_use_id` belong to that subagent's scope and never start a
 //!   turn.
 //! - `tool_result` blocks become `ItemResult`s, interrupted when

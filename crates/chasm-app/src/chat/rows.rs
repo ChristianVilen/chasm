@@ -70,6 +70,8 @@ impl ChatView {
                 faint_line("Loading the subagent's transcript…").into_any_element()
             }
             RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, ix, cx),
+            // Drawn in its prompt's row.
+            RowKey::Skill(..) => div().into_any_element(),
             RowKey::Status => match self.status {
                 Some(status) => status_line(status, cx),
                 None => div().into_any_element(),
@@ -118,6 +120,7 @@ impl ChatView {
                         None,
                         rewind,
                         open,
+                        None,
                         ix,
                         cx,
                     );
@@ -153,18 +156,24 @@ impl ChatView {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
                         self.run(&row.key, &refs, cx)
                     }
-                    (_, [one, ..]) => self.item(&row.key, one, ix, cx),
+                    (_, [one, ..]) => {
+                        // An item row's members are its skill's instructions.
+                        let instructions = row.members.first().and_then(|m| view.get(m)).cloned();
+                        self.item(&row.key, one, instructions.as_ref(), ix, cx)
+                    }
                 }
             }
         };
         frame(&row, content)
     }
 
-    /// Item `item` of row `ix`, its text selectable as that row's.
+    /// Item `item` of row `ix`, its text selectable as that row's, with
+    /// the instructions of the skill it loaded, if any.
     fn item(
         &mut self,
         key: &RowKey,
         row: &TimelineRow,
+        instructions: Option<&TimelineRow>,
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -184,6 +193,7 @@ impl ChatView {
                 text,
                 attachments,
                 open,
+                instructions,
                 ix,
                 cx,
             ),
@@ -192,6 +202,16 @@ impl ChatView {
                 self.text_part(item, text, 0, ix, &me)
             }
             ItemBody::Reasoning { text } => self.render_reasoning(key, item, text, open, ix, cx),
+            ItemBody::ToolCall {
+                tool: ToolKind::Skill,
+                ..
+            } => match super::skill::Skill::of_call(row, instructions) {
+                Some(skill) => {
+                    let select = self.select_at(ix, 0);
+                    self.skill_line(&skill, key, key, select, cx)
+                }
+                None => div().into_any_element(),
+            },
             ItemBody::ToolCall { .. } => {
                 match super::heartbeats::wake_up_set(&item.body)
                     .and_then(|id| self.wake_up_row(id, cx))
@@ -234,6 +254,8 @@ impl ChatView {
             } => self.render_note(key, notice, detail, open, ix, cx),
             ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
             ItemBody::Raw { preview, .. } => self.render_raw(preview, ix),
+            // Drawn with the row of the call or prompt it belongs to.
+            ItemBody::SkillInstructions { .. } => div().into_any_element(),
         }
     }
 
@@ -248,6 +270,7 @@ impl ChatView {
         text: &str,
         attachments: &[chasm_model::Attachment],
         open: bool,
+        instructions: Option<&TimelineRow>,
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -268,7 +291,17 @@ impl ChatView {
             chasm_model::PromptSource::Agent { session } => Sender::Agent(*session),
             chasm_model::PromptSource::Chasm { reason } => Sender::Chasm(reason.clone()),
         });
-        self.user(key, text, attachments, sender, rewind, open, ix, cx)
+        self.user(
+            key,
+            text,
+            attachments,
+            sender,
+            rewind,
+            open,
+            instructions,
+            ix,
+            cx,
+        )
     }
 
     /// A thought, folded unless opened.
@@ -737,6 +770,7 @@ impl ChatView {
         from: Option<Sender>,
         rewind: Rewind,
         open: bool,
+        instructions: Option<&TimelineRow>,
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -884,6 +918,9 @@ impl ChatView {
                     .child(label)
             }
         });
+        // A typed skill says it loaded under the prompt, with what the
+        // agent received with it.
+        let skill = self.typed_skill_line(key, full, attachments.len(), instructions, ix, cx);
         let actions = match rewind {
             Rewind::None => None,
             // As tall as the action, which shows only under the pointer.
@@ -900,8 +937,51 @@ impl ChatView {
             .children(thumbnails)
             .children(pasted)
             .children(bubble)
+            .children(skill)
             .children(actions)
             .into_any_element()
+    }
+
+    /// The skill line under prompt `text` on row `key`, if it starts a
+    /// skill: its text is paragraphs of the row's second body, after the
+    /// prompt's `pasted` texts.
+    fn typed_skill_line(
+        &mut self,
+        key: &RowKey,
+        text: &str,
+        pasted: usize,
+        instructions: Option<&TimelineRow>,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let RowKey::Item(scope, id) = key else {
+            return None;
+        };
+        // A prompt on its way hasn't started anything yet.
+        if self
+            .sent
+            .iter()
+            .any(|p| chasm_model::ItemId::for_action(p.id) == *id)
+        {
+            return None;
+        }
+        let typed = self.model.typed_skill(text)?;
+        let skill = super::skill::Skill {
+            // Past the `/` or `$` it is typed with.
+            name: &typed[1..],
+            args: None,
+            state: super::skill::State::Typed,
+            instructions,
+        };
+        let body = self.select_body(ix, 1);
+        let select = Select {
+            state: body.state,
+            key: (body.body, pasted),
+            color: body.color,
+            registry: None,
+        };
+        let open = RowKey::Skill(scope.clone(), id.clone());
+        Some(self.skill_line(&skill, &open, key, select, cx))
     }
 
     /// The contents of the prompt's pasted texts that are open, each under
@@ -1069,15 +1149,14 @@ impl ChatView {
         let mut at = 0;
         for token in found {
             let segment = match &token.kind {
-                Token::Command(typed) if mentions::has_command(commands, typed, harness) => {
-                    Segment {
-                        text: SharedString::from(text[token.range.clone()].to_owned()),
-                        family: Some(style::mono()),
-                        features: Some(chasm_ui::tokens::font::code()),
-                        scale: Some(style::ty::UI.mono().size.0 / style::ty::BODY.size.0),
-                        color: Some(style::ask().into()),
-                        ..Segment::default()
-                    }
+                Token::Command(typed)
+                    if let Some(command) = mentions::command(commands, typed, harness) =>
+                {
+                    command_chip(
+                        &text[token.range.clone()],
+                        command.kind == chasm_model::CommandKind::Skill,
+                        self.zoom,
+                    )
                 }
                 Token::Path(path)
                     if super::composer::known_mention(
@@ -1472,6 +1551,19 @@ impl ChatView {
                     d.child(text(format!("−{removed}"), style::fail()))
                 }),
             ToolState::Done if still => text(took("No output".to_owned()), style::faint()),
+            // A tool search says what it found.
+            ToolState::Done if name == TOOL_SEARCH => {
+                let found = result.as_ref().map_or(0, |r| {
+                    let none = r.preview.starts_with("No matching");
+                    if none { 0 } else { printed(&r.preview).count() }
+                });
+                let what = match found {
+                    0 => "No match".to_owned(),
+                    1 => "1 tool".to_owned(),
+                    n => format!("{n} tools"),
+                };
+                text(what, style::faint())
+            }
             ToolState::Done => {
                 let n = result.as_ref().map_or(0, |r| printed(&r.preview).count());
                 let lines = format!("{n} line{}", if n == 1 { "" } else { "s" });
@@ -1560,7 +1652,7 @@ impl ChatView {
             .child(header);
         if open {
             let live = live_tail.as_deref().filter(|_| state == ToolState::Running);
-            card = card.children(self.tool_details(key, &edit, state, live, ix, cx));
+            card = card.children(self.tool_details(key, name, &edit, state, live, ix, cx));
         } else if state == ToolState::Running
             && let Some(tail) = live_tail.as_deref().map(|t| last_printed(t, 2))
             && !tail.is_empty()
@@ -1756,6 +1848,7 @@ fn tool_verb(tool: ToolKind) -> &'static str {
         ToolKind::Write => "Writing",
         ToolKind::Glob | ToolKind::Grep | ToolKind::WebSearch => "Searching",
         ToolKind::WebFetch => "Fetching",
+        ToolKind::Skill => "Loading",
         ToolKind::Mcp | ToolKind::Other => "Working on",
     }
 }
@@ -1829,14 +1922,34 @@ fn live_tail_well(lines: Vec<String>) -> Div {
         .children(lines.into_iter().map(ellipsis))
 }
 
-/// A tool call's name, as its header shows it.
+/// A tool call's name, as its header shows it: Claude's `ToolSearch` by
+/// what it does.
 pub(crate) fn tool_name(name: &str) -> Div {
+    let name = match name {
+        TOOL_SEARCH => "tool search",
+        name => name,
+    };
     div()
         .flex_none()
         .font_weight(FontWeight::SEMIBOLD)
         .ty(style::ty::LABEL)
         .text_color(style::soft())
         .child(SharedString::from(name.to_owned()))
+}
+
+/// Claude's tool that loads the tools it holds back, by a `query` of
+/// `select:Name` or keywords.
+const TOOL_SEARCH: &str = "ToolSearch";
+
+/// What a tool search (its input, `query` and `max_results`) looks for: the
+/// tools its `select:` names, or its keywords.
+fn tool_search(input: &serde_json::Value) -> Option<String> {
+    let input = input.as_object()?;
+    if !input.keys().all(|k| k == "query" || k == "max_results") {
+        return None;
+    }
+    let query = input.get("query")?.as_str()?;
+    Some(query.strip_prefix("select:").unwrap_or(query).to_owned())
 }
 
 /// What a tool call works on, as its header shows it, filling the rest of
@@ -1938,7 +2051,7 @@ fn text_end(mut body: Div, item: &Item, caret: bool) -> Div {
 }
 
 /// The handler that opens or closes `key`.
-fn toggle(
+pub(super) fn toggle(
     key: &RowKey,
 ) -> impl Fn(&mut ChatView, &ClickEvent, &mut Window, &mut Context<ChatView>) + 'static {
     let key = key.clone();
@@ -2215,7 +2328,7 @@ fn last_lines(text: &str, n: usize) -> (usize, String) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ToolState {
+pub(super) enum ToolState {
     Running,
     Done,
     Failed,
@@ -2223,7 +2336,7 @@ enum ToolState {
     Interrupted,
 }
 
-fn tool_state(status: ItemStatus, result: Option<&ToolResult>) -> ToolState {
+pub(super) fn tool_state(status: ItemStatus, result: Option<&ToolResult>) -> ToolState {
     match result.map(|r| r.outcome) {
         Some(ToolOutcome::Success) => ToolState::Done,
         Some(ToolOutcome::Error) => ToolState::Failed,
@@ -2242,9 +2355,13 @@ fn tool_arg(tool: ToolKind, input: &serde_json::Value) -> String {
         ToolKind::Glob | ToolKind::Grep => field("pattern"),
         ToolKind::WebFetch => field("url"),
         ToolKind::WebSearch => field("query"),
-        ToolKind::Mcp | ToolKind::Other => {
-            tool_questions(input).map(|qs| questions_summary(qs.iter().map(|q| q.text.as_str())))
-        }
+        ToolKind::Skill => field("skill").map(|skill| match field("args") {
+            Some(args) if !args.trim().is_empty() => format!("{skill} {args}"),
+            _ => skill,
+        }),
+        ToolKind::Mcp | ToolKind::Other => tool_questions(input)
+            .map(|qs| questions_summary(qs.iter().map(|q| q.text.as_str())))
+            .or_else(|| tool_search(input)),
     };
     let arg = arg.unwrap_or_else(|| match input {
         // A call whose input hasn't streamed in yet is null or `{}`.
@@ -2363,6 +2480,7 @@ impl ChatView {
     fn tool_details(
         &mut self,
         key: &RowKey,
+        name: &str,
         edit: &Edit,
         state: ToolState,
         live: Option<&str>,
@@ -2405,21 +2523,25 @@ impl ChatView {
             | ToolKind::Grep
             | ToolKind::WebFetch
             | ToolKind::WebSearch => None,
-            ToolKind::Edit | ToolKind::Write | ToolKind::Mcp | ToolKind::Other => {
-                match tool_questions(input) {
-                    Some(questions) => {
-                        let list = questions_list(&questions, &self.select_at(ix, next));
-                        next += 2 * questions.len();
-                        Some(well().child(list))
-                    }
-                    None => {
-                        let json = serde_json::to_string_pretty(input).unwrap_or_default();
-                        let select = self.select_at(ix, next);
-                        next += 1;
-                        Some(well().child(pre(json, select).text_color(style::muted())))
-                    }
+            // Its header says what it looked for.
+            _ if name == TOOL_SEARCH => None,
+            ToolKind::Edit
+            | ToolKind::Write
+            | ToolKind::Mcp
+            | ToolKind::Skill
+            | ToolKind::Other => match tool_questions(input) {
+                Some(questions) => {
+                    let list = questions_list(&questions, &self.select_at(ix, next));
+                    next += 2 * questions.len();
+                    Some(well().child(list))
                 }
-            }
+                None => {
+                    let json = serde_json::to_string_pretty(input).unwrap_or_default();
+                    let select = self.select_at(ix, next);
+                    next += 1;
+                    Some(well().child(pre(json, select).text_color(style::muted())))
+                }
+            },
         };
         if let Some(input_well) = input_well {
             out.push(self.capped(key, Well::Input, input_well, false, cx));
@@ -2694,6 +2816,8 @@ pub(super) enum Well {
     Pasted(usize),
     /// A file of a files row, by its path's hash.
     File(u64),
+    /// The instructions a skill gave.
+    Instructions,
 }
 
 /// "Read 2 files, searched once and ran 3 commands".
@@ -2701,6 +2825,7 @@ fn run_sentence(members: &[&TimelineRow]) -> String {
     calls_sentence(members.iter().filter_map(|m| {
         let ItemBody::ToolCall {
             tool,
+            name,
             input,
             result,
             ..
@@ -2713,14 +2838,14 @@ fn run_sentence(members: &[&TimelineRow]) -> String {
             || result
                 .as_ref()
                 .is_some_and(|r| r.outcome != ToolOutcome::Success);
-        Some((*tool, input, failed))
+        Some((*tool, name.as_str(), input, failed))
     }))
 }
 
 /// Tool calls as one sentence ("Read 2 files and ran 3 commands"), each
-/// call its tool, its input and whether it failed.
+/// call its tool, its name, its input and whether it failed.
 pub(crate) fn calls_sentence<'a>(
-    calls: impl IntoIterator<Item = (ToolKind, &'a serde_json::Value, bool)>,
+    calls: impl IntoIterator<Item = (ToolKind, &'a str, &'a serde_json::Value, bool)>,
 ) -> String {
     struct Group {
         verb: &'static str,
@@ -2729,14 +2854,16 @@ pub(crate) fn calls_sentence<'a>(
         args: Vec<String>,
     }
     let mut groups: Vec<Group> = Vec::new();
-    for (tool, input, failed) in calls {
+    for (tool, name, input, failed) in calls {
         let (verb, noun) = match tool {
+            ToolKind::Other if name == TOOL_SEARCH => ("looked up", "tool"),
             ToolKind::Read => ("read", "file"),
             ToolKind::Grep | ToolKind::Glob | ToolKind::WebSearch => ("searched", "time"),
             ToolKind::Edit | ToolKind::Write if failed => ("tried to edit", "file"),
             ToolKind::Edit | ToolKind::Write => ("edited", "file"),
             ToolKind::Bash => ("ran", "command"),
             ToolKind::WebFetch => ("fetched", "page"),
+            ToolKind::Skill => ("used", "skill"),
             ToolKind::Mcp | ToolKind::Other => ("performed", "other action"),
         };
         let arg = tool_arg(tool, input);
@@ -3036,6 +3163,36 @@ fn rule_text(rule: &chasm_model::PermissionRule) -> String {
 
 /// A mention of `path` in a sent prompt (`.umen`): its icon, and the path
 /// in a chip, at text zoom `zoom`.
+/// A sent prompt's command (`.uchip`), as typed: a chip in the ask
+/// colour, with a book if it starts a skill.
+fn command_chip(typed: &str, skill: bool, zoom: f32) -> Segment {
+    Segment {
+        text: SharedString::from(typed.to_owned()),
+        family: Some(style::mono()),
+        features: Some(chasm_ui::tokens::font::code()),
+        scale: Some(style::ty::CODE.size.0 / style::ty::BODY.size.0),
+        color: Some(style::ask().into()),
+        chip: Some(
+            chasm_ui::inline_text::Chip {
+                background: style::mix(style::ask(), 0.13, style::panel2()).into(),
+                border: Some(style::mix(style::ask(), 0.28, style::border()).into()),
+                radius: style::radius::R5,
+                pad_x: px(5.5),
+                pad_top: px(1.),
+                pad_bottom: px(1.),
+                icon: skill.then(|| chasm_ui::inline_text::Icon {
+                    path: Icon::Book.path().into(),
+                    size: px(11.),
+                    gap: px(4.),
+                    color: Some(style::ask().into()),
+                }),
+            }
+            .zoomed(zoom),
+        ),
+        ..Segment::default()
+    }
+}
+
 fn mention_chip(path: &str, zoom: f32) -> Segment {
     let folder = path.ends_with('/');
     Segment {
@@ -3573,6 +3730,10 @@ mod tests {
         assert_eq!(tool_arg(ToolKind::Other, &other), other.to_string());
         let more = serde_json::json!({"questions": [{"question": "Ship?"}], "publish": true});
         assert_eq!(tool_arg(ToolKind::Other, &more), more.to_string());
+        let search = serde_json::json!({"query": "select:AskUserQuestion", "max_results": 1});
+        assert_eq!(tool_arg(ToolKind::Other, &search), "AskUserQuestion");
+        let mcp = serde_json::json!({"query": "x", "limit": 5});
+        assert_eq!(tool_arg(ToolKind::Mcp, &mcp), mcp.to_string());
     }
 
     /// A call whose input hasn't streamed in (null, `{}`, or missing its
@@ -3634,6 +3795,20 @@ mod tests {
         assert_eq!(
             run_sentence(&refs),
             "Read 2 files, searched once and ran 2 commands"
+        );
+    }
+
+    #[test]
+    fn a_run_names_tool_searches() {
+        let rows = [
+            call(ToolKind::Other, "ToolSearch", "select:AskUserQuestion"),
+            call(ToolKind::Other, "Other", "x"),
+            call(ToolKind::Bash, "Bash", "ls"),
+        ];
+        let refs: Vec<&TimelineRow> = rows.iter().collect();
+        assert_eq!(
+            run_sentence(&refs),
+            "Looked up 1 tool, performed 1 other action and ran 1 command"
         );
     }
 

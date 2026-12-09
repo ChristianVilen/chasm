@@ -1,6 +1,8 @@
 use serde_json::json;
 
-use chasm_model::{AgentCommand, CommandKind, CommandSource, Hunk, Todo, TodoOp, TodoStatus};
+use chasm_model::{
+    AgentCommand, CommandKind, CommandSource, Hunk, Todo, TodoOp, TodoStatus, ToolKind,
+};
 
 use super::*;
 
@@ -1395,4 +1397,92 @@ fn only_a_key_hint_is_cut_from_a_note() {
     assert_eq!(without_key_hint("a · b · esc to close"), "a · b");
     assert_eq!(without_key_hint("Moved · up to date"), "Moved · up to date");
     assert_eq!(without_key_hint("Plain"), "Plain");
+}
+
+#[test]
+fn a_skill_s_instructions_go_under_the_call_that_loaded_it() {
+    let skill = |message: &str, tool: &str, name: &str| {
+        let mut frame = tool_use(message, tool, "Skill", None);
+        frame["message"]["content"][0]["input"] = json!({"skill": name});
+        frame
+    };
+    let text = |uuid: &str, flag: &str, text: &str| {
+        json!({"type": "user", "uuid": uuid, flag: true, "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "text", "text": text}]}})
+    };
+    let failed = json!({"type": "user", "parent_tool_use_id": null, "message": {
+        "role": "user", "content": [{"type": "tool_result", "tool_use_id": "t3",
+            "is_error": true, "content": "<tool_use_error>Unknown skill: nope</tool_use_error>"}]}});
+    let mut named = text("s2", "isMeta", "Base directory for this skill: /b\n\nB");
+    named["sourceToolUseID"] = json!("t2");
+    let events = decode(&[
+        init("claude-opus-5-5"),
+        prompt("u1", "use the skills"),
+        skill("m1", "t1", "a"),
+        tool_result("t1", json!("Launching skill: a"), None),
+        // Neither is a skill's, so neither takes the place of its own.
+        text(
+            "c1",
+            "isMeta",
+            "<local-command-caveat>Caveat</local-command-caveat>",
+        ),
+        text("e1", "isMeta", " "),
+        // Claude's stdout says only by its place which call it is for.
+        text(
+            "s1",
+            "isSynthetic",
+            "Base directory for this skill: /a\n\nA",
+        ),
+        skill("m2", "t2", "b"),
+        tool_result("t2", json!("Launching skill: b"), None),
+        named,
+        skill("m3", "t3", "nope"),
+        failed,
+        // Not a skill's: the failed call loaded none.
+        text("s3", "isSynthetic", "something else"),
+    ]);
+    let instructions: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::ItemCompleted {
+                item:
+                    Item {
+                        id,
+                        parent,
+                        body: ItemBody::SkillInstructions { text },
+                        ..
+                    },
+            } => Some((id.as_str(), parent.clone(), text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        instructions,
+        [
+            (
+                "skill:s1",
+                Some(ItemId::tool(RunSeq(1), "t1")),
+                "Base directory for this skill: /a\n\nA"
+            ),
+            (
+                "skill:s2",
+                Some(ItemId::tool(RunSeq(1), "t2")),
+                "Base directory for this skill: /b\n\nB"
+            ),
+        ]
+    );
+    let kinds: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::ItemCompleted {
+                item:
+                    Item {
+                        body: ItemBody::ToolCall { tool, .. },
+                        ..
+                    },
+            } => Some(*tool),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, [ToolKind::Skill; 3]);
 }

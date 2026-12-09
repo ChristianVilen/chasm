@@ -1765,8 +1765,11 @@ impl HistoryBrowser {
                     [one] => card(one),
                     calls => {
                         let open = preview.open.contains(&first);
-                        let sentence =
-                            calls_sentence(calls.iter().map(|(_, t)| (t.tool, &t.input, false)));
+                        let sentence = calls_sentence(
+                            calls
+                                .iter()
+                                .map(|(_, t)| (t.tool, t.name.as_str(), &t.input, false)),
+                        );
                         let header = fold_header(
                             open,
                             cx.listener(move |this, _, _, cx| {

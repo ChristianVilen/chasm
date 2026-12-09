@@ -61,6 +61,7 @@ pub fn tool_kind(name: &str) -> ToolKind {
         "Grep" => ToolKind::Grep,
         "WebFetch" => ToolKind::WebFetch,
         "WebSearch" => ToolKind::WebSearch,
+        "Skill" => ToolKind::Skill,
         name if name.starts_with("mcp__") => ToolKind::Mcp,
         _ => ToolKind::Other,
     }

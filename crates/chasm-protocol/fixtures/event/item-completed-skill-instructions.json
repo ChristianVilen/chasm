@@ -1,0 +1,22 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "skill:9b1c2d3e-0000-4000-8000-000000000001",
+      "scope": {
+        "Main": {}
+      },
+      "parent": "tool:toolu_31",
+      "turn": {
+        "run": 1,
+        "n": 4
+      },
+      "status": "Complete",
+      "at_ms": 1764850061000,
+      "body": {
+        "SkillInstructions": {
+          "text": "Base directory for this skill: /work/.claude/skills/grill\n\n# Grill\n\nDecide the design branch by branch."
+        }
+      }
+    }
+  }
+}

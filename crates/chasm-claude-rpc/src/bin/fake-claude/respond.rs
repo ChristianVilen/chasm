@@ -293,9 +293,19 @@ impl<W: Write> Agent<'_, W> {
                 .join(" "),
             _ => String::new(),
         };
+        // A typed skill echoes as claude records it.
+        let typed =
+            (text.strip_prefix("/grill")).filter(|rest| rest.is_empty() || rest.starts_with(' '));
+        let echoed = match typed {
+            Some(args) => Value::String(format!(
+                "<command-message>grill</command-message>\n<command-name>/grill</command-name>\n<command-args>{}</command-args>",
+                args.trim()
+            )),
+            None => content.clone(),
+        };
         let mut replay = json!({
             "type": "user",
-            "message": {"role": "user", "content": content},
+            "message": {"role": "user", "content": echoed},
             "session_id": self.sid,
             "parent_tool_use_id": null,
             "isReplay": true,
@@ -324,8 +334,9 @@ impl<W: Write> Agent<'_, W> {
         }
         self.emit(json!({
             "type": "system", "subtype": "init", "cwd": self.cwd, "session_id": self.sid,
-            "tools": ["Bash", "Read", "Edit", "Grep", "AskUserQuestion"],
+            "tools": ["Bash", "Read", "Edit", "Grep", "AskUserQuestion", "Skill", "ToolSearch"],
             "model": self.model, "permissionMode": self.mode,
+            "slash_commands": slash_commands(), "skills": [SKILL],
         }));
         self.emit(replay);
         self.prompt = frame.get("uuid").cloned();
@@ -390,6 +401,38 @@ impl<W: Write> Agent<'_, W> {
                     "is_error": true, "terminal_reason": "aborted_streaming"}));
             }
             "long" => self.long(),
+            // The model loads a skill, then works by it.
+            "skill" => {
+                let args = "how the sidebar groups projects, UX and all";
+                self.skill(args);
+                let grep = self.tool_use("Grep", json!({"pattern": "fn project_rows"}));
+                self.tool_result(&grep, "src/sidebar/model.rs:212", false);
+                self.text("Phase 1, the branches: what a project is when two worktrees share a repo, and where an archived session goes.");
+                self.success();
+            }
+            // The model tries a skill only the user may start, and one
+            // that doesn't exist.
+            "skill-fail" => {
+                let tool = self.tool_use("Skill", json!({"skill": SKILL, "args": "sidebar project grouping"}));
+                self.tool_result(&tool, &format!("<tool_use_error>Skill {SKILL} cannot be used with Skill tool due to disable-model-invocation. Ask the user to run /{SKILL} themselves.</tool_use_error>"), true);
+                let tool = self.tool_use("Skill", json!({"skill": "deploy-preview"}));
+                self.tool_result(&tool, "<tool_use_error>Unknown skill: deploy-preview</tool_use_error>", true);
+                let just = self.tool_use("Bash", json!({"command": "just --list"}));
+                self.tool_result(&just, "check\ndemo-app\nrelease", false);
+                self.text(&format!("`{SKILL}` can only be started by you; run `/{SKILL} sidebar project grouping` and I'll follow it."));
+                self.success();
+            }
+            // A typed skill: claude's stdout carries no instructions for
+            // it, and the model goes straight to work.
+            _ if typed.is_some() => {
+                let input = json!({"query": "select:AskUserQuestion", "max_results": 1});
+                let search = self.tool_use("ToolSearch", input);
+                self.tool_result(&search, "No matching deferred tools found", false);
+                let ls = self.tool_use("Bash", json!({"command": "ls src && grep -rn session src | head -30"}));
+                self.tool_result(&ls, "main.rs\nsessions.rs\nsrc/sessions.rs:12: pub fn purge()", false);
+                self.text("Phase 1, the branches: which backends keep sessions, and what purging one removes.");
+                self.success();
+            }
             "context" => {
                 let percent: u64 = text
                     .split_whitespace()
@@ -680,6 +723,29 @@ impl<W: Write> Agent<'_, W> {
         });
     }
 
+    /// A `Skill` call loading [`SKILL`] with `args`, its result, and the
+    /// instructions claude gives the model with it.
+    fn skill(&mut self, args: &str) {
+        let tool = self.tool_use("Skill", json!({"skill": SKILL, "args": args}));
+        let n = self.next();
+        self.emit(json!({"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": tool, "type": "tool_result", "content": format!("Launching skill: {SKILL}")},
+        ]}, "tool_use_result": {"success": true, "commandName": SKILL},
+            "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("r{n}")}));
+        let n = self.next();
+        let text = format!(
+            "Base directory for this skill: {}/.claude/skills/{SKILL}\n\n{}",
+            self.cwd,
+            SKILL_BODY.replace("$ARGUMENTS", args)
+        );
+        self.emit(
+            json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": text},
+        ]}, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("s{n}"),
+            "isSynthetic": true}),
+        );
+    }
+
     fn tool_result(&mut self, tool: &str, output: &str, error: bool) {
         let n = self.next();
         self.emit(
@@ -873,6 +939,48 @@ fn list_reply(items: u64) -> String {
     text
 }
 
+/// The skill the fake has, which only the user may start.
+const SKILL: &str = "grill";
+
+/// [`SKILL`]'s SKILL.md, as claude gives it to the model: `$ARGUMENTS` is
+/// what the skill was given.
+const SKILL_BODY: &str =
+    "Turn an idea into a concrete design by deciding the chosen approach branch by branch.
+
+User idea: $ARGUMENTS
+
+## Phase 1 — Map the branches
+
+List every decision the idea forces. One line each, no answers yet.
+Group them by the part of the product they touch.
+
+## Phase 2 — Decide
+
+Take the branches in order. For each, propose one answer and the
+reason for it, then ask the user to confirm or change it.
+
+- Prefer the answer that removes a concept over one that adds one.
+- Name what each answer rules out.
+- Stop at the first branch the user wants to discuss.
+
+## Phase 3 — Write it down
+
+Write the decisions as a short design: what changes, what stays,
+and what is left open. Keep it under a page.
+
+## Rules
+
+- Never decide two branches at once.
+- Never skip a branch because it looks obvious.
+- Quote the user's words when they settle a branch.";
+
+/// What `system/init` lists as the commands in force: [`commands`]'.
+fn slash_commands() -> Vec<Value> {
+    let commands = commands();
+    let names = commands["commands"].as_array().into_iter().flatten();
+    names.map(|c| c["name"].clone()).collect()
+}
+
 /// An `initialize` answer, in claude's shape, cut to its commands and
 /// agents: built-ins say so, the user's and the project's end in `(user)`
 /// or `(project)`, and a plugin's are named and marked with it.
@@ -886,6 +994,7 @@ pub(super) fn commands() -> Value {
             command("commit", "Stage and commit the current changes (user)", ""),
             command("explain", "Explain a function and everything that calls it (user)", "<symbol>"),
             command("docs:writing", "(docs) Write or rewrite reader-facing docs", ""),
+            command(SKILL, "Turn an idea into a concrete design by deciding the chosen approach branch by branch. (user)", "<idea>"),
             builtin("compact", "Clear conversation history but keep a summary in context", "<optional custom summarization instructions>"),
             builtin("review", "Review a pull request", "[pr]"),
             builtin("simplify", "Review changed code for reuse, quality and efficiency", ""),
