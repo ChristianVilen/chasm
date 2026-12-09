@@ -640,10 +640,11 @@ mod tests {
     }
 
     /// The keymap of a config file.
+    /// The keymap `yaml` makes, which must parse without a diagnostic.
     fn configured(yaml: &str) -> Keymap {
-        let config = chasm_config::parse(yaml, "", std::path::Path::new("/"))
-            .config
-            .unwrap();
+        let parsed = chasm_config::parse(yaml, "", std::path::Path::new("/"));
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let config = parsed.config.unwrap();
         Keymap::new(&Interaction {
             keys: config.keys,
             popups: config.popups,
