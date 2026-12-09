@@ -207,7 +207,7 @@ setInterval(() => {
   const now = Date.now();
   if (tick % 8 === 7) for (const id of PV.vis) if (id.startsWith('a:')) apPaint(id.slice(2));
   if (tick % 8 === 3) watchAttention();
-  if (++tick % 8 === 0) document.querySelectorAll('[data-since]').forEach(el => { el.textContent = (el.dataset.pre || '') + fmtDur((now - el.dataset.since) / 1000); });
+  if (++tick % 8 === 0) document.querySelectorAll('[data-since]').forEach(el => { el.textContent = el.dataset.min && now - el.dataset.since < el.dataset.min * 1000 ? el.dataset.bare : (el.dataset.pre || '') + fmtDur((now - el.dataset.since) / 1000); });
   if (tick % 8 === 4) document.querySelectorAll('[data-until]').forEach(el => { el.textContent = fmtLeft(+el.dataset.until); });
   if (tick % 8 === 4 && !S.offline) for (const s of SESSIONS) for (const h of wakes(s)) if (h.next <= now && !busy(s) && s.state !== 'approval' && !s.queue.length) { wakeFire(s, h); render(); }
   if (tick % 8 === 4 && !S.offline) for (const s of SESSIONS) if (s.unatt && !s.unatt.taken && s.state === 'approval' && lastMsg(s).until <= now) autoDeny(s);
@@ -227,7 +227,9 @@ setInterval(() => {
     }
     if (st) {
       if (!st.t0) { st.t0 = now; if (vis) renderMain(); continue; }
-      if (now - st.t0 >= st.ms) { completeStep(s); if (vis) renderMain(); }
+      if (now - st.t0 >= st.ms) { completeStep(s); if (vis) renderMain(); continue; }
+      // a streaming command's tail follows its output
+      if (vis && st.tool === 'Bash' && s.harness !== 'claude' && st.out) { const n = shownLines(st, now); if (n !== st.shown) { st.shown = n; renderMain(); } }
       continue;
     }
     if (!s.pending) { finishTurn(s, vis); continue; }

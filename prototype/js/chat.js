@@ -97,17 +97,46 @@ function runSentence(tools) {
   const t = ps.length < 2 ? ps[0] : ps.slice(0, -1).join(', ') + (ps.length > 2 ? ',' : '') + ' and ' + ps[ps.length - 1];
   return t[0].toUpperCase() + t.slice(1);
 }
+// A call's status sits in its own slot after the chevron: a spinner while it runs, a red cross once it failed, an
+// amber square once interrupted, nothing once done. The text beside it stays gray and in sentence case.
+const SQ = '<rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor" stroke="none"/>';
+const DOT = ' · ';
+const printed = out => (out || '').split('\n').filter(l => l.trim());
+// A running call's time reads plain "Running" for its first two seconds, so quick calls don't flash a counter.
+const ticking = (t0, pre, bare) => `<span class="el" data-since="${t0}" data-pre="${pre}" data-min="2" data-bare="${bare}">${Date.now() - t0 < 2000 ? bare : pre + fmtDur((Date.now() - t0) / 1000)}</span>`;
 function toolHtml(m, key) {
   const diff = m.tool === 'Edit' || m.tool === 'Write', lines = (m.out || '').split('\n'), cut = !diff && lines.length > 14 && !S.open['full:' + key];
-  const shown = cut ? lines.slice(-14) : lines, ex = exitOf(m);
+  const shown = cut ? lines.slice(-14) : lines, ex = exitOf(m), took = fmtDur(msOf(m) / 1000), n = printed(m.out).length;
+  const state = m.live ? 'running' : m.cancelled ? 'interrupted' : failed(m) ? 'failed' : 'done';
+  // a finished command that printed nothing has nothing to open
+  const empty = state === 'done' && ex !== undefined && !n, open = S.open['tool:' + key] && !empty;
   const body = diff ? dlines(shown.join('\n'), m.arg) : esc(shown.join('\n'));
-  const res = m.cancelled ? `<span class="ann"><span class="x">cancelled</span> · ${fmtMs(msOf(m))}</span>` : ex !== undefined ? `<span class="ann"><span class="${ex ? 'x' : ''}">exit ${ex}</span> · ${fmtMs(msOf(m))}</span>`
+  const res = m.live ? `<span class="ann">${ticking(m.t0, `Running${DOT}`, 'Running')}</span>`
+    : m.cancelled ? `<span class="ann">Interrupted${DOT}${took}</span>`
+    : ex !== undefined ? `<span class="ann">${ex ? `Exit ${ex}` : empty ? 'No output' : `${n} line${n === 1 ? '' : 's'}`}${DOT}${took}</span>`
     : `<span class="res">${diff ? esc(m.res || '').replace(/\+\d+/, '<span class="a">$&</span>').replace(/−\d+/, '<span class="d">$&</span>') : esc(m.res || '')}</span>`;
+  const slot = `<span class="tslot">${{ running: '<span class="st running"></span>', failed: mi(MI.x, 11, 'tx'), interrupted: mi(SQ, 12, 'tsq'), done: '' }[state]}</span>`;
+  // while it runs, the last two lines it printed show under the header, at a fixed height
+  const tl = m.live && m.stream ? printed(m.out).slice(-2) : [];
+  const tail = tl.length && !open ? `<div class="ttail">${tl.map(l => `<div>${esc(l)}</div>`).join('')}</div>` : '';
   const more = cut ? `<div class="omore">Earlier output not shown · last 14 of ${lines.length} lines<span class="sp"></span><span class="link" data-full="${key}">Show full output</span></div>` : '';
-  return `<div class="tool ${S.open['tool:' + key] ? 'open' : ''}"><div class="thead" data-tool="${key}">${mi(MI.chev, 12, 'tchev')}<span class="tn">${m.tool}</span><code>${esc(m.arg)}</code>${res}</div>${more}<pre class="mono">${body}</pre></div>`;
+  return `<div class="tool ${open ? 'open' : ''}"><div class="thead ${empty ? 'still' : ''}" ${empty ? '' : `data-tool="${key}"`}>${empty ? '<span class="tgap"></span>' : mi(MI.chev, 12, 'tchev')}${slot}<span class="tn">${m.tool}</span><code>${esc(m.arg)}</code>${res}</div>${tail}${more}<pre class="mono">${body}</pre></div>`;
+}
+// The step the agent is running now, as a call with the output it has printed so far.
+const shownLines = (st, now = Date.now()) => Math.floor(Math.min(1, (now - st.t0) / st.ms) * (st.out || '').split('\n').length);
+function liveCall(s) {
+  const st = s.steps[0];
+  if (!busy(s) || !st || !st.t0) return null;
+  // Claude sends a command's output only once it ends; Pi, Codex and agy stream it
+  return { tool: st.tool, arg: st.arg, live: true, t0: st.t0, out: (st.out || '').split('\n').slice(0, shownLines(st)).join('\n'), stream: st.tool === 'Bash' && s.harness !== 'claude' };
 }
 const runHtml = (key, ms, keys) => {
-  const open = S.open[key], bad = ms.filter(failed).length;
+  const open = S.open[key], bad = ms.filter(failed).length, cur = ms.find(m => m.live);
+  // while one of its calls runs, the folded run names it, its time, and its last printed line
+  if (cur) {
+    const done = ms.length - 1 - bad, last = cur.stream ? printed(cur.out).slice(-1) : [];
+    return `<div class="run"><div class="rh" data-copen="${key}"><span class="st running"></span><span class="txt">${(VERB[cur.tool] || ['Working'])[0]} <code>${esc(cur.arg)}</code></span><span class="on">${ticking(cur.t0, '', '')}</span>${done ? `<span class="n">· ${done} done</span>` : ''}${bad ? `<span class="bad">· ${bad} failed</span>` : ''}</div>${last.length && !open ? `<div class="rtail">${esc(last[0])}</div>` : ''}${open ? `<div class="rb">${ms.map((m, k) => toolHtml(m, keys[k])).join('')}</div>` : ''}</div>`;
+  }
   return `<div class="run"><div class="rh" data-copen="${key}">${mi(MI.chev, 11, open ? 'o' : '')}<span class="txt">${runSentence(ms)}</span>${bad ? `<span class="bad">· ${bad} failed</span>` : ''}</div>${open ? `<div class="rb">${ms.map((m, k) => toolHtml(m, keys[k])).join('')}</div>` : ''}</div>`;
 };
 // pending items render as "pend": "todo" is the list container's class
@@ -209,28 +238,32 @@ function liveHtml(s) {
   if (!busy(s)) return '';
   const st = s.steps[0] && s.steps[0].t0 ? s.steps[0] : null;
   if (s.stopping) return `<div class="live"><span class="st running"></span><span>Stopping…</span>${st ? `<code>${esc(st.arg)}</code>` : '<span class="sp"></span>'}${since(s.stopping)}</div>` + (s.esc ? `<div class="stopline"><span class="w">The agent hasn't responded to Stop.</span><button class="link" data-act="force">Force stop</button><span>kills its processes</span></div>` : '');
-  const verb = st ? (VERB[st.tool] || ['Working'])[0] : lastMsg(s).md ? 'Writing' : 'Thinking';
+  // the running call shows in the timeline above, so this line doesn't repeat it
+  const verb = st ? 'Working' : lastMsg(s).md ? 'Writing' : 'Thinking';
   return (st && st.think ? `<div class="thought now"><div class="h">${mi(MI.brain, 12)}<span class="shimmer">${esc(st.think)}</span></div></div>` : '')
-    + `<div class="live"><span class="st running"></span><span class="shimmer">${verb}</span>${st ? `<code>${esc(st.arg)}</code>` : '<span class="sp"></span>'}${since(s.t0 || Date.now(), 'Working for ')}</div>`;
+    + `<div class="live"><span class="st running"></span><span class="shimmer">${verb}</span><span class="sp"></span>${since(s.t0 || Date.now(), 'Working for ')}</div>`;
 }
 const NEWDIV = '<div class="newdiv" id="newdiv">New<span>since you last looked</span></div>';
 function convHtml(s) {
   const turns = turnsOf(s), active = busy(s) || !!lastMsg(s).approval || !!lastMsg(s).ask || !!lastMsg(s).form, w = wtOf(s);
   const canRewind = !busy(s) && !w.deleted && !s.sub && !s.setup;
   let nd = s.newAt, h = '';
-  const rows = list => {
+  // `lv` is the call running now; it joins the run of calls before it
+  const rows = (list, lv) => {
     let o = '', run = [];
-    const flush = () => { if (!run.length) return; o += run.length === 1 ? toolHtml(s.msgs[run[0]], s.id + ':' + run[0]) : runHtml('run:' + s.id + ':' + run[0], run.map(i => s.msgs[i]), run.map(i => s.id + ':' + i)); run = []; };
+    const at = i => i === 'L' ? lv : s.msgs[i];
+    const flush = () => { if (!run.length) return; o += run.length === 1 ? toolHtml(at(run[0]), s.id + ':' + run[0]) : runHtml('run:' + s.id + ':' + run[0], run.map(at), run.map(i => s.id + ':' + i)); run = []; };
     for (const i of list) {
       if (i === nd) { flush(); o += NEWDIV; nd = null; }
       if (s.msgs[i].tool && !s.msgs[i].sub) { run.push(i); continue; }
       flush(); o += msgHtml(s, s.msgs[i], i, canRewind);
     }
+    if (lv) run.push('L');
     flush(); return o;
   };
   turns.forEach((idx, ti) => {
     const ms = idx.map(i => s.msgs[i]), lastTurn = ti === turns.length - 1;
-    if (lastTurn && active) { h += rows(idx) + liveHtml(s); return; }
+    if (lastTurn && active) { h += rows(idx, liveCall(s)) + liveHtml(s); return; }
     if (!stepCount(ms)) { h += rows(idx); return; }
     // a finished turn keeps the prompt, the final answer and any decisions; the work between folds away
     const lastTool = Math.max(...idx.filter(i => s.msgs[i].tool || s.msgs[i].todo || s.msgs[i].think));
@@ -244,6 +277,8 @@ function convHtml(s) {
   });
   return h;
 }
+// Spinners drawn by a re-render join the shared rotation instead of starting over.
+const syncSpin = root => root.querySelectorAll('.st.running').forEach(e => { e.style.animationDelay = `-${performance.now() % 900}ms`; });
 function renderMain(keepScroll) {
   const s = current(), c = $('conv');
   syncPanes(); renderBtw();
@@ -266,6 +301,7 @@ function renderMain(keepScroll) {
     </div>
     <div class="bhint"><kbd>⇧⇥</kbd> switches the agent. No worktree is created, and the session disappears if you leave it empty.</div>
     <div class="bhint"><span class="link" data-act="termhere">Open a terminal here instead</span> <kbd>⌃F</kbd><kbd>c</kbd></div></div>`;
+  syncSpin(c);
   if (keep !== null) c.scrollTop = keep;
   else if (S.toNew && $('newdiv')) c.scrollTop = Math.max(0, $('newdiv').offsetTop - 24);
   else c.scrollTop = c.scrollHeight;
