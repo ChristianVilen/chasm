@@ -411,7 +411,7 @@ fn keys_popups_and_sizes_are_read() {
     );
     assert_eq!(rendered(&parsed), Vec::<String>::new());
     let c = parsed.config.unwrap();
-    assert_eq!(c.keys.prefix_key, "ctrl-space");
+    assert_eq!(c.keys.prefix_key.as_deref(), Some("ctrl-space"));
     assert_eq!(
         c.keys.prefix["ctrl-f"],
         KeyBinding::Popup {
@@ -464,8 +464,8 @@ fn bad_keys_and_popups_are_errors_that_leave_the_default() {
             "keys.prefix_key: \"f\" would take a plain key as the prefix; use one with ctrl, alt or cmd",
         ),
         (
-            "keys: { prefix: { x: sing } }",
-            "keys.prefix.x: expected a command, `popup <name>` or `none`, not \"sing\"",
+            "keys: { prefix: { x: bogus } }",
+            "keys.prefix.x: expected a command, `popup <name>` or `none`, not \"bogus\"",
         ),
         (
             "keys: { prefix: { hyper-x: none } }",
@@ -1252,4 +1252,87 @@ fn a_channel_key_replaces_the_sequences_it_overlaps() {
     );
     let keys: Vec<&str> = c.keys.prefix.keys().map(String::as_str).collect();
     assert_eq!(keys, ["g", "h x"]);
+}
+
+#[test]
+fn prefix_entries_warn_while_the_prefix_key_is_none() {
+    let parsed = parse("keys:\n  prefix_key: none\n  prefix:\n    f: toggle-zoom\n");
+    assert!(!parsed.has_errors());
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:4: warning: keys.prefix.f: has no effect while prefix_key is none"]
+    );
+}
+
+#[test]
+fn without_a_prefix_the_prefix_keys_are_unbound_but_kept() {
+    let parsed = parse("keys:\n  prefix_key: none\n  prefix:\n    x: toggle-zoom\n");
+    let keys = parsed.config.unwrap().keys;
+    assert_eq!(keys.prefix_key, None);
+    assert!(keys.prefix_bindings().is_empty());
+    assert!(keys.prefix.contains_key("x"));
+    // A direct ctrl-f is free: nothing is armed by it.
+    assert!(!parse("keys:\n  prefix_key: none\n  direct:\n    ctrl-f: split-right\n").has_errors());
+}
+
+#[test]
+fn composer_keys_are_read_and_checked() {
+    let parsed = parse(
+        "keys:\n  composer:\n    enter: none\n    cmd-enter: send\n    alt-cmd-enter: steer\n",
+    );
+    assert_eq!(rendered(&parsed), Vec::<String>::new());
+    let keys = parsed.config.unwrap().keys;
+    let bound = keys.composer_bindings();
+    let has = |k: &str, c: &str| bound.contains(&(k.to_owned(), KeyBinding::Command(c.to_owned())));
+    assert!(!bound.iter().any(|(k, _)| k == "enter"));
+    assert!(has("cmd-enter", "send") && has("alt-cmd-enter", "steer"));
+    assert!(has("cmd-s", "stash-draft") && has("escape", "stop"));
+    for (text, message) in [
+        (
+            "keys:\n  composer:\n    x: send\n",
+            "config.yaml:3: keys.composer.x: \"x\" types in the text field; use one with ctrl, alt or cmd",
+        ),
+        (
+            "keys:\n  composer:\n    cmd-v: send\n",
+            "config.yaml:3: keys.composer.cmd-v: \"cmd-v\" can't be rebound: the text field needs it",
+        ),
+        (
+            "keys:\n  composer:\n    cmd-enter: split-right\n",
+            "config.yaml:3: keys.composer.cmd-enter: expected send, steer, stash-draft, stop, cycle-agent or `none`, not \"split-right\"",
+        ),
+    ] {
+        assert_eq!(rendered(&parse(text)), [message], "{text}");
+    }
+}
+
+/// `docs/keys.md` lists every built-in key under its command, and its
+/// recipes are configs that parse.
+#[test]
+fn the_keys_doc_matches_the_tables() {
+    let doc = include_str!("../../../docs/keys.md");
+    for (key, command) in DEFAULT_DIRECT.iter().chain(DEFAULT_COMPOSER) {
+        let row = format!("| {} | `{command}` |", display_key(key));
+        assert!(doc.contains(&row), "docs/keys.md has no row {row}");
+    }
+    for name in COMPOSER_COMMAND_NAMES {
+        assert!(doc.contains(&format!("`{name}`")), "{name}");
+    }
+    // Every YAML block of the doc is a config that reads cleanly.
+    let mut blocks = 0;
+    for block in doc.split("```yaml\n").skip(1) {
+        let yaml = block.split("```").next().unwrap();
+        // The popups the examples name aren't defined here.
+        let parsed = parse(
+            &yaml
+                .replace("f: popup files", "f: toggle-zoom")
+                .replace("popup workmux", "toggle-zoom"),
+        );
+        assert!(
+            !parsed.has_errors() && parsed.diagnostics.is_empty(),
+            "{yaml}: {:?}",
+            rendered(&parsed)
+        );
+        blocks += 1;
+    }
+    assert_eq!(blocks, 2);
 }

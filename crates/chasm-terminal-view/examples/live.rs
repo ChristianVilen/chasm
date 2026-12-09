@@ -153,6 +153,11 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             bind_keys(cx);
+            cx.bind_keys([gpui::KeyBinding::new(
+                "cmd-f",
+                chasm_terminal_view::Find,
+                Some(chasm_terminal_view::KEY_CONTEXT),
+            )]);
             let width = 760. * terminals.len() as f32;
             let bounds = Bounds::centered(None, size(px(width), px(470.)), cx);
             let options = WindowOptions {

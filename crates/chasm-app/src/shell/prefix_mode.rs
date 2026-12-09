@@ -87,6 +87,7 @@ impl Shell {
         let keymap = self.keymap.clone();
         let popups = self.interaction.popups.clone();
         let here = self.prefix_here(cx);
+        let keys = self.prefix.viewing_keys();
         let cancel = cx.listener(|this, _: &MouseDownEvent, window, cx| {
             this.cancel_prefix(window, cx);
         });
@@ -113,12 +114,17 @@ impl Shell {
                 }
             }
             let inner = width - style::r(32.).to_pixels(rem);
-            let mut card = prefix::card(&keymap, &popups, &here, prefix::card_columns(inner, rem))
-                .w(width)
-                .max_h((bottom - gap - top).max(px(0.)))
-                .occlude()
-                .capture_any_mouse_down(cancel)
-                .into_any_element();
+            let columns = prefix::card_columns(inner, rem);
+            let mut card = if keys {
+                prefix::keys_card(&keymap, &popups, &here, columns)
+            } else {
+                prefix::card(&keymap, &popups, &here, columns)
+            }
+            .w(width)
+            .max_h((bottom - gap - top).max(px(0.)))
+            .occlude()
+            .capture_any_mouse_down(cancel)
+            .into_any_element();
             let space = gpui::size(width.into(), gpui::AvailableSpace::MinContent);
             card.prepaint_as_root(gpui::point(left, top), space, window, cx);
             card
@@ -128,6 +134,21 @@ impl Shell {
                 .absolute()
                 .size_0(),
         )
+    }
+
+    /// Opens the list of every key, or closes it: it takes the keyboard
+    /// as the armed prefix does, until Esc, its own key or a click.
+    pub(super) fn toggle_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prefix.viewing_keys() {
+            return self.cancel_prefix(window, cx);
+        }
+        if self.prefix_blocked() {
+            return;
+        }
+        self.prefix.open_keys(window.focused(cx));
+        self.armed_over = self.selected();
+        window.focus(&self.prefix.focus, cx);
+        cx.notify();
     }
 
     /// Disarms the prefix, giving focus back to where it was armed.
@@ -163,6 +184,16 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        // The list of every key takes no key but the ones that close it.
+        if self.prefix.viewing_keys() {
+            let key = &event.keystroke;
+            let closes = key.key == "escape"
+                || self.keymap.direct_command(key) == Some(prefix::Cmd::ShowKeys);
+            if closes && !event.is_held {
+                self.cancel_prefix(window, cx);
+            }
+            return;
+        }
         let leader = self.prefix.leader().cloned();
         if let Some(leader) = leader.as_ref().filter(|l| l.sticky) {
             return self.sticky_key(leader, event, window, cx);
@@ -285,7 +316,8 @@ impl Shell {
     /// Sends the prefix key itself to what has focus: the terminal's
     /// program, or the editor, where ⌃F moves forward a character.
     pub(super) fn send_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(keystroke) = Keystroke::parse_with_os(&self.keymap.prefix_key, OperatingSystem::Mac)
+        let Some(Ok(keystroke)) = (self.keymap.prefix_key.as_deref())
+            .map(|key| Keystroke::parse_with_os(key, OperatingSystem::Mac))
         else {
             return;
         };

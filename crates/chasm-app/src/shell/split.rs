@@ -1410,9 +1410,10 @@ fn ended_line(reason: &str, next: &str) -> Div {
 pub(super) fn pane_button(
     id: SharedString,
     glyph: Icon,
-    label: &'static str,
+    label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     // An icon is painted in its own colour, so it follows the button's
     // hover through the group.
     let glyph = icon(glyph, style::icon::I14).text_color(if enabled {
@@ -1432,7 +1433,7 @@ pub(super) fn pane_button(
         .when(enabled, |b| {
             b.cursor_pointer().hover(|s| s.bg(style::hover()))
         })
-        .tooltip_beside(move |_, cx| tip(label, cx))
+        .tooltip_beside(move |_, cx| tip(label.clone(), cx))
         .child(glyph.when(enabled, |g| {
             g.group_hover(id, |s| s.text_color(style::text()))
         }))

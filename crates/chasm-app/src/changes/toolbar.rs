@@ -91,7 +91,7 @@ impl ChangesView {
         let close = icon_button(
             "changes-close",
             crate::icons::Icon::X,
-            "Close (⌃F d)".into(),
+            crate::keymap::with_shortcut("Close", crate::prefix::Cmd::ToggleChanges, cx).into(),
         )
         .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Close)));
         div()

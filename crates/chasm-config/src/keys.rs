@@ -3,14 +3,22 @@
 //!
 //! ```yaml
 //! keys:
-//!   prefix_key: ctrl-f
+//!   prefix_key: ctrl-f # a key, or none: no prefix at all
 //!   prefix:            # after the prefix, as tmux's `bind`
 //!     f: popup files
 //!     g d: popup dirs  # a sequence: g, then d
 //!     x: none
 //!   direct:            # without it, as `bind -n`
 //!     cmd-shift-e: popup workmux
+//!   composer:          # in the composer's text field
+//!     enter: none      # ↩ types a newline
+//!     cmd-enter: send
 //! ```
+//!
+//! The built-in tables hold both the prefix keys and the ⌘ keys, which work
+//! side by side; `prefix_key: none` leaves only the ⌘ ones. Keys that
+//! operate the focused text field, list or dialog are fixed: see
+//! `docs/keys.md`.
 //!
 //! A key after the prefix may be a sequence of two, written with a space:
 //! `a c` is `a`, then `c`. The first key then waits for the second, and a
@@ -19,9 +27,9 @@
 //! it starts, and binding a sequence replaces a built-in key it starts
 //! with, so `a: none` unbinds every `a …` and `c x: …` takes `c`.
 //!
-//! The built-in bindings ([`DEFAULT_PREFIX`], [`DEFAULT_DIRECT`], and the
-//! prefix key pressed again to send it on) are the base the file's entries
-//! merge over.
+//! The built-in bindings ([`DEFAULT_PREFIX`], [`DEFAULT_DIRECT`],
+//! [`DEFAULT_COMPOSER`], and the prefix key pressed again to send it on)
+//! are the base the file's entries merge over.
 
 use std::collections::BTreeMap;
 
@@ -42,17 +50,23 @@ pub enum KeyBinding {
 /// bindings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Keys {
-    /// `keys.prefix_key`: the key that arms the prefix. Default `ctrl-f`.
-    pub prefix_key: String,
+    /// `keys.prefix_key`: the key that arms the prefix, `ctrl-f` by
+    /// default; `None` when the file says `none`: nothing arms it.
+    pub prefix_key: Option<String>,
     /// `keys.prefix.<key>`: a key, or a sequence of two such as `a c`.
     pub prefix: BTreeMap<String, KeyBinding>,
     /// `keys.direct.<key>`.
     pub direct: BTreeMap<String, KeyBinding>,
+    /// `keys.composer.<key>`: a command of [`COMPOSER_COMMAND_NAMES`], or
+    /// `none`, which gives the key back to the text field.
+    pub composer: BTreeMap<String, KeyBinding>,
     /// The line of each `prefix` entry in the file, by the key's, or the
     /// sequence's, [`canonical`] spelling.
     pub prefix_lines: BTreeMap<String, u32>,
     /// The line of each `direct` entry in the file, by canonical key.
     pub direct_lines: BTreeMap<String, u32>,
+    /// The line of each `composer` entry in the file, by canonical key.
+    pub composer_lines: BTreeMap<String, u32>,
 }
 
 pub const DEFAULT_PREFIX_KEY: &str = "ctrl-f";
@@ -60,11 +74,13 @@ pub const DEFAULT_PREFIX_KEY: &str = "ctrl-f";
 impl Default for Keys {
     fn default() -> Self {
         Self {
-            prefix_key: DEFAULT_PREFIX_KEY.to_owned(),
+            prefix_key: Some(DEFAULT_PREFIX_KEY.to_owned()),
             prefix: BTreeMap::new(),
             direct: BTreeMap::new(),
+            composer: BTreeMap::new(),
             prefix_lines: BTreeMap::new(),
             direct_lines: BTreeMap::new(),
+            composer_lines: BTreeMap::new(),
         }
     }
 }
@@ -82,11 +98,21 @@ impl Keys {
     }
 
     /// The built-in keys after the prefix: [`DEFAULT_PREFIX`], then the
-    /// prefix key itself, which sends it on.
+    /// prefix key itself, which sends it on. None while there is no prefix.
     pub fn default_prefix(&self) -> Vec<(String, &'static str)> {
+        let Some(prefix_key) = &self.prefix_key else {
+            return Vec::new();
+        };
         (DEFAULT_PREFIX.iter())
             .map(|(key, name)| ((*key).to_owned(), *name))
-            .chain([(self.prefix_key.clone(), "send-prefix")])
+            .chain([(prefix_key.clone(), "send-prefix")])
+            .collect()
+    }
+
+    /// The built-in keys of the composer's text field.
+    pub fn default_composer(&self) -> Vec<(String, &'static str)> {
+        (DEFAULT_COMPOSER.iter())
+            .map(|(key, name)| ((*key).to_owned(), *name))
             .collect()
     }
 
@@ -98,9 +124,18 @@ impl Keys {
     }
 
     /// Every key bound after the prefix: the built-ins with the file's
-    /// entries over them, unbound ones left out.
+    /// entries over them, unbound ones left out. None while there is no
+    /// prefix, though the file's entries are kept for when there is one.
     pub fn prefix_bindings(&self) -> Vec<(String, KeyBinding)> {
+        if self.prefix_key.is_none() {
+            return Vec::new();
+        }
         overlay(self.default_prefix(), &self.prefix)
+    }
+
+    /// Every key bound in the composer's text field.
+    pub fn composer_bindings(&self) -> Vec<(String, KeyBinding)> {
+        overlay(self.default_composer(), &self.composer)
     }
 
     /// Every key bound without the prefix.
@@ -225,6 +260,26 @@ pub const COMMAND_NAMES: &[&str] = &[
     "open-config",
     "command-palette",
     "switch-profile",
+    "find",
+    "find-next",
+    "find-prev",
+    "text-larger",
+    "text-smaller",
+    "text-reset",
+    "show-keys",
+];
+
+/// The commands a key of `keys.composer` can name.
+pub const COMPOSER_COMMAND_NAMES: &[&str] =
+    &["send", "steer", "stash-draft", "stop", "cycle-agent"];
+
+/// The composer's keys: what each does in its text field.
+pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
+    ("enter", "send"),
+    ("cmd-enter", "steer"),
+    ("cmd-s", "stash-draft"),
+    ("escape", "stop"),
+    ("shift-tab", "cycle-agent"),
 ];
 
 /// The keys the armed prefix takes by default, and what each runs. A
@@ -303,12 +358,17 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     (":", "command-palette"),
 ];
 
-/// The keys that run a command without the prefix. Most have ⌘, which a
-/// terminal never takes; ⌃T and ⌃N don't reach the app from a terminal,
-/// nor do ⌥ with a digit.
+/// The keys that run a command without the prefix. Every key has ⌘, which a
+/// terminal never takes, except ⌃T and ⌃N, which don't reach the app from a
+/// terminal. They avoid the combinations macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H,
+/// ⌘M, ⌘Q, ⌥⌘D, ⌃⌘D, ⇧⌘/ and the screenshot keys) and the ⌃⌥ ones window
+/// managers take. Commands left out are bound by the user or run from the
+/// palette.
 pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-d", "split-right"),
     ("shift-cmd-d", "split-down"),
+    ("cmd-\\", "split-agent-right"),
+    ("shift-cmd-\\", "split-agent-down"),
     ("ctrl-cmd-h", "focus-left"),
     ("ctrl-cmd-j", "focus-down"),
     ("ctrl-cmd-k", "focus-up"),
@@ -321,40 +381,69 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("alt-cmd-down", "focus-down"),
     ("alt-cmd-up", "focus-up"),
     ("alt-cmd-right", "focus-right"),
+    ("alt-shift-cmd-left", "swap-left"),
+    ("alt-shift-cmd-down", "swap-down"),
+    ("alt-shift-cmd-up", "swap-up"),
+    ("alt-shift-cmd-right", "swap-right"),
+    ("ctrl-shift-cmd-left", "resize-left"),
+    ("ctrl-shift-cmd-down", "resize-down"),
+    ("ctrl-shift-cmd-up", "resize-up"),
+    ("ctrl-shift-cmd-right", "resize-right"),
     ("cmd-]", "next-pane"),
     ("cmd-[", "prev-pane"),
     ("ctrl-cmd-z", "toggle-zoom"),
     ("shift-cmd-enter", "toggle-zoom"),
     ("ctrl-cmd-n", "next-tab"),
     ("ctrl-cmd-p", "prev-tab"),
+    ("shift-cmd-]", "next-tab"),
+    ("shift-cmd-[", "prev-tab"),
     ("cmd-t", "new-agent-tab"),
+    ("shift-cmd-t", "new-shell-tab"),
+    ("cmd-i", "new-agent-in"),
+    ("shift-cmd-i", "new-shell-in"),
     ("ctrl-t", "new-agent-tab"),
     ("ctrl-n", "new-worktree"),
     ("cmd-w", "close-pane"),
+    ("shift-cmd-w", "close-tab"),
+    ("shift-cmd-r", "rename-tab"),
+    ("cmd-p", "choose-window"),
+    ("cmd-j", "toggle-popup"),
+    ("cmd-b", "toggle-changes"),
+    ("shift-cmd-a", "next-attention"),
+    ("alt-cmd-p", "switch-profile"),
+    ("cmd-,", "open-config"),
+    ("cmd-/", "show-keys"),
     ("cmd-k", "search"),
     ("cmd-o", "open-in-editor"),
     ("cmd-n", "new-worktree"),
     ("shift-cmd-p", "command-palette"),
     ("alt-cmd-j", "next-line"),
     ("alt-cmd-k", "prev-line"),
-    ("cmd-1", "line-1"),
-    ("cmd-2", "line-2"),
-    ("cmd-3", "line-3"),
-    ("cmd-4", "line-4"),
-    ("cmd-5", "line-5"),
-    ("cmd-6", "line-6"),
-    ("cmd-7", "line-7"),
-    ("cmd-8", "line-8"),
-    ("cmd-9", "line-9"),
-    ("alt-1", "line-1"),
-    ("alt-2", "line-2"),
-    ("alt-3", "line-3"),
-    ("alt-4", "line-4"),
-    ("alt-5", "line-5"),
-    ("alt-6", "line-6"),
-    ("alt-7", "line-7"),
-    ("alt-8", "line-8"),
-    ("alt-9", "line-9"),
+    ("cmd-f", "find"),
+    ("cmd-g", "find-next"),
+    ("shift-cmd-g", "find-prev"),
+    ("cmd-=", "text-larger"),
+    ("cmd-+", "text-larger"),
+    ("cmd--", "text-smaller"),
+    ("cmd-0", "text-reset"),
+    ("cmd-1", "tab-1"),
+    ("cmd-2", "tab-2"),
+    ("cmd-3", "tab-3"),
+    ("cmd-4", "tab-4"),
+    ("cmd-5", "tab-5"),
+    ("cmd-6", "tab-6"),
+    ("cmd-7", "tab-7"),
+    ("cmd-8", "tab-8"),
+    ("cmd-9", "tab-9"),
+    ("alt-cmd-1", "line-1"),
+    ("alt-cmd-2", "line-2"),
+    ("alt-cmd-3", "line-3"),
+    ("alt-cmd-4", "line-4"),
+    ("alt-cmd-5", "line-5"),
+    ("alt-cmd-6", "line-6"),
+    ("alt-cmd-7", "line-7"),
+    ("alt-cmd-8", "line-8"),
+    ("alt-cmd-9", "line-9"),
 ];
 
 /// Keys a terminal or the composer takes for itself; a direct binding
@@ -485,6 +574,40 @@ pub fn check_prefix_key(key: &str) -> Result<(), String> {
         return Err(format!("{key:?} can't be the prefix: the app needs it"));
     }
     Ok(())
+}
+
+/// Whether `key` is fit to be a key of `keys.composer`: not one the
+/// terminal and the composer share, and not a key that types, which could
+/// never be typed again.
+pub fn check_composer_key(key: &str) -> Result<(), String> {
+    let c = parse_key(key)?;
+    if PANE_KEYS.contains(&canonical(key).as_str()) {
+        return Err(format!("{key:?} can't be rebound: the text field needs it"));
+    }
+    let types = !(c.ctrl || c.alt || c.cmd || c.fn_)
+        && (c.key.chars().count() == 1 || c.key == "space" || c.key == "backspace");
+    if types {
+        return Err(format!(
+            "{key:?} types in the text field; use one with ctrl, alt or cmd"
+        ));
+    }
+    Ok(())
+}
+
+/// What a composer binding's text says: `none`, or a command of
+/// [`COMPOSER_COMMAND_NAMES`].
+pub fn parse_composer_binding(text: &str) -> Result<KeyBinding, String> {
+    let text = text.trim();
+    if text == "none" {
+        return Ok(KeyBinding::None);
+    }
+    if COMPOSER_COMMAND_NAMES.contains(&text) {
+        return Ok(KeyBinding::Command(text.to_owned()));
+    }
+    Err(format!(
+        "expected {} or `none`, not {text:?}",
+        COMPOSER_COMMAND_NAMES.join(", ")
+    ))
 }
 
 /// What a binding's text says: `none`, `popup <name> [args…]`, or a
@@ -671,7 +794,7 @@ mod tests {
             )
         );
         assert_eq!(nearest_command("split-rite"), Some("split-right"));
-        assert_eq!(nearest_command("sing"), None);
+        assert_eq!(nearest_command("bogus"), None);
         assert_eq!(edit_distance("kitten", "sitting"), 3);
         assert_eq!(edit_distance("", "abc"), 3);
     }
@@ -725,7 +848,7 @@ mod tests {
                 .contains(&("ctrl-f".into(), send.clone()))
         );
         let keys = Keys {
-            prefix_key: "ctrl-space".into(),
+            prefix_key: Some("ctrl-space".into()),
             ..Keys::default()
         };
         let bound = keys.prefix_bindings();

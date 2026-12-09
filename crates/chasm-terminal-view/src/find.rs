@@ -1,4 +1,4 @@
-//! The find bar: ⌘F in a terminal searches its scrollback and screen.
+//! The find bar: [`Find`] in a terminal searches its scrollback and screen.
 //!
 //! The shim searches, as only it has every line ([`Viewer::find`]); the bar
 //! asks again as the query changes and holds the matches of the latest
@@ -21,7 +21,6 @@ use gpui::{
     Window, actions, div, prelude::FluentBuilder,
 };
 
-use crate::keyboard::KEY_CONTEXT;
 use crate::pane::TerminalPane;
 use crate::view::Hits;
 
@@ -46,17 +45,15 @@ actions!(
 /// The find bar's key context.
 pub const FIND_CONTEXT: &str = "TerminalFind";
 
-/// After the editor's bindings, so these win in the query field.
+/// After the editor's bindings, so these win in the query field. Opening
+/// the bar and stepping through matches from outside it is left to the
+/// embedder to bind: [`Find`], [`FindOlder`] and [`FindNewer`].
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-f", Find, Some(KEY_CONTEXT))]);
     let field = format!("{FIND_CONTEXT} > Editor");
     for ctx in [Some(FIND_CONTEXT), Some(field.as_str())] {
         cx.bind_keys([
-            KeyBinding::new("cmd-f", Find, ctx),
             KeyBinding::new("enter", FindOlder, ctx),
             KeyBinding::new("shift-enter", FindNewer, ctx),
-            KeyBinding::new("cmd-g", FindOlder, ctx),
-            KeyBinding::new("cmd-shift-g", FindNewer, ctx),
             KeyBinding::new("escape", CloseFind, ctx),
             KeyBinding::new("alt-cmd-r", ToggleRegex, ctx),
             KeyBinding::new("alt-cmd-c", ToggleCase, ctx),

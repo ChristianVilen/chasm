@@ -109,12 +109,42 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::ShowProcesses
         | Cmd::OpenPort
         | Cmd::StopProcess
+        | Cmd::Find
+        | Cmd::FindNext
+        | Cmd::FindPrev
+        | Cmd::TextLarger
+        | Cmd::TextSmaller
+        | Cmd::TextReset
+        | Cmd::ShowKeys
         | Cmd::NextAttention => OverHistory::Runs,
         _ => OverHistory::Waits,
     }
 }
 
+/// What a find command asks of the focused pane's find bar.
+#[derive(Clone, Copy)]
+enum Find {
+    Open,
+    Next,
+    Previous,
+}
+
 impl Shell {
+    /// Asks the chat or the terminal that has focus to find, as its own
+    /// find bar's keys do: the action goes to whichever handles it.
+    fn dispatch_find(&mut self, find: Find, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::chat::find as chat;
+        use chasm_terminal_view as terminal;
+        let (in_chat, in_terminal): (Box<dyn gpui::Action>, Box<dyn gpui::Action>) = match find {
+            Find::Open => (Box::new(chat::FindInChat), Box::new(terminal::Find)),
+            Find::Next => (Box::new(chat::FindNext), Box::new(terminal::FindOlder)),
+            Find::Previous => (Box::new(chat::FindPrevious), Box::new(terminal::FindNewer)),
+        };
+        // An action no focused element handles does nothing.
+        window.dispatch_action(in_chat, cx);
+        window.dispatch_action(in_terminal, cx);
+    }
+
     /// Runs `cmd`. While the popup is up only its own commands run; while
     /// a sheet, a chooser or a rename has the keys, none do.
     pub(super) fn run(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
@@ -138,6 +168,15 @@ impl Shell {
             {
                 return self.close_changes(cx);
             }
+            // The text size is the window's, wherever the keys are.
+            Cmd::TextLarger => return self.step_text_size(Some(true), cx),
+            Cmd::TextSmaller => return self.step_text_size(Some(false), cx),
+            Cmd::TextReset => return self.step_text_size(None, cx),
+            // Find acts on what has focus: the chat or the terminal.
+            Cmd::Find => return self.dispatch_find(Find::Open, window, cx),
+            Cmd::FindNext => return self.dispatch_find(Find::Next, window, cx),
+            Cmd::FindPrev => return self.dispatch_find(Find::Previous, window, cx),
+            Cmd::ShowKeys => return self.toggle_keys(window, cx),
             _ => {}
         }
         if self.keys_taken() {

@@ -148,6 +148,22 @@ pub enum Cmd {
     CommandPalette,
     /// Opens the profile switcher.
     SwitchProfile,
+    /// Opens the find bar of the focused chat or terminal, or selects its
+    /// query.
+    Find,
+    /// The next match of the focused pane's find: down a chat, to the
+    /// older match in a terminal.
+    FindNext,
+    /// The previous match of the focused pane's find.
+    FindPrev,
+    /// A step up in the text size.
+    TextLarger,
+    /// A step down in the text size.
+    TextSmaller,
+    /// The text size back to the default.
+    TextReset,
+    /// Opens the list of every key, without the prefix.
+    ShowKeys,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     /// A key kept for a later feature: it only says so.
@@ -307,6 +323,124 @@ const GROUPS: &[(&str, &[Row])] = &[
     ),
 ];
 
+/// The card of every key's groups for the keys that run without the
+/// prefix, which `show-keys` lists. `labels` are how the built-in keys
+/// show, compactly; they stand for every built-in key of the commands.
+const DIRECT_GROUPS: &[(&str, &[Row])] = &[
+    (
+        "Panes",
+        &[
+            row(
+                &["split-right", "split-down"],
+                &["⌘D", "⇧⌘D"],
+                "split right / down",
+            ),
+            row(
+                &["split-agent-right", "split-agent-down"],
+                &["⌘\\", "⇧⌘\\"],
+                "agent split right / down",
+            ),
+            row(
+                &["focus-left", "focus-down", "focus-up", "focus-right"],
+                &["⌃⌘←↓↑→", "⌥⌘←↓↑→", "⌃⌘HJKL"],
+                "focus pane",
+            )
+            .needs(Needs::Panes),
+            row(
+                &["next-pane", "prev-pane"],
+                &["⌘]", "⌘["],
+                "next / previous pane",
+            )
+            .needs(Needs::Panes),
+            row(
+                &["swap-left", "swap-down", "swap-up", "swap-right"],
+                &["⌥⇧⌘←↓↑→"],
+                "move pane",
+            )
+            .needs(Needs::Panes),
+            row(
+                &["resize-left", "resize-down", "resize-up", "resize-right"],
+                &["⌃⇧⌘←↓↑→"],
+                "resize",
+            )
+            .needs(Needs::Panes),
+            row(&["toggle-zoom"], &["⌃⌘Z", "⇧⌘↩"], "zoom").needs(Needs::Panes),
+            row(&["close-pane"], &["⌘W"], "close pane")
+                .needs(Needs::Closes)
+                .closing(),
+        ],
+    ),
+    (
+        "Windows",
+        &[
+            row(&["new-agent-tab"], &["⌘T", "⌃T"], "agent window"),
+            row(&["new-shell-tab"], &["⇧⌘T"], "shell window"),
+            row(&["new-agent-in"], &["⌘I"], "agent in…"),
+            row(&["new-shell-in"], &["⇧⌘I"], "shell in…"),
+            row(
+                &["next-tab", "prev-tab"],
+                &["⇧⌘]", "⇧⌘[", "⌃⌘N", "⌃⌘P"],
+                "next / previous window",
+            )
+            .needs(Needs::Windows),
+            row(
+                &[
+                    "tab-1", "tab-2", "tab-3", "tab-4", "tab-5", "tab-6", "tab-7", "tab-8", "tab-9",
+                ],
+                &["⌘1–9"],
+                "window by number",
+            )
+            .needs(Needs::Windows),
+            row(&["choose-window"], &["⌘P"], "choose a window…"),
+            row(&["rename-tab"], &["⇧⌘R"], "rename window"),
+            row(&["close-tab"], &["⇧⌘W"], "close window").closing(),
+        ],
+    ),
+    (
+        "Project",
+        &[
+            row(&["new-worktree"], &["⌘N", "⌃N"], "new worktree"),
+            row(
+                &[
+                    "line-1", "line-2", "line-3", "line-4", "line-5", "line-6", "line-7", "line-8",
+                    "line-9",
+                ],
+                &["⌥⌘1–9"],
+                "sidebar line by number",
+            ),
+            row(
+                &["next-line", "prev-line"],
+                &["⌥⌘J", "⌥⌘K"],
+                "next / previous sidebar line",
+            ),
+            row(&["next-attention"], &["⇧⌘A"], "next agent that needs you"),
+            row(&["toggle-changes"], &["⌘B"], "show changes"),
+            row(&["toggle-popup"], &["⌘J"], "popup shell"),
+            row(&["open-in-editor"], &["⌘O"], "open in editor"),
+            row(&["switch-profile"], &["⌥⌘P"], "switch profile"),
+        ],
+    ),
+    (
+        "App",
+        &[
+            row(&["command-palette"], &["⇧⌘P"], "commands"),
+            row(&["search"], &["⌘K"], "search past sessions"),
+            row(
+                &["find", "find-next", "find-prev"],
+                &["⌘F", "⌘G", "⇧⌘G"],
+                "find",
+            ),
+            row(
+                &["text-larger", "text-smaller", "text-reset"],
+                &["⌘+", "⌘-", "⌘0"],
+                "text size",
+            ),
+            row(&["show-keys"], &["⌘/"], "all keys"),
+            row(&["open-config"], &["⌘,"], "open config file"),
+        ],
+    ),
+];
+
 /// What the strip says of the keys after a sequence's first, by the
 /// commands they run; `labels` are how the built-in ones show, grouped.
 /// A key after it that runs none of these shows its command's name.
@@ -356,6 +490,10 @@ fn shown(commands: &[&str], labels: &[&str], keymap: &Keymap) -> Vec<SharedStrin
 /// `labels` while `bound` are the keys of `defaults`, else `bound` as
 /// keycaps, in order.
 fn shown_keys(bound: &[&str], defaults: &[&str], labels: &[&str]) -> Vec<SharedString> {
+    // Nothing bound, as when there is no prefix, shows nothing.
+    if bound.is_empty() {
+        return Vec::new();
+    }
     let same = |a: &[&str], b: &[&str]| {
         let set = |keys: &[&str]| -> std::collections::BTreeSet<String> {
             keys.iter().map(|k| chasm_config::canonical(k)).collect()
@@ -376,6 +514,46 @@ fn shown_keys(bound: &[&str], defaults: &[&str], labels: &[&str]) -> Vec<SharedS
         }
     }
     seen
+}
+
+/// The keys without the prefix that run `commands`, as [`shown`] has them.
+fn shown_direct(commands: &[&str], labels: &[&str], keymap: &Keymap) -> Vec<SharedString> {
+    let cmds: Vec<Cmd> = commands
+        .iter()
+        .filter_map(|name| Cmd::from_name(name))
+        .collect();
+    let bound: Vec<&str> = (keymap.direct_keys())
+        .filter(|(_, cmd)| cmds.contains(cmd))
+        .map(|(key, _)| key)
+        .collect();
+    let defaults: Vec<&str> = (keymap.default_direct().iter())
+        .filter(|(_, name)| commands.contains(name))
+        .map(|(key, _)| key.as_str())
+        .collect();
+    shown_keys(&bound, &defaults, labels)
+}
+
+/// The groups of the keys without the prefix as the keymap has them, the
+/// rows left without keys dropped.
+fn direct_groups(keymap: &Keymap, here: &Here) -> Vec<(&'static str, Vec<Line>)> {
+    let mut out: Vec<(&'static str, Vec<Line>)> = DIRECT_GROUPS
+        .iter()
+        .map(|(name, rows)| {
+            let lines = rows.iter().filter_map(|r| {
+                let keys = shown_direct(r.commands, r.labels, keymap);
+                (!keys.is_empty()).then(|| Line {
+                    keys,
+                    text: r.text.into(),
+                    args: None,
+                    dim: !here.has(r.needs),
+                    closes: r.closes,
+                })
+            });
+            (*name, lines.collect())
+        })
+        .collect();
+    out.retain(|(_, lines)| !lines.is_empty());
+    out
 }
 
 /// Where the keyboard is when the card opens, which its heading names and
@@ -402,11 +580,12 @@ impl Here {
         }
     }
 
-    /// The card's heading: "⌃F in zsh · 2 panes · window 1 of 4".
-    fn heading(&self, prefix: &str) -> String {
+    /// The card's heading: "⌃F in zsh · 2 panes · window 1 of 4", or
+    /// "Keys in zsh" for the list of every key, which `lead` is "Keys" for.
+    fn heading(&self, lead: &str) -> String {
         let mut text = match &self.title {
-            Some(title) => format!("{prefix} in {title}"),
-            None => prefix.to_owned(),
+            Some(title) => format!("{lead} in {title}"),
+            None => lead.to_owned(),
         };
         if self.panes > 1 {
             text.push_str(&format!(" · {} panes", self.panes));
@@ -465,7 +644,7 @@ fn groups(
 /// name.
 fn popup_lines(keymap: &Keymap, popups: &BTreeMap<String, chasm_config::Popup>) -> Vec<Line> {
     let mut calls: BTreeMap<(&str, &str), Vec<SharedString>> = BTreeMap::new();
-    for (key, cmd) in keymap.prefix_keys() {
+    for (key, cmd) in keymap.prefix_keys().chain(keymap.direct_keys()) {
         let Some(call) = keymap.call(cmd) else {
             continue;
         };
@@ -539,6 +718,9 @@ pub struct Prefix {
     armed: Option<Option<FocusHandle>>,
     /// Whether the armed prefix shows its card, as `?` asks.
     card: bool,
+    /// Whether it isn't the prefix at all but the list of every key, which
+    /// `show-keys` opens and which keeps the keyboard until it is closed.
+    keys: bool,
     /// The first key of a sequence, pressed: the prefix waits for the key
     /// after it.
     leader: Option<Leader>,
@@ -585,6 +767,7 @@ impl Prefix {
             focus,
             armed: None,
             card: false,
+            keys: false,
             leader: None,
             held: None,
         }
@@ -599,7 +782,21 @@ impl Prefix {
         let origin = origin.filter(|o| *o != self.focus);
         self.armed = Some(origin);
         self.card = false;
+        self.keys = false;
         self.leader = None;
+    }
+
+    /// Shows the list of every key, which takes the keyboard as the armed
+    /// prefix does.
+    pub fn open_keys(&mut self, origin: Option<FocusHandle>) {
+        self.arm(origin);
+        self.card = true;
+        self.keys = true;
+    }
+
+    /// Whether the list of every key is open.
+    pub fn viewing_keys(&self) -> bool {
+        self.keys && self.is_armed()
     }
 
     /// Waits for the key after `leader`, the card closed.
@@ -636,6 +833,7 @@ impl Prefix {
     /// Disarms it, giving back what had focus before, if it was armed.
     pub fn disarm(&mut self) -> Option<Option<FocusHandle>> {
         self.card = false;
+        self.keys = false;
         self.leader = None;
         self.armed.take()
     }
@@ -903,7 +1101,43 @@ pub fn card(
     here: &Here,
     n: usize,
 ) -> Div {
-    let groups = groups(keymap, popups, here);
+    let groups = (groups(keymap, popups, here).into_iter())
+        .map(|(name, lines)| (name.to_owned(), lines))
+        .collect();
+    card_of(
+        here.heading(&crate::keymap::prefix_label(keymap)),
+        groups,
+        n,
+    )
+}
+
+/// The card `show-keys` opens: the keys that run without the prefix,
+/// grouped, then the prefix's, when there is one, each group named after
+/// it.
+pub fn keys_card(
+    keymap: &Keymap,
+    popups: &BTreeMap<String, chasm_config::Popup>,
+    here: &Here,
+    n: usize,
+) -> Div {
+    let prefix = crate::keymap::prefix_label(keymap);
+    let mut all: Vec<(String, Vec<Line>)> = (direct_groups(keymap, here).into_iter())
+        .map(|(name, lines)| (name.to_owned(), lines))
+        .collect();
+    all.extend(
+        (groups(keymap, popups, here).into_iter()).map(|(name, lines)| {
+            let shown = if name == "Popups" || prefix.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{prefix} · {name}")
+            };
+            (shown, lines)
+        }),
+    );
+    card_of(here.heading("Keys"), all, n)
+}
+
+fn card_of(heading: String, groups: Vec<(String, Vec<Line>)>, n: usize) -> Div {
     let heights: Vec<usize> = groups.iter().map(|(_, lines)| lines.len() + 1).collect();
     let mut groups = groups.into_iter();
     let cols = columns(&heights, n).into_iter().map(|range| {
@@ -911,10 +1145,9 @@ pub fn card(
             groups
                 .by_ref()
                 .take(range.len())
-                .map(|(name, lines)| group(name, lines)),
+                .map(|(name, lines)| group(&name, lines)),
         )
     });
-    let heading = here.heading(&crate::keymap::prefix_label(keymap));
     div()
         .flex()
         .flex_col()
@@ -1120,6 +1353,91 @@ mod tests {
         assert!(line(&groups, "close pane").closes);
         assert!(line(&groups, "close window").closes);
         assert!(!line(&groups, "zoom").closes);
+    }
+
+    #[test]
+    fn the_keys_card_lists_the_cmd_keys_then_the_prefix_s() {
+        let (keymap, popups) = configured("");
+        let names = |keymap: &Keymap| -> Vec<String> {
+            let direct = direct_groups(keymap, &SPLIT);
+            direct.iter().map(|(name, _)| (*name).to_owned()).collect()
+        };
+        assert_eq!(names(&keymap), ["Panes", "Windows", "Project", "App"]);
+        let direct = direct_groups(&keymap, &SPLIT);
+        assert_eq!(keys(line(&direct, "move pane")), ["⌥⇧⌘←↓↑→"]);
+        assert_eq!(keys(line(&direct, "resize")), ["⌃⇧⌘←↓↑→"]);
+        assert_eq!(keys(line(&direct, "window by number")), ["⌘1–9"]);
+        assert_eq!(keys(line(&direct, "all keys")), ["⌘/"]);
+        assert_eq!(keys(line(&direct, "find")), ["⌘F", "⌘G", "⇧⌘G"]);
+        // A key the file moved shows as bound.
+        let (moved, _) =
+            configured("keys:\n  direct:\n    cmd-b: none\n    cmd-e: toggle-changes\n");
+        let direct = direct_groups(&moved, &SPLIT);
+        assert_eq!(keys(line(&direct, "show changes")), ["⌘E"]);
+        // Every row names commands the keymap has.
+        for (_, rows) in DIRECT_GROUPS {
+            for row in *rows {
+                for name in row.commands {
+                    assert!(Cmd::from_name(name).is_some(), "{name}");
+                }
+            }
+        }
+        let _ = popups;
+    }
+
+    #[test]
+    fn a_popup_bound_without_the_prefix_is_on_the_card() {
+        let (keymap, popups) = configured(
+            "popups:\n  workmux: { command: w, title: workmux }\nkeys:\n  direct:\n    cmd-shift-e: popup workmux\n",
+        );
+        let groups = groups(&keymap, &popups, &SPLIT);
+        let (name, lines) = groups.last().unwrap();
+        assert_eq!(*name, "Popups");
+        assert!(
+            lines
+                .iter()
+                .any(|l| &*l.text == "workmux" && keys(l) == ["⇧⌘E"])
+        );
+        // With no prefix it is all the card has.
+        let (keymap, popups) = configured(
+            "popups:\n  workmux: { command: w, title: workmux }\nkeys:\n  prefix_key: none\n  direct:\n    cmd-shift-e: popup workmux\n",
+        );
+        let groups = groups_of(&keymap, &popups);
+        assert_eq!(groups, ["Popups"]);
+    }
+
+    fn groups_of(
+        keymap: &Keymap,
+        popups: &BTreeMap<String, chasm_config::Popup>,
+    ) -> Vec<&'static str> {
+        groups(keymap, popups, &SPLIT)
+            .iter()
+            .map(|(n, _)| *n)
+            .collect()
+    }
+
+    #[test]
+    fn the_keys_heading_has_no_prefix() {
+        let here = Here {
+            title: Some("zsh".into()),
+            ..SPLIT
+        };
+        assert_eq!(
+            here.heading("Keys"),
+            "Keys in zsh · 2 panes · window 1 of 3"
+        );
+        assert_eq!(Here::default().heading("Keys"), "Keys");
+    }
+
+    #[test]
+    fn the_keys_list_takes_the_keyboard_until_it_is_closed() {
+        let mut prefix = Prefix::new(gpui::TestAppContext::single().update(|cx| cx.focus_handle()));
+        prefix.open_keys(None);
+        assert!(prefix.viewing_keys() && prefix.card_open());
+        prefix.disarm();
+        assert!(!prefix.viewing_keys() && !prefix.is_armed());
+        prefix.arm(None);
+        assert!(!prefix.viewing_keys(), "an armed prefix is not the list");
     }
 
     #[test]

@@ -72,6 +72,8 @@ pub(super) struct SidebarInputs {
     pub peek_memory: Option<String>,
     /// The profile button, with two profiles or more.
     pub profile: Option<crate::switcher::ButtonState>,
+    /// The key that opens a project, which the empty sidebar names.
+    pub open_key: Option<String>,
 }
 
 /// What the sidebar shows of [`Actions`].
@@ -418,6 +420,7 @@ impl Shell {
             strays: self.strays.clone(),
             peek_memory,
             profile: self.profile_button(),
+            open_key: self.keymap.shortcut(crate::prefix::Cmd::NewShellIn),
         }
     }
 
@@ -604,6 +607,7 @@ impl Rows {
             chips: &inputs.chips,
             ports: &inputs.ports,
             strays: &inputs.strays,
+            open_key: inputs.open_key.as_deref(),
         };
         let focus = self.listing.borrow_dependent();
         sidebar::item(

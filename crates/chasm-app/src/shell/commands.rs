@@ -28,7 +28,16 @@ impl Shell {
         let why = |text: &str| Some(SharedString::from(text.to_owned()));
         match cmd {
             Cmd::Reserved(text) => return why(text),
-            Cmd::SendPrefix | Cmd::Popup(_) | Cmd::CommandPalette => return None,
+            Cmd::SendPrefix
+            | Cmd::Popup(_)
+            | Cmd::CommandPalette
+            | Cmd::Find
+            | Cmd::FindNext
+            | Cmd::FindPrev
+            | Cmd::TextLarger
+            | Cmd::TextSmaller
+            | Cmd::TextReset
+            | Cmd::ShowKeys => return None,
             Cmd::SwitchProfile => {
                 return (!self.all.multi()).then(|| "There is only one profile.".into());
             }

@@ -447,6 +447,43 @@ const SPECS: &[Spec] = &[
         Group::App,
         "settings keys keybindings rebind yaml preferences",
     ),
+    spec(
+        "show-keys",
+        "Show keys",
+        Group::App,
+        "shortcuts keybindings help cheatsheet card",
+    ),
+    spec(
+        "find",
+        "Find in chat or terminal",
+        Group::View,
+        "search text scrollback transcript",
+    ),
+    spec("find-next", "Find next", Group::View, "search match result"),
+    spec(
+        "find-prev",
+        "Find previous",
+        Group::View,
+        "search match result",
+    ),
+    spec(
+        "text-larger",
+        "Larger text",
+        Group::View,
+        "font size zoom bigger increase",
+    ),
+    spec(
+        "text-smaller",
+        "Smaller text",
+        Group::View,
+        "font size zoom decrease",
+    ),
+    spec(
+        "text-reset",
+        "Reset text size",
+        Group::View,
+        "font size zoom default",
+    ),
 ];
 
 /// What choosing a row runs.
@@ -1243,15 +1280,21 @@ impl Palette {
     }
 }
 
-/// What hovering a command's keys says: its name under `keys` in the
-/// config file `file`, every key that runs it, and the built-in keys the
+/// What hovering a command's keys says: its name under `keys` (`keys.direct`
+/// when `prefix` is empty) in the config file `file`, every key that runs it, and the built-in keys the
 /// file took from it, with the lines that did.
 fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
     let key = |key: &str, direct: bool| match direct {
         true => display_key(key),
         false => format!("{prefix} {}", display_key(key)),
     };
-    let mut lines = vec![format!("{} under keys in {file}", item.name)];
+    // Without a prefix every key is a direct one.
+    let table = if prefix.is_empty() {
+        "keys.direct"
+    } else {
+        "keys"
+    };
+    let mut lines = vec![format!("{} under {table} in {file}", item.name)];
     for bound in &item.keys {
         let shown = key(&bound.key, bound.direct);
         lines.push(match bound.line {
@@ -1587,7 +1630,7 @@ mod tests {
         assert_eq!(keys, [("cmd-d", true), ("v", false), ("%", false)]);
         let close = items.iter().find(|i| i.name == "prev-pane").unwrap();
         assert_eq!(close.keys.len(), 1);
-        let none = items.iter().find(|i| i.name == "open-config").unwrap();
+        let none = items.iter().find(|i| i.name == "rotate-panes").unwrap();
         assert!(none.keys.is_empty());
         // The palette's own keys are on no row, but run it.
         assert_eq!(Keymap::default().bound_to(Cmd::CommandPalette).len(), 2);
@@ -1596,8 +1639,9 @@ mod tests {
             .iter()
             .find(|i| i.name == "split-agent-right")
             .unwrap();
-        assert_eq!(agent.keys[0].key, "a v");
-        assert_eq!(display_key(&agent.keys[0].key), "a v");
+        let seq = agent.keys.iter().find(|k| k.key == "a v").unwrap();
+        assert_eq!(display_key(&seq.key), "a v");
+        assert_eq!(agent.keys[0].key, "cmd-\\");
     }
 
     #[test]
@@ -1618,7 +1662,8 @@ mod tests {
         let get = |name: &str| items.iter().find(|i| i.name == name).unwrap();
         let choose = get("choose-window");
         let keys: Vec<_> = choose.keys.iter().map(|k| (&*k.key, k.line)).collect();
-        assert_eq!(keys, [("y", Some(4))]);
+        // ⌘P is the built-in key; the file's `y` comes after it.
+        assert_eq!(keys, [("cmd-p", None), ("y", Some(4))]);
         // `w` was taken away and unbound.
         assert_eq!(
             choose.lost,
@@ -1649,8 +1694,9 @@ mod tests {
         assert_eq!(
             tip("choose-window"),
             format!(
-                "choose-window under keys in config.yaml\n^F {y}, set at config.yaml:4\n\
-                 ^F {w} unbound at config.yaml:5"
+                "choose-window under keys in config.yaml\n{}\n^F {y}, set at config.yaml:4\n\
+                 ^F {w} unbound at config.yaml:5",
+                display_key("cmd-p")
             )
         );
         assert!(

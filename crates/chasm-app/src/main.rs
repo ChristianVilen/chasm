@@ -80,24 +80,9 @@ fn run_shell() -> Result<()> {
         // The theme is dark only, so the title bar and native controls are
         // too.
         cx.set_window_appearance(Some(gpui::WindowAppearance::Dark));
-        chasm_ui::menu::init(cx);
-        chasm_ui::selectable::init(cx);
         chasm_markup_view::init(cx);
-        // App bindings after the editor's, so they win in its context.
-        chasm_editor::init(cx);
-        chat::composer::init(cx);
-        chat::find::init(cx);
-        chat::aside::init(cx);
-        chat::minimap::init(cx);
-        new_worktree::init(cx);
-        remove_worktree::init(cx);
-        cleanup::init(cx);
-        rewind::init(cx);
-        changes::init(cx);
-        chooser::init(cx);
-        history::init(cx);
-        history::delete::init(cx);
-        tabs::init(cx);
+        // Every key binding: the editor's first, so the app's win in its
+        // context.
         shell::init(cx);
         chat::attachments::init(paths.clone(), cx);
         sync::SyncHub::init(paths.clone(), cx);

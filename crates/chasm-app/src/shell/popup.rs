@@ -232,9 +232,12 @@ impl Shell {
             "Starting popup shell…"
         };
         let tip = if command.is_some() {
-            "Close"
+            "Close".to_owned()
         } else {
-            "Hide, the shell keeps running (⌃F p)"
+            match self.keymap.shortcut(prefix::Cmd::TogglePopup) {
+                Some(key) => format!("Hide, the shell keeps running ({key})"),
+                None => "Hide, the shell keeps running".to_owned(),
+            }
         };
         let hide = cx.listener(|this, _: &ClickEvent, _, cx| this.hide_popup(cx));
         let header = div()

@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::icons::{Icon, icon, status_icon};
+use crate::prefix::Cmd;
 use crate::sidebar::{self, Mark};
 use crate::style;
 use crate::style::Typed as _;
@@ -94,7 +95,7 @@ pub fn render(
         tabs = tabs.child(tab_element(tab, editor, props.can_act, &on_event));
     }
     strip = strip.child(tabs);
-    let plus = |id: &'static str, glyph: Icon, label: &'static str, event: TabEvent| {
+    let plus = |id: &'static str, glyph: Icon, label: &'static str, cmd: Cmd, event: TabEvent| {
         let on_event = on_event.clone();
         div()
             .id(id)
@@ -103,7 +104,7 @@ pub fn render(
             .flex()
             .items_center()
             .px(style::r(10.))
-            .tooltip_beside(move |_, cx| tip(label, cx))
+            .tooltip_beside(move |_, cx| tip(crate::keymap::with_shortcut(label, cmd, cx), cx))
             .when(props.can_act, |d| {
                 d.cursor_pointer()
                     .on_click(move |_: &ClickEvent, window, cx| on_event(event.clone(), window, cx))
@@ -120,7 +121,8 @@ pub fn render(
         .child(plus(
             "tab-new-shell",
             Icon::Plus,
-            "New window with a shell (⌃F c)",
+            "New window with a shell",
+            Cmd::NewShellTab,
             TabEvent::NewShell,
         ))
         // Room to drag the window by however many tabs there are.

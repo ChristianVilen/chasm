@@ -352,7 +352,7 @@ function paneAct(act, id) {
 function paneKey(e) {
   const L = curLayout(); if ($('pick').classList.contains('on')) return false;
   if (S.prefix) return prefixKey(e, L);
-  if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyF') { e.preventDefault(); setPrefix(true); return true; }
+  if (KEYS.prefixKey && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyF') { e.preventDefault(); setPrefix(true); return true; }
   if (!L) return false;
   // an open popup takes every key; the app's own shortcuts wait until it closes
   if (POP) { (POP.kind === 'pick' ? pickKey(e) : termKey(e, POP.t)); return true; }

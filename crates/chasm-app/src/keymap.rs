@@ -2,11 +2,9 @@
 //! file's `keys` over them, as the window uses them.
 //!
 //! The prefix's next key, or the key after a sequence's first, is looked
-//! up here ([`Keymap::step`]); the prefix key and the direct keys are
-//! bound in gpui ([`apply`]), which keeps what it bound so a changed
-//! config unbinds what it dropped.
-
-use std::collections::HashSet;
+//! up here ([`Keymap::step`]); the prefix key, the direct keys and the
+//! composer's are bound in gpui ([`apply`]), which rebuilds all of gpui's
+//! bindings, so a changed config leaves nothing of the old one.
 
 use std::rc::Rc;
 
@@ -99,12 +97,17 @@ pub enum Step {
 /// The keys of the window.
 #[derive(Clone, Debug)]
 pub struct Keymap {
-    /// The key that arms the prefix, as written.
-    pub prefix_key: String,
+    /// The key that arms the prefix, as written; `None` without a prefix.
+    pub prefix_key: Option<String>,
     prefix: Vec<Entry>,
     /// The built-in keys after the prefix, with their commands' names.
     defaults: Vec<(String, &'static str)>,
     direct: Vec<(String, Cmd, Option<u32>)>,
+    /// The built-in keys without the prefix, with their commands' names.
+    default_direct: Vec<(String, &'static str)>,
+    /// What each key of the composer's text field does: a command of
+    /// `keys.composer`, or `None` to give the key back to the editor.
+    composer: Vec<(String, Option<&'static str>)>,
     /// The built-in keys the file took away, with the name of the
     /// command each was bound to.
     lost: Vec<(&'static str, Lost)>,
@@ -152,7 +155,9 @@ impl Keymap {
             });
         }
         // ⌃F f is kept for the file picker until something is bound to it.
-        if chasm_config::Keys::replacing(&config.keys.prefix, "f").is_none() {
+        if config.keys.prefix_key.is_some()
+            && chasm_config::Keys::replacing(&config.keys.prefix, "f").is_none()
+        {
             prefix.push(Entry {
                 key: "f".to_owned(),
                 strokes: strokes("f").expect("a key"),
@@ -169,11 +174,24 @@ impl Keymap {
                 Some((key, cmd_of(&binding)?, line))
             })
             .collect();
+        let composer = (config.keys.composer_bindings().into_iter())
+            .filter_map(|(key, binding)| match binding {
+                KeyBinding::Command(name) => Some((key, Some(composer_command(&name)?))),
+                _ => None,
+            })
+            .chain(
+                (config.keys.composer.iter())
+                    .filter(|(_, b)| **b == KeyBinding::None)
+                    .map(|(key, _)| (key.clone(), None)),
+            )
+            .collect();
         Self {
             prefix_key: config.keys.prefix_key.clone(),
             prefix,
             defaults: config.keys.default_prefix(),
             direct,
+            default_direct: config.keys.default_direct(),
+            composer,
             lost: lost_keys(&config.keys),
             calls,
         }
@@ -238,6 +256,42 @@ impl Keymap {
     /// The built-in keys after the prefix, with their commands' names.
     pub fn default_prefix(&self) -> &[(String, &'static str)] {
         &self.defaults
+    }
+
+    /// The built-in keys without the prefix, with their commands' names.
+    pub fn default_direct(&self) -> &[(String, &'static str)] {
+        &self.default_direct
+    }
+
+    /// Every key bound without the prefix, as written, with its command.
+    pub fn direct_keys(&self) -> impl Iterator<Item = (&str, Cmd)> {
+        self.direct.iter().map(|(k, c, _)| (k.as_str(), *c))
+    }
+
+    /// The command a direct key runs, if `keystroke` is one, matched as a
+    /// binding is.
+    pub fn direct_command(&self, keystroke: &Keystroke) -> Option<Cmd> {
+        self.direct.iter().find_map(|(key, cmd, _)| {
+            let stroke = Keystroke::parse_with_os(key, OperatingSystem::Mac).ok()?;
+            keystroke
+                .should_match(&KeybindingKeystroke::from_keystroke(stroke))
+                .then_some(*cmd)
+        })
+    }
+
+    /// How a key that runs `cmd` is shown in a hint: the first direct
+    /// chord, a ⌘ one before the rest, else the prefix and the first key
+    /// after it, if there is a prefix. `None` when no key runs it.
+    pub fn shortcut(&self, cmd: Cmd) -> Option<String> {
+        let direct = || self.direct.iter().filter(|(_, c, _)| *c == cmd);
+        let chord = (direct().find(|(k, _, _)| parse_key(k).is_ok_and(|k| k.cmd)))
+            .or_else(|| direct().next());
+        if let Some((key, _, _)) = chord {
+            return Some(display_key(key));
+        }
+        let prefix = self.prefix_key.as_deref()?;
+        let key = self.keys_of(cmd).next()?;
+        Some(format!("{} {}", display_key(prefix), display_key(key)))
     }
 
     /// The built-in keys after `leader`, with their commands' names.
@@ -445,6 +499,13 @@ impl Cmd {
             "open-config" => OpenConfig,
             "command-palette" => CommandPalette,
             "switch-profile" => SwitchProfile,
+            "find" => Find,
+            "find-next" => FindNext,
+            "find-prev" => FindPrev,
+            "text-larger" => TextLarger,
+            "text-smaller" => TextSmaller,
+            "text-reset" => TextReset,
+            "show-keys" => ShowKeys,
             _ => return None,
         })
     }
@@ -481,19 +542,77 @@ fn bind_boxed(cx: &mut App, key: &str, action: Box<dyn Action>, context: &str) {
     }
 }
 
-/// The keys [`apply`] has bound in gpui.
-struct Applied {
-    prefix_key: String,
-    direct: Vec<(String, Reach)>,
+/// The keymap in force, for the hints that name a key.
+struct Current(Keymap);
+
+impl Global for Current {}
+
+/// How `cmd`'s key is shown in a hint, as the keymap in force has it; `None`
+/// if no key runs it.
+pub fn shortcut(cmd: Cmd, cx: &App) -> Option<String> {
+    cx.try_global::<Current>()?.0.shortcut(cmd)
 }
 
-impl Global for Applied {}
+/// `text` with the key of `cmd` after it, as "Close (⌘B)", or alone when
+/// no key runs it.
+pub fn with_shortcut(text: &str, cmd: Cmd, cx: &App) -> String {
+    match shortcut(cmd, cx) {
+        Some(key) => format!("{text} ({key})"),
+        None => text.to_owned(),
+    }
+}
 
-/// Binds `keymap`'s prefix key and direct keys in gpui over the previous
-/// ones, which it unbinds where the new keymap doesn't bind them. A key a
-/// terminal or the composer uses itself stays hidden from it, once a
-/// binding hid it, until the app restarts.
+/// The composer command `name` of `keys.composer`, as its `'static` name.
+fn composer_command(name: &str) -> Option<&'static str> {
+    chasm_config::COMPOSER_COMMAND_NAMES
+        .iter()
+        .find(|n| **n == name)
+        .copied()
+}
+
+/// Binds every key that doesn't depend on the config: the editor's, the
+/// terminals', the lists', sheets' and dialogs', and the keys the app owns,
+/// with the composer's `composer` keys among them. Bindings added later
+/// win in a context both name, so the editor goes first.
+pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
+    chasm_ui::menu::init(cx);
+    chasm_ui::selectable::init(cx);
+    chasm_editor::init(cx);
+    crate::chat::composer::bind_fixed(cx);
+    // The composer's keys, over the editor's, under the completion menu's.
+    let ctx = "Composer > Editor";
+    for (key, command) in composer {
+        match command {
+            Some(name) => bind_boxed(cx, key, crate::chat::composer::action(name), ctx),
+            // A key the file gave back is the editor's own action again.
+            None => unbind(cx, key, ctx),
+        }
+    }
+    crate::chat::composer::bind_menu(cx);
+    crate::chat::find::init(cx);
+    crate::chat::aside::init(cx);
+    crate::chat::minimap::init(cx);
+    crate::new_worktree::init(cx);
+    crate::remove_worktree::init(cx);
+    crate::cleanup::init(cx);
+    crate::rewind::init(cx);
+    crate::changes::init(cx);
+    crate::chooser::init(cx);
+    crate::history::init(cx);
+    crate::history::delete::init(cx);
+    crate::tabs::init(cx);
+    crate::shell::bind_static(cx);
+    chasm_terminal_view::bind_keys(cx);
+}
+
+/// Rebuilds gpui's key bindings for `keymap`: all of them cleared, the
+/// static ones bound again, then the prefix key, the direct keys and the
+/// composer's. Nothing of an earlier keymap survives, and an armed prefix
+/// is left to the caller to cancel.
 pub fn apply(keymap: &Keymap, cx: &mut App) {
+    cx.set_global(Current(keymap.clone()));
+    cx.clear_key_bindings();
+    bind_static(&keymap.composer, cx);
     // ⌘ and ⌃ shortcuts and the prefix don't run while the prefix is armed,
     // its next key being its own, or while the chooser is open.
     let guarded = format!(
@@ -522,59 +641,32 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
             ],
         }
     };
-    let (old_prefix, old_direct) = match cx.try_global::<Applied>() {
-        Some(applied) => (Some(applied.prefix_key.clone()), applied.direct.clone()),
-        None => (None, Vec::new()),
-    };
-
-    let direct: Vec<(String, Cmd, Reach)> = keymap
-        .direct
-        .iter()
-        .map(|(key, cmd, _)| {
-            let reach = match parse_key(key) {
-                Ok(k) if (k.alt || k.ctrl) && !k.cmd => Reach::NotTerminal,
-                _ => Reach::Everywhere,
-            };
-            (key.clone(), *cmd, reach)
-        })
-        .collect();
-    let kept: HashSet<String> = direct.iter().map(|(k, _, _)| canonical(k)).collect();
-    for (key, reach) in old_direct {
-        if !kept.contains(&canonical(&key)) {
-            for ctx in contexts(reach) {
-                unbind(cx, &key, &ctx);
-            }
-        }
-    }
-    for (key, cmd, reach) in &direct {
-        for ctx in contexts(*reach) {
+    for (key, cmd, _) in &keymap.direct {
+        let reach = match parse_key(key) {
+            Ok(k) if (k.alt || k.ctrl) && !k.cmd => Reach::NotTerminal,
+            _ => Reach::Everywhere,
+        };
+        for ctx in contexts(reach) {
             bind(cx, key, Run(*cmd), &ctx);
         }
     }
 
-    // The prefix key, in editors too; a key the prefix leaves goes back to
-    // what the editor does with it, as ⌃F moving forward a character.
-    let editors = ["Composer > Editor".to_owned(), history_field];
-    let key = keymap.prefix_key.as_str();
-    if let Some(old) = old_prefix.filter(|old| canonical(old) != canonical(key)) {
-        bind(cx, &old, NoAction, &anywhere);
-        for ctx in &editors {
-            unbind(cx, &old, ctx);
+    // The prefix key, in editors too. Without one, ⌃F and the rest are the
+    // editor's and the terminals' again.
+    if let Some(key) = keymap.prefix_key.as_deref() {
+        bind(cx, key, ArmPrefix, &anywhere);
+        for ctx in ["Composer > Editor", history_field.as_str()] {
+            bind(cx, key, ArmPrefix, ctx);
         }
     }
-    bind(cx, key, ArmPrefix, &anywhere);
-    for ctx in &editors {
-        bind(cx, key, ArmPrefix, ctx);
-    }
-    cx.set_global(Applied {
-        prefix_key: keymap.prefix_key.clone(),
-        direct: direct.into_iter().map(|(k, _, r)| (k, r)).collect(),
-    });
 }
 
 /// How a prefix key is named in the bar: `⌃F`.
 pub fn prefix_label(keymap: &Keymap) -> SharedString {
-    display_key(&keymap.prefix_key).into()
+    keymap
+        .prefix_key
+        .as_deref()
+        .map_or_else(SharedString::default, |key| display_key(key).into())
 }
 
 #[cfg(test)]
@@ -715,5 +807,92 @@ mod tests {
         };
         assert_eq!(keymap.step(Some(&m), &ks("n")), Step::None);
         assert_eq!(keymap.lost_of("swap-next")[0].key, "m n");
+    }
+
+    #[test]
+    fn without_a_prefix_nothing_follows_it_and_hints_name_the_chord() {
+        let keymap = configured("keys:\n  prefix_key: none\n");
+        assert_eq!(keymap.prefix_key, None);
+        assert_eq!(keymap.command(&ks("c")), None);
+        // The reserved ⌃F f goes with the prefix.
+        assert_eq!(keymap.command(&ks("f")), None);
+        assert!(keymap.prefix_keys().next().is_none());
+        assert_eq!(keymap.shortcut(Cmd::NewShellTab).as_deref(), Some("⇧⌘T"));
+        assert_eq!(keymap.shortcut(Cmd::NewAgentTab).as_deref(), Some("⌘T"));
+        assert_eq!(keymap.shortcut(Cmd::NewWorktree).as_deref(), Some("⌘N"));
+        // No key runs it: the hint is left out.
+        assert_eq!(keymap.shortcut(Cmd::RotatePanes), None);
+    }
+
+    #[test]
+    fn with_a_prefix_a_hint_falls_back_to_the_key_after_it() {
+        let keymap = Keymap::default();
+        // A direct chord wins over the prefix.
+        assert_eq!(keymap.shortcut(Cmd::TogglePopup).as_deref(), Some("⌘J"));
+        assert_eq!(keymap.shortcut(Cmd::LastTab).as_deref(), Some("⌃F ⇥"));
+        let keymap = configured("keys:\n  prefix_key: ctrl-space\n");
+        assert_eq!(keymap.shortcut(Cmd::LastTab).as_deref(), Some("⌃Space ⇥"));
+    }
+
+    #[test]
+    fn direct_keys_are_found_by_what_was_typed() {
+        let keymap = Keymap::default();
+        assert_eq!(keymap.direct_command(&ks("cmd-/")), Some(Cmd::ShowKeys));
+        assert_eq!(keymap.direct_command(&ks("cmd-1")), Some(Cmd::Tab(1)));
+        assert_eq!(keymap.direct_command(&ks("alt-cmd-1")), Some(Cmd::Line(1)));
+        assert_eq!(keymap.direct_command(&ks("alt-1")), None);
+        assert_eq!(keymap.direct_command(&ks("cmd-f")), Some(Cmd::Find));
+    }
+
+    #[test]
+    fn composer_keys_are_the_file_s_over_the_built_ins() {
+        let keymap = Keymap::default();
+        assert!(
+            keymap
+                .composer
+                .contains(&("enter".to_owned(), Some("send")))
+        );
+        let keymap = configured(
+            "keys:\n  composer:\n    enter: none\n    cmd-enter: send\n    alt-cmd-enter: steer\n",
+        );
+        let has = |key: &str, command| keymap.composer.contains(&(key.to_owned(), command));
+        // `enter` is the editor's again; ⌘↩ sends and ⌥⌘↩ steers.
+        assert!(has("enter", None));
+        assert!(!has("enter", Some("send")));
+        assert!(has("cmd-enter", Some("send")) && has("alt-cmd-enter", Some("steer")));
+        assert!(has("escape", Some("stop")));
+    }
+
+    #[test]
+    fn every_built_in_key_is_one_gpui_reads() {
+        for (key, _) in chasm_config::DEFAULT_DIRECT {
+            assert!(
+                Keystroke::parse_with_os(key, OperatingSystem::Mac).is_ok(),
+                "{key}"
+            );
+        }
+        let keymap = Keymap::default();
+        assert_eq!(
+            keymap.direct.len(),
+            chasm_config::DEFAULT_DIRECT.len(),
+            "every direct key names a command the app has"
+        );
+    }
+
+    #[test]
+    fn applying_a_keymap_replaces_the_bindings_instead_of_adding_to_them() {
+        let cx = gpui::TestAppContext::single();
+        let count =
+            |cx: &gpui::TestAppContext| cx.update(|cx| cx.key_bindings().borrow().bindings().len());
+        cx.update(|cx| apply(&Keymap::default(), cx));
+        let with_prefix = count(&cx);
+        cx.update(|cx| apply(&Keymap::default(), cx));
+        assert_eq!(count(&cx), with_prefix, "the same keymap binds the same");
+        // No prefix: ⌃F is nobody's but the editor's and the terminal's.
+        cx.update(|cx| apply(&configured("keys:\n  prefix_key: none\n"), cx));
+        let without = count(&cx);
+        assert!(without < with_prefix);
+        cx.update(|cx| apply(&Keymap::default(), cx));
+        assert_eq!(count(&cx), with_prefix, "turning it back on binds it again");
     }
 }

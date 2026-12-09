@@ -86,30 +86,18 @@ use sidebar_view::{ActionsShown, Peekable, SidebarView};
 
 actions!(shell, [Quit, TextLarger, TextSmaller, TextReset]);
 
-/// ⌘= / ⌘+, ⌘- and ⌘0: the text size, from anywhere but the armed prefix.
-const TEXT_SIZE_KEYS: [&str; 4] = ["cmd-=", "cmd-+", "cmd--", "cmd-0"];
-
-/// Binds the window's keys: quitting and the text size here, the prefix
-/// and the shortcuts of the keymap by [`crate::keymap::apply`].
-pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new(TEXT_SIZE_KEYS[0], TextLarger, None),
-        KeyBinding::new(TEXT_SIZE_KEYS[1], TextLarger, None),
-        KeyBinding::new(TEXT_SIZE_KEYS[2], TextSmaller, None),
-        KeyBinding::new(TEXT_SIZE_KEYS[3], TextReset, None),
-    ]);
+/// Binds the window's keys the config doesn't set: quitting here, and
+/// the keys the armed prefix leaves to itself.
+pub fn bind_static(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
     // The editor's undo and redo are bound outside every context too.
-    let global = [
-        ["cmd-q", "cmd-z", "cmd-shift-z"].as_slice(),
-        &TEXT_SIZE_KEYS,
-    ]
-    .concat();
-    prefix::bind_keys(&global, cx);
-    // The prefix and the shortcuts: the built-in ones until chasmd
-    // publishes the config.
+    prefix::bind_keys(&["cmd-q", "cmd-z", "cmd-shift-z"], cx);
+}
+
+/// Binds every key of the window: the built-in ones until chasmd publishes
+/// the config, which [`crate::keymap::apply`] binds again.
+pub fn init(cx: &mut App) {
     crate::keymap::apply(&Keymap::default(), cx);
-    chasm_terminal_view::bind_keys(cx);
 }
 
 /// A shell's live view, kept while the shell is listed so switching back
@@ -1113,6 +1101,21 @@ impl Shell {
             self.keymap = Keymap::new(&interaction);
             self.interaction = interaction;
             crate::keymap::apply(&self.keymap, cx);
+            // The keys the armed prefix waits for may be gone or mean
+            // something else now.
+            if self.prefix.is_armed() {
+                let shell = cx.entity();
+                cx.defer(move |cx| {
+                    for window in cx.windows() {
+                        let shell = shell.clone();
+                        window
+                            .update(cx, move |_, window, cx| {
+                                shell.update(cx, |this, cx| this.cancel_prefix(window, cx));
+                            })
+                            .ok();
+                    }
+                });
+            }
         }
         if renamed_gone {
             self.renaming = None;
@@ -2708,7 +2711,14 @@ impl Shell {
                     .flex()
                     .gap_2()
                     .child(
-                        button("empty-open-project", "Open project… ⌃F i").when(can_act, |b| {
+                        button(
+                            "empty-open-project",
+                            match crate::keymap::shortcut(prefix::Cmd::NewShellIn, cx) {
+                                Some(key) => format!("Open project… {key}"),
+                                None => "Open project…".to_owned(),
+                            },
+                        )
+                        .when(can_act, |b| {
                             b.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.open_project(window, cx)
                             }))
@@ -2866,7 +2876,7 @@ fn strip(
         )
 }
 
-fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -2879,7 +2889,7 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
         .text_color(style::text())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
-        .child(label)
+        .child(label.into())
 }
 
 /// The window's root view: the [`Shell`]'s frame, which holds its own
@@ -3135,25 +3145,27 @@ impl Shell {
                     .filter(|_| !self.prefix.is_armed())
                     .map(|(text, _)| prefix::hint(text.clone())),
             )
-            .children(self.prefix.is_armed().then(|| {
-                let over = match &self.popup {
-                    Some(popup) => prefix::Over::Popup {
-                        shell: popup.command.is_none(),
-                    },
-                    None => prefix::Over::Panes,
-                };
-                // It covers what's under it, so it disarms on its own.
-                prefix::strip(
-                    &self.keymap,
-                    over,
-                    self.prefix.card_open(),
-                    self.prefix.leader(),
-                )
-                .occlude()
-                .capture_any_mouse_down(cx.listener(
-                    |this, _: &MouseDownEvent, window, cx| this.cancel_prefix(window, cx),
-                ))
-            }))
+            .children(
+                (self.prefix.is_armed() && !self.prefix.viewing_keys()).then(|| {
+                    let over = match &self.popup {
+                        Some(popup) => prefix::Over::Popup {
+                            shell: popup.command.is_none(),
+                        },
+                        None => prefix::Over::Panes,
+                    };
+                    // It covers what's under it, so it disarms on its own.
+                    prefix::strip(
+                        &self.keymap,
+                        over,
+                        self.prefix.card_open(),
+                        self.prefix.leader(),
+                    )
+                    .occlude()
+                    .capture_any_mouse_down(cx.listener(
+                        |this, _: &MouseDownEvent, window, cx| this.cancel_prefix(window, cx),
+                    ))
+                }),
+            )
             .children(self.prefix_card(window, cx))
             .child(
                 div()

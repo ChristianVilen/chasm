@@ -59,7 +59,19 @@ const CMDS = [
   { id: 'toggle-focus', t: () => focused() ? 'Show all projects' : 'Focus on this project', g: 'View', kw: 'sidebar filter', run: () => setFocus(!focused()), why: () => focused() || PROJECTS.some(p => p.id === curProj()) ? '' : 'No project is in view to focus on.' },
   { id: 'popup files', t: 'Files', g: 'Popups', kw: 'picker tmux-file-picker fzf', run: popPick, why: () => curWt() ? '' : 'A popup opens in a worktree, and this selection has none.' },
   { id: 'automations', t: 'Automations', g: 'App', kw: 'schedule scheduled cron runs jobs unattended', run: openAutos },
+<<<<<<< Updated upstream
   { id: 'switch-profile', t: 'Switch profile…', g: 'App', kw: 'work hobby account', run: openProfMenu, hide: () => !multi() },
+||||||| Stash base
+  { id: 'switch-profile', t: 'Switch profile…', g: 'App', kw: 'work hobby account', run: openProfMenu },
+=======
+  { id: 'switch-profile', t: 'Switch profile…', g: 'App', kw: 'work hobby account', run: openProfMenu },
+  { id: 'show-keys', t: 'Show keys', g: 'App', kw: 'shortcuts keybindings help cheatsheet card', run: () => toast('Lists every key', '⌘ keys, then the prefix\'s') },
+  { id: 'find-next', t: 'Find next', g: 'View', kw: 'search match result', run: () => toast('Next match') },
+  { id: 'find-prev', t: 'Find previous', g: 'View', kw: 'search match result', run: () => toast('Previous match') },
+  { id: 'text-larger', t: 'Larger text', g: 'View', kw: 'font size zoom bigger increase', run: () => toast('Text size up') },
+  { id: 'text-smaller', t: 'Smaller text', g: 'View', kw: 'font size zoom decrease', run: () => toast('Text size down') },
+  { id: 'text-reset', t: 'Reset text size', g: 'View', kw: 'font size zoom default', run: () => toast('Text size reset') },
+>>>>>>> Stashed changes
   { id: 'open-config', t: 'Open config file', g: 'App', kw: 'settings keys keybindings rebind yaml preferences', run: () => toast('Opens config.yaml in your editor', '~/.config/chasm/config.yaml') },
 ];
 // While chasmd is away, every command that changes the layout or an agent waits for it; the app's own (the changes
@@ -83,7 +95,7 @@ function palSub(k) { PAL.sub = k; PAL.i = 0; $('palQ').value = ''; renderPal(); 
 // No built-in key needs Shift. A bare key acts on a shell, a first makes it an agent's; r and m stay on for repeated
 // h j k l. Rare commands are in the palette. "a c" is a sequence: a, then c. ⌃F ⌃F sends ⌃F to the pane.
 const KEYS_PREFIX = [['c', 'new-shell-tab'], ['i', 'new-shell-in'], ['a c', 'new-agent-tab'], ['a a', 'new-agent-tab'], ['a i', 'new-agent-in'], ['a v', 'split-agent-right'], ['a s', 'split-agent-down'], ['a n', 'new-worktree'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['n', 'next-tab'], ['b', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['q', 'close-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['r h', 'resize-left'], ['r l', 'resize-right'], ['r k', 'resize-up'], ['r j', 'resize-down'], ['m h', 'swap-left'], ['m j', 'swap-down'], ['m k', 'swap-up'], ['m l', 'swap-right'], ['m b', 'swap-prev'], ['m n', 'swap-next'], ['{', 'swap-prev'], ['}', 'swap-next'], ['p', 'toggle-popup'], ['ctrl-p', 'switch-profile'], ['f', 'popup files'], ['space', 'next-attention'], ['e', 'open-in-editor'], ['d', 'toggle-changes'], [':', 'command-palette']];
-const KEYS_DIRECT = [['shift-cmd-p', 'command-palette'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'next-pane'], ['cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['ctrl-cmd-n', 'next-tab'], ['ctrl-cmd-p', 'prev-tab'], ['cmd-t', 'new-agent-tab'], ['ctrl-t', 'new-agent-tab'], ['ctrl-n', 'new-worktree'], ['cmd-w', 'close-terminal'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['cmd-p', 'switch-profile'], ['alt-cmd-a', 'automations'], ['alt-cmd-j', 'next-line'], ['alt-cmd-k', 'prev-line'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
+const KEYS_DIRECT = [['shift-cmd-p', 'command-palette'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'next-pane'], ['cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['ctrl-cmd-n', 'next-tab'], ['ctrl-cmd-p', 'prev-tab'], ['cmd-t', 'new-agent-tab'], ['ctrl-t', 'new-agent-tab'], ['ctrl-n', 'new-worktree'], ['cmd-w', 'close-terminal'], ['cmd-\\', 'split-agent-right'], ['shift-cmd-\\', 'split-agent-down'], ['alt-shift-cmd-left', 'swap-left'], ['alt-shift-cmd-down', 'swap-down'], ['alt-shift-cmd-up', 'swap-up'], ['alt-shift-cmd-right', 'swap-right'], ['ctrl-shift-cmd-left', 'resize-left'], ['ctrl-shift-cmd-down', 'resize-down'], ['ctrl-shift-cmd-up', 'resize-up'], ['ctrl-shift-cmd-right', 'resize-right'], ['shift-cmd-]', 'next-tab'], ['shift-cmd-[', 'prev-tab'], ['shift-cmd-t', 'new-shell-tab'], ['cmd-i', 'new-agent-in'], ['shift-cmd-i', 'new-shell-in'], ['shift-cmd-w', 'close-tab'], ['shift-cmd-r', 'rename-tab'], ['cmd-p', 'choose-window'], ['cmd-j', 'toggle-popup'], ['cmd-b', 'toggle-changes'], ['shift-cmd-a', 'next-attention'], ['cmd-,', 'open-config'], ['cmd-/', 'show-keys'], ['cmd-g', 'find-next'], ['shift-cmd-g', 'find-prev'], ['cmd-=', 'text-larger'], ['cmd-+', 'text-larger'], ['cmd--', 'text-smaller'], ['cmd-0', 'text-reset'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['alt-cmd-p', 'switch-profile'], ['alt-cmd-a', 'automations'], ['alt-cmd-j', 'next-line'], ['alt-cmd-k', 'prev-line'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
 const PANE_KEYS = ['cmd-v', 'cmd-c', 'cmd-x', 'cmd-a', 'cmd-z', 'shift-cmd-z'];
 
 // chasm-config's key syntax: modifiers joined by '-', then one key. Returns its one spelling, or throws the message.
@@ -154,7 +166,7 @@ function keysRead(text) {
     if (top === 'popups' && ind === 2) { pop = key; K.popups[key] = {}; return popups.add(key); }
     if (top === 'popups' && ind === 4 && pop && (key === 'command' || key === 'title')) return void (K.popups[pop][key] = val.trim().replace(/^"(.*)"$/, '$1'));
     if (top !== 'keys') return;
-    if (ind === 2) { sec = key; if (key === 'prefix_key') K.prefixKey = val; else if (key !== 'prefix' && key !== 'direct') diag('warn', line, `keys.${key}`, 'unknown key'); return; }
+    if (ind === 2) { sec = key; if (key === 'prefix_key') K.prefixKey = val.trim() === 'none' ? null : val; else if (key !== 'prefix' && key !== 'direct' && key !== 'composer') diag('warn', line, `keys.${key}`, 'unknown key'); return; }
     if (ind !== 4 || !sec || !val) return;
     const shown = `keys.${sec}.${key}`, direct = sec === 'direct';
     let c; try { c = keyParse(key); } catch (e) { return diag('err', line, shown, e); }
@@ -164,7 +176,8 @@ function keysRead(text) {
       const near = NAMES.map(x => [lev(b, x), x]).sort((p, q) => p[0] - q[0])[0];
       return diag('err', line, shown, `expected a command, \`popup <name>\` or \`none\`, not ${JSON.stringify(b)}` + (near[0] <= 3 ? `; did you mean ${near[1]}?` : ''));
     }
-    if (direct && c === keyCanon(K.prefixKey)) return diag('err', line, shown, `is the prefix key; bind it under keys.prefix, or change keys.prefix_key`);
+    if (sec === 'composer') return; // the composer's keys aren't in the palette
+    if (direct && K.prefixKey && c === keyCanon(K.prefixKey)) return diag('err', line, shown, `is the prefix key; bind it under keys.prefix, or change keys.prefix_key`);
     if (direct && b !== 'none' && PANE_KEYS.includes(c)) diag('warn', line, shown, 'hides the key a terminal or the composer uses itself');
     else if (direct && b !== 'none' && !c.includes('cmd-') && c.includes('alt-')) diag('warn', line, shown, `doesn't work while a terminal has focus, which keeps ⌥ keys; a key with cmd does`);
     else if (direct && b !== 'none' && !c.includes('cmd-') && c.includes('ctrl-')) diag('warn', line, shown, `takes ${keyShow(c)} from terminals and the composer; a key with cmd doesn't`);
@@ -179,19 +192,21 @@ let KEYS = keysRead('');
 if (new URLSearchParams(location.search).has('keys')) KEYS = keysRead(KEYS_DEMO);
 // the bindings in force: the built-ins the file didn't name, then the file's, `none` left out
 function keysBound(sec) {
+  // without a prefix its keys have no effect, though the file's stay for when it is back
+  if (sec === 'prefix' && !KEYS.prefixKey) return [];
   const user = KEYS[sec], base = (sec === 'prefix' ? KEYS_PREFIX : KEYS_DIRECT).filter(([k]) => !(keyCanon(k) in user)).map(([k, n]) => ({ k, n }));
   return base.concat(Object.entries(user).filter(([, n]) => n !== 'none').map(([k, n]) => ({ k, n, line: KEYS.src[sec + ' ' + k] })));
 }
 // a command's keys, direct ones first: each { show: [caps], line } where line is set when the config file bound it
 function keysFor(id) {
-  const pre = keyShow(KEYS.prefixKey);
+  const pre = KEYS.prefixKey && keyShow(KEYS.prefixKey);
   return [...keysBound('direct').filter(b => b.n === id).map(b => ({ show: [keyShow(b.k)], line: b.line })),
     ...keysBound('prefix').filter(b => b.n === id).map(b => ({ show: [pre, keyShow(b.k)], line: b.line }))];
 }
 // the built-in keys of a command that the file unbound or gave to another command
 function keysLost(id) {
-  const pre = keyShow(KEYS.prefixKey), out = [];
-  for (const [sec, tab] of [['direct', KEYS_DIRECT], ['prefix', KEYS_PREFIX]])
+  const pre = KEYS.prefixKey && keyShow(KEYS.prefixKey), out = [];
+  for (const [sec, tab] of [['direct', KEYS_DIRECT], ['prefix', KEYS_PREFIX]].filter(([sec]) => sec === 'direct' || KEYS.prefixKey))
     for (const [k, n] of tab) { const c = keyCanon(k); if (n === id && c in KEYS[sec] && KEYS[sec][c] !== id) out.push({ show: sec === 'prefix' ? pre + ' ' + keyShow(k) : keyShow(k), line: KEYS.src[sec + ' ' + c], to: KEYS[sec][c] }); }
   return out;
 }

@@ -1,4 +1,4 @@
-//! Find in the transcript: ⌘F while a chat has focus opens a bar over its
+//! Find in the transcript: `find` while a chat has focus opens a bar over its
 //! top right corner (`.findbar`).
 //!
 //! It searches the text the transcript draws as selectable paragraphs:
@@ -57,15 +57,11 @@ const FIND_CONTEXT: &str = "ChatFind";
 /// Binds the find bar's keys, over the editor's own: call after
 /// [`chasm_editor::init`].
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-f", FindInChat, Some(CHAT_CONTEXT))]);
     let field = format!("{FIND_CONTEXT} > Editor");
     for ctx in [Some(FIND_CONTEXT), Some(field.as_str())] {
         cx.bind_keys([
-            KeyBinding::new("cmd-f", FindInChat, ctx),
             KeyBinding::new("enter", FindNext, ctx),
             KeyBinding::new("shift-enter", FindPrevious, ctx),
-            KeyBinding::new("cmd-g", FindNext, ctx),
-            KeyBinding::new("cmd-shift-g", FindPrevious, ctx),
             KeyBinding::new("escape", CloseFind, ctx),
         ]);
     }
@@ -804,7 +800,10 @@ pub(super) mod tests {
     /// types `query`.
     fn find(chat: &Entity<ChatView>, query: &str, cx: &mut VisualTestContext) {
         let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
-        cx.update(|window, cx| window.focus(&composer, cx));
+        cx.update(|window, cx| {
+            cx.bind_keys([KeyBinding::new("cmd-f", FindInChat, Some(CHAT_CONTEXT))]);
+            window.focus(&composer, cx)
+        });
         cx.simulate_keystrokes("cmd-f");
         cx.simulate_input(query);
         frames(cx);

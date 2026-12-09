@@ -21,8 +21,10 @@
                 "x": "None"
               },
               "direct": { "cmd-shift-e": { "Command": "toggle-changes" } },
+              "composer": { "enter": "None", "cmd-enter": { "Command": "send" } },
               "prefix_lines": { "ctrl-f": 12, "x": 13 },
-              "direct_lines": { "cmd-shift-e": 16 }
+              "direct_lines": { "cmd-shift-e": 16 },
+              "composer_lines": { "enter": 18, "cmd-enter": 19 }
             },
             "popups": {
               "files": {

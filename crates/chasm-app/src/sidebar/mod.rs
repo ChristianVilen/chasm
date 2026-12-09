@@ -124,6 +124,8 @@ pub struct Props<'a> {
     pub ports: &'a crate::resources::Ports,
     /// The lines of processes Chasm didn't start.
     pub strays: &'a crate::resources::Strays,
+    /// The key that opens a project, as the empty sidebar names it.
+    pub open_key: Option<&'a str>,
 }
 
 /// The window's top left, which the sidebar's first row holds.
@@ -435,7 +437,7 @@ pub fn item(
                 .text_color(style::faint())
                 .child("Loading…"),
         ),
-        Item::Empty => row.child(empty_state(props.can_act, &cx.on_event)),
+        Item::Empty => row.child(empty_state(props.can_act, props.open_key, &cx.on_event)),
     }
     .into_any_element()
 }
@@ -552,9 +554,9 @@ fn new_agent_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
 }
 
 /// What the list shows with no project open: a way to open one.
-fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
+fn empty_state(can_act: bool, open_key: Option<&str>, on_event: &OnEvent) -> Div {
     let on_open = on_event.clone();
-    let key = |label: &'static str| {
+    let key = |label: String| {
         div()
             .min_w(style::r(16.))
             .h(style::r(16.))
@@ -612,13 +614,13 @@ fn empty_state(can_act: bool, on_event: &OnEvent) -> Div {
                 })
                 .child(icon(Icon::Repo, style::icon::I13).text_color(style::muted()))
                 .child("Open project…")
-                .child(
+                .children(open_key.map(|keys| {
+                    // A prefix and its key are two caps; a chord is one.
                     div()
                         .flex()
                         .gap(style::r(3.))
-                        .child(key("⌃F"))
-                        .child(key("i")),
-                ),
+                        .children(keys.split(' ').map(|k| key(k.to_owned())))
+                })),
         )
 }
 

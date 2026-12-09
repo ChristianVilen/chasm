@@ -1,0 +1,200 @@
+# Keys
+
+Chasm has one keymap. It holds two kinds of key, which work side by side:
+
+- **⌘ keys** run a command from anywhere. Every one has ⌘, which a terminal
+  never receives, so they never reach the program in a pane.
+- **The prefix**, ⌃F by default, followed by a key, as in tmux. `⌃F ?` lists
+  those keys and `⌃F :` lists every command.
+
+`keys.prefix_key: none` turns the prefix off. Then ⌃F goes back to terminals
+and to the composer, where it moves forward a character, and only the ⌘ keys
+remain. `⌘/` opens the list of every key without the prefix, and `⇧⌘P` lists
+every command with its keys.
+
+## Changing keys
+
+Keys go in the config file under `keys`. A key is written as modifiers joined
+with `-` and then the key: `cmd-shift-e`, `ctrl-f`, `alt-cmd-left`. Its value
+is a command, `popup <name> [args]` or `none`, which unbinds it.
+
+```yaml
+keys:
+  prefix_key: ctrl-space  # a key, or none; default ctrl-f
+  prefix:
+    f: popup files     # after the prefix
+  direct:
+    cmd-shift-e: popup workmux
+    cmd-b: none        # without the prefix
+  composer:
+    cmd-enter: send
+```
+
+- `prefix` entries are keys after the prefix, or two keys written with a
+  space (`g d`). While `prefix_key` is `none` they have no effect, and the
+  config reports it; they stay in the file for when the prefix comes back.
+- `direct` entries are single keys. Keys with ⌃ or ⌥ and no ⌘ don't work while a
+  terminal has focus, which keeps them, and the config says so.
+- A key replaces the built-in one of the same name. Binding a key replaces
+  the sequences it starts, and a sequence replaces the key it starts with.
+- `channels.<channel>` can set any of these for one channel.
+
+Every command that has a name can be bound, including those without a key by
+default: `last-tab`, `rotate-panes`, `close-terminal`, `remove-worktree`,
+`clean-up-worktrees`, `set-up-git`, `rebase-worktree`, `copy-branch-name`,
+`rename-session`, `copy-debug-info`, `toggle-focus`, `maximise-changes`,
+`show-processes`, `open-port` and `stop-process`.
+
+## The composer's keys
+
+`keys.composer` sets what a key does in the composer's text field. Its
+commands are `send`, `steer`, `stash-draft`, `stop` and `cycle-agent`. The
+defaults are:
+
+| Key | Command |
+|---|---|
+| ↩ | `send` |
+| ⌘↩ | `steer` |
+| ⌘S | `stash-draft` |
+| Esc | `stop` |
+| ⇧⇥ | `cycle-agent` |
+
+`none` gives a key back to the text field. To send with ⌘↩, and make ↩ a
+newline:
+
+```yaml
+keys:
+  composer:
+    enter: none
+    cmd-enter: send
+    alt-cmd-enter: steer
+```
+
+A key that types, such as `x` or `space`, can't be bound: it could never be
+typed again. Neither can ⌘C, ⌘V, ⌘X, ⌘A, ⌘Z or ⇧⌘Z.
+
+## Built-in ⌘ keys
+
+The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, ⌘M, ⌘Q,
+⌥⌘D, ⌃⌘D, ⇧⌘/ and the screenshot keys.
+
+### Panes
+
+| Key | Command |
+|---|---|
+| ⌘D | `split-right` |
+| ⇧⌘D | `split-down` |
+| ⌘\ | `split-agent-right` |
+| ⇧⌘\ | `split-agent-down` |
+| ⌃⌘H | `focus-left` |
+| ⌃⌘← | `focus-left` |
+| ⌥⌘← | `focus-left` |
+| ⌃⌘J | `focus-down` |
+| ⌃⌘↓ | `focus-down` |
+| ⌥⌘↓ | `focus-down` |
+| ⌃⌘K | `focus-up` |
+| ⌃⌘↑ | `focus-up` |
+| ⌥⌘↑ | `focus-up` |
+| ⌃⌘L | `focus-right` |
+| ⌃⌘→ | `focus-right` |
+| ⌥⌘→ | `focus-right` |
+| ⌘] | `next-pane` |
+| ⌘[ | `prev-pane` |
+| ⌥⇧⌘← | `swap-left` |
+| ⌥⇧⌘↓ | `swap-down` |
+| ⌥⇧⌘↑ | `swap-up` |
+| ⌥⇧⌘→ | `swap-right` |
+| ⌃⇧⌘← | `resize-left` |
+| ⌃⇧⌘↓ | `resize-down` |
+| ⌃⇧⌘↑ | `resize-up` |
+| ⌃⇧⌘→ | `resize-right` |
+| ⌃⌘Z | `toggle-zoom` |
+| ⇧⌘↩ | `toggle-zoom` |
+| ⌘W | `close-pane` |
+
+### Windows
+
+| Key | Command |
+|---|---|
+| ⌘T | `new-agent-tab` |
+| ⌃T | `new-agent-tab` |
+| ⇧⌘T | `new-shell-tab` |
+| ⌘I | `new-agent-in` |
+| ⇧⌘I | `new-shell-in` |
+| ⌃⌘N | `next-tab` |
+| ⇧⌘] | `next-tab` |
+| ⌃⌘P | `prev-tab` |
+| ⇧⌘[ | `prev-tab` |
+| ⌘P | `choose-window` |
+| ⇧⌘R | `rename-tab` |
+| ⇧⌘W | `close-tab` |
+| ⌘1 | `tab-1` |
+| ⌘2 | `tab-2` |
+| ⌘3 | `tab-3` |
+| ⌘4 | `tab-4` |
+| ⌘5 | `tab-5` |
+| ⌘6 | `tab-6` |
+| ⌘7 | `tab-7` |
+| ⌘8 | `tab-8` |
+| ⌘9 | `tab-9` |
+
+### Project and sidebar
+
+| Key | Command |
+|---|---|
+| ⌃N | `new-worktree` |
+| ⌘N | `new-worktree` |
+| ⌥⌘J | `next-line` |
+| ⌥⌘K | `prev-line` |
+| ⇧⌘A | `next-attention` |
+| ⌘B | `toggle-changes` |
+| ⌘J | `toggle-popup` |
+| ⌘O | `open-in-editor` |
+| ⌥⌘P | `switch-profile` |
+| ⌥⌘1 | `line-1` |
+| ⌥⌘2 | `line-2` |
+| ⌥⌘3 | `line-3` |
+| ⌥⌘4 | `line-4` |
+| ⌥⌘5 | `line-5` |
+| ⌥⌘6 | `line-6` |
+| ⌥⌘7 | `line-7` |
+| ⌥⌘8 | `line-8` |
+| ⌥⌘9 | `line-9` |
+
+### App
+
+| Key | Command |
+|---|---|
+| ⇧⌘P | `command-palette` |
+| ⌘K | `search` |
+| ⌘/ | `show-keys` |
+| ⌘, | `open-config` |
+| ⌘F | `find` |
+| ⌘G | `find-next` |
+| ⇧⌘G | `find-prev` |
+| ⌘= | `text-larger` |
+| ⌘+ | `text-larger` |
+| ⌘- | `text-smaller` |
+| ⌘0 | `text-reset` |
+
+Two keys, ⌃T and ⌃N, start an agent in a new tab and a worktree. They reach
+the app from the composer and the sidebar, not from a terminal.
+
+## What stays fixed
+
+Keys that operate the focused text field, list or dialog are the same
+everywhere, so they can't be rebound.
+
+| Keys | Why |
+|---|---|
+| ⌘Q, ⌘H, ⌘M, ⌘\` | macOS owns them |
+| ⌘C ⌘V ⌘X ⌘A ⌘Z ⇧⌘Z | clipboard and undo in a terminal and the composer; a `direct` entry for one warns |
+| the composer's editing keys | the composer behaves like a macOS text field |
+| the composer's ↑ and ↓ recall, ⌫ on a mention, the completion menu | they depend on the caret and the menu |
+| lists, pickers, sheets and dialogs: ↑ ↓ ⌃N ⌃P ↩ ⌘↩ ⇥ ⇧⇥ Esc Space ⌘⌫ | the same in every list |
+| the find bar's own keys, renaming a tab, writing a comment | the same |
+
+## Typing characters with ⌥
+
+⌥ with a digit types characters on many layouts, such as `@` and `{`. No
+built-in key uses it, and a terminal passes those characters to its program.

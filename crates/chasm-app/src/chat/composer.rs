@@ -78,24 +78,56 @@ const MENU_LIST_MAX: f32 = 296.;
 /// Lists of files up to this long are searched on the main thread.
 const SEARCH_INLINE: usize = 5_000;
 
-/// Binds the composer's keys, over the editor's own: call after
-/// [`chasm_editor::init`].
+/// The action of a command of `keys.composer`.
+pub fn action(name: &str) -> Box<dyn gpui::Action> {
+    match name {
+        "send" => Box::new(Send),
+        "steer" => Box::new(Steer),
+        "stash-draft" => Box::new(StashDraft),
+        "stop" => Box::new(Stop),
+        _ => Box::new(CycleAgent),
+    }
+}
+
+/// Binds the composer's keys, the built-in ones for `keys.composer`, over
+/// the editor's own: call after [`chasm_editor::init`]. The window binds
+/// them from its keymap (`keymap::apply`); a view under test binds these.
+#[cfg(test)]
 pub fn init(cx: &mut App) {
+    bind_fixed(cx);
+    for (key, name) in chasm_config::DEFAULT_COMPOSER {
+        if let Ok(binding) = KeyBinding::load(
+            key,
+            action(name),
+            Some(std::rc::Rc::new(
+                gpui::KeyBindingContextPredicate::parse("Composer > Editor").expect("a context"),
+            )),
+            false,
+            None,
+            cx,
+        ) {
+            cx.bind_keys([binding]);
+        }
+    }
+    bind_menu(cx);
+}
+
+/// Binds the composer's keys that aren't commands: they depend on the
+/// caret and the mention under it.
+pub fn bind_fixed(cx: &mut App) {
     let ctx = Some("Composer > Editor");
     cx.bind_keys([
-        KeyBinding::new("enter", Send, ctx),
-        KeyBinding::new("cmd-enter", Steer, ctx),
-        KeyBinding::new("cmd-s", StashDraft, ctx),
-        KeyBinding::new("escape", Stop, ctx),
-        // Over the editor's outdent, for a harness that has a choice.
-        KeyBinding::new("shift-tab", CycleAgent, ctx),
         // Over the editor's, when the caret is on the edge row.
         KeyBinding::new("up", RecallBack, ctx),
         KeyBinding::new("down", RecallForward, ctx),
         // Over the editor's; it passes on what isn't a mention.
         KeyBinding::new("backspace", DeleteMention, ctx),
     ]);
-    // After the composer's, so these win while the menu shows.
+}
+
+/// Binds the completion menu's keys. After the composer's, so these win
+/// while the menu shows.
+pub fn bind_menu(cx: &mut App) {
     let menu = Some("Completion > Editor");
     cx.bind_keys([
         KeyBinding::new("up", MenuUp, menu),

@@ -5,8 +5,8 @@
 //! [`TerminalPane`] is a live terminal: a view kept up to date by a
 //! [`chasm_client::terminal::Viewer`] attached to the terminal's shim; it
 //! takes keys and the platform's text input in its [`KEY_CONTEXT`], where
-//! [`bind_keys`] binds ⌘V to [`Paste`], ⌘C to [`Copy`] and ⌘F to [`Find`],
-//! which opens a find bar searching the shim's scrollback. The view handles
+//! [`bind_keys`] binds ⌘V to [`Paste`] and ⌘C to [`Copy`]. The embedder binds
+//! a key to [`Find`], which opens a find bar searching the shim's scrollback. The view handles
 //! the pointer: mouse reports, scrollback, selection and links.
 
 mod element;

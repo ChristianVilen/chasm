@@ -5,7 +5,13 @@ set -euo pipefail
 
 # The last commit on main before a chasm-protocol bump: at chasm-protocol 46,
 # with shim protocol 1. Moved forward to the commit before each bump.
+<<<<<<< Updated upstream
 default_old=2e7db1d4b798b2e448a536625c8d50962c32996d
+||||||| Stash base
+default_old=54fe1cd22d79e1f29b00860ab07a5e6715e5550a
+=======
+default_old=7766c2706d2e56c3b83393161a5dba9c58846cf1
+>>>>>>> Stashed changes
 
 usage() {
   cat <<USAGE

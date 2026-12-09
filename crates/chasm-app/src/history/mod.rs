@@ -2504,12 +2504,12 @@ mod tests {
         });
         assert!(focused, "the search field has the keys");
 
-        cx.simulate_keystrokes("cmd-1 alt-2 cmd-t cmd-] ctrl-f");
+        cx.simulate_keystrokes("cmd-1 alt-cmd-2 cmd-t cmd-] ctrl-f");
         let seen = host.read_with(cx, |host, _| host.seen.clone());
         assert_eq!(
             seen,
             [
-                "Line(1)",
+                "Tab(1)",
                 "Line(2)",
                 "NewAgentTab",
                 "Cycle { forward: true }",

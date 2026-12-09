@@ -38,6 +38,7 @@ mod keys;
 mod popups;
 mod profiles;
 mod sections;
+use crate::sections::Table;
 mod yaml;
 
 use std::collections::BTreeMap;
@@ -56,8 +57,9 @@ pub use crate::edit::with_default_mode;
 pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
 pub use crate::keys::{
-    COMMAND_NAMES, DEFAULT_DIRECT, DEFAULT_PREFIX, DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS,
-    canonical, display_key, parse_key, parse_sequence,
+    COMMAND_NAMES, COMPOSER_COMMAND_NAMES, DEFAULT_COMPOSER, DEFAULT_DIRECT, DEFAULT_PREFIX,
+    DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS, canonical, display_key, parse_key,
+    parse_sequence,
 };
 pub use crate::popups::{DEFAULT_PRESET, Dim, Dims, Dir, PRESETS, Paste, Popup, SizeSpec};
 pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile};
@@ -1047,8 +1049,8 @@ struct Merge<'a> {
     config: Config,
     sources: BTreeMap<&'static str, Source>,
     diagnostics: Vec<Diagnostic>,
-    /// Where each key binding was written, by `(direct, canonical key)`.
-    binding_lines: BTreeMap<(bool, String), Written>,
+    /// Where each key binding was written, by table and canonical key.
+    binding_lines: BTreeMap<(Table, String), Written>,
     /// The label and item lines of the `terminal.font_family` in force.
     font_lines: Option<(String, Vec<u32>)>,
     profile_lines: profiles::ProfileLines,

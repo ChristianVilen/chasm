@@ -7,6 +7,15 @@ use crate::yaml::{Entry, Kind, Node};
 use crate::{AgentPreset, Diagnostic, Merge, Severity, Source, Written, scalar};
 use chasm_model::Harness;
 
+/// A table of `keys`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Table {
+    /// After the prefix.
+    Prefix,
+    Direct,
+    Composer,
+}
+
 pub(crate) const SECTIONS: [&str; 4] = ["keys", "popups", "popup_sizes", "profiles"];
 
 impl Merge<'_> {
@@ -58,14 +67,20 @@ impl Merge<'_> {
             match entry.key.as_str() {
                 "prefix_key" if value.is_null() => {}
                 "prefix_key" => {
-                    let result = scalar(value, "a key")
-                        .and_then(|text| keys::check_prefix_key(&text).map(|()| text));
+                    let result = scalar(value, "a key").and_then(|text| {
+                        if text == "none" {
+                            return Ok(None);
+                        }
+                        keys::check_prefix_key(&text).map(|()| Some(text))
+                    });
                     match result {
-                        Ok(text) => self.config.keys.prefix_key = text,
+                        Ok(key) => {
+                            self.config.keys.prefix_key = key;
+                        }
                         Err(message) => self.error(value.line, &shown, message),
                     }
                 }
-                "prefix" | "direct" => {
+                "prefix" | "direct" | "composer" => {
                     let Kind::Map(bound) = &value.kind else {
                         if !value.is_null() {
                             self.error(
@@ -76,9 +91,13 @@ impl Merge<'_> {
                         }
                         continue;
                     };
-                    let direct = entry.key == "direct";
+                    let table = match entry.key.as_str() {
+                        "direct" => Table::Direct,
+                        "composer" => Table::Composer,
+                        _ => Table::Prefix,
+                    };
                     for key in bound {
-                        self.bind(key, &shown, direct, source);
+                        self.bind(key, &shown, table, source);
                     }
                 }
                 _ => self.warning(entry.line, &shown, "unknown key".to_owned()),
@@ -86,37 +105,51 @@ impl Merge<'_> {
         }
     }
 
-    fn bind(&mut self, entry: &Entry, label: &str, direct: bool, source: Source) {
+    fn bind(&mut self, entry: &Entry, label: &str, table: Table, source: Source) {
         let shown = format!("{label}.{}", entry.key);
         if entry.value.is_null() {
             return;
         }
-        let key = if direct {
-            keys::parse_key(&entry.key).map(|_| ()).map_err(|e| {
-                if entry.key.contains(' ') {
-                    "a direct key is one key; sequences go under keys.prefix".to_owned()
-                } else {
-                    e
-                }
-            })
-        } else {
-            keys::parse_sequence(&entry.key).map(|_| ())
+        let key = match table {
+            Table::Direct | Table::Composer => {
+                keys::parse_key(&entry.key).map(|_| ()).map_err(|e| {
+                    if entry.key.contains(' ') {
+                        "a direct key is one key; sequences go under keys.prefix".to_owned()
+                    } else {
+                        e
+                    }
+                })
+            }
+            Table::Prefix => keys::parse_sequence(&entry.key).map(|_| ()),
         };
         let parsed = key
             .and_then(|()| scalar(&entry.value, "a command"))
-            .and_then(|text| keys::parse_binding(&text));
+            .and_then(|text| {
+                if table == Table::Composer {
+                    keys::parse_composer_binding(&text)
+                } else {
+                    keys::parse_binding(&text)
+                }
+            });
         let binding = match parsed {
             Ok(binding) => binding,
             Err(message) => return self.error(entry.value.line, &shown, message),
         };
         let canonical = keys::canonical(&entry.key);
-        if direct && binding != KeyBinding::None {
+        if table == Table::Composer
+            && binding != KeyBinding::None
+            && let Err(message) = keys::check_composer_key(&entry.key)
+        {
+            return self.error(entry.line, &shown, message);
+        }
+        if table == Table::Direct && binding != KeyBinding::None {
             self.check_direct(entry, &shown, &canonical);
         }
-        let map = if direct {
-            &mut self.config.keys.direct
-        } else {
-            &mut self.config.keys.prefix
+        let keys = &mut self.config.keys;
+        let (map, lines) = match table {
+            Table::Prefix => (&mut keys.prefix, &mut keys.prefix_lines),
+            Table::Direct => (&mut keys.direct, &mut keys.direct_lines),
+            Table::Composer => (&mut keys.composer, &mut keys.composer_lines),
         };
         // A key written two ways is one key: the later entry replaces it.
         let earlier = map
@@ -125,21 +158,16 @@ impl Merge<'_> {
             .cloned();
         map.retain(|k, _| keys::canonical(k) != canonical);
         map.insert(entry.key.clone(), binding);
-        let lines = if direct {
-            &mut self.config.keys.direct_lines
-        } else {
-            &mut self.config.keys.prefix_lines
-        };
         lines.insert(canonical.clone(), entry.line);
         let written = Written {
             line: entry.value.line,
             label: shown.clone(),
             source,
         };
-        if !direct {
+        if table == Table::Prefix {
             self.drop_overlapped(&canonical, source);
         }
-        let before = self.binding_lines.insert((direct, canonical), written);
+        let before = self.binding_lines.insert((table, canonical), written);
         if let (Some(spelt), Some(before)) = (earlier, before)
             && spelt != entry.key
             && before.source == source
@@ -166,7 +194,8 @@ impl Merge<'_> {
                 c != canonical
                     && first(&c) == first(canonical)
                     && !(c.contains(' ') && canonical.contains(' '))
-                    && (self.binding_lines.get(&(false, c))).is_some_and(|w| w.source != source)
+                    && (self.binding_lines.get(&(Table::Prefix, c)))
+                        .is_some_and(|w| w.source != source)
             })
             .cloned()
             .collect();
@@ -174,7 +203,7 @@ impl Merge<'_> {
             let c = keys::canonical(&key);
             self.config.keys.prefix.remove(&key);
             self.config.keys.prefix_lines.remove(&c);
-            self.binding_lines.remove(&(false, c));
+            self.binding_lines.remove(&(Table::Prefix, c));
         }
     }
 
@@ -215,10 +244,12 @@ impl Merge<'_> {
 
     /// Drops the bindings that name a popup that isn't there, the direct
     /// keys that are the prefix key, and the sequences whose first key is
-    /// bound alone, which they could never follow.
+    /// bound alone, which they could never follow. Warns of the keys after
+    /// the prefix when there is none.
     pub(crate) fn check_bindings(&mut self) {
-        let prefix_key = keys::canonical(&self.config.keys.prefix_key);
-        for direct in [false, true] {
+        let prefix_key = self.config.keys.prefix_key.as_deref().map(keys::canonical);
+        for table in [Table::Prefix, Table::Direct] {
+            let direct = table == Table::Direct;
             let map = if direct {
                 &self.config.keys.direct
             } else {
@@ -232,7 +263,7 @@ impl Merge<'_> {
                     }
                     _ if direct
                         && *binding != KeyBinding::None
-                        && keys::canonical(key) == prefix_key =>
+                        && prefix_key.as_deref() == Some(keys::canonical(key).as_str()) =>
                     {
                         Some((key.clone(), None))
                     }
@@ -243,7 +274,7 @@ impl Merge<'_> {
                 let canonical = keys::canonical(&key);
                 let (line, shown) = self
                     .binding_lines
-                    .get(&(direct, canonical.clone()))
+                    .get(&(table, canonical.clone()))
                     .map_or((1, key.clone()), |w| (w.line, w.label.clone()));
                 let message = match popup {
                     Some(name) => format!("no popup named {name:?}"),
@@ -271,6 +302,22 @@ impl Merge<'_> {
             }
         }
         self.check_sequences();
+        if self.config.keys.prefix_key.is_none() {
+            let unused: Vec<(u32, String)> = (self.config.keys.prefix.keys())
+                .filter_map(|key| {
+                    self.binding_lines
+                        .get(&(Table::Prefix, keys::canonical(key)))
+                })
+                .map(|w| (w.line, w.label.clone()))
+                .collect();
+            for (line, label) in unused {
+                self.warning(
+                    line,
+                    &label,
+                    "has no effect while prefix_key is none".to_owned(),
+                );
+            }
+        }
     }
 
     /// Drops each sequence after the prefix whose first key the file
@@ -293,7 +340,7 @@ impl Merge<'_> {
             .collect();
         for (key, first) in bad {
             let canonical = keys::canonical(&key);
-            let at = |k: &str| self.binding_lines.get(&(false, keys::canonical(k)));
+            let at = |k: &str| self.binding_lines.get(&(Table::Prefix, keys::canonical(k)));
             let (line, shown) = at(&key).map_or((1, key.clone()), |w| (w.line, w.label.clone()));
             let first_line = at(&first).map_or(1, |w| w.line);
             self.error(
