@@ -7,9 +7,9 @@ use chasm_model::{
 use chasm_protocol::TimelineRow;
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba,
-    ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
-    relative,
+    AnimationExt, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, FontWeight,
+    Rgba, ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, prelude::*,
+    px, relative,
 };
 
 use std::collections::HashMap;
@@ -1309,48 +1309,60 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// What can be done with a complete reply of the main conversation, in
-    /// a row of buttons [`REPLY_ACTIONS_H`] high, scaled with the text:
-    /// fork the session from it, where the agent can continue from there.
+    /// What can be done with a complete reply, in a row of buttons
+    /// [`REPLY_ACTIONS_H`] high, scaled with the text: copy its Markdown
+    /// source, and, in the main conversation where the agent can continue
+    /// from there, fork the session from it.
     fn reply_actions(&self, item: &Item, me: &WeakEntity<ChatView>) -> Option<Div> {
-        let ItemBody::AssistantText {
-            resume_at: Some(_), ..
-        } = &item.body
-        else {
+        let ItemBody::AssistantText { text, resume_at } = &item.body else {
             return None;
         };
-        if item.status != ItemStatus::Complete || item.scope != (ScopeId::Main {}) {
+        if item.status != ItemStatus::Complete || text.trim().is_empty() {
             return None;
         }
-        let id = item.id.clone();
-        let me = me.clone();
-        let fork = div()
-            .id("fork")
-            .group("fork")
-            .flex()
-            .items_center()
-            .gap(style::space::S5)
-            .h(style::r(REPLY_ACTIONS_H))
-            .px(style::r(7.))
-            .rounded(style::radius::R5)
-            .ty(style::ty::CAPTION)
-            .text_color(style::muted())
-            .cursor_pointer()
-            .hover(|s| s.bg(style::hover()).text_color(style::text()))
-            .tooltip_beside(|_, cx| {
-                crate::tabs::tip("Start a new session with the conversation up to here", cx)
-            })
+        let button = |id: &'static str, icon_: Icon, label: &'static str| {
+            div()
+                .id(id)
+                .group(id)
+                .flex()
+                .items_center()
+                .gap(style::space::S5)
+                .h(style::r(REPLY_ACTIONS_H))
+                .px(style::r(7.))
+                .rounded(style::radius::R5)
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                .child(
+                    icon(icon_, style::icon::I11)
+                        .text_color(style::muted())
+                        .group_hover(id, |s| s.text_color(style::text())),
+                )
+                .child(label)
+        };
+        let source = text.clone();
+        let copy = button("copy-reply", Icon::Copy, "Copy")
+            .tooltip_beside(|_, cx| crate::tabs::tip("Copy the reply as Markdown", cx))
             .on_click(move |_, _, cx| {
-                me.update(cx, |_, cx| cx.emit(super::ForkRequested { at: id.clone() }))
-                    .ok();
-            })
-            .child(
-                icon(Icon::Fork, style::icon::I11)
-                    .text_color(style::muted())
-                    .group_hover("fork", |s| s.text_color(style::text())),
-            )
-            .child("Fork from here");
-        Some(div().flex().gap(style::r(2.)).child(fork))
+                cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
+            });
+        let mut row = div().flex().gap(style::r(2.)).child(copy);
+        if resume_at.is_some() && item.scope == (ScopeId::Main {}) {
+            let id = item.id.clone();
+            let me = me.clone();
+            row = row.child(
+                button("fork", Icon::Fork, "Fork from here")
+                    .tooltip_beside(|_, cx| {
+                        crate::tabs::tip("Start a new session with the conversation up to here", cx)
+                    })
+                    .on_click(move |_, _, cx| {
+                        me.update(cx, |_, cx| cx.emit(super::ForkRequested { at: id.clone() }))
+                            .ok();
+                    }),
+            );
+        }
+        Some(row)
     }
 
     /// A tool call's card; open, its header's argument and its wells are

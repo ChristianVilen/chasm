@@ -57,6 +57,7 @@ icons! {
     Claude => "claude.svg",
     Codex => "codex.svg",
     Compact => "compact.svg",
+    Copy => "copy.svg",
     Dot => "dot.svg",
     File => "file.svg",
     FilesAll => "files-all.svg",
