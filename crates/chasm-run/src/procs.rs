@@ -14,6 +14,7 @@
 //!   environment of platform binaries (`/bin/sleep`, `/bin/zsh`) even from
 //!   the same user.
 
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::time::{Duration, Instant};
@@ -48,14 +49,18 @@ pub fn descendants(root: i32) -> io::Result<Vec<Proc>> {
     }
     // Zombies stay in the walk: a live process may hang below one its
     // parent hasn't reaped.
-    let procs: Vec<Proc> = sample::processes()?;
-    let mut seen = vec![root];
+    Ok(descendants_in(&sample::processes()?, root))
+}
+
+/// The live descendants of `root` among `procs`, as [`descendants`] finds
+/// them.
+fn descendants_in(procs: &[Proc], root: i32) -> Vec<Proc> {
+    let mut seen = HashSet::from([root]);
     let mut found = Vec::new();
     let mut parents = vec![root];
     while let Some(parent) = parents.pop() {
         for p in procs.iter().filter(|p| p.ppid == parent) {
-            if !seen.contains(&p.pid) {
-                seen.push(p.pid);
+            if seen.insert(p.pid) {
                 parents.push(p.pid);
                 if !p.zombie {
                     found.push(p.clone());
@@ -63,7 +68,7 @@ pub fn descendants(root: i32) -> io::Result<Vec<Proc>> {
             }
         }
     }
-    Ok(found)
+    found
 }
 
 /// Signals `stray`, found by [`descendants`], with `sig` if it is still
@@ -308,13 +313,10 @@ pub fn signal_leftovers(
     let mut buf = os::ArgsBuf::new()?;
     let mut signaled = Vec::new();
     for pid in os::all_pids()? {
-        if pid <= 1 || pid == me {
-            continue;
-        }
         let Some(info) = sample::proc(pid) else {
             continue;
         };
-        if info.uid != uid || info.zombie || info.start_us < not_before_us {
+        if !leftover_candidate(&info, uid, me, not_before_us) {
             continue;
         }
         // SAFETY: no preconditions.
@@ -334,40 +336,132 @@ pub fn signal_leftovers(
     Ok(signaled)
 }
 
+/// Whether `p` may be a leftover of a run: a live process of `uid`, other
+/// than `me`, that started at `not_before_us` or later.
+fn leftover_candidate(p: &Proc, uid: u32, me: i32, not_before_us: u64) -> bool {
+    p.pid > 1 && p.pid != me && p.uid == uid && !p.zombie && p.start_us >= not_before_us
+}
+
 /// The pids of the processes of the run whose child the shim recorded as
 /// `child`, on this boot: the child while it is the process recorded, its
 /// descendants, the processes in its session while it lives, and those
 /// carrying the run's token, as [`signal_leftovers`] finds them. Signals
 /// nothing.
 pub fn run_members(child: &crate::session_dir::ChildInfo) -> io::Result<Vec<i32>> {
-    if child.pid <= 1 || boot_session_uuid()? != child.boot_uuid {
-        return Ok(Vec::new());
+    Scan::new(None)?.run_members(child)
+}
+
+/// What a process's arguments and environment say about it.
+struct Marks {
+    /// It marks the channel, as [`marks_channel`] says.
+    channel: bool,
+    /// Its `CHASM_RUN_ID=<token>` environment entries.
+    run_ids: Vec<Vec<u8>>,
+}
+
+/// The process table, and what is read from processes, read once for as
+/// many queries about runs and the channel as are made of it.
+struct Scan<'a> {
+    /// The channel [`Scan::marks`] checks for, if any.
+    paths: Option<&'a ChannelPaths>,
+    procs: Vec<Proc>,
+    /// The session of each process in `procs`.
+    sids: HashMap<i32, i32>,
+    buf: os::ArgsBuf,
+    /// What each process asked about has, or `None` if its arguments and
+    /// environment can't be read.
+    marks: HashMap<i32, Option<Marks>>,
+}
+
+impl<'a> Scan<'a> {
+    fn new(paths: Option<&'a ChannelPaths>) -> io::Result<Self> {
+        let procs = sample::processes()?;
+        let sids = procs
+            .iter()
+            // SAFETY: no preconditions.
+            .map(|p| (p.pid, unsafe { libc::getsid(p.pid) }))
+            .collect();
+        Ok(Self {
+            paths,
+            procs,
+            sids,
+            buf: os::ArgsBuf::new()?,
+            marks: HashMap::new(),
+        })
     }
-    // Without its start time, a pid may name another process by now.
-    let alive = child.start_us != 0
-        && sample::proc(child.pid).is_some_and(|p| !p.zombie && p.start_us == child.start_us);
-    let mut pids = Vec::new();
-    let mut session = None;
-    if alive {
-        pids.push(child.pid);
-        pids.extend(descendants(child.pid)?.into_iter().map(|p| p.pid));
+
+    /// The marks of `pid`, read the first time it is asked about.
+    fn marks(&mut self, pid: i32) -> Option<&Marks> {
+        let Self {
+            paths, buf, marks, ..
+        } = self;
+        marks
+            .entry(pid)
+            .or_insert_with(|| {
+                let (args, env) = buf.read(pid)?;
+                let prefix = format!("{}=", crate::session_dir::RUN_TOKEN_ENV);
+                Some(Marks {
+                    channel: paths.is_some_and(|paths| marks_channel(paths, &args, &env)),
+                    run_ids: env
+                        .iter()
+                        .filter(|e| e.starts_with(prefix.as_bytes()))
+                        .map(|e| e.to_vec())
+                        .collect(),
+                })
+            })
+            .as_ref()
+    }
+
+    /// [`run_members`] over this table.
+    fn run_members(&mut self, child: &crate::session_dir::ChildInfo) -> io::Result<Vec<i32>> {
+        if child.pid <= 1 || boot_session_uuid()? != child.boot_uuid {
+            return Ok(Vec::new());
+        }
+        // Without its start time, a pid may name another process by now.
+        let alive = child.start_us != 0
+            && self
+                .procs
+                .iter()
+                .any(|p| p.pid == child.pid && !p.zombie && p.start_us == child.start_us);
+        let mut pids = Vec::new();
+        let mut session = None;
+        if alive {
+            pids.push(child.pid);
+            pids.extend(
+                descendants_in(&self.procs, child.pid)
+                    .into_iter()
+                    .map(|p| p.pid),
+            );
+            // SAFETY: no preconditions.
+            let sid = unsafe { libc::getsid(child.pid) };
+            session = (sid > 1).then_some(sid);
+        }
+        if child.run_token.is_empty() {
+            return Ok(pids);
+        }
         // SAFETY: no preconditions.
-        let sid = unsafe { libc::getsid(child.pid) };
-        session = (sid > 1).then_some(sid);
+        let (uid, me) = unsafe { (libc::geteuid(), libc::getpid()) };
+        let entry = format!("{}={}", crate::session_dir::RUN_TOKEN_ENV, child.run_token);
+        let candidates: Vec<i32> = self
+            .procs
+            .iter()
+            .filter(|p| leftover_candidate(p, uid, me, child.start_us))
+            .map(|p| p.pid)
+            .collect();
+        for pid in candidates {
+            let in_session = session.is_some_and(|sid| self.sids.get(&pid) == Some(&sid));
+            if in_session
+                || self
+                    .marks(pid)
+                    .is_some_and(|m| m.run_ids.iter().any(|e| e == entry.as_bytes()))
+            {
+                pids.push(pid);
+            }
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        Ok(pids)
     }
-    if child.run_token.is_empty() {
-        return Ok(pids);
-    }
-    pids.extend(signal_leftovers(
-        &child.run_token,
-        session,
-        child.start_us,
-        &child.boot_uuid,
-        0,
-    )?);
-    pids.sort_unstable();
-    pids.dedup();
-    Ok(pids)
 }
 
 /// SIGTERMs the child's process group if its leader is alive with the pid,
@@ -406,32 +500,33 @@ pub fn signal_group_with(child: &crate::session_dir::ChildInfo, sig: i32) -> boo
 pub fn channel_processes(paths: &ChannelPaths, not_before_us: u64) -> io::Result<Vec<Proc>> {
     // SAFETY: no preconditions.
     let uid = unsafe { libc::geteuid() };
-    let procs: Vec<Proc> = os::all_pids()?
-        .into_iter()
-        .filter(|&pid| pid > 1)
-        .filter_map(sample::proc)
-        .filter(|p| p.uid == uid)
-        .collect();
-    let mut spared = vec![std::process::id() as i32];
-    while let Some(parent) = procs
+    // One table and one read of each process's arguments serve the channel
+    // and every run.
+    let mut scan = Scan::new(Some(paths))?;
+    let mine: Vec<Proc> = scan
+        .procs
         .iter()
-        .find(|p| p.pid == *spared.last().unwrap())
-        .map(|p| p.ppid)
+        .filter(|p| p.uid == uid)
+        .cloned()
+        .collect();
+    let parent_of: HashMap<i32, i32> = mine.iter().map(|p| (p.pid, p.ppid)).collect();
+    let mut spared = HashSet::from([std::process::id() as i32]);
+    let mut last = std::process::id() as i32;
+    while let Some(parent) = parent_of
+        .get(&last)
+        .copied()
         .filter(|&ppid| ppid > 1 && !spared.contains(&ppid))
     {
-        spared.push(parent);
+        spared.insert(parent);
+        last = parent;
     }
-    let mut buf = os::ArgsBuf::new()?;
-    let mut found: Vec<i32> = Vec::new();
-    for p in procs
+    let mut found: HashSet<i32> = HashSet::new();
+    for p in mine
         .iter()
         .filter(|p| !p.zombie && p.start_us >= not_before_us && !spared.contains(&p.pid))
     {
-        let Some((args, env)) = buf.read(p.pid) else {
-            continue;
-        };
-        if marks_channel(paths, &args, &env) {
-            found.push(p.pid);
+        if scan.marks(p.pid).is_some_and(|m| m.channel) {
+            found.insert(p.pid);
         }
     }
     let runs = std::fs::read_dir(paths.data_dir.join(crate::SESSIONS_DIR))
@@ -446,31 +541,32 @@ pub fn channel_processes(paths: &ChannelPaths, not_before_us: u64) -> io::Result
             &run.path(),
             crate::session_dir::CHILD,
         ) {
-            found.extend(run_members(&child)?);
+            found.extend(scan.run_members(&child)?);
         }
     }
-    // SAFETY: no preconditions.
-    let sid = |pid: i32| unsafe { libc::getsid(pid) };
-    let sids: Vec<(i32, i32)> = procs.iter().map(|p| (p.pid, sid(p.pid))).collect();
     // Zombies stay in the walk: a live process may hang below one its
     // parent hasn't reaped.
     loop {
         let before = found.len();
-        let sessions: Vec<i32> = sids
+        let sessions: HashSet<i32> = mine
             .iter()
-            .filter(|(pid, sid)| pid == sid && found.contains(pid))
-            .map(|&(pid, _)| pid)
+            .filter(|p| found.contains(&p.pid) && scan.sids.get(&p.pid) == Some(&p.pid))
+            .map(|p| p.pid)
             .collect();
-        for (p, &(_, sid)) in procs.iter().zip(&sids) {
-            if !found.contains(&p.pid) && (found.contains(&p.ppid) || sessions.contains(&sid)) {
-                found.push(p.pid);
+        for p in &mine {
+            let in_session = scan
+                .sids
+                .get(&p.pid)
+                .is_some_and(|sid| sessions.contains(sid));
+            if !found.contains(&p.pid) && (found.contains(&p.ppid) || in_session) {
+                found.insert(p.pid);
             }
         }
         if found.len() == before {
             break;
         }
     }
-    Ok(procs
+    Ok(mine
         .into_iter()
         .filter(|p| !p.zombie && found.contains(&p.pid) && !spared.contains(&p.pid))
         .collect())
