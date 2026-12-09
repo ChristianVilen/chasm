@@ -20,6 +20,7 @@ mod popup;
 mod prefix_mode;
 mod processes;
 mod profiles;
+mod rebase;
 mod rename;
 mod replay;
 mod sidebar_view;
@@ -338,6 +339,11 @@ pub struct Shell {
     /// The notice of a removal on merge, and its worktree's project, whose
     /// Recently removed restores it.
     restore: Option<(String, ProjectId)>,
+    /// The rebase chasmd is running.
+    rebasing: Option<rebase::Rebasing>,
+    /// The notice of a rebase stopped at a conflict, and its worktree,
+    /// where it offers a terminal.
+    rebase_stopped: Option<(String, WorktreeRef)>,
     /// The config file's problems whose banner was dismissed.
     config_dismissed: config_banner::Dismissed,
     /// The last commands run from the palette, newest first.
@@ -641,6 +647,8 @@ impl Shell {
             left_stale: None,
             calm: None,
             restore: None,
+            rebasing: None,
+            rebase_stopped: None,
             config_dismissed: config_banner::Dismissed::default(),
             palette_recent: Vec::new(),
             crash,
@@ -2420,6 +2428,9 @@ impl Shell {
             let restore = (self.restore.as_ref())
                 .filter(|(text, _)| *text == notice)
                 .map(|(_, project)| project.clone());
+            let resolve = (self.rebase_stopped.as_ref())
+                .filter(|(text, _)| *text == notice)
+                .map(|(_, worktree)| worktree.clone());
             // A removal on merge isn't a failure.
             let tone = if restore.is_some() {
                 style::merged()
@@ -2436,6 +2447,15 @@ impl Shell {
                                 this.notice = None;
                                 this.pending_sheet =
                                     Some(PendingSheet::RecentlyRemoved(project.clone()));
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when_some(resolve, |strip, worktree| {
+                        strip.child(button("rebase-terminal", "Open terminal").on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.notice = None;
+                                this.new_shell(worktree.clone(), cx);
                                 cx.notify();
                             }),
                         ))

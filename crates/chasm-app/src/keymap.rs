@@ -300,6 +300,7 @@ impl Cmd {
             "open-in-editor" => OpenInEditor,
             "remove-worktree" => RemoveWorktree,
             "clean-up-worktrees" => CleanUpWorktrees,
+            "rebase-worktree" => RebaseWorktree,
             "rename-session" => RenameSession,
             "copy-debug-info" => CopyDebugInfo,
             "toggle-focus" => ToggleFocus,

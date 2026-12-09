@@ -48,10 +48,10 @@ use std::time::{Duration, Instant};
 use chasm_catalog::{Catalog, Project, Tools};
 use chasm_model::{ActionId, Harness, SessionId, TerminalId};
 use chasm_protocol::{
-    ActResult, Action, Created, FetchBody, FetchError, FetchReq, OpenPullRequest, ProjectId,
-    Rejection, RemovalPolicy, RemovalReason, RemovedBranch, RemovedWorktree, SendMode, ServerMsg,
-    WorktreeFailure, WorktreeInspection, WorktreeOpKind, WorktreeOpRow, WorktreeOpState,
-    WorktreeStage,
+    ActResult, Action, BusyReason, Created, FetchBody, FetchError, FetchReq, OpenPullRequest,
+    ProjectId, Rejection, RemovalPolicy, RemovalReason, RemovedBranch, RemovedWorktree, SendMode,
+    ServerMsg, WorktreeAgentState, WorktreeFailure, WorktreeInspection, WorktreeOpKind,
+    WorktreeOpRow, WorktreeOpState, WorktreeStage,
 };
 use chasm_shim_protocol::MAX_WRITE;
 use chasm_worktree::inspect;
@@ -429,6 +429,37 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
                 ))),
             };
             return ack(shared, conn, action_id, result);
+        }
+        Action::RebaseWorktree { worktree } => {
+            // Not under a creation or removal running on it.
+            let busy = busy(&running, Path::new(&worktree.path));
+            drop(running);
+            if busy {
+                return ack(
+                    shared,
+                    conn,
+                    action_id,
+                    rejected(Rejection::WorktreeBusy {}),
+                );
+            }
+            // git may take a while; the connection doesn't wait for it.
+            let (thread_shared, thread_conn, worktree) =
+                (shared.clone(), conn.clone(), worktree.clone());
+            let spawned = thread::Builder::new()
+                .name("chasmd-worktree-rebase".into())
+                .spawn(move || {
+                    let result = rebase(&thread_shared, &worktree);
+                    ack(&thread_shared, &thread_conn, action_id, result);
+                });
+            if let Err(e) = spawned {
+                ack(
+                    shared,
+                    conn,
+                    action_id,
+                    internal(format!("cannot start the rebase: {e}")),
+                );
+            }
+            return;
         }
         Action::RetryWorktreeOp { op, attempt } => {
             resume(shared, &running, action_id, &hash, *op, *attempt, false)
@@ -2505,6 +2536,79 @@ fn taken_by(
 fn unlock(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> Result<(), String> {
     let project = project_of(shared, &worktree.project)?.ok_or("no such project")?;
     chasm_worktree::remove::unlock(&tools()?, &project, Path::new(&worktree.path))
+}
+
+/// How long a rebase may run.
+const REBASE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Rebases `worktree` onto its base as `chasm worktree rebase` does, unless
+/// an agent in it is busy.
+fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult {
+    let fail = |message: String, exit_code| {
+        rejected(Rejection::WorktreeFailed(failure(
+            WorktreeStage::Check,
+            message,
+            exit_code,
+        )))
+    };
+    let path = Path::new(&worktree.path);
+    let agents = match crate::removal::chasm_in(shared, path) {
+        Ok(chasm) => chasm.agents,
+        Err(e) => return fail(e, None),
+    };
+    for agent in agents {
+        let reason = match agent.state {
+            WorktreeAgentState::Working {} => BusyReason::Turn {},
+            WorktreeAgentState::Waiting {} => BusyReason::Request {},
+            WorktreeAgentState::Idle {} => continue,
+        };
+        return rejected(Rejection::Busy { reason });
+    }
+    let catalog = match catalog_of(shared, &worktree.project, None) {
+        Ok(Some(catalog)) => catalog,
+        Ok(None) => return rejected(Rejection::NotFound {}),
+        Err(e) => return fail(e, None),
+    };
+    let Some(found) = catalog.worktrees.iter().find(|w| w.path == path) else {
+        return fail(
+            format!("{} isn't a worktree of the project", worktree.path),
+            None,
+        );
+    };
+    let tools = match crate::profile::of_project(shared, &worktree.project)
+        .and_then(|profile| tools_for(&profile))
+    {
+        Ok(tools) => tools,
+        Err(e) => return fail(e, None),
+    };
+    let stopped_before = chasm_worktree::land::stopped_rebase(&tools, path).is_some();
+    let stop = AtomicBool::new(false);
+    let mut ctx = StepCtx {
+        tools: &tools,
+        timeout: REBASE_TIMEOUT,
+        stop: &stop,
+        on_line: &mut |_| {},
+        on_spawn: &mut |_| {},
+    };
+    match chasm_worktree::land::rebase(&catalog.project, found, None, &mut ctx) {
+        Ok(done) => ActResult::Done {
+            created: Some(Created::Rebased {
+                branch: done.branch.unwrap_or_default(),
+                onto: done.onto,
+                moved: done.before != done.after,
+                commits: done.commits,
+            }),
+            draft_rev: None,
+        },
+        Err(e) => match chasm_worktree::land::stopped_rebase(&tools, path) {
+            Some(conflicts) if !stopped_before => rejected(Rejection::RebaseStopped {
+                onto: chasm_worktree::land::base(&tools, &catalog.project, found)
+                    .unwrap_or_default(),
+                conflicts,
+            }),
+            _ => fail(e.message, e.exit_code),
+        },
+    }
 }
 
 /// Deletes, in the background, what removals left in each project's

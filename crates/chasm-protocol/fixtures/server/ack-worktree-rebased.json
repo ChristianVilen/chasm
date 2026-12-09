@@ -1,0 +1,17 @@
+{
+  "Ack": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "result": {
+      "Done": {
+        "created": {
+          "Rebased": {
+            "branch": "fix-sidebar",
+            "onto": "main",
+            "moved": true,
+            "commits": 3
+          }
+        }
+      }
+    }
+  }
+}

@@ -308,6 +308,38 @@ pub struct Rebased {
     /// HEAD before and after; equal if it was on `onto` already.
     pub before: String,
     pub after: String,
+    /// The commits HEAD has beyond `onto` after it; none if git couldn't
+    /// count them.
+    pub commits: Option<u64>,
+}
+
+/// The branch a rebase or merge of `worktree` targets when none is given:
+/// its recorded base, else the main branch. None for the main worktree, a
+/// detached HEAD, or one whose base can't be read.
+pub fn base(tools: &Tools, project: &Project, worktree: &Worktree) -> Option<String> {
+    let branch = worktree.branch_name()?;
+    if worktree.path == project.root {
+        return None;
+    }
+    let readable = !worktree.bare && worktree.prunable.is_none();
+    let dir = if readable {
+        &worktree.path
+    } else {
+        &project.root
+    };
+    let config = create::config(tools, project, dir).ok()?;
+    target_branch(tools, project, &config, branch, None).ok()
+}
+
+/// The files in conflict in `dir` if a rebase stopped there, else none.
+pub fn stopped_rebase(tools: &Tools, dir: &Path) -> Option<Vec<String>> {
+    match operation_under_way(tools, dir) {
+        Ok(Some("rebase-merge" | "rebase-apply")) => {}
+        _ => return None,
+    }
+    let files =
+        git::text(tools, dir, ["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
+    Some(files.lines().map(str::to_owned).collect())
 }
 
 /// Rebases the worktree's branch onto `onto`, else its base as `land`
@@ -353,18 +385,28 @@ pub fn rebase(
     let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let up_to_date = merge::is_ancestor(tools, dir, &target, &before, by)
         .ok_or_else(|| fail("git couldn't tell how the two relate"))?;
+    let count = |head: &str| {
+        let range = format!("{target}..{head}");
+        git::maybe(tools, dir, ["rev-list", "--count", range.as_str()])
+            .ok()
+            .flatten()
+            .and_then(|n| n.trim().parse().ok())
+    };
     if up_to_date {
         return Ok(Rebased {
             branch,
             onto,
+            commits: count(&before),
             after: before.clone(),
             before,
         });
     }
     (ctx.on_line)(&format!("rebasing onto {onto}"));
     rebase_onto(tools, dir, &onto, None)?;
+    let after = commit("HEAD")?;
     Ok(Rebased {
-        after: commit("HEAD")?,
+        commits: count(&after),
+        after,
         branch,
         onto,
         before,

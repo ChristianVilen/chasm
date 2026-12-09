@@ -1,0 +1,184 @@
+//! Rebasing the selected worktree onto its base, as `chasm worktree rebase`
+//! does: chasmd runs it, and the banner says how it went. A conflict stops
+//! the rebase and leaves it in the worktree, as the CLI does; the banner
+//! names the files and offers a terminal there to resolve it.
+
+use chasm_protocol::SessionStatus;
+
+use super::*;
+
+/// How many conflicted files a notice names.
+const NAMED: usize = 3;
+
+impl Shell {
+    /// Why the selected worktree can't be rebased now; `None` if it can.
+    pub(super) fn rebase_blocked(&self) -> Option<&'static str> {
+        let Some(w) = self.selected_worktree() else {
+            return Some("Not in a git worktree.");
+        };
+        let Some(group) = (self.model.projects.iter())
+            .filter(|p| p.id == w.project)
+            .flat_map(|p| &p.worktrees)
+            .find(|t| t.path == w.path)
+        else {
+            return Some("The selected worktree is no longer listed.");
+        };
+        if group.main {
+            return Some("The main worktree has no base to rebase onto.");
+        }
+        if group.detached {
+            return Some("HEAD is detached: no branch to rebase.");
+        }
+        if self.rebasing.as_ref().is_some_and(|r| r.worktree == w) {
+            return Some("It is being rebased.");
+        }
+        let busy = |status: &SessionStatus| {
+            matches!(
+                status,
+                SessionStatus::Working {} | SessionStatus::Blocked {}
+            )
+        };
+        if group.agents.iter().any(|a| busy(&a.status)) {
+            return Some("An agent in this worktree is running a turn.");
+        }
+        None
+    }
+
+    /// Asks chasmd to rebase the selected worktree onto its base.
+    pub(super) fn rebase_worktree(&mut self, cx: &mut Context<Self>) {
+        let Some(worktree) = self.selected_worktree() else {
+            return;
+        };
+        let label = (self.model.projects.iter())
+            .flat_map(|p| &p.worktrees)
+            .find(|t| t.path == worktree.path)
+            .map_or_else(
+                || crate::paths::basename(&worktree.path).to_owned(),
+                |t| t.label.clone(),
+            );
+        self.notice = None;
+        let action = Action::RebaseWorktree {
+            worktree: worktree.clone(),
+        };
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.rebasing = Some(Rebasing {
+            id,
+            worktree,
+            label: label.clone(),
+        });
+        let this = cx.weak_entity();
+        self.hub
+            .update(cx, |hub, _| hub.on_acked(id, this, Self::worktree_rebased));
+        self.hint(format!("Rebasing {label}…"), cx);
+    }
+
+    /// chasmd answered the rebase `id`.
+    fn worktree_rebased(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
+        let Some(rebasing) = self.rebasing.take_if(|r| r.id == id) else {
+            return;
+        };
+        self.hint = None;
+        match &result {
+            ActResult::Done {
+                created:
+                    Some(Created::Rebased {
+                        branch,
+                        onto,
+                        moved,
+                        commits,
+                    }),
+                ..
+            } => {
+                let notice = rebased(branch, onto, *moved, *commits);
+                self.calm = Some(notice.clone());
+                self.notice = Some(notice);
+            }
+            ActResult::Done { .. } => {}
+            ActResult::Rejected {
+                reason: Rejection::RebaseStopped { onto, conflicts },
+            } => {
+                let notice = stopped(&rebasing.label, onto, conflicts);
+                self.rebase_stopped = Some((notice.clone(), rebasing.worktree));
+                self.notice = Some(notice);
+            }
+            ActResult::Rejected { reason } => {
+                self.notice = Some(format!(
+                    "Couldn't rebase {}: {}.",
+                    rebasing.label,
+                    describe(reason)
+                ));
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// A rebase chasmd is running.
+pub(super) struct Rebasing {
+    id: ActionId,
+    worktree: WorktreeRef,
+    /// What the sidebar calls the worktree.
+    label: String,
+}
+
+/// What a finished rebase says.
+fn rebased(branch: &str, onto: &str, moved: bool, commits: Option<u64>) -> String {
+    if !moved {
+        return format!("{branch} is already up to date with {onto}.");
+    }
+    match commits {
+        Some(1) => format!("Rebased {branch} onto {onto}, 1 commit."),
+        Some(n) => format!("Rebased {branch} onto {onto}, {n} commits."),
+        None => format!("Rebased {branch} onto {onto}."),
+    }
+}
+
+/// What a rebase stopped at a conflict says.
+fn stopped(label: &str, onto: &str, conflicts: &[String]) -> String {
+    let files = match conflicts.len() {
+        0 => String::new(),
+        n if n <= NAMED => format!(" in {}", conflicts.join(", ")),
+        n => format!(
+            " in {} and {} more",
+            conflicts[..NAMED].join(", "),
+            n - NAMED
+        ),
+    };
+    format!(
+        "Rebasing {label} onto {onto} stopped at a conflict{files}. It is left in progress: \
+         resolve it and run `git rebase --continue`, or `git rebase --abort`."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rebase_says_what_moved() {
+        assert_eq!(
+            rebased("fix/x", "main", true, Some(3)),
+            "Rebased fix/x onto main, 3 commits."
+        );
+        assert_eq!(
+            rebased("fix/x", "main", true, Some(1)),
+            "Rebased fix/x onto main, 1 commit."
+        );
+        assert_eq!(
+            rebased("fix/x", "main", false, Some(2)),
+            "fix/x is already up to date with main."
+        );
+    }
+
+    #[test]
+    fn a_stopped_rebase_names_a_few_conflicts() {
+        let files = |n: usize| (1..=n).map(|i| format!("f{i}")).collect::<Vec<_>>();
+        assert!(stopped("x", "main", &files(2)).starts_with(
+            "Rebasing x onto main stopped at a conflict in f1, f2. It is left in progress"
+        ));
+        assert!(
+            stopped("x", "main", &files(5)).contains("conflict in f1, f2, f3 and 2 more. It is")
+        );
+        assert!(stopped("x", "main", &[]).contains("conflict. It is"));
+    }
+}

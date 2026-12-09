@@ -386,6 +386,15 @@ pub enum Action {
     /// and done for one not locked. Rejected as `WorktreeFailed` for a
     /// path that isn't a worktree of the project, or when git fails.
     UnlockWorktree { worktree: WorktreeRef },
+    /// Rebases the worktree's branch onto its base, as `chasm worktree
+    /// rebase` does: the branch recorded as its base, else the main
+    /// branch. Rejected as `Busy` while an agent in it runs a turn or
+    /// waits on a request, `WorktreeBusy` under a worktree operation, and
+    /// `WorktreeFailed` for the main worktree, a detached HEAD,
+    /// uncommitted changes, an operation in progress, or git failing. A
+    /// conflict stops the rebase and leaves it in the worktree to resolve:
+    /// [`Rejection::RebaseStopped`]. Done with [`Created::Rebased`].
+    RebaseWorktree { worktree: WorktreeRef },
     /// Runs the failed or interrupted worktree operation `op` again from
     /// the step it stopped at; a removal starts again with its check. The
     /// `Ack` comes once it ends, as the operation's own would.
@@ -709,6 +718,17 @@ pub enum Created {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config_error: Option<String>,
     },
+    /// What a `RebaseWorktree` did. `moved` is false when the branch had
+    /// its base already.
+    Rebased {
+        branch: String,
+        onto: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        moved: bool,
+        /// The branch's commits beyond `onto`, if git counted them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commits: Option<u64>,
+    },
     /// The project an `OpenProject` registered or found, and its main
     /// worktree.
     Project {
@@ -875,6 +895,13 @@ pub enum Rejection {
         inspection: Option<Box<crate::WorktreeInspection>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         snapshot: Option<String>,
+    },
+    /// A rebase onto `onto` stopped at a conflict, left in progress in the
+    /// worktree for the user to resolve or abort; `conflicts` are the files
+    /// in conflict.
+    RebaseStopped {
+        onto: String,
+        conflicts: Vec<String>,
     },
     /// The worktree operation is running, so it can't be retried,
     /// continued or dismissed, or another operation holds the worktree.

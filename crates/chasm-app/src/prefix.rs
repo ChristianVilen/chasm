@@ -107,6 +107,9 @@ pub enum Cmd {
     RemoveWorktree,
     /// Opens the sheet that cleans up every project's worktrees.
     CleanUpWorktrees,
+    /// Rebases the selected worktree's branch onto its base, as `chasm
+    /// worktree rebase` does.
+    RebaseWorktree,
     /// Edits the shown session's name in its pane's header, as its menu's
     /// "Rename" does.
     RenameSession,

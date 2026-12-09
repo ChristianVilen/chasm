@@ -76,13 +76,16 @@ impl Group {
     }
 }
 
-/// What a toggle command does now, which its title says.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a toggle command does now, and what a command acts on, which
+/// their titles say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     pub zoomed: bool,
     pub changes_open: bool,
     pub changes_max: bool,
     pub project_focus: bool,
+    /// The selected worktree's base, which `rebase-worktree` rebases onto.
+    pub base: Option<String>,
 }
 
 /// A command the palette lists.
@@ -364,6 +367,12 @@ const SPECS: &[Spec] = &[
         "delete branch",
     ),
     spec(
+        "rebase-worktree",
+        "Rebase onto its base",
+        Group::Worktrees,
+        "branch update main sync",
+    ),
+    spec(
         "clean-up-worktrees",
         "Clean up worktrees…",
         Group::Worktrees,
@@ -465,13 +474,14 @@ pub fn items(
             "toggle-focus" => state.project_focus,
             _ => false,
         };
-        let title = match spec.on_title {
-            Some(title) if on => title,
-            _ => spec.title,
+        let title = match (spec.on_title, &state.base) {
+            (Some(title), _) if on => title.to_owned(),
+            (_, Some(base)) if spec.name == "rebase-worktree" => format!("Rebase onto {base}"),
+            _ => spec.title.to_owned(),
         };
         Some(Item {
             name: spec.name.to_owned(),
-            title: title.to_owned(),
+            title,
             group: spec.group,
             keywords: spec.keywords,
             run: Run::Cmd(cmd),
@@ -1471,10 +1481,7 @@ impl Render for Palette {
                                                 "Nothing Chasm can stop is running."
                                             }
                                             Some(List::Jobs) => "No process matches.",
-                                            None => {
-                                                "No command matches. Commands are named as \
-                                                 in config.yaml's keys, like split-right."
-                                            }
+                                            None => "No matching command.",
                                         }),
                                 )
                             })
@@ -1589,6 +1596,7 @@ mod tests {
             changes_open: true,
             changes_max: true,
             project_focus: true,
+            base: Some("dev".into()),
         };
         assert_eq!(title(&off, "toggle-zoom"), "Zoom pane");
         assert_eq!(title(&on, "toggle-zoom"), "Unzoom pane");
@@ -1596,6 +1604,9 @@ mod tests {
         assert_eq!(title(&on, "toggle-changes"), "Hide changes");
         assert_eq!(title(&off, "toggle-focus"), "Focus on this project");
         assert_eq!(title(&on, "toggle-focus"), "Show all projects");
+        // The rebase names its target once the worktree's base is known.
+        assert_eq!(title(&off, "rebase-worktree"), "Rebase onto its base");
+        assert_eq!(title(&on, "rebase-worktree"), "Rebase onto dev");
     }
 
     #[test]

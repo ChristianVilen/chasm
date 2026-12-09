@@ -370,6 +370,7 @@ mod tests {
             branch: None,
             head: None,
             main: false,
+            base: None,
             locked: false,
             prunable: false,
             diff: None,

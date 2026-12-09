@@ -100,6 +100,7 @@ impl Shell {
                 }
                 _ => why("No session is shown."),
             },
+            Cmd::RebaseWorktree => self.rebase_blocked().and_then(why),
             Cmd::RemoveWorktree => {
                 let Some(w) = self.selected_worktree() else {
                     return why("No worktree is selected to remove.");
@@ -290,6 +291,13 @@ impl Shell {
             changes_open: self.shown_changes().is_some(),
             changes_max: self.changes_maximised(),
             project_focus: self.focus_model(cx).focused,
+            base: self.selected_worktree().and_then(|w| {
+                (self.model.projects.iter())
+                    .flat_map(|p| &p.worktrees)
+                    .find(|t| t.path == w.path)?
+                    .base
+                    .clone()
+            }),
         };
         let popups: Vec<String> = self.interaction.popups.keys().cloned().collect();
         let mut items = palette::items(&self.keymap, &popups, &state, |run| match run {

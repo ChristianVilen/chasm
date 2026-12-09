@@ -352,6 +352,11 @@ pub struct WorktreeRow {
     pub head: Option<String>,
     #[serde(default)]
     pub main: bool,
+    /// The branch it rebases or merges onto: its recorded base, else the
+    /// main branch. Absent for the main worktree or a detached HEAD, and
+    /// until read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     #[serde(default)]
     pub locked: bool,
     #[serde(default)]

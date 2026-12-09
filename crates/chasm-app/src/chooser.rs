@@ -1183,6 +1183,7 @@ mod tests {
                 branch: Some(branch.into()),
                 head: None,
                 main,
+                base: None,
                 locked: false,
                 prunable: false,
                 diff: None,

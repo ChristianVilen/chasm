@@ -131,10 +131,10 @@ pub enum GlobalMsg {
         row: ProjectRow,
         worktrees: Vec<WorktreeRow>,
     },
-    /// A project's worktree diff stats, by worktree path.
+    /// A project's worktree diff stats and bases, by worktree path.
     Diffs {
         project: ProjectId,
-        diffs: Vec<(String, Option<DiffStat>)>,
+        diffs: Vec<(String, Option<DiffStat>, Option<String>)>,
     },
     /// Pull requests of a project's worktrees, by worktree path, for the
     /// branch it had when they were read.
@@ -1157,6 +1157,13 @@ impl Actor {
             {
                 worktree.pr.clone_from(&old.pr);
             }
+            // Nor bases, read with the diffs, while the branch stands.
+            if let Some(old) = old
+                && old.branch == worktree.branch
+                && worktree.base.is_none()
+            {
+                worktree.base.clone_from(&old.base);
+            }
             if worktree.diff.is_none()
                 && let Some(old) = old
                 && old.head == worktree.head
@@ -1176,13 +1183,18 @@ impl Actor {
         self.push(ops);
     }
 
-    fn diffs(&mut self, project: ProjectId, diffs: Vec<(String, Option<DiffStat>)>) {
+    fn diffs(
+        &mut self,
+        project: ProjectId,
+        diffs: Vec<(String, Option<DiffStat>, Option<String>)>,
+    ) {
         let mut ops = Vec::new();
-        for (path, diff) in diffs {
+        for (path, diff, base) in diffs {
             if let Some(worktree) = self.index.worktrees.get_mut(&(project.clone(), path))
-                && worktree.diff != diff
+                && (worktree.diff != diff || worktree.base != base)
             {
                 worktree.diff = diff;
+                worktree.base = base;
                 ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
             }
         }

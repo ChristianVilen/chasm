@@ -3,7 +3,7 @@
 use chasm_catalog::{Project, Tools, Worktree};
 use serde::Serialize;
 
-use crate::{create, git, inspect, land};
+use crate::{git, inspect, land};
 
 /// One worktree as listed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -36,16 +36,7 @@ pub fn list(tools: &Tools, project: &Project, worktrees: &[Worktree]) -> Vec<Ent
             let main = &w.path == root;
             let branch = w.branch_name().map(str::to_owned);
             let readable = !w.bare && w.prunable.is_none();
-            let base = match (&branch, main) {
-                (Some(branch), false) => {
-                    create::config(tools, project, if readable { &w.path } else { root })
-                        .and_then(|config| {
-                            land::target_branch(tools, project, &config, branch, None)
-                        })
-                        .ok()
-                }
-                _ => None,
-            };
+            let base = land::base(tools, project, w);
             let state = readable
                 .then(|| {
                     inspect::light(

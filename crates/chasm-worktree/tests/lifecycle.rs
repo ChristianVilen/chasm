@@ -168,6 +168,30 @@ impl Sandbox {
         plan.path
     }
 
+    /// Rebases the worktree at `path` onto its base.
+    fn rebase(&self, path: &Path) -> Result<land::Rebased, chasm_worktree::StepError> {
+        let project = self.project();
+        let worktrees = chasm_catalog::list_worktrees(&self.tools, &project).unwrap();
+        let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut ctx = StepCtx {
+            tools: &self.tools,
+            timeout: Duration::from_secs(30),
+            stop: &stop,
+            on_line: &mut |_| {},
+            on_spawn: &mut |_| {},
+        };
+        land::rebase(&project, worktree, None, &mut ctx)
+    }
+
+    /// The base of the worktree at `path`.
+    fn branch_base(&self, path: &Path) -> Option<String> {
+        let project = self.project();
+        let worktrees = chasm_catalog::list_worktrees(&self.tools, &project).unwrap();
+        let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
+        land::base(&self.tools, &project, worktree)
+    }
+
     /// Merges the worktree at `path`.
     fn land(
         &self,
@@ -1508,6 +1532,39 @@ fn a_conflicting_rebase_is_left_for_the_user_and_main_stays() {
     assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), main);
     // Still mid-rebase, so merging again is refused.
     assert!(sb.land(&path, true, false).is_err());
+}
+
+#[test]
+fn a_rebase_counts_its_commits_and_a_conflict_names_its_files() {
+    let sb = Sandbox::new("");
+    let path = sb.created("feat");
+    assert_eq!(sb.branch_base(&path).as_deref(), Some("main"));
+    assert_eq!(sb.branch_base(&sb.root), None);
+    for n in ["a", "b"] {
+        fs::write(path.join(n), n).unwrap();
+        sb.git(&path, &["add", n]);
+        sb.git(&path, &["commit", "-q", "-m", n]);
+    }
+    let done = sb.rebase(&path).unwrap();
+    assert_eq!((done.before == done.after, done.commits), (true, Some(2)));
+
+    fs::write(sb.root.join("m"), "m").unwrap();
+    sb.git(&sb.root, &["add", "m"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "m"]);
+    let done = sb.rebase(&path).unwrap();
+    assert_eq!((done.before == done.after, done.commits), (false, Some(2)));
+    assert_eq!(land::stopped_rebase(&sb.tools, &path), None);
+
+    fs::write(path.join("README"), "feature\n").unwrap();
+    sb.git(&path, &["commit", "-qam", "f"]);
+    fs::write(sb.root.join("README"), "main\n").unwrap();
+    sb.git(&sb.root, &["commit", "-qam", "m2"]);
+    let err = sb.rebase(&path).unwrap_err();
+    assert!(err.message.contains("--continue"), "{}", err.message);
+    assert_eq!(
+        land::stopped_rebase(&sb.tools, &path),
+        Some(vec!["README".to_owned()])
+    );
 }
 
 #[test]

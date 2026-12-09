@@ -92,6 +92,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::OpenInEditor
         | Cmd::RemoveWorktree
         | Cmd::CleanUpWorktrees
+        | Cmd::RebaseWorktree
         | Cmd::NewShellIn
         | Cmd::NewAgentIn
         | Cmd::ChooseWindow
@@ -193,6 +194,7 @@ impl Shell {
                 self.pending_sheet = Some(PendingSheet::Cleanup(None));
                 cx.notify();
             }
+            Cmd::RebaseWorktree => self.rebase_worktree(cx),
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx),
             Cmd::NewAgentIn => self.open_chooser(chooser::Mode::Projects(Opens::Agent), window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),

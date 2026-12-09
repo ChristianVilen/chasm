@@ -77,6 +77,8 @@ pub struct WorktreeGroup {
     /// Its HEAD is detached.
     pub detached: bool,
     pub main: bool,
+    /// The branch it rebases onto; see [`WorktreeRow::base`].
+    pub base: Option<String>,
     pub diff: Option<DiffStat>,
     pub pr: Option<PullRequest>,
     pub agents: Vec<AgentRow>,
@@ -331,6 +333,7 @@ impl SidebarModel {
                         .unwrap_or_else(|| basename(&w.path).to_owned()),
                     detached: w.branch.is_none(),
                     main: w.main,
+                    base: w.base.clone(),
                     diff: w.diff,
                     pr: w.pr.clone(),
                     agents: Vec::new(),
@@ -747,6 +750,7 @@ pub(crate) mod tests {
             branch: branch.map(Into::into),
             head: None,
             main,
+            base: None,
             locked: false,
             prunable: false,
             diff: None,

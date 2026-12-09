@@ -246,6 +246,7 @@ mod tests {
                 branch: branch.map(str::to_owned),
                 head: None,
                 main,
+                base: None,
                 locked: false,
                 prunable: false,
                 diff: None,

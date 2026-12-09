@@ -280,6 +280,7 @@ mod tests {
                 branch: Some("main".into()),
                 head: None,
                 main: true,
+                base: None,
                 locked: false,
                 prunable: false,
                 diff: None,

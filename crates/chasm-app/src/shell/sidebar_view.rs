@@ -941,6 +941,7 @@ pub(super) mod tests {
                 branch: Some(format!("branch-{w:03}")),
                 head: None,
                 main: w == 0,
+                base: None,
                 locked: false,
                 prunable: false,
                 diff: None,

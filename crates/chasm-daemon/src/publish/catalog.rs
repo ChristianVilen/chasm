@@ -228,8 +228,8 @@ fn checks_out(worktree: &Path, git_dir: &Path) -> bool {
     std::fs::canonicalize(target).is_ok_and(|t| t.starts_with(git_dir))
 }
 
-/// Starts the diff thread, which reads the diff stats of each loaded
-/// project's worktrees. Projects are read in the order they were first
+/// Starts the diff thread, which reads the diff stats and bases of each
+/// loaded project's worktrees. Projects are read in the order they were first
 /// queued, each from its latest queued load.
 fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, Catalog)> {
     let (tx, rx) = mpsc::channel::<(ProjectId, Catalog)>();
@@ -265,7 +265,8 @@ fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, Ca
                         added: s.added,
                         deleted: s.deleted,
                     });
-                    (w.path.to_string_lossy().into_owned(), stat)
+                    let base = chasm_worktree::land::base(&tools, &catalog.project, w);
+                    (w.path.to_string_lossy().into_owned(), stat, base)
                 })
                 .collect();
             if global.send(GlobalMsg::Diffs { project, diffs }).is_err() {
@@ -339,6 +340,7 @@ fn register(
             branch: w.branch_name().map(str::to_owned),
             head: w.head.clone(),
             main: i == 0,
+            base: None,
             locked: w.locked.is_some(),
             prunable: w.prunable.is_some(),
             diff: None,
