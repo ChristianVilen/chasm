@@ -34,6 +34,7 @@ use chasm_fake::scenario::Scenarios;
 /// crate, or a script line written inline.
 pub const SCENARIOS: Scenarios = &[
     ("simple-turn", &[&["scenarios/simple-turn.ndjson"]]),
+    ("choose-model", &[&["scenarios/choose-model.ndjson"]]),
     ("tool-run", &[&["fixtures/skip-tool-run.ndjson"]]),
     ("approval-allow", &[&["fixtures/tool-run-allow.ndjson"]]),
     ("approval-deny", &[&["fixtures/approval-deny.ndjson"]]),

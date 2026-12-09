@@ -2,7 +2,8 @@
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
 {"at":"out:1092","event":{"RunStarted":{"provider_session":"7263cd54-6024-4b3b-8086-f71aaa702644","run":1}}}
 {"at":"out:1092","event":{"Handshake":{"stage":{"Ready":{"session":"7263cd54-6024-4b3b-8086-f71aaa702644"}}}}}
-{"at":"out:1092","event":{"Context":{"model":"Gemini 4 Neon (High)"}}}
+{"at":"out:1092","event":{"Models":{"models":[{"efforts":["low","medium","high","xhigh"],"id":"gemini-4-neon","name":"Gemini 4 Neon"},{"efforts":["low","medium","high"],"id":"gemini-4-carbon","name":"Gemini 4 Carbon"},{"efforts":["low","medium","high","xhigh"],"id":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"},{"id":"gemini-pro-orchestrator-neon","name":"Orchestrator (Neon)"},{"id":"gemini-pro-orchestrator","name":"Orchestrator (Carbon)"},{"id":"gemini-pro-orchestrator-argon","name":"Orchestrator (Argon)"},{"efforts":["low","medium","high"],"id":"claude-opus-5-5","name":"Claude Opus 5.5"},{"efforts":["low","medium","high"],"id":"claude-sonnet-5-5","name":"Claude Sonnet 5.5"}]}}}
+{"at":"out:1092","event":{"Context":{"model":"gemini-4-neon"}}}
 {"at":"out:1092","event":{"Mode":{"mode":"default"}}}
 {"at":"out:1092","event":{"Effort":{"effort":"high"}}}
 {"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}

@@ -172,8 +172,14 @@ fn each_scenario_shows_what_it_is_for() {
         )
     );
     assert_eq!(p.live.todos.len(), 2);
-    // By the name agy lists for the model's ID.
-    assert_eq!(p.live.model.as_deref(), Some("Gemini 4 Neon (High)"));
+    // By its model option's ID, its thinking level the effort.
+    assert_eq!(p.live.model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(p.live.effort.as_deref(), Some("high"));
+    let neon = p.live.model_option("gemini-4-neon").unwrap();
+    assert_eq!(
+        (neon.name.as_str(), &neon.efforts[..]),
+        ("Gemini 4 Neon", &["low", "high"].map(String::from)[..])
+    );
     assert_eq!(p.turn_ends(), [completed()]);
 
     let p = play("tool-run");
@@ -322,7 +328,8 @@ fn each_scenario_shows_what_it_is_for() {
         .iter()
         .filter(|e| matches!(e, CanonicalEvent::Raw { .. }));
     assert_eq!(raws.count(), 3);
-    assert_eq!(p.live.model.as_deref(), Some("gemini-4-neon-medium"));
+    assert_eq!(p.live.model.as_deref(), Some("gemini-4-carbon"));
+    assert_eq!(p.live.effort.as_deref(), Some("medium"));
 
     let p = play("unsupported-request");
     assert!(

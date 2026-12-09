@@ -1,6 +1,6 @@
 //! What one agent does differently over ACP.
 
-use chasm_model::{ItemBody, Question, ToolKind};
+use chasm_model::{ItemBody, ModelOption, Question, ToolKind};
 use serde_json::Value;
 
 use crate::wire::RpcError;
@@ -53,6 +53,14 @@ pub trait Dialect: Send {
     /// than an answer, and the error to show for it.
     fn turn_failure(&self, _text: &str) -> Option<String> {
         None
+    }
+
+    /// The models a session can switch to, from the `models` an opened
+    /// session lists: what its `model` config option takes, each with the
+    /// `thought_level`s it offers. None if the agent's list can't say
+    /// them; chasm then reports the model by its name.
+    fn models(&self, _models: &Value) -> Vec<ModelOption> {
+        Vec::new()
     }
 }
 

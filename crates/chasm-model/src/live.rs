@@ -139,19 +139,27 @@ pub struct ModelOption {
 }
 
 impl ModelOption {
-    /// The model of this ID among `models`, or the only one whose ID ends
-    /// in `/` and `id`: a model named without its provider, as Pi's
-    /// settings may.
+    /// The model of this ID among `models`; else the only one whose ID
+    /// ends in `/` and `id`, a model named without its provider, as Pi's
+    /// settings may; else the only one named `id`, as agy's settings name
+    /// a model.
     pub fn find<'a>(models: &'a [Self], id: &str) -> Option<&'a Self> {
         if id.is_empty() {
             return None;
         }
-        models.iter().find(|m| m.id == id).or_else(|| {
-            let mut named = models
-                .iter()
-                .filter(|m| m.id.strip_suffix(id).is_some_and(|p| p.ends_with('/')));
-            named.next().filter(|_| named.next().is_none())
-        })
+        fn only<'a, T>(mut found: impl Iterator<Item = &'a T>) -> Option<&'a T> {
+            found.next().filter(|_| found.next().is_none())
+        }
+        models
+            .iter()
+            .find(|m| m.id == id)
+            .or_else(|| {
+                only(
+                    (models.iter())
+                        .filter(|m| m.id.strip_suffix(id).is_some_and(|p| p.ends_with('/'))),
+                )
+            })
+            .or_else(|| only(models.iter().filter(|m| m.name == id)))
     }
 }
 
@@ -602,5 +610,23 @@ mod model_option_tests {
         // Two providers serve it: no one is named.
         assert!(ModelOption::find(&models, "flash").is_none());
         assert!(ModelOption::find(&models, "").is_none());
+    }
+
+    #[test]
+    fn a_model_is_found_by_its_only_name() {
+        let named = |id: &str, name: &str| ModelOption {
+            name: name.into(),
+            ..option(id)
+        };
+        let models = vec![
+            named("gemini-4-neon", "Gemini 4 Neon"),
+            named("a", "Twice"),
+            named("b", "Twice"),
+        ];
+        assert_eq!(
+            ModelOption::find(&models, "Gemini 4 Neon").unwrap().id,
+            "gemini-4-neon"
+        );
+        assert!(ModelOption::find(&models, "Twice").is_none());
     }
 }

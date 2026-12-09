@@ -6,6 +6,11 @@
 //! its own. The pid, arguments, cwd and environment are written to
 //! `record-<n>` first. A step the client doesn't match prints to stderr and
 //! exits 99.
+//!
+//! A process started with `CHASM_COMMAND_PROBE` set, as chasmd starts
+//! `agy models` to list the models, takes no script number: it writes its
+//! record to `probe-record-<k>` for the k-th probe and prints a model at
+//! two thinking levels and one without.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -18,6 +23,9 @@ use serde_json::{Value, json};
 
 fn main() {
     let dir = PathBuf::from(std::env::var_os("FAKE_AGY_DIR").expect("FAKE_AGY_DIR is set"));
+    if std::env::var_os("CHASM_COMMAND_PROBE").is_some() {
+        probe(&dir);
+    }
     let n = claim(&dir, "claimed").unwrap_or_else(|e| fail(&e));
     let record = json!({
         "pid": std::process::id(),
@@ -101,6 +109,24 @@ fn main() {
     if stdin.read_line(&mut rest).unwrap() > 0 {
         fail(&format!("expected stdin to close, received {rest}"));
     }
+}
+
+/// Answers as `agy models` does.
+fn probe(dir: &Path) -> ! {
+    let k = claim(dir, "probe-claimed").unwrap_or_else(|e| fail(&e));
+    let record = json!({
+        "args": std::env::args().skip(1).collect::<Vec<_>>(),
+        "cwd": std::env::current_dir().unwrap(),
+        "env": std::env::vars().collect::<HashMap<_, _>>(),
+    });
+    write_record(dir, &format!("probe-record-{k}"), &record);
+    print!(
+        "Fetching available models...\n\
+         gemini-4-neon-high\tGemini 4 Neon (High)\n\
+         gemini-4-neon-low\tGemini 4 Neon (Low)\n\
+         gemini-pro-orchestrator\tOrchestrator (Carbon)\n"
+    );
+    std::process::exit(0)
 }
 
 /// Whether the client's `received` message is the one the script expects.

@@ -2,16 +2,19 @@
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
 {"at":"out:319","event":{"RunStarted":{"provider_session":"5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07","run":1}}}
 {"at":"out:319","event":{"Handshake":{"stage":{"Ready":{"session":"5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07"}}}}}
-{"at":"out:319","event":{"Context":{"model":"Gemini 4 Neon (High)"}}}
-{"at":"out:538","event":{"Raw":{"at":{"file":"Out","len":24,"offset":538,"run":1},"json":"agy: loading extensions"}}}
+{"at":"out:319","event":{"Models":{"models":[{"efforts":["low","high"],"id":"gemini-4-neon","name":"Gemini 4 Neon"}]}}}
+{"at":"out:319","event":{"Context":{"model":"gemini-4-neon"}}}
+{"at":"out:319","event":{"Effort":{"effort":"high"}}}
+{"at":"out:958","event":{"Raw":{"at":{"file":"Out","len":24,"offset":958,"run":1},"json":"agy: loading extensions"}}}
 {"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
-{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":538,"body":{"UserMessage":{"text":"Hello."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:562","event":{"Raw":{"at":{"file":"Out","len":187,"offset":562,"run":1},"json":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07","update":{"members":[{"id":"m1","state":"idle"}],"sessionUpdate":"swarm_status"}}}}}}
-{"at":"out:749","event":{"Raw":{"at":{"file":"Out","len":160,"offset":749,"run":1},"json":{"jsonrpc":"2.0","method":"_antigravity/notice","params":{"level":"info","sessionId":"5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07","text":"Using cached credentials"}}}}}
-{"at":"out:909","event":{"Context":{"model":"gemini-4-neon-medium"}}}
-{"at":"out:1186","event":{"ItemStarted":{"id":"text:1:out:1186","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:1186","event":{"ItemDelta":{"delta":{"Text":{"text":"Hello!"}},"id":"text:1:out:1186"}}}
-{"at":"out:1383","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7600,"input_tokens":2100,"output_tokens":40}}}}
-{"at":"out:1383","event":{"ItemCompleted":{"item":{"at_ms":1186,"body":{"AssistantText":{"text":"Hello!"}},"id":"text:1:out:1186","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:1383","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":958,"body":{"UserMessage":{"text":"Hello."}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:982","event":{"Raw":{"at":{"file":"Out","len":187,"offset":982,"run":1},"json":{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07","update":{"members":[{"id":"m1","state":"idle"}],"sessionUpdate":"swarm_status"}}}}}}
+{"at":"out:1169","event":{"Raw":{"at":{"file":"Out","len":160,"offset":1169,"run":1},"json":{"jsonrpc":"2.0","method":"_antigravity/notice","params":{"level":"info","sessionId":"5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07","text":"Using cached credentials"}}}}}
+{"at":"out:1329","event":{"Context":{"model":"gemini-4-carbon"}}}
+{"at":"out:1329","event":{"Effort":{"effort":"medium"}}}
+{"at":"out:1715","event":{"ItemStarted":{"id":"text:1:out:1715","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:1715","event":{"ItemDelta":{"delta":{"Text":{"text":"Hello!"}},"id":"text:1:out:1715"}}}
+{"at":"out:1912","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7600,"input_tokens":2100,"output_tokens":40}}}}
+{"at":"out:1912","event":{"ItemCompleted":{"item":{"at_ms":1715,"body":{"AssistantText":{"text":"Hello!"}},"id":"text:1:out:1715","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1912","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

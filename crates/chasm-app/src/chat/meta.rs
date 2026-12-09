@@ -64,10 +64,7 @@ impl ModelView {
         }
         if harness.caps().reported_models {
             let name = |m: &str| {
-                listed
-                    .iter()
-                    .find(|o| o.id == m)
-                    .map_or_else(|| model_short_name(m), |o| o.name.clone())
+                ModelOption::find(listed, m).map_or_else(|| model_short_name(m), |o| o.name.clone())
             };
             let next = chosen.filter(|c| reported.is_some_and(|r| r != *c));
             return Self {
@@ -75,8 +72,8 @@ impl ModelView {
                 next: next.map(name),
                 checked: chosen
                     .or(reported)
-                    .filter(|m| listed.iter().any(|o| o.id == *m))
-                    .map(str::to_owned),
+                    .and_then(|m| ModelOption::find(listed, m))
+                    .map(|o| o.id.clone()),
             };
         }
         let reported_choice = reported.and_then(|m| harness.model_choice(m));
@@ -98,10 +95,10 @@ impl ModelView {
 pub(super) const DEFAULT_MODEL: &str = "Default model";
 
 /// The model pill (`.mpill`): the harness's mark and the model's name, cut
-/// short to fit, with a chevron when it opens a menu. A harness whose
-/// model Chasm doesn't choose says so in its tooltip unless `inert`. The
-/// tooltip gives the model's `id` as the agent reported it, and names the
-/// model the latest call `ran` on, when the agent's own record says.
+/// short to fit, with a chevron when it opens a menu, and a tooltip unless
+/// `inert`. The tooltip gives the model's `id` as the agent reported it,
+/// and names the model the latest call `ran` on, when the agent's own
+/// record says.
 pub(super) fn model_pill(
     harness: Harness,
     name: Option<String>,
@@ -113,14 +110,8 @@ pub(super) fn model_pill(
 ) -> Stateful<Div> {
     let mut tip = if menu {
         "Model for this session's next turns".to_owned()
-    } else if harness.caps().model_picker {
-        "The model this session starts with. The others can be chosen once Chasm has listed them, or once it runs.".to_owned()
     } else {
-        format!(
-            "{}'s default model. Chasm doesn't choose {} models yet.",
-            harness.as_str(),
-            harness.as_str()
-        )
+        "The model this session starts with. The others can be chosen once Chasm has listed them, or once it runs.".to_owned()
     };
     if let Some(id) = id {
         tip.push_str(&format!("\nModel ID: {id}"));
@@ -559,16 +550,34 @@ pub(super) mod tests {
             names(view(Some("claude-3-5-sonnet-20241022"), None)),
             (s("claude-3-5-sonnet-20241022"), None, None)
         );
-        // agy's own name.
+    }
+
+    /// agy's models are listed apart from their thinking levels: the pill
+    /// names one without its level, as do agy's settings.
+    #[test]
+    fn agys_model_is_named_without_its_thinking_level() {
+        let listed = [ModelOption {
+            id: "gemini-4-neon".into(),
+            name: "Gemini 4 Neon".into(),
+            provider: None,
+            efforts: vec!["low".into(), "medium".into()],
+            default: false,
+        }];
+        let view = |reported, chosen, default: Option<&Preset>| {
+            let v = ModelView::of(Harness::Agy, &listed, reported, chosen, default);
+            (v.now, v.next, v.checked)
+        };
+        let s = |s: &str| Some(s.to_owned());
         assert_eq!(
-            names(ModelView::of(
-                Harness::Agy,
-                &[],
-                Some("Gemini 4 Neon (High)"),
-                None,
-                None
-            )),
-            (s("Gemini 4 Neon (High)"), None, None)
+            view(Some("gemini-4-neon"), None, None),
+            (s("Gemini 4 Neon"), None, s("gemini-4-neon"))
+        );
+        let settings = Preset::Set {
+            value: "Gemini 4 Neon".into(),
+        };
+        assert_eq!(
+            view(None, None, Some(&settings)),
+            (s("Gemini 4 Neon"), None, s("gemini-4-neon"))
         );
     }
 

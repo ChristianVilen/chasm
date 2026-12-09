@@ -239,3 +239,32 @@ fn a_pi_session_lists_its_commands_and_skills() {
         "{probes:?}"
     );
 }
+
+/// agy lists its models, each with its thinking levels as efforts, from
+/// `agy models`, which opens no session of agy's.
+#[test]
+fn an_agy_session_lists_its_models_before_its_agent_runs() {
+    let live = Live::agy(&[]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let session = new_session(&live, &mut app, Harness::Agy, &cwd);
+    let snapshot = listed(&mut app, session);
+    let models: Vec<_> = (snapshot.models().iter())
+        .map(|m| (m.id.as_str(), m.name.as_str(), m.efforts.clone()))
+        .collect();
+    assert_eq!(
+        models,
+        [
+            (
+                "gemini-4-neon",
+                "Gemini 4 Neon",
+                vec!["low".to_owned(), "high".to_owned()]
+            ),
+            ("gemini-pro-orchestrator", "Orchestrator (Carbon)", vec![]),
+        ]
+    );
+    let probes = probes(&live.agy_dir());
+    assert_eq!(probes.len(), 1);
+    assert_eq!(probes[0]["args"], serde_json::json!(["models"]));
+    assert!(!live.agy_dir().join("claimed-0").exists());
+}

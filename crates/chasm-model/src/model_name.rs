@@ -426,7 +426,8 @@ mod tests {
         assert!(Harness::Claude.check_model("opus").is_ok());
         let err = Harness::Claude.check_model("gpt").unwrap_err();
         assert!(err.contains("one of fable, opus, sonnet, haiku"), "{err}");
-        assert!(Harness::Agy.check_model("x").is_err());
+        assert!(Harness::Agy.check_model("gemini-4-neon").is_ok());
+        assert!(Harness::Agy.check_model(" ").is_err());
         assert!(Harness::Pi.check_model("x").is_err());
         assert!(Harness::Pi.check_model("/x").is_err());
         assert!(

@@ -1105,11 +1105,22 @@ fn the_model_is_reported_by_its_listed_name() {
             })
             .collect()
     };
+    // The model option names the model; the list's model may be one of
+    // its thinking levels.
     let ev = f.out(json!({"id": 1, "result": {"sessionId": S, "models": {
         "currentModelId": "m-high",
         "availableModels": [{"modelId": "m-high", "name": "Model (High)"}]},
         "configOptions": [{"id": "model", "currentValue": "m",
-            "options": [{"value": "n", "name": "Other Model"}]}]}}));
+            "options": [{"value": "m", "name": "Model"}, {"value": "n", "name": "Other Model"}]}]}}));
+    assert_eq!(models(&ev), ["Model"]);
+    // Without the option, the list's.
+    let mut g = Feed::new();
+    g.written(wire::initialize(0.into(), "chasm", "1"));
+    g.out(json!({"id": 0, "result": {"protocolVersion": 1}}));
+    g.written(wire::new_session(1.into(), "/w"));
+    let ev = g.out(json!({"id": 1, "result": {"sessionId": S, "models": {
+        "currentModelId": "m-high",
+        "availableModels": [{"modelId": "m-high", "name": "Model (High)"}]}}}));
     assert_eq!(models(&ev), ["Model (High)"]);
     let named = json!({"sessionUpdate": "config_option_update", "configOptions": [
         {"id": "model", "currentValue": "n"}]});
@@ -1117,6 +1128,67 @@ fn the_model_is_reported_by_its_listed_name() {
     let unnamed = json!({"sessionUpdate": "config_option_update", "configOptions": [
         {"id": "model", "currentValue": "x"}]});
     assert_eq!(models(&f.update(unnamed)), ["x"]);
+}
+
+/// A dialect that lists `m`, at `low` and `high`.
+struct Listing;
+
+impl Dialect for Listing {
+    fn models(&self, _models: &Value) -> Vec<chasm_model::ModelOption> {
+        vec![chasm_model::ModelOption {
+            id: "m".into(),
+            name: "Model".into(),
+            provider: None,
+            efforts: vec!["low".into(), "high".into()],
+            default: false,
+        }]
+    }
+}
+
+#[test]
+fn an_agent_that_lists_its_models_reports_one_by_its_id() {
+    let mut f = Feed::with(Listing);
+    f.written(wire::initialize(0.into(), "chasm", "1"));
+    f.out(json!({"id": 0, "result": {"protocolVersion": 1}}));
+    f.written(wire::new_session(1.into(), "/w"));
+    let ev = f.out(json!({"id": 1, "result": {"sessionId": S, "models": {},
+        "configOptions": [{"id": "model", "currentValue": "m",
+            "options": [{"value": "m", "name": "Model"}]},
+            {"id": "thought_level", "currentValue": "high", "options": []}]}}));
+    let listed = ev.iter().find_map(|e| match e {
+        CanonicalEvent::Models { models } => Some(models.clone()),
+        _ => None,
+    });
+    assert_eq!(listed.unwrap()[0].efforts, ["low", "high"]);
+    assert!(ev.iter().any(|e| matches!(e,
+        CanonicalEvent::Context { model: Some(m), .. } if m == "m")));
+    assert!(ev.iter().any(|e| matches!(e,
+        CanonicalEvent::Effort { effort: Some(e) } if e == "high")));
+}
+
+#[test]
+fn a_choice_is_answered_with_the_options_it_set_or_an_error() {
+    let mut f = Feed::new();
+    f.session();
+    let answered = |ev: &[CanonicalEvent]| {
+        ev.iter()
+            .filter(|e| matches!(e, CanonicalEvent::ChoiceAnswered {}))
+            .count()
+    };
+    f.written(wire::set_config_option(5.into(), S, "model", "n"));
+    let ev = f.out(json!({"id": 5, "result": {"configOptions": [
+        {"id": "model", "currentValue": "n", "options": [{"value": "n", "name": "N"}]},
+        {"id": "thought_level", "currentValue": "medium", "options": []}]}}));
+    assert_eq!(answered(&ev), 1);
+    assert!(ev.iter().any(|e| matches!(e,
+        CanonicalEvent::Context { model: Some(m), .. } if m == "N")));
+    assert!(ev.iter().any(|e| matches!(e,
+        CanonicalEvent::Effort { effort: Some(e) } if e == "medium")));
+    f.written(wire::set_config_option(6.into(), S, "thought_level", "max"));
+    let ev = f.out(json!({"id": 6, "error": {"code": -32602, "message": "not offered"}}));
+    assert_eq!(answered(&ev), 1);
+    assert!(ev.iter().any(|e| matches!(e,
+        CanonicalEvent::AgentError { message } if message == "not offered")));
 }
 
 #[test]

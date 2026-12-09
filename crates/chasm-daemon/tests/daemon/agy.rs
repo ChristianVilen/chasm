@@ -986,3 +986,76 @@ fn bypassing_permissions_is_agy_skipping_approvals() {
         });
     }
 }
+
+/// A model and thinking level chosen before the first prompt are agy's
+/// `model` and `thought_level` options, given in that order once the
+/// session is open, each answered before the next and before the prompt.
+/// Then the efforts offered are the chosen model's own.
+#[test]
+fn a_model_and_effort_chosen_before_the_first_prompt_are_given_in_order() {
+    let live = Live::agy(&scripts("choose-model"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    for action in [
+        Action::SetModel {
+            session,
+            model: "gemini-4-carbon".into(),
+        },
+        Action::SetEffort {
+            session,
+            effort: "low".into(),
+        },
+    ] {
+        let set = app.act(action);
+        assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
+    }
+    send(&mut app, session, "Hi.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+
+    let writes = written(&live, &id, "1");
+    assert_eq!(
+        methods(&writes),
+        [
+            "initialize",
+            "session/new",
+            "session/set_config_option",
+            "session/set_config_option",
+            "session/prompt"
+        ]
+    );
+    let set = |w: &Value| {
+        (
+            w["params"]["configId"].clone(),
+            w["params"]["value"].clone(),
+        )
+    };
+    assert_eq!(
+        (set(&writes[2]), set(&writes[3])),
+        (
+            ("model".into(), "gemini-4-carbon".into()),
+            ("thought_level".into(), "low".into())
+        )
+    );
+    let state = live.live_state(&id);
+    assert_eq!(state.model.as_deref(), Some("gemini-4-carbon"));
+    assert_eq!(state.effort.as_deref(), Some("low"));
+    assert_eq!(
+        state.model_option("gemini-4-carbon").unwrap().efforts,
+        ["low", "high"]
+    );
+    // Carbon offers no xhigh.
+    let set = app.act(Action::SetEffort {
+        session,
+        effort: "xhigh".into(),
+    });
+    assert!(
+        matches!(
+            set,
+            ActResult::Rejected {
+                reason: Rejection::Unsupported {}
+            }
+        ),
+        "{set:?}"
+    );
+}

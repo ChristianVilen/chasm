@@ -78,8 +78,8 @@ impl Harness {
                 resume: true,
                 rewind: true,
                 terminal_skill: true,
-                model_picker: false,
-                reported_models: false,
+                model_picker: true,
+                reported_models: true,
                 approvals_mode: true,
                 asides: false,
             },
@@ -260,7 +260,8 @@ const CODEX_MODES: &[AgentMode] = &[AgentMode::Default, AgentMode::Bypass];
 /// (`supportedEffortLevels`).
 const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
-/// agy's thinking levels (its `thought_level` option), lowest first.
+/// agy's thinking levels (its `thought_level` option), lowest first:
+/// the most any of its models offers, which lists its own.
 const AGY_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
 /// Pi's thinking levels, lowest first. Pi takes any of them for any model

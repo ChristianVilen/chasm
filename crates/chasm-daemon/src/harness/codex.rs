@@ -227,6 +227,7 @@ impl HarnessDriver for Codex {
         }
         Some(Probe {
             args: Vec::new(),
+            own_args: false,
             input: wire::initialize(INIT),
             read: Box::new(move |msg| {
                 let failed = |what: &str| Read::Failed(format!("{what} answered {}", msg["error"]));

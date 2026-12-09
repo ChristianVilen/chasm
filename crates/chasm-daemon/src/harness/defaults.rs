@@ -253,8 +253,8 @@ fn pi(src: &Sources<'_>) -> StartDefaults {
 
 /// agy: its picker's last choice, the `model` of
 /// `~/.gemini/antigravity-cli/settings.json`, a model and thinking level
-/// in one name such as "Gemini 4 Neon (Medium)", whose level is the
-/// effort.
+/// in one name such as "Gemini 4 Neon (Medium)": the model by its name,
+/// which its listed models find, and the level as the effort.
 fn agy(src: &Sources<'_>) -> StartDefaults {
     let path = src
         .home
@@ -262,14 +262,13 @@ fn agy(src: &Sources<'_>) -> StartDefaults {
         .join("antigravity-cli")
         .join("settings.json");
     let layers: Vec<Value> = read_json(&path).into_iter().collect();
-    let model = last_str(&layers, &["model"]);
-    let effort = model
-        .and_then(|m| {
-            m.strip_suffix(')')?
-                .rsplit_once(" (")
-                .map(|(_, l)| l.to_lowercase())
-        })
-        .filter(|l| Harness::Agy.efforts().contains(&l.as_str()));
+    let (model, effort) = match last_str(&layers, &["model"]) {
+        Some(name) => {
+            let (model, effort) = chasm_agy::models::split_name(name);
+            (Some(model), effort)
+        }
+        None => (None, None),
+    };
     StartDefaults {
         model: model.and_then(set),
         mode: None,
@@ -522,13 +521,15 @@ mod tests {
             r#"{"model": "Gemini 4 Neon (Medium)"}"#,
         );
         let d = f.resolve(Harness::Agy, None);
-        assert_eq!(d.model, set("Gemini 4 Neon (Medium)"));
+        assert_eq!(d.model, set("Gemini 4 Neon"));
         assert_eq!(d.effort, set("medium"));
         f.write(
             true,
             ".gemini/antigravity-cli/settings.json",
-            r#"{"model": "Gemini 4 Neon"}"#,
+            r#"{"model": "Orchestrator (Neon)"}"#,
         );
-        assert_eq!(f.resolve(Harness::Agy, None).effort, None);
+        let d = f.resolve(Harness::Agy, None);
+        assert_eq!(d.model, set("Orchestrator (Neon)"));
+        assert_eq!(d.effort, None);
     }
 }

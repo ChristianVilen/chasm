@@ -74,6 +74,49 @@ impl HarnessDriver for Agy {
         inherits(key)
     }
 
+    fn lists_commands(&self) -> bool {
+        true
+    }
+
+    /// `agy models`, which lists every model and thinking level the
+    /// account offers without opening a session; agy's commands are
+    /// listed only in one.
+    fn command_probe(
+        &self,
+        _env: &BTreeMap<String, String>,
+        _data_dir: &Path,
+        _cwd: &Path,
+    ) -> Option<crate::slash::Probe> {
+        use crate::slash::{Listing, Probe, Read};
+        let mut variants: Vec<(String, String)> = Vec::new();
+        Some(Probe {
+            args: vec!["models".to_owned()],
+            own_args: true,
+            input: Vec::new(),
+            read: Box::new(move |line| match line {
+                serde_json::Value::String(line) => {
+                    if let Some((id, name)) = chasm_agy::models::parse_line(line) {
+                        variants.push((id.to_owned(), name.to_owned()));
+                    }
+                    Read::More
+                }
+                serde_json::Value::Null if variants.is_empty() => {
+                    Read::Failed("agy models listed none".to_owned())
+                }
+                serde_json::Value::Null => Read::Done(Listing {
+                    commands: Vec::new(),
+                    models: chasm_agy::models::group(
+                        variants
+                            .iter()
+                            .map(|(id, name)| (id.as_str(), name.as_str())),
+                    ),
+                }),
+                _ => Read::More,
+            }),
+            fallback: Box::new(Vec::new),
+        })
+    }
+
     fn sync_markers(&self) -> Vec<String> {
         vec![STOP_REASON.to_owned()]
     }
@@ -188,8 +231,15 @@ impl HarnessDriver for Agy {
         None
     }
 
-    /// agy takes a mode and a thinking level as its session's `mode` and
-    /// `thought_level` config options, once it has a session.
+    /// agy answers each `session/set_config_option`, and may adjust the
+    /// thinking level to the model chosen before it.
+    fn answers_choices(&self) -> bool {
+        true
+    }
+
+    /// agy takes a model, a thinking level and a mode as its session's
+    /// `model`, `thought_level` and `mode` config options, once it has a
+    /// session.
     fn choose(&self, intent: &str, choice: Choice<'_>, session: Option<&str>) -> Option<Vec<u8>> {
         let (option, value) = match choice {
             // Bypassing permissions is its launch's: under it, agy's own
@@ -198,7 +248,7 @@ impl HarnessDriver for Agy {
             Choice::Mode(AgentMode::AcceptEdits) => ("mode", "accept-edits"),
             Choice::Mode(AgentMode::Plan) => ("mode", "plan"),
             Choice::Effort(effort) => ("thought_level", effort),
-            Choice::Model(_) => return None,
+            Choice::Model(model) => ("model", model),
         };
         let id = Id::Str(rpc_id(intent));
         Some(wire::set_config_option(id, session?, option, value).to_line())

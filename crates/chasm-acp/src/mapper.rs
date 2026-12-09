@@ -33,8 +33,12 @@ pub struct AcpMapper<D> {
     started: bool,
     /// The agent session last reported in `RunStarted`.
     session: Option<String>,
-    /// The ID of the model last reported, by its display name.
+    /// The ID of the model last reported: by the ID itself once the
+    /// agent listed its models ([`Dialect::models`]), else by its display
+    /// name.
     model: Option<String>,
+    /// The agent listed its models.
+    lists_models: bool,
     /// The `model` config option's value, which may name the model
     /// differently from the session's model list.
     model_option: Option<String>,
@@ -73,9 +77,15 @@ pub struct AcpMapper<D> {
 enum Call {
     Initialize,
     New,
-    Resume { session: String },
+    Resume {
+        session: String,
+    },
     Fork,
-    Prompt { turn: TurnId },
+    Prompt {
+        turn: TurnId,
+    },
+    /// `session/set_config_option`: a choice chasm gave the session.
+    Choose,
     Other,
 }
 
@@ -162,6 +172,7 @@ impl<D: Dialect> AcpMapper<D> {
             started: false,
             session: None,
             model: None,
+            lists_models: false,
             model_option: None,
             mode: None,
             effort: None,
@@ -239,6 +250,7 @@ impl<D: Dialect> AcpMapper<D> {
                     "session/prompt" => Call::Prompt {
                         turn: self.prompt(&id, &params, at_ms, out),
                     },
+                    "session/set_config_option" => Call::Choose,
                     _ => Call::Other,
                 };
                 self.calls.insert(id, call);
@@ -408,8 +420,16 @@ impl<D: Dialect> AcpMapper<D> {
                 self.end_turn(turn, outcome, out);
             }
             // A `session/set_config_option` answers with every option.
-            (Call::Other, Ok(r)) => self.mode_and_effort(&r["configOptions"], out),
-            (Call::Other, Err(_)) => {}
+            (Call::Choose, Ok(r)) => {
+                self.config_options(&r["configOptions"], out);
+                out.push(CanonicalEvent::ChoiceAnswered {});
+            }
+            (Call::Choose, Err(e)) => {
+                let message = self.dialect.error_message("session/set_config_option", &e);
+                out.push(CanonicalEvent::AgentError { message });
+                out.push(CanonicalEvent::ChoiceAnswered {});
+            }
+            (Call::Other, _) => {}
         }
     }
 
@@ -434,13 +454,32 @@ impl<D: Dialect> AcpMapper<D> {
             },
         });
         self.learn_model_names(&r["configOptions"], &r["models"]["availableModels"]);
+        let models = self.dialect.models(&r["models"]);
+        self.lists_models = !models.is_empty();
+        if self.lists_models {
+            out.push(CanonicalEvent::Models { models });
+        }
         let option = model_option(&r["configOptions"]);
         self.model_option = option.map(str::to_owned);
-        let model = r["models"]["currentModelId"].as_str().or(option);
+        // The model option names the model apart from its thinking level,
+        // which the list's model may include.
+        let model = option.or(r["models"]["currentModelId"].as_str());
         if let Some(model) = model {
             self.set_model(model, out);
         }
         self.mode_and_effort(&r["configOptions"], out);
+    }
+
+    /// Reports the model, mode and thinking level `options` set, where
+    /// they changed.
+    fn config_options(&mut self, options: &Value, out: &mut Vec<CanonicalEvent>) {
+        self.learn_model_names(options, &Value::Null);
+        let option = model_option(options);
+        if let Some(model) = option.filter(|o| self.model_option.as_deref() != Some(*o)) {
+            self.model_option = Some(model.to_owned());
+            self.set_model(model, out);
+        }
+        self.mode_and_effort(options, out);
     }
 
     /// Reports the `mode` and `thought_level` config options' values
@@ -656,15 +695,7 @@ impl<D: Dialect> AcpMapper<D> {
                     window,
                 });
             }
-            "config_option_update" => {
-                self.learn_model_names(&u["configOptions"], &Value::Null);
-                let option = model_option(&u["configOptions"]);
-                if let Some(model) = option.filter(|o| self.model_option.as_deref() != Some(*o)) {
-                    self.model_option = Some(model.to_owned());
-                    self.set_model(model, out);
-                }
-                self.mode_and_effort(&u["configOptions"], out);
-            }
+            "config_option_update" => self.config_options(&u["configOptions"], out),
             "current_mode_update" => {
                 if let Some(mode) = u["currentModeId"].as_str() {
                     self.set_mode(mode, out);
@@ -882,14 +913,17 @@ impl<D: Dialect> AcpMapper<D> {
         }
     }
 
-    /// Reports model `id` by the name the agent listed for it, else by
-    /// its ID.
+    /// Reports model `id`: by the ID if the agent listed its models,
+    /// which name it, else by the name the agent gave it, else by its ID.
     fn set_model(&mut self, id: &str, out: &mut Vec<CanonicalEvent>) {
         if self.model.as_deref() == Some(id) {
             return;
         }
         self.model = Some(id.to_owned());
-        let model = self.model_names.get(id).map_or(id, String::as_str);
+        let model = match self.lists_models {
+            true => id,
+            false => self.model_names.get(id).map_or(id, String::as_str),
+        };
         // The reducer forgets the context of the model before.
         self.window = None;
         self.tokens = None;

@@ -190,6 +190,7 @@ impl HarnessDriver for Pi {
         let mut models = Vec::new();
         Some(Probe {
             args: vec!["--no-session".to_owned()],
+            own_args: false,
             input,
             read: Box::new(move |msg| {
                 if msg["type"] != "response" {

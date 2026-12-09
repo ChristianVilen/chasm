@@ -174,7 +174,8 @@ pub(crate) trait HarnessDriver: Sync {
         None
     }
 
-    /// Whether [`Self::command_probe`] lists commands.
+    /// Whether [`Self::command_probe`] lists commands, or the models
+    /// sessions can start on.
     fn lists_commands(&self) -> bool {
         false
     }

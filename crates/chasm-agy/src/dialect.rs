@@ -40,6 +40,10 @@ const INPUT_KEYS: &[(&str, &str)] = &[
 ];
 
 impl Dialect for Agy {
+    fn models(&self, models: &Value) -> Vec<chasm_model::ModelOption> {
+        crate::models::from_acp(&models["availableModels"])
+    }
+
     fn check_initialize(&self, result: &Value) -> Result<(), String> {
         gate::check(result).map_err(|e| e.to_string())
     }

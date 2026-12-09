@@ -209,6 +209,7 @@ impl HarnessDriver for Claude {
             ]
             .map(str::to_owned)
             .to_vec(),
+            own_args: false,
             input: line(json!({
                 "type": "control_request",
                 "request_id": ID,

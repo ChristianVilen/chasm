@@ -57,11 +57,15 @@ pub const PROBE_ENV: &str = "CHASM_COMMAND_PROBE";
 
 /// How a harness lists its commands outside a run.
 pub(crate) struct Probe {
-    /// Arguments after a run's own.
+    /// Arguments after a run's own, or in their place if `own_args`.
     pub args: Vec<String>,
+    /// `args` are all the arguments: the probe runs the agent's program
+    /// otherwise than a run does, such as a subcommand of its own.
+    pub own_args: bool,
     /// Written to the agent once it starts.
     pub input: Vec<u8>,
-    /// Reads each JSON line the agent prints.
+    /// Reads each line the agent prints: its JSON, or a string for a line
+    /// that isn't JSON. Once its output ends, it is given `null`.
     pub read: Box<dyn FnMut(&Value) -> Read + Send>,
     /// What the agent's files define, for when it can't be asked.
     pub fallback: Box<dyn FnOnce() -> Vec<AgentCommand> + Send>,
@@ -379,11 +383,15 @@ fn list(
     env.insert(PROBE_ENV.to_owned(), "1".to_owned());
     let Probe {
         args,
+        own_args,
         input,
         read,
         fallback,
     } = probe;
     let mut argv = argv;
+    if own_args {
+        argv.truncate(1);
+    }
     argv.extend(args);
     match run(&argv, &env, cwd, &input, read, TIMEOUT) {
         Ok(listing) => (listing, TTL),
@@ -493,9 +501,10 @@ pub(crate) fn run(
                 }
                 match lines.recv_timeout(left) {
                     Ok(Ok(line)) => {
-                        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-                            continue;
-                        };
+                        let value = serde_json::from_slice::<Value>(&line).unwrap_or_else(|_| {
+                            let text = String::from_utf8_lossy(&line);
+                            Value::String(text.trim_end_matches(['\r', '\n']).to_owned())
+                        });
                         match read(&value) {
                             Read::More => {}
                             Read::Write(bytes) => write(&mut stdin, &bytes),
@@ -505,9 +514,13 @@ pub(crate) fn run(
                     }
                     Ok(Err(e)) => break Err(e),
                     Err(RecvTimeoutError::Timeout) => break timed_out,
-                    Err(RecvTimeoutError::Disconnected) => {
-                        break Err("it exited without answering".into());
-                    }
+                    Err(RecvTimeoutError::Disconnected) => match read(&Value::Null) {
+                        Read::Done(listing) => break Ok(listing),
+                        Read::Failed(e) => break Err(e),
+                        Read::More | Read::Write(_) => {
+                            break Err("it exited without answering".into());
+                        }
+                    },
                 }
             }
         }
@@ -641,6 +654,32 @@ mod tests {
             echo '{"kind":"more"}'; read b; [ "$a $b" = "go next" ] || exit 3;
             echo '{"kind":"done","name":"ok"}'; cat >/dev/null"#;
         assert_eq!(run_sh(script, TIMEOUT), Ok(vec![command("ok")]));
+    }
+
+    #[test]
+    fn a_probe_reads_text_lines_and_the_end_of_its_output() {
+        let mut lines = Vec::new();
+        let read = Box::new(move |v: &Value| match v {
+            Value::String(line) => {
+                lines.push(command(line));
+                Read::More
+            }
+            Value::Null => Read::Done(std::mem::take(&mut lines).into()),
+            _ => Read::More,
+        });
+        let env = BTreeMap::from([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+        let listed = run(
+            &sh(r#"printf 'a\tA\r\n{"kind":"x"}\nb\n'"#),
+            &env,
+            Path::new("/"),
+            b"",
+            read,
+            TIMEOUT,
+        );
+        assert_eq!(
+            listed.map(|l| l.commands),
+            Ok(vec![command("a\tA"), command("b")])
+        );
     }
 
     #[test]
