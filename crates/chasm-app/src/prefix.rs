@@ -322,6 +322,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["toggle-changes"], &["d"], "show changes"),
             row(&["open-in-editor"], &["e"], "open in editor"),
             row(&["switch-profile"], &["⌃P"], "switch profile"),
+            row(&["toggle-focus"], &["⌃O"], "focus on this project"),
         ],
     ),
 ];
@@ -1663,6 +1664,7 @@ mod tests {
         }
         assert!(matches!(keymap.command(&ks("f")), Some(Reserved(_))));
         assert_eq!(keymap.step(None, &ks("ctrl-p")), Step::Run(SwitchProfile));
+        assert_eq!(keymap.step(None, &ks("ctrl-o")), Step::Run(ToggleFocus));
     }
 
     #[test]
@@ -1779,7 +1781,6 @@ mod tests {
             "shift-tab",
             "shift-c",
             "shift-x",
-            "ctrl-o",
             "t",
             "cmd-c",
             "ctrl-c",

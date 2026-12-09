@@ -42,8 +42,8 @@ keys:
 Every command that has a name can be bound, including those without a key by
 default: `last-tab`, `rotate-panes`, `close-terminal`, `remove-worktree`,
 `clean-up-worktrees`, `set-up-git`, `rebase-worktree`, `merge-worktree`,
-`copy-branch-name`, `rename-session`, `copy-debug-info`, `toggle-focus`,
-`maximise-changes`, `show-processes`, `open-port` and `stop-process`.
+`copy-branch-name`, `rename-session`, `copy-debug-info`, `maximise-changes`,
+`show-processes`, `open-port` and `stop-process`.
 
 ## The composer's keys
 
@@ -149,6 +149,7 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 | ⌘J | `toggle-popup` |
 | ⌘O | `open-in-editor` |
 | ⌥⌘P | `switch-profile` |
+| ⌥⌘F | `toggle-focus` |
 | ⌥⌘1 | `line-1` |
 | ⌥⌘2 | `line-2` |
 | ⌥⌘3 | `line-3` |
