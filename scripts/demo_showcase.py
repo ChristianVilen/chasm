@@ -843,7 +843,7 @@ def codex(cwd, prompt, intro, command, output, final, approve):
     """A Codex turn that runs `command`: waiting for its approval if
     `approve`, else run and answered with `final`, then exits."""
     s = Ndjson(ROOT / "crates/chasm-codex/fixtures/tool-approval.ndjson")
-    fix_prompt = s.template[11]["msg"]["params"]["input"][0]["text"]
+    fix_prompt = s.template[13]["msg"]["params"]["input"][0]["text"]
     # Each session its own thread, the same in every fixture.
     thread = str(uuid.uuid5(uuid.NAMESPACE_URL, f"codex:{cwd.name}"))
     msg = lambda i: sub(sub(sub(s.t(i), "/home/u/.codex", str(HOME / ".codex")),
@@ -852,8 +852,8 @@ def codex(cwd, prompt, intro, command, output, final, approve):
     def at_cwd(step):
         return json.loads(json.dumps(step).replace('"/w"', json.dumps(str(cwd))))
 
-    for i in range(0, 18):
-        if i == 12:
+    for i in range(0, 20):
+        if i == 14:
             continue
         s.add(at_cwd(msg(i)))
 
@@ -871,31 +871,31 @@ def codex(cwd, prompt, intro, command, output, final, approve):
         done["msg"]["params"]["item"]["text"] = text
         s.add(done)
 
-    message(18, 32, intro)
-    s.add(msg(34))
+    message(20, 34, intro)
+    s.add(msg(36))
     shell = f"/bin/zsh -lc '{command}'"
     old_cmd = "/bin/zsh -lc 'touch b.txt'"
     fix = lambda step: at_cwd(sub(sub(step, old_cmd, shell), "touch b.txt", command))
     if approve:
-        s.add(fix(msg(36)))
-        s.add(fix(msg(37)))
-        req = fix(msg(38))
+        s.add(fix(msg(38)))
+        s.add(fix(msg(39)))
+        req = fix(msg(40))
         req["msg"]["params"]["reason"] = "Running the tests needs network access to fetch the test browsers. Allow it?"
         req["msg"]["params"]["proposedExecpolicyAmendment"] = command.split()
         req["msg"]["params"]["availableDecisions"] = [
             "accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": command.split()}}, "cancel"]
         s.add(req)
         return s
-    s.add(fix(msg(37)))
-    done = fix(msg(42))
+    s.add(fix(msg(39)))
+    done = fix(msg(44))
     done["msg"]["params"]["item"]["aggregatedOutput"] = output
     s.add(done)
-    s.add(msg(43))
-    message(44, 47, final)
-    s.add(msg(48))
-    s.add(msg(49))
+    s.add(msg(45))
+    message(46, 49, final)
     s.add(msg(50))
-    end = msg(51)
+    s.add(msg(51))
+    s.add(msg(52))
+    end = msg(53)
     end["msg"]["params"]["turn"]["items"][0]["text"] = final
     s.add(end)
     s.add({"do": "exit", "code": 0})
