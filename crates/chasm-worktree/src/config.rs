@@ -54,6 +54,27 @@ pub struct RawConfig {
     pub files: RawFiles,
     pub panes: Option<Vec<Pane>>,
     pub agent: Option<String>,
+    pub merge_strategy: Option<MergeStrategy>,
+}
+
+/// How workmux merges a worktree's branch; chasm lands by fast-forward, after
+/// a rebase with `rebase`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MergeStrategy {
+    Merge,
+    Rebase,
+    Squash,
+}
+
+impl MergeStrategy {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Merge => "merge",
+            Self::Rebase => "rebase",
+            Self::Squash => "squash",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -131,6 +152,8 @@ pub struct Config {
     pub panes: Option<Vec<Pane>>,
     /// The agent `<agent>` names.
     pub agent: Option<String>,
+    /// How `merge` lands a branch; none if neither config says.
+    pub merge_strategy: Option<MergeStrategy>,
     /// The directory holding the project config, or the main worktree's
     /// root when there is none: where `files` are taken from.
     pub config_dir: PathBuf,
@@ -267,6 +290,7 @@ pub fn merge(
         },
         panes: project.panes.or(global.panes),
         agent: project.agent.or(global.agent),
+        merge_strategy: project.merge_strategy.or(global.merge_strategy),
         config_dir,
         rel_dir,
         project_file: None,
@@ -475,6 +499,18 @@ mod tests {
             PathBuf::from("/nonexistent"),
             PathBuf::new(),
         )
+    }
+
+    #[test]
+    fn merge_strategy_comes_from_the_project_else_the_global_config() {
+        assert_eq!(merged("", "").merge_strategy, None);
+        let global = "merge_strategy: rebase\n";
+        assert_eq!(
+            merged(global, "").merge_strategy,
+            Some(MergeStrategy::Rebase)
+        );
+        let c = merged(global, "merge_strategy: squash\n");
+        assert_eq!(c.merge_strategy, Some(MergeStrategy::Squash));
     }
 
     #[test]

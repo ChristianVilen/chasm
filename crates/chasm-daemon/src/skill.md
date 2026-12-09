@@ -94,6 +94,25 @@ what exists only there and what it would stop, and stops without `--yes`
 if there is any; processes Chasm didn't start need `--allow-processes`.
 Approve, settle and remove only what the user asked you to.
 
+### Worktrees
+
+```sh
+chasm worktree list                       # branch, base, changes, ahead/behind, path
+chasm worktree path feature-x             # print its path
+git -C "$(chasm worktree path feature-x)" log --oneline -5
+chasm worktree rebase                     # onto its base; `--onto <rev>` for another
+chasm worktree set-base release           # change the base `merge` and `rebase` use
+chasm worktree remove feature-x           # as `agent remove`, but deletes the branch (`--keep-branch`)
+```
+
+A worktree is named by its directory name, its branch or its path; without
+a name, `rebase`, `set-base` and `remove` act on the worktree you are in.
+`list --json` prints one JSON object per worktree. A rebase that conflicts
+stops and stays in the worktree for you to resolve. `chasm worktree merge`
+lands a branch (see `chasm skill merge`); with `merge_strategy: rebase` in
+the workmux config it rebases first, and `--no-rebase` lands by
+fast-forward only.
+
 ## Come back later
 
 When what you wait on takes a while (CI, a deploy, a job that runs for

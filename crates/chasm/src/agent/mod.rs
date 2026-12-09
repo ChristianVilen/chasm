@@ -681,6 +681,19 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Removes `worktree` as `chasm agent remove` does, from `chasm worktree
+/// remove`; `false` if it stopped.
+pub fn remove_worktree(
+    paths: &ChannelPaths,
+    worktree: chasm_protocol::WorktreeRef,
+    yes: bool,
+    delete_branch: bool,
+    allow_processes: bool,
+) -> Result<bool> {
+    let mut ctx = Ctx::connect(paths)?;
+    remove::run(&mut ctx, worktree, yes, delete_branch, allow_processes)
+}
+
 fn deadline(timeout: Duration) -> Option<Instant> {
     (!timeout.is_zero()).then(|| Instant::now() + timeout)
 }

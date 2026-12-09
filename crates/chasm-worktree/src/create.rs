@@ -727,8 +727,7 @@ impl CreatePlan {
 
     /// What workmux records as the branch's base, for diffs and merges.
     fn record_base(&self, tools: &Tools, base: &str) -> Result<(), String> {
-        let key = format!("branch.{}.workmux-base", self.branch);
-        git::run(tools, &self.main_root, ["config", "--local", &key, base]).map(drop)
+        set_base(tools, &self.main_root, &self.branch, base)
     }
 
     /// Writes the snapshot's working files, untracked ones too, then its
@@ -962,6 +961,13 @@ fn relative(to: &Path, from: &Path) -> PathBuf {
         out.push(c);
     }
     out
+}
+
+/// Records `base` as the base of `branch`, in the repository at `root`, under
+/// the key workmux reads.
+pub fn set_base(tools: &Tools, root: &Path, branch: &str, base: &str) -> Result<(), String> {
+    let key = format!("branch.{branch}.workmux-base");
+    git::run(tools, root, ["config", "--local", &key, base]).map(drop)
 }
 
 #[cfg(test)]

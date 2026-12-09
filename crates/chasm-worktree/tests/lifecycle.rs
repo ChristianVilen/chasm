@@ -192,7 +192,7 @@ impl Sandbox {
             &LandRequest {
                 worktree,
                 into: None,
-                rebase,
+                rebase: Some(rebase),
                 no_verify,
             },
             &mut ctx,

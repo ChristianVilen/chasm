@@ -6,6 +6,7 @@ use std::path::Path;
 
 use chasm_catalog::{Project, Tools, Worktree};
 
+use crate::config::MergeStrategy;
 use crate::hooks::{self, StepCtx, StepError};
 use crate::{create, git, inspect, merge};
 
@@ -14,8 +15,9 @@ pub struct LandRequest<'a> {
     pub worktree: &'a Worktree,
     /// The branch it goes into; its recorded base, else the main branch.
     pub into: Option<&'a str>,
-    /// Rebase it onto that branch first, so a diverged branch can land.
-    pub rebase: bool,
+    /// Rebase it onto that branch first, so a diverged branch can land;
+    /// none follows the config's `merge_strategy`.
+    pub rebase: Option<bool>,
     /// Skip the `pre_merge` hooks.
     pub no_verify: bool,
 }
@@ -59,6 +61,19 @@ pub fn land(
         .ok_or_else(|| fail("HEAD is detached; there is no branch to merge"))?
         .to_owned();
     let config = create::config(tools, project, dir).map_err(fail)?;
+    let rebase = match (request.rebase, config.merge_strategy) {
+        (Some(rebase), _) => rebase,
+        (None, None) => false,
+        (None, Some(MergeStrategy::Rebase)) => true,
+        (None, Some(other)) => {
+            return Err(fail(format!(
+                "merge_strategy {} isn't supported; chasm merges by fast-forward, after a \
+                 rebase with --rebase (or merge_strategy: rebase); pass --rebase or \
+                 --no-rebase to choose",
+                other.name()
+            )));
+        }
+    };
     let target = target_branch(tools, project, &config, &branch, request.into).map_err(fail)?;
     if target == branch {
         return Err(fail(format!("{branch} is its own base; give --into")));
@@ -70,7 +85,7 @@ pub fn land(
         .find(|t| t.branch_name() == Some(target.as_str()))
         .map(|t| t.path.clone());
 
-    ensure_clean(tools, dir, &branch, "it").map_err(fail)?;
+    ensure_clean(tools, dir, Some(&branch), "it").map_err(fail)?;
 
     let tip = |name: &str| -> Result<String, StepError> {
         git::commit(tools, &project.root, &format!("refs/heads/{name}"))
@@ -94,10 +109,10 @@ pub fn land(
         });
     }
     if let Some(t) = &target_dir {
-        ensure_clean(tools, t, &target, &format!("{target}'s worktree")).map_err(fail)?;
+        ensure_clean(tools, t, Some(&target), &format!("{target}'s worktree")).map_err(fail)?;
     }
     let fast_forwards = ancestor(&before, &source)?;
-    if !fast_forwards && !request.rebase {
+    if !fast_forwards && !rebase {
         return Err(fail(format!(
             "{target} has commits {branch} lacks; rebase {branch} onto it, or pass --rebase"
         )));
@@ -106,15 +121,7 @@ pub fn land(
     let mut rebased = false;
     if !fast_forwards {
         (ctx.on_line)(&format!("rebasing {branch} onto {target}"));
-        git::run_leased(tools, dir, ["rebase", "--end-of-options", target.as_str()]).map_err(
-            |e| {
-                fail(format!(
-                    "{e}\nthe rebase stopped in {}; resolve it and run `git rebase --continue`, \
-                 or `git rebase --abort`, then merge again",
-                    dir.display()
-                ))
-            },
-        )?;
+        rebase_onto(tools, dir, &target, Some("then merge again"))?;
         rebased = true;
     }
 
@@ -138,7 +145,7 @@ pub fn land(
             hooks::run(&config.hook_shell, command, &cwd, &vars, ctx)?;
         }
         // A hook that edits tracked files would have them left out.
-        ensure_clean(tools, dir, &branch, "it")
+        ensure_clean(tools, dir, Some(&branch), "it")
             .map_err(|e| fail(format!("a pre_merge hook left it changed: {e}")))?;
     }
 
@@ -180,7 +187,7 @@ pub fn land(
 
 /// `into`, else the branch the worktree was created from when that is a
 /// local branch (or `origin/<local branch>`), else the main branch.
-fn target_branch(
+pub(crate) fn target_branch(
     tools: &Tools,
     project: &Project,
     config: &crate::config::Config,
@@ -194,22 +201,14 @@ fn target_branch(
             false => Err(format!("no local branch {into}")),
         };
     }
-    let local = |name: &str| git::branch_exists(tools, root, name);
     let key = format!("branch.{branch}.workmux-base");
-    if let Some(base) = git::maybe(tools, root, ["config", "--local", "--get", key.as_str()])? {
-        if local(&base)? {
-            return Ok(base);
-        }
-        let remote_branch = git::commit(tools, root, &format!("refs/remotes/{base}"))?
-            .and(base.split_once('/').map(|(_, b)| b));
-        if let Some(name) = remote_branch
-            && local(name)?
-        {
-            return Ok(name.to_owned());
-        }
+    if let Some(base) = git::maybe(tools, root, ["config", "--local", "--get", key.as_str()])?
+        && let Some(name) = base_branch(tools, root, &base)?
+    {
+        return Ok(name);
     }
     let main = create::main_branch(tools, root, config)?;
-    match local(&main)? {
+    match git::branch_exists(tools, root, &main)? {
         true => Ok(main),
         false => Err(format!(
             "the main branch {main} isn't a local branch; give --into"
@@ -217,10 +216,24 @@ fn target_branch(
     }
 }
 
+/// The local branch a recorded base `base` stands for: itself if it is one,
+/// or `x` for a remote-tracking `origin/x` when `x` is local.
+pub fn base_branch(tools: &Tools, root: &Path, base: &str) -> Result<Option<String>, String> {
+    if git::branch_exists(tools, root, base)? {
+        return Ok(Some(base.to_owned()));
+    }
+    let remote_branch = git::commit(tools, root, &format!("refs/remotes/{base}"))?
+        .and(base.split_once('/').map(|(_, b)| b));
+    match remote_branch {
+        Some(name) if git::branch_exists(tools, root, name)? => Ok(Some(name.to_owned())),
+        _ => Ok(None),
+    }
+}
+
 /// Fails unless `dir` has no uncommitted changes to tracked files, no
 /// conflicts and no operation under way.
-fn ensure_clean(tools: &Tools, dir: &Path, branch: &str, what: &str) -> Result<(), String> {
-    let light = inspect::light(tools, dir, Some(branch), None, false)?;
+fn ensure_clean(tools: &Tools, dir: &Path, branch: Option<&str>, what: &str) -> Result<(), String> {
+    let light = inspect::light(tools, dir, branch, None, false)?;
     let mut dirty = light.changed;
     dirty.extend(light.conflicted);
     if !dirty.is_empty() {
@@ -229,6 +242,14 @@ fn ensure_clean(tools: &Tools, dir: &Path, branch: &str, what: &str) -> Result<(
             dirty.join(", ")
         ));
     }
+    if let Some(marker) = operation_under_way(tools, dir)? {
+        return Err(format!("{what} has a {marker} operation in progress"));
+    }
+    Ok(())
+}
+
+/// The marker of a rebase, merge or cherry-pick under way in `dir`.
+fn operation_under_way(tools: &Tools, dir: &Path) -> Result<Option<&'static str>, String> {
     for marker in [
         "rebase-merge",
         "rebase-apply",
@@ -243,10 +264,105 @@ fn ensure_clean(tools: &Tools, dir: &Path, branch: &str, what: &str) -> Result<(
             dir.join(path)
         };
         if path.exists() {
-            return Err(format!("{what} has a {marker} operation in progress"));
+            return Ok(Some(marker));
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Rebases the branch checked out in `dir` onto `onto`. A conflict leaves
+/// the rebase stopped in `dir` for the user; `then` says what to do after
+/// resolving it.
+fn rebase_onto(tools: &Tools, dir: &Path, onto: &str, then: Option<&str>) -> Result<(), StepError> {
+    git::run_leased(tools, dir, ["rebase", "--end-of-options", onto])
+        .map_err(|e| {
+            let stopped = matches!(
+                operation_under_way(tools, dir),
+                Ok(Some("rebase-merge" | "rebase-apply"))
+            );
+            match stopped {
+                true => fail(format!(
+                    "{e}\nthe rebase stopped in {}; resolve the conflicts and run \
+                 `git rebase --continue`, or `git rebase --abort`{}",
+                    dir.display(),
+                    then.map(|t| format!(", {t}")).unwrap_or_default()
+                )),
+                false => fail(e),
+            }
+        })
+        .map(drop)
+}
+
+/// What a rebase did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rebased {
+    pub branch: Option<String>,
+    /// The revision it was rebased onto.
+    pub onto: String,
+    /// HEAD before and after; equal if it was on `onto` already.
+    pub before: String,
+    pub after: String,
+}
+
+/// Rebases the worktree's branch onto `onto`, else its base as `land`
+/// finds it. Refuses uncommitted changes.
+pub fn rebase(
+    project: &Project,
+    worktree: &Worktree,
+    onto: Option<&str>,
+    ctx: &mut StepCtx<'_>,
+) -> Result<Rebased, StepError> {
+    let tools = ctx.tools;
+    let dir = &worktree.path;
+    if dir == &project.root {
+        return Err(fail("that is the project's main worktree"));
+    }
+    if worktree.bare || worktree.prunable.is_some() {
+        return Err(fail("that worktree is bare or its directory is gone"));
+    }
+    // A stopped rebase leaves HEAD detached; say what is under way, not that.
+    if let Some(marker) = operation_under_way(tools, dir).map_err(fail)? {
+        return Err(fail(format!("it has a {marker} operation in progress")));
+    }
+    let branch = worktree.branch_name().map(str::to_owned);
+    let onto = match (onto, &branch) {
+        (Some(onto), _) => onto.to_owned(),
+        (None, Some(branch)) => {
+            let config = create::config(tools, project, dir).map_err(fail)?;
+            target_branch(tools, project, &config, branch, None).map_err(fail)?
+        }
+        (None, None) => return Err(fail("HEAD is detached; give --onto")),
+    };
+    if branch.as_deref() == Some(onto.as_str()) {
+        return Err(fail(format!("{onto} is its own base; give --onto")));
+    }
+    let commit = |rev: &str| -> Result<String, StepError> {
+        git::commit(tools, dir, rev)
+            .map_err(fail)?
+            .ok_or_else(|| fail(format!("{rev} names no commit")))
+    };
+    let target = commit(&onto)?;
+    ensure_clean(tools, dir, branch.as_deref(), "it").map_err(fail)?;
+    let before = commit("HEAD")?;
+    let by = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let up_to_date = merge::is_ancestor(tools, dir, &target, &before, by)
+        .ok_or_else(|| fail("git couldn't tell how the two relate"))?;
+    if up_to_date {
+        return Ok(Rebased {
+            branch,
+            onto,
+            after: before.clone(),
+            before,
+        });
+    }
+    (ctx.on_line)(&format!("rebasing onto {onto}"));
+    rebase_onto(tools, dir, &onto, None)?;
+    Ok(Rebased {
+        after: commit("HEAD")?,
+        branch,
+        onto,
+        before,
+    })
 }
 
 /// Moves `target` from `before` to `after`, in its worktree if it has one.

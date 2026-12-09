@@ -82,9 +82,12 @@ pub enum UserWorktree {
         #[arg(long)]
         into: Option<String>,
         /// Rebase the branch onto the target first, as a diverged branch
-        /// needs
+        /// needs; the default with `merge_strategy: rebase`
         #[arg(long)]
         rebase: bool,
+        /// Merge by fast-forward only, even with `merge_strategy: rebase`
+        #[arg(long, conflicts_with = "rebase")]
+        no_rebase: bool,
         /// Skip the `pre_merge` hooks
         #[arg(long)]
         no_verify: bool,
@@ -98,6 +101,76 @@ pub enum UserWorktree {
         /// is removed
         #[arg(long, conflicts_with = "keep")]
         allow_processes: bool,
+        /// Any path in the project's repository; the current directory by
+        /// default
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Rebase a worktree's branch onto its base, the branch it was created
+    /// from by default, else the main branch; refuses uncommitted changes.
+    /// A conflict stops the rebase, left in the worktree for you to resolve
+    Rebase {
+        /// The worktree's directory name, branch or path; the worktree the
+        /// current directory is in by default
+        worktree: Option<String>,
+        /// Rebase onto this revision instead of its base
+        #[arg(long)]
+        onto: Option<String>,
+        /// Any path in the project's repository; the current directory by
+        /// default
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Record the base of a worktree's branch, which `merge` and `rebase`
+    /// use by default, as workmux does
+    SetBase {
+        /// A local branch, or a remote's branch that has a local one
+        rev: String,
+        /// The worktree's directory name, branch or path; the worktree the
+        /// current directory is in by default
+        worktree: Option<String>,
+        /// Any path in the project's repository; the current directory by
+        /// default
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Remove a worktree and delete its branch, keeping a snapshot of the
+    /// worktree for 30 days. Prints what would be lost and stops, unless
+    /// --yes, when work exists only there or something runs there
+    Remove {
+        /// The worktree's directory name, branch or path; the worktree the
+        /// current directory is in by default
+        worktree: Option<String>,
+        /// Remove it even if that loses work or stops agents and commands
+        #[arg(long, short = 'f')]
+        yes: bool,
+        /// Keep its branch
+        #[arg(long)]
+        keep_branch: bool,
+        /// Leave processes chasm didn't start running in it
+        #[arg(long)]
+        allow_processes: bool,
+        /// Any path in the project's repository; the current directory by
+        /// default
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// List the project's worktrees with their branch, base, path, and how
+    /// much each has changed and is ahead of or behind its base
+    List {
+        /// Any path in the project's repository; the current directory by
+        /// default
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Print one JSON object per worktree
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print a worktree's path, for `cd "$(chasm worktree path x)"` or
+    /// `git -C`; `main` or the main branch's name is the main worktree
+    Path {
+        /// The worktree's directory name, branch or path
+        worktree: String,
         /// Any path in the project's repository; the current directory by
         /// default
         #[arg(long, default_value = ".")]
@@ -172,6 +245,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             worktree,
             into,
             rebase,
+            no_rebase,
             no_verify,
             keep,
             keep_branch,
@@ -181,7 +255,11 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             let request = MergeArgs {
                 worktree,
                 into,
-                rebase,
+                rebase: match (rebase, no_rebase) {
+                    (true, _) => Some(true),
+                    (_, true) => Some(false),
+                    _ => None,
+                },
                 no_verify,
                 project,
             };
@@ -190,6 +268,46 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
                 request,
                 (!keep).then_some((!keep_branch, allow_processes)),
             );
+        }
+        UserWorktree::Rebase {
+            worktree,
+            onto,
+            project,
+        } => return rebase(worktree, onto, &project),
+        UserWorktree::SetBase {
+            rev,
+            worktree,
+            project,
+        } => return set_base(&rev, worktree, &project),
+        UserWorktree::Remove {
+            worktree,
+            yes,
+            keep_branch,
+            allow_processes,
+            project,
+        } => {
+            let (catalog, worktree) = locate(worktree.as_deref(), &project, false)?;
+            let project = act::project_id(paths, &catalog.project.root)?;
+            let path = worktree
+                .path
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?
+                .to_owned();
+            // This process would otherwise be found working in the worktree.
+            std::env::set_current_dir(&catalog.project.root)?;
+            let worktree = chasm_protocol::WorktreeRef { project, path };
+            return crate::agent::remove_worktree(
+                paths,
+                worktree,
+                yes,
+                !keep_branch,
+                allow_processes,
+            );
+        }
+        UserWorktree::List { project, json } => return list(&project, json),
+        UserWorktree::Path { worktree, project } => {
+            let (_, worktree) = locate(Some(&worktree), &project, true)?;
+            println!("{}", worktree.path.display());
         }
         UserWorktree::Restore { snapshot, project } => {
             let project = act::project_id(paths, &project)?;
@@ -218,7 +336,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
 struct MergeArgs {
     worktree: Option<String>,
     into: Option<String>,
-    rebase: bool,
+    rebase: Option<bool>,
     no_verify: bool,
     project: PathBuf,
 }
@@ -229,8 +347,9 @@ fn find_worktree(
     catalog: &chasm_catalog::Catalog,
     name: Option<&str>,
     cwd: &std::path::Path,
+    with_main: bool,
 ) -> Result<chasm_catalog::Worktree> {
-    let linked = &catalog.worktrees[1..];
+    let linked = &catalog.worktrees[usize::from(!with_main)..];
     let found: Vec<&chasm_catalog::Worktree> = match name {
         None => linked
             .iter()
@@ -243,7 +362,8 @@ fn find_worktree(
             linked
                 .iter()
                 .filter(|w| {
-                    w.path.file_name().is_some_and(|n| n == name)
+                    (with_main && name == "main" && w.path == catalog.project.root)
+                        || w.path.file_name().is_some_and(|n| n == name)
                         || w.branch_name() == Some(name)
                         || path.as_ref() == Some(&w.path)
                 })
@@ -260,17 +380,119 @@ fn find_worktree(
     }
 }
 
+/// The project's catalog and the worktree `name` names, as `find_worktree`
+/// does; a path to a worktree outside the project's directory finds its
+/// project.
+fn locate(
+    name: Option<&str>,
+    project: &std::path::Path,
+    with_main: bool,
+) -> Result<(chasm_catalog::Catalog, chasm_catalog::Worktree)> {
+    let tools = chasm_catalog::Tools::inherit();
+    let cwd = std::fs::canonicalize(".")?;
+    let by_path = name.map(std::path::Path::new);
+    let start = by_path.filter(|p| p.is_dir()).unwrap_or(project);
+    let catalog = chasm_catalog::Catalog::load(&tools, start)?;
+    let worktree = find_worktree(&catalog, name, &cwd, with_main)?;
+    Ok((catalog, worktree))
+}
+
+/// `chasm worktree rebase`.
+fn rebase(name: Option<String>, onto: Option<String>, project: &std::path::Path) -> Result<bool> {
+    let tools = chasm_catalog::Tools::inherit();
+    let (catalog, worktree) = locate(name.as_deref(), project, false)?;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut on_line = |line: &str| eprintln!("{line}");
+    let mut ctx = chasm_worktree::StepCtx {
+        tools: &tools,
+        timeout: Duration::from_secs(600),
+        stop: &stop,
+        on_line: &mut on_line,
+        on_spawn: &mut |_| {},
+    };
+    match chasm_worktree::land::rebase(&catalog.project, &worktree, onto.as_deref(), &mut ctx) {
+        Ok(done) if done.before == done.after => {
+            println!("already on {}", done.onto);
+            Ok(true)
+        }
+        Ok(done) => {
+            println!(
+                "rebased {} onto {}: {} to {}",
+                done.branch.as_deref().unwrap_or("HEAD"),
+                done.onto,
+                short(&done.before),
+                short(&done.after)
+            );
+            Ok(true)
+        }
+        Err(e) => {
+            eprintln!("chasm: not rebased: {e}");
+            Ok(false)
+        }
+    }
+}
+
+/// `chasm worktree set-base`.
+fn set_base(rev: &str, name: Option<String>, project: &std::path::Path) -> Result<bool> {
+    let tools = chasm_catalog::Tools::inherit();
+    let (catalog, worktree) = locate(name.as_deref(), project, false)?;
+    let Some(branch) = worktree.branch_name() else {
+        bail!("HEAD is detached; there is no branch to give a base");
+    };
+    let root = &catalog.project.root;
+    let target = chasm_worktree::land::base_branch(&tools, root, rev).map_err(anyhow::Error::msg)?;
+    match target {
+        None => bail!(
+            "{rev} isn't a local branch, or a remote's branch with a local one of its name; \
+             merge and rebase would ignore it"
+        ),
+        Some(target) if target == branch => bail!("{branch} can't be its own base"),
+        Some(_) => {}
+    }
+    chasm_worktree::create::set_base(&tools, root, branch, rev).map_err(anyhow::Error::msg)?;
+    println!("the base of {branch} is {rev}");
+    Ok(true)
+}
+
+/// `chasm worktree list`.
+fn list(project: &std::path::Path, json: bool) -> Result<bool> {
+    let tools = chasm_catalog::Tools::inherit();
+    let catalog = chasm_catalog::Catalog::load(&tools, project)?;
+    let entries = chasm_worktree::list::list(&tools, &catalog.project, &catalog.worktrees);
+    for e in entries {
+        if json {
+            println!("{}", serde_json::to_string(&e)?);
+            continue;
+        }
+        let branch = e.branch.as_deref().unwrap_or("(detached)");
+        let base = e.base.as_deref().unwrap_or("-");
+        let mut state = Vec::new();
+        match (e.changed, e.untracked) {
+            (Some(0), Some(0)) => {}
+            (Some(c), Some(u)) => state.push(format!("dirty ({c} changed, {u} untracked)")),
+            _ => state.push("unreadable".to_owned()),
+        }
+        if let Some(n) = e.ahead.filter(|n| *n > 0) {
+            state.push(format!("{n} ahead"));
+        }
+        if let Some(n) = e.behind.filter(|n| *n > 0) {
+            state.push(format!("{n} behind"));
+        }
+        let state = match state.is_empty() {
+            true => "clean".to_owned(),
+            false => state.join(", "),
+        };
+        println!("{branch}\t{base}\t{state}\t{}", e.path);
+    }
+    Ok(true)
+}
+
 /// `chasm worktree merge`; `remove` is whether to delete the branch and
 /// whether to allow processes, if the worktree goes. `false` if it
 /// stopped.
 fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) -> Result<bool> {
     let tools = chasm_catalog::Tools::inherit();
-    let cwd = std::fs::canonicalize(".")?;
-    // A worktree given by path may be outside the project's directory.
-    let by_path = args.worktree.as_deref().map(std::path::Path::new);
-    let start = by_path.filter(|p| p.is_dir()).unwrap_or(&args.project);
-    let catalog = chasm_catalog::Catalog::load(&tools, start)?;
-    let worktree = find_worktree(&catalog, args.worktree.as_deref(), &cwd)?;
+    let (catalog, worktree) = locate(args.worktree.as_deref(), &args.project, false)?;
     let path = worktree
         .path
         .to_str()

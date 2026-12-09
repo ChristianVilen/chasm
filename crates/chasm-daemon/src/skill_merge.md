@@ -21,7 +21,9 @@ message names it when it isn't.
    git rebase <base>
    ```
 
-   On a conflict, resolve it, `git add` the files and `git rebase --continue`.
+   `chasm worktree rebase` does the same onto the base recorded for the
+   worktree. On a conflict, resolve it, `git add` the files and `git rebase
+   --continue`.
 3. Run the project's checks (its `just check`, test script or the like) on
    the rebased branch, and fix what fails.
 4. Look at what the branch changes against the base:

@@ -67,14 +67,17 @@ Review each report before merging; don't merge on its word.
 ```sh
 chasm agent read phase-1 --turns 3 --tools
 git diff <base>...phase-1 --stat
+git -C "$(chasm worktree path phase-1)" status --short
 chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' --command 'just check'
 ```
 
 - The diff stat shows files the agent shouldn't have touched. A stale base
   shows only once the branch is rebased onto the base, which the worker's
   merge steps do (`chasm skill merge`).
-- `--worktree` takes the worktree's directory, not its handle; run
-  `git worktree list` to see it.
+- `--worktree` takes the worktree's directory, not its handle:
+  `chasm worktree path phase-1` prints it, and `chasm worktree list` shows
+  every worktree with its base, changes and commits ahead or behind. Check
+  another worktree's files with `git -C "$(chasm worktree path phase-1)" ...`.
 - `terminal create --wait` runs the command in a tab of that worktree, prints
   its output and exits with its exit code: 0 passed; another number, the
   command's own; 124 if `--timeout` ran out and left it running; 125 if Chasm
