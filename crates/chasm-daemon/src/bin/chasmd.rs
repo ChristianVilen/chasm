@@ -17,6 +17,9 @@ use chasm_core::daemon::LAUNCH_AGENT_ENV;
 use chasm_daemon::{Daemon, StartError};
 
 const ALREADY_RUNNING: u8 = 3;
+/// The directory, under the channel's data directory, of chasmd's
+/// temporary files.
+const SCRATCH_DIR: &str = "tmp";
 /// Overrides a `demo-*` chasmd's idle timeout, in seconds.
 const DEMO_IDLE_ENV: &str = "CHASM_DEMO_IDLE_SECS";
 
@@ -41,6 +44,7 @@ fn main() -> ExitCode {
         }
     };
     let channel = paths.channel.clone();
+    let scratch = paths.data_dir.join(SCRATCH_DIR);
     let daemon = match Daemon::start(paths) {
         Ok(daemon) => daemon,
         Err(e @ StartError::AlreadyRunning) => {
@@ -55,6 +59,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    use_scratch(&scratch);
     eprintln!(
         "chasmd: pid {} channel {channel} epoch {}",
         std::process::id(),
@@ -97,4 +102,22 @@ fn demo_idle_timeout() -> Duration {
         .ok()
         .and_then(|secs| secs.parse().ok())
         .map_or(Duration::from_secs(600), Duration::from_secs)
+}
+
+/// Keeps chasmd's temporary files in `dir`, emptied first: a temporary
+/// file outlives a chasmd that ends without unwinding the thread holding
+/// it, as one killed does, and the next chasmd of the channel removes it.
+/// Its children's `TMPDIR` stays as it was. Called once the channel's lock
+/// is held, so no other chasmd uses `dir`.
+fn use_scratch(dir: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    match std::fs::create_dir_all(dir) {
+        Ok(()) => {
+            let _ = tempfile::env::override_temp_dir(dir);
+        }
+        Err(e) => eprintln!(
+            "chasmd: cannot make {}: {e}; using the system's",
+            dir.display()
+        ),
+    }
 }
