@@ -139,6 +139,14 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 
 ### Project and sidebar
 
+`switch-project` (⇧⌘J, or `⌃F ⌃J`) lists the sidebar's projects, the most
+recently visited first, and goes back to where you were in the one you pick:
+the worktree, and the agent or terminal it showed, with that worktree's tabs
+and splits as you left them. If that is gone, it shows the project's most
+recent agent or shell, else its main worktree; it never starts one.
+`last-project` (`⌃F ⌃L`) goes straight back to the project visited before
+this one.
+
 | Key | Command |
 |---|---|
 | ⌘N | `new-worktree` |
@@ -148,6 +156,7 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 | ⌘B | `toggle-changes` |
 | ⌘J | `toggle-popup` |
 | ⌘O | `open-in-editor` |
+| ⇧⌘J | `switch-project` |
 | ⌥⌘P | `switch-profile` |
 | ⌥⌘F | `toggle-focus` |
 | ⌥⌘1 | `line-1` |

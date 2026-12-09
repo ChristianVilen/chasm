@@ -31,6 +31,7 @@ mod sync;
 mod tabs;
 mod text_size;
 mod titlebar;
+mod visits;
 mod workspace;
 
 use std::path::PathBuf;

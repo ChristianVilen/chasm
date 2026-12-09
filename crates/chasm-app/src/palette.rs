@@ -443,6 +443,18 @@ const SPECS: &[Spec] = &[
         "sidebar filter",
     ),
     spec(
+        "switch-project",
+        "Switch project…",
+        Group::Windows,
+        "project jump go back resume recent session tmux",
+    ),
+    spec(
+        "last-project",
+        "Last project",
+        Group::Windows,
+        "project previous recent toggle back",
+    ),
+    spec(
         "switch-profile",
         "Switch profile…",
         Group::App,

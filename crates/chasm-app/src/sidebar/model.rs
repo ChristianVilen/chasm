@@ -550,6 +550,14 @@ impl SidebarModel {
         self.profiles.iter().find(|p| p.id == id)
     }
 
+    /// The project of `selection`: an agent's, a shell's worktree's.
+    pub fn project_of(&self, selection: Selection) -> Option<&ProjectId> {
+        match selection {
+            Selection::Agent(id) => self.agent(id)?.project.as_ref(),
+            Selection::Terminal(id) => Some(&self.shell(id)?.worktree.project),
+        }
+    }
+
     /// The profile whose rows hold `selection`: an agent's own, a shell's
     /// project's. `None` when no profile is known for it.
     pub fn profile_of(&self, selection: Selection) -> Option<&str> {

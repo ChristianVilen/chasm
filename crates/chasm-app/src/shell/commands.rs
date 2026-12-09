@@ -113,6 +113,10 @@ impl Shell {
                 }
                 _ => why("No session is shown."),
             },
+            Cmd::SwitchProject => (self.all_projects(cx).projects.is_empty())
+                .then(|| "The sidebar lists no project.".into()),
+            Cmd::LastProject => (self.last_project(cx).is_none())
+                .then(|| "No other project listed has been visited.".into()),
             Cmd::RebaseWorktree => self.rebase_blocked().and_then(why),
             Cmd::MergeWorktree => self.merge_blocked().and_then(why),
             Cmd::SetUpGit => {

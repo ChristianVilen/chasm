@@ -1,7 +1,8 @@
 //! A list to pick from, with a search field over it: the window chooser
-//! (every worktree and its tabs, as tmux's choose-tree) and the project
-//! picker, which opens a shell in a project, registering a repository
-//! that isn't one yet.
+//! (every worktree and its tabs, as tmux's choose-tree), the project
+//! switcher, which goes back to where the user was in a project, and the
+//! project picker, which opens a shell in a project, registering a
+//! repository that isn't one yet.
 //!
 //! The picker lists the registered projects and the repositories chasmd
 //! finds under its project roots, the recently used first: by Chasm's own
@@ -24,8 +25,8 @@ use chasm_client::WorkspaceView;
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::WindowId;
 use chasm_protocol::{
-    ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, ProjectKind, PullRequest,
-    Repo, RepoRoot, WorktreeRef,
+    ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, ProjectId, ProjectKind,
+    PullRequest, Repo, RepoRoot, WorktreeRef,
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
@@ -79,6 +80,8 @@ pub enum Target {
     Worktree(WorktreeRef),
     /// Shows that tab of the worktree.
     Tab(WorktreeRef, WindowId),
+    /// Goes back to where the user was in the project.
+    Project(ProjectId),
     /// Opens a shell in a new tab of the worktree.
     NewShell(WorktreeRef),
     /// Opens a shell in the main worktree of the repository holding the
@@ -195,6 +198,108 @@ pub fn window_rows(
         }
     }
     rows
+}
+
+/// The project switcher's rows: the sidebar's projects in `focus`, the
+/// most recently visited first, then the others in the sidebar's order,
+/// then `current`, the one shown. Each says where switching to it goes,
+/// what of it needs the user, and when the user was last there.
+pub fn switch_rows(
+    focus: &sidebar::focus::FocusModel,
+    model: &SidebarModel,
+    view: Option<&WorkspaceView>,
+    visits: &crate::visits::Visits,
+    current: Option<&ProjectId>,
+    now_ms: i64,
+) -> Vec<Row> {
+    use crate::visits::{Resume, resume};
+    let mut projects: Vec<_> = focus.projects.iter().collect();
+    // Stable: the unvisited keep the sidebar's order.
+    projects.sort_by_key(|p| {
+        let id = &p.group.id;
+        let at = visits.get(id).map(|v| v.at_ms);
+        (Some(id) == current, std::cmp::Reverse(at))
+    });
+    projects
+        .into_iter()
+        .map(|p| {
+            let group = p.group;
+            let here = Some(&group.id) == current;
+            let visit = visits.get(&group.id);
+            let label = |path: &str| {
+                let w = group.worktrees.iter().find(|w| w.path == path)?;
+                (!w.main && !w.folder).then(|| w.label.clone())
+            };
+            let resumes = match resume(&group.id, visit, model, view) {
+                Some(Resume::Show(s)) => {
+                    // A pane's tab as its strip names it.
+                    let tab = view.and_then(|v| {
+                        let place = workspace::find(v, s)?;
+                        let window = v.layouts.get(&place.worktree)?.window(place.window)?;
+                        Some((workspace::tab_name(window, model), Some(place.worktree)))
+                    });
+                    let (name, at) = tab.unwrap_or_else(|| match s {
+                        workspace::Selection::Agent(id) => match model.agent(id) {
+                            Some(a) => (a.title.clone(), a.worktree.clone()),
+                            None => (String::new(), None),
+                        },
+                        workspace::Selection::Terminal(id) => match model.shell(id) {
+                            Some(t) => (t.name().to_owned(), Some(t.worktree.clone())),
+                            None => (String::new(), None),
+                        },
+                    });
+                    match at.and_then(|w| label(&w.path)) {
+                        Some(branch) => format!("{branch} › {name}"),
+                        None => name,
+                    }
+                }
+                Some(Resume::Worktree(w)) => {
+                    // A folder project's one worktree goes unnamed.
+                    let branch = label(&w.path)
+                        .or_else(|| (!group.kind.is_folder()).then(|| "main".to_owned()));
+                    let tabs = view
+                        .and_then(|v| v.layouts.get(&w))
+                        .is_some_and(|l| !l.windows.is_empty());
+                    match (branch, tabs) {
+                        (Some(branch), true) => branch,
+                        (Some(branch), false) => format!("{branch} · no tabs"),
+                        (None, true) => String::new(),
+                        (None, false) => "no tabs".to_owned(),
+                    }
+                }
+                None => String::new(),
+            };
+            let attention = &p.attention;
+            let mut said = Vec::new();
+            if attention.needs_you > 0 {
+                said.push(sidebar::needs_text(attention.needs_you));
+            } else if attention.unread > 0 {
+                said.push(format!("{} unread", attention.unread));
+            }
+            if let Some(v) = visit.filter(|_| !here) {
+                said.push(match sidebar::ago(v.at_ms, now_ms) {
+                    now if now == "now" => now,
+                    ago => format!("{ago} ago"),
+                });
+            }
+            let lead = attention.lead.and_then(|id| model.agent(id));
+            let glyph = match lead {
+                Some(a) => sidebar::agent_glyph(Some(a)),
+                None if group.kind.is_folder() => (Icon::Folder, style::faint()),
+                None => (Icon::Repo, style::faint()),
+            };
+            Row {
+                target: Target::Project(group.id.clone()),
+                glyph: Some(glyph),
+                title: group.name.clone(),
+                detail: resumes,
+                path: crate::paths::tilde(&group.root),
+                current: here,
+                tag: (!said.is_empty()).then(|| said.join(" · ")),
+                ..Row::default()
+            }
+        })
+        .collect()
 }
 
 /// A project or repository the picker lists.
@@ -676,6 +781,8 @@ pub enum ChooserEvent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Windows,
+    /// The project switcher.
+    Switch,
     /// The project picker: ↵ opens the project in this, ⌘↵ in the other.
     Projects(Opens),
 }
@@ -766,8 +873,12 @@ impl Chooser {
         });
         window.focus(&query.read(cx).focus_handle(cx), cx);
         let shown: Vec<usize> = (0..rows.len()).collect();
-        // It opens on what the window shows.
-        let selected = rows.iter().position(|r| r.current).unwrap_or(0);
+        // It opens on what the window shows; the switcher, on the project
+        // last visited before it.
+        let selected = match mode {
+            Mode::Switch => 0,
+            _ => rows.iter().position(|r| r.current).unwrap_or(0),
+        };
         let scroll = ScrollHandle::new();
         scroll.scroll_to_item(selected);
         Self {
@@ -875,6 +986,7 @@ impl Chooser {
                 self.shown = rank(&self.rows, &query);
                 self.ranked = !query.trim().is_empty();
             }
+            None if self.mode == Mode::Switch => self.shown = rank(&self.rows, &query),
             None => self.shown = filter(&self.rows, &query),
         }
     }
@@ -929,7 +1041,7 @@ impl Chooser {
         cx: &mut Context<Self>,
     ) {
         let opens = match self.mode {
-            Mode::Windows => Opens::Shell,
+            Mode::Windows | Mode::Switch => Opens::Shell,
             Mode::Projects(opens) if other => opens.other(),
             Mode::Projects(opens) => opens,
         };
@@ -1028,6 +1140,7 @@ impl Chooser {
         let selected = at == self.selected;
         let tab = matches!(row.target, Target::Tab(..));
         let picker = self.picker.is_some();
+        let switch = self.mode == Mode::Switch;
         let unusable = matches!(row.target, Target::Unusable(_));
         // Being made: its tag says so.
         let making = (self.picker.as_ref()).is_some_and(|p| p.making.as_ref() == Some(&row.target));
@@ -1038,11 +1151,12 @@ impl Chooser {
         };
         let live = row.live || making;
         // A project's name in the picker, not a branch or a typed path.
-        let project = picker
-            && !row.project.is_empty()
-            && row
-                .glyph
-                .is_some_and(|(g, _)| matches!(g, Icon::Repo | Icon::Folder));
+        let project = switch
+            || (picker
+                && !row.project.is_empty()
+                && row
+                    .glyph
+                    .is_some_and(|(g, _)| matches!(g, Icon::Repo | Icon::Folder)));
         let heading = match at.checked_sub(1) {
             _ if row.project.is_empty() || self.ranked => None,
             None => Some(true),
@@ -1174,7 +1288,11 @@ impl Chooser {
                         true => d.ty(style::ty::CAPTION).text_color(style::muted()),
                         false => d.ty(style::ty::CAPTION.mono()).text_color(style::faint()),
                     })
-                    .when(!tab, |d| d.child(SharedString::from(row.path.clone())))
+                    // The switcher says where a project resumes.
+                    .when(!tab && !switch, |d| {
+                        d.child(SharedString::from(row.path.clone()))
+                    })
+                    .when(switch, |d| d.child(SharedString::from(row.detail.clone())))
                     .when(orphan, |d| d.child(SharedString::from(row.detail.clone()))),
             )
             .children(
@@ -1284,6 +1402,12 @@ impl Render for Chooser {
                 "show",
                 None,
                 "No window or worktree matches.",
+            ),
+            Mode::Switch => (
+                "Switch project…  name, session or ~/path",
+                "switch",
+                None,
+                "No project matches.",
             ),
             Mode::Projects(opens) => (
                 match opens {

@@ -384,7 +384,7 @@ pub(super) fn more_pips(project: &FocusProject, hidden: usize) -> Stateful<Div> 
         .child(SharedString::from(format!("+{hidden}")))
 }
 
-pub(super) fn needs_text(n: usize) -> String {
+pub(crate) fn needs_text(n: usize) -> String {
     format!("{n} need{} you", if n == 1 { "s" } else { "" })
 }
 

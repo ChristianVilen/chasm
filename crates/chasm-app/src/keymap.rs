@@ -510,6 +510,8 @@ impl Cmd {
             "open-config" => OpenConfig,
             "command-palette" => CommandPalette,
             "switch-profile" => SwitchProfile,
+            "switch-project" => SwitchProject,
+            "last-project" => LastProject,
             "find" => Find,
             "find-next" => FindNext,
             "find-prev" => FindPrev,

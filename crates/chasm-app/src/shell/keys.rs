@@ -107,6 +107,8 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::OpenConfig
         | Cmd::CommandPalette
         | Cmd::SwitchProfile
+        | Cmd::SwitchProject
+        | Cmd::LastProject
         | Cmd::ShowProcesses
         | Cmd::OpenPort
         | Cmd::StopProcess
@@ -253,6 +255,12 @@ impl Shell {
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx),
             Cmd::NewAgentIn => self.open_chooser(chooser::Mode::Projects(Opens::Agent), window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
+            Cmd::SwitchProject => self.open_chooser(chooser::Mode::Switch, window, cx),
+            Cmd::LastProject => {
+                if let Some(project) = self.last_project(cx) {
+                    self.switch_project(project, cx);
+                }
+            }
             Cmd::Search => self.open_search(window, cx),
             Cmd::StepLine { forward } => self.step_line(forward, cx),
             Cmd::Line(number) => {
@@ -528,6 +536,21 @@ impl Shell {
                     _ => None,
                 };
                 let rows = chooser::window_rows(&self.model, view, current.as_ref());
+                cx.new(|cx| Chooser::new(mode, rows, window, cx))
+            }
+            chooser::Mode::Switch => {
+                let view = match self.hub.read(cx).view(&self.workspace) {
+                    Some((View::Workspace(view), _)) => Some(view),
+                    _ => None,
+                };
+                let rows = chooser::switch_rows(
+                    &self.all_projects(cx),
+                    &self.model,
+                    view,
+                    &self.visits,
+                    self.current_project().as_ref(),
+                    crate::sidebar::now_ms(),
+                );
                 cx.new(|cx| Chooser::new(mode, rows, window, cx))
             }
             chooser::Mode::Projects(opens) => {
@@ -937,6 +960,10 @@ impl Shell {
             Target::OpenRepo(path) => self.open_repo(path, opens, cx),
             Target::Worktree(worktree) => self.select_worktree(worktree, cx),
             Target::Tab(worktree, window) => self.select_tab_of(worktree, window, cx),
+            Target::Project(project) if self.current_project().as_ref() == Some(&project) => {
+                self.close_history(cx)
+            }
+            Target::Project(project) => self.switch_project(project, cx),
             // The chooser makes the project before it ends.
             Target::Create { .. } | Target::Unusable(_) => {}
         }

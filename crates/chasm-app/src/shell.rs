@@ -80,6 +80,7 @@ use crate::sync::{Acked, AttentionEdge, AttentionEdges, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TerminalSize, TextSize};
 use crate::titlebar;
+use crate::visits::{self, Resume, Visits};
 use crate::workspace::{self, LayoutOps, Outcome, Overlay, Place, Selection};
 use marks::Seen;
 use rename::{RenameTarget, Renaming};
@@ -365,7 +366,11 @@ pub struct Shell {
     /// The terminals' size: `terminal.font_size`, and the offset ⌘= and ⌘-
     /// keep in the `ui_state` when a terminal has focus.
     terminal_size: TerminalSize,
-    /// Folds or a size changed since last stored.
+    /// Where the user was in each project, kept in the `ui_state`.
+    visits: Visits,
+    /// The project the user is in, as last noted in [`Self::visits`].
+    visiting: Option<ProjectId>,
+    /// Folds, a size or a visit changed since last stored.
     ui_dirty: bool,
     /// The `ui_state` the folds and text size were last read from; `None`
     /// before the first `Workspace`.
@@ -643,6 +648,8 @@ impl Shell {
             folds: Folds::default(),
             text_size: TextSize::default(),
             terminal_size: TerminalSize::default(),
+            visits: Visits::default(),
+            visiting: None,
             ui_dirty: false,
             ui_state_seen: None,
             ui_sent: None,
@@ -788,6 +795,8 @@ impl Shell {
         }
         self.selected_run = run;
         self.update_marks(current, snapshot);
+        self.note_visit();
+        self.save_ui_state(cx);
         // The project shown went to another profile: it stops showing.
         if (self.worktree.as_ref()).is_some_and(|w| !self.in_scope(&w.project)) {
             self.workspace_changed(cx);
@@ -1033,7 +1042,11 @@ impl Shell {
                 self.folds = Folds::parse(view.ui_state.as_deref());
                 text_size.offset = text_size::parse(view.ui_state.as_deref());
                 terminal_size.offset = text_size::parse_terminal(view.ui_state.as_deref());
+                self.visits = Visits::parse(view.ui_state.as_deref());
                 self.ui_dirty = false;
+            }
+            if reprofiled {
+                self.visiting = None;
             }
         }
         self.text_size = text_size;
@@ -1098,6 +1111,7 @@ impl Shell {
         traversal::observe(&mut self.traversal, shown);
         self.settle_preview(true);
         self.workspace_loaded = true;
+        self.note_visit();
         self.save_ui_state(cx);
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
         chasm_ui::theme::set_terminal_offset(f32::from(self.terminal_size.offset), cx);
@@ -1352,11 +1366,7 @@ impl Shell {
     /// Shows an agent or shell by itself, outside any tab: no tab can
     /// show it, as when its worktree is gone.
     fn show_loose(&mut self, selection: Selection, cx: &mut Context<Self>) {
-        let project = match selection {
-            Selection::Agent(id) => self.model.agent(id).and_then(|a| a.project.clone()),
-            Selection::Terminal(id) => self.model.shell(id).map(|s| s.worktree.project.clone()),
-        };
-        if let Some(project) = project {
+        if let Some(project) = self.model.project_of(selection).cloned() {
             self.unfold(&project);
             self.save_ui_state(cx);
         }
@@ -1365,8 +1375,81 @@ impl Shell {
         self.loose = Some(selection);
         self.loose_after = self.ops.supersede_selections();
         self.focus_selected = true;
+        self.note_visit();
+        self.save_ui_state(cx);
         self.refresh_status(cx);
         cx.notify();
+    }
+
+    /// Notes where the user is now in [`Self::visits`], once the window
+    /// knows its profile's projects and what it shows.
+    fn note_visit(&mut self) {
+        if !self.workspace_loaded || !self.loaded || self.switch_pending() {
+            return;
+        }
+        let (project, worktree, shows) = match self.loose {
+            Some(loose) => {
+                let Some(project) = self.model.project_of(loose) else {
+                    return;
+                };
+                (project.clone(), None, Some(loose))
+            }
+            None => {
+                let Some(w) = &self.worktree else {
+                    return;
+                };
+                let shows = self.place.as_ref().map(|p| p.shows);
+                (w.project.clone(), Some(w.path.clone()), shows)
+            }
+        };
+        if !self.model.projects.iter().any(|p| p.id == project) {
+            return;
+        }
+        let from = self.visiting.as_ref();
+        if self
+            .visits
+            .record(from, &project, worktree, shows, sidebar::now_ms())
+        {
+            self.ui_dirty = true;
+        }
+        self.visiting = Some(project);
+    }
+
+    /// The project the window shows: that of the agent or shell outside
+    /// every tab, else of the selected worktree.
+    pub(super) fn current_project(&self) -> Option<ProjectId> {
+        match self.loose {
+            Some(loose) => self.model.project_of(loose).cloned(),
+            None => self.worktree.as_ref().map(|w| w.project.clone()),
+        }
+    }
+
+    /// Switches to `project` where the user was in it, else to its most
+    /// recent agent or shell, else to its main worktree.
+    pub(super) fn switch_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        let view = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), _)) => Some(view),
+            _ => None,
+        };
+        let resume = visits::resume(&project, self.visits.get(&project), &self.model, view);
+        match resume {
+            Some(Resume::Show(selection)) => self.show(selection, cx),
+            Some(Resume::Worktree(worktree)) => self.select_worktree(worktree, cx),
+            None => self.hint("That project has nothing to show.", cx),
+        }
+    }
+
+    /// The project visited before this one that the sidebar lists.
+    pub(super) fn last_project(&self, cx: &App) -> Option<ProjectId> {
+        let current = self.current_project();
+        let listed = self.all_projects(cx);
+        (listed.projects.iter())
+            .map(|p| &p.group.id)
+            .filter(|id| Some(*id) != current.as_ref())
+            .filter_map(|id| Some((self.visits.get(id)?.at_ms, id)))
+            // The first of the latest, as the switcher lists them.
+            .min_by_key(|(at, _)| std::cmp::Reverse(*at))
+            .map(|(_, id)| id.clone())
     }
 
     fn tab_event(&mut self, event: TabEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1619,6 +1702,7 @@ impl Shell {
         let Some(blob) = (self.folds.patch(current))
             .and_then(|blob| text_size::patch(self.text_size.offset, Some(&blob)))
             .and_then(|blob| text_size::patch_terminal(self.terminal_size.offset, Some(&blob)))
+            .and_then(|blob| self.visits.patch(Some(&blob)))
         else {
             return;
         };
