@@ -163,6 +163,35 @@ impl RunMapper for CodexMapper {
     }
 }
 
+/// The models in `model/list`'s `data`, without the hidden ones.
+pub fn model_list(data: &Value) -> Vec<ModelOption> {
+    data.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["hidden"] != true)
+        .filter_map(|m| {
+            let id = m["model"].as_str().or(m["id"].as_str())?;
+            Some(ModelOption {
+                id: id.to_owned(),
+                name: m["displayName"]
+                    .as_str()
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or(id)
+                    .to_owned(),
+                provider: None,
+                efforts: m["supportedReasoningEfforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e["reasoningEffort"].as_str())
+                    .map(str::to_owned)
+                    .collect(),
+                default: m["isDefault"] == true,
+            })
+        })
+        .collect()
+}
+
 impl CodexMapper {
     pub fn new(run: RunSeq) -> Self {
         Self {
@@ -971,31 +1000,7 @@ impl CodexMapper {
 
     /// Remembers the models Codex listed, and reports them.
     fn list_models(&mut self, data: &Value, out: &mut Vec<CanonicalEvent>) {
-        let listed: Vec<ModelOption> = data
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| m["hidden"] != true)
-            .filter_map(|m| {
-                let id = m["model"].as_str().or(m["id"].as_str())?;
-                Some(ModelOption {
-                    id: id.to_owned(),
-                    name: m["displayName"]
-                        .as_str()
-                        .filter(|n| !n.trim().is_empty())
-                        .unwrap_or(id)
-                        .to_owned(),
-                    provider: None,
-                    efforts: m["supportedReasoningEfforts"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|e| e["reasoningEffort"].as_str())
-                        .map(str::to_owned)
-                        .collect(),
-                })
-            })
-            .collect();
+        let listed = model_list(data);
         if self.models.as_ref() != Some(&listed) {
             self.models = Some(listed.clone());
             out.push(CanonicalEvent::Models { models: listed });

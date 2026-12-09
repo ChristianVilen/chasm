@@ -1456,7 +1456,7 @@ impl ChatView {
         let state = self.live_ref(cx).map(|l| &l.state);
         let reported = state.and_then(|s| s.model.clone());
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
-        let listed = state.map_or(&[][..], |s| &s.models[..]);
+        let listed = self.live_ref(cx).map_or(&[][..], |l| l.models());
         let default = self.facts.as_ref().and_then(|f| f.defaults.model.as_ref());
         let view = meta::ModelView::of(
             harness,
@@ -1491,7 +1491,7 @@ impl ChatView {
         // The ID the agent reported, where the pill names it otherwise.
         let id = (state.and_then(|s| s.model.as_deref()))
             .filter(|id| view.now.as_deref() != Some(*id) && ran.as_deref() != Some(*id));
-        let listed = state.map_or(&[][..], |s| &s.models[..]);
+        let listed = self.live_ref(cx).map_or(&[][..], |l| l.models());
         let enabled = enabled && choosable;
         let pill = meta::model_pill(harness, view.now, id, ran.as_deref(), choosable, inert, cx)
             .when(enabled, |p| {

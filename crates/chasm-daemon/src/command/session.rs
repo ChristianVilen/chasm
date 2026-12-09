@@ -330,8 +330,13 @@ pub(super) fn decide(
             }
             let harness = crate::harness::session_harness(tx, &id)?;
             let caps = harness.caps();
-            let offered = if caps.reported_models {
+            // Before its agent lists them, a model of the form it takes:
+            // the choice is checked against the list the app offers it
+            // from, and the agent when it runs.
+            let offered = if caps.reported_models && !live.models.is_empty() {
                 live.models.iter().any(|m| m.id == *model)
+            } else if caps.reported_models {
+                harness.check_model(model).is_ok()
             } else {
                 harness.models().iter().any(|m| m.id == model)
             };
@@ -367,8 +372,9 @@ pub(super) fn decide(
             }
             let harness = crate::harness::session_harness(tx, &id)?;
             // An agent that lists its models takes an effort the model its
-            // next turn runs on offers: the one chosen, else its own.
-            let offered = if harness.caps().reported_models {
+            // next turn runs on offers: the one chosen, else its own. Until
+            // it lists them, one of the efforts its harness knows.
+            let offered = if harness.caps().reported_models && !live.models.is_empty() {
                 let chosen: Option<String> = tx.query_row(
                     "SELECT model FROM sessions WHERE session_id = ?1",
                     [&id],
@@ -379,6 +385,8 @@ pub(super) fn decide(
                     .or(live.model.as_deref())
                     .and_then(|m| live.model_option(m))
                     .is_some_and(|m| m.efforts.contains(effort))
+            } else if harness.caps().reported_models {
+                harness.check_effort(effort).is_ok()
             } else {
                 harness.efforts().contains(&effort.as_str())
             };

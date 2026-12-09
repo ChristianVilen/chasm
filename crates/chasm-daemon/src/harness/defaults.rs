@@ -205,7 +205,7 @@ fn codex(src: &Sources<'_>) -> StartDefaults {
     }
 }
 
-/// Pi: `defaultModel` and `defaultThinkingLevel` of `settings.json` in
+/// Pi: `defaultProvider`, `defaultModel` and `defaultThinkingLevel` of `settings.json` in
 /// its agent directory (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`), with
 /// the project's `.pi/settings.json` over it. Its thinking level falls
 /// back on `medium`.
@@ -218,8 +218,18 @@ fn pi(src: &Sources<'_>) -> StartDefaults {
     .iter()
     .filter_map(|p| read_json(p))
     .collect();
+    // As Pi names a model it switches to and lists: `<provider>/<ID>`,
+    // where the settings give the provider.
+    let model = last_str(&layers, &["defaultModel"]).map(|model| {
+        match last_str(&layers, &["defaultProvider"]) {
+            Some(provider) if !model.starts_with(&format!("{provider}/")) => {
+                format!("{provider}/{model}")
+            }
+            _ => model.to_owned(),
+        }
+    });
     StartDefaults {
-        model: last_str(&layers, &["defaultModel"]).and_then(set),
+        model: model.as_deref().and_then(set),
         mode: None,
         effort: Some(
             last_str(&layers, &["defaultThinkingLevel"])
@@ -460,14 +470,19 @@ mod tests {
                 "defaultThinkingLevel": "high"}"#,
         );
         let d = f.resolve(Harness::Pi, None);
-        assert_eq!(d.model, set("gpt-6.2-astra"));
+        assert_eq!(d.model, set("openai-codex/gpt-6.2-astra"));
         assert_eq!(d.effort, set("high"));
         f.write(
             false,
             ".pi/settings.json",
             r#"{"defaultModel": "claude-opus-5-5"}"#,
         );
-        assert_eq!(f.resolve(Harness::Pi, None).model, set("claude-opus-5-5"));
+        // Pi reads the settings as one: the project's model under the
+        // user's provider.
+        assert_eq!(
+            f.resolve(Harness::Pi, None).model,
+            set("openai-codex/claude-opus-5-5")
+        );
         f.write(
             true,
             "pa/settings.json",

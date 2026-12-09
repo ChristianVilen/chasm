@@ -33,6 +33,7 @@ use serde_json::Value;
 pub const SCENARIOS: Scenarios = &[
     ("simple-turn", &[&["scenarios/simple-turn.ndjson"]]),
     ("choose", &[&["scenarios/choose.ndjson"]]),
+    ("choose-first", &[&["scenarios/choose-first.ndjson"]]),
     ("tool-run", &[&["fixtures/tool-run.ndjson"]]),
     ("abort", &[&["fixtures/abort.ndjson"]]),
     ("steer-model", &[&["fixtures/steer-model.ndjson"]]),

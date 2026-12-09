@@ -128,6 +128,26 @@ pub struct ModelOption {
     /// none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<String>,
+    /// The agent starts new sessions on it where nothing chooses a model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+}
+
+impl ModelOption {
+    /// The model of this ID among `models`, or the only one whose ID ends
+    /// in `/` and `id`: a model named without its provider, as Pi's
+    /// settings may.
+    pub fn find<'a>(models: &'a [Self], id: &str) -> Option<&'a Self> {
+        if id.is_empty() {
+            return None;
+        }
+        models.iter().find(|m| m.id == id).or_else(|| {
+            let mut named = models
+                .iter()
+                .filter(|m| m.id.strip_suffix(id).is_some_and(|p| p.ends_with('/')));
+            named.next().filter(|_| named.next().is_none())
+        })
+    }
 }
 
 impl LiveState {
@@ -494,5 +514,35 @@ impl Default for RunState {
 impl Default for TurnState {
     fn default() -> Self {
         TurnState::Idle {}
+    }
+}
+
+#[cfg(test)]
+mod model_option_tests {
+    use super::*;
+
+    fn option(id: &str) -> ModelOption {
+        ModelOption {
+            id: id.into(),
+            name: id.into(),
+            provider: None,
+            efforts: Vec::new(),
+            default: false,
+        }
+    }
+
+    #[test]
+    fn a_model_is_found_by_its_id_or_its_only_provider() {
+        let models: Vec<_> = ["openai/gpt", "deepseek/flash", "other/flash"]
+            .map(option)
+            .into();
+        assert_eq!(
+            ModelOption::find(&models, "openai/gpt").unwrap().id,
+            "openai/gpt"
+        );
+        assert_eq!(ModelOption::find(&models, "gpt").unwrap().id, "openai/gpt");
+        // Two providers serve it: no one is named.
+        assert!(ModelOption::find(&models, "flash").is_none());
+        assert!(ModelOption::find(&models, "").is_none());
     }
 }

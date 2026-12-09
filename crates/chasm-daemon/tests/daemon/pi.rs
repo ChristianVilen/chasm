@@ -267,8 +267,10 @@ fn a_model_and_thinking_level_are_chosen_between_turns() {
     let unsupported = ActResult::Rejected {
         reason: Rejection::Unsupported {},
     };
-    // Before Pi runs, there is nothing to choose from.
-    assert_eq!(app.act(set_model("deepseek/deepseek-flash")), unsupported);
+    // Before Pi runs, a model is taken as Pi names it, and an effort as
+    // any of its levels; its list decides once it has one (below).
+    assert_eq!(app.act(set_model("flash")), unsupported);
+    assert_eq!(app.act(set_effort("extreme")), unsupported);
     send(&mut app, session, "Say hello.");
     // Chosen while a turn runs, with a prompt waiting behind it, all go
     // once it ends.
@@ -304,6 +306,35 @@ fn a_model_and_thinking_level_are_chosen_between_turns() {
             "{id}"
         );
     }
+    let state = live.live_state(&session_id);
+    assert_eq!(state.model.as_deref(), Some("deepseek/deepseek-flash"));
+    assert_eq!(state.effort.as_deref(), Some("low"));
+}
+
+/// A model and level chosen before Pi runs go to it as it starts, ahead
+/// of the first prompt.
+#[test]
+fn a_choice_made_before_the_run_starts_is_given_to_it() {
+    let live = Live::pi(&scripts("choose-first"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    done(app.act(Action::SetModel {
+        session,
+        model: "deepseek/deepseek-flash".into(),
+    }));
+    done(app.act(Action::SetEffort {
+        session,
+        effort: "low".into(),
+    }));
+    send(&mut app, session, "Say hello.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let writes = accepted(&live, &session_id, "1");
+    let (_, writes): (Vec<u64>, Vec<Value>) = writes.into_iter().unzip();
+    assert_eq!(
+        types(&writes)[3..],
+        ["set_model", "set_thinking_level", "prompt"]
+    );
     let state = live.live_state(&session_id);
     assert_eq!(state.model.as_deref(), Some("deepseek/deepseek-flash"));
     assert_eq!(state.effort.as_deref(), Some("low"));

@@ -17,7 +17,7 @@ pub mod skills;
 pub mod tools;
 pub mod wire;
 
-pub use mapper::{ACCEPT_FOR_SESSION, CodexMapper};
+pub use mapper::{ACCEPT_FOR_SESSION, CodexMapper, model_list};
 
 use chasm_model::RunSeq;
 

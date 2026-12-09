@@ -451,8 +451,12 @@ fn new_takes_a_model_and_effort_and_refuses_unknown_ones() {
         (&["--model", "gpt"][..], "unknown model \"gpt\""),
         (&["--effort", "huge"][..], "unknown effort \"huge\""),
         (
-            &["--harness", "pi", "--effort", "low"][..],
-            "only once it runs",
+            &["--harness", "pi", "--effort", "ultra"][..],
+            "unknown effort \"ultra\" for pi; one of off, minimal",
+        ),
+        (
+            &["--harness", "pi", "--model", "gpt"][..],
+            "use <provider>/<model>",
         ),
     ] {
         let out = chasm.run(&[&["agent", "new"][..], args, &["done x"]].concat());

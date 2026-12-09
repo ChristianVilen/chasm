@@ -169,26 +169,48 @@ impl HarnessDriver for Pi {
         true
     }
 
-    /// Pi in RPC mode with no session kept, asked `get_commands`; it
-    /// exits once its input ends.
+    /// Pi in RPC mode with no session kept, asked `get_commands` and
+    /// `get_available_models`; it exits once its input ends.
     fn command_probe(
         &self,
         _env: &BTreeMap<String, String>,
         _data_dir: &Path,
         _cwd: &Path,
     ) -> Option<crate::slash::Probe> {
-        use crate::slash::{Probe, Read};
-        const ID: &str = "chasm-commands";
+        use crate::slash::{Listing, Probe, Read};
+        const COMMANDS: &str = "chasm-commands";
+        const MODELS: &str = "chasm-models";
+        // The models first: Pi answers in order, and the commands, which
+        // every harness lists, end the probe.
+        let mut input =
+            wire::line(&serde_json::json!({"id": MODELS, "type": "get_available_models"}));
+        input.extend(wire::line(
+            &serde_json::json!({"id": COMMANDS, "type": "get_commands"}),
+        ));
+        let mut models = Vec::new();
         Some(Probe {
             args: vec!["--no-session".to_owned()],
-            input: wire::line(&serde_json::json!({"id": ID, "type": "get_commands"})),
-            read: Box::new(|msg| {
-                if msg["type"] != "response" || msg["id"] != ID {
+            input,
+            read: Box::new(move |msg| {
+                if msg["type"] != "response" {
                     return Read::More;
                 }
-                match chasm_pi::command_list(&msg["data"]["commands"]) {
-                    Some(commands) if msg["success"] == true => Read::Done(commands),
-                    _ => Read::Failed(format!("get_commands answered {msg}")),
+                match msg["id"].as_str() {
+                    // Without its models the commands are still a list.
+                    Some(MODELS) => {
+                        if msg["success"] == true {
+                            models = chasm_pi::model_list(&msg["data"]["models"]);
+                        }
+                        Read::More
+                    }
+                    Some(COMMANDS) => match chasm_pi::command_list(&msg["data"]["commands"]) {
+                        Some(commands) if msg["success"] == true => Read::Done(Listing {
+                            commands,
+                            models: std::mem::take(&mut models),
+                        }),
+                        _ => Read::Failed(format!("get_commands answered {msg}")),
+                    },
+                    _ => Read::More,
                 }
             }),
             fallback: Box::new(Vec::new),
@@ -199,6 +221,8 @@ impl HarnessDriver for Pi {
         let agent = crate::slash::disk::pi_agent_dir(env);
         vec![
             agent.join("settings.json"),
+            agent.join("models.json"),
+            agent.join("auth.json"),
             agent.join("skills"),
             agent.join("prompts"),
             agent.join("extensions"),
@@ -1125,6 +1149,7 @@ mod tests {
             name: id.rsplit('/').next().unwrap().to_uppercase(),
             provider: None,
             efforts: Vec::new(),
+            default: false,
         };
         let all = || {
             vec![

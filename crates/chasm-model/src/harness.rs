@@ -263,6 +263,10 @@ const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 /// agy's thinking levels (its `thought_level` option), lowest first.
 const AGY_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
+/// Pi's thinking levels, lowest first. Pi takes any of them for any model
+/// and uses the nearest one the model supports.
+const PI_EFFORTS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 impl Harness {
     /// The modes a session of this harness can be switched to, in
     /// cycling order; none for a harness that has none (Pi, which never
@@ -291,12 +295,16 @@ impl Harness {
     }
 
     /// The reasoning efforts a session of this harness can be given,
-    /// lowest first; none for a harness that takes none.
+    /// lowest first, as known without an agent running; none for a
+    /// harness that takes none, or whose efforts are each model's own
+    /// (Codex's), which its agent lists. For Pi, the levels it clamps a
+    /// model's to: the model's own are the agent's to list.
     pub fn efforts(self) -> &'static [&'static str] {
         match self {
             Self::Claude => CLAUDE_EFFORTS,
             Self::Agy => AGY_EFFORTS,
-            Self::Pi | Self::Codex => &[],
+            Self::Pi => PI_EFFORTS,
+            Self::Codex => &[],
         }
     }
 }

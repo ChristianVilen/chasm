@@ -28,7 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_core::channel::ChannelPaths;
-use chasm_model::{AgentCommand, Harness};
+use chasm_model::{AgentCommand, Harness, ModelOption};
 use chasm_protocol::CommandCatalog;
 use serde_json::Value;
 
@@ -67,13 +67,32 @@ pub(crate) struct Probe {
     pub fallback: Box<dyn FnOnce() -> Vec<AgentCommand> + Send>,
 }
 
+/// What a probe lists: the commands a prompt can name and, for a harness
+/// that reports its models only to a running agent
+/// ([`HarnessCaps::reported_models`](chasm_model::HarnessCaps)), the models
+/// a session can start on.
+#[derive(Default)]
+pub(crate) struct Listing {
+    pub commands: Vec<AgentCommand>,
+    pub models: Vec<ModelOption>,
+}
+
+impl From<Vec<AgentCommand>> for Listing {
+    fn from(commands: Vec<AgentCommand>) -> Self {
+        Self {
+            commands,
+            models: Vec::new(),
+        }
+    }
+}
+
 /// What a probe makes of a line.
 pub(crate) enum Read {
     /// Nothing yet.
     More,
     /// Write this to the agent.
     Write(Vec<u8>),
-    Done(Vec<AgentCommand>),
+    Done(Listing),
     Failed(String),
 }
 
@@ -84,6 +103,7 @@ type Key = (Harness, PathBuf, Profile);
 #[derive(Default)]
 struct Entry {
     commands: Vec<AgentCommand>,
+    models: Vec<ModelOption>,
     /// Until when the list holds; `None` before one is read.
     fresh_until: Option<Instant>,
     /// The sources' [`stamp`] when the list was read.
@@ -160,6 +180,7 @@ impl Slash {
             entry.probing |= submit;
             let catalog = CommandCatalog {
                 commands: entry.commands.clone(),
+                models: entry.models.clone(),
                 pending: entry.probing,
             };
             (catalog, submit)
@@ -231,22 +252,27 @@ impl Slash {
                 let stamp = stamp(&driver.command_sources(&reader, cwd));
                 Ok((list(driver, &job.paths, env, &reader, cwd), stamp))
             });
-        let ((mut commands, ttl), stamp) = match listed {
+        let ((mut listing, ttl), stamp) = match listed {
             Ok(listed) => listed,
             Err(e) => {
                 eprintln!(
                     "chasmd: cannot list {harness} commands in {}: {e}",
                     cwd.display()
                 );
-                ((Vec::new(), RETRY), 0)
+                ((Listing::default(), RETRY), 0)
             }
         };
-        bound(&mut commands);
+        bound(&mut listing.commands);
+        listing.models.truncate(MAX_MODELS);
         let sessions = {
             let mut entries = self.entries.lock().unwrap();
             let entry = entries.entry(job.key.clone()).or_default();
             let now = Instant::now();
-            entry.commands = commands;
+            entry.commands = listing.commands;
+            // A probe that failed lists none: the models it last read stand.
+            if !listing.models.is_empty() || ttl != RETRY {
+                entry.models = listing.models;
+            }
             entry.fresh_until = Some(now + ttl);
             entry.stamp = Some(stamp);
             entry.checked = Some(now);
@@ -273,6 +299,8 @@ impl Slash {
 
 /// The most commands a list keeps.
 const MAX_COMMANDS: usize = 1000;
+/// The most models a list keeps.
+const MAX_MODELS: usize = 2000;
 /// The longest description a listed command keeps, in bytes.
 const MAX_DESCRIPTION: usize = 1024;
 
@@ -330,9 +358,9 @@ fn list(
     mut env: BTreeMap<String, String>,
     reader: &BTreeMap<String, String>,
     cwd: &Path,
-) -> (Vec<AgentCommand>, Duration) {
+) -> (Listing, Duration) {
     let Some(probe) = driver.command_probe(reader, &paths.data_dir, cwd) else {
-        return (Vec::new(), RETRY);
+        return (Listing::default(), RETRY);
     };
     let launch = crate::harness::Launch {
         resume: None,
@@ -344,7 +372,7 @@ fn list(
         Ok(argv) => argv,
         Err(e) => {
             eprintln!("chasmd: cannot list commands in {}: {e}", cwd.display());
-            return ((probe.fallback)(), RETRY);
+            return ((probe.fallback)().into(), RETRY);
         }
     };
     crate::launch::managed_env(paths, &mut env, None);
@@ -358,14 +386,14 @@ fn list(
     let mut argv = argv;
     argv.extend(args);
     match run(&argv, &env, cwd, &input, read, TIMEOUT) {
-        Ok(commands) => (commands, TTL),
+        Ok(listing) => (listing, TTL),
         Err(e) => {
             eprintln!(
                 "chasmd: {} listed no commands in {}: {e}",
                 argv[0],
                 cwd.display()
             );
-            (fallback(), RETRY)
+            (fallback().into(), RETRY)
         }
     }
 }
@@ -384,7 +412,7 @@ pub(crate) fn run(
     input: &[u8],
     mut read: Box<dyn FnMut(&Value) -> Read + Send>,
     timeout: Duration,
-) -> Result<Vec<AgentCommand>, String> {
+) -> Result<Listing, String> {
     let (program, args) = argv.split_first().ok_or("no command")?;
     let mut command = Command::new(program);
     command
@@ -471,7 +499,7 @@ pub(crate) fn run(
                         match read(&value) {
                             Read::More => {}
                             Read::Write(bytes) => write(&mut stdin, &bytes),
-                            Read::Done(commands) => break Ok(commands),
+                            Read::Done(listing) => break Ok(listing),
                             Read::Failed(e) => break Err(e),
                         }
                     }
@@ -587,7 +615,7 @@ mod tests {
     /// line on `"more"`.
     fn reader() -> Box<dyn FnMut(&Value) -> Read + Send> {
         Box::new(|v: &Value| match v["kind"].as_str() {
-            Some("done") => Read::Done(vec![command(v["name"].as_str().unwrap())]),
+            Some("done") => Read::Done(vec![command(v["name"].as_str().unwrap())].into()),
             Some("more") => Read::Write(b"next\n".to_vec()),
             Some("fail") => Read::Failed("it said no".into()),
             _ => Read::More,
@@ -604,6 +632,7 @@ mod tests {
             reader(),
             timeout,
         )
+        .map(|listing| listing.commands)
     }
 
     #[test]

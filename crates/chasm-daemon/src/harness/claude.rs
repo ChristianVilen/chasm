@@ -238,7 +238,7 @@ impl HarnessDriver for Claude {
                                 command.kind = CommandKind::Skill;
                             }
                         }
-                        Read::Done(commands)
+                        Read::Done(commands.into())
                     }
                     _ => Read::Failed(format!("initialize answered {response}")),
                 }

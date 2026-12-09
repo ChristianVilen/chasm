@@ -114,7 +114,7 @@ pub(super) fn model_pill(
     let mut tip = if menu {
         "Model for this session's next turns".to_owned()
     } else if harness.caps().model_picker {
-        "The model this session starts with. The others can be chosen once it runs.".to_owned()
+        "The model this session starts with. The others can be chosen once Chasm has listed them, or once it runs.".to_owned()
     } else {
         format!(
             "{}'s default model. Chasm doesn't choose {} models yet.",
@@ -580,18 +580,21 @@ pub(super) mod tests {
                 name: "GPT-6.2 Astra".into(),
                 provider: Some("openai-codex".into()),
                 efforts: Vec::new(),
+                default: false,
             },
             ModelOption {
                 id: "openai/gpt-6.2-astra".into(),
                 name: "GPT-6.2 Astra".into(),
                 provider: Some("openai".into()),
                 efforts: Vec::new(),
+                default: false,
             },
             ModelOption {
                 id: "deepseek/deepseek-flash".into(),
                 name: "DeepSeek Flash".into(),
                 provider: Some("deepseek".into()),
                 efforts: Vec::new(),
+                default: false,
             },
         ];
         let view = |reported, chosen| ModelView::of(Harness::Pi, &listed, reported, chosen, None);

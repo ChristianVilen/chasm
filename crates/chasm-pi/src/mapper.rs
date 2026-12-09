@@ -1,6 +1,6 @@
 //! One run of `pi --mode rpc` as [`CanonicalEvent`]s.
 
-use chasm_model::{preview, raw_json, raw_json_or_text};
+use chasm_model::{Harness, preview, raw_json, raw_json_or_text};
 use std::collections::HashMap;
 
 use chasm_model::{
@@ -13,9 +13,6 @@ use serde_json::Value;
 
 use crate::tools::{normalise_input, tool_kind};
 use crate::wire;
-
-/// Pi's thinking levels, lowest first.
-const THINKING_LEVELS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Decodes one run of Pi: what chasm wrote to it and what it wrote back,
 /// in the order the shim observed them.
@@ -848,26 +845,16 @@ impl PiMapper {
 
     /// Remembers the models Pi listed, and reports them.
     fn list_models(&mut self, models: &Value, out: &mut Vec<CanonicalEvent>) {
-        let mut listed = Vec::new();
         for m in models.as_array().into_iter().flatten() {
-            let (Some(provider), Some(id)) = (m["provider"].as_str(), m["id"].as_str()) else {
-                continue;
-            };
-            let key = format!("{provider}/{id}");
-            if let Some(window) = m["contextWindow"].as_u64() {
-                self.windows.insert(key.clone(), window);
+            if let (Some(provider), Some(id), Some(window)) = (
+                m["provider"].as_str(),
+                m["id"].as_str(),
+                m["contextWindow"].as_u64(),
+            ) {
+                self.windows.insert(format!("{provider}/{id}"), window);
             }
-            listed.push(ModelOption {
-                name: m["name"]
-                    .as_str()
-                    .filter(|n| !n.trim().is_empty())
-                    .unwrap_or(id)
-                    .to_owned(),
-                id: key,
-                provider: Some(provider.to_owned()),
-                efforts: efforts(m),
-            });
         }
+        let listed = model_list(models);
         if self.models.as_ref() != Some(&listed) {
             self.models = Some(listed.clone());
             out.push(CanonicalEvent::Models { models: listed });
@@ -1045,7 +1032,7 @@ pub const CONFIRM_NO: &str = "No";
 
 /// Whether `level` is one of Pi's thinking levels.
 pub fn is_thinking_level(level: &str) -> bool {
-    THINKING_LEVELS.contains(&level)
+    Harness::Pi.efforts().contains(&level)
 }
 
 /// The thinking levels a model Pi describes as `model` takes, lowest
@@ -1057,7 +1044,8 @@ pub fn efforts(model: &Value) -> Vec<String> {
         return Vec::new();
     }
     let map = &model["thinkingLevelMap"];
-    THINKING_LEVELS
+    Harness::Pi
+        .efforts()
         .iter()
         .filter(|level| match map.get(**level) {
             Some(Value::Null) => false,
@@ -1065,6 +1053,30 @@ pub fn efforts(model: &Value) -> Vec<String> {
             None => !matches!(**level, "xhigh" | "max"),
         })
         .map(|l| (*l).to_owned())
+        .collect()
+}
+
+/// The models in `get_available_models`' list, each by its
+/// `<provider>/<ID>`: models of different providers may share a name.
+pub fn model_list(models: &Value) -> Vec<ModelOption> {
+    models
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let (provider, id) = (m["provider"].as_str()?, m["id"].as_str()?);
+            Some(ModelOption {
+                name: m["name"]
+                    .as_str()
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or(id)
+                    .to_owned(),
+                id: format!("{provider}/{id}"),
+                provider: Some(provider.to_owned()),
+                efforts: efforts(m),
+                default: false,
+            })
+        })
         .collect()
 }
 

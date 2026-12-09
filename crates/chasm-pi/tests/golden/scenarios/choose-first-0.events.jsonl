@@ -1,0 +1,22 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Models":{"models":[{"efforts":["off","minimal","low","medium","high","xhigh","max"],"id":"openai-codex/gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai-codex"},{"efforts":["off","low","high","max"],"id":"deepseek/deepseek-flash","name":"DeepSeek V4.1 Flash","provider":"deepseek"}]}}}
+{"at":"out:469","event":{"Commands":{"commands":[{"description":"Review the diff","kind":"Command","name":"review","source":"User"}]}}}
+{"at":"out:667","event":{"RunStarted":{"provider_session":"01a24d60-0000-7000-8000-000000000001","run":1}}}
+{"at":"out:667","event":{"Handshake":{"stage":{"Ready":{"session":"01a24d60-0000-7000-8000-000000000001"}}}}}
+{"at":"out:667","event":{"Context":{"model":"openai-codex/gpt-6.2-astra","window":272000}}}
+{"at":"out:667","event":{"Effort":{"effort":"medium"}}}
+{"at":"out:1024","event":{"Effort":{"effort":"high"}}}
+{"at":"out:1073","event":{"ModelSwitched":{"model":"deepseek/deepseek-flash"}}}
+{"at":"out:1073","event":{"Context":{"window":1000000}}}
+{"at":"out:1073","event":{"ChoiceAnswered":{}}}
+{"at":"out:1350","event":{"Effort":{"effort":"low"}}}
+{"at":"out:1398","event":{"ChoiceAnswered":{}}}
+{"at":"in:6","event":{"TurnStarted":{"cause":{"Prompt":{"message":"p1"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:6","event":{"ItemCompleted":{"item":{"at_ms":1398,"body":{"UserMessage":{"text":"Say hello."}},"id":"user:1-p1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1969","event":{"ItemStarted":{"id":"text:1:out:1969","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:1969","event":{"ItemDelta":{"delta":{"Text":{"text":"Hello!"}},"id":"text:1:out:1969"}}}
+{"at":"out:2075","event":{"ItemCompleted":{"item":{"at_ms":1969,"body":{"AssistantText":{"text":"Hello!"}},"id":"text:1:out:1969","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:2181","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":1000000,"cost_usd":0.001,"input_tokens":100,"output_tokens":5}}}}
+{"at":"out:2181","event":{"Context":{"tokens":105,"window":1000000}}}
+{"at":"out:2504","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

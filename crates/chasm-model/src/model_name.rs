@@ -50,19 +50,34 @@ impl Harness {
         }
     }
 
-    /// Whether a session of this harness can start on `model`: one of its
-    /// [`models`](Self::models). A harness that lists its models only
-    /// once an agent runs has none to check before it does.
+    /// Whether `model` can be what a session of this harness starts on:
+    /// one of its [`models`](Self::models); for a harness that lists its
+    /// models only once an agent runs, a name of the form it takes, which
+    /// the list, once read, decides.
     pub fn check_model(self, model: &str) -> Result<(), String> {
         let caps = self.caps();
         if !caps.model_picker {
             return Err(format!("{self} has no choice of model"));
         }
         if caps.reported_models {
-            return Err(format!(
-                "{self} lists its models only once it runs; \
-                 choose one in the session"
-            ));
+            let named = match self {
+                // `<provider>/<model ID>`, as Pi's `set_model` takes it.
+                Self::Pi => model.split_once('/').is_some_and(|(provider, id)| {
+                    !provider.trim().is_empty() && !id.trim().is_empty()
+                }),
+                _ => !model.trim().is_empty(),
+            };
+            return match named {
+                true => Ok(()),
+                false => Err(format!(
+                    "{model:?} isn't a model name {self} takes{}",
+                    if self == Self::Pi {
+                        "; use <provider>/<model>"
+                    } else {
+                        ""
+                    }
+                )),
+            };
         }
         if self.models().iter().any(|m| m.id == model) {
             return Ok(());
@@ -74,18 +89,20 @@ impl Harness {
         ))
     }
 
-    /// Whether a session of this harness can start at `effort`: one of its
-    /// [`efforts`](Self::efforts).
+    /// Whether `effort` can be what a session of this harness starts at:
+    /// one of its [`efforts`](Self::efforts); for a harness whose models
+    /// each have their own (Codex's), any name, which the model's list,
+    /// once read, decides.
     pub fn check_effort(self, effort: &str) -> Result<(), String> {
-        if self.caps().reported_models {
-            return Err(format!(
-                "{self} lists its efforts only once it runs; \
-                 choose one in the session"
-            ));
-        }
         let efforts = self.efforts();
         if efforts.is_empty() {
-            return Err(format!("{self} has no choice of effort"));
+            if !self.caps().reported_models {
+                return Err(format!("{self} has no choice of effort"));
+            }
+            return match effort.trim().is_empty() {
+                false => Ok(()),
+                true => Err(format!("{effort:?} isn't an effort {self} takes")),
+            };
         }
         if efforts.contains(&effort) {
             return Ok(());
@@ -411,10 +428,23 @@ mod tests {
         assert!(err.contains("one of fable, opus, sonnet, haiku"), "{err}");
         assert!(Harness::Agy.check_model("x").is_err());
         assert!(Harness::Pi.check_model("x").is_err());
+        assert!(Harness::Pi.check_model("/x").is_err());
+        assert!(
+            Harness::Pi
+                .check_model("openai-codex/gpt-6.2-astra")
+                .is_ok()
+        );
+        assert!(Harness::Codex.check_model("gpt-6.2-sol").is_ok());
+        assert!(Harness::Codex.check_model(" ").is_err());
         assert!(Harness::Claude.check_effort("max").is_ok());
         assert!(Harness::Agy.check_effort("xhigh").is_ok());
         assert!(Harness::Agy.check_effort("max").is_err());
-        let err = Harness::Pi.check_effort("high").unwrap_err();
-        assert!(err.contains("only once it runs"), "{err}");
+        assert!(Harness::Pi.check_effort("off").is_ok());
+        let err = Harness::Pi.check_effort("ultra").unwrap_err();
+        assert!(err.contains("one of off, minimal"), "{err}");
+        // Codex's efforts are its models' own, which it lists.
+        assert!(Harness::Codex.check_effort("high").is_ok());
+        assert!(Harness::Codex.check_effort("").is_err());
+        assert!(Harness::Claude.check_effort("").is_err());
     }
 }

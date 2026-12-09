@@ -196,8 +196,9 @@ impl HarnessDriver for Codex {
         data_dir: &Path,
         cwd: &Path,
     ) -> Option<crate::slash::Probe> {
-        use crate::slash::{Probe, Read, disk};
+        use crate::slash::{Listing, Probe, Read, disk};
         const INIT: &str = "chasm-commands-init";
+        const MODELS: &str = "chasm-models";
         const ROOTS: &str = "chasm-commands-roots";
         const LIST: &str = "chasm-commands";
         let home = disk::codex_home(env);
@@ -209,12 +210,35 @@ impl HarnessDriver for Codex {
         let skills =
             crate::plugin::arg(&crate::plugin::CODEX, data_dir).map(|dir| format!("{dir}/skills"));
         let listed = prompts.clone();
+        let mut commands = None;
+        let mut models = None;
+        // Done once both answers are in.
+        fn done(
+            commands: &mut Option<Vec<chasm_model::AgentCommand>>,
+            models: &mut Option<Vec<chasm_model::ModelOption>>,
+        ) -> Read {
+            match (commands.is_some(), models.is_some()) {
+                (true, true) => Read::Done(Listing {
+                    commands: commands.take().unwrap_or_default(),
+                    models: models.take().unwrap_or_default(),
+                }),
+                _ => Read::More,
+            }
+        }
         Some(Probe {
             args: Vec::new(),
             input: wire::initialize(INIT),
             read: Box::new(move |msg| {
                 let failed = |what: &str| Read::Failed(format!("{what} answered {}", msg["error"]));
-                let list = || wire::line(&chasm_codex::skills::list(LIST, &cwd));
+                let list = || {
+                    let mut out = wire::line(&chasm_codex::skills::list(LIST, &cwd));
+                    out.extend(wire::line(&json!({
+                        "id": MODELS,
+                        "method": "model/list",
+                        "params": {},
+                    })));
+                    out
+                };
                 match msg["id"].as_str() {
                     Some(INIT) if msg.get("error").is_some() => failed("initialize"),
                     // chasm's skills, then the list once Codex has them.
@@ -233,9 +257,18 @@ impl HarnessDriver for Codex {
                     Some(ROOTS) => Read::Write(list()),
                     Some(LIST) if msg.get("error").is_some() => failed("skills/list"),
                     Some(LIST) => {
-                        let mut commands = chasm_codex::skills::parse(&msg["result"], &cwd);
-                        commands.extend(listed());
-                        Read::Done(commands)
+                        let mut list = chasm_codex::skills::parse(&msg["result"], &cwd);
+                        list.extend(listed());
+                        commands = Some(list);
+                        done(&mut commands, &mut models)
+                    }
+                    // Without its models the commands are still a list.
+                    Some(MODELS) => {
+                        models = Some(match msg.get("error") {
+                            None => chasm_codex::model_list(&msg["result"]["data"]),
+                            Some(_) => Vec::new(),
+                        });
+                        done(&mut commands, &mut models)
                     }
                     _ => Read::More,
                 }
@@ -251,6 +284,7 @@ impl HarnessDriver for Codex {
             home.join("prompts"),
             home.join("skills"),
             home.join("config.toml"),
+            home.join("auth.json"),
             cwd.join(".codex/skills"),
             cwd.join(".agents/skills"),
             user.join(".agents/skills"),

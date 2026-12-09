@@ -2459,7 +2459,11 @@ pub(crate) mod tests {
             Vec::new()
         };
         chasm_protocol::LiveSnapshot {
-            catalog: Some(chasm_protocol::CommandCatalog { commands, pending }),
+            catalog: Some(chasm_protocol::CommandCatalog {
+                commands,
+                models: Vec::new(),
+                pending,
+            }),
             ..live(1, "")
         }
     }

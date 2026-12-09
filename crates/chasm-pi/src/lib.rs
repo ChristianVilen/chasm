@@ -17,7 +17,9 @@ pub mod scenario;
 mod tools;
 pub mod wire;
 
-pub use mapper::{CONFIRM_NO, CONFIRM_YES, PiMapper, command_list, efforts, is_thinking_level};
+pub use mapper::{
+    CONFIRM_NO, CONFIRM_YES, PiMapper, command_list, efforts, is_thinking_level, model_list,
+};
 pub use tools::{normalise_input, tool_kind};
 
 use chasm_model::RunSeq;

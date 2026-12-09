@@ -600,10 +600,30 @@ impl ChatView {
     pub(super) fn efforts(&self, cx: &gpui::App) -> Option<Vec<String>> {
         let facts = self.facts.as_ref()?;
         let efforts: Vec<String> = if facts.harness.caps().reported_models {
-            // The efforts of the model the next turn takes.
-            let state = &self.live_ref(cx)?.state;
-            let model = facts.model.as_deref().or(state.model.as_deref())?;
-            state.model_option(model)?.efforts.clone()
+            // The efforts of the model the next turn takes: the one
+            // chosen, else the agent's own, else the one it starts with.
+            let live = self.live_ref(cx);
+            let model =
+                facts
+                    .model
+                    .as_deref()
+                    .or(live.and_then(|l| l.state.model.as_deref()))
+                    .or(facts
+                        .defaults
+                        .model
+                        .as_ref()
+                        .map(chasm_protocol::Preset::value))
+                    .or(live.and_then(|l| {
+                        l.models().iter().find(|m| m.default).map(|m| m.id.as_str())
+                    }));
+            match model.and_then(|m| live?.model_option(m)) {
+                Some(option) => option.efforts.clone(),
+                // Its models' efforts aren't known: those the harness
+                // takes of any model, if it has any.
+                None => (facts.harness.efforts().iter())
+                    .map(|e| (*e).to_owned())
+                    .collect(),
+            }
         } else {
             facts
                 .harness

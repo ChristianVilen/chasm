@@ -1,6 +1,6 @@
 //! The `Live` topic: a session's state beside its transcript.
 
-use chasm_model::{ActionId, AgentCommand, Attachment, LiveState};
+use chasm_model::{ActionId, AgentCommand, Attachment, LiveState, ModelOption};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{DraftRev, SendMode};
@@ -98,6 +98,21 @@ impl LiveSnapshot {
     pub fn commands_pending(&self) -> bool {
         self.state.commands.is_empty() && self.catalog.as_ref().is_some_and(|c| c.pending)
     }
+
+    /// The models a session can switch to: what the agent reported, else
+    /// the catalog's, which is read before the agent runs.
+    pub fn models(&self) -> &[ModelOption] {
+        match &self.catalog {
+            Some(catalog) if self.state.models.is_empty() => &catalog.models,
+            _ => &self.state.models,
+        }
+    }
+
+    /// The model of this ID among [`models`](Self::models), as
+    /// [`ModelOption::find`] has it.
+    pub fn model_option(&self, id: &str) -> Option<&ModelOption> {
+        ModelOption::find(self.models(), id)
+    }
 }
 
 /// The commands chasmd listed for a session's harness in its directory.
@@ -106,6 +121,10 @@ pub struct CommandCatalog {
     /// The latest list; empty before the first is read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<AgentCommand>,
+    /// The models a session can start on, for a harness that lists them
+    /// only to a running agent; empty before the first list is read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelOption>,
     /// A new list is being read, which replaces this one once read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
