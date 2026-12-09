@@ -1,9 +1,16 @@
 // ---------- menus ----------
+// the snoozes, in 24-hour time: in three hours, this evening at 19:00 while that is more than an hour away,
+// tomorrow at 9:00 and, unless that is tomorrow, next Monday at 9:00
 function snoozeOpts() {
-  const now = new Date(), tm = d => d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }), wd = d => d.toLocaleDateString('en-US', { weekday: 'short' });
+  const now = new Date(), tm = d => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`, wd = d => d.toLocaleDateString('en-US', { weekday: 'short' });
   const h3 = new Date(+now + 3 * 3600e3), eve = new Date(now), tom = new Date(now), nw = new Date(now);
   eve.setHours(19, 0, 0, 0); tom.setDate(tom.getDate() + 1); tom.setHours(9, 0, 0, 0); nw.setDate(nw.getDate() + ((8 - nw.getDay()) % 7 || 7)); nw.setHours(9, 0, 0, 0);
-  return [['3h', 'In 3 hours', tm(h3), tm(h3)], ...(eve - now > 3600e3 ? [['eve', 'This evening', tm(eve), tm(eve)]] : []), ['tom', 'Tomorrow', `${wd(tom)} ${tm(tom)}`, wd(tom)], ['week', 'Next week', `${wd(nw)} ${tm(nw)}`, wd(nw)]];
+  return [['3h', 'In 3 hours', tm(h3), +h3], ...(eve - now > 3600e3 ? [['eve', 'This evening', tm(eve), +eve]] : []), ['tom', 'Tomorrow', `${wd(tom)} ${tm(tom)}`, +tom], ...(now.getDay() !== 0 ? [['week', 'Next week', `${wd(nw)} ${tm(nw)}`, +nw]] : [])];
+}
+// when a snooze ends, briefly: in 5m, in 3h, in 2d; rounded up, so never "now" before it ends
+function wakesIn(at) {
+  const m = Math.ceil((at - Date.now()) / 60e3);
+  return m <= 0 ? 'waking' : m < 60 ? `in ${m}m` : m < 1440 ? `in ${Math.floor(m / 60)}h` : `in ${Math.floor(m / 1440)}d`;
 }
 const waitingIn = pid => profSessions().filter(s => live(s) && !s.snooze && wtOf(s).project === pid && needsYou(s));
 // what an agent needs from you, in a line
@@ -13,7 +20,6 @@ function attnText(x) {
 }
 function menuHtml(m) {
   const s = SESSIONS.find(x => x.id === m.arg), row = (a, t, r = '') => `<button class="mrow" data-mact="${a}"><span class="t">${t}</span>${r ? `<span class="r">${r}</span>` : ''}</button>`, dis = (t, r) => `<div class="mrow dis"><span class="t">${t}</span><span class="r">${r}</span></div>`;
-  if (m.kind === 'snooze') return `<div class="mh">Snooze until</div>${snoozeOpts().map(o => `<button class="mrow" data-mact="snooze" data-v="${o[0]}"><span class="t">${o[1]}</span><span class="r">${o[2]}</span></button>`).join('')}<hr><button class="mrow" data-mact="snooze" data-v="need"><span class="t">Until it needs me</span></button>`;
   if (m.kind === 'selq') return row('quoteSel', 'Quote in reply', '&gt;') + row('copySel', 'Copy', '⌘C');
   if (m.kind === 'elsewhere') return waitingElsewhere().map(([p, l]) => `<div class="mh">${esc(p.name)}</div>` + l.map(x => `<button class="mrow tall" data-mact="go" data-v="${x.id}"><span class="tic">${statusIcon(x)}</span><span class="t">${esc(x.title)}<small>${attnText(x)}</small></span><span class="r">${fmtAgo(x.ago)}</span></button>`).join('')).join('<hr>');
   if (m.kind === 'needs') return `<div class="mh">Waiting on you in ${esc(PROJECTS.find(p => p.id === m.arg).name)}</div>` + waitingIn(m.arg).map(x => { const lm = lastMsg(x); return `<button class="mrow tall" data-mact="go" data-v="${x.id}"><span class="tic">${statusIcon(x)}</span><span class="t">${esc(x.title)}<small>${attnText(x)}</small></span><span class="r">${fmtAgo(x.ago)}</span></button>`; }).join('');
@@ -74,13 +80,26 @@ function menuHtml(m) {
   }
   if (m.kind === 'hbeats') return hbPopHtml(s);
   if (m.kind === 'subs') { const c = current(); return '<div class="mh">Subagents in this turn</div>' + turnOfIdx(c, S.sub.i).filter(i => c.msgs[i].sub).map(i => `<button class="mrow" data-mact="sub" data-v="${i}"><span class="tic">${mi(MI.cdone, 13)}</span><span class="t">${esc(c.msgs[i].sub.title)}</span><span class="r">${fmtMs(c.msgs[i].ms)}</span></button>`).join(''); }
-  const w = wtOf(s), lv = live(s);
-  return (lv && s.state === 'idle' ? (s.done ? row('read', 'Mark as read') : row('unread', 'Mark as unread')) + '<hr>' : '')
-    + row('rename', 'Rename') + row('debugInfo', 'Copy debug info') + '<hr>'
-    + (lv ? (s.snooze ? row('wake', 'Unsnooze') : row('snoozeMenu', 'Snooze…')) + (busy(s) || s.setup ? dis('Settle', 'stop it first') : row('settle', 'Settle', 'keeps it in History')) + '<hr>' : '')
-    // the agent's own process: stopping it frees its memory; the session stays and the next message starts it again
-    + (lv && !s.draft && !s.setup ? (s.off ? dis('Agent not running', 'starts when you send') : busy(s) || s.state === 'approval' ? dis('Stop the agent\'s process', 'mid-turn') : blocker(s) ? dis('Stop the agent\'s process', `${esc(blocker(s).cmd)} is running`) : row('stopAgent', 'Stop the agent\'s process', 'frees ' + fmtMem(runtimeJob(s).mb))) + '<hr>' : '')
-    + (w.main ? dis('Remove worktree…', 'main worktree') : w.deleted ? dis('Remove worktree…', 'already removed') : row('remove', 'Remove worktree…'));
+  if (m.kind === 'settled') return '<div class="mh">Restore a settled session</div>' + settledList().map(x => `<button class="mrow" data-mact="restore" data-v="${x.id}"><span class="t">${esc(x.title)}</span><span class="r">${fmtAgo((Date.now() - x.settled) / 60e3)}</span></button>`).join('');
+  return sessionMenu(s, row, dis);
+}
+// An agent's menu: mark its finished turn read or unread, rename, the snoozes, wake while snoozed, stop its
+// process, and settle. With the daemon away, every item waits for it.
+function sessionMenu(s, row, dis) {
+  const off = S.offline, it = (a, t, r = '', v = '') => off ? dis(t, "chasmd isn't available") : `<button class="mrow" data-mact="${a}"${v ? ` data-v="${v}"` : ''}><span class="t">${t}</span>${r ? `<span class="r">${r}</span>` : ''}</button>`;
+  const rt = runtimeJob(s), flagged = rt && rt.runaway, hasProc = !s.off && !s.draft && !!rt;
+  const settleWhy = needsYou(s) && s.state !== 'done' ? 'waiting for you' : busy(s) || s.setup ? 'turn running' : (s.queue || []).length ? 'prompt queued' : null;
+  const stopWhy = busy(s) || s.state === 'approval' ? 'turn running' : (s.queue || []).length ? 'prompt queued' : blocker(s) ? `${esc(blocker(s).cmd)} is running` : null;
+  const stopT = `Stop the agent's process${rt ? ' · frees ' + fmtMem(rt.mb) : ''}`;
+  return (!s.snooze && s.done ? it('read', 'Mark as read') + '<hr>' : !s.snooze && s.state === 'idle' && s.msgs.length ? it('unread', 'Mark as unread') + '<hr>' : '')
+    + it('rename', 'Rename') + it('debugInfo', 'Copy debug info') + '<hr>'
+    + `<div class="mh">${s.snooze ? 'Snooze again until' : 'Snooze until'}</div>` + snoozeOpts().map(o => it('snooze', o[1], o[2], o[0])).join('') + it('snooze', 'Until it needs you', '', 'need') + '<hr>'
+    + (s.snooze ? it('wake', 'Wake') : '')
+    + (!hasProc ? dis('Agent not running', 'starts when you send') : off ? dis(stopT, "chasmd isn't available") : stopWhy ? dis(stopT, stopWhy) : it('stopAgent', stopT))
+    + (flagged ? it('quietProc', "Don't flag its process", 'until it restarts', rt.pid + ':' + rt.start) : '')
+    + (off ? dis('Settle', "chasmd isn't available") : settleWhy ? dis('Settle', settleWhy) : it('settle', 'Settle', hasProc ? 'stops it, keeps it' : 'keeps it'))
+    // a prototype extra: the app keeps removal on the worktree's menu
+    + '<hr>' + (wtOf(s).main ? dis('Remove worktree…', 'main') : wtOf(s).deleted ? dis('Remove worktree…', 'already removed') : it('remove', 'Remove worktree…'));
 }
 // a menu anchored to a button opens under it, right-aligned; one anchored in the composer opens above it,
 // left-aligned; a context menu opens at the pointer
@@ -114,7 +133,7 @@ function menuAct(act, v) {
   if (act === 'model') return setModel(s, v);
   if (act === 'perm') return setAsk(s, !!v);
   if (act === 'sub') { S.sub.i = +v; S.subKey = null; return renderMain(); }
-  if (act === 'snoozeMenu') return openMenu('snooze', m.arg, null, m.x, m.y);
+  if (act === 'restore') return restoreSettled(SESSIONS.find(x => x.id === v));
   if (act === 'snooze') return snooze(s, v);
   if (act === 'wake') { s.snooze = null; return renderList(); }
   if (act === 'rename') return renameSession(s);

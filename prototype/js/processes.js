@@ -129,6 +129,7 @@ function stopJob(pid) {
 const OFFWHY = {
   idle: o => `chasm stopped the agent after an hour idle (${o.at}) to free its memory.`,
   you: o => `You stopped the agent's process at ${o.at}.`,
+  settled: o => `Settling stopped the agent's process${o.at ? ' at ' + o.at : ''}.`,
   reboot: () => 'The machine restarted, so the agent\'s process ended.',
   exit: o => `The agent's process exited at ${o.at}.`,
   crash: o => `The agent's process exited unexpectedly at ${o.at} (${o.sig}).${o.lost ? '' : ' It was idle, so nothing was lost.'}`,

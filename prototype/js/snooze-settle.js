@@ -1,8 +1,9 @@
 // ---------- snooze, settle, undo ----------
 function snooze(s, key) {
   const o = key === 'need' ? null : snoozeOpts().find(x => x[0] === key);
-  s.snooze = { label: o ? o[2] : 'it needs you', short: o ? o[3] : '', n: s.msgs.length };
-  offerUndo(`Snoozed “${s.title}” until ${s.snooze.label}`, () => { s.snooze = null; });
+  const was = s.snooze;
+  s.snooze = { label: o ? o[2] : 'it needs you', at: o ? o[3] : null, n: s.msgs.length };
+  offerUndo(`Snoozed “${s.title}” until ${s.snooze.label}`, () => { s.snooze = was; });
   renderList();
 }
 // agy's approval setting is a flag on its process, so a change waits for the turn to end
@@ -23,7 +24,7 @@ function setModel(s, v) {
 function settle(s) {
   if (!s || busy(s) || s.setup) return;
   const prev = { state: s.state, done: s.done, bg: s.bg }, w = wtOf(s);
-  s.state = 'closed'; s.done = false; s.snooze = null;
+  s.state = 'closed'; s.done = false; s.snooze = null; s.settled = Date.now();
   let t = null;
   if (s.bg) {
     t = newTerm(w); s.bg.log.split('\n').forEach(l => termPrint(t, esc(l)));
@@ -31,10 +32,18 @@ function settle(s) {
     winsOf(w).list.push({ root: { k: 'term', id: t.id }, focus: t.id, zoom: false }); s.bg = null;
   }
   offerUndo(t ? `Settled “${s.title}”; ${prev.bg.cmd} moved to a shell window` : `Settled “${s.title}”`, () => {
-    s.state = prev.state; s.done = prev.done;
+    s.state = prev.state; s.done = prev.done; s.settled = null;
     if (t) { s.bg = prev.bg; const W = winsOf(w); W.list = W.list.filter(L => !leavesOf(L.root).includes(t.id)); W.cur = Math.min(W.cur, Math.max(0, W.list.length - 1)); delete TERMS[t.id]; }
   });
   render();
+}
+// Settled agents wait in the footer's Settled menu, the latest first, to be restored; restoring brings one back
+// idle, and its process starts again with the next prompt.
+const settledList = () => profSessions().filter(s => s.settled && !live(s)).sort((a, b) => b.settled - a.settled);
+function restoreSettled(s) {
+  if (!s) return;
+  s.state = 'idle'; s.settled = null; s.off = { why: 'settled' };
+  select(s.id);
 }
 let undoT;
 function offerUndo(text, fn, btn) { S.undo = { text, fn, btn }; clearTimeout(undoT); undoT = setTimeout(() => { S.undo = null; renderUndo(); }, 8000); renderUndo(); }

@@ -210,7 +210,7 @@ function agentLine(s, W, i) {
   // lines that need nothing from you recede, so the ones that do stand out
   const rc = ['running', 'idle', 'off', 'bg', 'stopped', 'setup'].includes(k) ? 'recede' : '';
   const dft = hasDraft(s) ? `<span class="dft" title="Unsent draft">${mi(MI.pencil, 11)}</span>` : '';
-  const acts = s.draft ? `<span class="racts"><button class="ib" data-dclose="${s.id}" title="Close this new session (⌃F &)">${mi(MI.x, 11)}</button></span>` : `<span class="racts"><button class="ib" data-snz="${s.id}" title="Snooze">${mi(MI.alarm, 12)}</button>${busy(s) || s.setup ? '' : `<button class="ib" data-settle="${s.id}" title="Settle: close it, keep it in History">${mi(MI.check, 12)}</button>`}</span>`;
+  const acts = s.draft ? `<span class="racts"><button class="ib" data-dclose="${s.id}" title="Close this new session (⌃F &)">${mi(MI.x, 11)}</button></span>` : `<span class="racts"><button class="ib" data-snz="${s.id}" title="Snooze">${mi(MI.alarm, 12)}</button>${busy(s) || s.setup ? '' : `<button class="ib" data-settle="${s.id}" title="Settle">${mi(MI.check, 12)}</button>`}</span>`;
   const key = 's:' + s.id, chips = lineChips(jobsAt(key), key);
   return `<div class="fa ln t-${st} ${rc} ${on ? 'sel' : ''} ${chips ? 'chips' : ''}" data-sel="${s.id}"><div class="l1"><span class="gn" title="⌥${n}">${n < 10 ? n : ''}</span><span class="tic">${statusIcon(s)}</span>${hb(s)}${autoMark(s)}<span class="ftt">${esc(s.draft && (S.drafts[s.id] || '').trim() ? S.drafts[s.id].trim().split('\n')[0] : s.title)}</span>${dft}${s.hidden ? '<span class="nwin" title="Its window is closed; select it to open one">No window</span>' : ''}${chips}<span class="time ${st === 'approval' ? 'w' : st === 'running' ? 'r' : ''}">${t}</span>${acts}</div></div>`;
 }
@@ -279,6 +279,7 @@ function listHtml() {
   const all = profSessions(), projs = PROJECTS.filter(p => p.profile === S.profile), wide = allProf() ? SESSIONS.filter(s => !s.draft || profOf(s) === S.profile) : all;
   S.winIds = []; S.rowOn = null;
   $('histBtn').innerHTML = S.hist ? `${svg('', 10, '<path d="M6.5 2 3.5 5l3 3"/>')}Back to agents` : `History<span class="cn">${all.filter(s => !live(s)).length}</span>`;
+  const nst = settledList().length; $('setBtn').hidden = !nst; $('setBtn').innerHTML = `${mi(MI.check, 12)}Settled<span class="cn">${nst}</span>`;
   if (S.q) return searchHtml(wide);
   if (S.hist) return histHtml(wide);
   // a snoozed agent comes back early once it asks for something new
@@ -288,6 +289,6 @@ function listHtml() {
 }
 function shelfHtml(all) {
   const zz = all.filter(s => s.snooze); if (!zz.length) return '';
-  return `<div class="fpast" data-open="snoozed">${chev(S.open.snoozed)}Snoozed<span class="n">${zz.length}</span></div>` + (S.open.snoozed ? '<div class="fbody">' + zz.map(s => `<div class="fa zz ${isSel(s)}" data-sel="${s.id}"><div class="l1"><span class="gn"></span><span class="tic">${mi(MI.alarm, 13)}</span><span class="ftt">${esc(s.title)}</span><span class="time" title="Snoozed until ${esc(s.snooze.label)}">${esc(s.snooze.short)}</span><span class="racts"><button class="ib" data-wake="${s.id}" title="Unsnooze">${mi(MI.undo, 12)}</button></span></div><div class="l2"><span class="name">${esc(wtName(s))}</span><span class="sp"></span>${hb(s)}</div></div>`).join('') + '</div>' : '');
+  return `<div class="fpast" data-open="snoozed">${chev(S.open.snoozed)}Snoozed<span class="n">${zz.length}</span></div>` + (S.open.snoozed ? '<div class="fbody">' + zz.map(s => `<div class="fa zz ${isSel(s)}" data-sel="${s.id}"><div class="l1"><span class="gn"></span><span class="tic">${mi(MI.alarm, 13)}</span><span class="ftt">${esc(s.title)}</span><span class="time" title="${s.snooze.at ? (s.snooze.at <= Date.now() ? 'Waking now' : `Snoozed until ${esc(s.snooze.label)}`) : 'Snoozed until it needs you'}">${s.snooze.at ? wakesIn(s.snooze.at) : 'until needed'}</span><span class="racts"><button class="ib" data-wake="${s.id}" title="Wake">${mi(MI.undo, 12)}</button></span></div><div class="l2"><span class="name">${esc(wtName(s))}</span><span class="sp"></span>${hb(s)}</div></div>`).join('') + '</div>' : '');
 }
 function renderList() { const fb = $('focBtn'); fb.classList.toggle('on', focused()); fb.title = focused() ? 'Show all projects (⌃F F)' : 'Focus on this project (⌃F F)'; $('list').innerHTML = listHtml(); if (typeof paintTabs === 'function') paintTabs(); }

@@ -444,3 +444,10 @@ function sendCtrlF() {
   else if (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') { const c = Math.min(a.value.length, a.selectionEnd + 1); a.setSelectionRange(c, c); }
 }
 document.addEventListener('mousedown', () => { if (S.prefix) setPrefix(false); });
+// A right click on a tab opens the menu of its first agent, as its sidebar line would; a tab of terminals has none.
+$('wtabs').addEventListener('contextmenu', e => {
+  const t = e.target.closest('.wtab'), w = curWt(); if (!t || !w) return;
+  e.preventDefault();
+  const n = chatLeaves(fitChat(w).list[+t.dataset.win].root).find(x => SESSIONS.some(s => s.id === x.sid));
+  if (n) openMenu('row', n.sid, null, e.clientX, e.clientY);
+});

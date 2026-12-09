@@ -7,7 +7,7 @@ document.addEventListener('click', e => {
   const d = t.dataset;
   if (d.mact) return menuAct(d.mact, d.v);
   if (d.needs) return openMenu('needs', d.needs, t);
-  if (d.snz) { e.stopPropagation(); return openMenu('snooze', d.snz, t); }
+  if (d.snz) { e.stopPropagation(); return openMenu('row', d.snz, t); }
   if (d.settle) return settle(SESSIONS.find(x => x.id === d.settle));
   if (d.wake) { SESSIONS.find(x => x.id === d.wake).snooze = null; return renderList(); }
   if (d.dclose) return closeDraft(SESSIONS.find(x => x.id === d.dclose));
@@ -49,7 +49,7 @@ document.addEventListener('click', e => {
     profmenu: () => S.profMenu ? (S.profMenu = false, renderChrome()) : openProfMenu(),
     pick: openPicker, adhoc: () => newAgent(), restart, simMenu: () => openMenu('sim', null, $('status').querySelector('[data-act=simMenu]')),
     termhere: () => openTerm(wtOf(s)),
-    newwin: () => openMenu('new', null, t), popup: popShell,
+    newwin: () => openMenu('new', null, t), settledMenu: () => openMenu('settled', null, t), popup: popShell,
     allow: () => decide(true), deny: () => decide(false),
     allowAlways: () => { s.allow = [...new Set([...(s.allow || []), lastMsg(s).cmd.split(' ').slice(0, 2).join(' ')])]; decide(true); },
     agyLogin: () => { openTerm(wtOf(s)); toast('Sign in to agy', 'Run agy in this terminal, then try the turn again'); },
