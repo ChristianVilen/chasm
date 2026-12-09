@@ -36,7 +36,7 @@
 //! ([`JobsMsg::Resolve`]), with the processes it may be stopped by and
 //! those it never is.
 
-mod classify;
+pub(crate) mod classify;
 mod probe;
 mod usage;
 

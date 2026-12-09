@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use chasm_client::{TopicHandle, View};
 use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_daemon::worktree::NAMING_BIN_ENV;
-use chasm_model::{ActionId, SessionId};
+use chasm_model::{ActionId, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, Action, CleanupReason, ClientKind, Created, FetchBody, FetchReq, Hold, ProjectId,
     Rejection, RemovalPolicy, RemovedBranch, Row, SendMode, Topic, WorktreeAgentState,
@@ -1457,6 +1457,71 @@ fn a_terminals_command_counts_wherever_it_works() {
         },
     }));
     assert!(!wt.exists());
+}
+
+/// Runs `command` in a popup of `name`'s worktree, made for it.
+fn popup(fx: &Fixture, app: &mut App, name: &str, command: &str) -> TerminalId {
+    created(&app.act(fx.create(name, false)));
+    match app.act(Action::RunPopup {
+        worktree: fx.worktree(name),
+        command: command.into(),
+        cwd: fx.path(name).to_str().unwrap().into(),
+        env: Vec::new(),
+    }) {
+        ActResult::Done {
+            created: Some(Created::Terminal { terminal }),
+            ..
+        } => terminal,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The pids of processes whose arguments are `args`, by `ps`.
+fn pids_running(args: &str) -> Vec<i32> {
+    let ps = Command::new("ps")
+        .args(["-axo", "pid=,args="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (pid, rest) = l.trim().split_once(' ')?;
+            (rest.trim() == args).then(|| pid.parse().ok())?
+        })
+        .collect()
+}
+
+#[test]
+fn a_shell_waiting_at_its_prompt_runs_nothing_but_one_running_a_command_does() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    // An interactive shell started in the terminal's own, which the
+    // `; true` keeps from exec'ing it, at its prompt.
+    let idle = popup(&fx, &mut app, "idle", "sh -i; true");
+    let busy = popup(&fx, &mut app, "busy", "sh -c 'sleep 60; true'; true");
+    let running = |app: &mut App, name: &str, terminal: TerminalId| {
+        let shown = inspect(app, fx.worktree(name));
+        (shown.terminals.iter())
+            .find(|t| t.terminal == terminal)
+            .map(|t| t.running.clone())
+            .unwrap_or_else(|| panic!("{terminal} isn't shown: {shown:?}"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let found = running(&mut app, "busy", busy);
+        if found.iter().any(|r| r == "sleep") {
+            assert!(found.iter().any(|r| r == "sh"), "{found:?}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "no sleep in {found:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pids_running("sh -i").is_empty() {
+        assert!(Instant::now() < deadline, "no sh -i started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(running(&mut app, "idle", idle), Vec::<String>::new());
 }
 
 #[test]

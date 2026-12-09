@@ -17,7 +17,8 @@
 //! ([`chasm_run::procs::run_members`]): those of the current runs of the
 //! worktree's agents and terminals are theirs, shown with them and
 //! stopped with them; the rest are left running and listed apart. A
-//! terminal's commands are every member of its run but the shell,
+//! terminal's commands are every member of its run but its shells waiting
+//! at a prompt (its own, one started in it and their prompts' workers),
 //! wherever they work. The
 //! token a client passes back is [`RemoveToken`]: the git token with only
 //! those other processes, and the agents and terminals shown. So a
@@ -498,6 +499,7 @@ pub(crate) fn chasm_in(shared: &Shared, path: &Path) -> Result<Chasm, String> {
         })
         .collect();
     members.sort_unstable();
+    let mut args = sample::ArgsReader::new().ok();
     for (pid, id, shell) in members {
         let Some(t) = terminals.iter_mut().find(|t| t.terminal == id) else {
             continue;
@@ -505,7 +507,14 @@ pub(crate) fn chasm_in(shared: &Shared, path: &Path) -> Result<Chasm, String> {
         let Some(process) = chasm_worktree::procs::read(pid) else {
             continue;
         };
-        if shell && is_shell(&process.name) {
+        // An interactive shell runs nothing itself: what runs in it is a
+        // member of its own. Unreadable arguments count it.
+        let mut prompt = || {
+            (args.as_mut())
+                .and_then(|r| r.args(pid))
+                .is_some_and(|a| crate::jobs::classify::interactive(&a))
+        };
+        if is_shell(&process.name) && (shell || prompt()) {
             continue;
         }
         commands

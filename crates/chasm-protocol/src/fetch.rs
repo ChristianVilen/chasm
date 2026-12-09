@@ -924,8 +924,8 @@ pub enum WorktreeAgentState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeTerminal {
     pub terminal: TerminalId,
-    /// What its run has running besides its shell, wherever it works, by
-    /// process name; empty for an idle shell.
+    /// What its run has running besides shells waiting at a prompt,
+    /// wherever it works, by process name; empty for an idle shell.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub running: Vec<String>,
 }

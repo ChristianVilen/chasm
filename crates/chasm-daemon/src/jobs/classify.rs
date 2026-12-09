@@ -376,8 +376,8 @@ pub(crate) fn never_stray(p: &Proc, args: impl FnOnce() -> Option<Vec<String>>) 
 }
 
 /// Whether a shell's arguments start it to read commands from the user:
-/// options alone, none of them `-c`.
-fn interactive(args: &[String]) -> bool {
+/// options alone, none of them `-c`. A shell its prompt forks keeps them.
+pub(crate) fn interactive(args: &[String]) -> bool {
     args.iter()
         .skip(1)
         .all(|a| a.starts_with('-') && !is_c_flag(a) && a != "-")
