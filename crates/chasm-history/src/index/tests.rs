@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 
 use super::*;
-use crate::adapters::{Agy, Claude, Pi};
+use crate::adapters::{Agy, Changes, Claude, Pi};
 
 struct Fixture {
     tmp: tempfile::TempDir,
@@ -49,6 +49,31 @@ impl Fixture {
                 stop: &stop,
                 progress: &mut |_, _| {},
             })
+            .unwrap()
+    }
+
+    /// What changes at `rels` ask of the index.
+    fn changes(&self, rels: &[&str]) -> Changes {
+        let mut changes = Changes::default();
+        for rel in rels {
+            self.index.note(&self.tmp.path().join(rel), &mut changes);
+        }
+        changes
+    }
+
+    /// Syncs what changed at `rels`.
+    fn sync_changed(&mut self, rels: &[&str]) -> (SyncStats, Option<Vec<i64>>) {
+        let changes = self.changes(rels);
+        let stop = AtomicBool::new(false);
+        self.index
+            .sync_changes(
+                &changes,
+                SyncOptions {
+                    readers: 2,
+                    stop: &stop,
+                    progress: &mut |_, _| {},
+                },
+            )
             .unwrap()
     }
 
@@ -192,6 +217,114 @@ fn appends_add_to_the_index_and_rewrites_replace_it() {
     let s = f.sync();
     assert_eq!(s.removed, 1);
     assert!(f.search("").is_empty());
+}
+
+#[test]
+fn a_change_reads_only_the_transcript_it_names() {
+    let mut f = Fixture::new();
+    let a = f.path("claude/projects/-a/a1.jsonl");
+    let b = f.path("claude/projects/-a/b1.jsonl");
+    for (path, id) in [(&a, "a1"), (&b, "b1")] {
+        fs::write(path, claude_line(id, "user", "2026-01-01T00:00:00Z", id)).unwrap();
+    }
+    f.sync();
+
+    // A new transcript is read once its change is noted; one beside it
+    // isn't looked at.
+    let c = "claude/projects/-a/c1.jsonl";
+    fs::write(
+        f.path(c),
+        claude_line("c1", "user", "2026-01-01T00:00:00Z", "gamma"),
+    )
+    .unwrap();
+    append(
+        &b,
+        &claude_line("b1", "assistant", "2026-01-02T00:00:00Z", "unseen"),
+    );
+    let (s, sessions) = f.sync_changed(&[c]);
+    assert_eq!((s.files, s.replaced, s.appended), (1, 1, 0));
+    assert_eq!(sessions.map(|s| s.len()), Some(1));
+    assert_eq!(ids(&f.search("gamma")), ["c1"]);
+    assert!(f.search("unseen").is_empty());
+
+    // An append is read on from where it was left.
+    append(
+        &a,
+        &claude_line("a1", "assistant", "2026-01-02T00:00:00Z", "delta"),
+    );
+    let (s, _) = f.sync_changed(&["claude/projects/-a/a1.jsonl"]);
+    assert_eq!((s.appended, s.items), (1, 1));
+    assert_eq!(ids(&f.search("delta")), ["a1"]);
+    assert_eq!(f.sync_changed(&[c]).0.unchanged, 1);
+
+    // A deleted one is forgotten.
+    fs::remove_file(&a).unwrap();
+    let (s, sessions) = f.sync_changed(&["claude/projects/-a/a1.jsonl"]);
+    assert_eq!(s.removed, 1);
+    assert_eq!(sessions.map(|s| s.len()), Some(1));
+    assert!(f.search("delta").is_empty());
+
+    // What isn't a transcript asks nothing; a directory listing them
+    // asks for every one.
+    let none = [
+        "claude/projects/-a/c1/subagents/agent-1.jsonl",
+        "claude/projects/-a/notes.txt",
+        "claude/settings.json",
+        "elsewhere/x.jsonl",
+    ];
+    assert!(f.changes(&none).is_empty());
+    assert!(f.changes(&["claude/projects/-b"]).rescan);
+    assert!(f.changes(&["claude/projects"]).rescan);
+    let (s, sessions) = f.sync_changed(&["claude/projects/-b"]);
+    assert_eq!((s.files, s.appended, sessions), (2, 1, None));
+    assert_eq!(ids(&f.search("unseen")), ["b1"]);
+}
+
+#[test]
+fn an_agy_change_looks_at_both_transcripts_of_its_conversation() {
+    let mut f = Fixture::new();
+    let logs = "agy/brain/c1/.system_generated/logs";
+    fs::write(f.path("agy/conversations/c1.db"), "").unwrap();
+    let short = include_str!("../../fixtures/agy/transcript.jsonl").replace(
+        "Two findings; details sent.",
+        "Two findings; shortonly sent.",
+    );
+    let short_path = format!("{logs}/transcript.jsonl");
+    fs::write(f.path(&short_path), short).unwrap();
+    f.sync_changed(&[&short_path]);
+    assert_eq!(ids(&f.search("shortonly")), ["c1"]);
+
+    let full_path = format!("{logs}/transcript_full.jsonl");
+    fs::write(
+        f.path(&full_path),
+        include_str!("../../fixtures/agy/transcript_full.jsonl"),
+    )
+    .unwrap();
+    let (s, _) = f.sync_changed(&[&full_path]);
+    assert_eq!((s.removed, s.replaced), (1, 1));
+    assert!(f.search("shortonly").is_empty());
+    assert_eq!(ids(&f.search("uncommitted")), ["c1"]);
+
+    // `agy conversations clean` deletes the database, not the brain.
+    fs::remove_file(f.path("agy/conversations/c1.db")).unwrap();
+    assert_eq!(f.sync_changed(&["agy/conversations/c1.db"]).0.removed, 1);
+    assert!(f.search("uncommitted").is_empty());
+    assert!(f.changes(&["agy/conversation_summaries.db-wal"]).metadata);
+    assert!(f.changes(&["agy/brain"]).rescan);
+    for dir in [
+        "agy/brain/c1",
+        "agy/brain/c1/.system_generated",
+        "agy/brain/c1/.system_generated/logs",
+    ] {
+        assert_eq!(f.changes(&[dir]).sources.len(), 2, "{dir}");
+    }
+    let none = [
+        "agy/brain/c1/.system_generated/steps",
+        "agy/cli.log",
+        "agy/brain/c1/scratch/x",
+        "agy/conversation_summaries.db-shm",
+    ];
+    assert!(f.changes(&none).is_empty());
 }
 
 #[test]

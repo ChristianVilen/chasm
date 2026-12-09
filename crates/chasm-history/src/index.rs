@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
-use crate::adapters::Adapter;
+use crate::adapters::{Adapter, Changes};
 use crate::cursor::{self, Cursor, Plan, Stat};
 use crate::snippet::{self, Term};
 use crate::{Harness, Parsed, Role, Source};
@@ -304,7 +304,6 @@ impl Index {
             }
             jobs.push(Job { source, stat });
         }
-        jobs.sort_by_key(|j| std::cmp::Reverse(j.stat.mtime_ns));
         for (path, k) in &known {
             let gone = || match Harness::parse(&k.harness).and_then(|h| self.adapter(h)) {
                 Some(adapter) => adapter.gone(Path::new(path)),
@@ -317,13 +316,110 @@ impl Index {
                 stats.removed += 1;
             }
         }
-        let total = jobs.len();
-        if total == 0 {
-            stats.described = self.metadata()?;
-            return Ok(stats);
-        }
         let cursors: HashMap<String, Cursor> =
             known.into_iter().map(|(p, k)| (p, k.cursor)).collect();
+        self.read(jobs, &cursors, opts, &mut stats)?;
+        stats.described = self.metadata()?.len();
+        Ok(stats)
+    }
+
+    /// The directories under which the harnesses' files change
+    /// ([`Adapter::watched`]).
+    pub fn watched(&self) -> Vec<PathBuf> {
+        (self.adapters.iter()).flat_map(|a| a.watched()).collect()
+    }
+
+    /// Notes in `changes` what a change at `path` asks of the index
+    /// ([`Adapter::changed`]).
+    pub fn note(&self, path: &Path, changes: &mut Changes) {
+        for a in &self.adapters {
+            a.changed(path, changes);
+        }
+    }
+
+    /// Brings the index up to date with `changes`: reads each transcript
+    /// named that is new or changed, forgets those gone, and, for a
+    /// rescan, [`Index::sync`]s. Also returns the sessions whose files it
+    /// read or forgot, unless it rescanned.
+    pub fn sync_changes(
+        &mut self,
+        changes: &Changes,
+        opts: SyncOptions<'_>,
+    ) -> Result<(SyncStats, Option<Vec<i64>>)> {
+        if changes.rescan {
+            return Ok((self.sync(opts)?, None));
+        }
+        let mut stats = SyncStats::default();
+        let mut sessions = Vec::new();
+        let mut cursors = HashMap::new();
+        let mut jobs = Vec::new();
+        for source in changes.sources.values() {
+            let key = source.path.to_string_lossy();
+            let known = self.known_one(&key)?;
+            sessions.extend(known.as_ref().map(|k| k.session_id));
+            let gone = match self.adapter(source.harness) {
+                Some(adapter) => adapter.gone(&source.path),
+                None => !source.path.exists(),
+            };
+            if gone {
+                if let Some(k) = known {
+                    let tx = self.conn.transaction()?;
+                    remove_file(&tx, k.file_id, k.session_id)?;
+                    tx.commit()?;
+                    stats.removed += 1;
+                }
+                continue;
+            }
+            let Ok(stat) = Stat::of(&source.path) else {
+                continue;
+            };
+            stats.files += 1;
+            if let Some(k) = known {
+                if (k.cursor.dev, k.cursor.ino, k.cursor.size, k.cursor.mtime_ns)
+                    == (stat.dev, stat.ino, stat.size, stat.mtime_ns)
+                {
+                    stats.unchanged += 1;
+                    continue;
+                }
+                cursors.insert(key.into_owned(), k.cursor);
+            }
+            jobs.push(Job {
+                source: source.clone(),
+                stat,
+            });
+        }
+        let read: Vec<PathBuf> = jobs.iter().map(|j| j.source.path.clone()).collect();
+        self.read(jobs, &cursors, opts, &mut stats)?;
+        for path in read {
+            sessions.extend(
+                self.known_one(&path.to_string_lossy())?
+                    .map(|k| k.session_id),
+            );
+        }
+        if changes.metadata {
+            let described = self.metadata()?;
+            stats.described = described.len();
+            sessions.extend(described);
+        }
+        sessions.sort_unstable();
+        sessions.dedup();
+        Ok((stats, Some(sessions)))
+    }
+
+    /// Reads `jobs`, newest first, the files known before read on from
+    /// `cursors`, committing as it goes.
+    fn read(
+        &mut self,
+        mut jobs: Vec<Job>,
+        cursors: &HashMap<String, Cursor>,
+        opts: SyncOptions<'_>,
+        stats: &mut SyncStats,
+    ) -> Result<()> {
+        jobs.sort_by_key(|j| std::cmp::Reverse(j.stat.mtime_ns));
+        let total = jobs.len();
+        if total == 0 {
+            return Ok(());
+        }
         let readers = opts.readers.max(1);
         // Readers take the next job themselves, so none waits on a writer
         // that has stopped: they end when the jobs do, or when the writer
@@ -331,7 +427,6 @@ impl Index {
         let jobs = std::sync::Mutex::new(jobs.into_iter());
         let (done_tx, done_rx) = mpsc::sync_channel::<Done>(readers * 4);
         let adapters = &self.adapters;
-        let cursors = &cursors;
         let stop = opts.stop;
         let progress = opts.progress;
         std::thread::scope(|scope| -> Result<()> {
@@ -430,9 +525,32 @@ impl Index {
                 t.commit()?;
             }
             Ok(())
-        })?;
-        stats.described = self.metadata()?;
-        Ok(stats)
+        })
+    }
+
+    /// The file at `path`, if indexed with a cursor that reads.
+    fn known_one(&self, path: &str) -> Result<Option<Known>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT id, session_id, cursor, harness FROM files WHERE path = ?1")?;
+        let row = stmt
+            .query_row([path], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .optional()?;
+        Ok(row.and_then(|(file_id, session_id, cursor, harness)| {
+            Some(Known {
+                harness,
+                file_id,
+                session_id,
+                cursor: serde_json::from_str(&cursor).ok()?,
+            })
+        }))
     }
 
     fn known(&self) -> Result<HashMap<String, Known>> {
@@ -468,19 +586,19 @@ impl Index {
     }
 
     /// Applies what harnesses keep outside their transcripts: names given
-    /// replace derived titles, and directories fill in missing ones. How
-    /// many sessions changed.
-    fn metadata(&mut self) -> Result<usize> {
+    /// replace derived titles, and directories fill in missing ones. The
+    /// sessions changed.
+    fn metadata(&mut self) -> Result<Vec<i64>> {
         let mut all = Vec::new();
         for a in &self.adapters {
             let h = a.harness();
             all.extend(a.metadata().into_iter().map(|m| (h, m)));
         }
         if all.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
         let tx = self.conn.transaction()?;
-        let mut described = 0;
+        let mut described = Vec::new();
         for (
             h,
             crate::adapters::Metadata {
@@ -506,13 +624,13 @@ impl Index {
                 )?;
             }
             if changed > 0 {
-                described += 1;
                 let session = tx.query_row(
                     "SELECT id FROM sessions WHERE harness = ?1 AND native_id = ?2",
                     params![h.as_str(), id],
                     |r| r.get(0),
                 )?;
                 refresh_text(&tx, session)?;
+                described.push(session);
             }
         }
         tx.commit()?;
@@ -545,27 +663,54 @@ impl Index {
     /// Gives each session the profile `owner` names for it, `None` for
     /// none known; how many changed.
     pub fn attribute(&mut self, owner: impl Fn(&Owned<'_>) -> Option<String>) -> Result<usize> {
+        self.attribute_in(None, owner)
+    }
+
+    /// [`Index::attribute`] for sessions `ids` alone.
+    pub fn attribute_sessions(
+        &mut self,
+        ids: &[i64],
+        owner: impl Fn(&Owned<'_>) -> Option<String>,
+    ) -> Result<usize> {
+        self.attribute_in(Some(ids), owner)
+    }
+
+    fn attribute_in(
+        &mut self,
+        ids: Option<&[i64]>,
+        owner: impl Fn(&Owned<'_>) -> Option<String>,
+    ) -> Result<usize> {
         let tx = self.conn.transaction()?;
         let mut changed = Vec::new();
         {
-            let mut stmt =
-                tx.prepare("SELECT id, harness, native_id, path, cwd, profile_id FROM sessions")?;
-            let mut rows = stmt.query([])?;
-            while let Some(r) = rows.next()? {
-                let harness: String = r.get(1)?;
-                let Some(harness) = Harness::parse(&harness) else {
-                    continue;
-                };
-                let (native_id, path, cwd): (String, String, String) =
-                    (r.get(2)?, r.get(3)?, r.get(4)?);
-                let profile = owner(&Owned {
-                    harness,
-                    native_id: &native_id,
-                    path: Path::new(&path),
-                    cwd: &cwd,
-                });
-                if profile != r.get::<_, Option<String>>(5)? {
-                    changed.push((r.get::<_, i64>(0)?, profile));
+            let select = "SELECT id, harness, native_id, path, cwd, profile_id FROM sessions";
+            let mut stmt = match ids {
+                Some(_) => tx.prepare(&format!("{select} WHERE id = ?1"))?,
+                None => tx.prepare(select)?,
+            };
+            // One query per session, or one for all of them.
+            let ids: Vec<Option<i64>> = match ids {
+                Some(ids) => ids.iter().copied().map(Some).collect(),
+                None => vec![None],
+            };
+            for id in ids {
+                let mut rows = stmt.query(rusqlite::params_from_iter(id))?;
+                while let Some(r) = rows.next()? {
+                    let harness: String = r.get(1)?;
+                    let Some(harness) = Harness::parse(&harness) else {
+                        continue;
+                    };
+                    let (native_id, path, cwd): (String, String, String) =
+                        (r.get(2)?, r.get(3)?, r.get(4)?);
+                    let profile = owner(&Owned {
+                        harness,
+                        native_id: &native_id,
+                        path: Path::new(&path),
+                        cwd: &cwd,
+                    });
+                    if profile != r.get::<_, Option<String>>(5)? {
+                        changed.push((r.get::<_, i64>(0)?, profile));
+                    }
                 }
             }
         }

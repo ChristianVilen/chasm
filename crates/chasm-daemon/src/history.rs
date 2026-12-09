@@ -1,9 +1,12 @@
 //! Search over every harness's past sessions, chasm-started or not.
 //!
 //! An indexer thread keeps `history.sqlite` in the data directory up to
-//! date with the harnesses' transcripts ([`chasm_history::index`]): once
-//! recovery has finished, then every [`INTERVAL`], reading only what
-//! changed, at utility priority. A search thread answers
+//! date with the harnesses' transcripts ([`chasm_history::index`]), at
+//! utility priority: once recovery has finished it lists and reads them
+//! all, then reads each transcript as the directories it watches
+//! ([`crate::history_watch`]) say it changed. It lists every transcript
+//! again every [`BACKSTOP`], for changes a watcher missed, and every
+//! [`TICK`] while a directory goes unwatched. A search thread answers
 //! [`FetchReq::SearchHistory`], [`FetchReq::BrowseHistory`] and
 //! [`FetchReq::HistoryMessages`] and [`FetchReq::HistoryDeletion`]: when
 //! requests queue up, it answers only each connection's latest of each
@@ -33,7 +36,7 @@ use std::time::{Duration, Instant};
 use chasm_config::HiddenSource;
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions, SyncStats};
-use chasm_history::{Adapter, Harness, Resume, Role, SessionRef, Stores};
+use chasm_history::{Adapter, Changes, Harness, Resume, Role, SessionRef, Stores};
 use chasm_protocol::{
     FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistoryResume,
     HistorySnippet, HistoryTool,
@@ -43,8 +46,17 @@ use rusqlite::{Connection, OpenFlags};
 use crate::history_owners::Owners;
 use crate::profile::Profile;
 
-/// How often the indexer looks for changed transcripts.
-const INTERVAL: Duration = Duration::from_secs(5);
+/// How often the indexer reads on in the hidden-session sources, asks
+/// whose sessions are whose, and looks for transcript directories made,
+/// replaced or no longer named.
+const TICK: Duration = Duration::from_secs(5);
+/// How often every transcript is listed again, for changes the watcher
+/// missed.
+const BACKSTOP: Duration = Duration::from_secs(600);
+/// Changed transcripts are read once changes stopped this long...
+const QUIET: Duration = Duration::from_millis(200);
+/// ...or this long after the first, if they go on.
+const SETTLE: Duration = Duration::from_secs(1);
 /// Threads reading transcripts while indexing.
 const READERS: usize = 2;
 /// The most hits one search or browse returns.
@@ -105,20 +117,31 @@ struct Flags {
     /// Set with `stop`, and when a [`Command`] is sent: a sync stops at
     /// its next commit so the command runs.
     interrupt: AtomicBool,
+    /// Times every transcript was listed.
+    #[cfg(test)]
+    rescans: std::sync::atomic::AtomicUsize,
 }
 
-/// What the indexer thread does between syncs.
 /// Work on the index between syncs.
 type Command = Box<dyn FnOnce(&mut Index) + Send>;
+
+/// What wakes the indexer thread.
+enum Msg {
+    Command(Command),
+    /// A change below a directory watched.
+    Changed(notify::Result<notify::Event>),
+    /// chasmd is going away.
+    Stop,
+}
 
 pub(crate) struct History {
     paths: ChannelPaths,
     searches: Sender<Search>,
     flags: Arc<Flags>,
     indexer: Once,
-    commands: Sender<Command>,
+    commands: Sender<Msg>,
     /// The indexer's end of `commands`, until it starts.
-    inbox: Mutex<Option<Receiver<Command>>>,
+    inbox: Mutex<Option<Receiver<Msg>>>,
     /// The directories Claude, Pi and Codex sessions are listed from.
     stores: Stores,
 }
@@ -168,6 +191,7 @@ impl History {
             let db = self.paths.data_dir.join(crate::db::DB_FILE);
             let flags = self.flags.clone();
             let inbox = self.inbox.lock().unwrap().take().expect("started once");
+            let changes = self.commands.clone();
             thread::Builder::new()
                 .name("history-index".into())
                 .spawn(move || {
@@ -183,7 +207,17 @@ impl History {
                         Some(owners)
                     };
                     let adapters = chasm_history::adapters_with(stores.clone());
-                    run_indexer(path, adapters, &flags, &inbox, &mut hide, &mut owners)
+                    let dirs = crate::history_watch::Dirs::new(move |e| {
+                        let _ = changes.send(Msg::Changed(e));
+                    });
+                    let indexer = Indexer {
+                        flags: &flags,
+                        inbox: &inbox,
+                        dirs,
+                        hide: &mut hide,
+                        owners: &mut owners,
+                    };
+                    indexer.run(path, adapters)
                 })
                 .expect("spawn the history indexer");
         });
@@ -200,12 +234,13 @@ impl History {
         let command: Command = Box::new(move |index| {
             let _ = reply.send(work(index));
         });
-        // Before sending, so a sync that starts after the command is taken
-        // doesn't wait for one.
-        self.flags.interrupt.store(true, Ordering::Relaxed);
         self.commands
-            .send(command)
+            .send(Msg::Command(command))
             .map_err(|_| "chasmd cannot open the history index".to_owned())?;
+        // After sending: the indexer clears it before taking what was
+        // sent, so a sync it starts once it took the command is cut short
+        // at worst, and one it starts before waits for none.
+        self.flags.interrupt.store(true, Ordering::Relaxed);
         answer
             .recv()
             .map_err(|_| "chasmd cannot open the history index".to_owned())
@@ -227,6 +262,7 @@ impl Drop for History {
     fn drop(&mut self) {
         self.flags.stop.store(true, Ordering::Relaxed);
         self.flags.interrupt.store(true, Ordering::Relaxed);
+        let _ = self.commands.send(Msg::Stop);
     }
 }
 
@@ -301,85 +337,200 @@ fn chasm_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>
     Ok(out)
 }
 
-fn run_indexer(
-    path: PathBuf,
-    adapters: Vec<Box<dyn Adapter>>,
-    flags: &Flags,
-    inbox: &Receiver<Command>,
-    hide: &mut Hide,
-    owners: &mut dyn FnMut() -> Option<Owners>,
-) {
-    lower_priority();
-    let mut index = match Index::open(&path, adapters) {
-        Ok(index) => index,
-        Err(e) => {
-            eprintln!(
-                "chasmd: cannot open the history index {}: {e}",
-                path.display()
-            );
-            flags.failed.store(true, Ordering::Release);
-            return;
+/// The indexer thread.
+struct Indexer<'a> {
+    flags: &'a Flags,
+    inbox: &'a Receiver<Msg>,
+    dirs: crate::history_watch::Dirs,
+    hide: &'a mut Hide,
+    owners: &'a mut dyn FnMut() -> Option<Owners>,
+}
+
+impl Indexer<'_> {
+    fn run(mut self, path: PathBuf, adapters: Vec<Box<dyn Adapter>>) {
+        lower_priority();
+        let flags = self.flags;
+        let mut index = match Index::open(&path, adapters) {
+            Ok(index) => index,
+            Err(e) => {
+                eprintln!(
+                    "chasmd: cannot open the history index {}: {e}",
+                    path.display()
+                );
+                flags.failed.store(true, Ordering::Release);
+                return;
+            }
+        };
+        // Before any search: what was logged meanwhile stays hidden.
+        self.hide.sync(&mut index);
+        flags.opened.store(true, Ordering::Release);
+        // What the sessions' profiles were last told from.
+        let mut attributed: Option<Owners> = None;
+        // Changes noted and not yet read, and when the first and last came.
+        let mut changes = Changes::default();
+        let mut first_change: Option<Instant> = None;
+        let mut last_change = Instant::now();
+        // Every transcript is to be listed: at first, and once what is
+        // watched changed.
+        let mut rescan = true;
+        // A sync was cut short for a command, and goes on once it ran.
+        let mut resume = false;
+        // The next listing is due because a read failed, not for changes
+        // a watcher missed.
+        let mut retry = false;
+        let mut next_rescan = Instant::now();
+        let mut next_tick = Instant::now();
+        while !flags.stop.load(Ordering::Relaxed) {
+            let now = Instant::now();
+            let settled = first_change.map(|first| (last_change + QUIET).min(first + SETTLE));
+            let due = resume || rescan || now >= next_rescan || settled.is_some_and(|s| now >= s);
+            if due || now >= next_tick {
+                next_tick = now + TICK;
+                // Before the sync: a session a tool started meanwhile is
+                // hidden before its transcript is listed.
+                self.hide.sync(&mut index);
+                let owners = (self.owners)();
+                // What the owners named is watched before it is listed.
+                if self.dirs.update(&index.watched()) || self.dirs.blind() {
+                    rescan = true;
+                }
+                let mut synced = None;
+                if due || rescan {
+                    let periodic = !rescan && !changes.rescan && !retry && now >= next_rescan;
+                    let full = rescan || changes.rescan || now >= next_rescan;
+                    let started = Instant::now();
+                    let opts = SyncOptions {
+                        readers: READERS,
+                        stop: &flags.interrupt,
+                        progress: &mut |_, _| {},
+                    };
+                    let result = if full {
+                        #[cfg(test)]
+                        flags.rescans.fetch_add(1, Ordering::Relaxed);
+                        index.sync(opts).map(|s| (s, None))
+                    } else {
+                        index.sync_changes(&changes, opts)
+                    };
+                    // Cut short for a command, the sync goes on once it
+                    // has run.
+                    resume = flags.interrupt.swap(false, Ordering::Relaxed);
+                    let indexed = flags.indexed.load(Ordering::Relaxed);
+                    if !resume {
+                        changes = Changes::default();
+                        first_change = None;
+                        retry = false;
+                        let failed = result.as_ref().map_or(true, |(s, _)| s.failed > 0);
+                        if full {
+                            rescan = false;
+                            let next = if result.is_ok() { BACKSTOP } else { TICK };
+                            next_rescan = Instant::now() + next;
+                        } else if failed {
+                            // What failed to read is read again by listing
+                            // every transcript.
+                            retry = true;
+                            next_rescan = next_rescan.min(Instant::now() + TICK);
+                        }
+                    }
+                    if !resume || indexed {
+                        match &result {
+                            Ok((s, _)) if !indexed => eprintln!(
+                                "chasmd: indexed the history in {:.1?}: {} files, {} read, {} failed",
+                                started.elapsed(),
+                                s.files,
+                                s.appended + s.replaced,
+                                s.failed
+                            ),
+                            // What the watcher missed.
+                            Ok((s, _)) if periodic && s.changed() => eprintln!(
+                                "chasmd: listing the history found {} files changed unseen",
+                                s.appended + s.replaced + s.removed
+                            ),
+                            Ok(_) => {}
+                            Err(e) => eprintln!("chasmd: cannot index the history: {e}"),
+                        }
+                        flags.indexed.store(true, Ordering::Release);
+                    }
+                    synced = Some(result);
+                }
+                self.attribute(&mut index, owners, synced, &mut attributed);
+            }
+            let mut wake = next_tick.min(next_rescan);
+            if let Some(settled) =
+                first_change.map(|first| (last_change + QUIET).min(first + SETTLE))
+            {
+                wake = wake.min(settled);
+            }
+            if resume {
+                wake = Instant::now();
+            }
+            // Nothing runs that a command could cut short until the next
+            // sync: a command sent before this is taken below, before any
+            // sync, and one sent after sets it again.
+            flags.interrupt.store(false, Ordering::Relaxed);
+            let left = wake.saturating_duration_since(Instant::now());
+            let mut msg = match self.inbox.recv_timeout(left) {
+                Ok(msg) => Some(msg),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            // Everything sent meanwhile, so no command waits behind a
+            // change for a sync.
+            while let Some(m) = msg {
+                match m {
+                    Msg::Command(command) => command(&mut index),
+                    Msg::Changed(Ok(event)) if !event.need_rescan() => {
+                        for path in &event.paths {
+                            index.note(&self.dirs.named(path), &mut changes);
+                        }
+                        if !changes.is_empty() {
+                            first_change.get_or_insert_with(Instant::now);
+                            last_change = Instant::now();
+                        }
+                    }
+                    // Changes, and directories made below one watched,
+                    // may have been missed: everything is watched again
+                    // and listed.
+                    Msg::Changed(_) => {
+                        self.dirs.reset();
+                        rescan = true;
+                    }
+                    Msg::Stop => {}
+                }
+                msg = self.inbox.try_recv().ok();
+            }
         }
-    };
-    // Before any search: what was logged meanwhile stays hidden.
-    hide.sync(&mut index);
-    // What the sessions' profiles were last told from.
-    let mut attributed: Option<Owners> = None;
-    flags.opened.store(true, Ordering::Release);
-    while !flags.stop.load(Ordering::Relaxed) {
-        // Before the sync: a session a tool started meanwhile is hidden
-        // before its transcript is listed.
-        hide.sync(&mut index);
-        let owners = owners();
-        let started = Instant::now();
-        let synced = index.sync(SyncOptions {
-            readers: READERS,
-            stop: &flags.interrupt,
-            progress: &mut |_, _| {},
-        });
+    }
+
+    /// Tells the sessions' profiles from `owners`: all of them when the
+    /// owners changed or a sync changed the index without saying which
+    /// sessions, else those a sync read or forgot files of.
+    fn attribute(
+        &self,
+        index: &mut Index,
+        owners: Option<Owners>,
+        synced: Option<index::Result<(SyncStats, Option<Vec<i64>>)>>,
+        attributed: &mut Option<Owners>,
+    ) {
+        let Some(owners) = owners else {
+            return;
+        };
         // Only when what it reads or the index changed: an idle sync
         // reads no session.
-        let changed = synced.as_ref().map_or(true, SyncStats::changed);
-        if let Some(owners) = owners
-            && (changed || attributed.as_ref() != Some(&owners))
-        {
-            match index.attribute(|s| owners.owner(s)) {
-                Ok(_) => attributed = Some(owners),
-                Err(e) => eprintln!("chasmd: cannot tell the history's sessions' profiles: {e}"),
-            }
-        }
-        // Cut short for a command, the sync goes on once it has run.
-        let interrupted = flags.interrupt.swap(false, Ordering::Relaxed);
-        if !interrupted || flags.indexed.load(Ordering::Relaxed) {
-            match synced {
-                Ok(s) if !flags.indexed.load(Ordering::Relaxed) => eprintln!(
-                    "chasmd: indexed the history in {:.1?}: {} files, {} read, {} failed",
-                    started.elapsed(),
-                    s.files,
-                    s.appended + s.replaced,
-                    s.failed
-                ),
-                Ok(_) => {}
-                Err(e) => eprintln!("chasmd: cannot index the history: {e}"),
-            }
-            flags.indexed.store(true, Ordering::Release);
-        }
-        let until = if interrupted {
-            Instant::now()
-        } else {
-            Instant::now() + INTERVAL
+        let sessions = match synced {
+            Some(Ok((s, _))) if !s.changed() => None,
+            Some(Ok((_, Some(sessions)))) => Some(Some(sessions)),
+            Some(_) => Some(None),
+            None => None,
         };
-        loop {
-            while let Ok(command) = inbox.try_recv() {
-                command(&mut index);
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() || flags.stop.load(Ordering::Relaxed) {
-                break;
-            }
-            if let Ok(command) = inbox.recv_timeout(left.min(Duration::from_millis(200))) {
-                command(&mut index);
-            }
+        let told = match sessions {
+            _ if attributed.as_ref() != Some(&owners) => index.attribute(|s| owners.owner(s)),
+            Some(None) => index.attribute(|s| owners.owner(s)),
+            Some(Some(ids)) => index.attribute_sessions(&ids, |s| owners.owner(s)),
+            None => return,
+        };
+        match told {
+            Ok(_) => *attributed = Some(owners),
+            Err(e) => eprintln!("chasmd: cannot tell the history's sessions' profiles: {e}"),
         }
     }
 }
@@ -704,5 +855,122 @@ impl SearchWorker {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+
+    use chasm_history::adapters::Claude;
+    use chasm_history::{Store, Stores};
+
+    use super::*;
+
+    fn claude_line(sid: &str, text: &str) -> String {
+        format!(
+            r#"{{"type":"user","sessionId":"{sid}","cwd":"/code/p","timestamp":"2026-01-01T00:00:00Z","message":{{"id":"{text}","content":"{text}"}}}}"#
+        ) + "\n"
+    }
+
+    fn append(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+    }
+
+    /// How long until a search for `word` finds session `id`; panics
+    /// after `limit`.
+    fn found(index: &Path, word: &str, id: &str, limit: Duration) -> Duration {
+        let started = Instant::now();
+        loop {
+            let hits = Searcher::open(index)
+                .and_then(|s| s.search(word, 10))
+                .unwrap_or_default();
+            if hits.iter().any(|h| h.native_id == id) {
+                return started.elapsed();
+            }
+            assert!(started.elapsed() < limit, "{word} not found in {id}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A new transcript and an append are read as they are written, with
+    /// no transcript listed; a directory made later is watched once made.
+    #[test]
+    fn changes_are_read_as_they_happen_without_listing_every_transcript() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, two) = (tmp.path().join("one"), tmp.path().join("two"));
+        let a = one.join("projects/-p/a1.jsonl");
+        append(&a, &claude_line("a1", "alpha"));
+        let stores = Stores::new(
+            [&one, &two]
+                .map(|root| Store::new(Harness::Claude, root.clone(), "p"))
+                .into(),
+        );
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Claude { stores })];
+        let path = tmp.path().join(INDEX_FILE);
+        let flags = Arc::new(Flags::default());
+        let (tx, inbox) = mpsc::channel();
+        let indexer = {
+            let (flags, path, tx) = (flags.clone(), path.clone(), tx.clone());
+            let db = tmp.path().join("chasm.sqlite");
+            thread::spawn(move || {
+                let mut hide = Hide {
+                    sources: Box::new(|| Some(Vec::new())),
+                    db,
+                    chasm: None,
+                    kept: HashSet::new(),
+                };
+                let dirs = crate::history_watch::Dirs::new(move |e| {
+                    let _ = tx.send(Msg::Changed(e));
+                });
+                Indexer {
+                    flags: &flags,
+                    inbox: &inbox,
+                    dirs,
+                    hide: &mut hide,
+                    owners: &mut || None,
+                }
+                .run(path, adapters)
+            })
+        };
+        found(&path, "alpha", "a1", Duration::from_secs(10));
+        assert_eq!(flags.rescans.load(Ordering::Relaxed), 1);
+
+        // Sooner than the tick that used to list them all.
+        let b = one.join("projects/-p/b1.jsonl");
+        append(&b, &claude_line("b1", "beta"));
+        assert!(found(&path, "beta", "b1", TICK) < TICK);
+        append(&a, &claude_line("a1", "gamma"));
+        assert!(found(&path, "gamma", "a1", TICK) < TICK);
+        assert_eq!(flags.rescans.load(Ordering::Relaxed), 1);
+
+        // A command runs between syncs, though changes wait too.
+        append(&b, &claude_line("b1", "epsilon"));
+        let (reply, answer) = mpsc::channel();
+        let command: Command = Box::new(move |index| {
+            let _ = reply.send(index.adapters().len());
+        });
+        tx.send(Msg::Command(command)).unwrap();
+        flags.interrupt.store(true, Ordering::Relaxed);
+        assert_eq!(answer.recv_timeout(Duration::from_secs(2)), Ok(1));
+        found(&path, "epsilon", "b1", TICK);
+
+        // A store made after the start.
+        append(
+            &two.join("projects/-q/c1.jsonl"),
+            &claude_line("c1", "delta"),
+        );
+        found(&path, "delta", "c1", TICK * 3);
+
+        flags.stop.store(true, Ordering::Relaxed);
+        tx.send(Msg::Stop).unwrap();
+        indexer.join().unwrap();
     }
 }

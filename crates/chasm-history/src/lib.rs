@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use adapters::{Adapter, Store, Stores, adapters, adapters_with};
+pub use adapters::{Adapter, Changes, Store, Stores, adapters, adapters_with};
 pub use chasm_model::{Harness, ToolKind};
 
 /// Who said an indexed message.

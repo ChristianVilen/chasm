@@ -6,7 +6,7 @@
 //! JSON scanner without being built.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,6 +60,15 @@ pub trait Adapter: Send + Sync {
     /// is no transcripts.
     fn discover(&self, out: &mut Vec<Source>);
 
+    /// The directories under which a change to what [`Adapter::discover`]
+    /// lists happens, each watched with what lies below it.
+    fn watched(&self) -> Vec<PathBuf>;
+
+    /// Notes in `changes` what a change at `path`, under one of
+    /// [`Adapter::watched`], asks of the index: nothing for a file that
+    /// isn't a transcript.
+    fn changed(&self, path: &Path, changes: &mut Changes);
+
     /// Reads one line of `source`, without its newline, into `out`. A
     /// line that isn't JSON, or that says nothing indexed, leaves it as it
     /// was.
@@ -92,6 +101,29 @@ pub trait Adapter: Send + Sync {
     /// that session alone beside them.
     fn deleted(&self, _native_id: &str, transcripts: &[PathBuf]) -> Vec<PathBuf> {
         transcripts.to_vec()
+    }
+}
+
+/// What changes to the harnesses' files ask of the index.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Every transcript is to be listed again: a directory listing them
+    /// changed, or changes may have been missed.
+    pub rescan: bool,
+    /// What a harness keeps outside its transcripts changed
+    /// ([`Adapter::metadata`]).
+    pub metadata: bool,
+    /// Transcripts that may have been written, made or deleted.
+    pub sources: BTreeMap<PathBuf, Source>,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        !self.rescan && !self.metadata && self.sources.is_empty()
+    }
+
+    fn source(&mut self, source: Source) {
+        self.sources.insert(source.path.clone(), source);
     }
 }
 
@@ -178,18 +210,32 @@ impl Store {
     /// Whether `path` is one of the transcripts of `harness` this store
     /// lists: in a subdirectory its adapter lists, as deep as it looks.
     pub fn holds(&self, harness: Harness, path: &Path) -> bool {
-        let layout: &[(&str, usize)] = match harness {
-            Harness::Claude => &[("projects", 2)],
-            Harness::Pi => &[("sessions", 2)],
-            // `sessions/<year>/<month>/<day>/<rollout>`.
-            Harness::Codex => &[("sessions", 4), ("archived_sessions", 1)],
-            Harness::Agy => &[],
-        };
-        self.harness == harness
-            && layout.iter().any(|(sub, depth)| {
-                (path.strip_prefix(self.root.join(sub)))
-                    .is_ok_and(|rest| rest.components().count() == *depth)
-            })
+        self.depth(harness, path)
+            .is_some_and(|(depth, deepest)| depth == deepest)
+    }
+
+    /// How deep `path` is in the subdirectory of this store of `harness`
+    /// it is in, and how deep that one's transcripts are.
+    fn depth(&self, harness: Harness, path: &Path) -> Option<(usize, usize)> {
+        if self.harness != harness {
+            return None;
+        }
+        layout(harness).iter().find_map(|(sub, deepest)| {
+            let rest = path.strip_prefix(self.root.join(sub)).ok()?;
+            Some((rest.components().count(), *deepest))
+        })
+    }
+}
+
+/// The subdirectories of a store `harness`'s adapter lists, and how deep
+/// below each its transcripts are.
+fn layout(harness: Harness) -> &'static [(&'static str, usize)] {
+    match harness {
+        Harness::Claude => &[("projects", 2)],
+        Harness::Pi => &[("sessions", 2)],
+        // `sessions/<year>/<month>/<day>/<rollout>`.
+        Harness::Codex => &[("sessions", 4), ("archived_sessions", 1)],
+        Harness::Agy => &[],
     }
 }
 
@@ -234,6 +280,36 @@ impl Stores {
     fn holds(&self, harness: Harness, path: &Path) -> bool {
         let stores = self.0.read().unwrap();
         stores.iter().any(|s| s.holds(harness, path))
+    }
+
+    /// The subdirectories `harness`'s transcripts are listed from.
+    fn watched(&self, harness: Harness) -> Vec<PathBuf> {
+        let roots = self.roots(harness);
+        (roots.iter())
+            .flat_map(|root| layout(harness).iter().map(|(sub, _)| root.join(sub)))
+            .collect()
+    }
+
+    /// Notes what a change at `path` asks: `harness`'s transcript there,
+    /// if `source` reads its name as one, or, above the transcripts,
+    /// every transcript listed again.
+    fn changed(
+        &self,
+        harness: Harness,
+        path: &Path,
+        changes: &mut Changes,
+        source: impl Fn(PathBuf) -> Option<Source>,
+    ) {
+        let stores = self.0.read().unwrap();
+        for (depth, deepest) in stores.iter().filter_map(|s| s.depth(harness, path)) {
+            if depth < deepest {
+                changes.rescan = true;
+            } else if depth == deepest
+                && let Some(s) = source(path.to_owned())
+            {
+                changes.source(s);
+            }
+        }
     }
 }
 
@@ -450,6 +526,16 @@ pub struct Claude {
 }
 
 impl Claude {
+    /// The transcript at `path`, by its name.
+    fn source(path: PathBuf) -> Option<Source> {
+        has_ext(&path, "jsonl").then(|| Source {
+            harness: Harness::Claude,
+            native_id: stem(&path),
+            path,
+            compressed: false,
+        })
+    }
+
     /// Claude's transcripts under configuration directory `root`.
     pub fn at(root: PathBuf) -> Self {
         Self {
@@ -500,18 +586,17 @@ impl Adapter for Claude {
     fn discover(&self, out: &mut Vec<Source>) {
         for root in self.stores.roots(Harness::Claude) {
             for dir in entries(&root.join("projects")) {
-                for path in entries(&dir) {
-                    if has_ext(&path, "jsonl") {
-                        out.push(Source {
-                            harness: Harness::Claude,
-                            native_id: stem(&path),
-                            path,
-                            compressed: false,
-                        });
-                    }
-                }
+                out.extend(entries(&dir).filter_map(Self::source));
             }
         }
+    }
+
+    fn watched(&self) -> Vec<PathBuf> {
+        self.stores.watched(Harness::Claude)
+    }
+
+    fn changed(&self, path: &Path, changes: &mut Changes) {
+        (self.stores).changed(Harness::Claude, path, changes, Self::source);
     }
 
     /// A transcript is gone once its file is, or once its configuration
@@ -633,6 +718,16 @@ pub struct Pi {
 }
 
 impl Pi {
+    /// The transcript at `path`, by its name.
+    fn source(path: PathBuf) -> Option<Source> {
+        has_ext(&path, "jsonl").then(|| Source {
+            harness: Harness::Pi,
+            native_id: stem(&path).and_then(|s| s.rsplit_once('_').map(|(_, id)| id.to_owned())),
+            path,
+            compressed: false,
+        })
+    }
+
     /// Pi's transcripts under agent directory `root`.
     pub fn at(root: PathBuf) -> Self {
         Self {
@@ -653,20 +748,17 @@ impl Adapter for Pi {
     fn discover(&self, out: &mut Vec<Source>) {
         for root in self.stores.roots(Harness::Pi) {
             for dir in entries(&root.join("sessions")) {
-                for path in entries(&dir) {
-                    if has_ext(&path, "jsonl") {
-                        let native_id = stem(&path)
-                            .and_then(|s| s.rsplit_once('_').map(|(_, id)| id.to_owned()));
-                        out.push(Source {
-                            harness: Harness::Pi,
-                            native_id,
-                            path,
-                            compressed: false,
-                        });
-                    }
-                }
+                out.extend(entries(&dir).filter_map(Self::source));
             }
         }
+    }
+
+    fn watched(&self) -> Vec<PathBuf> {
+        self.stores.watched(Harness::Pi)
+    }
+
+    fn changed(&self, path: &Path, changes: &mut Changes) {
+        (self.stores).changed(Harness::Pi, path, changes, Self::source);
     }
 
     /// A transcript is gone once its file is, or once its agent directory
@@ -790,6 +882,56 @@ impl Adapter for Agy {
                 compressed: false,
             });
         }
+    }
+
+    fn watched(&self) -> Vec<PathBuf> {
+        vec![self.root.clone()]
+    }
+
+    /// A conversation's transcripts change with its directory under
+    /// `brain/`, its logs, and the files that list it; its name and
+    /// directory with `conversation_summaries.db`. `brain/` and
+    /// `conversations/` themselves change what is listed.
+    fn changed(&self, path: &Path, changes: &mut Changes) {
+        let Ok(rest) = path.strip_prefix(&self.root) else {
+            return;
+        };
+        let Some(parts) = rest.iter().map(|p| p.to_str()).collect::<Option<Vec<_>>>() else {
+            return;
+        };
+        let id = match parts[..] {
+            [] | ["brain" | "conversations"] => {
+                changes.rescan = true;
+                return;
+            }
+            // Not its `-shm`, which reading it writes.
+            ["conversation_summaries.db" | "conversation_summaries.db-wal"] => {
+                changes.metadata = true;
+                return;
+            }
+            ["brain", id, ..]
+                if parts.len() <= 3 || parts[2..4] == [".system_generated", "logs"] =>
+            {
+                id
+            }
+            ["conversations", file] => match file.rsplit_once('.') {
+                Some((id, "db" | "pb")) => id,
+                _ => return,
+            },
+            _ => return,
+        };
+        let logs = crate::agy::brain(&self.root, id).join(".system_generated/logs");
+        use crate::agy::Transcript;
+        for t in [Transcript::Full, Transcript::Short] {
+            changes.source(Source {
+                harness: Harness::Agy,
+                native_id: Some(id.to_owned()),
+                path: logs.join(t.file_name()),
+                compressed: false,
+            });
+        }
+        // A conversation read anew takes its name from agy's records.
+        changes.metadata = true;
     }
 
     fn line(&self, source: &Source, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
@@ -928,22 +1070,20 @@ impl Codex {
                 }
                 continue;
             }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !name.starts_with("rollout-") {
-                continue;
-            }
-            let compressed = name.ends_with(".jsonl.zst");
-            if compressed || name.ends_with(".jsonl") {
-                out.push(Source {
-                    harness: Harness::Codex,
-                    native_id: rollout_id(&path),
-                    path,
-                    compressed,
-                });
-            }
+            out.extend(Self::source(path));
         }
+    }
+
+    /// The rollout at `path`, by its name.
+    fn source(path: PathBuf) -> Option<Source> {
+        let name = path.file_name()?.to_str()?;
+        let compressed = name.ends_with(".jsonl.zst");
+        (name.starts_with("rollout-") && (compressed || name.ends_with(".jsonl"))).then(|| Source {
+            harness: Harness::Codex,
+            native_id: rollout_id(&path),
+            path,
+            compressed,
+        })
     }
 }
 
@@ -1066,6 +1206,14 @@ impl Adapter for Codex {
             Self::rollouts(&root.join("sessions"), 3, out);
             Self::rollouts(&root.join("archived_sessions"), 0, out);
         }
+    }
+
+    fn watched(&self) -> Vec<PathBuf> {
+        self.stores.watched(Harness::Codex)
+    }
+
+    fn changed(&self, path: &Path, changes: &mut Changes) {
+        (self.stores).changed(Harness::Codex, path, changes, Self::source);
     }
 
     /// A rollout is gone once its file is, or once its home directory is

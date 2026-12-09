@@ -49,6 +49,7 @@ mod harness;
 mod history;
 mod history_delete;
 mod history_owners;
+mod history_watch;
 mod idle;
 pub mod idle_stop;
 mod jobs;
