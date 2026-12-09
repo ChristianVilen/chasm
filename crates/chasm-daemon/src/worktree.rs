@@ -324,21 +324,6 @@ fn publish(shared: &Shared, id: ActionId, row: Option<WorktreeOpRow>) {
     });
 }
 
-/// Whether `action` is one [`act`] decides.
-pub fn handles(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::CreateWorktree { .. }
-            | Action::RestoreWorktree { .. }
-            | Action::RemoveWorktree { .. }
-            | Action::RetryWorktreeOp { .. }
-            | Action::ContinueWorktreeOp { .. }
-            | Action::StopWorktreeOp { .. }
-            | Action::DismissWorktreeOp { .. }
-            | Action::UnlockWorktree { .. }
-    )
-}
-
 /// Handles a worktree action from `conn`: answers it now when it is
 /// decided or rejected, or starts a run, or joins it to the same run
 /// already going. Returns without waiting for the run, or for GitHub: a

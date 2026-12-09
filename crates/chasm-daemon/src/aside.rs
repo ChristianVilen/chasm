@@ -129,14 +129,6 @@ pub(crate) fn sweep(data_dir: &Path) {
     let _ = std::fs::remove_dir_all(data_dir.join(DIR));
 }
 
-/// Whether `action` is one of the aside's.
-pub(crate) fn handles(action: &Action) -> bool {
-    matches!(
-        action,
-        Action::AskAside { .. } | Action::CloseAside { .. } | Action::UndoAside { .. }
-    )
-}
-
 /// Carries out an aside action and queues its `Ack`.
 pub(crate) fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
     let result = match action {

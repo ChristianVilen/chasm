@@ -1325,27 +1325,29 @@ fn decide(
         resuming: prepared.resuming,
     };
     Ok(match action {
-        // Decided by `crate::aside` and `crate::history_delete`, which
-        // have no transaction.
+        // Never here: [`route`] sends these elsewhere, and [`execute`] only
+        // takes what it calls transactional. Listed, not wild-carded, so a
+        // new action must be placed.
         Action::AskAside { .. }
         | Action::CloseAside { .. }
         | Action::UndoAside { .. }
-        | Action::DeleteHistory { .. } => rejected(Rejection::Unsupported {}),
-        Action::CreateWorktree { .. }
+        | Action::DeleteHistory { .. }
+        | Action::CreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }
         | Action::StopWorktreeOp { .. }
         | Action::DismissWorktreeOp { .. }
-        | Action::UnlockWorktree { .. } => unreachable!("decided by crate::worktree"),
-        Action::OpenProject { .. } => unreachable!("decided by open_project"),
-        Action::DismissRunaway { .. } => unreachable!("decided by dismiss_runaway"),
-        Action::StopProcesses { .. } => unreachable!("decided by removal::stop_processes"),
-        Action::StopJob { .. } => unreachable!("decided by stop_job::stop"),
-        Action::SetDefaultMode { .. } => unreachable!("decided by config::set_default_mode"),
-        Action::MoveProjectProfile { .. } | Action::AssignPlaceProfile { .. } => {
-            unreachable!("decided by ownership::act")
+        | Action::UnlockWorktree { .. }
+        | Action::OpenProject { .. }
+        | Action::DismissRunaway { .. }
+        | Action::StopProcesses { .. }
+        | Action::StopJob { .. }
+        | Action::SetDefaultMode { .. }
+        | Action::MoveProjectProfile { .. }
+        | Action::AssignPlaceProfile { .. } => {
+            unreachable!("{action:?} is not transactional")
         }
         Action::Layout(layout) => {
             let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
@@ -1480,39 +1482,123 @@ impl Worker {
     }
 }
 
+/// The work a detached action runs on a thread of its own.
+type DetachedWork = fn(&Arc<Shared>, ActionId, &Action) -> Result<(), Rejection>;
+
+/// How [`act`] carries out an action.
+enum Route<'a> {
+    /// [`crate::worktree::act`].
+    Worktree,
+    /// [`crate::aside::act`].
+    Aside,
+    /// [`crate::history_delete::act`].
+    DeleteHistory,
+    OpenProject(&'a str),
+    DismissRunaway {
+        pid: i32,
+        start_us: u64,
+    },
+    StopProcesses,
+    /// Work that waits, so it runs through [`act_detached`].
+    Detached(DetachedWork),
+    /// Decided in one database transaction by [`execute`].
+    Transactional,
+}
+
+/// Which path carries out `action`. Exhaustive, so a new action is placed
+/// deliberately.
+fn route(action: &Action) -> Route<'_> {
+    match action {
+        Action::CreateWorktree { .. }
+        | Action::RestoreWorktree { .. }
+        | Action::RemoveWorktree { .. }
+        | Action::RetryWorktreeOp { .. }
+        | Action::ContinueWorktreeOp { .. }
+        | Action::StopWorktreeOp { .. }
+        | Action::DismissWorktreeOp { .. }
+        | Action::UnlockWorktree { .. } => Route::Worktree,
+        Action::AskAside { .. } | Action::CloseAside { .. } | Action::UndoAside { .. } => {
+            Route::Aside
+        }
+        Action::DeleteHistory { .. } => Route::DeleteHistory,
+        Action::OpenProject { path } => Route::OpenProject(path),
+        Action::DismissRunaway { pid, start_us } => Route::DismissRunaway {
+            pid: *pid,
+            start_us: *start_us,
+        },
+        Action::StopProcesses { .. } => Route::StopProcesses,
+        Action::StopJob { .. } => Route::Detached(crate::stop_job::stop),
+        Action::MoveProjectProfile { .. } | Action::AssignPlaceProfile { .. } => {
+            Route::Detached(crate::ownership::act)
+        }
+        Action::SetDefaultMode { .. } => Route::Detached(crate::config::set_default_mode),
+        Action::Send { .. }
+        | Action::AddHeartbeat { .. }
+        | Action::RemoveHeartbeat { .. }
+        | Action::Approve { .. }
+        | Action::ApproveAlways { .. }
+        | Action::Deny { .. }
+        | Action::Answer { .. }
+        | Action::Interrupt { .. }
+        | Action::StopTask { .. }
+        | Action::SetDraft { .. }
+        | Action::StashDraft { .. }
+        | Action::RestoreStashed { .. }
+        | Action::DropStashed { .. }
+        | Action::MarkSeen { .. }
+        | Action::MarkUnread { .. }
+        | Action::Resend { .. }
+        | Action::Discard { .. }
+        | Action::EditQueued { .. }
+        | Action::SendQueuedNow { .. }
+        | Action::RemoveQueued { .. }
+        | Action::MoveQueued { .. }
+        | Action::Snooze { .. }
+        | Action::Wake { .. }
+        | Action::UndoSnooze { .. }
+        | Action::Settle { .. }
+        | Action::StopAgent { .. }
+        | Action::UndoSettle { .. }
+        | Action::Restore { .. }
+        | Action::RenameSession { .. }
+        | Action::SetHarness { .. }
+        | Action::SetApprovals { .. }
+        | Action::SetModel { .. }
+        | Action::SetMode { .. }
+        | Action::SetEffort { .. }
+        | Action::Rewind { .. }
+        | Action::UndoRewind { .. }
+        | Action::NewSession { .. }
+        | Action::ForkSession { .. }
+        | Action::HandOver { .. }
+        | Action::SetUiState { .. }
+        | Action::SetActiveProfile { .. }
+        | Action::CreateShell { .. }
+        | Action::EnsurePopup { .. }
+        | Action::RunPopup { .. }
+        | Action::CloseTerminal { .. }
+        | Action::ReopenTerminal { .. }
+        | Action::DiscardUntouched {}
+        | Action::Layout(_) => Route::Transactional,
+    }
+}
+
 fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
-    if crate::worktree::handles(action) {
-        return crate::worktree::act(shared, conn, action_id, action);
-    }
-    if crate::aside::handles(action) {
-        return crate::aside::act(shared, conn, action_id, action);
-    }
-    if let Action::DeleteHistory { .. } = action {
-        return crate::history_delete::act(shared, conn, action_id, action);
-    }
-    if let Action::OpenProject { path } = action {
-        return open_project(shared, conn, action_id, path);
-    }
-    if let Action::DismissRunaway { pid, start_us } = action {
-        return dismiss_runaway(shared, conn, action_id, *pid, *start_us);
-    }
-    if let Action::StopProcesses { .. } = action {
-        return crate::removal::stop_processes(shared, conn, action_id, action);
-    }
-    if let Action::StopJob { .. } = action {
-        return act_detached(shared, conn, action_id, action, crate::stop_job::stop);
-    }
-    if let Action::MoveProjectProfile { .. } | Action::AssignPlaceProfile { .. } = action {
-        return act_detached(shared, conn, action_id, action, crate::ownership::act);
-    }
-    if let Action::SetDefaultMode { .. } = action {
-        return act_detached(
-            shared,
-            conn,
-            action_id,
-            action,
-            crate::config::set_default_mode,
-        );
+    match route(action) {
+        Route::Worktree => return crate::worktree::act(shared, conn, action_id, action),
+        Route::Aside => return crate::aside::act(shared, conn, action_id, action),
+        Route::DeleteHistory => {
+            return crate::history_delete::act(shared, conn, action_id, action);
+        }
+        Route::OpenProject(path) => return open_project(shared, conn, action_id, path),
+        Route::DismissRunaway { pid, start_us } => {
+            return dismiss_runaway(shared, conn, action_id, pid, start_us);
+        }
+        Route::StopProcesses => {
+            return crate::removal::stop_processes(shared, conn, action_id, action);
+        }
+        Route::Detached(work) => return act_detached(shared, conn, action_id, action, work),
+        Route::Transactional => {}
     }
     let (result, fx) = execute(shared, action_id, action);
     // A pane closed, or a popup replaced, closes terminals: a replaced
