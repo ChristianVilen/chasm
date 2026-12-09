@@ -1201,9 +1201,14 @@ mod tests {
         let (pane, server) = (field("#{pane_pid}"), field("#{pid}"));
         // Until the pane's process runs its command it is tmux's, whose
         // environment names the socket; macOS withholds the shell's.
+        // The command's `sh` and `sleep` are in /bin, which may be a link
+        // (as to /usr/bin, where tmux may be too).
         let tmux_exe = std::fs::canonicalize(&exe).unwrap();
+        let bin = std::fs::canonicalize("/bin").unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !procs::exe_path(pane).is_some_and(|running| running != tmux_exe) {
+        while !procs::exe_path(pane)
+            .is_some_and(|running| running.starts_with(&bin) && running != tmux_exe)
+        {
             assert!(Instant::now() < deadline, "the pane's command never ran");
             thread::sleep(Duration::from_millis(10));
         }
