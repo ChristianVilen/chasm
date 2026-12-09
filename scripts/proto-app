@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Opens the HTML prototype in a native window where ⌘ keys reach the page.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  scripts/proto-app [--file] [--port N]
+
+Opens prototype/index.html in a small macOS window (WKWebView) instead of a
+browser. A browser keeps ⌘W, ⌘T, ⌘N and ⌘Q for itself; this window's menu
+claims only ⌘Q, ⌘R and the clipboard keys, so the prototype gets the rest
+the way the real app does.
+
+The page is served over http, so it reloads itself when a file changes.
+
+Options:
+  --file      Load the page from file:// instead of serving it.
+  --port N    The port to serve on. Default: 8123, or a free one if it's
+              taken. A fixed port keeps the page's saved state between runs.
+USAGE
+}
+
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+proto_dir="$repo_dir/prototype"
+src="$repo_dir/scripts/proto-app.swift"
+build_dir="$repo_dir/target/proto-app"
+bin="$build_dir/proto-app"
+use_file=0
+port=""
+
+while (($#)); do
+  case "$1" in
+    --file) use_file=1 ;;
+    --port)
+      [[ $# -ge 2 && "$2" =~ ^[0-9]+$ ]] || { echo "proto-app: --port needs a number" >&2; exit 2; }
+      port="$2"; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) echo "proto-app: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+[[ "$(uname)" == Darwin ]] || { echo "proto-app: needs macOS" >&2; exit 1; }
+command -v swiftc >/dev/null || { echo "proto-app: swiftc not found (xcode-select --install)" >&2; exit 1; }
+
+# Compile once, again only when the source changes.
+if [[ ! -x "$bin" || "$src" -nt "$bin" ]]; then
+  mkdir -p "$build_dir"
+  echo "proto-app: building…" >&2
+  swiftc -O -o "$bin" "$src"
+fi
+
+if ((use_file)); then
+  exec "$bin" "$proto_dir/index.html"
+fi
+
+if [[ -z "$port" ]] && ! nc -z 127.0.0.1 8123 2>/dev/null; then
+  port=8123
+elif [[ -z "$port" ]]; then
+  port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+fi
+python3 -m http.server "$port" --bind 127.0.0.1 --directory "$proto_dir" >/dev/null 2>&1 &
+server_pid=$!
+trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+
+# Wait for the server before the window asks for the page.
+for _ in $(seq 50); do
+  if curl -fsS -o /dev/null "http://127.0.0.1:$port/"; then break; fi
+  sleep 0.1
+done
+
+"$bin" "http://127.0.0.1:$port/"
