@@ -36,6 +36,11 @@
 //!   the background, a `local_bash` task, and completes at once. A
 //!   `stop_task` control request for the task ends its session with
 //!   SIGTERM and reports the task stopped.
+//! - `think`: works through four Bash calls with thinking between them,
+//!   as claude does with thinking on: two calls, a thought that streams
+//!   no text (only a signature, as claude's usually do), a call that
+//!   fails, a thought that streams text, a last call, then a streamed
+//!   reply. It takes about 20 seconds and reads no input until then.
 //! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
 //!   most 600), then completes. It reads no input until then.
 //! - `/clear` (or `/reset`, `/new`): drops the conversation as claude
@@ -577,6 +582,7 @@ impl<W: Write> Agent<'_, W> {
                 let tool = self.tool_use("Bash", json!({"command": "cargo build --release"}));
                 self.open = Some(Open::Work { tool });
             }
+            "think" => self.think(),
             "subagent" => {
                 let secs: u64 = text
                     .split_whitespace()
@@ -1016,6 +1022,91 @@ impl<W: Write> Agent<'_, W> {
         }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("msg_{n}-u")});
         self.record(&message);
         self.emit(message);
+    }
+
+    /// The `think` turn.
+    fn think(&mut self) {
+        let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        let call = |this: &mut Self, command: &str, ms, output: &str, error| {
+            pause(600);
+            let tool = this.tool_use("Bash", json!({"command": command}));
+            pause(ms);
+            this.tool_result(&tool, output, error);
+        };
+        call(
+            self,
+            "systemctl status sddm --no-pager",
+            1400,
+            "● sddm.service - Simple Desktop Display Manager\n     Loaded: loaded (/usr/lib/systemd/system/sddm.service; enabled)\n     Active: active (running) since Tue 09:12:44 EET; 2h 11min ago",
+            false,
+        );
+        call(
+            self,
+            "journalctl -b -u sddm -n 40 --no-pager",
+            2600,
+            "sddm[812]: Display server started.\nsddm[812]: Greeter session started successfully\nsddm[812]: Authenticated successfully\nsddm[812]: Session started true",
+            false,
+        );
+        pause(600);
+        self.thinking("", 1600);
+        call(
+            self,
+            "cat /var/log/Xorg.0.log",
+            900,
+            "cat: /var/log/Xorg.0.log: No such file or directory",
+            true,
+        );
+        pause(600);
+        self.thinking("No Xorg log, so the session runs on Wayland. sddm logs a successful login, so the greeter handed over and the compositor must have died right after. kwin_wayland's own journal should say why.", 3800);
+        call(
+            self,
+            "journalctl -b _COMM=kwin_wayland -n 30 --no-pager",
+            2900,
+            "kwin_wayland[1419]: Failed to open drm device at /dev/dri/card1\nkwin_wayland[1419]: DRM master not available: Permission denied\nkwin_wayland[1419]: No suitable DRM devices have been found",
+            false,
+        );
+        pause(700);
+        self.stream("sddm is fine: it starts, you log in, and it hands over. Then `kwin_wayland` exits at once because it cannot open `/dev/dri/card1`: the NVIDIA driver loaded without kernel modesetting. Add `nvidia-drm.modeset=1` to the kernel command line and reboot, or pick the X11 session in sddm until then.", std::time::Duration::from_millis(60));
+        self.success();
+    }
+
+    /// A thinking block as claude streams one over about `ms`: `text` in
+    /// deltas of a few words, then a signature, then the whole message.
+    /// With no text, only the signature streams.
+    fn thinking(&mut self, text: &str, ms: u64) {
+        let n = self.next();
+        let id = format!("msg_{n}");
+        let sid = self.sid.clone();
+        let event = |event: Value| {
+            json!({"type": "stream_event", "event": event, "parent_tool_use_id": null,
+                "session_id": sid, "uuid": format!("{id}-e")})
+        };
+        self.emit(event(
+            json!({"type": "message_start", "message": {"id": id}}),
+        ));
+        self.emit(event(json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "thinking", "thinking": "", "signature": ""}})));
+        let words: Vec<&str> = text.split_inclusive(' ').collect();
+        let chunks: Vec<String> = words.chunks(3).map(|c| c.concat()).collect();
+        let pause = std::time::Duration::from_millis(ms / (chunks.len() as u64 + 1));
+        for chunk in &chunks {
+            std::thread::sleep(pause);
+            self.emit(event(json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": chunk}})));
+        }
+        std::thread::sleep(pause);
+        self.emit(event(json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "signature_delta", "signature": "c2lnbmF0dXJl"}})));
+        self.emit(event(json!({"type": "content_block_stop", "index": 0})));
+        let usage = self.usage();
+        let message = json!({"type": "assistant", "message": {
+            "model": self.model, "id": id, "type": "message", "role": "assistant",
+            "content": [{"type": "thinking", "thinking": text, "signature": "c2lnbmF0dXJl"}],
+            "usage": usage,
+        }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("{id}-u")});
+        self.record(&message);
+        self.emit(message);
+        self.emit(event(json!({"type": "message_stop"})));
     }
 
     /// A model call's usage, mostly read from the cache; the next call's
