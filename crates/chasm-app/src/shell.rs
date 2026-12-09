@@ -1702,7 +1702,7 @@ impl Shell {
                 .clone()
                 .filter(|w| self.listed_in_sidebar(w, cx))
                 .or_else(|| {
-                    let target = self.model.new_agent_target(None)?;
+                    let target = self.sidebar_agent_target(None, cx)?;
                     self.model.worktree_at(&target.cwd)
                 }),
         };
@@ -1710,7 +1710,7 @@ impl Shell {
             self.place_agent(worktree, cx);
             return;
         }
-        let Some(target) = self.model.new_agent_target(self.selected()) else {
+        let Some(target) = self.sidebar_agent_target(self.selected(), cx) else {
             self.notice = Some("No project to start an agent in.".into());
             cx.notify();
             return;
@@ -1726,6 +1726,19 @@ impl Shell {
         self.notice = None;
         self.start_agent(action, cx);
         cx.notify();
+    }
+
+    /// Where a new agent goes, never in a project the sidebar doesn't
+    /// list: Home when it lists none.
+    fn sidebar_agent_target(
+        &self,
+        selected: Option<Selection>,
+        cx: &App,
+    ) -> Option<sidebar::model::Target> {
+        let focus = self.all_projects(cx);
+        let listed =
+            |p: &sidebar::model::ProjectGroup| focus.projects.iter().any(|f| f.group.id == p.id);
+        self.model.new_agent_target_in(selected, listed)
     }
 
     /// What a new agent in `project` runs: what it last ran, if that can

@@ -691,8 +691,13 @@ impl SidebarModel {
 
     /// Where a new agent goes: the selected shell's worktree, the selected
     /// agent's worktree or its own directory outside one, else the first
-    /// project's main worktree.
-    pub fn new_agent_target(&self, selected: Option<Selection>) -> Option<Target> {
+    /// listed project's main worktree, else Home, which the empty state
+    /// offers, else none. `listed` says which projects the sidebar lists.
+    pub fn new_agent_target_in(
+        &self,
+        selected: Option<Selection>,
+        listed: impl Fn(&ProjectGroup) -> bool,
+    ) -> Option<Target> {
         if let Some(shell) = selected
             .and_then(Selection::terminal)
             .and_then(|id| self.shell(id))
@@ -719,7 +724,8 @@ impl SidebarModel {
                     .map_or_else(|| a.cwd.clone(), |w| w.path.clone()),
             });
         }
-        let p = self.projects.first()?;
+        let p = (self.projects.iter().find(|p| listed(p)))
+            .or_else(|| self.projects.iter().find(|p| p.kind == ProjectKind::Home))?;
         Some(Target {
             project: Some(p.id.clone()),
             cwd: p
@@ -981,13 +987,17 @@ pub(crate) mod tests {
         assert_eq!(shells(&alpha.loose_shells), [tid(5)]);
         assert_eq!(shells(&model.other_shells), [tid(6)]);
         // A shell of an unregistered project names none.
-        let target = model.new_agent_target(Some(Terminal(tid(6)))).unwrap();
+        let target = model
+            .new_agent_target_in(Some(Terminal(tid(6))), |_| true)
+            .unwrap();
         assert_eq!((target.project, target.cwd.as_str()), (None, "/x"));
         // Popups aren't listed.
         assert!(model.shell(tid(4)).is_none());
         assert_eq!(model.shell(tid(1)).unwrap().name(), "zsh");
         // A shell's worktree is where new agents and worktrees go.
-        let target = model.new_agent_target(Some(Terminal(tid(3)))).unwrap();
+        let target = model
+            .new_agent_target_in(Some(Terminal(tid(3))), |_| true)
+            .unwrap();
         assert_eq!(target.cwd, "/a-wt/fix");
         assert_eq!(
             model
@@ -1069,7 +1079,7 @@ pub(crate) mod tests {
             ),
         ];
         let model = SidebarModel::build(rows.iter(), |c| PathBuf::from(c));
-        let target = |s| model.new_agent_target(s).unwrap();
+        let target = |s| model.new_agent_target_in(s, |_| true).unwrap();
         assert_eq!(target(Some(Agent(id(1)))).cwd, "/a-wt/fix");
         assert_eq!(
             target(Some(Agent(id(1)))).project,
@@ -1094,6 +1104,36 @@ pub(crate) mod tests {
             model.new_worktree_project(Some(Agent(id(2)))).unwrap().name,
             "alpha"
         );
+    }
+
+    #[test]
+    fn a_new_agent_never_goes_to_a_project_that_is_not_listed() {
+        let mut home = project("h", "Home", "/home/me");
+        if let Row::Project(p) = &mut home {
+            p.kind = ProjectKind::Home;
+        }
+        let rows = [
+            project("p1", "alpha", "/a"),
+            worktree("p1", "/a", Some("main"), true),
+            project("p2", "beta", "/b"),
+            worktree("p2", "/b", Some("main"), true),
+            home,
+            worktree("h", "/home/me", None, true),
+        ];
+        let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        // The first project that is listed, not the first project.
+        let t = model.new_agent_target_in(None, |p| p.id.0 == "p2").unwrap();
+        assert_eq!(t.cwd, "/b");
+        // None listed: Home, as the empty state offers.
+        let t = model.new_agent_target_in(None, |_| false).unwrap();
+        assert_eq!(t.cwd, "/home/me");
+        // Neither listed nor a Home: nowhere.
+        let rows = [
+            project("p1", "alpha", "/a"),
+            worktree("p1", "/a", Some("main"), true),
+        ];
+        let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        assert!(model.new_agent_target_in(None, |_| false).is_none());
     }
 
     #[test]

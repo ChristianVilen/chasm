@@ -835,7 +835,7 @@ impl Shell {
         let elsewhere = self.all.multi()
             && (hit.profile.as_ref()).is_some_and(|p| Some(p) != self.profile.as_ref());
         let fallback = self.selected_worktree().filter(|_| !elsewhere).or_else(|| {
-            let target = self.model.new_agent_target(None).filter(|_| !elsewhere)?;
+            let target = self.sidebar_agent_target(None, cx).filter(|_| !elsewhere)?;
             self.model.worktree_at(&target.cwd)
         });
         match search::continuation(&self.all, hit, fallback) {
