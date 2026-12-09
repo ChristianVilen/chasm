@@ -108,7 +108,7 @@ soak *args:
 
 # Lint the shell scripts and hooks
 shellcheck:
-    shellcheck $(find scripts hooks -maxdepth 1 -type f ! -name '*.py' ! -name '*.c' | sort)
+    shellcheck $(find scripts hooks -maxdepth 1 -type f ! -name '*.py' ! -name '*.c' ! -name '*.swift' | sort)
 
 # Configure Git to use the repository hooks
 install-hooks:
