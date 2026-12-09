@@ -46,8 +46,8 @@ pub enum CleanupEvent {
     Review(WorktreeRef),
     /// Open the project's Recently removed.
     Restore(ProjectId),
-    /// The removals ended, as this says.
-    Finished(String),
+    /// The removals ended, as this says; `failed` if any didn't.
+    Finished { summary: String, failed: bool },
 }
 
 enum Load<T> {
@@ -549,7 +549,8 @@ impl Cleanup {
         }
         run.ended = true;
         let summary = self.summary();
-        cx.emit(CleanupEvent::Finished(summary));
+        let failed = (self.rows.iter()).any(|r| matches!(r.status, Status::Failed(_)));
+        cx.emit(CleanupEvent::Finished { summary, failed });
     }
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {

@@ -74,6 +74,35 @@ pub fn selected_worktree(view: &WorkspaceView) -> Option<&WorktreeRef> {
     view.selection.as_ref()?.worktree.as_ref()
 }
 
+/// Whether `model` lists `worktree` in the project it belongs to.
+pub fn listed(model: &SidebarModel, worktree: &WorktreeRef) -> bool {
+    model
+        .projects
+        .iter()
+        .filter(|p| p.id == worktree.project)
+        .flat_map(|p| &p.worktrees)
+        .any(|w| w.path == worktree.path)
+}
+
+/// Where the selection goes when its worktree is no longer listed: the
+/// project's main checkout, else its first listed worktree, else the first
+/// listed worktree of any project.
+pub fn fallback(model: &SidebarModel, gone: &WorktreeRef) -> Option<WorktreeRef> {
+    let in_project = model.projects.iter().filter(|p| p.id == gone.project);
+    let others = model.projects.iter().filter(|p| p.id != gone.project);
+    in_project.chain(others).find_map(|p| {
+        let w = p
+            .worktrees
+            .iter()
+            .find(|w| w.main)
+            .or(p.worktrees.first())?;
+        Some(WorktreeRef {
+            project: p.id.clone(),
+            path: w.path.clone(),
+        })
+    })
+}
+
 /// The selected worktree's active tab's selected pane.
 pub fn selected_place(view: &WorkspaceView) -> Option<Place> {
     let worktree = selected_worktree(view)?;
@@ -761,6 +790,32 @@ mod tests {
         Binding::Agent {
             session: session(n),
         }
+    }
+
+    #[test]
+    fn a_selection_no_longer_listed_falls_back_to_its_projects_main_checkout() {
+        use crate::sidebar::model::tests::{project, worktree};
+        let rows = [
+            project("acme", "acme", "/work/acme"),
+            worktree("acme", "/work/acme", Some("main"), true),
+            worktree("acme", "/work/acme__worktrees/fix", Some("fix"), false),
+            project("zed", "zed", "/work/zed"),
+            worktree("zed", "/work/zed", Some("main"), true),
+        ];
+        let model = SidebarModel::build(&rows, |c| std::path::PathBuf::from(c));
+        let at = |project: &str, path: &str| WorktreeRef {
+            project: ProjectId(project.into()),
+            path: path.into(),
+        };
+        let fix = at("acme", "/work/acme__worktrees/fix");
+        let gone = at("acme", "/work/acme__worktrees/gone");
+        assert!(listed(&model, &fix));
+        assert!(!listed(&model, &gone));
+        assert_eq!(fallback(&model, &gone), Some(at("acme", "/work/acme")));
+        // A project that is gone too falls back to another's checkout.
+        let lost = at("lost", "/work/lost");
+        assert!(!listed(&model, &lost));
+        assert_eq!(fallback(&model, &lost), Some(at("acme", "/work/acme")));
     }
 
     #[test]

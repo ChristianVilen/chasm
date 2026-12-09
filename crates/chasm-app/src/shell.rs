@@ -331,6 +331,10 @@ pub struct Shell {
     opening: Option<(ActionId, Opens)>,
     /// Why the last new agent wasn't created.
     notice: Option<String>,
+    /// The stale selection already moved off, if any.
+    left_stale: Option<WorktreeRef>,
+    /// The notice that reports what happened, not a failure.
+    calm: Option<String>,
     /// The notice of a removal on merge, and its worktree's project, whose
     /// Recently removed restores it.
     restore: Option<(String, ProjectId)>,
@@ -634,6 +638,8 @@ impl Shell {
             creating: None,
             opening: None,
             notice: None,
+            left_stale: None,
+            calm: None,
             restore: None,
             config_dismissed: config_banner::Dismissed::default(),
             palette_recent: Vec::new(),
@@ -746,6 +752,10 @@ impl Shell {
         self.jobs_model_changed(cx);
         self.refresh_switcher(cx);
         self.loaded = true;
+        // The selection may be a worktree this index no longer lists.
+        if self.workspace_loaded {
+            self.workspace_changed(cx);
+        }
         if let Some(open) = &self.history {
             let model = self.all.clone();
             open.view.update(cx, |view, cx| view.set_model(model, cx));
@@ -991,6 +1001,15 @@ impl Shell {
             worktree = None;
             recorded = None;
         }
+        // One removed since, or by another process, isn't a place: chasmd
+        // never forgets a removed worktree's selection or layout.
+        let stale = worktree
+            .clone()
+            .filter(|w| self.loaded && !workspace::listed(&self.model, w));
+        if stale.is_some() {
+            worktree = None;
+            recorded = None;
+        }
         let mut place = recorded.clone();
         let mut tab = worktree.as_ref().and_then(|w| {
             let layout = view.layouts.get(w)?;
@@ -1135,7 +1154,24 @@ impl Shell {
         self.send_layout(cx);
         self.run_pending_jump(cx);
         self.refresh_status(cx);
+        self.leave_stale(stale, cx);
         cx.notify();
+    }
+
+    /// Moves chasmd's selection off `stale`, a worktree that is no longer
+    /// listed, to one that is. Each is tried once, so a refused move
+    /// doesn't repeat.
+    fn leave_stale(&mut self, stale: Option<WorktreeRef>, cx: &mut Context<Self>) {
+        let Some(stale) = stale else {
+            return;
+        };
+        if self.left_stale.as_ref() == Some(&stale) || !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        self.left_stale = Some(stale.clone());
+        if let Some(to) = workspace::fallback(&self.model, &stale) {
+            self.select_worktree(to, cx);
+        }
     }
 
     /// Asks for a layout edit; it goes once its record's earlier ones are
@@ -1767,11 +1803,12 @@ impl Shell {
         let shown = (self.sheet.as_ref()).is_some_and(|(s, _)| s.entity_id() == view.entity_id());
         match event {
             // Shown, the sheet says it itself.
-            CleanupEvent::Finished(_) if shown => return,
-            CleanupEvent::Finished(summary) => {
-                self.notice = Some(format!(
-                    "{summary}. Restore one from Recently removed in its project's menu."
-                ));
+            CleanupEvent::Finished { .. } if shown => return,
+            CleanupEvent::Finished { summary, failed } => {
+                let notice =
+                    format!("{summary}. Restore one from Recently removed in its project's menu.");
+                self.calm = (!failed).then(|| notice.clone());
+                self.notice = Some(notice);
                 self.cleanup = None;
                 cx.notify();
                 return;
@@ -1807,7 +1844,7 @@ impl Shell {
             match event {
                 RemoveEvent::Dismissed => {}
                 RemoveEvent::Removed { name, kept } => {
-                    this.notice = Some(match kept {
+                    let notice = match kept {
                         Some(kept) => format!(
                             "Removed {name}, but {kept}. Restore it from Recently removed in its \
                              project's menu."
@@ -1815,7 +1852,9 @@ impl Shell {
                         None => format!(
                             "Removed {name}. Restore it from Recently removed in its project's menu."
                         ),
-                    });
+                    };
+                    this.calm = Some(notice.clone());
+                    this.notice = Some(notice);
                 }
                 RemoveEvent::OpenTerminal(worktree) => this.new_shell(worktree.clone(), cx),
                 RemoveEvent::Restored(worktree) => this.select_worktree(worktree.clone(), cx),
@@ -2384,6 +2423,8 @@ impl Shell {
             // A removal on merge isn't a failure.
             let tone = if restore.is_some() {
                 style::merged()
+            } else if self.calm.as_ref() == Some(&notice) {
+                style::muted()
             } else {
                 style::fail()
             };
