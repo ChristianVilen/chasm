@@ -10,7 +10,7 @@ function showPeek(r) {
   const p = $('peek');
   p.innerHTML = (u ? `<div><span class="who">You</span><div class="you">${esc(u.user)}</div></div>` : '') + (a ? `<div><span class="who">${s.harness === 'claude' ? 'Claude' : 'Pi'}</span><div class="re">${esc(plain(a.md))}</div></div>` : '') + call
     + (s.off ? `<div class="call m">${esc(offText(s))}</div>` : '')
-    + `<div class="meta"><span class="mono">${esc(wtName(s))}</span><span>${turns} turn${turns === 1 ? '' : 's'}</span><span>${busy(s) ? 'working now' : s.ago < 1 ? 'just now' : fmtAgo(s.ago) + ' ago'}</span><span>${s.off ? 'not running' : s.setup ? '' : 'running · ' + fmtMem(tot(ownJobs(s), 'mb'))}</span></div>`;
+    + `<div class="meta"><span class="mono">${esc(wtName(s))}</span><span>${turns} turn${turns === 1 ? '' : 's'}</span><span>${timeWords(s) || (s.ago < 1 ? 'just now' : fmtAgo(s.ago) + ' ago')}</span><span>${s.off ? 'not running' : s.setup ? '' : 'running · ' + fmtMem(tot(ownJobs(s), 'mb'))}</span></div>`;
   const sr = document.querySelector('.side').getBoundingClientRect(), rr = r.getBoundingClientRect();
   p.classList.add('on'); p.style.left = sr.right + 8 + 'px'; p.style.top = Math.max(8, Math.min(rr.top - 4, innerHeight - p.offsetHeight - 12)) + 'px';
 }

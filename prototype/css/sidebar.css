@@ -128,7 +128,10 @@
 .fa.ln .l1 { height: 20px; }
 .fa.ln .hb, .fa.ln .hbsp { flex: none; width: 14px; } .fa.ln .hb.pi { width: 12px; } .fa.ln .hb.agy { width: 13px; }
 .fa.ln.sh .ftt { font: 11.5px var(--mono); }
-.fa.ln .time { flex: none; color: var(--faint); font-size: 11.5px; }
+/* the time slot: tabular figures right-aligned in a fixed minimum width, so a ticking clock moves neither its digits
+   nor the title's truncation point; "1h 3m" and longer grow it once */
+.fa.ln .time { flex: none; color: var(--faint); font-size: 11.5px; font-variant-numeric: tabular-nums; min-width: 25px; text-align: right; }
+.fa.ln .time.r { color: var(--run); } .fa.ln .time.w { color: var(--wait); } .fa.ln .time.a { color: var(--ask); }
 .fa.zz .tic { color: var(--accent); }
 /* ports and runaways: a port is a quiet link to localhost; a runaway is the one number the sidebar shows */
 .ports { flex: none; display: flex; align-items: center; gap: 1px; }

@@ -161,4 +161,10 @@ SESSIONS.push(
 // every session carries a queue, pending steps and a stash, however it was created
 const sess = o => Object.assign({ queue: [], steps: [], stash: [], ctx: 9000 + (o.msgs || []).length * 4200 }, o);
 SESSIONS = SESSIONS.map(sess);
-for (const s of SESSIONS) { s.ctx = s.ctx || 9000 + s.msgs.length * 4200; if (s.state === 'running') s.t0 = Date.now() - (s.id === 'c81e02aa' ? 41000 : 63000); }
+// how long each sample turn has been going: a few seconds, minutes, an hour; agents waiting on you worked a while first
+const TURN_S = { c81e02aa: 41, a1f09e33: 252, ag01c4e7: 3790, '6c2e7d55': 63 }, WORK_S = { '7f3a9c21': 134, '19be77d0': 380, ag02b911: 95, ag03d5a2: 48 };
+for (const s of SESSIONS) {
+  s.ctx = s.ctx || 9000 + s.msgs.length * 4200;
+  if (s.state === 'running') s.t0 = Date.now() - (TURN_S[s.id] || 63) * 1000;
+  if (s.state === 'approval') { s.work = (WORK_S[s.id] || 60) * 1000; s.waitT0 = Date.now() - s.ago * 60e3; }
+}

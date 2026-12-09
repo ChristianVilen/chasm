@@ -205,14 +205,14 @@ function wtCard(w, ls) {
 // a worktree has lines when it has a window, or a live agent shown in the sidebar
 const hasLines = (w, ls) => ls.some(s => s.wt === w.id) || STRAY.some(p => p.wt === w.id) || fitChat(w).list.some(L => !chatLeaves(L.root).length || chatLeaves(L.root).some(n => ls.some(s => s.id === n.sid)));
 function agentLine(s, W, i) {
-  const n = reg(s), st = sttOf(s), k = waitOf(s), t = s.setup ? '' : st === 'running' ? turnTime(s) : fmtAgo(s.ago), on = !!isSel(s) && W.cur === i;
+  const n = reg(s), st = sttOf(s), k = waitOf(s), on = !!isSel(s) && W.cur === i;
   if (on) S.rowOn = s.id;
   // lines that need nothing from you recede, so the ones that do stand out
   const rc = ['running', 'idle', 'off', 'bg', 'stopped', 'setup'].includes(k) ? 'recede' : '';
   const dft = hasDraft(s) ? `<span class="dft" title="Unsent draft">${mi(MI.pencil, 11)}</span>` : '';
   const acts = s.draft ? `<span class="racts"><button class="ib" data-dclose="${s.id}" title="Close this new session (⌃F q)">${mi(MI.x, 11)}</button></span>` : `<span class="racts"><button class="ib" data-snz="${s.id}" title="Snooze">${mi(MI.alarm, 12)}</button>${busy(s) || s.setup ? '' : `<button class="ib" data-settle="${s.id}" title="Settle">${mi(MI.check, 12)}</button>`}</span>`;
   const key = 's:' + s.id, chips = lineChips(jobsAt(key), key);
-  return `<div class="fa ln t-${st} ${rc} ${on ? 'sel' : ''} ${chips ? 'chips' : ''}" data-sel="${s.id}"><div class="l1"><span class="gn" title="⌥${n}">${n < 10 ? n : ''}</span><span class="tic">${statusIcon(s)}</span>${hb(s)}${autoMark(s)}<span class="ftt">${esc(s.draft && (S.drafts[s.id] || '').trim() ? S.drafts[s.id].trim().split('\n')[0] : s.title)}</span>${dft}${s.hidden ? '<span class="nwin" title="Its window is closed; select it to open one">No window</span>' : ''}${chips}<span class="time ${st === 'approval' ? 'w' : st === 'running' ? 'r' : ''}">${t}</span>${acts}</div></div>`;
+  return `<div class="fa ln t-${st} ${rc} ${on ? 'sel' : ''} ${chips ? 'chips' : ''}" data-sel="${s.id}"><div class="l1"><span class="gn" title="⌥${n}">${n < 10 ? n : ''}</span><span class="tic">${statusIcon(s)}</span>${hb(s)}${autoMark(s)}<span class="ftt">${esc(s.draft && (S.drafts[s.id] || '').trim() ? S.drafts[s.id].trim().split('\n')[0] : s.title)}</span>${dft}${s.hidden ? '<span class="nwin" title="Its window is closed; select it to open one">No window</span>' : ''}${chips}${slotTime(s)}${acts}</div></div>`;
 }
 function shellLine(w, W, L, i, here) {
   const id = `win:${w.id}:${i}`, n = regId(id), on = here && W.cur === i, ts = leavesOf(L.root).map(x => TERMS[x]).filter(Boolean), run = ts.some(t => t.run), k = leavesOf(L.root).length;
@@ -246,7 +246,7 @@ function vFocus(all, projs) {
     // unfolded, the rows show their own state, so the summary is left out
     const sum = open ? '' : needs ? `<button class="npill" data-needs="${p.id}" title="Show the agents waiting on you">${mi(MI.shield, 11)}${needs} need${needs === 1 ? 's' : ''} you</button>`
       : done ? `<span class="fsum d">${done} finished</span>` : run ? `<span class="fsum r">${run} working</span>` : `<span class="fsum">${ls.length ? ls.length + ' idle' : nt ? `${nt} terminal${nt === 1 ? '' : 's'}` : 'no agents'}</span>`;
-    const pips = open ? '' : `<span class="pips">${ls.map(s => { const n = reg(s); return `<span class="pip ${isSel(s)}" ${needsYou(s) ? 'data-must="1"' : ''} data-sel="${s.id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(wtName(s))} · ${esc(s.title)}">${statusIcon(s)}</span>`; }).join('')}${tws.map(w => { const id = 'wt:' + w.id, n = regId(id); return `<span class="pip ${S.sel[S.profile] === id ? 'sel' : ''}" data-sel="${id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(w.name)} · ${esc(termTitle(w))}">${mi(MI.term, 12)}</span>`; }).join('')}</span>`;
+    const pips = open ? '' : `<span class="pips">${ls.map(s => { const n = reg(s); return `<span class="pip ${isSel(s)}" ${needsYou(s) ? 'data-must="1"' : ''} data-sel="${s.id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(wtName(s))} · ${esc(s.title)}${timeWords(s) ? ' · ' + timeWords(s) : ''}">${statusIcon(s)}</span>`; }).join('')}${tws.map(w => { const id = 'wt:' + w.id, n = regId(id); return `<span class="pip ${S.sel[S.profile] === id ? 'sel' : ''}" data-sel="${id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(w.name)} · ${esc(termTitle(w))}">${mi(MI.term, 12)}</span>`; }).join('')}</span>`;
     // folded, a runaway anywhere in the project shows on its header, so it is seen without unfolding
     const pw = WORKTREES.filter(w => w.project === p.id), ph = open ? null : worst(pw.flatMap(jobsIn));
     const tmp = p.temp && !p.home ? '<span class="ftmp" title="Not a project: it is listed while it has terminals or a new session open, and becomes a project when you send a first message in it">temporary</span>' : '';

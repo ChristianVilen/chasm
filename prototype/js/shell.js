@@ -207,7 +207,8 @@ setInterval(() => {
   const now = Date.now();
   if (tick % 8 === 7) for (const id of PV.vis) if (id.startsWith('a:')) apPaint(id.slice(2));
   if (tick % 8 === 3) watchAttention();
-  if (++tick % 8 === 0) document.querySelectorAll('[data-since]').forEach(el => { el.textContent = el.dataset.min && now - el.dataset.since < el.dataset.min * 1000 ? el.dataset.bare : (el.dataset.pre || '') + fmtDur((now - el.dataset.since) / 1000); });
+  if (++tick % 8 === 0) document.querySelectorAll('[data-since]').forEach(el => { const sec = (now - el.dataset.since) / 1000, t = el.dataset.min && sec < el.dataset.min ? el.dataset.bare : (el.dataset.pre || '') + (el.dataset.fmt === 'run' ? fmtRun(sec) : fmtDur(sec)); if (el.textContent !== t) el.textContent = t; });
+  if (tick % 8 === 0) document.querySelectorAll('[data-ago]').forEach(el => { const t = fmtAgo(Math.floor((now - el.dataset.ago) / 60e3)); if (el.textContent !== t) el.textContent = t; });
   if (tick % 8 === 4) document.querySelectorAll('[data-until]').forEach(el => { el.textContent = fmtLeft(+el.dataset.until); });
   if (tick % 8 === 4 && !S.offline) for (const s of SESSIONS) for (const h of wakes(s)) if (h.next <= now && !busy(s) && s.state !== 'approval' && !s.queue.length) { wakeFire(s, h); render(); }
   if (tick % 8 === 4 && !S.offline) for (const s of SESSIONS) if (s.unatt && !s.unatt.taken && s.state === 'approval' && lastMsg(s).until <= now) autoDeny(s);

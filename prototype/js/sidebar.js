@@ -49,6 +49,29 @@ function statusIcon(s) {
   const k = waitOf(s);
   return GLYPH[k] ? GLYPH[k](s) : `<span class="st ${s.state}" title="${s.state}"></span>`;
 }
+const lastTurnSecs = s => ([...s.msgs].reverse().find(m => m.user !== undefined) || {}).secs;
+// when an agent began waiting on you; sample sessions only know it to the minute
+const waitSince = s => s.waitT0 || Date.now() - s.ago * 60e3;
+// a line's times in words, for hovers with room for exact times: "working 4m 12s", "waiting 3m · worked 2m 14s"
+function timeWords(s) {
+  if (busy(s) && s.t0) return 'working ' + fmtDur((Date.now() - s.t0) / 1000);
+  if (s.state === 'approval') { const m = Math.floor((Date.now() - waitSince(s)) / 60e3); return (m < 1 ? 'waiting since just now' : `waiting ${fmtAgo(m)}`) + (s.work != null ? ` · worked ${fmtDur(s.work / 1000)}` : ''); }
+  return '';
+}
+// The time slot at a line's end. Working, it is the turn's clock in the run colour. Waiting on you, the clock pauses
+// and the slot says how long it has waited, in the colour of the glyph beside it. Otherwise it is how long ago the agent
+// last did anything, faint; the hover says how long the last turn worked.
+function slotTime(s) {
+  if (s.setup || s.draft) return '';
+  const k = waitOf(s);
+  if (busy(s)) return `<span class="time r" title="How long this turn has worked">${turnTime(s)}</span>`;
+  if ((k === 'approve' || k === 'ask') && s.state === 'approval') {
+    const at = waitSince(s), did = s.work != null ? ` · worked ${fmtDur(s.work / 1000)} before that` : '';
+    return `<span class="time ${k === 'ask' ? 'a' : 'w'}" data-ago="${at}" title="${k === 'ask' ? 'Waiting for your answer' : 'Waiting for approval'}${did}">${fmtAgo(Math.floor((Date.now() - at) / 60e3))}</span>`;
+  }
+  const secs = lastTurnSecs(s), tip = secs ? ` title="Its last turn worked for ${fmtDur(secs)}"` : '';
+  return s.endAt ? `<span class="time" data-ago="${s.endAt}"${tip}>${fmtAgo(Math.floor((Date.now() - s.endAt) / 60e3))}</span>` : `<span class="time"${tip}>${fmtAgo(s.ago)}</span>`;
+}
 // The attention ladder, used everywhere: needs you (approval, question, failed turn, usage limit), then finished and
 // unread, then nothing. Rows, tabs, folded projects, the rail, the profile switcher and notifications all use it.
 const needsYou = s => ['approve', 'ask', 'failed', 'limited'].includes(waitOf(s));

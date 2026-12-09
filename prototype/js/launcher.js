@@ -118,7 +118,11 @@ function launch(bg) {
   S.q = $('q').value = ''; select(id); $('input').focus();
 }
 // the agent runs its tool steps one after another, then streams its answer
-function reply(s, text, steps = []) { s.pending = text; s.steps = steps.map(x => ({ ...x })); s.state = 'running'; s.ago = 0; s.t0 = Date.now(); s.stopping = null; s.esc = false; s.end = null;
+// A turn's clock counts the agent's work, not the time it waited on you: answering an approval or a question in the
+// same turn picks the clock up where it paused (`work`, in ms), and a new prompt starts it from zero.
+function reply(s, text, steps = []) {
+  const cont = s.state === 'approval' && s.work != null && lastMsg(s).user === undefined;
+  s.pending = text; s.steps = steps.map(x => ({ ...x })); s.state = 'running'; s.ago = 0; s.t0 = Date.now() - (cont ? s.work : 0); s.work = s.waitT0 = s.endAt = null; s.stopping = null; s.esc = false; s.end = null;
   // an agent with no process starts again first; the conversation comes from its recorded runs
   if (s.off) { s.off = null; s.starting = true; setTimeout(() => { s.starting = false; if (current() === s) renderMain(true); }, 1600); }
 }
@@ -126,12 +130,12 @@ function reply(s, text, steps = []) { s.pending = text; s.steps = steps.map(x =>
 const readSteer = s => s.msgs.forEach(m => { if (m.steer && !m.read) m.read = true; });
 const genericSteps = () => [{ tool: 'Bash', arg: 'git status --short', ms: 900, exit: 0, out: ' M src/lib.rs', think: 'Re-reading what changed earlier in this session' }, { tool: 'Bash', arg: 'git diff --stat', ms: 1400, exit: 0, out: ' src/lib.rs | 12 ++++++++----\n 1 file changed, 8 insertions(+), 4 deletions(-)' }, { tool: 'Bash', arg: 'cargo check --all-targets', ms: 7000, exit: 0, out: BUILDLOG, think: 'Checking the workspace still builds' }];
 const FOLLOW = "Understood. I'll pick this up from the current state of the worktree.\n\n- Re-reading the files touched earlier in this session\n- Applying the change\n- Running the relevant tests before reporting back";
-function closeTurn(s) { const u = [...s.msgs].reverse().find(m => m.user !== undefined); if (u && !u.secs && s.t0) u.secs = (Date.now() - s.t0) / 1000; }
+function closeTurn(s) { const u = [...s.msgs].reverse().find(m => m.user !== undefined), ms = s.state === 'approval' && s.work != null ? s.work : s.t0 ? Date.now() - s.t0 : null; if (u && !u.secs && ms != null) u.secs = ms / 1000; }
 function finishTurn(s, vis) {
   closeTurn(s); readSteer(s); s.state = 'idle';
   if (s.auto) autoTurnEnd(s);
   if (s.nextModel) { s.model = s.nextModel; s.nextModel = null; s.msgs.push({ note: `Model changed to ${mname(s.harness, s.model)}` }); }
-  modesTurnEnd(s); s.t0 = null; s.stopping = null; s.esc = false;
+  modesTurnEnd(s); s.t0 = null; s.endAt = Date.now(); s.stopping = null; s.esc = false;
   if (s.queue.length && !s.qpaused) { s.msgs.push(s.queue.shift()); reply(s, FOLLOW, genericSteps()); }
   else s.done = !vis;
   renderList(); renderChrome(); if (vis) renderMain();
@@ -258,7 +262,7 @@ function decide(allow, s = current()) {
   if (m.then) { allow ? reply(s, m.then.allow, [{ tool: 'Bash', arg: m.cmd, ms: 1200, exit: 0, out: '' }]) : reply(s, m.then.deny); return render(); }
   if (allow) reply(s, "All 15 tests pass, including the new property test.\n\n## Summary\n\n- `allocate` now uses largest-remainder allocation, so shares always sum to the total.\n- The public signature is unchanged.\n- CI on #482 was failing on the old snapshot for the 3-way split; the snapshot is updated in this change.",
     [{ tool: 'Bash', arg: m.cmd, ms: 2600, exit: 0, out: 'running 15 tests\n...............\ntest result: ok. 15 passed; 0 failed; finished in 2.31s', think: 'Running the invoice tests, including the new property test', todo: s.id === '7f3a9c21' ? ROUND_TODO(['done', 'done', 'done', 'done']) : null }]);
-  else if (!caps(s).denyMsg) { s.state = 'idle'; s.ago = 0; }
+  else if (!caps(s).denyMsg) { closeTurn(s); s.state = 'idle'; s.ago = 0; s.work = s.waitT0 = null; s.endAt = Date.now(); }
   else reply(s, "I won't run the tests. The change is in place but unverified; you can run `cargo test -p billing invoice::` yourself.");
   render();
 }

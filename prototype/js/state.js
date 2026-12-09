@@ -16,6 +16,13 @@ const live = s => s.state !== 'closed';
 const order = { approval: 0, running: 1, idle: 2, closed: 3 };
 const byRecency = (a, b) => (live(a) ? 0 : 1) - (live(b) ? 0 : 1) || a.ago - b.ago;
 const fmtAgo = m => m < 1 ? 'now' : m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h' : Math.floor(m / 1440) + 'd';
+// A turn's clock where room is short (sidebar lines): seconds only in the first minute, then whole minutes, so a
+// long turn changes once a minute and the text stays two or three characters until the first hour
+const fmtRun = sec => {
+  sec = Math.max(0, Math.floor(sec));
+  const m = Math.floor(sec / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  return sec < 60 ? sec + 's' : m < 60 ? m + 'm' : h < 24 ? h + 'h' + (m % 60 ? ` ${m % 60}m` : '') : d + 'd' + (h % 24 ? ` ${h % 24}h` : '');
+};
 const lastMsg = s => s.msgs[s.msgs.length - 1] || {};
 const ws = () => S.layout === 'workspace';
 const curProj = () => S.proj[S.profile];

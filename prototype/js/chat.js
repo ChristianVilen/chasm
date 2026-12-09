@@ -236,7 +236,7 @@ function filesHtml(s, ti, ms) {
   return `<div class="cf"><div class="cfh"><span>${by.size} changed file${by.size === 1 ? '' : 's'}</span>${cds(A, D)}<span class="sp"></span><button data-act="copydiff">Copy diff</button></div>${[...by].map(([p, f], k) => { const key = `file:${s.id}:${ti}:${k}`, j = p.lastIndexOf('/'); return `<div class="cfr" data-copen="${key}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span class="b">${esc(p.slice(j + 1))}</span><span class="p">${esc(p.slice(0, j + 1))}</span>${cds(f.a, f.d)}</div>${S.open[key] ? `<pre class="mono">${f.outs.map(o => dlines(o, p)).join('')}</pre>` : ''}`; }).join('')}</div>`;
 }
 // how long the current turn has been running, ticking with the clock
-const turnTime = s => `<span data-since="${s.t0 || Date.now()}">${fmtDur((Date.now() - (s.t0 || Date.now())) / 1000)}</span>`;
+const turnTime = s => `<span data-since="${s.t0 || Date.now()}" data-fmt="run">${fmtRun((Date.now() - (s.t0 || Date.now())) / 1000)}</span>`;
 const since = (t, pre = '') => `<span class="el" data-since="${t}" data-pre="${pre}">${pre}${fmtDur((Date.now() - t) / 1000)}</span>`;
 // the bottom of a running turn says what is happening now
 function liveHtml(s) {
