@@ -135,7 +135,16 @@ impl ChatView {
                             },
                         text_total,
                         ..
-                    }) => self.text_part(item, text, *text_total, *n, row.ends_turn, ix, &me, cx),
+                    }) => self.text_part(
+                        item,
+                        text,
+                        *text_total,
+                        *n,
+                        (row.ends_turn, row.worked),
+                        ix,
+                        &me,
+                        cx,
+                    ),
                     _ => div().into_any_element(),
                 }
             }
@@ -184,7 +193,16 @@ impl ChatView {
                 {
                     return frame(
                         &row,
-                        self.text_part(item, text, *text_total, 0, row.ends_turn, ix, &me, cx),
+                        self.text_part(
+                            item,
+                            text,
+                            *text_total,
+                            0,
+                            (row.ends_turn, row.worked),
+                            ix,
+                            &me,
+                            cx,
+                        ),
                     );
                 }
                 let members = || -> Vec<TimelineRow> {
@@ -285,7 +303,7 @@ impl ChatView {
             ),
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
-                self.text_part(item, text, row.text_total, 0, false, ix, &me, cx)
+                self.text_part(item, text, row.text_total, 0, (false, None), ix, &me, cx)
             }
             ItemBody::Reasoning { .. } => self.thoughts(key, &[row], ix, cx),
             ItemBody::ToolCall {
@@ -1437,9 +1455,11 @@ impl ChatView {
 
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
     /// caret, or the note on a reply cut off, under it, or, if the reply
-    /// `ends_turn`, its actions. Where the row carries only the start of
-    /// the reply, `total` bytes long whole, the last part is followed by a
-    /// button that reads the rest, and once read all of it is drawn.
+    /// ends its turn, its actions, with how long the turn `worked` if it
+    /// ran no tools and that is known. Where the row carries only the
+    /// start of the reply, `total` bytes long whole, the last part is
+    /// followed by a button that reads the rest, and once read all of it
+    /// is drawn.
     #[allow(clippy::too_many_arguments)]
     fn text_part(
         &mut self,
@@ -1447,7 +1467,7 @@ impl ChatView {
         text: &str,
         total: Option<u64>,
         n: usize,
-        ends_turn: bool,
+        (ends_turn, worked): (bool, Option<i64>),
         ix: usize,
         me: &WeakEntity<ChatView>,
         cx: &App,
@@ -1531,7 +1551,7 @@ impl ChatView {
             let ends_turn = ends_turn || (latest && item.turn.is_none());
             if ends_turn
                 && status == ItemStatus::Complete
-                && let Some(actions) = self.reply_actions(item, total, me)
+                && let Some(actions) = self.reply_actions(item, total, worked, me)
             {
                 // Every turn's reply keeps its actions' room, shown or
                 // not, and in a chat that doesn't take input, so no reply
@@ -1593,11 +1613,12 @@ impl ChatView {
     /// [`REPLY_ACTIONS_H`] high, scaled with the text: copy its Markdown
     /// source, fork the session from it in the main conversation where the
     /// agent can continue from there, and quote it in the draft; then when
-    /// it came.
+    /// it came, and how long its turn `worked`, if given.
     fn reply_actions(
         &self,
         item: &Item,
         total: Option<u64>,
+        worked: Option<i64>,
         me: &WeakEntity<ChatView>,
     ) -> Option<Div> {
         let ItemBody::AssistantText { text, resume_at } = &item.body else {
@@ -1670,7 +1691,15 @@ impl ChatView {
             .child(copy)
             .children(fork)
             .child(quote)
-            .child(action_time(item.at_ms));
+            .child(action_time(item.at_ms))
+            .children(worked.map(|ms| {
+                let worked = format!("Worked for {}", super::dock::duration(ms / 1000));
+                // The row's gap and this make the dot's space before it.
+                dotted(worked, style::faint())
+                    .flex_none()
+                    .ml(style::r(2.))
+                    .ty(style::ty::CAPTION)
+            }));
         Some(Hover::appearing(row, &shown))
     }
 
@@ -1998,6 +2027,8 @@ impl ChatView {
     ) -> AnyElement {
         let open = self.model.is_open(key);
         let dirs = self.dirs();
+        // A fold sums up the subagents it holds too.
+        let sentence = run_sentence(members);
         // Thoughts in the run show only when it opens.
         let members: Vec<&TimelineRow> = (members.iter().copied())
             .filter(|m| matches!(m.item.body, ItemBody::ToolCall { .. }))
@@ -2018,40 +2049,35 @@ impl ChatView {
             .filter(|(_, s)| **s == ToolState::Running)
             .map(|(m, _)| &m.item)
             .collect();
-        let counts = |row: Stateful<Div>| {
-            row.children((failed > 0).then(|| {
-                div()
-                    .flex_none()
-                    .text_color(style::fail())
-                    .child(format!("· {failed} failed"))
-            }))
-            .children((interrupted > 0).then(|| {
-                div()
-                    .flex_none()
-                    .text_color(style::wait())
-                    .child(format!("· {interrupted} interrupted"))
-            }))
+        let counts = |line: Div| {
+            line.children(
+                (failed > 0).then(|| dotted(format!("{failed} failed"), style::fail()).flex_none()),
+            )
+            .children(
+                (interrupted > 0).then(|| {
+                    dotted(format!("{interrupted} interrupted"), style::wait()).flex_none()
+                }),
+            )
         };
         let Some(first) = running.first() else {
-            let header = fold_header(open, cx.listener(toggle(key)));
+            let line = div().flex().items_center().min_w_0();
             // A finished turn says how long it worked, then what it ran;
             // one call names what it did, as a run's sentence would only
             // count it.
-            let header = match (worked, members) {
-                (Some(ms), _) => header
+            let line = match (worked, members) {
+                (Some(ms), _) => line
                     .child(
                         div()
                             .flex_none()
                             .child(format!("Worked for {}", super::dock::duration(ms / 1000))),
                     )
-                    .child(
-                        ellipsis(format!("· {}", lowercase_first(&run_sentence(members))))
-                            .text_color(style::faint()),
-                    ),
-                (None, [one]) => header.child(what_call_did(one, &dirs)),
-                (None, _) => header.child(ellipsis(run_sentence(members))),
+                    .child(dotted(ellipsis(lowercase_first(&sentence)), style::faint()).min_w_0()),
+                (None, [one]) => line.child(what_call_did(one, &dirs)),
+                (None, _) => line.child(ellipsis(sentence)),
             };
-            return counts(header).into_any_element();
+            return fold_header(open, cx.listener(toggle(key)))
+                .child(counts(line))
+                .into_any_element();
         };
         let done = count(ToolState::Done);
         let since_ms = running.iter().map(|i| i.at_ms).min().unwrap_or(first.at_ms);
@@ -2106,21 +2132,17 @@ impl ChatView {
             },
         );
         let spinner = ui::spinner(style::icon::I11, style::run());
-        let header = foldable(fold_row(spinner), cx.listener(toggle(key)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .child(what)
-                    .child(time),
-            )
-            .children((done > 0).then(|| {
-                div()
-                    .flex_none()
-                    .text_color(style::faint())
-                    .child(format!("· {done} done"))
-            }));
+        let header = foldable(fold_row(spinner), cx.listener(toggle(key))).child(counts(
+            div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .child(what)
+                .child(time)
+                .children(
+                    (done > 0).then(|| dotted(format!("{done} done"), style::faint()).flex_none()),
+                ),
+        ));
         // One line under the header: what the call printed last, or the
         // commands when several run.
         let lines: Vec<String> = match running.as_slice() {
@@ -2156,7 +2178,7 @@ impl ChatView {
         div()
             .flex()
             .flex_col()
-            .child(counts(header))
+            .child(header)
             .when(!open && !lines.is_empty(), |d| {
                 d.child(
                     div()
@@ -3447,7 +3469,10 @@ pub(super) enum Well {
 
 /// "Read 2 files, searched once and ran 3 commands".
 fn run_sentence(members: &[&TimelineRow]) -> String {
-    calls_sentence(members.iter().filter_map(|m| {
+    let agents = (members.iter())
+        .filter(|m| matches!(m.item.body, ItemBody::Subagent { .. }))
+        .count();
+    let calls = members.iter().filter_map(|m| {
         let ItemBody::ToolCall {
             tool,
             name,
@@ -3464,7 +3489,8 @@ fn run_sentence(members: &[&TimelineRow]) -> String {
                 .as_ref()
                 .is_some_and(|r| r.outcome != ToolOutcome::Success);
         Some((*tool, name.as_str(), input, failed))
-    }))
+    });
+    work_sentence(calls, agents)
 }
 
 /// An icon button among a reply's or a prompt's actions, its tooltip
@@ -3502,6 +3528,19 @@ fn action_time(at_ms: i64) -> Div {
         .child(super::heartbeats::clock(at_ms, crate::sidebar::now_ms()))
 }
 
+/// `piece` of a header after a `·`, both in `color`, the dot as far from
+/// what comes before it as from `piece`.
+fn dotted(piece: impl IntoElement, color: Rgba) -> Div {
+    div()
+        .ml(style::space::S4)
+        .flex()
+        .items_center()
+        .gap(style::space::S4)
+        .text_color(color)
+        .child(div().flex_none().child("·"))
+        .child(piece)
+}
+
 /// `text` with its first letter lower case, to follow other words.
 fn lowercase_first(text: &str) -> String {
     let mut chars = text.chars();
@@ -3515,6 +3554,14 @@ fn lowercase_first(text: &str) -> String {
 /// call its tool, its name, its input and whether it failed.
 pub(crate) fn calls_sentence<'a>(
     calls: impl IntoIterator<Item = (ToolKind, &'a str, &'a serde_json::Value, bool)>,
+) -> String {
+    work_sentence(calls, 0)
+}
+
+/// [`calls_sentence`], then how many subagents ran, if any.
+fn work_sentence<'a>(
+    calls: impl IntoIterator<Item = (ToolKind, &'a str, &'a serde_json::Value, bool)>,
+    agents: usize,
 ) -> String {
     struct Group {
         verb: &'static str,
@@ -3570,6 +3617,10 @@ pub(crate) fn calls_sentence<'a>(
                 format!("{} {n} {}{}", g.verb, g.noun, if n == 1 { "" } else { "s" })
             }
         })
+        .chain(
+            (agents > 0)
+                .then(|| format!("ran {agents} agent{}", if agents == 1 { "" } else { "s" })),
+        )
         .collect();
     let text = match parts.as_slice() {
         [] => String::new(),

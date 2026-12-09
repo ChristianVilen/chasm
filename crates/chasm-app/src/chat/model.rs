@@ -80,8 +80,8 @@ pub struct Row {
     /// The turn a run row folds the work of, once it is over: its header
     /// sums up its members even when there is only one.
     pub fold: Option<TurnId>,
-    /// How long a folded turn worked, when it is the latest and that is
-    /// known.
+    /// How long the latest turn worked, when known: on its fold, or, if
+    /// it ran no tools, on the reply that ends it.
     pub worked: Option<i64>,
     /// A reply that ends its turn, once the turn is over: it offers what
     /// can be done with it.
@@ -276,21 +276,36 @@ impl ChatModel {
             out.push((row(key, 0, h.finish()), Kind::User));
         }
         // The latest turn's fold says how long it worked, in place of the
-        // status row saying so.
+        // status row saying so; without one, the reply that ends it does.
         let folded = match tail.status {
             Some(Status::Ended {
                 turn,
                 outcome: Outcome::Completed,
                 ms: Some(ms),
-            }) => (out.iter_mut().rev())
-                .find(|(r, _)| r.depth == 0 && r.fold == Some(turn))
-                .map(|(r, _)| {
+            }) => {
+                // The latest turn's rows, after its prompt.
+                let start = out
+                    .iter()
+                    .rposition(|(_, k)| *k == Kind::User)
+                    .map_or(0, |at| at + 1);
+                let turn_rows = &mut out[start..];
+                let at = (turn_rows
+                    .iter()
+                    .rposition(|(r, _)| r.depth == 0 && r.fold == Some(turn)))
+                .or_else(|| {
+                    turn_rows
+                        .iter()
+                        .rposition(|(r, _)| r.depth == 0 && r.ends_turn)
+                });
+                at.map(|at| {
+                    let (r, _) = &mut turn_rows[at];
                     r.worked = Some(ms);
                     let mut h = DefaultHasher::new();
                     (r.ver, ms).hash(&mut h);
                     r.ver = h.finish();
                 })
-                .is_some(),
+                .is_some()
+            }
             _ => false,
         };
         if let Some(status) = tail.status.filter(|_| !folded) {
@@ -745,7 +760,7 @@ pub fn edit_path(row: &TimelineRow) -> &str {
 
 /// The finished turns of `view`, each with the reply that ends it (its
 /// last item, if that is text; notices don't count, as they stay out of
-/// the fold) and whether it ran a tool, so its work folds.
+/// the fold) and whether it ran a tool or a subagent, so its work folds.
 fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Option<ItemId>, bool)> {
     let mut turns: HashMap<TurnId, (&TimelineRow, bool)> = HashMap::new();
     for row in view.rows.values() {
@@ -755,7 +770,10 @@ fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Optio
         if is_blank(row) || is_plain_approval(row) {
             continue;
         }
-        let call = matches!(row.item.body, ItemBody::ToolCall { .. });
+        let call = matches!(
+            row.item.body,
+            ItemBody::ToolCall { .. } | ItemBody::Subagent { .. }
+        );
         let last = matches!(row.item.body, ItemBody::Notice { .. });
         let entry = turns.entry(turn).or_insert((row, false));
         if !last {
@@ -828,12 +846,13 @@ pub fn split(rows: Vec<Row>, mut split: impl FnMut(&ScopeId, &ItemId) -> Vec<u64
         first.hash(&mut h);
         row.gap.hash(&mut h);
         row.ver = h.finish();
-        let (depth, ends_turn) = (row.depth, row.ends_turn);
+        let (depth, ends_turn, worked) = (row.depth, row.ends_turn, row.worked);
         out.push(row);
         for (n, ver) in rest.iter().enumerate() {
             let mut part = self::row(RowKey::Part(scope.clone(), id.clone(), n + 1), depth, *ver);
             part.gap = Gap::None;
             part.ends_turn = ends_turn;
+            part.worked = worked;
             out.push(part);
         }
     }
@@ -1893,6 +1912,32 @@ mod tests {
         assert_eq!(failed.len(), 4);
         assert_eq!(failed[1].worked, None);
         assert_eq!(failed[3].key, RowKey::Status);
+    }
+
+    /// A turn that ran no tools has no fold: the reply that ends it says
+    /// how long it worked, in place of the status row.
+    #[test]
+    fn a_turn_without_tools_says_how_long_it_worked_on_its_reply() {
+        let feed = Feed::new(vec![in_turn(1, prompt(0)), in_turn(1, text(1))], 2, None);
+        let mut model = ChatModel::default();
+        let tail = Tail {
+            prompts: Vec::new(),
+            status: Some(Status::Ended {
+                turn: turn(1),
+                outcome: Outcome::Completed,
+                ms: Some(4000),
+            }),
+        };
+        let rows = feed.project_with(&mut model, &tail);
+        assert_eq!(
+            keys(&rows),
+            [
+                RowKey::Item(ScopeId::Main {}, ItemId::user("i0")),
+                RowKey::Item(ScopeId::Main {}, ItemId::user("i1")),
+            ]
+        );
+        assert!(rows[1].ends_turn);
+        assert_eq!(rows[1].worked, Some(4000));
     }
 
     /// An item of turn `n`.
