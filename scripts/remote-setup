@@ -26,6 +26,8 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 CHECKLE_VERSION=0.1.2
 MBX_VERSION=2.0.1
+NEXTEST_VERSION=0.9.59
+MACHETE_VERSION=0.10.1
 # The workmux chasm-worktree's parity tests compare chasm with.
 WORKMUX_VERSION=0.1.286
 MBX_RELEASES=https://github.com/jdx/mr-boxington/releases/download
@@ -66,10 +68,10 @@ cargo=(cargo "+$toolchain")
 installed() { "${cargo[@]}" install --list | grep -q "^$1 v$2:"; }
 installed checkle "$CHECKLE_VERSION" ||
   "${cargo[@]}" install --locked checkle --version "$CHECKLE_VERSION"
-for tool in cargo-nextest cargo-machete; do
-  "${cargo[@]}" install --list | grep -q "^$tool v" ||
-    "${cargo[@]}" install --locked "$tool"
-done
+installed cargo-nextest "$NEXTEST_VERSION" ||
+  "${cargo[@]}" install --locked cargo-nextest --version "$NEXTEST_VERSION"
+installed cargo-machete "$MACHETE_VERSION" ||
+  "${cargo[@]}" install --locked cargo-machete --version "$MACHETE_VERSION"
 mkdir -p "$bin"
 [[ $("$bin/workmux" --version 2>/dev/null) == "workmux $WORKMUX_VERSION" ]] ||
   "${cargo[@]}" install --locked --root "$state" workmux --version "$WORKMUX_VERSION"
