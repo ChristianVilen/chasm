@@ -103,7 +103,7 @@ function npOpen(p, bg) {
   if (L.harness === 'term') { $('lQ').value = ''; return launch(bg); }
   L.stage = 2; $('lQ').value = ''; renderLauncher(); $('lQ').focus();
 }
-// ↵ makes the project and opens a terminal in it; ⌘↵ goes on to the agent's form instead
+// ↵ makes the project and opens a terminal in it; ⌘↵ opens a blank agent session in it instead
 function npPick(i, bg, agent) {
   const it = L.items[i];
   if (it.np === 'bad' || NP.busy) return;
@@ -117,8 +117,9 @@ function npPick(i, bg, agent) {
     const p = npRegister(it.path, k);
     toast(it.np === 'create' ? `Created ${it.path}` : `Set up git in ${it.path}`, it.np === 'create' ? 'git init and an empty first commit' : 'git init and an empty first commit · its files stay untracked');
     if (p.profile !== S.profile) setProfile(p.profile);
-    if (!agent) L.harness = 'term'; else if (L.harness === 'term') L.harness = 'claude';
-    npOpen(p, bg);
+    // ⌘↵: a blank session in the new project, its first message typed in the composer
+    if (agent) { $('launch').classList.remove('on'); return newAdhoc(WORKTREES.find(w => w.project === p.id && w.main).id); }
+    L.harness = 'term'; npOpen(p, bg);
   }, 700);
 }
 // Set up git… from a folder project's menu or its Changes panel: the same as the launcher's row, in place
