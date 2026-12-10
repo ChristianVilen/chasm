@@ -76,6 +76,9 @@ pub enum SidebarEvent {
     ToggleFold(ProjectId),
     /// A project's heading: goes to the project.
     SelectProject(ProjectId),
+    /// A double click on a project's heading: flips the fold it had
+    /// before the click that went to the project.
+    FlipProject(ProjectId),
     /// A project dragged over where it would land, or over nowhere it can.
     DragOver(Option<folds::DropAt>),
     /// A project let go on another's rows: it lands where the drag was

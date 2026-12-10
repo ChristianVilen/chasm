@@ -289,14 +289,21 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-        .on_click(move |_: &ClickEvent, window, cx| {
-            on_select(SidebarEvent::SelectProject(select.clone()), window, cx)
+        // A click goes to the project; a double click folds or unfolds it,
+        // the project having been gone to by its first click.
+        .on_click(move |event: &ClickEvent, window, cx| {
+            let event = if event.click_count() >= 2 {
+                SidebarEvent::FlipProject(select.clone())
+            } else {
+                SidebarEvent::SelectProject(select.clone())
+            };
+            on_select(event, window, cx)
         })
         .on_drag(drag, |drag, _, _, cx| {
             cx.new(|_| DragChip(drag.name.clone()))
         })
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
-        // The chevron alone folds it.
+        // The chevron folds it with a single click.
         .child(
             tic(icon(chevron, style::icon::I10).text_color(style::faint()))
                 .id(SharedString::from(format!("fold-{}", project.group.id.0)))

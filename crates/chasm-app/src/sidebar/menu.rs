@@ -875,7 +875,8 @@ pub fn project_menu(
 }
 
 /// Adds to a project's menu what acts on its place in the sidebar: a move
-/// up or down before the close, and after it the removal, which a project with live work (`empty` not) doesn't offer.
+/// up or down before the close. A project with no live work (`empty`) has
+/// nothing to stop, so its close takes it out of the sidebar.
 pub fn with_listing(
     mut items: Vec<MenuItem<Pick>>,
     id: &ProjectId,
@@ -898,15 +899,14 @@ pub fn with_listing(
             separator(),
         ],
     );
-    let remove = Pick::RemoveFromSidebar(id.clone());
-    items.push(match empty {
-        true => item("Remove from sidebar", None, Some(remove)),
-        false => disabled(
-            "Remove from sidebar",
-            Some("close the project first".into()),
-            remove,
-        ),
-    });
+    // With nothing live to close, closing is only the removal.
+    if empty && let Some(close) = items.last_mut() {
+        *close = item(
+            "Close project",
+            None,
+            Some(Pick::RemoveFromSidebar(id.clone())),
+        );
+    }
     items
 }
 

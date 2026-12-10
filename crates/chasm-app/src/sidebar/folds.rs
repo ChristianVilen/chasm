@@ -192,6 +192,19 @@ impl Folds {
         true
     }
 
+    pub fn is_folded(&self, project: &ProjectId) -> bool {
+        self.folded.contains(project)
+    }
+
+    /// Folds `project`, or unfolds it.
+    pub fn set_folded(&mut self, project: &ProjectId, folded: bool) {
+        if folded {
+            self.folded.insert(project.clone());
+        } else {
+            self.folded.remove(project);
+        }
+    }
+
     /// Unfolds `project`; whether it was folded.
     pub fn unfold(&mut self, project: &ProjectId) -> bool {
         self.folded.remove(project)

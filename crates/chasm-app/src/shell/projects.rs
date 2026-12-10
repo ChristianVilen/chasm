@@ -84,8 +84,22 @@ impl Shell {
     /// A click on `project`'s heading goes back to where the user was in
     /// it, as the project switcher does.
     pub(super) fn project_clicked(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        self.clicked = Some((project.clone(), self.folds.is_folded(&project)));
         self.close_history(cx);
         self.switch_project(project, cx);
+    }
+
+    /// A double click on `project`'s heading folds it, or unfolds it, as
+    /// it was before the click that went to it.
+    pub(super) fn project_flipped(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        let before = match self.clicked.take() {
+            Some((clicked, folded)) if clicked == project => folded,
+            _ => self.folds.is_folded(&project),
+        };
+        self.folds.set_folded(&project, !before);
+        self.ui_dirty = true;
+        self.save_ui_state(cx);
+        cx.notify();
     }
 
     /// Asks chasmd for the latest past sessions of the project whose

@@ -410,6 +410,9 @@ pub struct Shell {
     /// waiting on the user: the sidebar stops listing each once it has
     /// none.
     leaving: Vec<ProjectId>,
+    /// The project whose heading was clicked last, and whether it was
+    /// folded before that click, which unfolds it.
+    clicked: Option<(ProjectId, bool)>,
     /// Folds or a visit changed since last stored.
     ui_dirty: bool,
     /// A size changed since last stored.
@@ -699,6 +702,7 @@ impl Shell {
             recent: None,
             project_drop: None,
             leaving: Vec::new(),
+            clicked: None,
             ui_dirty: false,
             display_dirty: false,
             display_seen: None,
@@ -1597,6 +1601,7 @@ impl Shell {
             // It needs the window, so it is taken where it arrives.
             SidebarEvent::OpenProject
             | SidebarEvent::SelectProject(_)
+            | SidebarEvent::FlipProject(_)
             | SidebarEvent::Search
             | SidebarEvent::History
             | SidebarEvent::OpenChanges(..)

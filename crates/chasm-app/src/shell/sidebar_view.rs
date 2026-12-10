@@ -593,6 +593,7 @@ impl Render for SidebarView {
             let _ = this.update(cx, |this, cx| match event {
                 sidebar::SidebarEvent::OpenProject => this.open_project(window, cx),
                 sidebar::SidebarEvent::SelectProject(project) => this.project_clicked(project, cx),
+                sidebar::SidebarEvent::FlipProject(project) => this.project_flipped(project, cx),
                 // Run as ⌘K is, so the same states hold it back.
                 sidebar::SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
                 sidebar::SidebarEvent::History => this.open_history(window, cx),
