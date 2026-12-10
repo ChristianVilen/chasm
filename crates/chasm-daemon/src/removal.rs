@@ -39,9 +39,8 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{SessionId, TerminalId, TurnState};
 use chasm_protocol::{
-    Action, Hold, MergeEvidence, PrHead, PrState, ProjectId, RemovalPolicy, UnpushedCommit,
-    WorktreeAgent, WorktreeAgentState, WorktreeInspection, WorktreeProcess, WorktreeTerminal,
-    WorktreeUpstream,
+    Action, Hold, MergeEvidence, PrHead, PrState, ProjectId, UnpushedCommit, WorktreeAgent,
+    WorktreeAgentState, WorktreeInspection, WorktreeProcess, WorktreeTerminal, WorktreeUpstream,
 };
 use chasm_run::session_dir::{self, CHILD, ChildInfo};
 use chasm_run::{procs, run_dir, sample};
@@ -896,11 +895,12 @@ fn busy(state: WorktreeAgentState) -> bool {
 pub(crate) fn changes_before_stop(
     shown: &RemoveToken,
     now: &WorktreeInspection,
-    policy: RemovalPolicy,
+    policy: crate::worktree::Policy,
 ) -> Result<Vec<String>, String> {
+    use crate::worktree::Policy;
     let allow_processes = matches!(
         policy,
-        RemovalPolicy::Manual {
+        Policy::Manual {
             allow_processes: true
         }
     );
@@ -920,7 +920,7 @@ pub(crate) fn changes_before_stop(
     };
     let now_token = RemoveToken::decode(now_token)?;
     let mut changes = Vec::new();
-    if policy == (RemovalPolicy::Cleanup {}) {
+    if policy == (Policy::Cleanup {}) {
         changes.extend(now.holds.iter().filter(|h| h.is_hard()).map(Hold::label));
     }
     let at_work = now_token

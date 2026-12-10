@@ -163,7 +163,43 @@ struct Request {
     token: Option<RemoveToken>,
     /// What a removal may remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    policy: Option<RemovalPolicy>,
+    policy: Option<Policy>,
+}
+
+/// What a removal may remove: a client's [`RemovalPolicy`], or chasmd's own
+/// removal on merge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Policy {
+    Manual {
+        allow_processes: bool,
+    },
+    Cleanup {},
+    /// When the pull request of the merge-removal intent `intent` merged:
+    /// any hold refuses it, as do an open terminal and an app showing the
+    /// worktree ([`crate::merge_removal::admit`]).
+    OnMerge {
+        intent: i64,
+    },
+}
+
+impl Policy {
+    /// Why a removal by this policy happens, as its snapshot records it.
+    fn reason(self) -> &'static str {
+        match self {
+            Policy::Manual { .. } => "manual",
+            Policy::Cleanup {} => "cleanup",
+            Policy::OnMerge { .. } => "merged",
+        }
+    }
+}
+
+impl From<RemovalPolicy> for Policy {
+    fn from(policy: RemovalPolicy) -> Self {
+        match policy {
+            RemovalPolicy::Manual { allow_processes } => Policy::Manual { allow_processes },
+            RemovalPolicy::Cleanup {} => Policy::Cleanup {},
+        }
+    }
 }
 
 /// An operation as a run of it sees it.
@@ -348,25 +384,20 @@ fn publish(shared: &Shared, id: ActionId, row: Option<WorktreeOpRow>) {
 /// pull request is looked up on a thread of its own.
 pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
     let conn = &Reply::Conn(conn.clone());
-    // Only chasmd removes a worktree on merge.
-    if let Action::RemoveWorktree {
-        policy: RemovalPolicy::OnMerge { .. },
-        ..
-    } = action
-    {
-        return ack(
-            shared,
-            conn,
-            action_id,
-            internal("only chasmd removes worktrees on merge"),
-        );
-    }
     if let Action::CreateWorktree { pr: Some(_), .. } = action {
         let (thread_shared, thread_conn, thread_action) =
             (shared.clone(), conn.clone(), action.clone());
         let spawned = thread::Builder::new()
             .name("chasmd-worktree-pr".into())
-            .spawn(move || act_now(&thread_shared, &thread_conn, action_id, &thread_action));
+            .spawn(move || {
+                act_now(
+                    &thread_shared,
+                    &thread_conn,
+                    action_id,
+                    &thread_action,
+                    None,
+                )
+            });
         if let Err(e) = spawned {
             ack(
                 shared,
@@ -377,21 +408,38 @@ pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
         }
         return;
     }
-    act_now(shared, conn, action_id, action)
+    act_now(shared, conn, action_id, action, None)
 }
 
-/// Runs `action` for chasmd itself: its result comes on the receiver.
-pub(crate) fn act_internal(
+/// Runs `action`, a [`Action::RemoveWorktree`], as chasmd's own removal on
+/// merge of the merge-removal intent `intent`: its result comes on the
+/// receiver.
+pub(crate) fn remove_on_merge(
     shared: &Arc<Shared>,
     action_id: ActionId,
     action: &Action,
+    intent: i64,
 ) -> mpsc::Receiver<ActResult> {
     let (tx, rx) = mpsc::channel();
-    act_now(shared, &Reply::Internal(tx), action_id, action);
+    act_now(
+        shared,
+        &Reply::Internal(tx),
+        action_id,
+        action,
+        Some(intent),
+    );
     rx
 }
 
-fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Action) {
+/// Runs `action`; a removal with `on_merge` is chasmd's own removal on merge
+/// of that merge-removal intent.
+fn act_now(
+    shared: &Arc<Shared>,
+    conn: &Reply,
+    action_id: ActionId,
+    action: &Action,
+    on_merge: Option<i64>,
+) {
     let hash = command::hash(action);
     let mut running = shared.worktree_ops.runs.lock().unwrap();
     match join(&mut running, conn, action_id, &hash) {
@@ -427,7 +475,7 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
         _ => {
             // Planning runs git, so it runs without the map locked.
             drop(running);
-            let planned = plan(shared, action_id, &hash, action);
+            let planned = plan(shared, action_id, &hash, action, on_merge);
             running = shared.worktree_ops.runs.lock().unwrap();
             // The same action, sent again meanwhile, may have started.
             match join(&mut running, conn, action_id, &hash) {
@@ -704,6 +752,7 @@ fn plan(
     action_id: ActionId,
     hash: &[u8],
     action: &Action,
+    on_merge: Option<i64>,
 ) -> Result<Planned, ActResult> {
     let (project_id, kind) = match action {
         Action::CreateWorktree { project, .. } => (project, WorktreeOpKind::Create),
@@ -844,11 +893,12 @@ fn plan(
             let mut plan =
                 remove::plan(&tools, &project, Path::new(&worktree.path), *delete_branch)
                     .map_err(fail)?;
+            let policy = match on_merge {
+                Some(intent) => Policy::OnMerge { intent },
+                None => Policy::from(*policy),
+            };
             // No one looks at it again before it goes.
-            plan.complete_scan = matches!(
-                policy,
-                RemovalPolicy::Cleanup {} | RemovalPolicy::OnMerge { .. }
-            );
+            plan.complete_scan = matches!(policy, Policy::Cleanup {} | Policy::OnMerge { .. });
             if plan.path != token.git.path {
                 return Err(fail(format!(
                     "the token is of {}, not {}",
@@ -857,7 +907,7 @@ fn plan(
                 )));
             }
             request.token = Some(token);
-            request.policy = Some(*policy);
+            request.policy = Some(policy);
             Plan::Remove(Box::new(plan))
         }
         _ => unreachable!(),
@@ -1227,8 +1277,8 @@ fn resume(
     let mut op = stored.op;
     // A user retrying a removal on merge asks for it: it is checked as
     // cleanup's.
-    if let Some(RemovalPolicy::OnMerge { .. }) = op.request.policy {
-        op.request.policy = Some(RemovalPolicy::Cleanup {});
+    if let Some(Policy::OnMerge { .. }) = op.request.policy {
+        op.request.policy = Some(Policy::Cleanup {});
     }
     op.action = action_id;
     op.hash = hash.to_vec();
@@ -1670,7 +1720,7 @@ fn steps(
                     };
                 }
             };
-            let policy = op.request.policy.unwrap_or(RemovalPolicy::Manual {
+            let policy = op.request.policy.unwrap_or(Policy::Manual {
                 allow_processes: false,
             });
             // Decided by what this attempt accepted, not stored with the op.
@@ -1684,7 +1734,7 @@ fn steps(
                     .map(|pr| pr.url.clone()),
             };
             plan.protected = protected(shared, tools, &op.project, &plan.main_root);
-            if let RemovalPolicy::OnMerge { intent } = policy {
+            if let Policy::OnMerge { intent } = policy {
                 match crate::merge_removal::admit(shared, intent, op.action, &plan.path, &now) {
                     // Recorded as the pull request that merged, whatever its
                     // branch's lookup answers now.
@@ -1731,7 +1781,7 @@ fn steps(
             // left and came back is a change.
             let mut git = token.git.clone();
             if policy
-                != (RemovalPolicy::Manual {
+                != (Policy::Manual {
                     allow_processes: true,
                 })
             {
@@ -1953,7 +2003,7 @@ fn store(
     let (result, row, released) = match result {
         // chasmd's own removal on merge that failed before changing anything
         // leaves nothing to retry: merge removal records why.
-        Err((0, failure)) if matches!(op.request.policy, Some(RemovalPolicy::OnMerge { .. })) => {
+        Err((0, failure)) if matches!(op.request.policy, Some(Policy::OnMerge { .. })) => {
             tx.execute(
                 "DELETE FROM worktree_ops WHERE op_id = ?1",
                 [op.id.to_string()],

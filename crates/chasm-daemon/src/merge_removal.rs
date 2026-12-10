@@ -6,7 +6,7 @@
 //! pull request's URL. Seeing that pull request merged makes it wait a
 //! grace period, then a thread checks it: held, it is checked again later,
 //! and after a day it gives up; clear, chasmd removes it with
-//! [`RemovalPolicy::OnMerge`], which checks it all again under the
+//! [`Policy::OnMerge`](crate::worktree::Policy::OnMerge), which checks it all again under the
 //! removal's fence. A pull request for a branch arms once: a worktree
 //! restored after its removal stays.
 
@@ -725,7 +725,7 @@ fn shown(shared: &Shared, path: &str, now: &WorktreeInspection) -> Option<String
     None
 }
 
-/// The checks [`RemovalPolicy::OnMerge`] makes under the removal's fence,
+/// The checks [`Policy::OnMerge`](crate::worktree::Policy::OnMerge) makes under the removal's fence,
 /// for intent `id` its operation `op` runs: its pull request's URL, or
 /// what refuses it now.
 pub(crate) fn admit(
@@ -795,9 +795,9 @@ fn remove(shared: &Arc<Shared>, intent: &Intent, inspection: WorktreeInspection)
         token,
         // Deleted only if its commits are in the merged pull request.
         delete_branch: true,
-        policy: RemovalPolicy::OnMerge { intent: intent.id },
+        policy: RemovalPolicy::Cleanup {},
     };
-    match crate::worktree::act_internal(shared, op, &action).recv() {
+    match crate::worktree::remove_on_merge(shared, op, &action, intent.id).recv() {
         Ok(ActResult::Done {
             created: Some(Created::Removed { snapshot, .. }),
             ..

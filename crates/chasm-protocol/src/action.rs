@@ -41,21 +41,6 @@ pub enum RemovalPolicy {
     Manual { allow_processes: bool },
     /// Cleanup of many: a hard [`Hold`](crate::Hold) refuses it.
     Cleanup {},
-    /// chasmd's own, when the pull request of the merge-removal intent
-    /// `intent` merged: any hold refuses it, as do an open terminal and an
-    /// app showing the worktree. Refused from clients.
-    OnMerge { intent: i64 },
-}
-
-impl RemovalPolicy {
-    /// Why a removal by this policy happens, as its snapshot records it.
-    pub fn reason(self) -> &'static str {
-        match self {
-            RemovalPolicy::Manual { .. } => "manual",
-            RemovalPolicy::Cleanup {} => "cleanup",
-            RemovalPolicy::OnMerge { .. } => "merged",
-        }
-    }
 }
 
 /// A command. Each names its exact target, and chasmd checks its
