@@ -88,12 +88,13 @@ pub fn kickstart_launch_agent(_paths: &ChannelPaths) -> io::Result<bool> {
 #[cfg(target_os = "macos")]
 pub fn kickstart_launch_agent(paths: &ChannelPaths) -> io::Result<bool> {
     let target = format!("gui/{}/{}", paths.uid(), launch_agent_label(paths));
-    let status = Command::new("/bin/launchctl")
-        .args(["kickstart", &target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
+    let status = crate::spawn::status(
+        Command::new("/bin/launchctl")
+            .args(["kickstart", &target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )?;
     Ok(status.success())
 }
 
@@ -141,8 +142,7 @@ pub fn spawn_chasmd(paths: &ChannelPaths) -> io::Result<Child> {
             Ok(())
         });
     }
-    command
-        .spawn()
+    crate::spawn::spawn(&mut command)
         .map_err(|e| io::Error::new(e.kind(), format!("cannot start {}: {e}", chasmd.display())))
 }
 

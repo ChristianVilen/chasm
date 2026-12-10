@@ -22,6 +22,7 @@ static LOCK: Mutex<()> = Mutex::new(());
 
 /// [`Command::spawn`], with no other child of this process starting
 /// meanwhile.
+#[allow(clippy::disallowed_methods)]
 pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
     // A panic while it was held leaves nothing half done.
     let _only = LOCK.lock().unwrap_or_else(|e| e.into_inner());
