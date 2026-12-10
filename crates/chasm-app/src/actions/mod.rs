@@ -344,6 +344,14 @@ impl Actions {
         self.imports.contains_key(&session)
     }
 
+    /// Makes the session's draft wait on an import that never ends.
+    #[cfg(test)]
+    pub fn hold_import(&mut self, session: SessionId) {
+        let imports = self.imports.entry(session).or_default();
+        imports.slots.insert(imports.next, None);
+        imports.next += 1;
+    }
+
     /// Whether chasmd has the session's draft as the composer shows it,
     /// with what pastes or drops into it are still reading.
     pub fn readiness(&self, session: SessionId) -> Readiness {

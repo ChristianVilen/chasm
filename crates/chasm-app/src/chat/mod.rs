@@ -3260,6 +3260,18 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn enter_waits_for_what_is_being_attached(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        cx.update(|_, cx| {
+            Actions::global(cx).update(cx, |a, _| a.hold_import(session(1)));
+        });
+        cx.simulate_input("/btw why is it so?");
+        cx.simulate_keystrokes("enter");
+        // Asked, it would have left the composer.
+        assert_eq!(text(&chat, cx), "/btw why is it so?");
+    }
+
+    #[gpui::test]
     fn without_a_match_the_keys_do_what_they_did(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());
         cx.simulate_input("/zz");

@@ -1367,7 +1367,9 @@ impl ChatView {
             return;
         }
         let turn = Turn::of(self.live_snapshot(cx).as_deref());
-        if turn.unsupported {
+        // Nothing goes, a side question included, without what is still
+        // being attached to it.
+        if turn.unsupported || self.actions.read(cx).importing(self.session) {
             return;
         }
         self.adopt_recalled(cx);
