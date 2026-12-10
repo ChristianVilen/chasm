@@ -34,6 +34,7 @@ use std::fs::{File, OpenOptions};
 use std::io::BufReader;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -65,6 +66,12 @@ const UI_LOCK_WAIT: Duration = Duration::from_millis(500);
 const DRAFT_PREVIEW: usize = 80;
 /// How long a connection may take to say `Hello`.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// How many client connections chasmd serves at once. Each holds three file
+/// descriptors, and macOS starts a process with 256.
+const MAX_CONNS: usize = 64;
+/// The first and the longest wait after a failed `accept`.
+const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
+const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 
 /// Characters of a failure message an attention reason carries.
 const REASON_MESSAGE: usize = 200;
@@ -600,18 +607,70 @@ impl Inboxes {
 
 /// Serves `listener` in the background. `shutdown` is sent when a client
 /// stops chasmd.
-pub fn serve(shared: &Arc<Shared>, listener: UnixListener, shutdown: Sender<()>) {
+pub fn serve(
+    shared: &Arc<Shared>,
+    listener: UnixListener,
+    shutdown: Sender<()>,
+) -> std::io::Result<()> {
     let shared = Arc::downgrade(shared);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let Some(shared) = shared.upgrade() else {
-                return;
-            };
-            let shutdown = shutdown.clone();
-            thread::spawn(move || serve_conn(&shared, stream, &shutdown));
+    thread::Builder::new()
+        .name("chasmd-accept".into())
+        .spawn(move || accept(&listener, &shared, &shutdown))?;
+    Ok(())
+}
+
+/// Accepts connections until chasmd drops `shared`, serving each on its own
+/// thread while fewer than [`MAX_CONNS`] are open. A connection past the
+/// bound is closed unanswered. Accept errors, such as running out of file
+/// descriptors, back off up to [`ACCEPT_BACKOFF_MAX`] instead of spinning.
+fn accept(listener: &UnixListener, shared: &Weak<Shared>, shutdown: &Sender<()>) {
+    let open = Arc::new(AtomicUsize::new(0));
+    let mut backoff = Duration::ZERO;
+    let mut refused_logged = false;
+    for stream in listener.incoming() {
+        let stream = match stream {
+            Ok(stream) => {
+                backoff = Duration::ZERO;
+                stream
+            }
+            Err(e) => {
+                backoff = (backoff * 2).clamp(ACCEPT_BACKOFF_MIN, ACCEPT_BACKOFF_MAX);
+                eprintln!("chasmd: accept failed, retrying in {backoff:?}: {e}");
+                thread::sleep(backoff);
+                continue;
+            }
+        };
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        if open.fetch_add(1, Ordering::AcqRel) >= MAX_CONNS {
+            open.fetch_sub(1, Ordering::AcqRel);
+            if !refused_logged {
+                eprintln!("chasmd: {MAX_CONNS} connections open; closing new ones");
+            }
+            refused_logged = true;
+            continue;
         }
-    });
+        refused_logged = false;
+        let slot = Arc::new(ConnSlot(open.clone()));
+        let shutdown = shutdown.clone();
+        let spawned = thread::Builder::new()
+            .name("chasmd-conn".into())
+            .spawn(move || serve_conn(&shared, stream, slot, &shutdown));
+        if let Err(e) = spawned {
+            eprintln!("chasmd: cannot serve a connection: {e}");
+        }
+    }
+}
+
+/// One of [`accept`]'s open connections, given back once its reader and
+/// its writer have both ended.
+struct ConnSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// A connection's queue bounds; `CHASM_SUB_BYTES` sets another
@@ -639,13 +698,22 @@ enum Route {
     Gone,
 }
 
-fn serve_conn(shared: &Arc<Shared>, stream: UnixStream, shutdown: &Sender<()>) {
-    let (Ok(read), Ok(write)) = (stream.try_clone(), stream.try_clone()) else {
+fn serve_conn(shared: &Arc<Shared>, read: UnixStream, slot: Arc<ConnSlot>, shutdown: &Sender<()>) {
+    let Ok(write) = read.try_clone() else {
         return;
     };
     let conn = Arc::new(Conn::new(write, limits()));
     let writer = conn.clone();
-    thread::spawn(move || writer.run_writer());
+    let spawned = thread::Builder::new()
+        .name("chasmd-writer".into())
+        .spawn(move || {
+            let _slot = slot;
+            writer.run_writer();
+        });
+    if let Err(e) = spawned {
+        eprintln!("chasmd: cannot start a connection's writer: {e}");
+        return;
+    }
     let _ = read.set_read_timeout(Some(HELLO_TIMEOUT));
     let mut reader = BufReader::new(read);
     let (ui_lock, build_seq) = match hello(shared, &conn, &mut reader) {

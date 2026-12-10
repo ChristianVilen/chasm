@@ -459,8 +459,7 @@ impl Daemon {
     /// sends on `shutdown`.
     pub fn serve(&self, shutdown: Sender<()>) -> io::Result<()> {
         let listener = self.socket.listener.try_clone()?;
-        publish::serve(&self.shared, listener, shutdown);
-        Ok(())
+        publish::serve(&self.shared, listener, shutdown)
     }
 
     /// Ends the runs and sends on `shutdown` once no app has been
