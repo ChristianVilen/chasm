@@ -783,6 +783,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// Whether History or the changes panel maximised takes the main
+    /// area, so no pane of the tabs, or shown by itself, is drawn. The
+    /// popup still shows over either.
+    pub(super) fn panes_covered(&self) -> bool {
+        self.history.is_some() || self.changes_maximised()
+    }
+
     /// The changes panel covers the tabs.
     pub(super) fn changes_maximised(&self) -> bool {
         self.shown_changes().is_some() && self.changes.as_ref().is_some_and(|c| c.max)
@@ -1102,7 +1109,55 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    use gpui::TestAppContext;
+
     use super::*;
+
+    /// What the changes panel maximised covers isn't in view, for
+    /// notifications and marks as on screen; the popup over it is.
+    #[gpui::test]
+    fn the_changes_panel_maximised_hides_the_panes_but_not_the_popup(cx: &mut TestAppContext) {
+        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        let id = |n: u8| -> chasm_protocol::TerminalId { format!("{n:026}").parse().unwrap() };
+        shell.update(cx, |shell, cx| {
+            shell.window_active = true;
+            shell.window_visible = true;
+            shell.loose = Some(Selection::Terminal(id(1)));
+            assert_eq!(shell.visible_leaves(), [Selection::Terminal(id(1))]);
+
+            let view = cx.new(|cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+            let _events = cx.observe(&view, |_, _, _| {});
+            shell.changes = Some(Changes {
+                view,
+                open: true,
+                max: false,
+                _events,
+            });
+            // Beside the tabs, it covers nothing.
+            assert_eq!(shell.visible_leaves(), [Selection::Terminal(id(1))]);
+            shell.changes.as_mut().unwrap().max = true;
+            assert!(shell.panes_covered());
+            assert_eq!(shell.visible_leaves(), []);
+
+            shell.popup = Some(super::super::Popup {
+                worktree: WorktreeRef {
+                    project: chasm_protocol::ProjectId("p".into()),
+                    path: "/w".into(),
+                },
+                restore: None,
+                over: None,
+                shown: Some((id(2), chasm_model::RunSeq(1))),
+                focus: cx.focus_handle(),
+                focus_pane: false,
+                after: None,
+                command: None,
+            });
+            assert_eq!(shell.visible_leaves(), [Selection::Terminal(id(2))]);
+            // Left as it was found, so nothing draws a terminal it lacks.
+            shell.popup = None;
+            shell.changes = None;
+        });
+    }
 
     /// A numbered sidebar line is selected over History as a click on it
     /// or stepping to it would, closing History; what acts on the tabs

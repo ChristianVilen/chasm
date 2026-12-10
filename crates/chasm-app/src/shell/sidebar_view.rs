@@ -645,7 +645,10 @@ pub(super) mod tests {
         RENDERS.with(Cell::get)
     }
 
-    fn mount(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    /// A shell in a window of its own, with no chasmd.
+    pub(in crate::shell) fn mount(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Shell>, &mut VisualTestContext) {
         cx.update(|cx| {
             chasm_editor::init(cx);
             crate::chat::composer::init(cx);

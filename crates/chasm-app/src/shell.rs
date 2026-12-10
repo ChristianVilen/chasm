@@ -877,16 +877,15 @@ impl Shell {
 
     /// The agents and terminals the user can see now: the leaves of the
     /// tab on screen, a read-only split pane's too, or what shows by
-    /// itself; none under a sheet or the chooser, only the popup's
-    /// terminal under the popup, and none while the window isn't key or is
-    /// off screen.
+    /// itself; none under a sheet or the chooser, History or the changes
+    /// panel maximised, only the popup's terminal under the popup, and
+    /// none while the window isn't key or is off screen.
     pub(crate) fn visible_leaves(&self) -> Vec<Selection> {
-        let covered = self.hides_tabs();
-        // History covers the tabs, and a popup shows over it.
+        // The popup shows over History and the changes panel.
         let overlay = match &self.popup {
-            _ if covered => Overlay::Sheet,
+            _ if self.hides_tabs() => Overlay::Sheet,
             Some(popup) => Overlay::Popup(popup.shown.map(|(id, _)| id)),
-            None if self.history.is_some() => Overlay::Sheet,
+            None if self.panes_covered() => Overlay::Sheet,
             None => Overlay::None,
         };
         workspace::visible_leaves(
@@ -902,8 +901,7 @@ impl Shell {
     fn park_hidden(&mut self, cx: &mut Context<Self>) {
         let mut drawn = Vec::new();
         if self.window_visible {
-            // History covers the tabs' terminals.
-            if self.history.is_none() {
+            if !self.panes_covered() {
                 drawn = self.visible_terminals();
             }
             drawn.extend(self.popup.as_ref().and_then(|p| p.shown).map(|(id, _)| id));

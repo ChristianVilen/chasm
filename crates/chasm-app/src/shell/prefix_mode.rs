@@ -18,8 +18,7 @@ impl Shell {
 
     /// Where the armed prefix's keys act, for its card.
     pub(super) fn prefix_here(&self, cx: &App) -> prefix::Here {
-        // History, or the changes panel maximised, covers the panes.
-        if self.history.is_some() || self.changes_maximised() {
+        if self.panes_covered() {
             return prefix::Here::default();
         }
         let title = |binding: Option<&Binding>| match binding {

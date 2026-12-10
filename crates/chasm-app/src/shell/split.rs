@@ -298,9 +298,7 @@ impl Shell {
     /// The chats on screen: in the selected tab's visible leaves, or shown
     /// by itself.
     pub(super) fn visible_chats(&self) -> Vec<EntityId> {
-        // History takes the whole pane; the changes panel maximised
-        // covers every chat.
-        if self.history.is_some() || self.changes_maximised() {
+        if self.panes_covered() {
             return Vec::new();
         }
         match (&self.loose, &self.tab) {
