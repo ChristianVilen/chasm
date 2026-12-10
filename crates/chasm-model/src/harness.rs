@@ -94,7 +94,7 @@ impl Harness {
                 context_split: false,
                 rate_limits: false,
                 resume: true,
-                rewind: false,
+                rewind: true,
                 terminal_skill: false,
                 model_picker: true,
                 reported_models: true,
