@@ -88,7 +88,8 @@ impl Shell {
     }
 
     /// Settles what of `project` can be, closes its tabs and shells, and
-    /// says which agents it kept.
+    /// says which agents it kept. The sidebar stops listing it once that
+    /// leaves it no live work.
     pub(super) fn close(&mut self, project: &ProjectId, name: &str, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {
             return;
@@ -109,6 +110,9 @@ impl Shell {
             self.focus_act(*session, FocusOp::Settle, cx);
         }
         self.notice = closing.kept(name).map(Notice::Failed);
+        if !self.leaving.contains(project) {
+            self.leaving.push(project.clone());
+        }
         cx.notify();
     }
 

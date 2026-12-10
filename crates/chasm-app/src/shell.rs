@@ -406,6 +406,10 @@ pub struct Shell {
     recent: Option<projects::Recent>,
     /// Where the project being dragged in the sidebar would land.
     project_drop: Option<sidebar::folds::DropAt>,
+    /// The projects closed that still have live work, such as an agent
+    /// waiting on the user: the sidebar stops listing each once it has
+    /// none.
+    leaving: Vec<ProjectId>,
     /// Folds or a visit changed since last stored.
     ui_dirty: bool,
     /// A size changed since last stored.
@@ -694,6 +698,7 @@ impl Shell {
             visiting: None,
             recent: None,
             project_drop: None,
+            leaving: Vec::new(),
             ui_dirty: false,
             display_dirty: false,
             display_seen: None,

@@ -4,8 +4,8 @@
 //!
 //! The list is the `projects` of the sidebar's [`Folds`], kept in the
 //! profile's `ui_state`. A project joins it, last, when it first has live
-//! work, and leaves it only when removed, which a project with live work
-//! doesn't offer.
+//! work, and leaves it when closed, or when removed, which a project with
+//! live work doesn't offer.
 
 use chasm_protocol::{FetchBody, FetchReq, HistoryFilter, HistoryHit, HistoryScope};
 
@@ -56,8 +56,9 @@ impl Shell {
         (self.all_projects(cx).projects.iter()).any(|p| p.group.id == *project && p.empty)
     }
 
-    /// Keeps every project with live work listed from now on, once the
-    /// window knows its profile's projects and tabs.
+    /// Keeps every project with live work listed from now on, and stops
+    /// listing those closed that have none left, once the window knows
+    /// its profile's projects and tabs.
     pub(super) fn keep_live_projects(&mut self, cx: &mut Context<Self>) {
         if !self.workspace_loaded || !self.loaded || self.switch_pending() {
             return;
@@ -66,7 +67,14 @@ impl Shell {
             .filter(|p| !p.empty)
             .map(|p| p.group.id.clone())
             .collect();
-        if self.folds.keep(live) {
+        let (leaving, gone): (Vec<ProjectId>, Vec<ProjectId>) =
+            (self.leaving.drain(..)).partition(|id| live.contains(id));
+        self.leaving = leaving;
+        let mut changed = self.folds.keep(live);
+        for project in &gone {
+            changed |= self.folds.forget(project);
+        }
+        if changed {
             self.ui_dirty = true;
             self.save_ui_state(cx);
             cx.notify();

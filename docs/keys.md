@@ -178,7 +178,8 @@ If the merge left work only in the worktree, or something new runs there, the
 sheet shows it and waits for you.
 
 A project stays in the sidebar once it has had an agent or a shell, until
-`remove-project` takes it out, which it does only for a project with none.
+it is closed, or `remove-project` takes it out, which it does only for a
+project with none.
 `move-project-up` and `move-project-down` (⌥⇧⌘K and ⌥⇧⌘J, or `⌃F m` then
 `u` or `d`, again and again) move the project in view among the others;
 dragging its heading does the same. Clicking the heading goes back to where
