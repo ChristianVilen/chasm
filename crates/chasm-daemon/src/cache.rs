@@ -284,9 +284,11 @@ enum Cmd {
         settled: bool,
         done: Sender<Result<(), String>>,
     },
-    /// Deletes the session's items and checkpoint.
+    /// Deletes the session's items and checkpoint; with `gone`, the
+    /// session's later commits are dropped.
     Clear {
         session: String,
+        gone: bool,
         done: Sender<Result<(), String>>,
     },
     /// Answers once every command before it is done.
@@ -336,9 +338,20 @@ impl Writer {
 
     /// Deletes the session's items and checkpoint.
     pub fn clear(&self, session: &str) -> Result<(), String> {
+        self.send_clear(session, false)
+    }
+
+    /// Deletes the items and checkpoint of `session`, which is gone, and
+    /// drops its later commits: its actor may commit once more as it stops.
+    pub fn discard(&self, session: &str) -> Result<(), String> {
+        self.send_clear(session, true)
+    }
+
+    fn send_clear(&self, session: &str, gone: bool) -> Result<(), String> {
         let (done, answer) = mpsc::channel();
         let cmd = Cmd::Clear {
             session: session.to_owned(),
+            gone,
             done,
         };
         let stopped = || "the cache writer has stopped".to_owned();
@@ -357,13 +370,21 @@ impl Writer {
 
 fn write_loop(mut conn: Connection, rx: Receiver<Cmd>) {
     let mut failed = HashSet::new();
+    let mut gone = HashSet::new();
     for cmd in rx {
         match cmd {
             Cmd::Flush(done) => {
                 let _ = done.send(());
             }
-            Cmd::Clear { session, done } => {
+            Cmd::Clear {
+                session,
+                gone: discarded,
+                done,
+            } => {
                 failed.remove(&session);
+                if discarded {
+                    gone.insert(session.clone());
+                }
                 let cleared = conn.execute_batch("BEGIN").and_then(|()| {
                     conn.execute(
                         "DELETE FROM timeline_items WHERE session_id = ?1",
@@ -387,7 +408,9 @@ fn write_loop(mut conn: Connection, rx: Receiver<Cmd>) {
                 settled,
                 done,
             } => {
-                let written = if settled || !failed.contains(&session) {
+                let written = if gone.contains(&session) {
+                    Ok(())
+                } else if settled || !failed.contains(&session) {
                     commit(&mut conn, &session, &rows, &checkpoint)
                 } else {
                     Err("an earlier commit of the session failed".into())

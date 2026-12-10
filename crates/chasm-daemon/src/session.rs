@@ -302,8 +302,9 @@ impl Engine {
         !pty && !registered()
     }
 
-    /// Forgets `session`, whose rows are deleted: its directory goes, so
-    /// it no longer [exists](Self::exists), and its actor stops.
+    /// Forgets `session`, whose rows are deleted: its directory and its
+    /// cache rows go, so it no longer [exists](Self::exists), and its actor
+    /// stops.
     pub(crate) fn discarded(&self, session: &str) {
         let dir = (self.paths.data_dir.join(chasm_run::SESSIONS_DIR)).join(session);
         if let Err(e) = std::fs::remove_dir_all(&dir)
@@ -312,6 +313,9 @@ impl Engine {
             eprintln!("chasmd: cannot remove {}: {e}", dir.display());
         }
         self.actors.lock().unwrap().remove(session);
+        if let Err(e) = self.writer.discard(session) {
+            eprintln!("chasmd: cannot clear session {session}'s cache: {e}");
+        }
         self.asides.forget(session);
     }
 
@@ -1336,6 +1340,8 @@ impl Actor {
     /// Decodes the complete lines of the current run that dropped lines
     /// left on disk.
     fn catch_up_live(&mut self) -> Result<(), String> {
+        // A failed reprojection leaves it unloaded.
+        self.load()?;
         let cursor = self.projector().cursor();
         match cursor.run {
             Some(run) if !cursor.ended => {
@@ -2074,6 +2080,95 @@ impl std::error::Error for Waits {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SESSION: &str = "01M91M5TCT9HJRT52DHQ2HS1QE";
+
+    /// An engine of a throwaway channel in `home`.
+    fn engine(home: &Path) -> Arc<Engine> {
+        let channel = chasm_core::channel::Channel::parse("test-engine").unwrap();
+        let paths = ChannelPaths::new(channel, home, 501);
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        crate::db::open(&paths.data_dir.join(crate::db::DB_FILE)).unwrap();
+        let source = Arc::new(crate::source::LiveDirSource {
+            paths: paths.clone(),
+        });
+        let out = Outlets {
+            global: mpsc::channel().0,
+            scheduler: mpsc::channel().0,
+            titles: mpsc::channel().0,
+            catalog: mpsc::channel().0,
+            prs: mpsc::channel().0,
+        };
+        Engine::start(paths, source, out).unwrap()
+    }
+
+    fn actor(engine: &Arc<Engine>) -> Actor {
+        let backlog = Arc::new(Backlog {
+            bytes: AtomicUsize::new(0),
+            behind: AtomicBool::new(false),
+        });
+        Actor::new(
+            engine.clone(),
+            SESSION.parse().unwrap(),
+            SESSION.into(),
+            backlog,
+        )
+    }
+
+    fn checkpoint() -> Checkpoint {
+        Checkpoint {
+            run: RunSeq(1),
+            offset: 0,
+            ended: false,
+            state: "{}".into(),
+        }
+    }
+
+    /// Catching up on dropped lines with the session unloaded, as a failed
+    /// reprojection leaves it, loads it first instead of panicking.
+    #[test]
+    fn catching_up_live_lines_unloaded_loads_the_session() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let mut actor = actor(&engine);
+        assert!(actor.projector.is_none());
+        actor.catch_up_live().unwrap();
+        assert!(actor.projector.is_some());
+    }
+
+    /// A discarded session's cache rows go, and a commit its stopping actor
+    /// sends after is dropped.
+    #[test]
+    fn discarding_a_session_clears_its_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let committed = |engine: &Engine| {
+            let reader = cache::open_reader(&engine.cache_path).unwrap();
+            cache::checkpoint(&reader, SESSION).unwrap().is_some()
+        };
+        let commit = |engine: &Engine| {
+            (engine.writer)
+                .commit(SESSION, Vec::new(), checkpoint(), true)
+                .recv()
+                .unwrap()
+                .unwrap();
+        };
+        commit(&engine);
+        assert!(committed(&engine));
+        engine.discarded(SESSION);
+        assert!(!committed(&engine));
+        commit(&engine);
+        assert!(!committed(&engine));
+        // Another session's commits still land.
+        let other = "01M91M5TCT9HJRT52DHQ2HS1QF";
+        (engine.writer)
+            .commit(other, Vec::new(), checkpoint(), true)
+            .recv()
+            .unwrap()
+            .unwrap();
+        let reader = cache::open_reader(&engine.cache_path).unwrap();
+        assert!(cache::checkpoint(&reader, other).unwrap().is_some());
+    }
 
     /// A run chasm stopped to restart reads as restarted, unless a signal
     /// the stop doesn't send ended it, or chasm never meant to restart it.
