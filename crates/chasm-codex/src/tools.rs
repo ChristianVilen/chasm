@@ -209,14 +209,20 @@ fn single_quoted(quoted: &str) -> Option<String> {
     (!inner.replace(r"'\''", "").contains('\'')).then(|| inner.replace(r"'\''", "'"))
 }
 
-/// The text blocks of an MCP result's or a dynamic tool's content,
-/// joined.
+/// The text of an MCP result's or a dynamic tool's content blocks,
+/// joined: a text block's text, an embedded resource's text or else its
+/// URI, a linked resource's URI, and a placeholder for each image.
 fn content_text(content: &Value) -> String {
     content
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|c| c["text"].as_str())
+        .filter_map(|c| match c["type"].as_str() {
+            Some("image") => Some("[image]"),
+            Some("resource") => (c["resource"]["text"].as_str()).or(c["resource"]["uri"].as_str()),
+            Some("resource_link") => c["uri"].as_str(),
+            _ => c["text"].as_str(),
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

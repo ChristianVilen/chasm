@@ -169,6 +169,8 @@ pub(super) enum CopyOf {
     Output(ItemId),
     /// A command call's command.
     Command(ItemId),
+    /// A call's input, as JSON.
+    Input(ItemId),
     /// A reply's Markdown source.
     Reply(ItemId),
 }
@@ -220,7 +222,7 @@ impl ChatView {
     pub(super) fn copied(&mut self, of: CopyOf, text: String, cx: &mut Context<Self>) {
         let text = match of {
             CopyOf::Output(_) => text.trim_end_matches('\n').to_owned(),
-            CopyOf::Command(_) | CopyOf::Reply(_) => text,
+            CopyOf::Command(_) | CopyOf::Input(_) | CopyOf::Reply(_) => text,
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.settle_copy(of, Copying::Copied, COPIED_SHOWN, cx);

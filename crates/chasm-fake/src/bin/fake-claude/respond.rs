@@ -46,6 +46,9 @@
 //!   a sentence of narration before a call, a failed call, and a reply
 //!   after two last thoughts. It takes about 12 seconds and reads no
 //!   input until then.
+//! - `mcp`: calls MCP tools: one alone with a script of several lines as
+//!   its only argument, then two at once, one with a nested object and a
+//!   list among its arguments, the other failing, then replies.
 //! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
 //!   most 600), then completes. It reads no input until then.
 //! - `/clear` (or `/reset`, `/new`): drops the conversation as claude
@@ -614,6 +617,7 @@ impl<W: Write> Agent<'_, W> {
             }
             "think" => self.think(),
             "worklog" => self.worklog(),
+            "mcp" => self.mcp(),
             "subagent" => {
                 let secs: u64 = text
                     .split_whitespace()
@@ -1105,6 +1109,30 @@ impl<W: Write> Agent<'_, W> {
         );
         pause(700);
         self.stream("sddm is fine: it starts, you log in, and it hands over. Then `kwin_wayland` exits at once because it cannot open `/dev/dri/card1`: the NVIDIA driver loaded without kernel modesetting. Add `nvidia-drm.modeset=1` to the kernel command line and reboot, or pick the X11 session in sddm until then.", std::time::Duration::from_millis(60));
+        self.success();
+    }
+
+    /// The `mcp` turn.
+    fn mcp(&mut self) {
+        let commands = "goto https://example.com/admin/status\nwait 2000\nget url\nget title";
+        let browse = self.tool_use("mcp__browsermcp__browser", json!({"commands": commands}));
+        self.tool_result(
+            &browse,
+            "✓ goto https://example.com/admin/status\n✓ wait 2000\n✓ get url\nhttps://example.com/admin/status\n✓ get title\nExample Admin - Status",
+            false,
+        );
+        self.text("The status page loads. Filing the issue and checking the deploy:");
+        let file = self.tool_use(
+            "mcp__github__create_issue",
+            json!({"owner": "example", "repo": "site",
+                "title": "Status page title is generic",
+                "body": "The admin status page's title is \"Example Admin - Status\".\n\nIt should name the environment.",
+                "labels": ["bug", "ui"], "options": {"notify": false, "assignees": []}}),
+        );
+        let deploy = self.tool_use("mcp__deploy__get_status", json!({"service": "site", "region": "eu"}));
+        self.tool_result(&file, "Created issue #42: https://example.com/example/site/issues/42", false);
+        self.tool_result(&deploy, "MCP error -32001: request timed out after 30000ms", true);
+        self.text("Filed the issue; the deploy server timed out.");
         self.success();
     }
 

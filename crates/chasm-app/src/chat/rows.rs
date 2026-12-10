@@ -1732,6 +1732,9 @@ impl ChatView {
         // Opened under its own run's row, a command's header leaves its
         // text to that row and the well.
         let hides_command = under_run && open && *tool == ToolKind::Bash;
+        // Under its own run's row, an MCP call's header leaves its name to
+        // that row.
+        let hides_name = under_run && *tool == ToolKind::Mcp;
         let edit = Edit {
             id: &item.id,
             rev: row.rev,
@@ -1862,10 +1865,12 @@ impl ChatView {
             .child(slot)
             // A card that doesn't open has nothing below its header to
             // open for, so its header is selectable as an open one's.
-            .child(if open || still {
-                selectable_tool_name(name, self.select_at(ix, 0))
-            } else {
-                tool_name(name)
+            .when(!hides_name, |d| {
+                d.child(if open || still {
+                    selectable_tool_name(name, self.select_at(ix, 0))
+                } else {
+                    tool_name(name)
+                })
             })
             .child(if hides_command {
                 // The run's own row names the call, and the well below has
@@ -2018,7 +2023,10 @@ impl ChatView {
         let since_ms = running.iter().map(|i| i.at_ms).min().unwrap_or(first.at_ms);
         let what = match running.as_slice() {
             [one] => {
-                let ItemBody::ToolCall { tool, input, .. } = &one.body else {
+                let ItemBody::ToolCall {
+                    tool, name, input, ..
+                } = &one.body
+                else {
                     unreachable!("a run holds tool calls");
                 };
                 div()
@@ -2028,9 +2036,12 @@ impl ChatView {
                     .min_w_0()
                     .child(div().flex_none().child(tool_verb(*tool)))
                     .child(
-                        ellipsis(tool_arg(*tool, input, &dirs))
-                            .ty(style::ty::CAPTION.mono())
-                            .text_color(style::soft()),
+                        ellipsis(match tool {
+                            ToolKind::Mcp => tool_title(name),
+                            _ => tool_arg(*tool, input, &dirs),
+                        })
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(style::soft()),
                     )
             }
             many => {
@@ -2094,10 +2105,15 @@ impl ChatView {
                         input,
                         ..
                     } => Some(format!("$ {}", tool_arg(ToolKind::Bash, input, &dirs))),
-                    ItemBody::ToolCall { tool, input, .. } => Some(format!(
+                    ItemBody::ToolCall {
+                        tool, name, input, ..
+                    } => Some(format!(
                         "{} {}",
                         tool_verb(*tool),
-                        tool_arg(*tool, input, &dirs)
+                        match tool {
+                            ToolKind::Mcp => tool_title(name),
+                            _ => tool_arg(*tool, input, &dirs),
+                        }
                     )),
                     _ => None,
                 })
@@ -2190,10 +2206,7 @@ fn what_call_did(row: &TimelineRow, dirs: &[String]) -> Div {
         ToolKind::Skill => "Used",
         ToolKind::Mcp | ToolKind::Other => "Called",
     };
-    let arg = match tool {
-        ToolKind::Mcp | ToolKind::Other if name != TOOL_SEARCH => name.clone(),
-        _ => tool_arg(*tool, input, dirs),
-    };
+    let arg = call_arg(*tool, name, input, dirs);
     div()
         .flex()
         .items_center()
@@ -2217,7 +2230,18 @@ fn tool_verb(tool: ToolKind) -> &'static str {
         ToolKind::Glob | ToolKind::Grep | ToolKind::WebSearch => "Searching",
         ToolKind::WebFetch => "Fetching",
         ToolKind::Skill => "Loading",
-        ToolKind::Mcp | ToolKind::Other => "Working on",
+        ToolKind::Mcp => "Calling",
+        ToolKind::Other => "Working on",
+    }
+}
+
+/// What a run's row names a call by: the tool of an MCP call or another
+/// tool Chasm doesn't know, else what the call works on.
+fn call_arg(tool: ToolKind, name: &str, input: &serde_json::Value, dirs: &[String]) -> String {
+    match tool {
+        ToolKind::Mcp => tool_title(name),
+        ToolKind::Other if name != TOOL_SEARCH => name.to_owned(),
+        _ => tool_arg(tool, input, dirs),
     }
 }
 
@@ -2258,12 +2282,12 @@ fn live_tail_well(lines: Vec<String>) -> Div {
 /// A tool call's name, as its header shows it: Claude's `ToolSearch` by
 /// what it does.
 pub(crate) fn tool_name(name: &str) -> Div {
-    tool_name_box().child(SharedString::from(tool_title(name).to_owned()))
+    tool_name_box().child(SharedString::from(tool_title(name)))
 }
 
 /// [`tool_name`] selectable as `select`.
 fn selectable_tool_name(name: &str, select: Select) -> Div {
-    tool_name_box().child(plain(tool_title(name).to_owned()).selectable(Some(select)))
+    tool_name_box().child(plain(tool_title(name)).selectable(Some(select)))
 }
 
 fn tool_name_box() -> Div {
@@ -2274,12 +2298,30 @@ fn tool_name_box() -> Div {
         .text_color(style::soft())
 }
 
-/// A tool's name as its card's header shows it.
-pub(super) fn tool_title(name: &str) -> &str {
-    match name {
-        TOOL_SEARCH => "tool search",
-        name => name,
+/// A tool's name as its card's header shows it: an MCP tool's as its
+/// server and tool, "github · list issues".
+pub(super) fn tool_title(name: &str) -> String {
+    match (name, mcp_name(name)) {
+        (TOOL_SEARCH, _) => "tool search".to_owned(),
+        (_, Some((Some(server), tool))) => format!("{server}{DOT}{tool}"),
+        (_, Some((None, tool))) => tool,
+        (name, None) => name.to_owned(),
     }
+}
+
+/// The server and tool an MCP tool `name` names, in words: Claude's and
+/// Codex's `mcp__<server>__<tool>`, or agy's and Pi's `mcp_<tool>`, which
+/// may run the server into the tool. `None` for a tool not from MCP.
+fn mcp_name(name: &str) -> Option<(Option<String>, String)> {
+    let words = |s: &str| s.replace(['_', '-'], " ").trim().to_owned();
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        let (server, tool) = rest.split_once("__")?;
+        // Claude names a claude.ai connector's server `claude_ai_<name>`.
+        let server = server.strip_prefix("claude_ai_").unwrap_or(server);
+        return Some((Some(words(server)), words(tool)));
+    }
+    let tool = name.strip_prefix("mcp_")?;
+    Some((None, words(tool)))
 }
 
 /// Claude's tool that loads the tools it holds back, by a `query` of
@@ -2707,7 +2749,8 @@ pub(crate) fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String
         }),
         ToolKind::Mcp | ToolKind::Other => tool_questions(input)
             .map(|qs| questions_summary(qs.iter().map(|q| q.text.as_str())))
-            .or_else(|| tool_search(input)),
+            .or_else(|| tool_search(input))
+            .or_else(|| main_arg(input)),
     };
     let arg = arg.unwrap_or_else(|| match input {
         // A call whose input hasn't streamed in yet is null or `{}`.
@@ -2724,6 +2767,48 @@ pub(crate) fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String
     });
     // Only the first line fits the header.
     crate::paths::tilde_in(arg.lines().next().unwrap_or(""))
+}
+
+/// Input keys whose value says what a call works on, first first.
+const MAIN_KEYS: &[&str] = &[
+    "query",
+    "url",
+    "path",
+    "file_path",
+    "command",
+    "commands",
+    "title",
+    "name",
+];
+
+/// The longest argument [`main_arg`] picks for not being under a main key.
+const SHORT_ARG: usize = 80;
+
+/// The argument that says most of what a call of a tool Chasm doesn't know
+/// works on, its first line that isn't blank: a lone argument's value; a
+/// string under one of [`MAIN_KEYS`]; else the first short string.
+fn main_arg(input: &serde_json::Value) -> Option<String> {
+    let map = input.as_object()?;
+    let first_line = |s: &str| s.lines().find(|l| !l.trim().is_empty()).map(str::to_owned);
+    if let [(_, value)] = map.iter().collect::<Vec<_>>().as_slice() {
+        return match value {
+            serde_json::Value::String(s) => first_line(s),
+            serde_json::Value::Null => None,
+            value => Some(value.to_string()),
+        };
+    }
+    let text = |v: &serde_json::Value| v.as_str().and_then(first_line);
+    MAIN_KEYS
+        .iter()
+        .find_map(|k| map.get(*k).and_then(text))
+        .or_else(|| {
+            map.values()
+                .filter_map(|v| v.as_str())
+                .find(|s| {
+                    !s.trim().is_empty() && !s.contains('\n') && s.chars().count() <= SHORT_ARG
+                })
+                .map(|s| s.trim().to_owned())
+        })
 }
 
 /// A command as a card shows it: without a `cd` into the session's own
@@ -2919,16 +3004,50 @@ impl ChatView {
                     next += 2 * questions.len();
                     Some(well().child(list))
                 }
-                None => {
-                    let json = input_json(input);
-                    let select = self.select_at(ix, next);
-                    next += 1;
-                    Some(well().child(pre(json, select).text_color(style::muted())))
-                }
+                None => match input_fields(input) {
+                    Some(fields) => {
+                        let list = fields_list(&fields, &self.select_at(ix, next));
+                        next += 2 * fields.len();
+                        Some(well().child(list))
+                    }
+                    None => {
+                        let json = input_json(input);
+                        let select = self.select_at(ix, next);
+                        next += 1;
+                        Some(well().child(pre(json, select).text_color(style::muted())))
+                    }
+                },
             },
         };
         if let Some(input_well) = input_well {
-            out.push(self.capped(key, Well::Input, input_well, false, cx));
+            let capped = self.capped(key, Well::Input, input_well, false, cx);
+            // A list of the arguments copies as the JSON the tool got.
+            if input_fields(input).is_some() {
+                let (id, json) = (edit.id.clone(), input_json(input));
+                let input_group = group_name("tool-input", key);
+                let copy = self.copy_button(
+                    "copy-input",
+                    &input_group,
+                    CopyOf::Input(edit.id.clone()),
+                    move |this, cx| this.copied(CopyOf::Input(id.clone()), json.clone(), cx),
+                    cx,
+                );
+                out.push(
+                    div()
+                        .relative()
+                        .group(input_group.clone())
+                        .child(Hover::probe(input_group))
+                        .child(capped)
+                        .child(
+                            copy.absolute()
+                                .top(style::space::S10)
+                                .right(style::space::S10),
+                        )
+                        .into_any_element(),
+                );
+            } else {
+                out.push(capped);
+            }
         }
         // A preview cut short is the start of the output; a whole one opens
         // at its end, as a terminal would show it.
@@ -3048,7 +3167,12 @@ impl ChatView {
     ) -> (Vec<(usize, Option<Well>, String)>, bool) {
         let (tool, input) = (edit.tool, edit.input);
         let dirs = self.dirs();
-        let mut paras = vec![(0, None, tool_title(name).to_owned())];
+        let mut paras = Vec::new();
+        // Under its own run's row, an MCP call's header leaves its name to
+        // that row.
+        if !(under_run && tool == ToolKind::Mcp) {
+            paras.push((0, None, tool_title(name)));
+        }
         // Opened under its own run's row, a command's header leaves its
         // text to that row and the well.
         if !(under_run && tool == ToolKind::Bash && opens(tool, state, edit.result)) {
@@ -3082,10 +3206,20 @@ impl ChatView {
                     }
                     next += 2 * questions.len();
                 }
-                None => {
-                    paras.push((next, Some(Well::Input), input_json(input)));
-                    next += 1;
-                }
+                None => match input_fields(input) {
+                    Some(fields) => {
+                        let n = fields.len();
+                        for (i, (key, value)) in fields.into_iter().enumerate() {
+                            paras.push((next + 2 * i, Some(Well::Input), key));
+                            paras.push((next + 2 * i + 1, Some(Well::Input), value));
+                        }
+                        next += 2 * n;
+                    }
+                    None => {
+                        paras.push((next, Some(Well::Input), input_json(input)));
+                        next += 1;
+                    }
+                },
             }
         }
         let live = live.filter(|_| state == ToolState::Running);
@@ -3147,6 +3281,7 @@ impl ChatView {
         let tip = match of {
             CopyOf::Output(_) => "Copy the whole output",
             CopyOf::Command(_) => "Copy the command",
+            CopyOf::Input(_) => "Copy the input as JSON",
             CopyOf::Reply(_) => "Copy the reply as Markdown",
         };
         div()
@@ -3288,6 +3423,47 @@ fn input_well_shown(tool: ToolKind, name: &str) -> bool {
     !told && name != TOOL_SEARCH
 }
 
+/// An MCP call's or another unknown tool's input as its card lists it:
+/// each argument's key and value, a string as it is, lines and all, and
+/// anything else as JSON on a line. `None` for input that isn't an object
+/// with keys.
+fn input_fields(input: &serde_json::Value) -> Option<Vec<(String, String)>> {
+    let map = input.as_object().filter(|m| !m.is_empty())?;
+    let fields = map.iter().map(|(key, value)| {
+        let value = match value {
+            serde_json::Value::String(s) => s.trim_end().to_owned(),
+            value => value.to_string(),
+        };
+        (key.clone(), value)
+    });
+    Some(fields.collect())
+}
+
+/// [`input_fields`] as a list, each key over its value, selectable as
+/// paragraphs from `select`'s on, two to a field.
+fn fields_list(fields: &[(String, String)], select: &Select) -> Div {
+    let at = |n: usize| Select {
+        key: (select.key.0, select.key.1 + n),
+        ..select.clone()
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(style::space::S6)
+        .children(fields.iter().enumerate().map(|(i, (key, value))| {
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::faint())
+                        .child(plain(key.clone()).selectable(Some(at(2 * i)))),
+                )
+                .child(pre(value.clone(), at(2 * i + 1)).text_color(style::soft()))
+        }))
+}
+
 /// A tool call's input as its card shows it.
 pub(super) fn input_json(input: &serde_json::Value) -> String {
     serde_json::to_string_pretty(input).unwrap_or_default()
@@ -3352,7 +3528,8 @@ pub(crate) fn calls_sentence<'a>(
             ToolKind::Bash => ("ran", "command"),
             ToolKind::WebFetch => ("fetched", "page"),
             ToolKind::Skill => ("used", "skill"),
-            ToolKind::Mcp | ToolKind::Other => ("performed", "other action"),
+            ToolKind::Mcp => ("called", "MCP tool"),
+            ToolKind::Other => ("performed", "other action"),
         };
         let arg = tool_arg(tool, input, &[]);
         match groups.iter_mut().find(|g| g.verb == verb) {
@@ -4259,15 +4436,82 @@ mod tests {
             "options": [{"label": "Yes", "description": "now"}, {"label": "No"}]}]});
         assert_eq!(tool_arg(ToolKind::Other, &claude, &[]), "Ship it?");
         assert_eq!(tool_questions(&claude).unwrap()[0].options, ["Yes", "No"]);
-        // Anything else shows as its input.
+        // Anything else shows as its other tools' input does.
         let other = serde_json::json!({"questions": "none"});
-        assert_eq!(tool_arg(ToolKind::Other, &other, &[]), other.to_string());
+        assert_eq!(tool_arg(ToolKind::Other, &other, &[]), "none");
         let more = serde_json::json!({"questions": [{"question": "Ship?"}], "publish": true});
         assert_eq!(tool_arg(ToolKind::Other, &more, &[]), more.to_string());
         let search = serde_json::json!({"query": "select:AskUserQuestion", "max_results": 1});
         assert_eq!(tool_arg(ToolKind::Other, &search, &[]), "AskUserQuestion");
-        let mcp = serde_json::json!({"query": "x", "limit": 5});
-        assert_eq!(tool_arg(ToolKind::Mcp, &mcp, &[]), mcp.to_string());
+    }
+
+    /// An MCP tool reads as its server and tool, from any harness's name.
+    #[test]
+    fn an_mcp_tool_is_titled_by_its_server_and_tool() {
+        assert_eq!(
+            tool_title("mcp__browsermcp__browser"),
+            "browsermcp · browser"
+        );
+        assert_eq!(
+            tool_title("mcp__github__list_issues"),
+            "github · list issues"
+        );
+        assert_eq!(tool_title("mcp__claude_ai_Gmail__search"), "Gmail · search");
+        assert_eq!(tool_title("mcp_github_list_issues"), "github list issues");
+        assert_eq!(tool_title("mcp__odd"), "mcp__odd");
+        assert_eq!(tool_title("Bash"), "Bash");
+    }
+
+    /// An MCP call's header shows the argument that says most, not JSON.
+    #[test]
+    fn an_mcp_call_is_summarised_by_its_main_argument() {
+        let arg = |input: serde_json::Value| tool_arg(ToolKind::Mcp, &input, &[]);
+        // A lone argument: its first line that isn't blank.
+        let commands = "\ngoto https://example.com/admin\nwait 2000\nget title";
+        assert_eq!(
+            arg(serde_json::json!({ "commands": commands })),
+            "goto https://example.com/admin"
+        );
+        assert_eq!(arg(serde_json::json!({"ids": [1, 2]})), "[1,2]");
+        // A main key, wherever it is.
+        assert_eq!(arg(serde_json::json!({"limit": 5, "query": "x"})), "x");
+        assert_eq!(
+            arg(serde_json::json!({"note": "n", "url": "https://example.com"})),
+            "https://example.com"
+        );
+        assert_eq!(
+            arg(serde_json::json!({"owner": "o", "title": "Fix it", "labels": ["bug"]})),
+            "Fix it"
+        );
+        // Else the first short string.
+        let long = "y".repeat(SHORT_ARG + 1);
+        assert_eq!(
+            arg(serde_json::json!({"a": long, "b": "two\nlines", "c": "short"})),
+            "short"
+        );
+        // Else the input, as before.
+        let none = serde_json::json!({"a": 1, "b": {"c": 2}});
+        assert_eq!(arg(none.clone()), none.to_string());
+    }
+
+    /// An MCP call's card lists its arguments, a string's lines as lines
+    /// and anything else as JSON on one.
+    #[test]
+    fn an_mcp_call_lists_its_arguments() {
+        let input = serde_json::json!({"commands": "a\nb\n", "n": 2, "opts": {"k": [1]}});
+        // In the input's order, which serde_json may sort.
+        let mut fields = input_fields(&input).unwrap();
+        fields.sort();
+        assert_eq!(
+            fields,
+            [
+                ("commands".to_owned(), "a\nb".to_owned()),
+                ("n".to_owned(), "2".to_owned()),
+                ("opts".to_owned(), r#"{"k":[1]}"#.to_owned()),
+            ]
+        );
+        assert_eq!(input_fields(&serde_json::json!({})), None);
+        assert_eq!(input_fields(&serde_json::json!("text")), None);
     }
 
     /// A call whose input hasn't streamed in (null, `{}`, or missing its
@@ -4344,6 +4588,20 @@ mod tests {
         assert_eq!(
             run_sentence(&refs),
             "Looked up 1 tool, performed 1 other action and ran 1 command"
+        );
+    }
+
+    #[test]
+    fn a_run_counts_mcp_calls() {
+        let rows = [
+            call(ToolKind::Mcp, "mcp__github__list_issues", "a"),
+            call(ToolKind::Mcp, "mcp__browsermcp__browser", "b"),
+            call(ToolKind::Other, "Other", "x"),
+        ];
+        let refs: Vec<&TimelineRow> = rows.iter().collect();
+        assert_eq!(
+            run_sentence(&refs),
+            "Called 2 MCP tools and performed 1 other action"
         );
     }
 
