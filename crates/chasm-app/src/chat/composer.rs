@@ -228,7 +228,6 @@ fn editor_style() -> EditorStyle {
         padding_top: px(PAD_TOP),
         padding_bottom: px(PAD_BOTTOM),
         text: style::text().into(),
-        heading: style::text().into(),
         caret: style::accent().into(),
         grow_rows: Some((MIN_ROWS, 12)),
         ..palette.editor_style()
@@ -276,9 +275,7 @@ impl ChatView {
             .map(|d| d.text().to_owned())
             .unwrap_or_default();
         let editor = cx.new(|cx| {
-            let mut editor = Editor::new(&text, cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| editor_style(), cx);
+            let mut editor = chasm_ui::theme::editor(&text, |_| editor_style(), cx);
             editor.set_read_only(mode != Mode::Active, cx);
             let end = text.len();
             editor.select_range(end..end, cx);

@@ -272,12 +272,7 @@ impl Search {
 
 impl FindBar {
     pub(crate) fn new(cx: &mut Context<TerminalPane>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::new("", cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| query_style(), cx);
-            editor
-        });
+        let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
         let edits = cx.subscribe(&editor, |pane: &mut TerminalPane, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
                 pane.find_edited(cx);

@@ -15,17 +15,17 @@ commit.
 
 ## Files
 
-Every file of the crate: `src/lib.rs`, `src/buffer.rs`, `src/editor.rs`,
-`src/element.rs`, `src/highlight.rs`, `src/movement.rs`, `src/platform.rs`
-and `src/timing.rs`.
+Every file of the crate but `src/highlight.rs`: `src/lib.rs`,
+`src/buffer.rs`, `src/editor.rs`, `src/element.rs`, `src/movement.rs`,
+`src/platform.rs` and `src/timing.rs`.
 
 ## Local changes
 
 - The package is `chasm-editor`; dependents use `editor` as the dependency key.
-- Frontmatter highlighting is removed, and with it the dependency on
-  `markup`: `Styles::FIELD` and `FIELD_KEY`, their colors in `color_for`, and
-  the frontmatter test. With markdown highlighting off, the editor shows no
-  styles instead of styling only the frontmatter.
+- Markdown highlighting is removed: `src/highlight.rs`,
+  `Editor::set_markdown`, and the heading, code, link and muted colors of
+  `EditorStyle`. The editor is plain text; `comrak` is only a
+  dev-dependency, for a test that indentation nests list items.
 - `buffer.rs`'s atomic-undo test replaces the text with a literal instead of
   running draftmux's markdown formatter, and is renamed
   `replace_all_is_one_atomic_undo_step_between_typing_runs`.

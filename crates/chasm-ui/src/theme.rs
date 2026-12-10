@@ -12,7 +12,7 @@ use std::rc::Rc;
 use crate::menu::{MenuItem, menu_panel};
 use crate::system;
 use editor::{ContextMenuItem, Editor, EditorStyle};
-use gpui::{AnyElement, App, AppContext, Context, Entity, Global, Hsla, IntoElement, Window};
+use gpui::{AnyElement, App, Context, Global, Hsla, IntoElement, Window};
 
 pub struct Theme {
     /// Whether the system appearance is dark. The palette is dark either
@@ -163,29 +163,22 @@ pub fn zoom_editor(style: EditorStyle, zoom: f32) -> EditorStyle {
     }
 }
 
-/// An empty editor styled by `style` from the palette and zoomed, restyled
-/// whenever the theme or zoom changes.
-pub fn editor(style: fn(&Palette) -> EditorStyle, cx: &mut App) -> Entity<Editor> {
-    cx.new(|cx| {
-        let mut editor = Editor::new("", cx);
-        follow_zoom(&mut editor, move |cx| style(palette(cx)), cx);
-        editor.set_context_menu(Rc::new(context_menu));
-        editor
-    })
-}
-
-/// Styles `editor` by `style`, its sizes at the design's text size,
-/// zoomed, and again whenever the theme or zoom changes.
-pub fn follow_zoom(
-    editor: &mut Editor,
+/// A text field holding `text`: an editor styled by `style`, its sizes
+/// at the design's text size, zoomed, and again whenever the theme or
+/// zoom changes, with the app's right-click menu.
+pub fn editor(
+    text: &str,
     style: impl Fn(&App) -> EditorStyle + 'static,
     cx: &mut Context<Editor>,
-) {
+) -> Editor {
+    let mut editor = Editor::new(text, cx);
     editor.set_style(zoom_editor(style(cx), zoom(cx)), cx);
     cx.observe_global::<Theme>(move |editor: &mut Editor, cx| {
         editor.set_style(zoom_editor(style(cx), zoom(cx)), cx);
     })
     .detach();
+    editor.set_context_menu(Rc::new(context_menu));
+    editor
 }
 
 /// The editor's right-click menu, drawn like the app's other menus.
@@ -243,7 +236,6 @@ pub struct Palette {
     /// The menu's outer ring and drop shadow.
     pub menu_shadow: Hsla,
     pub editor_text: Hsla,
-    pub editor_code: Hsla,
     pub selection: Hsla,
     pub inactive_selection: Hsla,
     /// The editor's tint on text that matches the find bar's.
@@ -268,7 +260,6 @@ impl Palette {
             menu_selected: sel().into(),
             menu_shadow: shadow().into(),
             editor_text: text().into(),
-            editor_code: strong().into(),
             selection: alpha(accent(), 0.35).into(),
             inactive_selection: sel().into(),
             found: alpha(wait(), 0.25).into(),
@@ -281,10 +272,6 @@ impl Palette {
     pub fn editor_style(&self) -> EditorStyle {
         EditorStyle {
             text: self.editor_text,
-            heading: self.text,
-            code: self.editor_code,
-            link: self.accent,
-            muted: self.muted,
             faint: self.faint,
             caret: self.accent,
             selection: self.selection,
@@ -308,5 +295,66 @@ impl Palette {
             grow_rows: Some((1, 1)),
             ..self.editor_style()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Entity, Focusable, Modifiers, MouseButton, Render, point, prelude::*, px};
+
+    use super::*;
+
+    struct Field(Entity<Editor>);
+
+    impl Render for Field {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn a_text_field_opens_its_menu_on_a_right_click(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            editor::init(cx);
+            crate::menu::init(cx);
+        });
+        let (field, cx) = cx.add_window_view(|_, cx| {
+            Field(cx.new(|cx| super::editor("some text", |cx| palette(cx).editor_style(), cx)))
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_none());
+        let at = point(px(40.), px(30.));
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_some(), "no menu");
+        // The menu takes focus within the field's, so what watches for
+        // focus leaving the field sees none leave.
+        cx.update(|window, cx| {
+            let field = field.read(cx).0.read(cx).focus_handle(cx);
+            assert!(!field.is_focused(window) && field.contains_focused(window, cx));
+        });
+        // Cut, Copy, Paste, a separator, then Select All.
+        let select_all = cx.debug_bounds("menu-item-4").unwrap().center();
+        cx.simulate_click(select_all, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_none(), "the menu stayed");
+        let editor = field.read_with(cx, |f, _| f.0.clone());
+        editor.read_with(cx, |e, _| assert_eq!(e.selected_range(), 0..9));
+        let focused = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| editor.read(cx).focus_handle(cx).is_focused(window))
+        };
+        assert!(focused(cx), "focus didn't come back");
+        // A click on Cut, disabled without a selection, closes the menu too.
+        editor.update(cx, |e, cx| e.select_range(0..0, cx));
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        let cut = cx.debug_bounds("menu-item-0").unwrap().center();
+        cx.simulate_click(cut, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("menu-panel").is_none(), "the menu stayed");
+        assert!(focused(cx), "focus didn't come back");
     }
 }

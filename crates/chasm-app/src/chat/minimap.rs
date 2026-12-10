@@ -517,12 +517,7 @@ impl ChatView {
     }
 
     fn open_rail_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let filter = cx.new(|cx| {
-            let mut editor = Editor::new("", cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| super::find::query_style(), cx);
-            editor
-        });
+        let filter = cx.new(|cx| chasm_ui::theme::editor("", |_| super::find::query_style(), cx));
         let edits = cx.subscribe(&filter, |this: &mut ChatView, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
                 this.rail_filtered(cx);

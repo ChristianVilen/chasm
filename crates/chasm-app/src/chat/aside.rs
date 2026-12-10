@@ -103,12 +103,7 @@ struct Undo {
 
 impl AsideUi {
     pub(super) fn new(cx: &mut Context<ChatView>) -> Self {
-        let input = cx.new(|cx| {
-            let mut editor = Editor::new("", cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| field_style(), cx);
-            editor
-        });
+        let input = cx.new(|cx| chasm_ui::theme::editor("", |_| field_style(), cx));
         let list = ScrollHandle::new();
         let selection = cx.new(|cx| {
             let mut selection = TextSelection::new(cx);

@@ -39,7 +39,6 @@ pub fn take_clipboard(cx: &mut App) -> Option<ClipboardItem> {
 }
 use crate::buffer::{Affinity, Buffer, Selection, offset_from_utf16, offset_to_utf16};
 use crate::element::{EditorElement, Layout};
-use crate::highlight::{Styles, highlight};
 use crate::movement::RowGeometry;
 use crate::movement::{Granularity, drag_selection, is_word};
 
@@ -271,10 +270,6 @@ pub struct EditorStyle {
     /// The color of all text while read-only. Without one, text keeps its
     /// usual colors, faded.
     pub read_only_text: Option<Hsla>,
-    pub heading: Hsla,
-    pub code: Hsla,
-    pub link: Hsla,
-    pub muted: Hsla,
     pub faint: Hsla,
     pub caret: Hsla,
     pub selection: Hsla,
@@ -304,10 +299,6 @@ impl Default for EditorStyle {
             padding_bottom: px(40.),
             text: rgb(0x2a2a2e).into(),
             read_only_text: None,
-            heading: rgb(0x1d1d1f).into(),
-            code: rgb(0xa8336a).into(),
-            link: rgb(0x0a6cf5).into(),
-            muted: rgba(0x3c3c43a8).into(),
             faint: rgba(0x3c3c4373).into(),
             caret: rgb(0x0a6cf5).into(),
             selection: rgb(0xb3d4ff).into(),
@@ -330,10 +321,6 @@ pub struct Editor {
     pub(crate) autoscroll: bool,
     /// The last painted layout; may be a revision behind the buffer.
     pub(crate) layout: Option<Rc<Layout>>,
-    /// Markdown style spans over the buffer text, in byte offsets; empty
-    /// when markdown highlighting is off.
-    pub(crate) highlights: Vec<(Range<usize>, Styles)>,
-    pub(crate) markdown: bool,
     /// A mouse drag selection is in progress.
     selecting: bool,
     /// What the drag selects by, and the unit it started on.
@@ -407,9 +394,7 @@ impl Editor {
             focus_handle: cx.focus_handle(),
             style: EditorStyle::default(),
             reported_revision: buffer.revision(),
-            highlights: highlight(buffer.text()),
             buffer,
-            markdown: true,
             read_only: false,
             scroll_y: Pixels::ZERO,
             autoscroll: false,
@@ -673,25 +658,6 @@ impl Editor {
         self.after_change(None, false, cx);
     }
 
-    /// Turns markdown highlighting on or off, for text that isn't markdown.
-    pub fn set_markdown(&mut self, markdown: bool, cx: &mut Context<Self>) {
-        if self.markdown == markdown {
-            return;
-        }
-        self.markdown = markdown;
-        self.rehighlight();
-        cx.notify();
-    }
-
-    fn rehighlight(&mut self) {
-        let _timing = crate::timing::span("editor-highlight");
-        self.highlights = if self.markdown {
-            highlight(self.buffer.text())
-        } else {
-            Vec::new()
-        };
-    }
-
     /// Reports what changed since the last call and schedules a repaint.
     fn after_change(
         &mut self,
@@ -702,7 +668,6 @@ impl Editor {
         let revision = self.buffer.revision();
         let edited = revision != self.reported_revision;
         if edited {
-            self.rehighlight();
             self.extra_selections.clear();
         }
         let selection = self.selected_range();

@@ -192,12 +192,7 @@ pub(super) struct Find {
 
 impl Find {
     fn new(cx: &mut Context<ChatView>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::new("", cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| query_style(), cx);
-            editor
-        });
+        let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
         let edits = cx.subscribe(&editor, |this: &mut ChatView, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
                 this.find_edited(cx);
@@ -907,7 +902,6 @@ pub(super) fn query_style() -> EditorStyle {
         padding_top: px(0.),
         padding_bottom: px(0.),
         text: style::text().into(),
-        heading: style::text().into(),
         caret: style::accent().into(),
         grow_rows: Some((1, 1)),
         ..palette.editor_style()

@@ -5,14 +5,13 @@ use std::rc::Rc;
 
 use gpui::{
     App, AvailableSpace, Bounds, ContentMask, DispatchPhase, ElementId, ElementInputHandler,
-    Entity, Font, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId,
-    MouseMoveEvent, Pixels, Point, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window,
-    WrappedLine, fill, point, prelude::*, px, relative, size,
+    Entity, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseMoveEvent, Pixels, Point,
+    SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, fill, point,
+    prelude::*, px, relative, size,
 };
 
 use crate::buffer::Affinity;
 use crate::editor::{Editor, EditorStyle};
-use crate::highlight::Styles;
 use crate::movement::RowGeometry;
 
 /// Inputs that can change shaped text or its row geometry. Selection and scroll
@@ -24,7 +23,6 @@ struct LayoutKey {
     style: EditorStyle,
     marked: Option<Range<usize>>,
     read_only: bool,
-    markdown: bool,
 }
 
 impl LayoutKey {
@@ -35,7 +33,6 @@ impl LayoutKey {
             style: editor.style.clone(),
             marked: editor.buffer.marked(),
             read_only: editor.read_only,
-            markdown: editor.markdown,
         }
     }
 }
@@ -443,13 +440,7 @@ fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut W
     let wrap_width = key.wrap_width;
     let revision = key.revision;
     let buffer = editor.buffer.text();
-    let runs = text_runs(
-        buffer,
-        &editor.highlights,
-        editor.buffer.marked(),
-        editor.read_only,
-        style,
-    );
+    let runs = text_runs(buffer, editor.buffer.marked(), editor.read_only, style);
     let text = SharedString::from(buffer.to_string());
     let shaped = window
         .text_system()
@@ -504,7 +495,7 @@ fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut W
 fn fit_size(editor: &Editor, max_width: Option<Pixels>, window: &mut Window) -> gpui::Size<Pixels> {
     let style = &editor.style;
     let text = SharedString::from(editor.buffer.text().to_string());
-    let runs = text_runs(&text, &editor.highlights, None, editor.read_only, style);
+    let runs = text_runs(&text, None, editor.read_only, style);
     let pad_x = style.padding_x * 2.;
     let shape = |wrap: Option<Pixels>, window: &mut Window| {
         window
@@ -532,7 +523,7 @@ fn fit_size(editor: &Editor, max_width: Option<Pixels>, window: &mut Window) -> 
 fn wrapped_rows(editor: &Editor, wrap_width: Pixels, window: &mut Window) -> usize {
     let style = &editor.style;
     let text = SharedString::from(editor.buffer.text().to_string());
-    let runs = text_runs(&text, &editor.highlights, None, editor.read_only, style);
+    let runs = text_runs(&text, None, editor.read_only, style);
     window
         .text_system()
         .shape_text(
@@ -548,36 +539,22 @@ fn wrapped_rows(editor: &Editor, wrap_width: Pixels, window: &mut Window) -> usi
         .sum()
 }
 
-/// Text runs covering all of `text`, styled by the markdown highlights, with
-/// the IME composition underlined.
+/// Text runs covering all of `text`, with the IME composition underlined.
 fn text_runs(
     text: &str,
-    highlights: &[(Range<usize>, Styles)],
     marked: Option<Range<usize>>,
     read_only: bool,
     style: &EditorStyle,
 ) -> Vec<TextRun> {
     let mut cuts = vec![0, text.len()];
-    for (range, _) in highlights {
-        cuts.extend([range.start, range.end]);
-    }
     if let Some(marked) = &marked {
         cuts.extend([marked.start, marked.end]);
     }
     cuts.sort_unstable();
     cuts.dedup();
-
-    let mut spans = highlights.iter().peekable();
     cuts.windows(2)
         .map(|w| {
             let (start, end) = (w[0], w[1]);
-            while spans.peek().is_some_and(|(r, _)| r.end <= start) {
-                spans.next();
-            }
-            let styles = spans
-                .peek()
-                .filter(|(r, _)| r.start <= start)
-                .map_or(Styles::default(), |(_, s)| *s);
             let underline = marked
                 .as_ref()
                 .filter(|m| m.start <= start && end <= m.end)
@@ -588,8 +565,8 @@ fn text_runs(
                 });
             TextRun {
                 len: end - start,
-                font: font_for(styles, style),
-                color: color_for(styles, read_only, style),
+                font: style.font.clone(),
+                color: text_color(read_only, style),
                 background_color: None,
                 underline,
                 strikethrough: None,
@@ -598,39 +575,14 @@ fn text_runs(
         .collect()
 }
 
-fn font_for(styles: Styles, style: &EditorStyle) -> Font {
-    let mut font = style.font.clone();
-    if styles.contains(Styles::HEADING) || styles.contains(Styles::STRONG) {
-        font.weight = FontWeight::BOLD;
-    }
-    if styles.contains(Styles::EMPHASIS) {
-        font.style = FontStyle::Italic;
-    }
-    font
-}
-
 /// How opaque text is while read-only, when the style has no color for it.
 const READ_ONLY_OPACITY: f32 = 0.7;
 
-fn color_for(styles: Styles, read_only: bool, style: &EditorStyle) -> Hsla {
-    if read_only && let Some(color) = style.read_only_text {
-        return color;
-    }
-    let color = if styles.contains(Styles::CODE) {
-        style.code
-    } else if styles.contains(Styles::LINK) {
-        style.link
-    } else if styles.contains(Styles::HEADING) {
-        style.heading
-    } else if styles.contains(Styles::STRIKETHROUGH) {
-        style.muted
-    } else {
-        style.text
-    };
-    if read_only {
-        color.opacity(READ_ONLY_OPACITY)
-    } else {
-        color
+fn text_color(read_only: bool, style: &EditorStyle) -> Hsla {
+    match (read_only, style.read_only_text) {
+        (true, Some(color)) => color,
+        (true, None) => style.text.opacity(READ_ONLY_OPACITY),
+        (false, _) => style.text,
     }
 }
 
@@ -645,19 +597,17 @@ mod tests {
             style: EditorStyle::default(),
             marked: None,
             read_only: false,
-            markdown: true,
         }
     }
 
     #[test]
     fn invalidates_geometry_for_every_shaping_input() {
         let original = key();
-        let changes: [fn(&mut LayoutKey); 9] = [
+        let changes: [fn(&mut LayoutKey); 8] = [
             |key| key.revision += 1,
             |key| key.wrap_width += px(1.),
             |key| key.marked = Some(0..1),
             |key| key.read_only = true,
-            |key| key.markdown = false,
             |key| key.style.font_size += px(1.),
             |key| key.style.line_height += px(1.),
             |key| key.style.padding_top += px(1.),

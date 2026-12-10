@@ -35,7 +35,6 @@ pub(super) fn header_rename_style() -> chasm_editor::EditorStyle {
     chasm_editor::EditorStyle {
         line_height: style::design_px(style::height::H26),
         text: style::strong().into(),
-        heading: style::strong().into(),
         ..rename_style_of(style::ty::TITLE)
     }
 }
@@ -104,15 +103,14 @@ impl Shell {
             return;
         };
         let editor = cx.new(|cx| {
-            let mut editor = Editor::new(&name, cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| rename_style(), cx);
+            let mut editor = chasm_ui::theme::editor(&name, |_| rename_style(), cx);
             editor.select_range(0..name.len(), cx);
             editor
         });
         let handle = editor.read(cx).focus_handle(cx);
-        // Clicking elsewhere keeps the name typed so far.
-        let blur = cx.on_blur(&handle, window, |this, _, cx| this.commit_rename(cx));
+        // Clicking elsewhere keeps the name typed so far. The field's own
+        // right-click menu takes focus inside it, which isn't leaving.
+        let blur = cx.on_focus_out(&handle, window, |this, _, _, cx| this.commit_rename(cx));
         self.renaming = Some(Renaming {
             target: RenameTarget::Tab {
                 worktree,
@@ -213,14 +211,12 @@ impl Shell {
             self.maximise_changes(Some(false), window, cx);
         }
         let editor = cx.new(|cx| {
-            let mut editor = Editor::new(&name, cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| header_rename_style(), cx);
+            let mut editor = chasm_ui::theme::editor(&name, |_| header_rename_style(), cx);
             editor.select_range(0..name.len(), cx);
             editor
         });
         let handle = editor.read(cx).focus_handle(cx);
-        let blur = cx.on_blur(&handle, window, |this, _, cx| this.commit_rename(cx));
+        let blur = cx.on_focus_out(&handle, window, |this, _, _, cx| this.commit_rename(cx));
         self.renaming = Some(Renaming {
             target: RenameTarget::Session(session),
             editor,

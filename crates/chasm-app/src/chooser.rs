@@ -862,12 +862,7 @@ impl Focusable for Chooser {
 
 impl Chooser {
     pub fn new(mode: Mode, rows: Vec<Row>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| {
-            let mut editor = Editor::new("", cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| query_style(), cx);
-            editor
-        });
+        let query = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
         let edits = cx.subscribe(&query, |this, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
                 this.refilter(cx);
@@ -1380,7 +1375,6 @@ pub(crate) fn query_style() -> EditorStyle {
         padding_top: px(0.),
         padding_bottom: px(0.),
         text: style::text().into(),
-        heading: style::text().into(),
         caret: style::accent().into(),
         grow_rows: Some((1, 1)),
         ..palette.editor_style()

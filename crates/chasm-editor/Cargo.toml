@@ -6,9 +6,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-comrak = { version = "0.59", default-features = false }
 gpui.workspace = true
 unicode-segmentation = "1.13"
 
 [dev-dependencies]
+comrak = { version = "0.59", default-features = false }
 gpui = { workspace = true, features = ["test-support"] }

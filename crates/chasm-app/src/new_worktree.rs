@@ -174,12 +174,7 @@ impl NewWorktree {
         })
         .detach();
         let field = |rows: (usize, usize), cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                let mut editor = Editor::new("", cx);
-                editor.set_markdown(false, cx);
-                chasm_ui::theme::follow_zoom(&mut editor, move |_| field_style(rows), cx);
-                editor
-            })
+            cx.new(|cx| chasm_ui::theme::editor("", move |_| field_style(rows), cx))
         };
         let name = field((1, 1), cx);
         let base = field((1, 1), cx);
@@ -949,7 +944,6 @@ fn field_style(rows: (usize, usize)) -> EditorStyle {
         padding_top: px(4.),
         padding_bottom: px(4.),
         text: style::text().into(),
-        heading: style::text().into(),
         caret: style::accent().into(),
         grow_rows: Some(rows),
         ..palette.editor_style()

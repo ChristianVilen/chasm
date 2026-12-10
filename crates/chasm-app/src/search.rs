@@ -248,12 +248,7 @@ impl SearchPalette {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| {
-            let mut editor = Editor::new("", cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| query_style(), cx);
-            editor
-        });
+        let query = cx.new(|cx| chasm_ui::theme::editor("", |_| query_style(), cx));
         let edits = cx.subscribe(&query, |this, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
                 this.search(cx);

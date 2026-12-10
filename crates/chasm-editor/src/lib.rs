@@ -1,12 +1,10 @@
-//! A markdown source editor: a soft-wrapping, undoable plain-text editor
-//! with light markdown highlighting.
+//! A soft-wrapping, undoable plain-text editor.
 
 #[macro_use]
 pub mod platform;
 mod buffer;
 mod editor;
 mod element;
-mod highlight;
 mod movement;
 pub mod timing;
 

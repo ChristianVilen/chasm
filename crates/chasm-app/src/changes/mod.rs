@@ -399,12 +399,7 @@ impl ChangesView {
                 }
             });
         });
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::new("", cx);
-            editor.set_markdown(false, cx);
-            chasm_ui::theme::follow_zoom(&mut editor, |_| comment_style(), cx);
-            editor
-        });
+        let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| comment_style(), cx));
         Self {
             hub,
             actions,
