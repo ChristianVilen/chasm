@@ -108,13 +108,32 @@ pub fn chasmd_bin() -> io::Result<PathBuf> {
     }
 }
 
+/// Creates the data directory `dir`, and any missing parent, readable by
+/// its owner alone, and narrows an existing one of this user's to that:
+/// the database, spools and transcript copies live there. One another
+/// user owns is left as it is.
+pub fn ensure_data_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let meta = fs::metadata(dir)?;
+    let mine = meta.uid() == rustix::process::geteuid().as_raw();
+    if mine && meta.mode() & 0o077 != 0 {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Starts chasmd for the channel detached, in its own session, appending its
-/// output to [`LOG_FILE`]. Creates the data directory if missing. The caller
+/// output to [`LOG_FILE`]. Creates the data directory if missing
+/// ([`ensure_data_dir`]). The caller
 /// checks [`lock_free`] first; a chasmd that loses the race for the lock
 /// exits with [`ALREADY_RUNNING`].
 pub fn spawn_chasmd(paths: &ChannelPaths) -> io::Result<Child> {
     let chasmd = chasmd_bin()?;
-    fs::create_dir_all(&paths.data_dir)?;
+    ensure_data_dir(&paths.data_dir)?;
     let log_path = paths.data_dir.join(LOG_FILE);
     let log = OpenOptions::new()
         .create(true)
@@ -158,5 +177,20 @@ mod tests {
         assert!(DaemonLock::try_acquire(tmp.path()).unwrap().is_none());
         drop(held);
         assert!(DaemonLock::try_acquire(tmp.path()).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_data_dir_is_its_owners_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tmp.path().join("chasm/test");
+        ensure_data_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(dir.parent().unwrap()), 0o700);
+        // One made with the umask's mode is narrowed.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_data_dir(&dir).unwrap();
+        assert_eq!(mode(&dir), 0o700);
     }
 }

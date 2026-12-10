@@ -59,7 +59,7 @@ pub fn run(paths: &ChannelPaths, command: LaunchAgent) -> Result<()> {
             let chasmd = daemon::chasmd_bin()?;
             let chasmd = fs::canonicalize(&chasmd)
                 .with_context(|| format!("cannot find chasmd at {}", chasmd.display()))?;
-            fs::create_dir_all(&paths.data_dir)?;
+            daemon::ensure_data_dir(&paths.data_dir)?;
             let dir = agent.plist.parent().expect("the plist has a directory");
             fs::create_dir_all(dir)?;
             let path = std::env::var("PATH").unwrap_or_default();

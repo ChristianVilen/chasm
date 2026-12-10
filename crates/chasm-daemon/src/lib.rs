@@ -92,7 +92,6 @@ mod watch;
 pub mod worktree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
 use std::io;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -285,7 +284,7 @@ impl Daemon {
     pub fn start(paths: ChannelPaths) -> Result<Self, StartError> {
         let other =
             |what: &str, e: &dyn std::fmt::Display| StartError::Other(format!("{what}: {e}"));
-        fs::create_dir_all(&paths.data_dir)
+        chasm_core::daemon::ensure_data_dir(&paths.data_dir)
             .map_err(|e| other("cannot create the data directory", &e))?;
         let lock = DaemonLock::try_acquire(&paths.data_dir)
             .map_err(|e| other("cannot lock chasmd.lock", &e))?
