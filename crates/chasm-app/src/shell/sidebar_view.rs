@@ -854,10 +854,11 @@ pub(super) mod tests {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
         let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
-        let snapshot = |seq: u64, ui_state: &str, text_size: u8| {
+        let snapshot = |seq: u64, display: &str, text_size: u8| {
             let body = TopicSnapshot::Workspace {
                 profile: None,
-                ui_state: Some(ui_state.to_owned()),
+                ui_state: None,
+                display: Some(display.to_owned()),
                 config: Some(Box::new(AppConfig {
                     path: "/c.yaml".into(),
                     editor: None,
@@ -887,7 +888,7 @@ pub(super) mod tests {
         };
         hub.update(cx, |hub, cx| {
             hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
-            hub.apply_events(snapshot(0, r#"{"v":3,"text_size_offset":2}"#, 16), cx);
+            hub.apply_events(snapshot(0, r#"{"text_size_offset":2}"#, 16), cx);
         });
         cx.run_until_parked();
         // `ui.text_size` 16 and two steps up: 18 px, the rem in step.
@@ -907,7 +908,7 @@ pub(super) mod tests {
         assert!(renders() > drawn, "the sidebar didn't draw at the new size");
         let (offset, hint, sent) = shell.read_with(cx, |shell, _| {
             let hint = shell.hint.as_ref().map(|(text, _)| text.to_string());
-            (shell.text_size.offset, hint, shell.ui_sent.is_some())
+            (shell.text_size.offset, hint, shell.display_sent.is_some())
         });
         assert_eq!(
             (offset, hint.as_deref(), sent),
@@ -917,7 +918,7 @@ pub(super) mod tests {
         // Another reading of the file moves the size with it; ⌘0 goes
         // back to the file's size, ⌘- below it.
         hub.update(cx, |hub, cx| {
-            hub.apply_events(snapshot(1, r#"{"v":3,"text_size_offset":3}"#, 12), cx);
+            hub.apply_events(snapshot(1, r#"{"text_size_offset":3}"#, 12), cx);
         });
         cx.run_until_parked();
         assert_eq!(shown(cx).0, 15);
@@ -934,6 +935,73 @@ pub(super) mod tests {
         });
         assert_eq!((size.size(), size.offset), (11, -1));
         assert_eq!(hint.as_deref(), Some("Text size 79%, the smallest"));
+    }
+
+    #[gpui::test]
+    fn the_text_size_is_the_same_in_every_profile(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
+
+        use crate::shell::TextReset;
+        cx.update(chasm_ui::theme::init);
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
+        // The profile shown, its own folds, and the shared display state.
+        let snapshot = |seq: u64, profile: &str, ui_state: &str| {
+            let body = TopicSnapshot::Workspace {
+                profile: Some(profile.to_owned()),
+                ui_state: Some(ui_state.to_owned()),
+                display: Some(r#"{"text_size_offset":3,"terminal_size_offset":2}"#.into()),
+                config: None,
+                rows: Vec::new(),
+            };
+            let sub = SubId(2);
+            vec![
+                Event::Resubscribed {
+                    handle: workspace,
+                    sub,
+                },
+                Event::Topic {
+                    handle: workspace,
+                    msg: ServerMsg::Snapshot { sub, seq, body },
+                },
+            ]
+        };
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
+            hub.apply_events(snapshot(0, "personal", r#"{"v":3}"#), cx);
+        });
+        cx.run_until_parked();
+        let sizes = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| {
+                (shell.text_size.offset, shell.terminal_size.offset)
+            })
+        };
+        assert_eq!(sizes(cx), (3, 2));
+
+        // Another profile shows, with a ui_state of its own; the sizes
+        // stay.
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                snapshot(1, "work", r#"{"v":3,"focus":{"focused":true}}"#),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(sizes(cx), (3, 2));
+        assert_eq!(
+            cx.update(|_, cx| chasm_ui::theme::zoom(cx)),
+            shell.read_with(cx, |shell, _| shell.text_size.scale())
+        );
+
+        // ⌘0 resets the one size, stored once for all the profiles.
+        cx.dispatch_action(TextReset);
+        cx.run_until_parked();
+        assert_eq!(sizes(cx).0, 0);
+        assert!(shell.read_with(cx, |shell, _| shell.display_sent.is_some()));
+        assert!(shell.read_with(cx, |shell, _| !shell.ui_dirty && shell.ui_sent.is_none()));
     }
 
     #[gpui::test]
@@ -1040,6 +1108,7 @@ pub(super) mod tests {
         let body = TopicSnapshot::Workspace {
             profile: None,
             ui_state: Some(r#"{"v":3,"focus":{"focused":true}}"#.into()),
+            display: None,
             config: None,
             rows: Vec::new(),
         };

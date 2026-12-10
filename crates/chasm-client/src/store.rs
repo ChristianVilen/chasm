@@ -75,6 +75,9 @@ pub enum View {
 pub struct WorkspaceView {
     /// The stored UI state, if any. Replaced only by snapshots.
     pub ui_state: Option<String>,
+    /// The stored display preferences, the same for every profile.
+    /// Replaced only by snapshots.
+    pub display: Option<String>,
     /// chasmd's config as the app uses it. Replaced only by snapshots.
     pub config: Option<AppConfig>,
     /// The active profile, whose UI state and selection these are.
@@ -487,6 +490,7 @@ fn snapshot_view(
             Topic::Workspace {},
             TopicSnapshot::Workspace {
                 ui_state,
+                display,
                 config,
                 profile,
                 rows,
@@ -494,6 +498,7 @@ fn snapshot_view(
         ) => {
             let mut view = WorkspaceView {
                 ui_state,
+                display,
                 config: config.map(|c| *c),
                 profile,
                 ..WorkspaceView::default()
@@ -1143,6 +1148,7 @@ mod tests {
             seq: 0,
             body: TopicSnapshot::Workspace {
                 ui_state: None,
+                display: None,
                 config: None,
                 profile: None,
                 rows,

@@ -1,8 +1,9 @@
 //! The app's text size: `ui.text_size` from the config file, moved from
 //! by ⌘= and ⌘- a pixel at a time, and back to it by ⌘0. How far it was
 //! moved is remembered under the `text_size_offset` key of the
-//! `Workspace` topic's `ui_state` blob, so a changed `ui.text_size` moves
-//! the gestures' size with it.
+//! `Workspace` topic's `display` blob, which every profile shares, so a
+//! changed `ui.text_size` moves the gestures' size with it and a profile
+//! switch leaves it alone.
 //!
 //! The size scales the whole UI, terminals excepted, like a browser's
 //! zoom: [`TextSize::scale`] is the text zoom of `chasm_ui::theme`, which sets the

@@ -321,6 +321,7 @@ mod tests {
         let view = WorkspaceView {
             profile: None,
             ui_state: None,
+            display: None,
             config: None,
             layouts: HashMap::from([(wt("/a"), layout)]),
             selection: None,

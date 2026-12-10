@@ -455,6 +455,8 @@ struct WorkspaceState {
     /// The active profile, whose UI state and selection these are.
     profile: String,
     ui_state: Option<String>,
+    /// The display preferences, the same for every profile.
+    display: Option<String>,
     config: Option<AppConfig>,
     layouts: BTreeMap<(String, String), WorktreeLayout>,
     selection: Option<WorkspaceSelection>,
@@ -472,6 +474,7 @@ impl WorkspaceState {
         let profile = crate::profile::active(&tx, profiles)?;
         let state = Self {
             ui_state: crate::layout::ui_state_of(&tx, &profile)?,
+            display: crate::layout::display_state(&tx)?,
             config,
             layouts: crate::layout::layouts(&tx)?
                 .into_iter()
@@ -494,6 +497,7 @@ impl WorkspaceState {
         rows.extend(self.selection.clone().map(Row::WorkspaceSelection));
         TopicSnapshot::Workspace {
             ui_state: self.ui_state.clone(),
+            display: self.display.clone(),
             config: self.config.clone().map(Box::new),
             profile: Some(self.profile.clone()),
             rows,
@@ -628,6 +632,7 @@ impl Actor {
         }
         if next.profile != self.published.profile
             || next.ui_state != self.published.ui_state
+            || next.display != self.published.display
             || next.config != self.published.config
         {
             let snapshot = next.snapshot();

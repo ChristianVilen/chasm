@@ -319,6 +319,48 @@ fn each_profile_keeps_its_own_ui_state() {
     ));
 }
 
+/// The display preferences are one for every profile: switching profile
+/// publishes the same ones.
+#[test]
+fn the_display_state_is_shared_by_every_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let live = Live::with_config(&[], &[], &config(&base));
+    let mut app = App::new(&live);
+    let workspace = app.subscribe(Topic::Workspace {});
+    let display = |blob: &str| Action::SetDisplayState {
+        display: blob.into(),
+    };
+    assert!(matches!(
+        app.act(display(r#"{"text_size_offset":2}"#)),
+        ActResult::Done { .. }
+    ));
+    let shown = |app: &App| match app.store.get(workspace).map(|t| &t.view) {
+        Some(View::Workspace(view)) => (view.profile.clone(), view.display.clone()),
+        _ => (None, None),
+    };
+    let blob = Some(r#"{"text_size_offset":2}"#.to_owned());
+    app.wait("personal's display state", |app| {
+        shown(app) == (Some("personal".into()), blob.clone())
+    });
+    assert!(matches!(
+        app.act(Action::SetActiveProfile {
+            profile: "work".into()
+        }),
+        ActResult::Done { .. }
+    ));
+    app.wait("work's display state", |app| {
+        shown(app) == (Some("work".into()), blob.clone())
+    });
+    let big = "x".repeat(chasm_protocol::DISPLAY_STATE_LIMIT + 1);
+    assert_eq!(
+        app.act(display(&big)),
+        ActResult::Rejected {
+            reason: Rejection::LayoutLimit {}
+        }
+    );
+}
+
 /// The profiles of the index's projects, its sessions' projects and
 /// profiles, and the profiles it publishes.
 type Indexed = (Vec<String>, Vec<(Option<String>, String)>, Vec<String>);

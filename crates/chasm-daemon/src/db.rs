@@ -27,6 +27,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_folder_projects.sql"),
     include_str!("../migrations/0006_snapshot_bytes.sql"),
     include_str!("../migrations/0007_stop_cleanup.sql"),
+    include_str!("../migrations/0008_display_state.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they
@@ -376,6 +377,7 @@ mod tests {
                 "auto_continues",
                 "claude_configs",
                 "daemon",
+                "display_state",
                 "dispositions",
                 "draft_stash",
                 "drafts",
@@ -572,6 +574,70 @@ mod tests {
         assert_eq!(
             bytes("workspace_selection"),
             crate::layout::selection_bytes(&selection)
+        );
+    }
+
+    /// The sizes each profile kept become the one shared pair of the
+    /// active profile, else the default's; the profiles' copies go.
+    #[test]
+    fn the_sizes_move_out_of_the_profiles_ui_state() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..7] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        let blobs = [
+            ("default", r#"{"v":3,"text_size_offset":1}"#),
+            (
+                "work",
+                r#"{"v":3,"focus":{"a":1},"text_size_offset":4,"terminal_size_offset":-2}"#,
+            ),
+            ("other", "not json"),
+        ];
+        for (profile, blob) in blobs {
+            conn.execute(
+                "INSERT INTO ui_state (profile_id, blob) VALUES (?1, ?2)",
+                [profile, blob],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO active_profile (id, profile_id) VALUES (1, 'work')",
+            [],
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let display: String = conn
+            .query_row("SELECT blob FROM display_state", [], |r| r.get(0))
+            .unwrap();
+        let display: serde_json::Value = serde_json::from_str(&display).unwrap();
+        assert_eq!(
+            display,
+            serde_json::json!({"text_size_offset": 4, "terminal_size_offset": -2})
+        );
+        let kept = |profile: &str| -> String {
+            conn.query_row(
+                "SELECT blob FROM ui_state WHERE profile_id = ?1",
+                [profile],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let work: serde_json::Value = serde_json::from_str(&kept("work")).unwrap();
+        assert_eq!(work, serde_json::json!({"v": 3, "focus": {"a": 1}}));
+        let default: serde_json::Value = serde_json::from_str(&kept("default")).unwrap();
+        assert_eq!(default, serde_json::json!({"v": 3}));
+        assert_eq!(kept("other"), "not json");
+        let bytes: i64 = conn
+            .query_row(
+                "SELECT bytes FROM ui_state WHERE profile_id = 'default'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            bytes as usize,
+            crate::layout::ui_state_bytes(Some(&kept("default")))
         );
     }
 

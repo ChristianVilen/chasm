@@ -199,7 +199,7 @@ impl Shell {
         }
     }
 
-    /// Asks chasmd to show `profile`'s rows, the folds and text size of
+    /// Asks chasmd to show `profile`'s rows, the folds of
     /// the profile shown stored first; `false` if none is asked for.
     pub(super) fn switch_profile(&mut self, profile: &str, cx: &mut Context<Self>) -> bool {
         if !self.all.multi()

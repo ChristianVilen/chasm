@@ -847,6 +847,7 @@ fn snapshot(p: &Publisher, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
             rows.extend(ws.selection.clone().map(Row::WorkspaceSelection));
             let body = TopicSnapshot::Workspace {
                 ui_state: ws.ui_state.clone(),
+                display: None,
                 config: None,
                 profile: None,
                 rows,

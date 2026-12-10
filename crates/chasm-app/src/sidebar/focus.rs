@@ -934,6 +934,7 @@ mod tests {
         WorkspaceView {
             profile: None,
             ui_state: None,
+            display: None,
             config: None,
             layouts: layouts
                 .into_iter()

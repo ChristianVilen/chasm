@@ -471,6 +471,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::StopProcesses { .. }
         | Action::StopJob { .. }
         | Action::SetUiState { .. }
+        | Action::SetDisplayState { .. }
         | Action::SetActiveProfile { .. }
         | Action::MoveProjectProfile { .. }
         | Action::AssignPlaceProfile { .. }
@@ -519,6 +520,7 @@ fn needs_live(action: &Action) -> bool {
             | Action::RebaseWorktree { .. }
             | Action::MergeWorktree { .. }
             | Action::SetUiState { .. }
+            | Action::SetDisplayState { .. }
             | Action::SetActiveProfile { .. }
             | Action::MoveProjectProfile { .. }
             | Action::AssignPlaceProfile { .. }
@@ -1623,6 +1625,13 @@ fn decide(
             }
             done()
         }
+        Action::SetDisplayState { display } => {
+            if display.len() > chasm_protocol::DISPLAY_STATE_LIMIT {
+                return Ok(rejected(Rejection::LayoutLimit {}));
+            }
+            crate::layout::set_display_state(tx, display)?;
+            done()
+        }
         Action::SetActiveProfile { profile } => {
             if !crate::ownership::known(&config).contains(profile) {
                 return Ok(rejected(Rejection::NotFound {}));
@@ -1819,6 +1828,7 @@ fn route(action: &Action) -> Route<'_> {
         | Action::ForkSession { .. }
         | Action::HandOver { .. }
         | Action::SetUiState { .. }
+        | Action::SetDisplayState { .. }
         | Action::SetActiveProfile { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
@@ -1955,6 +1965,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if matches!(
         action,
         Action::SetUiState { .. }
+            | Action::SetDisplayState { .. }
             | Action::SetActiveProfile { .. }
             | Action::Layout(_)
             | Action::CloseTerminal { .. }

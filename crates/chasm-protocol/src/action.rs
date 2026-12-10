@@ -43,6 +43,9 @@ pub enum RemovalPolicy {
     Cleanup {},
 }
 
+/// The most bytes of display preferences chasmd keeps.
+pub const DISPLAY_STATE_LIMIT: usize = 1024;
+
 /// A command. Each names its exact target, and chasmd checks its
 /// preconditions in the same transaction that stores its receipt.
 ///
@@ -451,6 +454,13 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
     },
+    /// Replaces the app's stored display preferences, the
+    /// [`Topic::Workspace`] `display` blob: the text and terminal sizes,
+    /// which are the person's, not a profile's. Rejected as `LayoutLimit`
+    /// past [`DISPLAY_STATE_LIMIT`] bytes.
+    ///
+    /// [`Topic::Workspace`]: crate::Topic::Workspace
+    SetDisplayState { display: String },
     /// Makes `profile` the active one, whose UI state and selected
     /// worktree [`Topic::Workspace`] carries. Rejected as `NotFound` for a
     /// profile config.yaml doesn't set.

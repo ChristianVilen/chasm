@@ -70,6 +70,11 @@ pub enum TopicSnapshot {
         /// changes only by a further snapshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ui_state: Option<String>,
+        /// The stored display preferences, one for every profile; `None`
+        /// before the app stored any. It changes only by a further
+        /// snapshot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<String>,
         /// The settings the app takes from chasmd's config file; chasmd
         /// always sends them. They change only by a further snapshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]

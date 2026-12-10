@@ -1789,6 +1789,7 @@ pub(crate) mod tests {
                     body: TopicSnapshot::Workspace {
                         profile: None,
                         ui_state: None,
+                        display: None,
                         config: None,
                         rows: Vec::new(),
                     },

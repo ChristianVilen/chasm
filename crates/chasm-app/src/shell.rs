@@ -388,17 +388,24 @@ pub struct Shell {
     /// The sidebar's folds, kept in the `Workspace`'s `ui_state`.
     folds: Folds,
     /// The text size: `ui.text_size` from chasmd's config, and the offset
-    /// ⌘= and ⌘- keep in the `ui_state`.
+    /// ⌘= and ⌘- keep in the display state, the same for every profile.
     text_size: TextSize,
     /// The terminals' size: `terminal.font_size`, and the offset ⌘= and ⌘-
-    /// keep in the `ui_state` when a terminal has focus.
+    /// keep in the display state when a terminal has focus.
     terminal_size: TerminalSize,
     /// Where the user was in each project, kept in the `ui_state`.
     visits: Visits,
     /// The project the user is in, as last noted in [`Self::visits`].
     visiting: Option<ProjectId>,
-    /// Folds, a size or a visit changed since last stored.
+    /// Folds or a visit changed since last stored.
     ui_dirty: bool,
+    /// A size changed since last stored.
+    display_dirty: bool,
+    /// The `display` the sizes were last read from; `None` before the
+    /// first `Workspace`.
+    display_seen: Option<Option<String>>,
+    /// The `SetDisplayState` storing them, while on its way.
+    display_sent: Option<ActionId>,
     /// The `ui_state` the folds and text size were last read from; `None`
     /// before the first `Workspace`.
     ui_state_seen: Option<Option<String>>,
@@ -676,6 +683,9 @@ impl Shell {
             visits: Visits::default(),
             visiting: None,
             ui_dirty: false,
+            display_dirty: false,
+            display_seen: None,
+            display_sent: None,
             ui_state_seen: None,
             ui_sent: None,
             stopping_jobs: Vec::new(),
@@ -1045,13 +1055,22 @@ impl Shell {
             self.ui_state_seen = Some(view.ui_state.clone());
             if first || (self.ui_sent.is_none() && !self.ui_dirty) {
                 self.folds = Folds::parse(view.ui_state.as_deref());
-                text_size.offset = text_size::parse(view.ui_state.as_deref());
-                terminal_size.offset = text_size::parse_terminal(view.ui_state.as_deref());
                 self.visits = Visits::parse(view.ui_state.as_deref());
                 self.ui_dirty = false;
             }
             if reprofiled {
                 self.visiting = None;
+            }
+        }
+        // The sizes are the person's, not the profile's: a profile switch
+        // leaves them be, and only another store of them moves them.
+        if self.display_seen.as_ref() != Some(&view.display) {
+            let first = self.display_seen.is_none();
+            self.display_seen = Some(view.display.clone());
+            if first || (self.display_sent.is_none() && !self.display_dirty) {
+                text_size.offset = text_size::parse(view.display.as_deref());
+                terminal_size.offset = text_size::parse_terminal(view.display.as_deref());
+                self.display_dirty = false;
             }
         }
         self.text_size = text_size;
@@ -1118,6 +1137,7 @@ impl Shell {
         self.workspace_loaded = true;
         self.note_visit();
         self.save_ui_state(cx);
+        self.save_display_state(cx);
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
         chasm_ui::theme::set_terminal_offset(f32::from(self.terminal_size.offset), cx);
         if cx.try_global::<chasm_terminal_view::CursorBlink>() != Some(&blink) {
@@ -1608,8 +1628,8 @@ impl Shell {
         if next != self.terminal_size {
             self.terminal_size = next;
             chasm_ui::theme::set_terminal_offset(f32::from(next.offset), cx);
-            self.ui_dirty = true;
-            self.save_ui_state(cx);
+            self.display_dirty = true;
+            self.save_display_state(cx);
         }
         self.hint(format!("Terminal size {}pt", next.size()), cx);
     }
@@ -1639,8 +1659,8 @@ impl Shell {
         if next != self.text_size {
             self.text_size = next;
             chasm_ui::theme::set_zoom(next.scale(), cx);
-            self.ui_dirty = true;
-            self.save_ui_state(cx);
+            self.display_dirty = true;
+            self.save_display_state(cx);
         }
         self.hint(format!("Text size {}%", next.percent()), cx);
     }
@@ -1712,10 +1732,8 @@ impl Shell {
         // active before chasmd stores it.
         let profile = view.profile.clone();
         self.ui_dirty = false;
-        let Some(blob) = (self.folds.patch(current))
-            .and_then(|blob| text_size::patch(self.text_size.offset, Some(&blob)))
-            .and_then(|blob| text_size::patch_terminal(self.terminal_size.offset, Some(&blob)))
-            .and_then(|blob| self.visits.patch(Some(&blob)))
+        let Some(blob) =
+            (self.folds.patch(current)).and_then(|blob| self.visits.patch(Some(&blob)))
         else {
             return;
         };
@@ -1729,6 +1747,50 @@ impl Shell {
         self.ui_sent = Some(self.act_then(action, cx, Self::ui_state_saved));
     }
 
+    /// Stores the sizes if they changed, one `SetDisplayState` at a time,
+    /// into the `display` as last seen so the rest of it stays.
+    fn save_display_state(&mut self, cx: &mut Context<Self>) {
+        if !self.display_dirty || self.display_sent.is_some() || !self.workspace_loaded {
+            return;
+        }
+        let hub = self.hub.read(cx);
+        if !hub.state().connected() {
+            return;
+        }
+        let Some((View::Workspace(view), true)) = hub.view(&self.workspace) else {
+            return;
+        };
+        let current = view.display.as_deref();
+        self.display_dirty = false;
+        let Some(blob) = text_size::patch(self.text_size.offset, current)
+            .and_then(|blob| text_size::patch_terminal(self.terminal_size.offset, Some(&blob)))
+        else {
+            return;
+        };
+        if Some(blob.as_str()) == current {
+            return;
+        }
+        let action = Action::SetDisplayState { display: blob };
+        self.display_sent = Some(self.act_then(action, cx, Self::display_state_saved));
+    }
+
+    /// chasmd answered the `SetDisplayState` `id`, unless another was sent
+    /// since.
+    fn display_state_saved(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
+        if self.display_sent != Some(id) {
+            return;
+        }
+        self.display_sent = None;
+        if let ActResult::Rejected { reason } = &result {
+            self.notice = Some(Notice::Failed(format!(
+                "Couldn't keep the text size: {}",
+                describe(reason)
+            )));
+            cx.notify();
+        }
+        self.save_display_state(cx);
+    }
+
     /// chasmd answered the `SetUiState` `id`, unless another was sent since.
     fn ui_state_saved(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
         if self.ui_sent != Some(id) {
@@ -1737,7 +1799,7 @@ impl Shell {
         self.ui_sent = None;
         if let ActResult::Rejected { reason } = &result {
             self.notice = Some(Notice::Failed(format!(
-                "Couldn't keep the folds and text size: {}",
+                "Couldn't keep the folds: {}",
                 describe(reason)
             )));
             cx.notify();

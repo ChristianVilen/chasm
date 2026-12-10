@@ -257,6 +257,24 @@ pub(crate) fn ui_state_of(db: &Connection, profile: &str) -> rusqlite::Result<Op
     .optional()
 }
 
+/// Stores the display preferences every profile shares.
+pub(crate) fn set_display_state(tx: &Connection, blob: &str) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO display_state (id, blob) VALUES (1, ?1) \
+         ON CONFLICT (id) DO UPDATE SET blob = excluded.blob",
+        [blob],
+    )?;
+    Ok(())
+}
+
+/// The display preferences, if the app stored any.
+pub(crate) fn display_state(db: &Connection) -> rusqlite::Result<Option<String>> {
+    db.query_row("SELECT blob FROM display_state WHERE id = 1", [], |r| {
+        r.get(0)
+    })
+    .optional()
+}
+
 /// The worktree a layout action names that must be one git lists: the
 /// target of one that places a binding, and a selected worktree.
 pub(crate) fn resolves(action: &LayoutAction) -> Option<&WorktreeRef> {
