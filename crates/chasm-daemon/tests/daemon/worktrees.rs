@@ -91,6 +91,11 @@ impl Fixture {
     }
 
     fn with(timeout_ms: u64, extra: &str, scripts: &[&str]) -> Self {
+        Self::with_hooks(timeout_ms, HOOKS, extra, scripts)
+    }
+
+    /// With `hooks` in place of [`HOOKS`].
+    fn with_hooks(timeout_ms: u64, hooks: &str, extra: &str, scripts: &[&str]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let dir = fs::canonicalize(tmp.path()).unwrap();
         let recorder = dir.join("recorder");
@@ -103,7 +108,7 @@ impl Fixture {
         git(&root, &["init", "-q", "-b", "main"]);
         fs::write(
             root.join(".workmux.yaml"),
-            format!("hook_shell: ['{}', -c]\n{HOOKS}{extra}", recorder.display()),
+            format!("hook_shell: ['{}', -c]\n{hooks}{extra}", recorder.display()),
         )
         .unwrap();
         fs::write(root.join("README"), "hello\n").unwrap();
@@ -688,6 +693,55 @@ fn a_restart_mid_hook_stops_the_hook_and_interrupts_the_operation() {
         fx.run_of(held).is_some()
     });
     assert_eq!(failure(app.act_as(id, action)), interrupted);
+}
+
+/// A setup whose first hook leaves a process running, `left`, and whose
+/// second waits for `release`, as `gate-` does.
+const LEAVING_HOOKS: &str = r#"post_create:
+  - |
+    FAKE_CLAUDE_DIR="$WM_PROJECT_ROOT/../fake" "$FAKE" </dev/null >/dev/null 2>&1 &
+  - |
+    echo $$ > "$WM_PROJECT_ROOT/../hook.pid"
+    while [ ! -e "$WM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
+"#;
+
+#[test]
+fn a_restart_stops_what_an_exited_hook_left_running() {
+    let hooks = LEAVING_HOOKS.replace(
+        "$FAKE",
+        chasm_claude_rpc::scenario::fake_claude().to_str().unwrap(),
+    );
+    let mut fx = Fixture::with_hooks(30_000, &hooks, "", &[]);
+    let fake = fx.dir.join("fake");
+    fs::create_dir(&fake).unwrap();
+    fs::write(fake.join("script-0"), "### hang\n").unwrap();
+    let action = fx.create("leave", false);
+    let id = chasm_client::new_action_id();
+    {
+        let app = App::new(&fx.live);
+        app.client.act_with_id(id, action.clone());
+        wait_for_pid("the second hook to start", &fx.dir.join("hook.pid"));
+    }
+    let record = fake.join("record-0");
+    let mut left = None;
+    wait_until("the first hook's process to start", || {
+        left = fs::read_to_string(&record)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|r| r["pid"].as_i64());
+        left.is_some()
+    });
+    let left = left.unwrap() as i32;
+    fx.live.kill9();
+    // Its hook has exited: only the run's token in its environment names
+    // it as the operation's.
+    assert!(alive(left));
+    fx.live.start();
+
+    let mut app = App::new(&fx.live);
+    let interrupted = failure(app.act_as(id, action));
+    assert_eq!(interrupted.stage, WorktreeStage::Interrupted);
+    wait_until("the left process to stop", || !alive(left));
 }
 
 #[test]

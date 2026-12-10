@@ -53,6 +53,7 @@ use chasm_protocol::{
     ServerMsg, WorktreeAgentState, WorktreeFailure, WorktreeInspection, WorktreeOpKind,
     WorktreeOpRow, WorktreeOpState, WorktreeStage,
 };
+use chasm_run::session_dir::RUN_TOKEN_ENV;
 use chasm_shim_protocol::MAX_WRITE;
 use chasm_worktree::inspect;
 use chasm_worktree::land::MergeRefused;
@@ -1476,7 +1477,13 @@ fn run(
 ) {
     let outcome = match crate::profile::of_project(shared, &op.project).and_then(|p| tools_for(&p))
     {
-        Ok(tools) => steps(shared, op, &tools, stop, progress, namer),
+        Ok(mut tools) => {
+            tools.env.retain(|(key, _)| key != RUN_TOKEN_ENV);
+            tools
+                .env
+                .push((RUN_TOKEN_ENV.into(), hook_token(op.action).into()));
+            steps(shared, op, &tools, stop, progress, namer)
+        }
         Err(e) => Outcome::Failed {
             step: op.from,
             failure: failure(WorktreeStage::Plan, e, None),
@@ -2431,28 +2438,30 @@ fn name_branch(
 /// a new inspection; its snapshot is dropped if the worktree is still as
 /// the snapshot holds it. Returns what it couldn't do.
 pub fn reconcile(shared: &Shared) -> Vec<String> {
-    type Row = (
-        String,
-        Option<String>,
-        Option<Vec<u8>>,
-        i64,
-        Option<i64>,
-        Option<i64>,
-    );
+    struct Row {
+        op_id: String,
+        action: Option<String>,
+        hash: Option<Vec<u8>>,
+        step: i64,
+        hook: Option<(i64, i64)>,
+        attempt: Option<String>,
+        started_ms: i64,
+    }
     let rows: rusqlite::Result<Vec<Row>> = shared.with_db(|db| {
         db.prepare(
-            "SELECT op_id, pending_action, pending_hash, step, hook_pid, hook_start_us \
-             FROM worktree_ops WHERE state = 'running'",
+            "SELECT op_id, pending_action, pending_hash, step, hook_pid, hook_start_us, \
+             attempt, started_at FROM worktree_ops WHERE state = 'running'",
         )?
         .query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
+            Ok(Row {
+                op_id: r.get(0)?,
+                action: r.get(1)?,
+                hash: r.get(2)?,
+                step: r.get(3)?,
+                hook: r.get::<_, Option<i64>>(4)?.zip(r.get::<_, Option<i64>>(5)?),
+                attempt: r.get(6)?,
+                started_ms: r.get(7)?,
+            })
         })?
         .collect()
     });
@@ -2461,10 +2470,22 @@ pub fn reconcile(shared: &Shared) -> Vec<String> {
         Err(e) => return vec![format!("cannot list worktree operations: {e}")],
     };
     let mut errors = Vec::new();
-    for (op_id, action, hash, step, pid, start_us) in rows {
-        if let (Some(pid), Some(start_us)) = (pid, start_us) {
-            stop_orphan(pid as i32, start_us as u64);
-        }
+    for row in rows {
+        let Row {
+            op_id,
+            action,
+            hash,
+            step,
+            hook,
+            attempt,
+            started_ms,
+        } = row;
+        let token = attempt.and_then(|a| a.parse().ok()).map(hook_token);
+        stop_orphans(
+            hook.map(|(pid, start_us)| (pid as i32, start_us as u64)),
+            token.as_deref(),
+            started_ms,
+        );
         let Ok(id) = op_id.parse::<ActionId>() else {
             errors.push(format!("worktree operation {op_id:?} has a bad ID"));
             continue;
@@ -2748,27 +2769,59 @@ fn forget_unremoved(stored: &Stored) {
     }
 }
 
-/// Stops the process group of a hook a previous chasmd started, if `pid`
-/// still names the process that started at `start_us`.
-fn stop_orphan(pid: i32, start_us: u64) {
-    let same = || chasm_worktree::procs::start_us(pid) == Some(start_us);
-    if !same() {
+/// What a run's hooks, and what they start, carry as [`RUN_TOKEN_ENV`]:
+/// from its action ID, stored before its first step, so a later chasmd
+/// finds them even once the hook that started them has exited.
+fn hook_token(attempt: ActionId) -> String {
+    format!("worktree-{attempt}")
+}
+
+/// Stops what is left of the hooks of a run a previous chasmd started on or
+/// after `started_ms`: the process group of the hook running then, if
+/// `group`'s pid still names the process that started at its time, and
+/// every process carrying `token`, which finds descendants of hooks that
+/// have exited, but not those whose environment macOS withholds.
+fn stop_orphans(group: Option<(i32, u64)>, token: Option<&str>, started_ms: i64) {
+    let mut group = group
+        .filter(|&(pid, start_us)| chasm_worktree::procs::start_us(pid) == Some(start_us))
+        .map(|(pid, _)| pid);
+    let boot = chasm_run::procs::boot_session_uuid().ok();
+    // Allow for the clock.
+    let not_before = (started_ms.max(0) as u64)
+        .saturating_mul(1000)
+        .saturating_sub(1_000_000);
+    // Whether any is left, `sig` 0 signalling none.
+    let mut signal = |sig: i32| {
+        // SAFETY: plain syscalls; the group is the hook's, checked by its
+        // leader's start time. Its ID isn't reused while any of it is
+        // left, so it stays the hook's after the leader exits, and is
+        // forgotten once it is gone.
+        let in_group = group.is_some_and(|pid| unsafe { libc::killpg(pid, sig) } == 0);
+        if !in_group {
+            group = None;
+        } else if sig == 0 {
+            return true;
+        }
+        let tokened = match (token, &boot) {
+            (Some(token), Some(boot)) => {
+                chasm_run::procs::signal_leftovers(token, None, not_before, boot, sig)
+                    .is_ok_and(|pids| !pids.is_empty())
+            }
+            _ => false,
+        };
+        in_group || tokened
+    };
+    if !signal(0) {
         return;
     }
-    eprintln!("chasmd: stopping the worktree hook left running as process group {pid}");
-    // SAFETY: plain syscalls; the group is the hook's, checked by its
-    // leader's start time. Its ID isn't reused while any of it is left,
-    // so it stays the hook's after the leader exits.
-    unsafe { libc::killpg(pid, libc::SIGTERM) };
-    // SAFETY: as above; signal 0 only checks the group is there.
-    let left = || unsafe { libc::killpg(pid, 0) } == 0;
+    eprintln!("chasmd: stopping the worktree hooks a previous chasmd left running");
+    signal(libc::SIGTERM);
     let deadline = Instant::now() + ORPHAN_GRACE;
-    while left() && Instant::now() < deadline {
+    while signal(0) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(50));
     }
-    if left() {
-        // SAFETY: as above.
-        unsafe { libc::killpg(pid, libc::SIGKILL) };
+    if signal(0) {
+        signal(libc::SIGKILL);
     }
 }
 
