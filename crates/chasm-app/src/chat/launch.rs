@@ -762,12 +762,24 @@ impl ChatView {
                             title: p.title.clone(),
                         };
                         let has = facts.worktrees.iter().any(|w| w.pr == Some(p.number));
-                        let mut row = PickRow::new(Pick::Pull(chosen), Icon::Pr, p.title.clone())
-                            .detail(if has {
-                                format!("#{} · has a worktree", p.number)
-                            } else {
-                                format!("#{} · {}", p.number, p.author)
-                            });
+                        let mut tags = Vec::new();
+                        if p.draft {
+                            tags.push("draft".to_owned());
+                        }
+                        if !p.fork.is_empty() {
+                            tags.push(format!("fork · {}", p.fork));
+                        }
+                        if has {
+                            tags.push("has a worktree · opens it".to_owned());
+                        } else if !p.branch.is_empty() {
+                            tags.push(p.branch.clone());
+                        }
+                        let mut row = PickRow::new(
+                            Pick::Pull(chosen),
+                            Icon::Pr,
+                            format!("#{} {}", p.number, p.title),
+                        )
+                        .detail(tags.join(" · "));
                         row.review = p.review_requested;
                         row.checks = p.checks;
                         rows.push(row);

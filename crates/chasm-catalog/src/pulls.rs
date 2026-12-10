@@ -27,6 +27,11 @@ pub struct OpenPull {
     pub checks: Option<Checks>,
     /// The user's review is requested, directly or through a team.
     pub review_requested: bool,
+    /// The head branch's name.
+    pub branch: String,
+    /// The login owning the fork the head is in; empty when the head is
+    /// in the repository itself.
+    pub fork: String,
 }
 
 /// A pull request's head and base, what checking it out needs.
@@ -104,6 +109,12 @@ struct ListNode {
     author: Option<Login>,
     #[serde(default)]
     status_check_rollup: Option<Rollup>,
+    #[serde(default)]
+    head_ref_name: String,
+    #[serde(default)]
+    is_cross_repository: bool,
+    #[serde(default)]
+    head_repository_owner: Option<Login>,
 }
 
 #[derive(Deserialize)]
@@ -151,7 +162,8 @@ struct GraphError {
     message: String,
 }
 
-const LIST_FIELDS: &str = "number title isDraft author{login} statusCheckRollup{state}";
+const LIST_FIELDS: &str = "number title isDraft author{login} statusCheckRollup{state} \
+     headRefName isCrossRepository headRepositoryOwner{login}";
 
 /// `repo`'s open pull requests: those awaiting the user's review first,
 /// then the rest, most recently updated first.
@@ -206,6 +218,12 @@ fn parse_list(stdout: &[u8]) -> Result<Vec<OpenPull>, GhError> {
         draft: n.is_draft,
         checks: n.status_check_rollup.and_then(|r| checks(&r.state)),
         review_requested,
+        branch: n.head_ref_name,
+        fork: if n.is_cross_repository {
+            n.head_repository_owner.map(|o| o.login).unwrap_or_default()
+        } else {
+            String::new()
+        },
     };
     // A search hit that isn't a pull request is an empty object.
     let mut out: Vec<OpenPull> = data
@@ -414,6 +432,24 @@ mod tests {
                 (7, false, Some(Checks::Passing), "ann"),
             ]
         );
+    }
+
+    #[test]
+    fn a_listed_pull_names_its_branch_and_the_fork_it_comes_from() {
+        let json = br#"{"data":{"repository":{"pullRequests":{"nodes":[
+            {"number":2,"title":"Own","isDraft":false,"author":null,
+             "statusCheckRollup":null,"headRefName":"fix/own",
+             "isCrossRepository":false,"headRepositoryOwner":{"login":"acme"}},
+            {"number":1,"title":"Theirs","isDraft":false,"author":null,
+             "statusCheckRollup":null,"headRefName":"patch-1",
+             "isCrossRepository":true,"headRepositoryOwner":{"login":"jlee"}}
+        ]}},"search":{"nodes":[]}}}"#;
+        let pulls = parse_list(json).unwrap();
+        let heads: Vec<_> = pulls
+            .iter()
+            .map(|p| (p.number, p.branch.as_str(), p.fork.as_str()))
+            .collect();
+        assert_eq!(heads, [(2, "fix/own", ""), (1, "patch-1", "jlee")]);
     }
 
     #[test]

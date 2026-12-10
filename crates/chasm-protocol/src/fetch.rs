@@ -454,6 +454,13 @@ pub struct OpenPullRequest {
     /// The user's review is requested.
     #[serde(default, skip_serializing_if = "is_false")]
     pub review_requested: bool,
+    /// The head branch's name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    /// The login owning the fork the head is in; empty when it is in the
+    /// repository itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fork: String,
 }
 
 /// A worktree as removing it would find it.

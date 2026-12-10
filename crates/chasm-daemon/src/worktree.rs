@@ -3122,6 +3122,8 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
                         draft: p.draft,
                         checks: p.checks.map(crate::publish::pr::checks),
                         review_requested: p.review_requested,
+                        branch: p.branch,
+                        fork: p.fork,
                     })
                     .collect(),
             })
