@@ -1425,6 +1425,8 @@ fn commit(
         drop(st);
         drop(db);
         given(shared, session);
+        shared.engine().control_changed(session);
+        crate::live::kick(shared, &(session.to_owned(), run.to_owned()));
         return Ok(Committed::No);
     }
     match outbox::enqueue_action(
