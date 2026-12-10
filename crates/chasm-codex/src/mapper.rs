@@ -58,6 +58,9 @@ pub struct CodexMapper {
     /// What the running turn failed with, if Codex said so before it
     /// completed.
     failure: Option<String>,
+    /// Codex is compacting the thread's context: it started a compaction
+    /// item that hasn't completed.
+    compacting: bool,
     /// Assistant messages and reasoning being streamed, in the order
     /// they started.
     texts: Vec<Text>,
@@ -207,6 +210,7 @@ impl CodexMapper {
             turn_base: Totals::default(),
             window: None,
             failure: None,
+            compacting: false,
             texts: Vec::new(),
             done_texts: HashSet::new(),
             last_reply: None,
@@ -632,6 +636,18 @@ impl CodexMapper {
                 None => TurnOutcome::Completed {},
             },
         };
+        // A compaction that fails never completes: it failed with the
+        // turn's error, or, after the turn's answer, without failing the
+        // turn. One the turn's interrupt cut short ends with it.
+        if self.compacting {
+            match &outcome {
+                TurnOutcome::Interrupted {} => {}
+                TurnOutcome::Error { message } => out.push(CanonicalEvent::CompactFailed {
+                    message: Some(message.clone()),
+                }),
+                _ => out.push(CanonicalEvent::CompactFailed { message: None }),
+            }
+        }
         self.end_turn(outcome, out);
     }
 
@@ -644,6 +660,13 @@ impl CodexMapper {
                 let ix = self.text(native, kind == "reasoning", at, out);
                 if let Some(text) = item["text"].as_str().filter(|t| !t.is_empty()) {
                     self.push_text(ix, text, at, out);
+                }
+            }
+            "contextCompaction" => {
+                if !self.compacting {
+                    self.settle_reply(None, out);
+                    self.compacting = true;
+                    out.push(CanonicalEvent::Compacting {});
                 }
             }
             _ => {
@@ -682,6 +705,7 @@ impl CodexMapper {
                 self.complete_text(native, true, &text, at, out);
             }
             "contextCompaction" => {
+                self.compacting = false;
                 self.settle_reply(None, out);
                 out.push(CanonicalEvent::Compacted {
                     pre_tokens: None,
@@ -1185,6 +1209,7 @@ impl CodexMapper {
         }
         self.native_turn = None;
         self.failure = None;
+        self.compacting = false;
     }
 
     fn pos(&self, at: &At) -> SpoolPos {
@@ -1612,6 +1637,87 @@ mod tests {
             })
             .collect();
         assert_eq!(always, [false, true]);
+    }
+
+    /// A compaction starts with its item and ends as it completes, or
+    /// as the turn it failed fails.
+    #[test]
+    fn a_compaction_starts_and_completes_or_fails() {
+        let compaction = |method: &str| {
+            (
+                false,
+                json!({"method": method, "params": {"threadId": "T", "turnId": "t",
+                    "item": {"type": "contextCompaction", "id": "k"}}}),
+            )
+        };
+        let ended = |status: &str| {
+            (
+                false,
+                json!({"method": "turn/completed", "params": {"threadId": "T", "turn": {"id": "t",
+                    "status": status, "error": {"message": "too big"}}}}),
+            )
+        };
+        let failed = ended("failed");
+        let compactions = |events: Vec<CanonicalEvent>| -> Vec<CanonicalEvent> {
+            events
+                .into_iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        CanonicalEvent::Compacting {}
+                            | CanonicalEvent::Compacted { .. }
+                            | CanonicalEvent::CompactFailed { .. }
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            compactions(feed(&[
+                turn_start("a"),
+                compaction("item/started"),
+                compaction("item/completed"),
+                failed.clone(),
+            ])),
+            [
+                CanonicalEvent::Compacting {},
+                CanonicalEvent::Compacted {
+                    pre_tokens: None,
+                    post_tokens: None
+                },
+            ]
+        );
+        assert_eq!(
+            compactions(feed(&[turn_start("a"), compaction("item/started"), failed])),
+            [
+                CanonicalEvent::Compacting {},
+                CanonicalEvent::CompactFailed {
+                    message: Some("too big".into())
+                },
+            ]
+        );
+        // One after the turn's answer fails without failing the turn; an
+        // interrupt stops one.
+        let events = feed(&[
+            turn_start("a"),
+            compaction("item/started"),
+            ended("completed"),
+        ]);
+        assert_eq!(ends(&events), [TurnOutcome::Completed {}]);
+        assert_eq!(
+            compactions(events),
+            [
+                CanonicalEvent::Compacting {},
+                CanonicalEvent::CompactFailed { message: None },
+            ]
+        );
+        assert_eq!(
+            compactions(feed(&[
+                turn_start("a"),
+                compaction("item/started"),
+                ended("interrupted"),
+            ])),
+            [CanonicalEvent::Compacting {}]
+        );
     }
 
     #[test]

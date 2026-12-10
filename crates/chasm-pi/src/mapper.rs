@@ -452,16 +452,24 @@ impl PiMapper {
                     .map(str::to_owned)
                     .or(self.failure.take());
             }
+            "compaction_start" => out.push(CanonicalEvent::Compacting {}),
+            // An aborted compaction is left to the turn the abort ends,
+            // which marks it interrupted.
+            "compaction_end" if msg["aborted"] == true => {}
             "compaction_end" => {
                 let result = &msg["result"];
-                if result.is_object() {
-                    out.push(CanonicalEvent::Compacted {
+                out.push(match result.is_object() {
+                    true => CanonicalEvent::Compacted {
                         pre_tokens: result["tokensBefore"].as_u64(),
                         post_tokens: result["estimatedTokensAfter"].as_u64(),
-                    });
-                } else if let Some(error) = msg["errorMessage"].as_str() {
-                    self.notice(error.to_owned(), out);
-                }
+                    },
+                    false => CanonicalEvent::CompactFailed {
+                        message: msg["errorMessage"]
+                            .as_str()
+                            .filter(|m| !m.trim().is_empty())
+                            .map(str::to_owned),
+                    },
+                });
             }
             "extension_error" => {
                 let extension = msg["extensionPath"].as_str().unwrap_or("an extension");
@@ -481,7 +489,6 @@ impl PiMapper {
             | "session_info_changed"
             | "auto_retry_start"
             | "auto_retry_end"
-            | "compaction_start"
             | "summarization_retry_scheduled"
             | "summarization_retry_attempt_start"
             | "summarization_retry_finished" => {}
@@ -1236,6 +1243,51 @@ mod tests {
 
     fn partial(text: &str) -> Value {
         json!({"partialResult": {"content": [{"type": "text", "text": text}]}})
+    }
+
+    #[test]
+    fn a_compaction_starts_and_ends_compacted_or_failed() {
+        let start = json!({"type": "compaction_start", "reason": "threshold"});
+        let compacted = json!({"type": "compaction_end", "reason": "threshold", "aborted": false,
+            "willRetry": false, "result": {"tokensBefore": 900, "estimatedTokensAfter": 100}});
+        let failed = json!({"type": "compaction_end", "reason": "threshold", "aborted": false,
+            "willRetry": false, "errorMessage": "Auto-compaction failed: no"});
+        let aborted = json!({"type": "compaction_end", "reason": "manual", "aborted": true,
+            "willRetry": false});
+        let events = feed(&[
+            (0, start.clone()),
+            (1, compacted),
+            (2, start.clone()),
+            (3, failed),
+            (4, start),
+            (5, aborted),
+        ]);
+        let compactions: Vec<_> = events
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    CanonicalEvent::Compacting {}
+                        | CanonicalEvent::Compacted { .. }
+                        | CanonicalEvent::CompactFailed { .. }
+                )
+            })
+            .collect();
+        assert_eq!(
+            compactions,
+            [
+                CanonicalEvent::Compacting {},
+                CanonicalEvent::Compacted {
+                    pre_tokens: Some(900),
+                    post_tokens: Some(100)
+                },
+                CanonicalEvent::Compacting {},
+                CanonicalEvent::CompactFailed {
+                    message: Some("Auto-compaction failed: no".into())
+                },
+                CanonicalEvent::Compacting {},
+            ]
+        );
     }
 
     #[test]
