@@ -75,7 +75,9 @@ impl Shell {
     }
 
     /// The side chat `reopen-side-chat` would show: the last closed of the
-    /// selected agent's parent's, else of any.
+    /// selected agent's parent's, else of any, else the newest of the
+    /// parent's kept ones in no pane, as its menu lists them: those a
+    /// restore or an undo brought back.
     pub(super) fn side_chat_to_reopen(&self, cx: &App) -> Option<SessionId> {
         let parent = self.selected().and_then(Selection::agent).map(|id| {
             (self.side_chat_row(id))
@@ -84,6 +86,10 @@ impl Shell {
         });
         self.closed_side_chats
             .pick(parent, |s| self.reopenable(s, cx))
+            .or_else(|| {
+                let kept = self.closed_side_chats(parent?, cx);
+                kept.last().map(|a| a.id)
+            })
     }
 
     /// Remembers the side chats among the agents `panes` of the selected
@@ -569,9 +575,11 @@ mod tests {
         let reopening = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
             shell.read_with(cx, |shell, cx| shell.side_chat_to_reopen(cx))
         };
-        // Shown in a pane, it isn't one to reopen; the one never closed
-        // here isn't either.
-        assert_eq!(reopening(&shell, cx), None);
+        let closed: SessionId = id(CLOSED);
+        // Shown in a pane, it isn't one to reopen. The one never closed
+        // here is, as the parent's menu lists it: a restore or an undo
+        // brought it back.
+        assert_eq!(reopening(&shell, cx), Some(closed));
         run(&shell, prefix::Cmd::ClosePane, cx);
         let close = |a: &Action| matches!(a, Action::Layout(LayoutAction::ClosePane { .. }));
         assert!(last_acted(cx, close).is_some(), "its pane closes");
@@ -588,16 +596,21 @@ mod tests {
         let sent = last_acted(cx, reopen).map(|(_, a)| a);
         assert_eq!(sent, Some(Action::ReopenSideChat { session: open }));
 
-        // Settled since, it is skipped.
-        let mut settled = index(SessionStatus::Idle {}, false);
-        for row in &mut settled {
-            if let Row::Session(s) = row
-                && s.id == open
-            {
-                s.disposition = Some(Disposition::Settled { since_ms: 0 });
+        // Settled since, it is skipped for the kept one.
+        let settle = |ids: &[SessionId]| {
+            let mut rows = index(SessionStatus::Idle {}, false);
+            for row in &mut rows {
+                if let Row::Session(s) = row
+                    && ids.contains(&s.id)
+                {
+                    s.disposition = Some(Disposition::Settled { since_ms: 0 });
+                }
             }
-        }
-        serve(cx, 2, settled, layout(3, false, 1));
+            rows
+        };
+        serve(cx, 2, settle(&[open]), layout(3, false, 1));
+        assert_eq!(reopening(&shell, cx), Some(closed));
+        serve(cx, 3, settle(&[open, closed]), layout(4, false, 1));
         assert_eq!(reopening(&shell, cx), None);
         let blocked = shell.read_with(cx, |shell, cx| {
             shell.blocked(prefix::Cmd::ReopenSideChat, cx)
