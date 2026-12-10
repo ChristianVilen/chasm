@@ -27,12 +27,13 @@ pub fn leased(tools: &Tools, dir: &Path) -> Command {
     // A daemon or a detached gc git started would hold the lease long
     // after the command.
     cmd.args(["-c", "core.fsmonitor=false", "-c", "gc.auto=0"]);
-    if let Some(fd) = tools.lease.as_ref().map(|f| f.as_raw_fd()) {
+    if let Some(lease) = tools.lease.clone() {
         // SAFETY: fcntl is async-signal-safe, and only clears the
-        // close-on-exec flag of the child's copy of `fd`.
+        // close-on-exec flag of the child's copy of the lease's fd, which
+        // the closure keeps open until the command is gone.
         unsafe {
             cmd.pre_exec(move || {
-                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                if libc::fcntl(lease.as_raw_fd(), libc::F_SETFD, 0) == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())
