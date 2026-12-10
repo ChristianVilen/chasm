@@ -7,7 +7,7 @@
 //! (`history.sqlite`), which holds prompts and replies but no tool calls.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand};
@@ -143,7 +143,7 @@ fn place(agents: &Agents, cwd: Option<&str>) -> String {
     let owner = agents
         .worktrees
         .iter()
-        .filter(|w| std::path::Path::new(cwd).starts_with(&w.path))
+        .filter(|w| Path::new(cwd).starts_with(&w.path))
         .max_by_key(|w| w.path.len());
     if let Some(w) = owner {
         let project = agents.projects.get(&w.project).map_or("?", String::as_str);
@@ -153,12 +153,8 @@ fn place(agents: &Agents, cwd: Option<&str>) -> String {
             false => format!("{project}:{name}"),
         };
     }
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && cwd.starts_with(&home) => {
-            format!("~{}", &cwd[home.len()..])
-        }
-        _ => cwd.to_owned(),
-    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    chasm_core::new_project::tilde(Path::new(cwd), home.as_deref().map(Path::new))
 }
 
 fn parse_harness(s: &str) -> Result<Harness, String> {
