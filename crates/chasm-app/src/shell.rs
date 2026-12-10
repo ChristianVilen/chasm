@@ -1891,7 +1891,8 @@ impl Shell {
     }
 
     /// What a new agent in `project` runs: what it last ran, if that can
-    /// run. Its blank session's form can change it before its first turn.
+    /// run in its profile, else the first harness that
+    /// can. Its blank session's form can change it before its first turn.
     fn new_harness(&self, project: Option<&ProjectId>) -> Harness {
         crate::harness::default_for(&self.model, project)
     }
