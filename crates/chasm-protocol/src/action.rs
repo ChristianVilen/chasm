@@ -601,6 +601,10 @@ pub enum Action {
         harness: Harness,
         mode: chasm_model::AgentMode,
     },
+    /// Looks again at whether each harness's agents can start, in every
+    /// profile, as after installing or updating one, and publishes the
+    /// daemon row with what it finds before the `Ack`.
+    RecheckHarnesses {},
     /// Gives the session's agent the reasoning effort `effort`, one of its
     /// harness's [`efforts`](Harness::efforts), from its next turn on.
     /// Rejected as `Unsupported` for a harness without the effort.

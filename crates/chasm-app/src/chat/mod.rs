@@ -164,6 +164,9 @@ pub struct ChatView {
     workspace: Held,
     /// The mode menu's ask to make a mode the default, until answered.
     default_asked: Option<chasm_model::ActionId>,
+    /// chasmd is looking again at which harnesses can run, for the blank
+    /// chat's Recheck.
+    rechecking: bool,
     /// `None` until the `Index` lists the session.
     facts: Option<Facts>,
     /// The main scope and each expanded subagent's.
@@ -452,6 +455,7 @@ impl ChatView {
             index,
             workspace,
             default_asked: None,
+            rechecking: false,
             facts: None,
             scopes: HashMap::from([(ScopeId::Main {}, main)]),
             model: ChatModel::default(),

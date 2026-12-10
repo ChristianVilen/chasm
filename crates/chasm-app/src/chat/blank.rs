@@ -3,14 +3,16 @@
 //! why, over its transcript.
 
 use chasm_model::{Harness, ItemBody, Notice, ScopeId};
-use chasm_protocol::Action;
+use chasm_protocol::{Action, Availability};
 use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, App, Context, Div, SharedString, div, prelude::*};
 
 use super::ChatView;
 use super::facts::{Facts, Place};
-use super::ui::{Cap, kbd};
-use crate::harness::{CHOICES, mark, next_choice, plain_mark, unavailable};
+use super::ui::{Cap, kbd, text_button};
+use crate::harness::{
+    CHOICES, FALLBACKS, mark, next_choice, pick, plain_mark, setup_steps, unavailable,
+};
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 use crate::style;
@@ -201,7 +203,11 @@ impl ChatView {
             div()
                 .flex()
                 .flex_col()
-                .children(own_note(facts).or_else(|| fallback_note(facts)))
+                .children(
+                    self.setup_note(facts, can_act, cx)
+                        .or_else(|| own_note(facts))
+                        .or_else(|| fallback_note(facts)),
+                )
                 .child(
                     div()
                         .flex()
@@ -219,6 +225,125 @@ impl ChatView {
                         .child(location),
                 ),
         )
+    }
+
+    /// When no harness can run in the session's profile: each Chasm can
+    /// run, why it can't, and how to set it up, with Recheck, which asks
+    /// chasmd to look again.
+    fn setup_note(&self, facts: &Facts, can_act: bool, cx: &Context<Self>) -> Option<Div> {
+        if CHOICES.into_iter().any(|h| facts.availability(h).ready()) {
+            return None;
+        }
+        let rows = FALLBACKS.into_iter().filter_map(|h| {
+            let availability = facts.availability(h);
+            if availability == (Availability::NotBuilt {}) {
+                return None;
+            }
+            let (reason, fix) = unavailable(h, &availability)?;
+            let [install, sign_in] = setup_steps(h);
+            let steps: Vec<(&str, &str)> = match availability {
+                Availability::Missing {} => vec![("Install", install), ("Sign in", sign_in)],
+                Availability::TooOld { .. } => vec![("Update", install)],
+                _ => Vec::new(),
+            };
+            let fix = (steps.is_empty() && !fix.is_empty()).then(|| format!(" {fix}."));
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S2)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(style::space::S6)
+                            .text_color(style::text2())
+                            .child(mark(h, style::icon::I13, style::text2(), 1.))
+                            .child(h.display_name())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_color(style::faint())
+                                    .child(format!("· {reason}{}", fix.unwrap_or_default())),
+                            ),
+                    )
+                    .children(steps.into_iter().map(move |(what, command)| {
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(style::space::S6)
+                            .pl(style::r(19.))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(style::r(46.))
+                                    .text_color(style::faint())
+                                    .child(what),
+                            )
+                            .child(copyable(
+                                SharedString::from(format!("setup-{}-{what}", h.as_str())),
+                                command,
+                            ))
+                    })),
+            )
+        });
+        let rechecking = self.rechecking;
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(style::space::S8)
+                .px(style::space::S16)
+                .py(style::space::S8)
+                .border_b_1()
+                .rounded_t(style::radius::R9)
+                .border_color(style::border())
+                .bg(style::mix(style::wait(), 0.05, style::panel()))
+                .ty(style::ty::LABEL)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S8)
+                        .text_color(style::wait())
+                        .child(
+                            icon(Icon::Warn, style::icon::I13)
+                                .flex_none()
+                                .text_color(style::wait()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child("No agent can run yet. Set one up, then recheck."),
+                        )
+                        .child(
+                            text_button(
+                                "blank-recheck",
+                                if rechecking { "Checking…" } else { "Recheck" },
+                                can_act && !rechecking,
+                            )
+                            .when(can_act && !rechecking, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| this.recheck(cx)))
+                            }),
+                        ),
+                )
+                .children(rows),
+        )
+    }
+
+    /// Asks chasmd to look again at which harnesses can run.
+    fn recheck(&mut self, cx: &mut Context<Self>) {
+        self.rechecking = true;
+        let this = cx.weak_entity();
+        self.hub.update(cx, |hub, _| {
+            hub.act_then(Action::RecheckHarnesses {}, this, |this, _, _, cx| {
+                this.rechecking = false;
+                cx.notify();
+            })
+        });
+        cx.notify();
     }
 
     /// Why the session's harness can't run, over a transcript it can't go
@@ -346,22 +471,38 @@ impl ChatView {
 }
 
 /// Why a new session in the project starts `harness`, if it does: the
-/// project's last harness, or Claude Code when there is none that can run.
+/// project's last harness, or the first that can run when that can't.
 fn default_why(facts: &Facts, harness: Harness) -> Option<String> {
-    let last = facts
-        .last_harness
-        .filter(|h| facts.availability(*h).ready());
-    match last {
-        Some(h) if h == harness => Some(match &facts.project_name {
-            Some(project) => format!("last used in {project}"),
-            None => "last used".to_owned(),
-        }),
-        None if harness == Harness::Claude => Some("the default".to_owned()),
-        _ => None,
+    if pick(&facts.harnesses, facts.last_harness).0 != harness {
+        return None;
     }
+    Some(match (facts.last_harness, &facts.project_name) {
+        (Some(last), Some(project)) if last == harness => format!("last used in {project}"),
+        (Some(last), None) if last == harness => "last used".to_owned(),
+        _ => "the default".to_owned(),
+    })
 }
 
-/// The session's own harness can't run, so it can't start.
+/// A command to run, which a click copies.
+fn copyable(id: SharedString, command: &'static str) -> impl IntoElement {
+    div()
+        .id(id)
+        .min_w_0()
+        .px(style::space::S4)
+        .rounded(style::radius::R4)
+        .ty(style::ty::CODE)
+        .text_color(style::text())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .tooltip_beside(|_, cx| crate::tabs::tip("Copy", cx))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_owned()))
+        })
+        .child(command)
+}
+
+/// The session's own harness can't run, so it can't start, though
+/// another can.
 fn own_note(facts: &Facts) -> Option<Div> {
     let (reason, fix) = facts.unavailable()?;
     let then = if fix.is_empty() {
@@ -374,12 +515,11 @@ fn own_note(facts: &Facts) -> Option<Div> {
     )))
 }
 
-/// The project's last harness can't run, so the session starts Claude Code.
+/// The project's last harness can't run, so the session starts the first
+/// that can.
 fn fallback_note(facts: &Facts) -> Option<Div> {
-    let last = facts.last_harness.filter(|h| *h != Harness::Claude)?;
-    if facts.harness != Harness::Claude {
-        return None;
-    }
+    let (first, last) = pick(&facts.harnesses, facts.last_harness);
+    let last = last.filter(|_| facts.harness == first)?;
     let (reason, fix) = unavailable(last, &facts.availability(last))?;
     let name = last.as_str();
     let fix = if fix.is_empty() {
@@ -388,7 +528,8 @@ fn fallback_note(facts: &Facts) -> Option<Div> {
         format!(" {fix} to use {name}.")
     };
     Some(launch_note(format!(
-        "{name} was last used here, but {reason}, so this starts Claude Code.{fix}"
+        "{name} was last used here, but {reason}, so this starts {}.{fix}",
+        first.display_name()
     )))
 }
 

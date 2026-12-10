@@ -1893,7 +1893,7 @@ impl Shell {
     /// What a new agent in `project` runs: what it last ran, if that can
     /// run. Its blank session's form can change it before its first turn.
     fn new_harness(&self, project: Option<&ProjectId>) -> Harness {
-        crate::harness::default_for(&self.model, project).0
+        crate::harness::default_for(&self.model, project)
     }
 
     fn new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2925,7 +2925,7 @@ impl Shell {
                         }),
                     )
                     .children(home.map(|home| {
-                        button("empty-start-home", "Start in Home").when(can_act, |b| {
+                        button("empty-start-home", "Open shell in Home").when(can_act, |b| {
                             b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.new_shell(home.clone(), cx)
                             }))

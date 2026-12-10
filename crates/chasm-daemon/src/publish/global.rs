@@ -118,6 +118,9 @@ pub enum GlobalMsg {
     Projects,
     /// What the daemon row reports of chasmd itself may have changed.
     Daemon,
+    /// Whether each harness's agents can start may have changed: the
+    /// daemon row is published as looked at again.
+    Harnesses,
     /// An `Index` or `Workspace` subscription.
     Subscribe {
         conn: Arc<Conn>,
@@ -934,6 +937,7 @@ impl Actor {
                 self.project(row, worktrees);
             }
             GlobalMsg::Profiles => self.reprofile(),
+            GlobalMsg::Harnesses => self.push_daemon(),
             GlobalMsg::Daemon => {
                 let problem = crate::plugin::problem();
                 if problem != self.index.plugin_problem {

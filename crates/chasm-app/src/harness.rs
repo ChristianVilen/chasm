@@ -85,20 +85,55 @@ pub fn availability(rows: &[HarnessRow], harness: Harness) -> Availability {
     )
 }
 
-/// What a new session in `project` runs: the harness its last new session
-/// ran, or Claude Code when it has none or that can't run now. The second
-/// is the harness it falls back from.
-pub fn default_for(
-    model: &SidebarModel,
-    project: Option<&ProjectId>,
-) -> (Harness, Option<Harness>) {
-    let last = project
-        .and_then(|id| model.projects.iter().find(|p| p.id == *id))
-        .and_then(|p| p.last_harness);
-    match last {
-        Some(h) if availability(&model.harnesses, h).ready() => (h, None),
-        Some(h) if h != Harness::Claude => (Harness::Claude, Some(h)),
-        _ => (Harness::Claude, None),
+/// The harnesses a new session falls back through, in order, when its
+/// project's last one can't run.
+pub const FALLBACKS: [Harness; 4] = [Harness::Claude, Harness::Codex, Harness::Pi, Harness::Agy];
+
+/// What a new session runs, as `rows` say what its profile can start:
+/// `last`, its project's last harness, if that can run, else the first of
+/// [`FALLBACKS`] that can, else Claude Code, which its blank chat then
+/// says how to set up. The second is `last` when it falls back from it.
+pub fn pick(rows: &[HarnessRow], last: Option<Harness>) -> (Harness, Option<Harness>) {
+    let ready = |h: Harness| availability(rows, h).ready();
+    if let Some(last) = last.filter(|h| ready(*h)) {
+        return (last, None);
+    }
+    let first = (FALLBACKS.into_iter())
+        .find(|h| ready(*h))
+        .unwrap_or(Harness::Claude);
+    (first, last.filter(|h| *h != first))
+}
+
+/// What a new session in `project` runs, by [`pick`], with what its
+/// profile can start: the project's, or with none chosen yet the one
+/// `model` shows.
+pub fn default_for(model: &SidebarModel, project: Option<&ProjectId>) -> Harness {
+    let group = project.and_then(|id| model.projects.iter().find(|p| p.id == *id));
+    let rows = (group.and_then(|p| p.profile.as_deref()))
+        .and_then(|id| model.profile(id))
+        .map_or(&model.harnesses, |p| &p.harnesses);
+    pick(rows, group.and_then(|p| p.last_harness)).0
+}
+
+/// How to install `harness`'s command, then sign in to it.
+pub fn setup_steps(harness: Harness) -> [&'static str; 2] {
+    match harness {
+        Harness::Claude => [
+            "curl -fsSL https://claude.ai/install.sh | bash",
+            "claude auth login",
+        ],
+        Harness::Codex => [
+            "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+            "codex login",
+        ],
+        Harness::Pi => [
+            "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
+            "pi, then /login",
+        ],
+        Harness::Agy => [
+            "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+            "agy, then sign in with Google",
+        ],
     }
 }
 
@@ -135,6 +170,43 @@ pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_session_starts_its_project_s_last_harness_or_the_first_that_can_run() {
+        let rows = |ready: &[Harness]| -> Vec<HarnessRow> {
+            (Harness::ALL.into_iter())
+                .map(|harness| HarnessRow {
+                    harness,
+                    availability: match ready.contains(&harness) {
+                        true => Availability::Ready {},
+                        false => Availability::Missing {},
+                    },
+                })
+                .collect()
+        };
+        let all = rows(&Harness::ALL);
+        assert_eq!(pick(&all, Some(Harness::Pi)), (Harness::Pi, None));
+        assert_eq!(pick(&all, None), (Harness::Claude, None));
+        // Only Codex is installed: not Claude, which can't run.
+        let codex = rows(&[Harness::Codex]);
+        assert_eq!(pick(&codex, None), (Harness::Codex, None));
+        assert_eq!(
+            pick(&codex, Some(Harness::Pi)),
+            (Harness::Codex, Some(Harness::Pi))
+        );
+        // Codex before Pi before Antigravity.
+        let late = rows(&[Harness::Agy, Harness::Pi]);
+        assert_eq!(pick(&late, None), (Harness::Pi, None));
+        // Nothing can run: Claude, which says how to set one up.
+        let none = rows(&[]);
+        assert_eq!(pick(&none, None), (Harness::Claude, None));
+        assert_eq!(
+            pick(&none, Some(Harness::Codex)),
+            (Harness::Claude, Some(Harness::Codex))
+        );
+        // Before chasmd reports, Claude's can run.
+        assert_eq!(pick(&[], None), (Harness::Claude, None));
+    }
 
     #[test]
     fn shift_tab_steps_through_the_harnesses_that_can_run() {

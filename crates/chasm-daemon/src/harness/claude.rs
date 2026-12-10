@@ -41,6 +41,12 @@ pub(crate) fn inherits(key: &str) -> bool {
 }
 
 impl HarnessDriver for Claude {
+    fn unavailable(&self, env: &BTreeMap<String, String>) -> Option<String> {
+        super::find_bin("claude", std::env::var_os(CLAUDE_BIN_ENV).as_deref(), env)
+            .err()
+            .map(|e| format!("claude is not installed ({e})"))
+    }
+
     fn argv(
         &self,
         env: &BTreeMap<String, String>,

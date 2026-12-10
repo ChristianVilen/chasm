@@ -481,6 +481,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::DiscardUntouched {}
         | Action::DeleteHistory { .. }
         | Action::SetDefaultMode { .. }
+        | Action::RecheckHarnesses {}
         | Action::Layout(_) => None,
     }
 }
@@ -1559,6 +1560,7 @@ fn decide(
         | Action::StopProcesses { .. }
         | Action::StopJob { .. }
         | Action::SetDefaultMode { .. }
+        | Action::RecheckHarnesses {}
         | Action::MoveProjectProfile { .. }
         | Action::AssignPlaceProfile { .. } => {
             unreachable!("{action:?} is not transactional")
@@ -1759,6 +1761,10 @@ fn route(action: &Action) -> Route<'_> {
         }
         Action::SetDefaultMode { .. } => Route::Detached(|shared, id, action| {
             crate::config::set_default_mode(shared, id, action).map(|()| None)
+        }),
+        Action::RecheckHarnesses {} => Route::Detached(|shared, _, _| {
+            shared.publish(GlobalMsg::Harnesses);
+            Ok(None)
         }),
         Action::Send { .. }
         | Action::AddHeartbeat { .. }
