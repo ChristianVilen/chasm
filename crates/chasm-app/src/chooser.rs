@@ -1974,6 +1974,7 @@ mod tests {
         rows.extend(base_rows());
         rows.push(IndexRow::Session(chasm_protocol::SessionSummary {
             parent: None,
+            side_chat_of: None,
             profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),

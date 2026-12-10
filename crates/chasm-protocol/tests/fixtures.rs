@@ -630,6 +630,7 @@ fn defaulted_fields_may_be_absent() {
             "prunable",
             "branch",
             "head",
+            "side_chat_of",
         ] {
             record.remove(field);
         }
@@ -645,6 +646,10 @@ fn defaulted_fields_may_be_absent() {
         panic!()
     };
     assert!(!s.unseen && !s.completed && s.queued == 0 && s.title.is_none());
+    assert!(rows.iter().all(|r| match r {
+        Row::Session(s) => s.side_chat_of.is_none(),
+        _ => true,
+    }));
 
     let mut v = value("server", "snapshot-index-terminals");
     let rows = v["Snapshot"]["body"]["Index"]["rows"]

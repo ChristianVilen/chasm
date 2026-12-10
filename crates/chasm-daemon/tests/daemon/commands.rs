@@ -5351,3 +5351,49 @@ fn a_session_not_yet_run_is_renamed() {
     let title = |app: &App| app.summary(index, session).and_then(|s| s.title);
     assert_eq!(title(&app).as_deref(), Some("Plan the release"));
 }
+
+#[test]
+fn a_side_chats_link_to_its_parent_is_published_from_its_row() {
+    let mut live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let parent = new_session(&live, &mut app);
+    let side = new_session(&live, &mut app);
+    drop(app);
+    live.kill9();
+    live.env
+        .db()
+        .execute(
+            "UPDATE sessions SET side_chat_of = ?1 WHERE session_id = ?2",
+            [parent.to_string(), side.to_string()],
+        )
+        .unwrap();
+    live.start();
+    let mut app = App::new(&live);
+    let ix = app.subscribe(Topic::Index {});
+    app.wait("both sessions", |app| {
+        app.summary(ix, parent).is_some() && app.summary(ix, side).is_some()
+    });
+    assert_eq!(app.summary(ix, side).unwrap().side_chat_of, Some(parent));
+    assert_eq!(app.summary(ix, parent).unwrap().side_chat_of, None);
+}
+
+#[test]
+fn side_chat_actions_are_rejected_as_unsupported() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    for action in [
+        Action::StartSideChat {
+            session,
+            question: "why?".into(),
+        },
+        Action::DeleteSideChat { session },
+        Action::ReopenSideChat { session },
+    ] {
+        assert_eq!(
+            app.act(action.clone()),
+            rejected(Rejection::Unsupported {}),
+            "{action:?}"
+        );
+    }
+}

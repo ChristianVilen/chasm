@@ -655,6 +655,39 @@ pub enum Action {
     /// was within the undo window and nothing asked aside since.
     /// Rejected as `Expired` after.
     UndoAside { session: SessionId },
+    /// Starts a side chat of `session` and asks it `question`: a session of
+    /// its own in `session`'s directory, with
+    /// [`side_chat_of`](crate::SessionSummary::side_chat_of) set, that
+    /// continues the conversation up to `session`'s last finished reply,
+    /// outside any turn it is running (whose digest its first prompt
+    /// carries), and is headed by a
+    /// [`SideChat`](chasm_model::Notice::SideChat) notice. `question` is
+    /// queued as its first prompt and the side chat is placed beside
+    /// `session`'s pane in the selected worktree (splitting it right, or
+    /// below the newest side chat already open beside it; in a new tab if
+    /// no pane shows `session`) and selected, all at once, answered with
+    /// [`Created::Placed`](crate::Created::Placed). `session` itself is
+    /// left as it is, running or not. Rejected as `Unsupported` for a
+    /// harness without [`side_chats`](chasm_model::HarnessCaps::side_chats)
+    /// and for a `session` that is itself a side chat; rejected too while
+    /// `session` is settled or stepping through a rewind, or its directory
+    /// is gone.
+    StartSideChat {
+        session: SessionId,
+        question: String,
+    },
+    /// Deletes `session`, a side chat, for good: its pane is closed, its
+    /// run stopped (once a running turn has stopped, nothing more is sent
+    /// to it), and what chasm keeps of it and its agent's own transcript
+    /// are removed, so History doesn't bring it back. Rejected
+    /// as `Unsupported` for a session that isn't a side chat.
+    DeleteSideChat { session: SessionId },
+    /// Shows `session`, a side chat whose pane was closed, beside its
+    /// parent again, placed and selected as [`Self::StartSideChat`] places
+    /// a new one, answered with [`Created::Placed`](crate::Created::Placed).
+    /// Nothing is sent to it. Rejected as `Unsupported` for a
+    /// session that isn't a side chat.
+    ReopenSideChat { session: SessionId },
     /// Allocates a session of harness `to` in `session`'s directory that
     /// carries on its conversation; `session` is left as it is. The new
     /// session shows that conversation under a note naming `session`, and

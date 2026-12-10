@@ -52,6 +52,12 @@ pub struct SessionSummary {
     /// run inside it); it may be settled or gone since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionId>,
+    /// The session this one is a side chat of
+    /// ([`Action::StartSideChat`](crate::Action::StartSideChat)); it may be
+    /// settled since. Unlike [`Self::parent`], a side chat shows beside it
+    /// rather than on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat_of: Option<SessionId>,
     /// The project of [`Self::worktree`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,

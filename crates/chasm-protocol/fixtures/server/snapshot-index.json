@@ -176,6 +176,7 @@
               "id": "01JEB6S0000000000000000003",
               "harness": "Claude",
               "cwd": "/tmp/x",
+              "side_chat_of": "01JEB6S0000000000000000002",
               "status": {
                 "Ended": {
                   "outcome": {

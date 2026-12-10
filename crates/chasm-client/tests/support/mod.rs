@@ -504,6 +504,7 @@ impl Publisher {
         };
         let row = Row::Session(SessionSummary {
             parent: None,
+            side_chat_of: None,
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
             model: None,

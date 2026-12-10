@@ -850,6 +850,7 @@ pub(crate) mod tests {
     pub(crate) fn session(n: u8, cwd: &str, project: Option<&str>, status: SessionStatus) -> Row {
         Row::Session(SessionSummary {
             parent: None,
+            side_chat_of: None,
             profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),

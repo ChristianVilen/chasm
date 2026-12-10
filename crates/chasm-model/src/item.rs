@@ -432,6 +432,24 @@ pub enum Notice {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
+    /// The session is a side chat of session `from`, titled `title` when
+    /// it started: it heads the side chat's timeline in place of `from`'s
+    /// conversation, which its agent continues up to `from`'s last finished
+    /// reply then.
+    SideChat {
+        from: crate::SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// `from`'s turn was running when the side chat started: that turn
+        /// isn't in the conversation continued, and the side chat's first
+        /// prompt carries only a digest of it as it was then.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        mid_turn: bool,
+        /// `from` had no finished reply when the side chat started: there
+        /// was no conversation to continue, so its agent started afresh.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_reply: bool,
+    },
     /// The session was handed over from session `from`, titled `title`
     /// then, whose agent ran `harness`: what is above it is that session's
     /// conversation, which the agent gets with its first prompt.

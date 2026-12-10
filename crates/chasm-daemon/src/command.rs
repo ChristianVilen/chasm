@@ -451,9 +451,12 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::UndoRewind { session, .. }
         | Action::AskAside { session, .. }
         | Action::CloseAside { session }
-        | Action::UndoAside { session } => Some(*session),
+        | Action::UndoAside { session }
+        | Action::DeleteSideChat { session } => Some(*session),
         Action::NewSession { .. }
         | Action::ForkSession { .. }
+        | Action::StartSideChat { .. }
+        | Action::ReopenSideChat { .. }
         | Action::HandOver { .. }
         | Action::CreateWorktree { .. }
         | Action::RestoreWorktree { .. }
@@ -505,6 +508,8 @@ fn needs_live(action: &Action) -> bool {
             | Action::MoveQueued { .. }
             | Action::NewSession { .. }
             | Action::ForkSession { .. }
+            | Action::StartSideChat { .. }
+            | Action::ReopenSideChat { .. }
             | Action::HandOver { .. }
             | Action::SetHarness { .. }
             | Action::SetApprovals { .. }
@@ -1659,6 +1664,12 @@ fn decide(
         | Action::SetModel { .. }
         | Action::SetMode { .. }
         | Action::SetEffort { .. } => session::decide(env, fx, prepared, action)?,
+        // Starting or reopening a side chat places it beside its parent's
+        // pane, as a fork and a layout action place theirs; deleting one
+        // stops and removes that side chat's own session.
+        Action::StartSideChat { .. }
+        | Action::DeleteSideChat { .. }
+        | Action::ReopenSideChat { .. } => rejected(Rejection::Unsupported {}),
         Action::SetDraft { .. }
         | Action::StashDraft { .. }
         | Action::RestoreStashed { .. }
@@ -1826,6 +1837,9 @@ fn route(action: &Action) -> Route<'_> {
         | Action::UndoRewind { .. }
         | Action::NewSession { .. }
         | Action::ForkSession { .. }
+        | Action::StartSideChat { .. }
+        | Action::DeleteSideChat { .. }
+        | Action::ReopenSideChat { .. }
         | Action::HandOver { .. }
         | Action::SetUiState { .. }
         | Action::SetDisplayState { .. }

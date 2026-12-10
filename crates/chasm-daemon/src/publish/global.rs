@@ -272,6 +272,8 @@ struct SessionEntry {
     cwd: String,
     /// The agent that started the session, if one did.
     parent: Option<SessionId>,
+    /// The session it is a side chat of, if it is one.
+    side_chat_of: Option<SessionId>,
     /// `cwd` with symlinks resolved, as git reports worktree paths.
     real_cwd: PathBuf,
     created_ms: i64,
@@ -302,6 +304,7 @@ impl SessionEntry {
             run_approvals: None,
             cwd,
             parent: None,
+            side_chat_of: None,
             real_cwd,
             created_ms,
             facts,
@@ -716,7 +719,7 @@ impl Actor {
             .collect::<rusqlite::Result<_>>()?;
         let mut stmt = db.prepare(&format!(
             "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals, model, \
-                 run_ask_approvals, profile_id, parent_session, {} \
+                 run_ask_approvals, profile_id, parent_session, {}, side_chat_of \
              FROM sessions ORDER BY session_id",
             pending_choices_sql()
         ))?;
@@ -735,6 +738,7 @@ impl Actor {
                     run_approvals(r, 5, 7)?,
                     r.get::<_, String>(8)?,
                     r.get::<_, Option<String>>(9)?,
+                    r.get::<_, Option<String>>(12)?,
                 ),
             ))
         })?;
@@ -746,7 +750,7 @@ impl Actor {
         for row in rows {
             let (
                 (id, cwd, run, created_ms, harness),
-                (approvals, chosen, run_approvals, profile, parent),
+                (approvals, chosen, run_approvals, profile, parent, side_chat_of),
             ) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
@@ -810,6 +814,7 @@ impl Actor {
             let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
             entry.profile = profile;
             entry.parent = parent.and_then(|p| p.parse().ok());
+            entry.side_chat_of = side_chat_of.and_then(|p| p.parse().ok());
             entry.approvals = approvals;
             entry.chosen = chosen;
             entry.run_approvals = run_approvals;
@@ -1213,7 +1218,8 @@ impl Actor {
             .query_row(
                 &format!(
                     "SELECT cwd, created_at, harness, ask_approvals, model, run_ask_approvals, \
-                     profile_id, parent_session, {} FROM sessions WHERE session_id = ?1",
+                     profile_id, parent_session, {}, side_chat_of FROM sessions \
+                     WHERE session_id = ?1",
                     pending_choices_sql()
                 ),
                 [session.to_string()],
@@ -1230,6 +1236,7 @@ impl Actor {
                             run_approvals(r, 3, 5)?,
                             r.get::<_, String>(6)?,
                             r.get::<_, Option<String>>(7)?,
+                            r.get::<_, Option<String>>(10)?,
                         ),
                     ))
                 },
@@ -1238,7 +1245,7 @@ impl Actor {
             .inspect_err(|e| eprintln!("chasmd: cannot read session {session}: {e}"));
         let Ok(Some((
             (cwd, created_ms, harness, approvals),
-            (chosen, run_approvals, profile, parent),
+            (chosen, run_approvals, profile, parent, side_chat_of),
         ))) = row
         else {
             return false;
@@ -1254,6 +1261,7 @@ impl Actor {
         let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
         entry.profile = profile;
         entry.parent = parent.and_then(|p| p.parse().ok());
+        entry.side_chat_of = side_chat_of.and_then(|p| p.parse().ok());
         entry.approvals = approvals;
         entry.chosen = chosen;
         entry.run_approvals = run_approvals;
@@ -1664,6 +1672,7 @@ impl Actor {
             run_approvals: entry.run_approvals,
             cwd: entry.cwd.clone(),
             parent: entry.parent,
+            side_chat_of: entry.side_chat_of,
             project: worktree.as_ref().map(|w| w.project.clone()),
             worktree,
             profile: entry.profile.clone(),

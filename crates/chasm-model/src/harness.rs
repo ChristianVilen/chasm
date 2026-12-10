@@ -56,6 +56,7 @@ impl Harness {
                 approvals_mode: false,
                 asides: true,
                 goals: false,
+                side_chats: true,
             },
             Self::Agy => HarnessCaps {
                 interrupt_turn_scoped: false,
@@ -66,6 +67,7 @@ impl Harness {
                 approvals_mode: true,
                 asides: false,
                 goals: false,
+                side_chats: false,
             },
             Self::Pi => HarnessCaps {
                 interrupt_turn_scoped: false,
@@ -76,6 +78,7 @@ impl Harness {
                 approvals_mode: false,
                 asides: true,
                 goals: false,
+                side_chats: true,
             },
             Self::Codex => HarnessCaps {
                 interrupt_turn_scoped: true,
@@ -86,6 +89,7 @@ impl Harness {
                 approvals_mode: true,
                 asides: false,
                 goals: true,
+                side_chats: true,
             },
         }
     }
@@ -140,6 +144,10 @@ pub struct HarnessCaps {
     /// ([`Goal`](crate::Goal), `Action::SetGoal` in chasm-protocol).
     #[serde(default)]
     pub goals: bool,
+    /// A side chat can be started beside the session: a session of its
+    /// own that continues the conversation up to the session's last
+    /// finished reply (`Action::StartSideChat` in chasm-protocol).
+    pub side_chats: bool,
 }
 
 /// Whether a session's agent asks before running commands and edits.

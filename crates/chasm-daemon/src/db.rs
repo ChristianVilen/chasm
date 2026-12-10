@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0006_snapshot_bytes.sql"),
     include_str!("../migrations/0007_stop_cleanup.sql"),
     include_str!("../migrations/0008_display_state.sql"),
+    include_str!("../migrations/0009_side_chats.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they
@@ -747,6 +748,67 @@ mod tests {
         assert_ne!(
             normalise("CREATE TABLE t (a TEXT CHECK (a IN ('x')))"),
             normalise("CREATE TABLE t (a TEXT)")
+        );
+    }
+
+    #[test]
+    fn a_database_before_side_chats_opens_with_its_sessions_and_none_a_side_chat() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let mut conn = Connection::open(&path).unwrap();
+        // Every migration before `0009_side_chats.sql`.
+        for (version, migration) in MIGRATIONS.iter().enumerate().take(8) {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(migration).unwrap();
+            tx.pragma_update(None, "user_version", version + 1).unwrap();
+            tx.commit().unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO sessions (session_id, profile_id, cwd, created_at, harness, \
+             parent_session) \
+             VALUES ('01JSESSIONA000000000000000', 'default', '/src/app', 1, 'claude', NULL), \
+                    ('01JSESSIONB000000000000000', 'default', '/src/app', 2, 'codex', \
+                     '01JSESSIONA000000000000000')",
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(version(&path), MIGRATIONS.len() as u32);
+        let index: u32 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'index' \
+                 AND name = 'sessions_side_chat_of'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
+        let sessions: Vec<(String, String, Option<String>, Option<String>)> = conn
+            .prepare(
+                "SELECT session_id, harness, parent_session, side_chat_of FROM sessions \
+                 ORDER BY session_id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            sessions,
+            [
+                (
+                    "01JSESSIONA000000000000000".into(),
+                    "claude".into(),
+                    None,
+                    None
+                ),
+                (
+                    "01JSESSIONB000000000000000".into(),
+                    "codex".into(),
+                    Some("01JSESSIONA000000000000000".into()),
+                    None
+                ),
+            ]
         );
     }
 

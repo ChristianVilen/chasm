@@ -331,6 +331,7 @@ mod tests {
         fn session(n: u16, cwd: &str, active_ms: i64, disposition: Option<Disposition>) -> Row {
             Row::Session(SessionSummary {
                 parent: None,
+                side_chat_of: None,
                 profile: String::new(),
                 harness: chasm_protocol::Harness::Claude,
                 approvals: Default::default(),

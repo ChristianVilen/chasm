@@ -397,6 +397,7 @@ mod tests {
     fn session(id: &str, project: &str, cwd: &str, created_ms: i64) -> SessionSummary {
         SessionSummary {
             parent: None,
+            side_chat_of: None,
             id: id.parse().unwrap(),
             harness: Harness::Claude,
             approvals: Default::default(),

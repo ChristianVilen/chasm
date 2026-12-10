@@ -1212,6 +1212,7 @@ pub(super) mod tests {
                 };
                 rows.push(Row::Session(SessionSummary {
                     parent: None,
+                    side_chat_of: None,
                     profile: String::new(),
                     harness: chasm_protocol::Harness::Claude,
                     approvals: Default::default(),

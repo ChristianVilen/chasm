@@ -4396,6 +4396,13 @@ fn notice_text(notice: &Notice) -> (String, Rgba) {
             },
             style::faint(),
         ),
+        Notice::SideChat { title, .. } => (
+            match title {
+                Some(title) => format!("Context from “{title}”"),
+                None => "Context from another session".to_owned(),
+            },
+            style::faint(),
+        ),
         Notice::HandedOver { harness, title, .. } => (
             match title {
                 Some(title) => format!(

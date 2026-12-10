@@ -826,6 +826,7 @@ mod tests {
     fn summary(n: u16, cwd: &str, status: SessionStatus) -> SessionSummary {
         SessionSummary {
             parent: None,
+            side_chat_of: None,
             profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),

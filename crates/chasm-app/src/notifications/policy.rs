@@ -175,6 +175,7 @@ mod tests {
     fn row(session: SessionId, cause: Option<(&str, AttentionReason)>) -> Row {
         Row::Session(SessionSummary {
             parent: None,
+            side_chat_of: None,
             profile: String::new(),
             harness: chasm_protocol::Harness::Claude,
             approvals: Default::default(),
