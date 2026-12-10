@@ -79,7 +79,7 @@ pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) ->
         );
         return Ok(false);
     }
-    if (found.risky || found.running > 0) && !yes {
+    if found.confirm && !yes {
         let what = match found.running {
             0 => "remove it anyway".to_owned(),
             n => format!("stop {n} and remove it"),

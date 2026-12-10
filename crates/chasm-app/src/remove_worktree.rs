@@ -858,7 +858,7 @@ impl Render for RemoveWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = match &self.stage {
             Stage::Review { inspection, .. } => Some((
-                self.running(inspection, self.delete_branch).len(),
+                inspection.impact(self.delete_branch).stops(),
                 !inspection.processes.is_empty(),
                 (inspection.locked.is_some() && !inspection.unlocks())
                     || inspection.token.is_none(),

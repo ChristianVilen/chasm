@@ -84,6 +84,12 @@ impl RemovalImpact {
         self.changed > 0 || self.untracked > 0 || self.commits_lost > 0
     }
 
+    /// Whether a non-interactive removal needs the user's say-so: work only
+    /// here, files a snapshot doesn't keep, or anything it stops.
+    pub fn needs_confirmation(&self) -> bool {
+        self.risky() || self.ignored.is_some() || self.stops() > 0
+    }
+
     /// Queued prompts dropped across all agents.
     pub fn dropped_prompts(&self) -> u32 {
         self.agents.iter().map(|a| a.dropped_prompts).sum()
@@ -207,6 +213,7 @@ mod tests {
         }));
         let impact = i.impact(false);
         assert!(!impact.risky());
+        assert!(impact.needs_confirmation(), "a .env file isn't snapshotted");
         assert_eq!(
             impact.ignored,
             Some(NotableIgnored {
@@ -216,6 +223,7 @@ mod tests {
         );
         let builds = inspection(json!({"ignored": ["target/", "a/node_modules/"]}));
         assert_eq!(builds.impact(false).ignored, None);
+        assert!(!builds.impact(false).needs_confirmation());
     }
 
     #[test]

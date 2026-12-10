@@ -8,8 +8,9 @@ const PATHS_SHOWN: usize = 6;
 /// What the removal loses and stops, as the remove sheet shows it.
 pub(super) struct Review {
     pub(super) text: String,
-    /// Work exists only in the worktree.
-    pub(super) risky: bool,
+    /// Removing it needs `--yes`: work only here, files a snapshot doesn't
+    /// keep, or something it stops.
+    pub(super) confirm: bool,
     /// What it stops: agents mid-turn or waiting, their tasks, commands in
     /// terminals.
     pub(super) running: usize,
@@ -58,11 +59,11 @@ pub(super) fn review(
     match risky {
         false if !i.conflicted.is_empty() || !i.submodules.is_empty() => {}
         false => {
-            let _ = writeln!(
-                text,
-                "nothing to lose: no local changes, and {}",
-                i.commits_kept()
-            );
+            let lead = match impact.ignored {
+                Some(_) => "no local changes",
+                None => "nothing to lose: no local changes",
+            };
+            let _ = writeln!(text, "{lead}, and {}", i.commits_kept());
         }
         true => {
             let _ = writeln!(text, "only here: {}", parts.join(" · "));
@@ -167,7 +168,7 @@ pub(super) fn review(
     }
     Review {
         text,
-        risky,
+        confirm: impact.needs_confirmation(),
         running: impact.stops(),
         outside: !i.processes.is_empty(),
     }
@@ -227,8 +228,10 @@ mod tests {
     fn ignored_files_alone_are_not_risky() {
         let i = inspection(serde_json::json!({"ignored": [".env.local", "target/"]}));
         let found = review(&Agents::of(&[]), &i, false);
-        assert!(!found.risky);
+        assert!(!found.text.contains("only here:"), "{}", found.text);
+        assert!(found.confirm, "an .env file needs --yes");
         assert!(found.text.contains(".env.local"), "{}", found.text);
+        assert!(!found.text.contains("nothing to lose"), "{}", found.text);
         assert!(!found.text.contains("target/"));
     }
 }
