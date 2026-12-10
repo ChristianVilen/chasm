@@ -89,8 +89,14 @@ fn pending_choices_sql() -> String {
     )
 }
 
-/// How often the daemon phase is looked at between nudges.
-const PHASE_POLL: Duration = Duration::from_millis(250);
+/// The longest wait for a wall-clock deadline, such as a snooze's end:
+/// the monotonic clock waited on stops while the machine sleeps.
+const WALL_CLOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// How long after a session's catching up failed it is tried again, the
+/// first time; each further failure doubles it, up to [`CATCH_UP_RETRY_MAX`].
+const CATCH_UP_RETRY: Duration = Duration::from_secs(2);
+const CATCH_UP_RETRY_MAX: Duration = Duration::from_secs(300);
 
 pub enum GlobalMsg {
     /// Queues `Welcome` with the current phase and starts broadcasting to
@@ -127,14 +133,18 @@ pub enum GlobalMsg {
         session: SessionId,
         facts: SessionFacts,
     },
-    /// A project was loaded: its row and current worktrees.
+    /// A project was loaded: its row and current worktrees, as of the
+    /// catalog's load `generation`, which grows with each load.
     Project {
         row: ProjectRow,
         worktrees: Vec<WorktreeRow>,
+        generation: u64,
     },
-    /// A project's worktree diff stats and bases, by worktree path.
+    /// A project's worktree diff stats and bases, by worktree path, read
+    /// from the catalog's load `generation`.
     Diffs {
         project: ProjectId,
+        generation: u64,
         diffs: Vec<(String, Option<DiffStat>, Option<String>)>,
     },
     /// Pull requests of a project's worktrees, by worktree path, for the
@@ -154,7 +164,9 @@ pub enum GlobalMsg {
     CatchUp,
     /// A session's actor reported the facts it caught up to.
     CaughtUp(SessionId),
-    /// The daemon phase may have changed.
+    /// A session couldn't be caught up: it is tried again later.
+    CatchUpFailed(SessionId),
+    /// The daemon phase may have changed, or chasmd is gone.
     Phase,
     /// Answers once every message sent before it is handled.
     Fence(Sender<()>),
@@ -403,6 +415,20 @@ struct Actor {
     /// Sessions loaded from a checkpoint short of their run's end, until
     /// [`GlobalMsg::CatchUp`].
     stale: Vec<SessionId>,
+    /// Sessions whose catching up failed: when each is tried again, while
+    /// it waits to be, and how long it waits after its next failure.
+    catch_up_retry: HashMap<SessionId, (Option<Instant>, Duration)>,
+    /// The sessions whose published row says they work.
+    working: HashSet<SessionId>,
+    /// When the keep-awake assertion is looked at again, while it is
+    /// wanted.
+    awake_check: Option<Instant>,
+    /// Each project's latest catalog load generation, whose worktree rows
+    /// are published.
+    generations: HashMap<ProjectId, u64>,
+    /// Each project's kind and profile, as its sessions were last placed
+    /// by.
+    listed: HashMap<ProjectId, (ProjectKind, Option<String>)>,
     /// The sessions' attention edges, lapses and snooze wakes.
     attention: Attention,
 }
@@ -492,44 +518,72 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         index: Index::default(),
         published: WorkspaceState::default(),
         stale: Vec::new(),
+        catch_up_retry: HashMap::new(),
+        working: HashSet::new(),
+        awake_check: None,
+        generations: HashMap::new(),
+        listed: HashMap::new(),
         attention: Attention::default(),
     };
     actor.index.phase = Some(actor.phase());
     actor.load();
     actor.reload_workspace();
+    actor.keep_awake();
     loop {
-        let mut wait = actor.terminals.next_flush().map_or(PHASE_POLL, |at| {
-            at.saturating_duration_since(Instant::now()).min(PHASE_POLL)
-        });
-        if let Some(at) = actor.attention.next_lapse() {
-            let left = u64::try_from(at.saturating_sub(now_ms())).unwrap_or(0);
-            wait = wait.min(Duration::from_millis(left));
-        }
-        match rx.recv_timeout(wait) {
-            Ok(msg) => actor.handle(msg),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+        let next = actor.next_deadline();
+        let msg = match next {
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(msg) => Some(msg),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+            None => match rx.recv() {
+                Ok(msg) => Some(msg),
+                Err(_) => return,
+            },
+        };
+        if let Some(msg) = msg {
+            actor.handle(msg);
         }
         if actor.setup.shared.strong_count() == 0 {
             return;
         }
         actor.flush_terminals();
         actor.lapse_attention();
+        actor.retry_catch_up();
         actor.update_phase();
         actor.keep_awake();
     }
 }
 
 impl Actor {
+    /// When the actor next has something to do unasked: a terminal change
+    /// to flush, a cause that lapses, a session to catch up again or the
+    /// keep-awake assertion to look at.
+    fn next_deadline(&self) -> Option<Instant> {
+        let lapse = self.attention.next_lapse().map(|at| {
+            let left = u64::try_from(at.saturating_sub(now_ms())).unwrap_or(0);
+            Instant::now() + Duration::from_millis(left).min(WALL_CLOCK_WAIT)
+        });
+        let retry = self.catch_up_retry.values().filter_map(|(at, _)| *at);
+        [self.terminals.next_flush(), lapse, self.awake_check]
+            .into_iter()
+            .flatten()
+            .chain(retry)
+            .min()
+    }
+
     /// Holds the machine awake while a session works, as `power.keep_awake`
-    /// says ([`crate::power`]).
-    fn keep_awake(&self) {
+    /// says ([`crate::power`]), and looks at it again in a while if so, in
+    /// case its holder exited on its own.
+    fn keep_awake(&mut self) {
         let Some(shared) = self.setup.shared.upgrade() else {
             return;
         };
         let setting = shared.settings.config().power.keep_awake;
-        let statuses = self.sessions.values().map(|e| &e.facts.status);
-        shared.awake.set(crate::power::wanted(setting, statuses));
+        let want = crate::power::wanted(setting, !self.working.is_empty());
+        shared.awake.set(want);
+        self.awake_check = want.then(|| Instant::now() + crate::power::CHECK);
     }
 
     /// Reads the `Workspace` topic again and publishes what changed. A
@@ -542,6 +596,10 @@ impl Actor {
         };
         if next == self.published {
             return;
+        }
+        // A default mode set, say.
+        if self.published.config.is_some() && next.config != self.published.config {
+            self.republish_new_sessions();
         }
         if next.profile != self.published.profile
             || next.ui_state != self.published.ui_state
@@ -866,7 +924,14 @@ impl Actor {
                 }
                 self.publish_session(session);
             }
-            GlobalMsg::Project { row, worktrees } => self.project(row, worktrees),
+            GlobalMsg::Project {
+                row,
+                worktrees,
+                generation,
+            } => {
+                self.generations.insert(row.id.clone(), generation);
+                self.project(row, worktrees);
+            }
             GlobalMsg::Profiles => self.reprofile(),
             GlobalMsg::Daemon => {
                 let problem = crate::plugin::problem();
@@ -877,20 +942,25 @@ impl Actor {
             }
             GlobalMsg::Projects => match projects(&self.setup.db) {
                 Ok(rows) => {
-                    let mut ops = Vec::new();
-                    for row in rows {
-                        if let Some(known) = self.index.projects.get_mut(&row.id)
-                            && *known != row
-                        {
-                            *known = row.clone();
-                            ops.push(Op::Upsert(Box::new(Row::Project(row))));
-                        }
-                    }
+                    let ops = (rows.into_iter())
+                        .filter_map(|row| self.reread_project(row))
+                        .flatten()
+                        .collect();
                     self.push(ops);
                 }
                 Err(e) => eprintln!("chasmd: cannot read projects: {e}"),
             },
-            GlobalMsg::Diffs { project, diffs } => self.diffs(project, diffs),
+            GlobalMsg::Diffs {
+                project,
+                generation,
+                diffs,
+            } => {
+                // Read from a load older than the rows published, they may
+                // be of another HEAD or branch: a newer read follows.
+                if self.generations.get(&project) == Some(&generation) {
+                    self.diffs(project, diffs);
+                }
+            }
             GlobalMsg::Prs { project, prs } => self.prs(project, prs),
             GlobalMsg::Refresh => {
                 let projects: Vec<(ProjectId, String)> = (self.index.projects.values())
@@ -906,6 +976,7 @@ impl Actor {
             GlobalMsg::Phase => {}
             GlobalMsg::CatchUp => self.catch_up(),
             GlobalMsg::CaughtUp(session) => {
+                self.catch_up_retry.remove(&session);
                 self.attention.caught_up(session);
                 // Its facts are whole now: a cause that arose while chasmd
                 // was down wakes its snooze.
@@ -913,6 +984,7 @@ impl Actor {
                     self.publish_session(session);
                 }
             }
+            GlobalMsg::CatchUpFailed(session) => self.catch_up_failed(session),
             GlobalMsg::Fence(done) => {
                 let _ = done.send(());
             }
@@ -1048,6 +1120,8 @@ impl Actor {
             self.sessions.remove(&id);
             self.attention.forget(id);
             self.stale.retain(|s| *s != id);
+            self.catch_up_retry.remove(&id);
+            self.working.remove(&id);
             if self.index.sessions.remove(&id).is_some() {
                 ops.push(Op::Remove(Key::Session { id }));
             }
@@ -1159,8 +1233,13 @@ impl Actor {
                 .collect();
             crate::merge_removal::listed(&shared, &row.id, listed);
         }
+        let old_row = self.index.projects.get(&row.id).cloned();
+        let old_paths: BTreeSet<String> = (self.index.worktrees.keys())
+            .filter(|(p, _)| *p == row.id)
+            .map(|(_, path)| path.clone())
+            .collect();
         let mut ops = Vec::new();
-        if self.index.projects.get(&row.id) != Some(&row) {
+        if old_row.as_ref() != Some(&row) {
             self.index.projects.insert(row.id.clone(), row.clone());
             ops.push(Op::Upsert(Box::new(Row::Project(row.clone()))));
         }
@@ -1217,9 +1296,87 @@ impl Actor {
             }
         }
         // Sessions in its worktrees now belong to it, in the same delta.
-        let ids: Vec<SessionId> = self.sessions.keys().copied().collect();
+        // Which project holds a session changes only in a worktree that
+        // came or went, or in any of them if what its worktrees hold, or
+        // whose Home it is, changed: a row read since may have said so.
+        let new_paths: BTreeSet<String> = (self.index.worktrees.keys())
+            .filter(|(p, _)| *p == row.id)
+            .map(|(_, path)| path.clone())
+            .collect();
+        let old = self
+            .listed
+            .insert(row.id.clone(), (row.kind, row.profile.clone()));
+        let moved: Vec<&String> = match &old {
+            Some((kind, profile)) if *kind == row.kind && *profile == row.profile => {
+                old_paths.symmetric_difference(&new_paths).collect()
+            }
+            _ => old_paths.union(&new_paths).collect(),
+        };
+        let kinds = [Some(row.kind), old.map(|(kind, _)| kind)];
+        let mut ids = self.held(kinds.into_iter().flatten(), moved);
+        // Their defaults may follow edits of their harness's settings,
+        // which aren't watched.
+        ids.extend(self.new_sessions());
         ops.extend(ids.into_iter().filter_map(|id| self.summarize(id)));
         self.push(ops);
+    }
+
+    /// The sessions a worktree at one of `paths` of a project of one of
+    /// `kinds` holds.
+    fn held<'a>(
+        &self,
+        kinds: impl Iterator<Item = ProjectKind> + Clone,
+        paths: impl IntoIterator<Item = &'a String>,
+    ) -> BTreeSet<SessionId> {
+        let paths: Vec<&Path> = paths.into_iter().map(Path::new).collect();
+        (self.sessions.iter())
+            .filter(|(_, e)| {
+                (kinds.clone())
+                    .any(|kind| (paths.iter()).any(|p| crate::folder::holds(kind, p, &e.real_cwd)))
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The sessions that haven't run, whose model and settings shown are
+    /// their harness's and profile's defaults.
+    fn new_sessions(&self) -> Vec<SessionId> {
+        (self.sessions.iter())
+            .filter(|(_, e)| e.facts.status == (SessionStatus::New {}))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Rebuilds the rows of the sessions that haven't run: their defaults
+    /// may have changed.
+    fn republish_new_sessions(&mut self) {
+        let ops = (self.new_sessions().into_iter())
+            .filter_map(|id| self.summarize(id))
+            .collect();
+        self.push(ops);
+    }
+
+    /// Stores project `row` read again; with the ops of the sessions now
+    /// held by another project if what its worktrees hold, or whose Home
+    /// it is, changed. None if it is unchanged or unknown.
+    fn reread_project(&mut self, row: ProjectRow) -> Option<Vec<Op>> {
+        let known = self.index.projects.get_mut(&row.id)?;
+        if *known == row {
+            return None;
+        }
+        let old = std::mem::replace(known, row.clone());
+        let mut ops = vec![Op::Upsert(Box::new(Row::Project(row.clone())))];
+        if old.kind != row.kind || old.profile != row.profile {
+            self.listed
+                .insert(row.id.clone(), (row.kind, row.profile.clone()));
+            let paths: Vec<String> = (self.index.worktrees.keys())
+                .filter(|(p, _)| *p == row.id)
+                .map(|(_, path)| path.clone())
+                .collect();
+            let ids = self.held([old.kind, row.kind].into_iter(), &paths);
+            ops.extend(ids.into_iter().filter_map(|id| self.summarize(id)));
+        }
+        Some(ops)
     }
 
     fn diffs(
@@ -1285,9 +1442,22 @@ impl Actor {
         crate::folder::owner(worktrees, cwd).cloned()
     }
 
+    /// Has the sessions whose catching up failed, and whose wait is over,
+    /// caught up again.
+    fn retry_catch_up(&mut self) {
+        let now = Instant::now();
+        for (id, (at, _)) in &mut self.catch_up_retry {
+            if at.is_some_and(|at| at <= now) {
+                *at = None;
+                self.stale.push(*id);
+            }
+        }
+        self.catch_up();
+    }
+
     /// Has actors decode, one at a time, the sessions whose index facts
     /// came from a checkpoint short of their current run's end. Each
-    /// reports its facts when done.
+    /// reports its facts when done; one that fails is tried again later.
     fn catch_up(&mut self) {
         let stale = std::mem::take(&mut self.stale);
         if stale.is_empty() {
@@ -1295,21 +1465,40 @@ impl Actor {
         }
         self.attention.seed(stale.iter().copied());
         let shared = self.setup.shared.clone();
+        let batch = stale.clone();
         let spawned = std::thread::Builder::new()
             .name("chasmd-catch-up".into())
             .spawn(move || {
-                for session in stale {
+                for session in batch {
                     let Some(shared) = shared.upgrade() else {
                         return;
                     };
-                    if let Err(e) = shared.engine().catch_up(&session.to_string()) {
-                        eprintln!("chasmd: session {session}: {e}");
+                    match shared.engine().catch_up(&session.to_string()) {
+                        Ok(()) => shared.publish(GlobalMsg::CaughtUp(session)),
+                        Err(e) => {
+                            eprintln!("chasmd: cannot catch up session {session}: {e}");
+                            shared.publish(GlobalMsg::CatchUpFailed(session));
+                        }
                     }
-                    shared.publish(GlobalMsg::CaughtUp(session));
                 }
             });
         if let Err(e) = spawned {
             eprintln!("chasmd: cannot catch up sessions: {e}");
+            for session in stale {
+                self.catch_up_failed(session);
+            }
+        }
+    }
+
+    /// Has session `session`, whose catching up failed, tried again after
+    /// a wait twice as long as the last.
+    fn catch_up_failed(&mut self, session: SessionId) {
+        // Its facts stay short of whole: they wake nothing and raise
+        // nothing until it is caught up.
+        if self.sessions.contains_key(&session) {
+            let entry = (self.catch_up_retry.entry(session)).or_insert((None, CATCH_UP_RETRY));
+            entry.0 = Some(Instant::now() + entry.1);
+            entry.1 = (entry.1 * 2).min(CATCH_UP_RETRY_MAX);
         }
     }
 
@@ -1416,6 +1605,11 @@ impl Actor {
         if self.index.sessions.get(&id) == Some(&summary) {
             return None;
         }
+        if summary.status == (SessionStatus::Working {}) {
+            self.working.insert(id);
+        } else {
+            self.working.remove(&id);
+        }
         self.index.sessions.insert(id, summary.clone());
         Some(Op::Upsert(Box::new(Row::Session(summary))))
     }
@@ -1488,11 +1682,10 @@ impl Actor {
     fn reprofile(&mut self) {
         self.index.known = crate::ownership::known(&crate::profile::current_config());
         match projects(&self.setup.db) {
+            // The snapshot below carries the new rows.
             Ok(rows) => {
                 for row in rows {
-                    if let Some(known) = self.index.projects.get_mut(&row.id) {
-                        *known = row;
-                    }
+                    let _ = self.reread_project(row);
                 }
             }
             Err(e) => eprintln!("chasmd: cannot read projects: {e}"),
@@ -1505,6 +1698,10 @@ impl Actor {
                     // The snapshot below carries the new summary.
                     let _ = self.summarize(id);
                 }
+                // Its profile's defaults may have changed.
+                Ok(_) if self.sessions[&id].facts.status == (SessionStatus::New {}) => {
+                    let _ = self.summarize(id);
+                }
                 Ok(_) => {}
                 Err(e) => eprintln!("chasmd: cannot read session {id}'s profile: {e}"),
             }
@@ -1512,6 +1709,8 @@ impl Actor {
         let snapshot = self.index.snapshot();
         self.subs
             .retain(|(conn, sub)| conn.push_snapshot(*sub, snapshot.clone()));
+        // The attention edges its rows queued.
+        self.push(Vec::new());
     }
 
     fn push_daemon(&mut self) {

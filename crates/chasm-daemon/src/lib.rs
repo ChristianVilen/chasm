@@ -497,6 +497,7 @@ impl Shared {
     fn error(&self, e: String) {
         eprintln!("chasmd: {e}");
         self.state().errors.push(e);
+        self.publish(GlobalMsg::Phase);
     }
 
     /// The feed of run `key`'s output, starting where the sink resumes.

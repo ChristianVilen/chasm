@@ -122,6 +122,9 @@ fn held(record: &RecordBuf) -> usize {
     }
 }
 
+/// What catching a session up came to: why decoding failed, if it did.
+type CaughtUp = Result<(), String>;
+
 enum Msg {
     Line {
         run: RunSeq,
@@ -141,9 +144,9 @@ enum Msg {
         reply: Sender<Result<Vec<(ItemSeq, Item)>, String>>,
     },
     Live(Sender<Result<LiveState, String>>),
-    /// Decode every run whose end is recorded, report the facts, answer,
-    /// and exit if nothing keeps the actor.
-    CatchUp(Sender<()>),
+    /// Decode every run whose end is recorded, report the facts, answer
+    /// whether the decoding failed, and exit if nothing keeps the actor.
+    CatchUp(Sender<CaughtUp>),
     Subscribe {
         conn: Arc<Conn>,
         sub: SubId,
@@ -528,9 +531,10 @@ impl Engine {
     }
 
     /// Projects every run of the session whose end is recorded and reports
-    /// its facts to the index; returns once reported.
+    /// its facts to the index; returns once reported, with why projecting
+    /// failed if it did.
     pub fn catch_up(&self, session: &str) -> Result<(), String> {
-        self.ask(session, Msg::CatchUp)
+        self.ask(session, Msg::CatchUp)?
     }
 
     /// The session's live state, with every run whose end is recorded
@@ -707,8 +711,9 @@ struct Actor {
     publish: SessionPub,
     /// What the scheduler goes by, as last published.
     sched: Option<Sched>,
-    /// Answered once a [`Msg::CatchUp`]'s facts are reported.
-    caught_up: Option<Sender<()>>,
+    /// Answered once a [`Msg::CatchUp`]'s facts are reported, with what
+    /// its decoding came to.
+    caught_up: Option<(Sender<CaughtUp>, CaughtUp)>,
     /// The provider session last recorded as this session's.
     provider: Option<String>,
     /// A line of the current run waits (see [`crate::merge`]).
@@ -806,9 +811,13 @@ impl Actor {
             }
             self.commit();
             self.observe();
-            self.publish_state();
-            if let Some(done) = self.caught_up.take() {
-                let _ = done.send(());
+            let reported = self.publish_state();
+            if let Some((done, result)) = self.caught_up.take() {
+                let reported = match reported {
+                    true => Ok(()),
+                    false => Err("its facts couldn't be reported".to_owned()),
+                };
+                let _ = done.send(result.and(reported));
                 if self.idle() {
                     // As at the idle timeout.
                     let mut actors = self.engine.actors.lock().unwrap();
@@ -863,12 +872,14 @@ impl Actor {
     }
 
     /// Publishes the live state and reports changed facts to the index.
-    fn publish_state(&mut self) {
+    /// Publishes what changed of the session's state; whether the index
+    /// has its facts.
+    fn publish_state(&mut self) -> bool {
         if self.projector.is_none() {
-            return;
+            return false;
         }
         if self.db().is_err() {
-            return;
+            return false;
         }
         let live = Self::overlaid(self.projector.as_ref().unwrap(), &self.observer);
         let live = &*live;
@@ -902,6 +913,7 @@ impl Actor {
         {
             let _ = (self.engine.out.global).send(GlobalMsg::Facts { session, facts });
         }
+        self.publish.reported()
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -942,12 +954,7 @@ impl Actor {
                 });
                 let _ = reply.send(live);
             }
-            Msg::CatchUp(done) => {
-                if let Err(e) = self.catch_up() {
-                    eprintln!("chasmd: session {}: {e}", self.session);
-                }
-                self.caught_up = Some(done);
-            }
+            Msg::CatchUp(done) => self.caught_up = Some((done, self.catch_up())),
             Msg::Subscribe { conn, sub, topic } => {
                 // A snapshot shows every run whose end is recorded.
                 if let Err(e) = self.catch_up() {

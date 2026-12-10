@@ -532,6 +532,13 @@ pub struct Publisher {
     pub meta: Arc<global::MetaInbox>,
 }
 
+impl Drop for Publisher {
+    /// Gone with chasmd: the global actor, woken, sees that and ends.
+    fn drop(&mut self) {
+        let _ = self.global.send(GlobalMsg::Phase);
+    }
+}
+
 /// The receiving ends of a [`Publisher`]'s queues, taken by the threads
 /// [`Inboxes::start`] spawns.
 pub struct Inboxes {

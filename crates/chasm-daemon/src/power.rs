@@ -7,30 +7,34 @@
 //! is held by caffeinate for as long as it runs, and `-w` ends it when
 //! chasmd exits, however it exits. On Linux, `systemd-inhibit --what=idle`
 //! holds an idle inhibitor while `tail --pid=<chasmd's pid>` waits for chasmd
-//! to exit. chasmd ends it once no turn runs, and starts it again if it
-//! exits on its own while one does, at most once a [`RETRY`].
+//! to exit. The holder runs in a process group of its own, which chasmd
+//! kills as a whole once no turn runs, so no `tail` outlives its
+//! inhibitor. chasmd starts it again if it exits on its own while a turn
+//! runs, at most once a [`RETRY`].
 //!
-//! The global actor, which has every session's status, says whether it is
-//! wanted after each message it handles ([`wanted`]).
+//! The global actor, which counts the sessions that work, says whether it
+//! is wanted after each message it handles ([`wanted`]), and looks again
+//! every [`CHECK`] while it is.
 
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chasm_config::KeepAwake;
-use chasm_protocol::SessionStatus;
 
 /// How long after a failed start, or an assertion that ended on its own,
 /// it is started again.
 const RETRY: Duration = Duration::from_secs(60);
 
-/// Whether the machine is kept awake with `setting`, for sessions with
-/// `statuses`: while one works.
-pub fn wanted<'a>(
-    setting: KeepAwake,
-    mut statuses: impl Iterator<Item = &'a SessionStatus>,
-) -> bool {
-    setting == KeepAwake::WhileWorking && statuses.any(|s| *s == SessionStatus::Working {})
+/// How often a wanted assertion is looked at, to notice a holder that
+/// exited on its own.
+pub const CHECK: Duration = Duration::from_secs(10);
+
+/// Whether the machine is kept awake with `setting`, `working` telling
+/// whether a session works.
+pub fn wanted(setting: KeepAwake, working: bool) -> bool {
+    setting == KeepAwake::WhileWorking && working
 }
 
 /// The assertion, while it is held.
@@ -54,7 +58,8 @@ impl Assertion {
             eprintln!(
                 "chasmd: the keep-awake assertion ended; the machine may sleep while agents work"
             );
-            st.child = None;
+            // What its holder started may still run.
+            end(st.child.take().expect("checked"));
         }
         match (want, st.child.is_some()) {
             (true, false) if st.started.is_none_or(|at| at.elapsed() >= RETRY) => {
@@ -65,9 +70,8 @@ impl Assertion {
                 }
             }
             (false, true) => {
-                if let Some(mut child) = st.child.take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                if let Some(child) = st.child.take() {
+                    end(child);
                 }
                 st.started = None;
             }
@@ -90,15 +94,28 @@ impl Drop for Assertion {
     }
 }
 
-/// Starts the process that holds the assertion until it is killed or chasmd
-/// exits.
+/// Kills the holder `child`'s process group and reaps it.
+fn end(mut child: Child) {
+    // SAFETY: the group is the holder's own. Its ID is no one else's while
+    // the holder isn't reaped, nor after it while anything is left in the
+    // group; with nothing left, the signal finds no one, unless the ID was
+    // given out again in the moment since.
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+    }
+    let _ = child.wait();
+}
+
+/// Starts the process that holds the assertion until its group is killed
+/// or chasmd exits.
 fn hold() -> std::io::Result<Child> {
     let mut command = holder(&std::process::id().to_string());
     chasm_core::spawn::spawn(
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null()),
+            .stderr(Stdio::null())
+            .process_group(0),
     )
 }
 
@@ -131,14 +148,10 @@ mod tests {
 
     #[test]
     fn the_machine_is_kept_awake_while_a_session_works() {
-        let idle = SessionStatus::Idle {};
-        let working = SessionStatus::Working {};
-        let blocked = SessionStatus::Blocked {};
         let on = KeepAwake::WhileWorking;
-        assert!(!wanted(on, [].iter()));
-        assert!(!wanted(on, [&idle, &blocked].into_iter()));
-        assert!(wanted(on, [&idle, &working].into_iter()));
-        assert!(!wanted(KeepAwake::Off, [&working].into_iter()));
+        assert!(!wanted(on, false));
+        assert!(wanted(on, true));
+        assert!(!wanted(KeepAwake::Off, true));
     }
 
     /// Held, its holder runs; released, it is gone.
@@ -153,5 +166,13 @@ mod tests {
         assert_eq!(pid, same, "held once");
         assertion.set(false);
         assert!(!assertion.held());
+        // Its whole group, such as Linux's `tail`, is gone with it.
+        // A killed child its parent left is reaped by whoever adopts it.
+        let group = libc::pid_t::try_from(pid).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::killpg(group, 0) } == 0 {
+            assert!(Instant::now() < deadline, "the holder's group outlived it");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

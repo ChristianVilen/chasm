@@ -19,7 +19,9 @@
 //!
 //! Worktree diff stats are read on a thread of their own after each load,
 //! so a caller waiting on a load never waits on them. A project loaded again
-//! before its stats are read has them read once, from the newer load. Its
+//! before its stats are read has them read once, from the newer load. Each
+//! load has a generation, given with its rows and its stats, so stats read
+//! from a load older than the rows published are dropped. Its
 //! worktrees then go to the [`pr`](super::pr) thread for their pull
 //! requests.
 
@@ -160,6 +162,7 @@ pub fn spawn(
         let mut trees = super::trees::Trees::new(global.clone());
         // Each project as last listed, by common git dir.
         let mut listed: HashMap<PathBuf, Listed> = HashMap::new();
+        let mut generation: u64 = 0;
         while let Ok(load) = rx.recv() {
             let Load {
                 path,
@@ -176,6 +179,7 @@ pub fn spawn(
             }
             let config = crate::profile::current_config();
             let registered = register(&db, &tools, &path, open, project.as_ref(), &config);
+            generation += 1;
             let loaded = match registered {
                 // A folder project: no git to watch, diff or ask about pull
                 // requests.
@@ -183,6 +187,7 @@ pub fn spawn(
                     let msg = GlobalMsg::Project {
                         row: row.clone(),
                         worktrees: worktrees.clone(),
+                        generation,
                     };
                     if global.send(msg).is_err() {
                         return;
@@ -214,6 +219,7 @@ pub fn spawn(
                     let msg = GlobalMsg::Project {
                         row: row.clone(),
                         worktrees: worktrees.clone(),
+                        generation,
                     };
                     if global.send(msg).is_err() {
                         return;
@@ -228,7 +234,7 @@ pub fn spawn(
                             .map(|w| (w.path.clone(), w.branch.clone()))
                             .collect(),
                     });
-                    let _ = diffs.send((row.id.clone(), catalog));
+                    let _ = diffs.send((row.id.clone(), generation, catalog));
                     Ok((row, worktrees))
                 }
                 Err(e) => Err(e),
@@ -278,10 +284,10 @@ fn checks_out(worktree: &Path, git_dir: &Path) -> bool {
 /// Starts the diff thread, which reads the diff stats and bases of each
 /// loaded project's worktrees. Projects are read in the order they were first
 /// queued, each from its latest queued load.
-fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, Catalog)> {
-    let (tx, rx) = mpsc::channel::<(ProjectId, Catalog)>();
+fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, u64, Catalog)> {
+    let (tx, rx) = mpsc::channel::<(ProjectId, u64, Catalog)>();
     thread::spawn(move || {
-        let mut unread: Vec<(ProjectId, Catalog)> = Vec::new();
+        let mut unread: Vec<(ProjectId, u64, Catalog)> = Vec::new();
         loop {
             if unread.is_empty() {
                 let Ok(first) = rx.recv() else { return };
@@ -289,17 +295,17 @@ fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, Ca
             }
             loop {
                 match rx.try_recv() {
-                    Ok((project, catalog)) => {
-                        match unread.iter_mut().find(|(id, _)| *id == project) {
-                            Some(entry) => entry.1 = catalog,
-                            None => unread.push((project, catalog)),
+                    Ok((project, generation, catalog)) => {
+                        match unread.iter_mut().find(|(id, ..)| *id == project) {
+                            Some(entry) => (entry.1, entry.2) = (generation, catalog),
+                            None => unread.push((project, generation, catalog)),
                         }
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
                 }
             }
-            let (project, catalog) = unread.remove(0);
+            let (project, generation, catalog) = unread.remove(0);
             let stats = catalog.diff_stats(&tools, DIFF_TIMEOUT);
             let diffs = catalog
                 .worktrees
@@ -316,7 +322,12 @@ fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, Ca
                     (w.path.to_string_lossy().into_owned(), stat, base)
                 })
                 .collect();
-            if global.send(GlobalMsg::Diffs { project, diffs }).is_err() {
+            let msg = GlobalMsg::Diffs {
+                project,
+                generation,
+                diffs,
+            };
+            if global.send(msg).is_err() {
                 return;
             }
         }

@@ -834,6 +834,13 @@ impl SessionPub {
         Some(facts)
     }
 
+    /// Whether the index has the facts of the durable state as last read,
+    /// and that read is current: [`Self::facts`] reported them now or
+    /// before.
+    pub fn reported(&self) -> bool {
+        !self.control_stale && self.facts.is_some()
+    }
+
     /// Answers a fetch.
     pub(crate) fn fetch(
         &mut self,
