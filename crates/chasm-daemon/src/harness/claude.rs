@@ -606,23 +606,31 @@ fn transcript(
     let copy = claude_jsonl::latest(&shared.db(), session, sid)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the transcript of {sid} is gone, and no run kept a copy"))?;
-    let kept = claude_jsonl::digest(&copy.copy_path)
-        .map_err(|e| format!("cannot read {}: {e}", copy.copy_path.display()))?;
-    if kept != Some((copy.len, copy.sha256.clone())) {
-        return Err(format!(
-            "the copy {} is not what run {} recorded",
-            copy.copy_path.display(),
-            copy.run
-        ));
+    match restore(&copy)? {
+        // Claude wrote it again meanwhile: what it wrote is the transcript.
+        claude_jsonl::Restore::Restored | claude_jsonl::Restore::Present => Ok(copy.source_path),
+        claude_jsonl::Restore::Mismatch => Err(mismatch(&copy)),
     }
-    claude_jsonl::copy_file(&copy.copy_path, &copy.source_path).map_err(|e| {
+}
+
+/// [`claude_jsonl::restore`] of `copy`, its error said.
+fn restore(copy: &claude_jsonl::Recorded) -> Result<claude_jsonl::Restore, String> {
+    claude_jsonl::restore(copy).map_err(|e| {
         format!(
             "cannot restore {} from {}: {e}",
             copy.source_path.display(),
             copy.copy_path.display()
         )
-    })?;
-    Ok(copy.source_path)
+    })
+}
+
+/// That `copy` is gone or isn't what its run recorded.
+fn mismatch(copy: &claude_jsonl::Recorded) -> String {
+    format!(
+        "the copy {} is not what run {} recorded",
+        copy.copy_path.display(),
+        copy.run
+    )
 }
 
 /// Checks Claude's transcript of `sid` against the latest copy, restoring
@@ -640,36 +648,33 @@ fn check(
             None,
         ));
     };
-    let live = claude_jsonl::digest(&copy.source_path)
-        .map_err(|e| format!("cannot read {}: {e}", copy.source_path.display()))?;
-    match live {
-        None => {
-            let kept = claude_jsonl::digest(&copy.copy_path)
-                .map_err(|e| format!("cannot read {}: {e}", copy.copy_path.display()))?;
-            if kept != Some((copy.len, copy.sha256.clone())) {
+    let read = |copy: &claude_jsonl::Recorded| {
+        claude_jsonl::digest(&copy.source_path)
+            .map_err(|e| format!("cannot read {}: {e}", copy.source_path.display()))
+    };
+    let mut live = read(&copy)?;
+    if live.is_none() {
+        match restore(&copy)? {
+            claude_jsonl::Restore::Restored => {
                 return Ok((
-                    Check::Unavailable,
-                    format!(
-                        "the copy {} is not what run {} recorded",
-                        copy.copy_path.display(),
-                        copy.run
-                    ),
+                    Check::Restored,
+                    format!("restored from run {}", copy.run),
                     None,
                 ));
             }
-            claude_jsonl::copy_file(&copy.copy_path, &copy.source_path).map_err(|e| {
-                format!(
-                    "cannot restore {} from {}: {e}",
-                    copy.source_path.display(),
-                    copy.copy_path.display()
-                )
-            })?;
-            Ok((
-                Check::Restored,
-                format!("restored from run {}", copy.run),
-                None,
-            ))
+            claude_jsonl::Restore::Mismatch => {
+                return Ok((Check::Unavailable, mismatch(&copy), None));
+            }
+            // Claude wrote it again meanwhile, which is checked as found.
+            claude_jsonl::Restore::Present => live = read(&copy)?,
         }
+    }
+    match live {
+        None => Ok((
+            Check::Unavailable,
+            format!("{} went as it was restored", copy.source_path.display()),
+            None,
+        )),
         Some((len, sha)) if len == copy.len && sha == copy.sha256 => Ok((
             Check::Match,
             format!("as run {} left it", copy.run),

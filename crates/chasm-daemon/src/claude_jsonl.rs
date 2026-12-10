@@ -510,26 +510,65 @@ pub fn digest(path: &Path) -> io::Result<Option<(u64, Vec<u8>)>> {
 }
 
 /// Copies `from` to `to` through a temporary file, synced and renamed into
-/// place, and returns the length and SHA-256 of the bytes copied.
+/// place over whatever is there, and returns the length and SHA-256 of the
+/// bytes copied. The copy is readable by its owner alone.
 pub fn copy_file(from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
-    let dir = to.parent().ok_or_else(|| io::Error::other("no parent"))?;
-    fs::create_dir_all(dir)?;
-    let mut tmp = to.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let copied = copy_to(from, &tmp);
-    if copied.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    let copied = copied?;
-    fs::rename(&tmp, to)?;
-    File::open(dir)?.sync_all()?;
-    Ok(copied)
+    let (tmp, len, sha) = stage(File::open(from)?, to)?;
+    tmp.persist(to).map_err(|e| e.error)?;
+    sync_parent(to)?;
+    Ok((len, sha))
 }
 
-fn copy_to(from: &Path, tmp: &Path) -> io::Result<(u64, Vec<u8>)> {
-    let mut src = File::open(from)?;
-    let mut dst = File::options().write(true).create_new(true).open(tmp)?;
+/// What [`restore`] found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Restore {
+    /// The copy is back where Claude keeps the transcript.
+    Restored,
+    /// A file was there already, which is left as it is: Claude wrote the
+    /// transcript again meanwhile.
+    Present,
+    /// The copy is gone or isn't what its run recorded, so nothing is put
+    /// back.
+    Mismatch,
+}
+
+/// Puts `copy` back where Claude keeps its transcript, if no file is there,
+/// through a temporary file checked against the length and SHA-256 its run
+/// recorded. The file is readable by its owner alone.
+pub fn restore(copy: &Recorded) -> io::Result<Restore> {
+    let src = match File::open(&copy.copy_path) {
+        Ok(src) => src,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Restore::Mismatch),
+        Err(e) => return Err(e),
+    };
+    let (tmp, len, sha) = stage(src, &copy.source_path)?;
+    if len != copy.len || sha != copy.sha256 {
+        return Ok(Restore::Mismatch);
+    }
+    match tmp.persist_noclobber(&copy.source_path) {
+        Ok(_) => {
+            sync_parent(&copy.source_path)?;
+            Ok(Restore::Restored)
+        }
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(Restore::Present),
+        Err(e) => Err(e.error),
+    }
+}
+
+/// `src` copied, synced, into a new temporary file of its own in `to`'s
+/// directory, which is made if missing; with the length and SHA-256 of
+/// the bytes copied. The file goes when dropped unless persisted.
+fn stage(mut src: File, to: &Path) -> io::Result<(tempfile::NamedTempFile, u64, Vec<u8>)> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = to.parent().ok_or_else(|| io::Error::other("no parent"))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let mut tmp = tempfile::Builder::new()
+        .suffix(".tmp")
+        .permissions(fs::Permissions::from_mode(0o600))
+        .tempfile_in(dir)?;
     let mut hash = Sha256::new();
     let mut len = 0;
     let mut buf = vec![0; 64 * 1024];
@@ -539,11 +578,17 @@ fn copy_to(from: &Path, tmp: &Path) -> io::Result<(u64, Vec<u8>)> {
             break;
         }
         hash.update(&buf[..n]);
-        dst.write_all(&buf[..n])?;
+        tmp.write_all(&buf[..n])?;
         len += n as u64;
     }
-    dst.sync_all()?;
-    Ok((len, hash.finalize().to_vec()))
+    tmp.as_file().sync_all()?;
+    Ok((tmp, len, hash.finalize().to_vec()))
+}
+
+/// Syncs the directory holding `path`, so a rename into it lasts.
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let dir = path.parent().ok_or_else(|| io::Error::other("no parent"))?;
+    File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]
@@ -836,5 +881,71 @@ mod tests {
         assert_eq!(len, 8);
         assert_eq!(digest(&to).unwrap(), Some((len, sha)));
         assert_eq!(digest(&tmp.path().join("none")).unwrap(), None);
+        assert_eq!(mode(&to), 0o600);
+        // Over a file there, the copy replaces it.
+        fs::write(&found, b"{}\n").unwrap();
+        copy_file(&found, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"{}\n");
+        assert_eq!(names(&to), ["sid.jsonl"]);
+    }
+
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// The names in `path`'s directory.
+    fn names(path: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_restore_puts_back_only_what_its_run_recorded_and_never_over_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = tmp.path().join("run/claude/sid.jsonl");
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, b"{\"a\":1}\n").unwrap();
+        let (len, sha256) = digest(&kept).unwrap().unwrap();
+        let copy = Recorded {
+            run: "1".into(),
+            provider_session: "sid".into(),
+            source_path: tmp.path().join("projects/p/sid.jsonl"),
+            copy_path: kept.clone(),
+            len,
+            sha256,
+        };
+        let live = &copy.source_path;
+
+        assert_eq!(restore(&copy).unwrap(), Restore::Restored);
+        assert_eq!(fs::read(live).unwrap(), b"{\"a\":1}\n");
+        assert_eq!(mode(live), 0o600);
+
+        // Claude wrote it again: it stays as Claude left it.
+        fs::write(live, b"newer\n").unwrap();
+        assert_eq!(restore(&copy).unwrap(), Restore::Present);
+        assert_eq!(fs::read(live).unwrap(), b"newer\n");
+
+        // A copy that changed since its run isn't put back.
+        fs::remove_file(live).unwrap();
+        fs::write(&kept, b"{\"a\":2}\n").unwrap();
+        assert_eq!(restore(&copy).unwrap(), Restore::Mismatch);
+        assert!(!live.exists());
+        // Nothing of the attempts is left beside it.
+        assert_eq!(names(&kept), ["sid.jsonl"]);
+        assert!(
+            fs::read_dir(live.parent().unwrap())
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        // Nor is a copy that's gone.
+        fs::remove_file(&kept).unwrap();
+        assert_eq!(restore(&copy).unwrap(), Restore::Mismatch);
+        assert!(!live.exists());
     }
 }
