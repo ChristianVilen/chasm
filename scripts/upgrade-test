@@ -227,7 +227,7 @@ stage() {
 # builds are timed.
 cargo_build "$work/old-src" 1 -p chasm -p chasm-daemon -p chasm-shim
 stage 1 "$bin"
-cargo_build "$root" 2 -p chasm -p chasm-daemon -p chasm-shim -p chasm-claude-rpc
+cargo_build "$root" 2 -p chasm -p chasm-daemon -p chasm-shim -p chasm-fake
 stage 2 "$work/next"
 cp "$target/2/debug/fake-claude" "$work/fake-claude"
 mkdir -p "$work/old-cli"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Fails if a binary the workspace builds, or a chasm-* helper script in
 # scripts/, is missing from scripts/bundle-files, and so from the bundle.
-# Test fixtures (fake-*) don't ship. Extra arguments go to cargo (e.g.
-# --locked).
+# chasm-fake's binaries, the test fixtures, don't ship. Extra arguments go to
+# cargo (e.g. --locked).
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -13,6 +13,8 @@ built="$(
     python3 -c '
 import json, sys
 for package in json.load(sys.stdin)["packages"]:
+    if package["name"] == "chasm-fake":
+        continue
     for target in package["targets"]:
         if "bin" in target["kind"]:
             print(target["name"])
@@ -22,7 +24,7 @@ scripts_dir="$(find scripts -maxdepth 1 -type f -name 'chasm-*' -perm -u+x | sed
 
 status=0
 while IFS= read -r name; do
-  [[ -n "$name" && "$name" != fake-* ]] || continue
+  [[ -n "$name" ]] || continue
   if ! grep -qxF "$name" <<<"$bundled"; then
     echo "error: $name is built but not in the bundle" >&2
     status=1
@@ -36,6 +38,6 @@ while IFS= read -r name; do
   fi
 done <<<"$scripts_dir"
 if ((status)); then
-  echo 'add it to scripts/bundle-files, or rename a test fixture fake-*' >&2
+  echo 'add it to scripts/bundle-files, or move a test fixture to chasm-fake' >&2
 fi
 exit "$status"

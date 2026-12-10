@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use chasm_client::ctl::{self, Request as Ctl, Response};
-use chasm_codex::scenario;
+use chasm_fake::codex as scenario;
 use chasm_model::{
     ActionId, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState, SessionId, ToolKind,
     ToolOutcome, TurnState,
@@ -752,7 +752,7 @@ fn codex_not_installed_gets_no_session() {
 /// transcript of the conversation, ahead of the text typed.
 #[test]
 fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
-    let pi = chasm_pi::scenario::scripts("simple-turn").unwrap();
+    let pi = chasm_fake::pi::scripts("simple-turn").unwrap();
     let live = Live::pi_and_codex(&pi, &scripts("session"));
     let mut app = App::new(&live);
     let cwd = project(&live);

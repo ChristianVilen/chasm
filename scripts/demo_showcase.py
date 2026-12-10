@@ -798,17 +798,56 @@ QUESTIONS = {"questions": [
 ]}
 
 
-def ferrite_json(cwd):
-    c = Claude(cwd, "5f0d3b82-9e6a-4c1f-8a27-d4b9e1c6f730", model="gemini-4-neon-high")
-    c.prompt("Add a --json flag that prints matches as JSON for editor integrations.")
-    c.tool("Read", {"file_path": "src/main.rs"}, FERRITE_FILES["src/main.rs"])
-    c.text("A few choices shape the format, and editors will depend on it, so I'd rather ask first.")
-    c.assistant({"type": "tool_use", "id": "toolu_q1", "name": "AskUserQuestion", "input": QUESTIONS})
-    c.out({"type": "control_request", "request_id": "perm-q1", "request": {
-        "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": QUESTIONS, "tool_use_id": "toolu_q1"}})
-    c.mark("waiting")
-    c.raw("### eof")
-    return c
+def ferrite_json():
+    """An agy turn that reads a file, then asks QUESTIONS as a form and
+    waits for the answers."""
+    sid = "5f0d3b82-9e6a-4c1f-8a27-d4b9e1c6f730"
+    template = ROOT / "crates/chasm-agy/scenarios/unsupported-request.ndjson"
+    s = Ndjson(template)
+    # The handshake, which the scenario's own session ID stands in for.
+    for i in range(4):
+        s.add(sub(s.t(i), "5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07", sid))
+    prompt = "Add a --json flag that prints matches as JSON for editor integrations."
+
+    def update(**u):
+        return {"dir": "out", "msg": {"jsonrpc": "2.0", "method": "session/update",
+                                      "params": {"sessionId": sid, "update": u}}}
+
+    s.add({"dir": "in", "msg": {"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {
+        "sessionId": sid, "prompt": [{"type": "text", "text": prompt}]}}})
+    read = {"Path": "src/main.rs"}
+    call = {"name": "view_file", "args": read, "kind": "read", "title": "File main.rs", "rawInput": read}
+    output = FERRITE_FILES["src/main.rs"]
+    s.add(update(sessionUpdate="tool_call", toolCallId="c1", status="in_progress", **call))
+    s.add(update(sessionUpdate="tool_call_update", toolCallId="c1", status="completed", **call,
+                 rawOutput={"output": output},
+                 content=[{"type": "content", "content": {"type": "text", "text": output}}]))
+    s.add(update(sessionUpdate="agent_message_chunk", content={"type": "text", "text":
+                 "A few choices shape the format, and editors will depend on it, so I'd rather ask first."}))
+    questions = [{"is_multi_select": q["multiSelect"], "options": [o["label"] for o in q["options"]],
+                  "question": q["question"]} for q in QUESTIONS["questions"]]
+    ask = {"name": "ask_question", "args": {"questions": questions}, "kind": "other",
+           "title": "Run ask_question", "rawInput": {"questions": questions}}
+    s.add(update(sessionUpdate="tool_call", toolCallId="c2", status="in_progress", **ask))
+    s.add(update(sessionUpdate="tool_call_update", toolCallId="c2", status="pending", **ask))
+    props = {}
+    for n, q in enumerate(questions, 1):
+        choices = [{"const": str(i), "title": o} for i, o in enumerate(q["options"], 1)]
+        props[f"q{n}"] = ({"type": "array", "title": q["question"], "items": {"anyOf": choices}}
+                          if q["is_multi_select"] else
+                          {"type": "string", "title": q["question"], "oneOf": choices})
+        props[f"q{n}_other"] = {"type": "string", "title": "Other",
+                                "description": "Optional free-form answer to: " + q["question"]}
+    s.add({"dir": "out", "msg": {"jsonrpc": "2.0", "id": "1", "method": "elicitation/create", "params": {
+        "sessionId": sid, "toolCallId": "c2", "mode": "form",
+        "message": f"The agent has {len(questions)} questions.",
+        "requestedSchema": {"type": "object", "properties": props}}}})
+    # Once answered, the turn goes on to its end.
+    s.add({"dir": "in", "msg": {"jsonrpc": "2.0", "id": "1", "result": {}}})
+    s.add(update(sessionUpdate="tool_call_update", toolCallId="c2", status="completed", **ask))
+    s.add(update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Thanks, I'll start there."}))
+    s.add({"dir": "out", "msg": {"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}})
+    return s
 
 
 class Ndjson:
@@ -1020,8 +1059,8 @@ def history(paths):
 
 # --- playing the sessions ------------------------------------------------
 
-counters = {"claude": 0, "codex": 0, "pi": 0}
-DIRS = {"claude": FAKE / "claude", "codex": FAKE / "codex", "pi": FAKE / "pi"}
+counters = {"claude": 0, "codex": 0, "pi": 0, "agy": 0}
+DIRS = {name: FAKE / name for name in counters}
 
 
 def wait_for(path, what, timeout=30):
@@ -1051,8 +1090,8 @@ def wait_exit(fake, n, what, timeout=30):
 def session(cwd, harness, script, prompts):
     """Starts a session of `harness` in `cwd` playing `script`, sending
     `prompts` ((minutes before now, text) pairs), and returns its ID and
-    its fake's process number. agy runs on fake-claude."""
-    fake = "claude" if harness == "agy" else harness
+    its fake's process number."""
+    fake = harness
     n = counters[fake]
     counters[fake] += 1
     write(DIRS[fake] / f"script-{n}", script)
@@ -1103,8 +1142,9 @@ def main():
     paths = {"lumen": lumen, "ferrite": ferrite, "handbook": handbook,
              **{p.name: p for p in w.values()}}
     history(paths)
-    for name, fake in (("claude", "fake-claude"), ("codex", "fake-codex"), ("pi", "fake-pi")):
-        var = {"claude": "FAKE_CLAUDE_DIR", "codex": "FAKE_CODEX_DIR", "pi": "FAKE_PI_DIR"}[name]
+    for name, fake in (("claude", "fake-claude"), ("codex", "fake-codex"), ("pi", "fake-pi"),
+                       ("agy", "fake-agy")):
+        var = f"FAKE_{name.upper()}_DIR"
         write(Path(os.environ[f"CHASM_{name.upper()}_BIN"]),
               f"#!/bin/sh\n{var}='{DIRS[name]}' exec '{BIN / fake}' \"$@\"\n", 0o755)
 
@@ -1155,9 +1195,9 @@ def main():
     sessions["diff"] = sid
 
     # Live: waiting on the user, or working.
-    sid, n = session(w["json"], "agy", ferrite_json(w["json"]).script(),
+    sid, n = session(w["json"], "agy", ferrite_json().text(),
                      [(9 * MIN, "Add a --json flag that prints matches as JSON for editor integrations.")])
-    wait_for(DIRS["claude"] / "waiting", "the question")
+    wait_blocked(sid, "the question")
     sessions["question"] = sid
     sid, n = session(w["invoice"], "codex", codex(
         w["invoice"], "Invoice totals are off by a cent sometimes. Round to whole cents and add tests.",

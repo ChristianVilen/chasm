@@ -7,11 +7,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use chasm_client::ctl::{self, Request as Ctl, Response};
+use chasm_fake::pi as scenario;
 use chasm_model::{
     ActionId, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState, SessionId,
     TurnOutcome, TurnState,
 };
-use chasm_pi::scenario;
 use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use serde_json::Value;

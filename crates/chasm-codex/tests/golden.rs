@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use chasm_codex::scenario::{self, SCENARIOS};
+use chasm_fake::codex::{self as scenario, SCENARIOS};
 use chasm_fake::golden::{
     self, Decoded, Run, at_label, check_recordings, check_scenarios, reduce, run_of,
 };

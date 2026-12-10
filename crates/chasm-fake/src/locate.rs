@@ -1,58 +1,10 @@
-//! The checked-in `fake-claude` scenarios.
-//!
-//! A scenario is a directory of scripts under this crate's `scenarios/`:
-//! `script-0` for the first process started, `script-1` for the next, and
-//! so on. [`install`] copies one into the directory a test points
-//! `FAKE_CLAUDE_DIR` at. The script format is documented in
-//! `src/bin/fake-claude.rs`. [`fake_claude`] finds the binary for tests in
-//! other crates, and [`cargo_bin`] finds any other workspace binary.
+//! Finding the binaries tests run.
 
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-/// Every scenario, by directory name.
-pub const NAMES: &[&str] = &[
-    "streaming",
-    "approval-pending",
-    "background-task",
-    "crash-mid-turn",
-    "resume",
-    "task-list",
-];
-
-/// The directory holding scenario `name`.
-pub fn dir(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("scenarios")
-        .join(name)
-}
-
-/// Copies scenario `name`'s scripts into `fake_dir`.
-pub fn install(name: &str, fake_dir: &Path) -> io::Result<()> {
-    for entry in std::fs::read_dir(dir(name))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if entry.file_type()?.is_file() && name.to_string_lossy().starts_with("script-") {
-            std::fs::copy(entry.path(), fake_dir.join(name))?;
-        }
-    }
-    Ok(())
-}
-
-/// Environment variable naming a prebuilt `fake-claude` to use instead of
-/// building one.
-pub const FAKE_CLAUDE_ENV: &str = "CHASM_FAKE_CLAUDE";
-
-/// Path of an up-to-date `fake-claude` binary, for tests outside this crate.
-/// See [`cargo_bin`].
-pub fn fake_claude() -> &'static Path {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| cargo_bin("chasm-claude-rpc", "fake-claude", FAKE_CLAUDE_ENV))
-}
 
 /// A binary of the calling test's own package: `built`, the path
 /// `env!("CARGO_BIN_EXE_<bin>")` names, unless the fixture variable `env`

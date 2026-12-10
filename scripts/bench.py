@@ -183,7 +183,7 @@ def build(profile: str, app: bool = True) -> None:
     # the GPUI graph's dependency features into chasmd's.
     cargo = ["cargo", "build", "--profile", profile]
     subprocess.run(
-        [*cargo, "-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc"],
+        [*cargo, "-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-fake"],
         cwd=ROOT, check=True,
     )
     if not app:

@@ -9,11 +9,11 @@ use std::path::Path;
 use chasm_fake::golden::{
     self, Decoded, Run, at_label, check_recordings, check_scenarios, reduce, run_of,
 };
+use chasm_fake::pi::{self as scenario, SCENARIOS};
 use chasm_model::{
     CanonicalEvent, Item, ItemBody, LiveState, Notice, Request, Resolution, RunSeq, ToolKind,
     ToolOutcome, TurnCause, TurnOutcome,
 };
-use chasm_pi::scenario::{self, SCENARIOS};
 use serde_json::Value;
 
 fn manifest() -> &'static Path {

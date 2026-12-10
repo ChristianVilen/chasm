@@ -209,7 +209,8 @@ claude-opus-5-5-high\tClaude Opus 5.5 (High)
     /// `thought_level` option's.
     #[test]
     fn grouping_agrees_with_agys_config_options() {
-        let path = crate::scenario::root().join("fixtures/resume-1.ndjson");
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/resume-1.ndjson");
         let text = std::fs::read_to_string(path).unwrap();
         let result = text
             .lines()

@@ -44,10 +44,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use chasm_claude_rpc::scenario;
 use chasm_client::ctl::{RunState, Status};
 use chasm_daemon::fold::fold;
 use chasm_daemon::outbox::{self, IntentId};
+use chasm_fake::claude;
 use chasm_run::sample;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent, OUT};
 use chasm_shim_protocol::{InputEvent, Key, Mods, Request, Screen, ShimKind};
@@ -766,7 +766,7 @@ fn chasmd_kill_9_loop() {
 
     // The approval agent: its first two lines bootstrap the turn, the third
     // answers the approval. A partial line follows the request until then.
-    let stock = fs::read_to_string(scenario::dir("approval-pending").join("script-0")).unwrap();
+    let stock = fs::read_to_string(claude::dir("approval-pending").join("script-0")).unwrap();
     let mut approval_script = String::new();
     for line in stock.lines() {
         approval_script += line;

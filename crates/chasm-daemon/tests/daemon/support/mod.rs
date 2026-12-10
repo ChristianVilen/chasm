@@ -15,12 +15,12 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use chasm_claude_rpc::scenario;
 use chasm_client::ctl::{self, Phase, RunStatus, Status};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_daemon::Daemon;
 use chasm_daemon::db;
 use chasm_daemon::outbox::{self, IntentId};
+use chasm_fake::claude;
 use chasm_run::procs::ChannelGuard;
 use chasm_run::run_dir;
 use chasm_run::sample;
@@ -37,7 +37,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn shim_bin() -> &'static Path {
     static PATH: OnceLock<PathBuf> = OnceLock::new();
-    PATH.get_or_init(|| scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN"))
+    PATH.get_or_init(|| {
+        chasm_fake::locate::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN")
+    })
 }
 
 pub fn uid() -> u32 {
@@ -179,7 +181,7 @@ impl Env {
             kind: ShimKind::Agent,
             run_token: session_dir::new_run_token().unwrap(),
             channel: self.paths.channel.to_string(),
-            argv: vec![scenario::fake_claude().to_str().unwrap().into()],
+            argv: vec![claude::fake_claude().to_str().unwrap().into()],
             cwd: Some(fake.path().to_owned()),
             env: BTreeMap::from([(
                 "FAKE_CLAUDE_DIR".to_owned(),
@@ -314,7 +316,7 @@ impl Env {
             .append(true)
             .open(self.chasmd_log())
             .unwrap();
-        Command::new(chasm_claude_rpc::scenario::own_bin(
+        Command::new(chasm_fake::locate::own_bin(
             "CHASM_TEST_CHASMD_BIN",
             env!("CARGO_BIN_EXE_chasmd"),
         ))

@@ -13,11 +13,11 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use chasm_claude_rpc::scenario;
 use chasm_client::ctl::{self, Phase, RunState};
 use chasm_daemon::outbox;
 use chasm_daemon::recovery::{InterruptReason, LIFE_LOG, LifeRecord};
 use chasm_daemon::{db, seal};
+use chasm_fake::claude;
 use chasm_run::procs;
 use chasm_run::sample;
 use chasm_run::session_dir::{
@@ -218,7 +218,7 @@ fn spawn_failed_pauses_and_ends_an_unrecorded_child() {
     let run = env.run("r1");
     let (dir, fake) = env.intent("s1", &run, "### hang\n");
     let intent: session_dir::Intent = session_dir::read_json(&dir, INTENT).unwrap().unwrap();
-    let mut orphan = Command::new(scenario::fake_claude())
+    let mut orphan = Command::new(claude::fake_claude())
         .env("FAKE_CLAUDE_DIR", fake.path())
         .env(session_dir::RUN_TOKEN_ENV, &intent.run_token)
         .stdin(Stdio::piped())

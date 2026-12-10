@@ -9,9 +9,9 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chasm_claude_rpc::scenario;
 use chasm_client::View;
 use chasm_daemon::outbox;
+use chasm_fake::claude;
 use chasm_model::{
     Attachment, ChasmSource, Item, ItemBody, PromptSource, RequestId, RunSeq, SessionId, TurnState,
 };
@@ -353,7 +353,7 @@ fn set_draft(session: SessionId) -> Action {
 /// reaches the run once.
 #[test]
 fn an_approval_is_written_once_across_a_crash() {
-    let script = fs::read_to_string(scenario::dir("approval-pending").join("script-0")).unwrap();
+    let script = fs::read_to_string(claude::dir("approval-pending").join("script-0")).unwrap();
     for delay_ms in [0, 2, 5, 20] {
         let mut live = Live::new(&[&script]);
         let (session_id, run) = live.new_session();
@@ -2941,7 +2941,7 @@ fn an_agent_started_without_the_plugin_shows_in_the_daemon_row() {
 /// which then gets the prompt.
 #[test]
 fn a_send_to_an_ended_session_resumes_it() {
-    let first = fs::read_to_string(scenario::dir("resume").join("script-0")).unwrap();
+    let first = fs::read_to_string(claude::dir("resume").join("script-0")).unwrap();
     let u = "00000000-0000-4000-8000-000000000001";
     let second = format!(
         "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n### eof\n",
@@ -2996,7 +2996,7 @@ fn a_send_to_an_ended_session_resumes_it() {
 /// the resume again, which goes once the transcript is fixed.
 #[test]
 fn a_blocked_resume_for_a_prompt_says_why() {
-    let first = fs::read_to_string(scenario::dir("resume").join("script-0")).unwrap();
+    let first = fs::read_to_string(claude::dir("resume").join("script-0")).unwrap();
     let u = "00000000-0000-4000-8000-000000000001";
     let second = format!(
         "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n### eof\n",
@@ -3054,7 +3054,7 @@ fn a_blocked_resume_for_a_prompt_says_why() {
 /// shim, and chasmd is killed before trying again.
 #[test]
 fn a_send_to_an_ended_session_resumes_it_after_a_crash() {
-    let first = fs::read_to_string(scenario::dir("resume").join("script-0")).unwrap();
+    let first = fs::read_to_string(claude::dir("resume").join("script-0")).unwrap();
     let u = "00000000-0000-4000-8000-000000000001";
     let second = format!(
         "### args --resume {SID}\n>>> {}\n{}\n{}\n{}\n### eof\n",

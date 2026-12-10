@@ -6,20 +6,10 @@ publish.workspace = true
 license.workspace = true
 
 # Codex's `codex app-server` as chasm-model events: its JSON-RPC, its
-# items as chasm's tools, the command line, and `fake-codex` for tests.
+# items as chasm's tools, the command line.
 [dependencies]
-chasm-fake = { path = "../chasm-fake" }
 chasm-model = { path = "../chasm-model" }
 serde_json = "1"
 
-# Scripted stand-in for `codex app-server`, replaying the recordings in
-# `fixtures/` and the scripts in `scenarios/`.
-[[bin]]
-name = "fake-codex"
-path = "src/bin/fake-codex.rs"
-test = false
-doc = false
-
-[target.'cfg(unix)'.dependencies]
-# fake-codex's kill directive.
-libc = "0.2"
+[dev-dependencies]
+chasm-fake = { path = "../chasm-fake" }

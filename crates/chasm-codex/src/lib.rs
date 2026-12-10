@@ -6,13 +6,11 @@
 //! - [`CodexMapper`]: what a run's evidence says, as canonical events.
 //! - [`tools`]: Codex's items that run something, as chasm's tools.
 //! - [`launch`]: its command line.
-//! - [`scenario`]: the scripts `fake-codex` replays.
 //!
 //! `fixtures/` holds recordings of the real Codex 0.172.0; see its README.
 
 pub mod launch;
 mod mapper;
-pub mod scenario;
 pub mod skills;
 pub mod tools;
 pub mod wire;

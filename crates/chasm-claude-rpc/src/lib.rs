@@ -1,5 +1,4 @@
-//! The wire format of Claude Code's stream-json mode, and scripted
-//! scenarios for testing against it without a real `claude`.
+//! The wire format of Claude Code's stream-json mode.
 //!
 //! chasm runs claude as
 //!
@@ -17,9 +16,8 @@
 //! Conversation frames stay `serde_json::Value`, so fields and frame types
 //! the CLI adds pass through.
 //!
-//! The `fake-claude` binary plays scripts in place of `claude`;
-//! [`scenario`] installs the checked-in ones. See `VENDORED.md` for where
-//! this code came from.
+//! `scenarios/` holds the scripts `chasm-fake`'s `fake-claude` plays in place
+//! of `claude`. See `VENDORED.md` for where this code came from.
 //!
 //! Protocol notes, as observed (the first two from draftmux, against
 //! Claude Code 2.1.293):
@@ -32,4 +30,3 @@
 //!   off by a crash go to the session JSONL only, never to stdout.
 
 pub mod protocol;
-pub mod scenario;

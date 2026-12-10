@@ -24,6 +24,6 @@ serde_json = "1"
 unicode-width = "0.2"
 
 [dev-dependencies]
-chasm-claude-rpc = { path = "../chasm-claude-rpc" }
+chasm-fake = { path = "../chasm-fake" }
 shlex = "2"
 tempfile = "3"

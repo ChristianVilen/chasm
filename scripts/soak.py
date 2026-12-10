@@ -3574,8 +3574,7 @@ def main():
     if opts.sessions + opts.terminals + (8 if opts.integration else 0) > MAX_SELECTION - 5:
         die(f"--sessions plus --terminals must be at most {MAX_SELECTION - 5}")
     if opts.build:
-        pkgs = ["-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-claude-rpc",
-                "-p", "chasm-codex"]
+        pkgs = ["-p", "chasm", "-p", "chasm-daemon", "-p", "chasm-shim", "-p", "chasm-fake"]
         subprocess.run(["cargo", "build", "--manifest-path",
                         str(ROOT / "Cargo.toml"), *pkgs], check=True)
         if opts.app:

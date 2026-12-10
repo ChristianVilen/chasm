@@ -8,9 +8,9 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use chasm_claude_rpc::scenario;
 use chasm_client::View;
 use chasm_client::ctl::{Request as Ctl, Response};
+use chasm_fake::claude;
 use chasm_protocol::{FetchBody, FetchReq};
 use chasm_run::session_dir::{INTENT, Intent};
 use support::app::App;
@@ -68,7 +68,7 @@ fn live(config: &str, path: &'static str) -> Live {
     let fake = live.fake.path().display();
     live.replace_claude(&format!(
         "#!/bin/sh\nenv | sort > '{fake}/env'\nFAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
-        scenario::fake_claude().display()
+        claude::fake_claude().display()
     ));
     live
 }

@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use chasm_claude_rpc::scenario;
 use chasm_client::ctl::{self, Request as Ctl, Response, RunState, TailSnapshot};
+use chasm_fake::claude;
 use chasm_model::{Item, LiveState};
 use chasm_run::run_dir;
 
@@ -37,23 +37,9 @@ pub struct Live {
     pub codex: Option<PathBuf>,
 }
 
-/// Path of an up-to-date `fake-agy`.
-pub fn fake_agy() -> &'static std::path::Path {
-    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| scenario::cargo_bin("chasm-agy", "fake-agy", "CHASM_FAKE_AGY"))
-}
-
-/// Path of an up-to-date `fake-pi`.
-pub fn fake_pi() -> &'static std::path::Path {
-    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| scenario::cargo_bin("chasm-pi", "fake-pi", "CHASM_FAKE_PI"))
-}
-
-/// Path of an up-to-date `fake-codex`.
-pub fn fake_codex() -> &'static std::path::Path {
-    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    PATH.get_or_init(|| scenario::cargo_bin("chasm-codex", "fake-codex", "CHASM_FAKE_CODEX"))
-}
+pub use chasm_fake::agy::fake_agy;
+pub use chasm_fake::codex::fake_codex;
+pub use chasm_fake::pi::fake_pi;
 
 /// Set in chasmd's environment, so a test can tell the child didn't get it.
 pub const SENTINEL: &str = "CHASM_TEST_SENTINEL";
@@ -93,7 +79,7 @@ impl Live {
             &claude,
             "FAKE_CLAUDE_DIR",
             fake.path(),
-            scenario::fake_claude(),
+            claude::fake_claude(),
         );
         Self {
             env,
@@ -109,7 +95,7 @@ impl Live {
     }
 
     /// A chasmd whose agy runs are fake-agy playing `scripts`, one per
-    /// process started, in order (see `chasm_agy::scenario`).
+    /// process started, in order (see `chasm_fake::agy`).
     pub fn agy(scripts: &[String]) -> Self {
         Self::agy_with_vars(scripts, &[])
     }
@@ -124,7 +110,7 @@ impl Live {
     }
 
     /// A chasmd whose Pi runs are fake-pi playing `scripts`, one per
-    /// process started, in order (see `chasm_pi::scenario`).
+    /// process started, in order (see `chasm_fake::pi`).
     pub fn pi(scripts: &[String]) -> Self {
         Self::claude_and_pi(&[], scripts)
     }
@@ -146,7 +132,7 @@ impl Live {
     }
 
     /// A chasmd whose Codex runs are fake-codex playing `scripts`, one per
-    /// process started, in order (see `chasm_codex::scenario`).
+    /// process started, in order (see `chasm_fake::codex`).
     pub fn codex(scripts: &[String]) -> Self {
         Self::pi_and_codex(&[], scripts)
     }
@@ -483,7 +469,7 @@ pub fn link_script(link: &Path, script: &str) {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     script.hash(&mut hasher);
-    let shared = scenario::fake_claude().with_file_name(format!("script-{:016x}", hasher.finish()));
+    let shared = claude::fake_claude().with_file_name(format!("script-{:016x}", hasher.finish()));
     // Written once: a new file is assessed again.
     if !shared.exists() {
         let tmp = shared.with_extension(format!("{}.tmp", std::process::id()));

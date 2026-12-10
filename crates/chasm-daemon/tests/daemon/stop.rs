@@ -8,10 +8,10 @@ use crate::support;
 use std::fs;
 use std::time::Instant;
 
-use chasm_claude_rpc::scenario;
 use chasm_client::ctl::{Request as Ctl, Response, RunState};
 use chasm_client::{Event, View};
 use chasm_daemon::stop::{GRACE, Requested};
+use chasm_fake::claude;
 use chasm_model::{RunSeq, SessionId};
 use chasm_protocol::{
     ActResult, Action, Rejection, SessionStatus, SessionSummary, StopState, Topic,
@@ -47,7 +47,7 @@ fn live() -> Live {
              perl -e 'setpgrp(0, 0); sleep 600' &\n\
              echo $! >> '{fake}/'\"$CHASM_RUN_ID\".pids\n\
              FAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
-        scenario::fake_claude().display()
+        claude::fake_claude().display()
     ));
     live
 }

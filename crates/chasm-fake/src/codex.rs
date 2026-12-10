@@ -22,15 +22,18 @@
 //! script. Once its steps are done, the script waits for stdin to close
 //! and exits 0, as `codex app-server` does.
 
-use std::io;
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use chasm_fake::scenario::Scenarios;
-use serde_json::Value;
+use crate::locate::cargo_bin;
+use crate::run::Dialect;
+use crate::scenario::Scenarios;
+use serde_json::{Value, json};
 
 /// Every scenario: its scripts, one per process started, in order. A
-/// script is the concatenation of its parts: a path relative to this
-/// crate, or a script line written inline.
+/// script is the concatenation of its parts: a path relative to
+/// `chasm-codex`'s directory, or a script line written inline.
 pub const SCENARIOS: Scenarios = &[
     ("tool-approval", &[&["fixtures/tool-approval.ndjson"]]),
     ("session", &[&["fixtures/session.ndjson"]]),
@@ -46,22 +49,22 @@ pub const SCENARIOS: Scenarios = &[
     ("fork", &[&["scenarios/fork.ndjson"]]),
 ];
 
-pub use chasm_fake::scenario::{Step, contains, parse};
+pub use crate::scenario::{Step, contains, parse};
 
-/// This crate's directory.
-pub fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+/// The directory of `chasm-codex`, which holds the scripts' recordings.
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../chasm-codex")
 }
 
 /// The scripts of scenario `name`, in process order.
 pub fn scripts(name: &str) -> io::Result<Vec<String>> {
-    chasm_fake::scenario::scripts(root(), SCENARIOS, name)
+    crate::scenario::scripts(&root(), SCENARIOS, name)
 }
 
 /// Writes scenario `name`'s scripts into `fake_dir` as `script-0`,
 /// `script-1`, …, for `FAKE_CODEX_DIR`.
 pub fn install(name: &str, fake_dir: &Path) -> io::Result<Vec<PathBuf>> {
-    chasm_fake::scenario::install(root(), SCENARIOS, name, fake_dir)
+    crate::scenario::install(&root(), SCENARIOS, name, fake_dir)
 }
 
 /// Whether the client's `received` message is the one the script
@@ -92,6 +95,54 @@ pub fn matches(expected: &Value, received: &Value) -> Result<(), String> {
 /// Whether `id` is a JSON-RPC request ID.
 fn is_id(id: &Value) -> bool {
     id.is_string() || id.is_number()
+}
+
+/// Environment variable naming a prebuilt `fake-codex` to use instead of
+/// building one.
+pub const FAKE_CODEX_ENV: &str = "CHASM_FAKE_CODEX";
+
+/// Path of an up-to-date `fake-codex` binary, for tests in other crates.
+pub fn fake_codex() -> &'static Path {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| cargo_bin("chasm-fake", "fake-codex", FAKE_CODEX_ENV))
+}
+
+/// `fake-codex`: `codex app-server`'s JSON-RPC, which also answers
+/// `skills/list` for a probe.
+pub const DIALECT: Dialect = Dialect {
+    name: "fake-codex",
+    dir_env: "FAKE_CODEX_DIR",
+    matches,
+    is_request: |msg| msg.get("method").is_some(),
+    is_reply: |msg| msg.get("method").is_none(),
+    probe,
+};
+
+/// Answers as a process started only to list commands does.
+fn probe() {
+    let mut stdout = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
+        let Some(id) = request.get("id").cloned() else {
+            continue;
+        };
+        let result = match request["method"].as_str() {
+            Some("skills/list") => {
+                let cwd = request["params"]["cwds"][0].clone();
+                json!({"data": [{"cwd": cwd, "errors": [], "skills": [
+                    {"name": "lint", "description": "Lint the project",
+                     "scope": "repo", "enabled": true},
+                    {"name": "notes", "description": "Keep notes", "scope": "user",
+                     "enabled": true},
+                    {"name": "off", "description": "Turned off", "scope": "user",
+                     "enabled": false},
+                ]}]})
+            }
+            _ => json!({}),
+        };
+        writeln!(stdout, "{}", json!({"id": id, "result": result})).unwrap();
+        stdout.flush().unwrap();
+    }
 }
 
 #[cfg(test)]

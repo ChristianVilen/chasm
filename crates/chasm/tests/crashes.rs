@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chasm_claude_rpc::scenario::cargo_bin;
+use chasm_fake::locate::cargo_bin;
 
 const CHANNEL: &str = "test-crash";
 
@@ -97,7 +97,7 @@ fn panics_leave_a_report_with_source_lines() {
     }
 }
 
-/// The `chasm` under test; see [`chasm_claude_rpc::scenario::own_bin`].
+/// The `chasm` under test; see [`chasm_fake::locate::own_bin`].
 fn chasm_bin() -> PathBuf {
-    chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
+    chasm_fake::locate::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }

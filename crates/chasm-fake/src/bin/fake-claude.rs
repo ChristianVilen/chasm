@@ -65,6 +65,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chasm_fake::run::write_record;
 use chasm_fake::scenario::claim;
 use serde_json::{Value, json};
 
@@ -384,12 +385,4 @@ fn readable(ms: i32) -> bool {
 fn fail(message: &str) -> ! {
     eprintln!("fake-claude: {message}");
     std::process::exit(99);
-}
-
-/// Writes `record` to `name` in `dir` whole: a test that sees the file
-/// can read it at once.
-fn write_record(dir: &Path, name: &str, record: &Value) {
-    let tmp = dir.join(format!(".{name}.tmp"));
-    std::fs::write(&tmp, record.to_string()).unwrap();
-    std::fs::rename(tmp, dir.join(name)).unwrap();
 }

@@ -11,8 +11,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use chasm_claude_rpc::scenario;
 use chasm_core::channel::{Channel, ChannelPaths};
+use chasm_fake::claude;
 use chasm_run::sample;
 use chasm_run::session_dir::{
     self, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, IdxRecord, InRecord, Intent, OUT_IDX,
@@ -106,7 +106,7 @@ impl Session {
             unsafe { libc::geteuid() },
         );
         let socket = paths.shim_socket_path(SESSION_ID, &run_id).unwrap();
-        let mut command = Command::new(chasm_claude_rpc::scenario::own_bin(
+        let mut command = Command::new(chasm_fake::locate::own_bin(
             "CHASM_TEST_SHIM_BIN",
             env!("CARGO_BIN_EXE_chasm-shim"),
         ));
@@ -136,8 +136,8 @@ impl Session {
     /// Runs fake-claude with scenario `name`.
     fn scenario(name: &str) -> Self {
         let fake = tempfile::tempdir().unwrap();
-        scenario::install(name, fake.path()).unwrap();
-        let argv = vec![scenario::fake_claude().to_str().unwrap().into()];
+        claude::install(name, fake.path()).unwrap();
+        let argv = vec![claude::fake_claude().to_str().unwrap().into()];
         let mut session = Self::fake(fake.path(), argv);
         session._fake = Some(fake);
         session
@@ -325,7 +325,7 @@ fn serving(socket: &Path, hello: &Request) -> bool {
 
 /// The stdin lines scenario `name` expects, newline-terminated.
 fn inputs(name: &str) -> Vec<String> {
-    fs::read_to_string(scenario::dir(name).join("script-0"))
+    fs::read_to_string(claude::dir(name).join("script-0"))
         .unwrap()
         .lines()
         .filter_map(|line| line.strip_prefix(">>> "))
@@ -738,7 +738,7 @@ exec /bin/sleep 600"#;
             "/bin/sh".into(),
             "-c".into(),
             script.into(),
-            scenario::fake_claude().to_str().unwrap().into(),
+            claude::fake_claude().to_str().unwrap().into(),
             pids.path().to_str().unwrap().into(),
         ],
     );
@@ -827,7 +827,7 @@ fn broken_spool_refuses_writes_and_records_the_gap() {
         "FAKE_CLAUDE_DIR".to_owned(),
         fake.path().to_str().unwrap().to_owned(),
     )]);
-    let argv = vec![scenario::fake_claude().to_str().unwrap().into()];
+    let argv = vec![claude::fake_claude().to_str().unwrap().into()];
     let mut s = Session::start_with(argv, env, Some(limit_file_size));
     let deadline = Instant::now() + TIMEOUT;
     let broken = loop {
@@ -963,7 +963,7 @@ fn writes_to_an_agent_that_doesnt_read_are_bounded() {
         "FAKE_CLAUDE_DIR".to_owned(),
         fake.path().to_str().unwrap().to_owned(),
     )]);
-    let argv = vec![scenario::fake_claude().to_str().unwrap().into()];
+    let argv = vec![claude::fake_claude().to_str().unwrap().into()];
     let mut s = Session::start_with(argv, env, None);
     let (mut c, _) = s.connect(Role::Controller, 1);
     let line = format!("{}\n", "x".repeat(3 << 20));
@@ -1017,7 +1017,7 @@ fn child_starts_with_an_empty_signal_mask() {
         "FAKE_CLAUDE_DIR".to_owned(),
         fake.path().to_str().unwrap().to_owned(),
     )]);
-    let argv = vec![scenario::fake_claude().to_str().unwrap().into()];
+    let argv = vec![claude::fake_claude().to_str().unwrap().into()];
     let mut s = Session::start_with(argv, env, Some(block_sigterm));
     // SAFETY: no preconditions.
     unsafe { libc::kill(s.child().pid, libc::SIGTERM) };

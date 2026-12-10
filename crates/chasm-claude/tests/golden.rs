@@ -245,7 +245,7 @@ fn script_stdout(script: &str) -> Vec<u8> {
 
 /// Each fake-claude script's stdout, and how the script ends the run.
 fn scenario_scripts() -> Vec<(String, Vec<u8>, RunOutcome)> {
-    let root = chasm_claude_rpc::scenario::dir("");
+    let root = chasm_fake::claude::dir("");
     let mut scripts = Vec::new();
     for scenario in fs::read_dir(&root).unwrap() {
         let scenario = scenario.unwrap().path();

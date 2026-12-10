@@ -9,10 +9,10 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chasm_claude_rpc::scenario;
 use chasm_client::ctl::{self, Phase, Request as Ctl, Response, RunState, TailSnapshot};
 use chasm_daemon::outbox;
 use chasm_daemon::seal;
+use chasm_fake::claude;
 use chasm_model::{Item, ItemBody, SessionId};
 use chasm_run::procs;
 use chasm_run::sample;
@@ -60,7 +60,7 @@ const INIT: &str =
 
 #[test]
 fn session_new_send_raw_streams_to_the_sink_and_records_the_exit() {
-    let script = fs::read_to_string(scenario::dir("streaming").join("script-0"))
+    let script = fs::read_to_string(claude::dir("streaming").join("script-0"))
         .unwrap()
         .replace("### eof", "### exit 0");
     let script = format!(
@@ -453,7 +453,7 @@ fn text(items: &[(u64, Item)]) -> String {
 
 #[test]
 fn an_open_request_and_the_timeline_survive_kill9_and_a_lost_cache() {
-    let script = fs::read_to_string(scenario::dir("approval-pending").join("script-0")).unwrap();
+    let script = fs::read_to_string(claude::dir("approval-pending").join("script-0")).unwrap();
     let mut live = Live::new(&[&script]);
     let (session, _) = live.new_session();
     let input = inputs(&script);
@@ -506,8 +506,8 @@ fn an_open_request_and_the_timeline_survive_kill9_and_a_lost_cache() {
 
 #[test]
 fn a_session_resumes_in_a_new_run_unless_its_transcript_diverged() {
-    let first = fs::read_to_string(scenario::dir("resume").join("script-0")).unwrap();
-    let second = fs::read_to_string(scenario::dir("resume").join("script-1"))
+    let first = fs::read_to_string(claude::dir("resume").join("script-0")).unwrap();
+    let second = fs::read_to_string(claude::dir("resume").join("script-1"))
         .unwrap()
         .replace("### eof", "### exit 0");
     let live = Live::new(&[&first, &second]);
@@ -612,7 +612,7 @@ fn a_session_resumes_in_a_new_run_unless_its_transcript_diverged() {
 #[test]
 fn the_task_list_and_context_survive_restarts_and_resumes() {
     let script = |n: usize| {
-        fs::read_to_string(scenario::dir("task-list").join(format!("script-{n}")))
+        fs::read_to_string(claude::dir("task-list").join(format!("script-{n}")))
             .unwrap()
             .replace("### eof", "### exit 0")
     };

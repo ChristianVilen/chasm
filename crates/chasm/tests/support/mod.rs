@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use chasm_claude_rpc::scenario;
+use chasm_fake::claude;
 
 /// A chasmd on a channel of its own, with a registered project whose
 /// agents answer prompts by their first word (`done`, `approval`, …).
@@ -45,7 +45,7 @@ impl Chasm {
                  echo \"$CHASM_SESSION\" >> '{fake}/sessions'\n\
                  FAKE_CLAUDE_DIR='{fake}' exec '{bin}' \"$@\"\n",
                 fake = fake.path().display(),
-                bin = scenario::fake_claude().display(),
+                bin = claude::fake_claude().display(),
             ),
         )
         .unwrap();
@@ -90,11 +90,13 @@ impl Chasm {
             vars: vec![
                 (
                     "CHASMD_BIN",
-                    scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN").into(),
+                    chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN")
+                        .into(),
                 ),
                 (
                     "CHASM_SHIM_BIN",
-                    scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN").into(),
+                    chasm_fake::locate::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN")
+                        .into(),
                 ),
                 ("CHASM_CLAUDE_BIN", claude.into()),
             ],
@@ -146,7 +148,7 @@ pub fn text(out: &Output) -> String {
     )
 }
 
-/// The `chasm` under test; see [`chasm_claude_rpc::scenario::own_bin`].
+/// The `chasm` under test; see [`chasm_fake::locate::own_bin`].
 pub fn chasm_bin() -> std::path::PathBuf {
-    chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
+    chasm_fake::locate::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }

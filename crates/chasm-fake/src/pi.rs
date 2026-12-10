@@ -22,15 +22,18 @@
 //! script. Once its steps are done, the script waits for stdin to close
 //! and exits 0, as `pi --mode rpc` does.
 
-use std::io;
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use chasm_fake::scenario::Scenarios;
-use serde_json::Value;
+use crate::locate::cargo_bin;
+use crate::run::Dialect;
+use crate::scenario::Scenarios;
+use serde_json::{Value, json};
 
 /// Every scenario: its scripts, one per process started, in order. A
-/// script is the concatenation of its parts: a path relative to this
-/// crate, or a script line written inline.
+/// script is the concatenation of its parts: a path relative to
+/// `chasm-pi`'s directory, or a script line written inline.
 pub const SCENARIOS: Scenarios = &[
     ("simple-turn", &[&["scenarios/simple-turn.ndjson"]]),
     ("choose", &[&["scenarios/choose.ndjson"]]),
@@ -62,22 +65,22 @@ pub const SCENARIOS: Scenarios = &[
     ),
 ];
 
-pub use chasm_fake::scenario::{Step, contains, parse};
+pub use crate::scenario::{Step, contains, parse};
 
-/// This crate's directory.
-pub fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+/// The directory of `chasm-pi`, which holds the scripts' recordings.
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../chasm-pi")
 }
 
 /// The scripts of scenario `name`, in process order.
 pub fn scripts(name: &str) -> io::Result<Vec<String>> {
-    chasm_fake::scenario::scripts(root(), SCENARIOS, name)
+    crate::scenario::scripts(&root(), SCENARIOS, name)
 }
 
 /// Writes scenario `name`'s scripts into `fake_dir` as `script-0`,
 /// `script-1`, …, for `FAKE_PI_DIR`.
 pub fn install(name: &str, fake_dir: &Path) -> io::Result<Vec<PathBuf>> {
-    chasm_fake::scenario::install(root(), SCENARIOS, name, fake_dir)
+    crate::scenario::install(&root(), SCENARIOS, name, fake_dir)
 }
 
 /// Whether the client's `received` command is the one the script expects.
@@ -99,6 +102,49 @@ pub fn matches(expected: &Value, received: &Value) -> Result<(), String> {
         return Err("expected the command to have an ID".into());
     }
     Ok(())
+}
+
+/// Environment variable naming a prebuilt `fake-pi` to use instead of
+/// building one.
+pub const FAKE_PI_ENV: &str = "CHASM_FAKE_PI";
+
+/// Path of an up-to-date `fake-pi` binary, for tests in other crates.
+pub fn fake_pi() -> &'static Path {
+    static PATH: OnceLock<PathBuf> = OnceLock::new();
+    PATH.get_or_init(|| cargo_bin("chasm-fake", "fake-pi", FAKE_PI_ENV))
+}
+
+/// `fake-pi`: `pi --mode rpc`'s commands, which also answers
+/// `get_commands` for a probe.
+pub const DIALECT: Dialect = Dialect {
+    name: "fake-pi",
+    dir_env: "FAKE_PI_DIR",
+    matches,
+    // Answers to an extension dialog carry the dialog's ID, not a request's.
+    is_request: |msg| msg["type"] != "extension_ui_response",
+    is_reply: |msg| msg["type"] == "response",
+    probe,
+};
+
+/// Answers as a process started only to list commands does.
+fn probe() {
+    let mut stdout = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
+        if request["type"] != "get_commands" {
+            continue;
+        }
+        let commands = json!([
+            {"name": "review", "description": "Review the diff", "source": "prompt",
+             "sourceInfo": {"scope": "user"}},
+            {"name": "skill:lint", "description": "Lint the project", "source": "skill",
+             "sourceInfo": {"scope": "project"}},
+        ]);
+        let response = json!({"id": request["id"], "type": "response",
+            "command": "get_commands", "success": true, "data": {"commands": commands}});
+        writeln!(stdout, "{response}").unwrap();
+        stdout.flush().unwrap();
+    }
 }
 
 #[cfg(test)]

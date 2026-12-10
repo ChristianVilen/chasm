@@ -43,7 +43,7 @@ resolve.
 | `crash-resume-1`, `crash-resume-2` | `SIGKILL` of agy inside a running tool, then `session/resume` from a new process |
 
 Each recording is also a `fake-agy` script as it stands (see
-`src/scenario.rs` for the format and for the scenarios built from them and
+`chasm-fake`'s `src/agy.rs` for the format and for the scenarios built from them and
 from `../scenarios/`). `tests/golden.rs` decodes every recording into
 snapshots under `tests/golden/`; rewrite them with `CHASM_BLESS=1`.
 

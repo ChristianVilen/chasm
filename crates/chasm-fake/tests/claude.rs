@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use chasm_claude_rpc::protocol::{result_error, user_message};
-use chasm_claude_rpc::scenario;
+use chasm_fake::claude;
 use chasm_model::PromptContent;
 use serde_json::{Value, json};
 
@@ -58,8 +58,8 @@ impl Fake {
     /// Starts the fake with `config` as its `CLAUDE_CONFIG_DIR`, where
     /// respond mode writes the transcript; none without.
     fn start_with(dir: &Path, args: &[&str], config: Option<&Path>) -> Self {
-        let mut command = Command::new(chasm_claude_rpc::scenario::own_bin(
-            chasm_claude_rpc::scenario::FAKE_CLAUDE_ENV,
+        let mut command = Command::new(chasm_fake::locate::own_bin(
+            chasm_fake::claude::FAKE_CLAUDE_ENV,
             env!("CARGO_BIN_EXE_fake-claude"),
         ));
         command.args(args).env("FAKE_CLAUDE_DIR", dir);
@@ -147,7 +147,7 @@ impl Drop for Fake {
 
 fn installed(name: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    scenario::install(name, dir.path()).unwrap();
+    claude::install(name, dir.path()).unwrap();
     dir
 }
 
@@ -172,7 +172,7 @@ fn kind(frame: &Value) -> (&str, &str) {
 
 #[test]
 fn every_scenario_is_listed() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios");
+    let dir = chasm_fake::claude::dir("");
     let mut found: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(Result::unwrap)
@@ -180,7 +180,7 @@ fn every_scenario_is_listed() {
         .map(|entry| entry.file_name().into_string().unwrap())
         .collect();
     found.sort();
-    let mut listed = scenario::NAMES.to_vec();
+    let mut listed = claude::NAMES.to_vec();
     listed.sort();
     assert_eq!(found, listed);
 }

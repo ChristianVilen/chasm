@@ -52,4 +52,5 @@ test = false
 
 [dev-dependencies]
 chasm-client = { path = "../chasm-client" }
+chasm-fake = { path = "../chasm-fake" }
 proptest = "1"

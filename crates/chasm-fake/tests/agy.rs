@@ -8,17 +8,11 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 
-use chasm_agy::scenario::{self, SCENARIOS, Step};
+use chasm_fake::agy::{self as scenario, SCENARIOS, Step};
 use serde_json::Value;
 
 fn spawn(dir: &Path) -> Child {
-    // The fixture's copy when there is one, as chasm_claude_rpc's own_bin
-    // finds it: cargo on macOS replaces its own on every build, and macOS
-    // assesses each new executable on its first run.
-    let fake = std::env::var_os("CHASM_FAKE_AGY").map_or_else(
-        || env!("CARGO_BIN_EXE_fake-agy").into(),
-        std::path::PathBuf::from,
-    );
+    let fake = chasm_fake::locate::own_bin("CHASM_FAKE_AGY", env!("CARGO_BIN_EXE_fake-agy"));
     Command::new(fake)
         .args(["acp", "--disable-telemetry"])
         .env("FAKE_AGY_DIR", dir)

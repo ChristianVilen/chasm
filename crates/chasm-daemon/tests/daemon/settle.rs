@@ -10,9 +10,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use chasm_claude_rpc::scenario;
 use chasm_client::ctl::{Request as Ctl, Response, RunState};
 use chasm_client::{TopicHandle, View};
+use chasm_fake::claude;
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placed, Placement, Side,
@@ -80,7 +80,7 @@ fn live(go: &Path) -> Live {
              sleep 600 &\n\
              echo $! >> '{fake}/'\"$CHASM_RUN_ID\".pids\n\
              FAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
-        scenario::fake_claude().display()
+        claude::fake_claude().display()
     ));
     live
 }

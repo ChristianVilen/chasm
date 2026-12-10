@@ -16,9 +16,9 @@ shared repository links them, so draftmux fixes have to be ported by hand.
 | Chasm | draftmux | Copied |
 | --- | --- | --- |
 | `src/protocol.rs` | `src/protocol.rs` | `line`, `user_message`, `result_aborted`, `result_error`, and their tests |
-| `tests/support/mod.rs` | `src/protocol.rs` | `Init`, `ModelInfo`, `control_request`, `control_success`, `permission_allow`, and the `Init` test |
-| `tests/support/framing.rs` | `src/connection.rs` | `Closed`, `read_records`, `parse_record`, and the `framing` and `record_limit` tests |
-| `src/bin/fake-claude.rs` | `src/bin/fake-claude.rs` | The whole file |
+| `../chasm-fake/tests/support/mod.rs` | `src/protocol.rs` | `Init`, `ModelInfo`, `control_request`, `control_success`, `permission_allow`, and the `Init` test |
+| `../chasm-fake/tests/support/framing.rs` | `src/connection.rs` | `Closed`, `read_records`, `parse_record`, and the `framing` and `record_limit` tests |
+| `../chasm-fake/src/bin/fake-claude.rs` | `src/bin/fake-claude.rs` | The whole file |
 | `src/lib.rs` | `src/lib.rs` | The protocol notes on permission callbacks and closing stdin |
 
 ## Local changes
@@ -27,7 +27,7 @@ shared repository links them, so draftmux fixes have to be ported by hand.
 
 - `Content`, `user_message`, `result_aborted` and `result_error` are `pub`, so
   the daemon and `chasm-claude` can use them. The other items live in
-  `tests/support/`, where the only code that uses them is.
+  `chasm-fake`'s `tests/support/`, where the only code that uses them is.
 - `Content` is defined here instead of being imported from `draftmux-agent`.
   It holds text and base64 images.
 - `user_message` drops draftmux's `context` blocks and takes an optional
@@ -36,7 +36,7 @@ shared repository links them, so draftmux fixes have to be ported by hand.
   `hook_id`, `hook_continue`, `hook_context`, `hook_block` and `hook_deny`,
   and `Init`'s `hooks_applied` and `hook_on_failure_supported` fields.
 
-`tests/support/framing.rs`:
+`../chasm-fake/tests/support/framing.rs`:
 
 - `read_records` is `pub`. It passes a malformed record to the callback as
   `Err(Malformed)` instead of logging it to stderr, so a torn last line can be

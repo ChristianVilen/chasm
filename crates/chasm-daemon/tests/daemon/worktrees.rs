@@ -714,10 +714,7 @@ const LEAVING_HOOKS: &str = r#"post_create:
 
 #[test]
 fn a_restart_stops_what_an_exited_hook_left_running() {
-    let hooks = LEAVING_HOOKS.replace(
-        "$FAKE",
-        chasm_claude_rpc::scenario::fake_claude().to_str().unwrap(),
-    );
+    let hooks = LEAVING_HOOKS.replace("$FAKE", chasm_fake::claude::fake_claude().to_str().unwrap());
     let mut fx = Fixture::with_hooks(30_000, &hooks, "", &[]);
     let fake = fx.dir.join("fake");
     fs::create_dir(&fake).unwrap();

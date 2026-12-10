@@ -7,13 +7,11 @@
 //! - [`tool_kind`] and [`normalise_input`]: Pi's tools as chasm renders
 //!   them.
 //! - [`launch`]: its command line.
-//! - [`scenario`]: the scripts `fake-pi` replays.
 //!
 //! `fixtures/` holds recordings of the real Pi 1.8.0; see its README.
 
 pub mod launch;
 mod mapper;
-pub mod scenario;
 mod tools;
 pub mod wire;
 

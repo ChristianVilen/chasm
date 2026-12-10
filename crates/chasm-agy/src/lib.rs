@@ -7,7 +7,6 @@
 //! - [`gate`]: whether an `initialize` result is an agy chasm can run.
 //! - [`launch`]: its command line and environment.
 //! - [`models`]: its models, with their thinking levels as efforts.
-//! - [`scenario`]: the scripts `fake-agy` replays.
 //!
 //! `fixtures/` holds recordings of the real agy 1.5.25; see its README.
 
@@ -16,7 +15,6 @@ pub mod form;
 pub mod gate;
 pub mod launch;
 pub mod models;
-pub mod scenario;
 
 pub use dialect::{Agy, normalise_input, tool_kind};
 

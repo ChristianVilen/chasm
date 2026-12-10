@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use chasm_agy::scenario;
+use chasm_fake::agy as scenario;
 use chasm_model::{
     ActionId, AgentMode, ApprovalMode, Handshake, Harness, Item, ItemBody, Notice, Request,
     RunOutcome, RunSeq, RunState, SessionId, TurnState,

@@ -8,8 +8,8 @@ use crate::support;
 use std::fs;
 use std::time::Instant;
 
-use chasm_claude_rpc::scenario;
 use chasm_client::{Event, View};
+use chasm_fake::claude;
 use chasm_model::{Harness, RequestId, RunSeq, SessionId, TurnId};
 use chasm_protocol::{
     Action, AttentionRank, AttentionReason, DraftRev, EffectiveAttention, Key, Row, SessionStatus,
@@ -475,7 +475,7 @@ fn edges(app: &mut App, handle: chasm_client::TopicHandle, want: usize) -> Vec<E
 
 #[test]
 fn edges_follow_rows_and_stay_silent_for_what_a_restart_finds() {
-    let approval = fs::read_to_string(scenario::dir("approval-pending").join("script-0"))
+    let approval = fs::read_to_string(claude::dir("approval-pending").join("script-0"))
         .unwrap()
         .replace("### eof", "### hang");
     let tool = r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_a1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_a1","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null,"session_id":"3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915","uuid":"msg_a1-u"}"#.to_owned();

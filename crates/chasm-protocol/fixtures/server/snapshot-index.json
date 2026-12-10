@@ -59,9 +59,8 @@
                     {
                       "harness": "Codex",
                       "availability": {
-                        "TooOld": {
-                          "version": "0.40.0",
-                          "minimum": "0.46.0"
+                        "Unavailable": {
+                          "reason": "turned off in this profile"
                         }
                       }
                     }

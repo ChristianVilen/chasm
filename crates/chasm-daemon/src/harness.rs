@@ -12,7 +12,6 @@ pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod defaults;
-pub(crate) mod demo_agy;
 pub(crate) mod pi;
 
 use std::collections::BTreeMap;
@@ -483,7 +482,6 @@ impl From<Unavailable> for Rejection {
 pub(crate) fn driver(harness: Harness) -> &'static dyn HarnessDriver {
     match harness {
         Harness::Claude => &claude::Claude,
-        Harness::Agy if demo_agy::availability().is_some() => &demo_agy::DemoAgy,
         Harness::Agy => &agy::Agy,
         Harness::Pi => &pi::Pi,
         Harness::Codex => &codex::Codex,
@@ -514,11 +512,6 @@ pub(crate) fn startable(
 pub(crate) fn availability(harness: Harness, profile: &Profile) -> Availability {
     if let Some(reason) = profile.unavailable(harness) {
         return Availability::Unavailable { reason };
-    }
-    if harness == Harness::Agy
-        && let Some(demo) = demo_agy::availability()
-    {
-        return demo;
     }
     match startable(harness, profile) {
         Ok(_) => Availability::Ready {},

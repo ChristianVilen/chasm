@@ -5,7 +5,7 @@
 # that tests spawn, once per test run, and hands its path
 # to the tests as <variable> through $NEXTEST_ENV. Without it each test
 # process runs its own `cargo build` for it
-# (chasm_claude_rpc::scenario::cargo_bin), and those builds serialize on
+# (chasm_fake::locate::cargo_bin), and those builds serialize on
 # target/fixtures' lock. The build matches cargo_bin's: the package alone,
 # so features unify as in that package.
 #

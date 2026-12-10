@@ -671,11 +671,6 @@ pub enum Availability {
     Unavailable {
         reason: String,
     },
-    /// Its installed `version` is older than the oldest chasm runs.
-    TooOld {
-        version: String,
-        minimum: String,
-    },
 }
 
 impl Availability {

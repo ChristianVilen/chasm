@@ -85,7 +85,7 @@ fn status_and_stop_without_chasmd() {
 #[test]
 fn start_status_and_stop_a_live_chasmd() {
     use std::os::unix::fs::PermissionsExt;
-    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let channel = format!("test-ctl-live-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
     let _end = ended(&channel, home.path());
@@ -139,7 +139,7 @@ fn start_status_and_stop_a_live_chasmd() {
 
 #[test]
 fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
-    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let channel = format!("test-ctl-held-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
     let _end = ended(&channel, home.path());
@@ -240,7 +240,7 @@ fn stop_replaces_a_chasmd_of_an_older_protocol() {
         home.path(),
         uid,
     );
-    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let old = old_chasmd(paths.clone(), &data_dir);
     let ctl = |args: &[&str]| {
         let out = Command::new(chasm_bin())
@@ -313,8 +313,8 @@ impl Drop for Stopped<'_> {
 fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
-    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
-    let shim = chasm_claude_rpc::scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN");
+    let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let shim = chasm_fake::locate::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN");
     let channel = format!("test-ctl-restart-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
     let _end = ended(&channel, home.path());
@@ -382,7 +382,7 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
 
 #[test]
 fn act_open_project_registers_the_repository_once() {
-    let chasmd = chasm_claude_rpc::scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let channel = format!("test-ctl-open-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
     let _end = ended(&channel, home.path());
@@ -470,7 +470,7 @@ fn act_open_project_registers_the_repository_once() {
     assert!(!ok && body["error"].is_object(), "{out}");
 }
 
-/// The `chasm` under test; see [`chasm_claude_rpc::scenario::own_bin`].
+/// The `chasm` under test; see [`chasm_fake::locate::own_bin`].
 fn chasm_bin() -> std::path::PathBuf {
-    chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
+    chasm_fake::locate::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }

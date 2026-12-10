@@ -4,8 +4,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use chasm_claude_rpc::scenario;
-
 /// A chasmd on a channel of its own with a registered repository, `proj`,
 /// and an `xdg` config home to hold a global workmux config. Dropping it
 /// ends chasmd.
@@ -43,11 +41,13 @@ impl Chasm {
             vars: vec![
                 (
                     "CHASMD_BIN",
-                    scenario::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN").into(),
+                    chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN")
+                        .into(),
                 ),
                 (
                     "CHASM_SHIM_BIN",
-                    scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN").into(),
+                    chasm_fake::locate::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN")
+                        .into(),
                 ),
             ],
             home,
@@ -160,7 +160,7 @@ fn stderr(out: &Output) -> String {
 }
 
 fn chasm_bin() -> PathBuf {
-    scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
+    chasm_fake::locate::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }
 
 #[test]

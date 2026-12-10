@@ -31,7 +31,7 @@ fn terminal() -> TerminalId {
 }
 
 fn shim_bin() -> PathBuf {
-    chasm_claude_rpc::scenario::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN")
+    chasm_fake::locate::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN")
 }
 
 /// A PTY shim running `/bin/sh` in a fresh run directory on its own

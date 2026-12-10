@@ -1,0 +1,23 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
+{"at":"out:319","event":{"RunStarted":{"provider_session":"2f8a6d31-9c47-4e0b-a5d2-6b13e8f7c940","run":1}}}
+{"at":"out:319","event":{"Handshake":{"stage":{"Ready":{"session":"2f8a6d31-9c47-4e0b-a5d2-6b13e8f7c940"}}}}}
+{"at":"out:319","event":{"Models":{"models":[{"efforts":["low","high"],"id":"gemini-4-neon","name":"Gemini 4 Neon"}]}}}
+{"at":"out:319","event":{"Context":{"model":"gemini-4-neon"}}}
+{"at":"out:319","event":{"Effort":{"effort":"high"}}}
+{"at":"in:3","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:3","event":{"ItemCompleted":{"item":{"at_ms":319,"body":{"UserMessage":{"text":"demo"}},"id":"user:1-3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:958","event":{"ItemStarted":{"id":"text:1:out:958","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:958","event":{"ItemDelta":{"delta":{"Text":{"text":"A few choices before I write the workflow."}},"id":"text:1:out:958"}}}
+{"at":"out:1191","event":{"ItemCompleted":{"item":{"at_ms":958,"body":{"AssistantText":{"text":"A few choices before I write the workflow."}},"id":"text:1:out:958","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:1191","event":{"ItemStarted":{"id":"tool:1:c1","kind":{"ToolCall":{"tool":"Other"}},"scope":{"Main":{}}}}}
+{"at":"out:1191","event":{"ItemCompleted":{"item":{"at_ms":1191,"body":{"ToolCall":{"input":{"questions":[{"is_multi_select":false,"options":["ubuntu-latest","self-hosted"],"question":"Which runner should the workflow use?"},{"is_multi_select":true,"options":["Linux","macOS","Windows"],"question":"Which targets should it build?"},{"is_multi_select":false,"options":["GitHub Releases","crates.io"],"question":"Where should releases go?"}]},"name":"ask_question","tool":"Other"}},"id":"tool:1:c1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:3126","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"ubuntu-latest"},{"label":"self-hosted"}],"question":"Which runner should the workflow use?"},{"multi_select":true,"options":[{"label":"Linux"},{"label":"macOS"},{"label":"Windows"}],"question":"Which targets should it build?"},{"multi_select":false,"options":[{"label":"GitHub Releases"},{"label":"crates.io"}],"question":"Where should releases go?"}]}}}}}
+{"at":"in:4","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"1","run":1}}}}
+{"at":"out:4208","event":{"ItemResult":{"id":"tool:1:c1","result":{"outcome":"Success","preview":""}}}}
+{"at":"out:5179","event":{"ItemStarted":{"id":"text:1:out:5179","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:5179","event":{"ItemDelta":{"delta":{"Text":{"text":"Thanks, I'll write the workflow with those."}},"id":"text:1:out:5179"}}}
+{"at":"out:5413","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7600,"input_tokens":2100,"output_tokens":240}}}}
+{"at":"out:5413","event":{"ItemCompleted":{"item":{"at_ms":5179,"body":{"AssistantText":{"text":"Thanks, I'll write the workflow with those."}},"id":"text:1:out:5179","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:5413","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}
