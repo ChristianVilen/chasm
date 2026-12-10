@@ -113,8 +113,9 @@ impl Shell {
                     bottom = bottom.min(composer.top());
                 }
             }
-            let inner = width - style::r(32.).to_pixels(rem);
-            let columns = prefix::card_columns(inner, rem);
+            // As wide as its columns need, centred in the room it has.
+            let (card_width, columns) = prefix::card_size(width, rem);
+            let (left, width) = (left + (width - card_width) / 2., card_width);
             let mut card = if keys {
                 prefix::keys_card(&keymap, &popups, &here, columns)
             } else {

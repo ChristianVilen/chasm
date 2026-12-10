@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use gpui::{
     App, Div, FocusHandle, FontWeight, KeyBinding, Keystroke, Modifiers, NoAction, Pixels,
-    SharedString, actions, div, prelude::*,
+    SharedString, actions, div, prelude::*, px,
 };
 
 use crate::keymap::{Keymap, Leader, Step};
@@ -200,14 +200,14 @@ enum Needs {
 
 /// A line of the card: the commands whose keys it shows and what they do.
 /// The keys come from the keymap; `labels` are how the built-in keys are
-/// shown, grouped.
+/// shown, grouped, and `also` the built-in keys that do the same, shown
+/// quieter under the text.
 struct Row {
     commands: &'static [&'static str],
     labels: &'static [&'static str],
+    also: &'static [&'static str],
     text: &'static str,
     needs: Needs,
-    /// Whether its keys close something.
-    closes: bool,
 }
 
 const fn row(
@@ -218,9 +218,9 @@ const fn row(
     Row {
         commands,
         labels,
+        also: &[],
         text,
         needs: Needs::Always,
-        closes: false,
     }
 }
 
@@ -229,11 +229,8 @@ impl Row {
         Self { needs, ..self }
     }
 
-    const fn closing(self) -> Self {
-        Self {
-            closes: true,
-            ..self
-        }
+    const fn also(self, also: &'static [&'static str]) -> Self {
+        Self { also, ..self }
     }
 }
 
@@ -276,9 +273,7 @@ const GROUPS: &[(&str, &[Row])] = &[
                 "resize…",
             )
             .needs(Needs::Panes),
-            row(&["close-pane"], &["x"], "close pane")
-                .needs(Needs::Closes)
-                .closing(),
+            row(&["close-pane"], &["x"], "close pane").needs(Needs::Closes),
         ],
     ),
     (
@@ -303,7 +298,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["last-tab"], &["⇥"], "last window"),
             row(&["choose-window"], &["w"], "choose a window…"),
             row(&["rename-tab"], &[","], "rename window"),
-            row(&["close-tab"], &["q"], "close window").closing(),
+            row(&["close-tab"], &["q"], "close window"),
         ],
     ),
     (
@@ -330,7 +325,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["last-project"], &["⌃L"], "last project"),
             row(&["switch-profile"], &["⌃P"], "switch profile"),
             row(&["toggle-focus"], &["⌃O"], "focus on this project"),
-            row(&["remove-worktree"], &["⌃X"], "remove worktree…").closing(),
+            row(&["remove-worktree"], &["⌃X"], "remove worktree…"),
             row(&["clean-up-worktrees"], &["⌃W"], "clean up worktrees…"),
         ],
     ),
@@ -355,9 +350,10 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             ),
             row(
                 &["focus-left", "focus-down", "focus-up", "focus-right"],
-                &["⌃⌘←↓↑→", "⌥⌘←↓↑→", "⌃⌘HJKL"],
+                &["⌃⌘←↓↑→"],
                 "focus pane",
             )
+            .also(&["⌥⌘←↓↑→", "⌃⌘HJKL"])
             .needs(Needs::Panes),
             row(
                 &["next-pane", "prev-pane"],
@@ -378,9 +374,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             )
             .needs(Needs::Panes),
             row(&["toggle-zoom"], &["⌃⌘Z", "⇧⌘↩"], "zoom").needs(Needs::Panes),
-            row(&["close-pane"], &["⌘W"], "close pane")
-                .needs(Needs::Closes)
-                .closing(),
+            row(&["close-pane"], &["⌘W"], "close pane").needs(Needs::Closes),
         ],
     ),
     (
@@ -392,9 +386,10 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             row(&["new-shell-in"], &["⇧⌘I"], "shell in…"),
             row(
                 &["next-tab", "prev-tab"],
-                &["⇧⌘]", "⇧⌘[", "⌃⌘N", "⌃⌘P"],
+                &["⇧⌘]", "⇧⌘["],
                 "next / previous window",
             )
+            .also(&["⌃⌘N", "⌃⌘P"])
             .needs(Needs::Windows),
             row(
                 &[
@@ -406,7 +401,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             .needs(Needs::Windows),
             row(&["choose-window"], &["⌘P"], "choose a window…"),
             row(&["rename-tab"], &["⇧⌘R"], "rename window"),
-            row(&["close-tab"], &["⇧⌘W"], "close window").closing(),
+            row(&["close-tab"], &["⇧⌘W"], "close window"),
         ],
     ),
     (
@@ -440,16 +435,18 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
         &[
             row(&["command-palette"], &["⇧⌘P"], "commands"),
             row(&["search"], &["⌘K"], "search past sessions"),
+            row(&["find"], &["⌘F"], "find"),
             row(
-                &["find", "find-next", "find-prev"],
-                &["⌘F", "⌘G", "⇧⌘G"],
-                "find",
+                &["find-next", "find-prev"],
+                &["⌘G", "⇧⌘G"],
+                "next / previous match",
             ),
             row(
-                &["text-larger", "text-smaller", "text-reset"],
-                &["⌘+", "⌘-", "⌘0"],
-                "text size",
+                &["text-larger", "text-smaller"],
+                &["⌘+", "⌘-"],
+                "larger / smaller text",
             ),
+            row(&["text-reset"], &["⌘0"], "actual text size"),
             row(&["show-keys"], &["⌘/"], "all keys"),
             row(&["open-config"], &["⌘,"], "open config file"),
         ],
@@ -485,10 +482,18 @@ const AFTER: &[Row] = &[
     ),
 ];
 
-/// The keys `commands` show as the keymap has them: `labels`, the
-/// built-in keys' own grouping, while they are the built-in ones, else the
-/// keys now bound, in order. Empty if none is bound.
-fn shown(commands: &[&str], labels: &[&str], keymap: &Keymap) -> Vec<SharedString> {
+/// The most keycaps a line of the card shows beside its text; the rest of
+/// its keys go under the text.
+const MOST_KEYS: usize = 2;
+
+/// A line's keys: the keycaps beside its text, then the keys that do the
+/// same, shown quieter under it.
+type Keys = (Vec<SharedString>, Vec<SharedString>);
+
+/// The keys `commands` show as the keymap has them: `labels` and `also`,
+/// the built-in keys' own grouping, while they are the built-in ones, else
+/// the keys now bound, in order. Empty if none is bound.
+fn shown(commands: &[&str], labels: &[&str], also: &[&str], keymap: &Keymap) -> Keys {
     let cmds: Vec<Cmd> = commands
         .iter()
         .filter_map(|name| Cmd::from_name(name))
@@ -499,15 +504,23 @@ fn shown(commands: &[&str], labels: &[&str], keymap: &Keymap) -> Vec<SharedStrin
         .filter(|(_, name)| commands.contains(name))
         .map(|(key, _)| key.as_str())
         .collect();
-    shown_keys(&bound, &defaults, labels)
+    shown_keys(&bound, &defaults, labels, also)
 }
 
-/// `labels` while `bound` are the keys of `defaults`, else `bound` as
-/// keycaps, in order.
-fn shown_keys(bound: &[&str], defaults: &[&str], labels: &[&str]) -> Vec<SharedString> {
+/// Every key [`shown`] has for `commands`, for the strip.
+fn strip_keys(commands: &[&str], labels: &[&str], keymap: &Keymap) -> Vec<SharedString> {
+    let (mut keys, also) = shown(commands, labels, &[], keymap);
+    keys.extend(also);
+    keys
+}
+
+/// `labels` and `also` while `bound` are the keys of `defaults`, else
+/// `bound` as keycaps, in order, past [`MOST_KEYS`] of them under the
+/// text.
+fn shown_keys(bound: &[&str], defaults: &[&str], labels: &[&str], also: &[&str]) -> Keys {
     // Nothing bound, as when there is no prefix, shows nothing.
     if bound.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let same = |a: &[&str], b: &[&str]| {
         let set = |keys: &[&str]| -> std::collections::BTreeSet<String> {
@@ -515,11 +528,13 @@ fn shown_keys(bound: &[&str], defaults: &[&str], labels: &[&str]) -> Vec<SharedS
         };
         set(a) == set(b)
     };
-    if same(bound, defaults) {
-        return labels
-            .iter()
+    let owned = |keys: &[&str]| -> Vec<SharedString> {
+        keys.iter()
             .map(|l| SharedString::from((*l).to_owned()))
-            .collect();
+            .collect()
+    };
+    if same(bound, defaults) {
+        return (owned(labels), owned(also));
     }
     let mut seen = Vec::new();
     for key in bound.iter().copied() {
@@ -528,11 +543,18 @@ fn shown_keys(bound: &[&str], defaults: &[&str], labels: &[&str]) -> Vec<SharedS
             seen.push(label);
         }
     }
-    seen
+    split_keys(seen)
+}
+
+/// `keys` as a line shows them: [`MOST_KEYS`] beside its text, the rest
+/// under it.
+fn split_keys(mut keys: Vec<SharedString>) -> Keys {
+    let also = keys.split_off(keys.len().min(MOST_KEYS));
+    (keys, also)
 }
 
 /// The keys without the prefix that run `commands`, as [`shown`] has them.
-fn shown_direct(commands: &[&str], labels: &[&str], keymap: &Keymap) -> Vec<SharedString> {
+fn shown_direct(commands: &[&str], labels: &[&str], also: &[&str], keymap: &Keymap) -> Keys {
     let cmds: Vec<Cmd> = commands
         .iter()
         .filter_map(|name| Cmd::from_name(name))
@@ -545,28 +567,43 @@ fn shown_direct(commands: &[&str], labels: &[&str], keymap: &Keymap) -> Vec<Shar
         .filter(|(_, name)| commands.contains(name))
         .map(|(key, _)| key.as_str())
         .collect();
-    shown_keys(&bound, &defaults, labels)
+    shown_keys(&bound, &defaults, labels, also)
+}
+
+/// The lines of `rows` as `keys` shows each one's keys, the rows left
+/// without keys dropped.
+fn lines_of(rows: &[Row], here: &Here, keys: impl Fn(&Row) -> Keys) -> Vec<Line> {
+    rows.iter()
+        .filter_map(|r| {
+            let (keys, also) = keys(r);
+            (!keys.is_empty()).then(|| Line {
+                keys,
+                also,
+                text: r.text.into(),
+                args: None,
+                dim: (!here.has(r.needs)).then_some(r.needs),
+            })
+        })
+        .collect()
 }
 
 /// The groups of the keys without the prefix as the keymap has them, the
-/// rows left without keys dropped.
-fn direct_groups(keymap: &Keymap, here: &Here) -> Vec<(&'static str, Vec<Line>)> {
-    let mut out: Vec<(&'static str, Vec<Line>)> = DIRECT_GROUPS
-        .iter()
+/// popups they open last. A row left without keys is dropped, and a group
+/// without rows.
+fn direct_groups(
+    keymap: &Keymap,
+    popups: &BTreeMap<String, chasm_config::Popup>,
+    here: &Here,
+) -> Vec<(&'static str, Vec<Line>)> {
+    let mut out: Vec<(&'static str, Vec<Line>)> = (DIRECT_GROUPS.iter())
         .map(|(name, rows)| {
-            let lines = rows.iter().filter_map(|r| {
-                let keys = shown_direct(r.commands, r.labels, keymap);
-                (!keys.is_empty()).then(|| Line {
-                    keys,
-                    text: r.text.into(),
-                    args: None,
-                    dim: !here.has(r.needs),
-                    closes: r.closes,
-                })
+            let lines = lines_of(rows, here, |r| {
+                shown_direct(r.commands, r.labels, r.also, keymap)
             });
-            (*name, lines.collect())
+            (*name, lines)
         })
         .collect();
+    out.push(("Popups", popup_lines(keymap, popups, false)));
     out.retain(|(_, lines)| !lines.is_empty());
     out
 }
@@ -615,51 +652,53 @@ impl Here {
 /// A line of the card as it shows now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Line {
+    /// The keycaps beside its text.
     keys: Vec<SharedString>,
+    /// More keys that do the same, under its text.
+    also: Vec<SharedString>,
     text: SharedString,
     /// A popup binding's arguments, shown in mono after its text.
     args: Option<SharedString>,
-    /// Its keys do nothing where the keyboard is.
-    dim: bool,
-    closes: bool,
+    /// What its keys need that isn't here, when they do nothing here.
+    dim: Option<Needs>,
 }
 
-/// The card's groups as the keymap has them, the rows whose keys do
-/// nothing `here` dimmed. A row without keys left is dropped, and a group
-/// without rows.
+/// The card's groups of the prefix's keys as the keymap has them, the
+/// popups they open last, the rows whose keys do nothing `here` dimmed. A
+/// row without keys left is dropped, and a group without rows.
 fn groups(
     keymap: &Keymap,
     popups: &BTreeMap<String, chasm_config::Popup>,
     here: &Here,
 ) -> Vec<(&'static str, Vec<Line>)> {
-    let mut out: Vec<(&'static str, Vec<Line>)> = GROUPS
-        .iter()
+    let mut out: Vec<(&'static str, Vec<Line>)> = (GROUPS.iter())
         .map(|(name, rows)| {
-            let lines = rows.iter().filter_map(|r| {
-                let keys = shown(r.commands, r.labels, keymap);
-                (!keys.is_empty()).then(|| Line {
-                    keys,
-                    text: r.text.into(),
-                    args: None,
-                    dim: !here.has(r.needs),
-                    closes: r.closes,
-                })
-            });
-            (*name, lines.collect())
+            let lines = lines_of(rows, here, |r| shown(r.commands, r.labels, r.also, keymap));
+            (*name, lines)
         })
         .collect();
-    out.push(("Popups", popup_lines(keymap, popups)));
+    out.push(("Popups", popup_lines(keymap, popups, true)));
     out.retain(|(_, lines)| !lines.is_empty());
     out
 }
 
-/// The popup shell, then a line for each distinct popup call the keymap
-/// binds, with every key bound to it, sorted by popup, then arguments, so
-/// a popup's variants sit together. A popup reads as its `title`, else its
-/// name.
-fn popup_lines(keymap: &Keymap, popups: &BTreeMap<String, chasm_config::Popup>) -> Vec<Line> {
+/// The popups the prefix's keys open, when `prefix`, else those the keys
+/// without it do: the popup shell first, for the prefix, then a line for
+/// each distinct popup call bound, with every key bound to it, sorted by
+/// popup, then arguments, so a popup's variants sit together. A popup
+/// reads as its `title`, else its name.
+fn popup_lines(
+    keymap: &Keymap,
+    popups: &BTreeMap<String, chasm_config::Popup>,
+    prefix: bool,
+) -> Vec<Line> {
     let mut calls: BTreeMap<(&str, &str), Vec<SharedString>> = BTreeMap::new();
-    for (key, cmd) in keymap.prefix_keys().chain(keymap.direct_keys()) {
+    let bound: Vec<(&str, Cmd)> = if prefix {
+        keymap.prefix_keys().collect()
+    } else {
+        keymap.direct_keys().collect()
+    };
+    for (key, cmd) in bound {
         let Some(call) = keymap.call(cmd) else {
             continue;
         };
@@ -673,24 +712,29 @@ fn popup_lines(keymap: &Keymap, popups: &BTreeMap<String, chasm_config::Popup>) 
     for keys in calls.values_mut() {
         keys.sort_by(|a, b| (a.chars().count(), a).cmp(&(b.chars().count(), b)));
     }
-    let shell = shown(&["toggle-popup"], &["p"], keymap);
-    let shell = (!shell.is_empty()).then(|| Line {
-        keys: shell,
+    let shell = if prefix {
+        shown(&["toggle-popup"], &["p"], &[], keymap)
+    } else {
+        Default::default()
+    };
+    let shell = (!shell.0.is_empty()).then(|| Line {
+        keys: shell.0,
+        also: shell.1,
         text: "shell".into(),
         args: None,
-        dim: false,
-        closes: false,
+        dim: None,
     });
     shell
         .into_iter()
         .chain(calls.into_iter().map(|((name, args), keys)| {
             let title = (popups.get(name).and_then(|p| p.title.as_deref())).unwrap_or(name);
+            let (keys, also) = split_keys(keys);
             Line {
                 keys,
+                also,
                 text: SharedString::from(title.to_owned()),
                 args: (!args.is_empty()).then(|| SharedString::from(args.to_owned())),
-                dim: false,
-                closes: false,
+                dim: None,
             }
         }))
         .collect()
@@ -876,14 +920,14 @@ pub fn strip(keymap: &Keymap, over: Over, card: bool, leader: Option<&Leader>) -
     }
     let send = |to: &str| {
         entry(
-            shown(&["send-prefix"], &[&prefix], keymap),
+            strip_keys(&["send-prefix"], &[&prefix], keymap),
             format!("send {prefix} to the {to}").into(),
         )
     };
     let entries = match over {
         Over::Popup { shell } => vec![
             entry(
-                shown(&["toggle-popup"], &["p"], keymap),
+                strip_keys(&["toggle-popup"], &["p"], keymap),
                 "hide the popup".into(),
             )
             .filter(|_| shell),
@@ -894,7 +938,7 @@ pub fn strip(keymap: &Keymap, over: Over, card: bool, leader: Option<&Leader>) -
                 .filter(|_| !card)
                 .and_then(|k| entry(vec![k.into()], "all keys".into())),
             entry(
-                shown(&["command-palette"], &[":"], keymap),
+                strip_keys(&["command-palette"], &[":"], keymap),
                 "commands".into(),
             ),
             send("pane"),
@@ -954,7 +998,9 @@ fn after_leader(
             .map(|(k, _)| *k)
             .collect();
         covered.extend(cmds);
-        entries.push((shown_keys(&bound, &built_in, row.labels), row.text.into()));
+        let (mut keys, also) = shown_keys(&bound, &built_in, row.labels, row.also);
+        keys.extend(also);
+        entries.push((keys, row.text.into()));
     }
     for (key, cmd) in after.iter().filter(|(_, c)| !covered.contains(c)) {
         entries.push((
@@ -1061,19 +1107,30 @@ fn steps(label: &str) -> impl Iterator<Item = Div> + use<> {
     })
 }
 
-/// The narrowest a column of the card gets, and the room between two.
-const COLUMN: f32 = 205.;
-const COLUMN_GAP: f32 = 20.;
+/// The narrowest a column of the card gets, the widest, the room between
+/// two, the most columns it has, and its padding at either side.
+const COLUMN: f32 = 230.;
+const WIDEST_COLUMN: f32 = 290.;
+const COLUMN_GAP: f32 = 24.;
+const MOST_COLUMNS: usize = 4;
+const CARD_PAD: f32 = 16.;
 
-/// How many columns of groups fit a card `width` wide, at `rem_size`.
-pub fn card_columns(width: Pixels, rem_size: Pixels) -> usize {
+/// How wide the card is given `room`, at `rem_size`, and how many columns
+/// of groups it has: as many as fit, up to [`MOST_COLUMNS`], none wider
+/// than [`WIDEST_COLUMN`].
+pub fn card_size(room: Pixels, rem_size: Pixels) -> (Pixels, usize) {
     let column = style::r(COLUMN).to_pixels(rem_size);
+    let widest = style::r(WIDEST_COLUMN).to_pixels(rem_size);
     let gap = style::r(COLUMN_GAP).to_pixels(rem_size);
-    let fit = ((width + gap) / (column + gap)).floor();
+    let pad = style::r(CARD_PAD).to_pixels(rem_size) * 2.;
+    let inner = (room - pad).max(px(0.));
+    let fit = ((inner + gap) / (column + gap)).floor();
     // Truncation is intended: `fit` is a small whole number.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let fit = fit.max(1.) as usize;
-    fit
+    let n = (fit.max(1.) as usize).min(MOST_COLUMNS);
+    #[allow(clippy::cast_precision_loss)]
+    let most = widest * n as f32 + gap * (n - 1) as f32 + pad;
+    (room.min(most), n)
 }
 
 /// Splits groups `heights` tall, in order, into at most `n` columns,
@@ -1103,32 +1160,35 @@ fn columns(heights: &[usize], n: usize) -> Vec<std::ops::Range<usize>> {
     bounds.windows(2).map(|w| w[0]..w[1]).collect()
 }
 
-/// A line of the card is this tall.
-const LINE: f32 = 22.;
+/// A part of the card: what it is, if it says, and its groups.
+struct Band {
+    title: Option<Div>,
+    groups: Vec<(&'static str, Vec<Line>)>,
+}
 
-/// The card `?` opens over the panes: every key, grouped, the groups
-/// flowing into `n` columns, headed with where they act. Keys that do
-/// nothing `here` are dimmed, and keys that close something tinted. Its
-/// keys scroll when the card is given less height than they need.
+/// The card `?` opens over the panes: every key of the prefix, grouped,
+/// the groups flowing into `n` columns, headed with where they act. Keys
+/// that do nothing `here` are dimmed, and its foot says why. Its keys
+/// scroll when the card is given less height than they need.
 pub fn card(
     keymap: &Keymap,
     popups: &BTreeMap<String, chasm_config::Popup>,
     here: &Here,
     n: usize,
 ) -> Div {
-    let groups = (groups(keymap, popups, here).into_iter())
-        .map(|(name, lines)| (name.to_owned(), lines))
-        .collect();
     card_of(
         here.heading(&crate::keymap::prefix_label(keymap)),
-        groups,
+        vec![Band {
+            title: None,
+            groups: groups(keymap, popups, here),
+        }],
         n,
     )
 }
 
 /// The card `show-keys` opens: the keys that run without the prefix,
-/// grouped, then the prefix's, when there is one, each group named after
-/// it.
+/// grouped, then, when there is a prefix, its keys, under a title that
+/// names it.
 pub fn keys_card(
     keymap: &Keymap,
     popups: &BTreeMap<String, chasm_config::Popup>,
@@ -1136,40 +1196,101 @@ pub fn keys_card(
     n: usize,
 ) -> Div {
     let prefix = crate::keymap::prefix_label(keymap);
-    let mut all: Vec<(String, Vec<Line>)> = (direct_groups(keymap, here).into_iter())
-        .map(|(name, lines)| (name.to_owned(), lines))
-        .collect();
-    all.extend(
-        (groups(keymap, popups, here).into_iter()).map(|(name, lines)| {
-            let shown = if name == "Popups" || prefix.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{prefix} · {name}")
-            };
-            (shown, lines)
-        }),
-    );
-    card_of(here.heading("Keys"), all, n)
+    let prefixed = groups(keymap, popups, here);
+    let mut bands = vec![Band {
+        title: (!prefixed.is_empty()).then(|| band_title(None, "Shortcuts")),
+        groups: direct_groups(keymap, popups, here),
+    }];
+    if !prefixed.is_empty() {
+        bands.push(Band {
+            title: Some(band_title(Some(prefix), "then a key")),
+            groups: prefixed,
+        });
+    }
+    bands.retain(|band| !band.groups.is_empty());
+    card_of(here.heading("Keys"), bands, n)
 }
 
-fn card_of(heading: String, groups: Vec<(String, Vec<Line>)>, n: usize) -> Div {
-    let heights: Vec<usize> = groups.iter().map(|(_, lines)| lines.len() + 1).collect();
-    let mut groups = groups.into_iter();
-    let cols = columns(&heights, n).into_iter().map(|range| {
-        div().flex_1().min_w_0().flex().flex_col().children(
-            groups
-                .by_ref()
-                .take(range.len())
-                .map(|(name, lines)| group(&name, lines)),
-        )
+/// A band's title: a keycap, if it has one, then words.
+fn band_title(key: Option<SharedString>, text: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(style::r(6.))
+        .text_color(style::text())
+        .font_weight(FontWeight::MEDIUM)
+        .children(key.map(card_kbd))
+        .child(text)
+}
+
+/// What the dimmed lines' keys need, as the card's foot says it: "Dimmed
+/// keys do nothing here: they need a second pane or a second window."
+fn dim_note(needs: &[Needs]) -> Option<String> {
+    let mut words: Vec<&str> = Vec::new();
+    for (need, word) in [
+        (Needs::Panes, "a second pane"),
+        (Needs::Windows, "a second window"),
+        (Needs::Closes, "a pane to close"),
+    ] {
+        if needs.contains(&need) {
+            words.push(word);
+        }
+    }
+    let list = match words.as_slice() {
+        [] => return None,
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    };
+    Some(format!("Dimmed keys do nothing here: they need {list}."))
+}
+
+fn card_of(heading: String, bands: Vec<Band>, n: usize) -> Div {
+    let needs: Vec<Needs> = (bands.iter())
+        .flat_map(|band| &band.groups)
+        .flat_map(|(_, lines)| lines)
+        .filter_map(|line| line.dim)
+        .collect();
+    let note = dim_note(&needs);
+    let bands = bands.into_iter().enumerate().map(|(i, band)| {
+        let heights: Vec<usize> = (band.groups.iter())
+            .map(|(_, lines)| {
+                1 + lines
+                    .iter()
+                    .map(|l| 1 + usize::from(!l.also.is_empty()))
+                    .sum::<usize>()
+            })
+            .collect();
+        let ranges = columns(&heights, n);
+        let mut groups = band.groups.into_iter();
+        let cols = (0..n.max(1)).map(|c| {
+            let take = ranges.get(c).map_or(0, ExactSizeIterator::len);
+            div().flex_1().min_w_0().flex().flex_col().children(
+                groups
+                    .by_ref()
+                    .take(take)
+                    .map(|(name, lines)| group(name, lines)),
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(style::r(8.))
+            .when(i > 0, |d| {
+                d.mt(style::r(6.))
+                    .pt(style::r(12.))
+                    .border_t_1()
+                    .border_color(style::border())
+            })
+            .children(band.title)
+            .child(div().flex().gap(style::r(COLUMN_GAP)).children(cols))
     });
     div()
         .flex()
         .flex_col()
         .gap(style::r(8.))
         .pt(style::r(10.))
-        .px(style::r(16.))
-        .pb(style::r(6.))
+        .px(style::r(CARD_PAD))
+        .pb(style::r(10.))
         .bg(style::panel())
         .border_1()
         .border_color(style::edge())
@@ -1181,10 +1302,28 @@ fn card_of(heading: String, groups: Vec<(String, Vec<Line>)>, n: usize) -> Div {
         .child(
             div()
                 .flex_none()
-                .text_color(style::text())
-                .font_weight(FontWeight::MEDIUM)
-                .truncate()
-                .child(heading),
+                .flex()
+                .items_center()
+                .gap(style::r(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(style::text())
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(heading),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(style::r(5.))
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .child(card_kbd("esc".into()))
+                        .child("close"),
+                ),
         )
         .child(
             div()
@@ -1192,49 +1331,22 @@ fn card_of(heading: String, groups: Vec<(String, Vec<Line>)>, n: usize) -> Div {
                 .min_h_0()
                 .overflow_y_scroll()
                 .flex()
-                .gap(style::r(COLUMN_GAP))
-                .children(cols),
+                .flex_col()
+                .children(bands),
         )
+        .children(note.map(|note| {
+            div()
+                .flex_none()
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(note)
+        }))
 }
 
-/// A group: its name, then its lines, the keycaps right-aligned in a
-/// gutter as wide as the group's widest keys.
+/// A group: its name, then its lines.
 fn group(name: &str, lines: Vec<Line>) -> Div {
-    let cell = |dim: bool| {
-        div()
-            .h(style::r(LINE))
-            .flex()
-            .items_center()
-            .when(dim, |d| d.opacity(0.38))
-    };
-    let keys = lines.iter().map(|line| {
-        cell(line.dim)
-            .gap(style::r(2.))
-            .children(line.keys.iter().map(|k| card_kbd(k.clone(), line.closes)))
-    });
-    let texts = lines.iter().map(|line| {
-        let args = line.args.clone().map(|args| {
-            div()
-                .min_w_0()
-                .ml(style::r(4.))
-                .truncate()
-                .ty(style::ty::CAPTION.mono())
-                .text_color(style::text2())
-                .child(args)
-        });
-        let text = div().min_w_0().truncate().child(line.text.clone());
-        cell(line.dim)
-            .min_w_0()
-            .overflow_hidden()
-            .child(if args.is_some() {
-                text.flex_none()
-            } else {
-                text
-            })
-            .children(args)
-    });
     div()
-        .pb(style::r(8.))
+        .pb(style::r(10.))
         .flex()
         .flex_col()
         .child(
@@ -1246,37 +1358,73 @@ fn group(name: &str, lines: Vec<Line>) -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name.to_uppercase()),
         )
+        .children(lines.into_iter().map(line_view))
+}
+
+/// A line: what it does, wrapping, with any more keys for it under that,
+/// and its keycaps at the right. A dimmed line's keys do nothing here.
+fn line_view(line: Line) -> Div {
+    let args = line.args.map(|args| {
+        div()
+            .min_w_0()
+            .ty(style::ty::CAPTION.mono())
+            .text_color(style::muted())
+            .child(args)
+    });
+    let also = (!line.also.is_empty()).then(|| {
+        let keys: Vec<&str> = line.also.iter().map(|k| &**k).collect();
+        div()
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child(format!("also {}", keys.join("  ")))
+    });
+    div()
+        .min_h(style::r(LINE))
+        .py(style::r(2.))
+        .flex()
+        .items_start()
+        .gap(style::r(12.))
+        .when(line.dim.is_some(), |d| d.opacity(0.4))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .gap(style::r(9.))
+                .flex_col()
                 .child(
                     div()
-                        .flex_none()
                         .flex()
-                        .flex_col()
-                        .items_end()
-                        .children(keys),
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_x(style::r(5.))
+                        .child(div().min_w_0().child(line.text))
+                        .children(args),
                 )
-                .child(div().flex_1().min_w_0().flex().flex_col().children(texts)),
+                .children(also),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .gap(style::r(3.))
+                .children(line.keys.into_iter().map(card_kbd)),
         )
 }
 
-fn card_kbd(label: SharedString, closes: bool) -> Div {
+/// A line of the card is at least this tall.
+const LINE: f32 = 22.;
+
+fn card_kbd(label: SharedString) -> Div {
     div()
-        .min_w(style::r(17.))
-        .h(style::r(17.))
-        .px(style::r(4.))
+        .min_w(style::r(18.))
+        .h(style::r(18.))
+        .px(style::r(5.))
         .flex()
         .items_center()
         .justify_center()
         .rounded(style::radius::R4)
-        .bg(if closes {
-            style::alpha(style::fail(), 0.12)
-        } else {
-            style::wash()
-        })
-        .text_color(if closes { style::fail() } else { style::text() })
+        .bg(style::wash())
+        .text_color(style::text())
         .ty(style::ty::CAPTION)
         .children(steps(&label))
 }
@@ -1322,8 +1470,9 @@ mod tests {
             .unwrap_or_else(|| panic!("no line {text:?}"))
     }
 
+    /// A line's keys, those beside its text, then those under it.
     fn keys(line: &Line) -> Vec<&str> {
-        line.keys.iter().map(|k| &**k).collect()
+        line.keys.iter().chain(&line.also).map(|k| &**k).collect()
     }
 
     const SPLIT: Here = Here {
@@ -1365,29 +1514,33 @@ mod tests {
         let popups = &groups[4].1;
         assert_eq!(popups.len(), 1);
         assert_eq!((keys(&popups[0]), &*popups[0].text), (vec!["p"], "shell"));
-        assert!(line(&groups, "close pane").closes);
-        assert!(line(&groups, "close window").closes);
-        assert!(!line(&groups, "zoom").closes);
     }
 
     #[test]
     fn the_keys_card_lists_the_cmd_keys_then_the_prefix_s() {
         let (keymap, popups) = configured("");
         let names = |keymap: &Keymap| -> Vec<String> {
-            let direct = direct_groups(keymap, &SPLIT);
+            let direct = direct_groups(keymap, &popups, &SPLIT);
             direct.iter().map(|(name, _)| (*name).to_owned()).collect()
         };
         assert_eq!(names(&keymap), ["Panes", "Windows", "Project", "App"]);
-        let direct = direct_groups(&keymap, &SPLIT);
+        let direct = direct_groups(&keymap, &popups, &SPLIT);
         assert_eq!(keys(line(&direct, "move pane")), ["⌥⇧⌘←↓↑→"]);
         assert_eq!(keys(line(&direct, "resize")), ["⌃⇧⌘←↓↑→"]);
         assert_eq!(keys(line(&direct, "window by number")), ["⌘1–9"]);
         assert_eq!(keys(line(&direct, "all keys")), ["⌘/"]);
-        assert_eq!(keys(line(&direct, "find")), ["⌘F", "⌘G", "⇧⌘G"]);
+        assert_eq!(keys(line(&direct, "find")), ["⌘F"]);
+        // At most two keycaps beside a line's text; the others under it.
+        let focus = line(&direct, "focus pane");
+        assert_eq!(focus.keys, ["⌃⌘←↓↑→"]);
+        assert_eq!(focus.also, ["⌥⌘←↓↑→", "⌃⌘HJKL"]);
+        for (_, lines) in &direct {
+            assert!(lines.iter().all(|l| l.keys.len() <= MOST_KEYS), "{lines:?}");
+        }
         // A key the file moved shows as bound.
         let (moved, _) =
             configured("keys:\n  direct:\n    cmd-b: none\n    cmd-e: toggle-changes\n");
-        let direct = direct_groups(&moved, &SPLIT);
+        let direct = direct_groups(&moved, &popups, &SPLIT);
         assert_eq!(keys(line(&direct, "show changes")), ["⌘E"]);
         // Every row names commands the keymap has.
         for (_, rows) in DIRECT_GROUPS {
@@ -1397,28 +1550,30 @@ mod tests {
                 }
             }
         }
-        let _ = popups;
     }
 
     #[test]
-    fn a_popup_bound_without_the_prefix_is_on_the_card() {
+    fn a_popup_bound_without_the_prefix_is_with_the_shortcuts() {
         let (keymap, popups) = configured(
             "popups:\n  workmux: { command: w, title: workmux }\nkeys:\n  direct:\n    cmd-shift-e: popup workmux\n",
         );
-        let groups = groups(&keymap, &popups, &SPLIT);
-        let (name, lines) = groups.last().unwrap();
+        let direct = direct_groups(&keymap, &popups, &SPLIT);
+        let (name, lines) = direct.last().unwrap();
         assert_eq!(*name, "Popups");
         assert!(
             lines
                 .iter()
                 .any(|l| &*l.text == "workmux" && keys(l) == ["⇧⌘E"])
         );
-        // With no prefix it is all the card has.
+        // The prefix's popups are only its own.
+        let prefixed = groups(&keymap, &popups, &SPLIT);
+        let (_, lines) = prefixed.last().unwrap();
+        assert!(lines.iter().all(|l| &*l.text != "workmux"));
+        // With no prefix there are no prefix keys at all.
         let (keymap, popups) = configured(
             "popups:\n  workmux: { command: w, title: workmux }\nkeys:\n  prefix_key: none\n  direct:\n    cmd-shift-e: popup workmux\n",
         );
-        let groups = groups_of(&keymap, &popups);
-        assert_eq!(groups, ["Popups"]);
+        assert!(groups_of(&keymap, &popups).is_empty());
     }
 
     fn groups_of(
@@ -1461,8 +1616,11 @@ mod tests {
             "keys:\n  prefix:\n    '|': split-right\n    v: none\n    '%': none\n    y: choose-window\n    p: none\n",
         );
         let groups = groups(&keymap, &popups, &SPLIT);
-        // Its commands lost their grouping: the keys bound now, in order.
-        assert_eq!(keys(line(&groups, "split right / down")), ["|", "s", "\""]);
+        // Its commands lost their grouping: the keys bound now, in order,
+        // two beside the text.
+        let split = line(&groups, "split right / down");
+        assert_eq!(keys(split), ["|", "s", "\""]);
+        assert_eq!(split.also, ["\""]);
         assert_eq!(keys(line(&groups, "choose a window…")), ["w", "y"]);
         // Untouched rows keep their own grouping.
         assert_eq!(
@@ -1502,8 +1660,11 @@ mod tests {
     #[test]
     fn keys_that_do_nothing_here_are_dimmed() {
         let keymap = Keymap::default();
-        let dim =
-            |here: &Here, text: &str| line(&groups(&keymap, &BTreeMap::new(), here), text).dim;
+        let dim = |here: &Here, text: &str| {
+            line(&groups(&keymap, &BTreeMap::new(), here), text)
+                .dim
+                .is_some()
+        };
         let alone = Here {
             title: Some("this chat".into()),
             panes: 1,
@@ -1588,12 +1749,29 @@ mod tests {
     }
 
     #[test]
+    fn dimmed_keys_say_what_they_need() {
+        assert_eq!(dim_note(&[]), None);
+        assert_eq!(
+            dim_note(&[Needs::Windows, Needs::Panes, Needs::Panes]).as_deref(),
+            Some("Dimmed keys do nothing here: they need a second pane or a second window.")
+        );
+        assert_eq!(
+            dim_note(&[Needs::Closes, Needs::Windows, Needs::Panes]).as_deref(),
+            Some(
+                "Dimmed keys do nothing here: they need a second pane, a second window or a pane to close."
+            )
+        );
+    }
+
+    #[test]
     fn groups_flow_into_columns_that_fit() {
         let rem = px(16.);
-        assert_eq!(card_columns(px(100.), rem), 1);
-        assert_eq!(card_columns(px(429.), rem), 1);
-        assert_eq!(card_columns(px(430.), rem), 2);
-        assert_eq!(card_columns(px(2000.), rem), 8);
+        // Padding 32, columns 230 wide at least and 290 at most, 24 apart.
+        assert_eq!(card_size(px(100.), rem), (px(100.), 1));
+        assert_eq!(card_size(px(515.), rem), (px(322.), 1));
+        assert_eq!(card_size(px(516.), rem), (px(516.), 2));
+        assert_eq!(card_size(px(1000.), rem), (px(950.), 3));
+        assert_eq!(card_size(px(3000.), rem), (px(1264.), 4));
         let heights = [10, 10, 8, 7];
         assert_eq!(columns(&heights, 8), [0..1, 1..2, 2..3, 3..4]);
         assert_eq!(columns(&heights, 2), [0..2, 2..4]);
