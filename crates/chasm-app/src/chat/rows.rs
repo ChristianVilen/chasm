@@ -830,6 +830,7 @@ impl ChatView {
         let me = cx.entity().downgrade();
         let opened = |i: usize| self.pasted.contains(&(key.clone(), i));
         let toggled = key.clone();
+        let (viewed, shown) = (me.clone(), attachments.to_vec());
         let thumbnails = super::attachments::thumbnails(
             attachments,
             &opened,
@@ -840,6 +841,15 @@ impl ChatView {
                     }
                 })
                 .ok();
+            },
+            move |i, window, cx| {
+                viewed
+                    .update(cx, |this, cx| {
+                        if !this.dragged(cx) {
+                            this.open_image(shown[i].clone(), window, cx)
+                        }
+                    })
+                    .ok();
             },
             cx,
         );
@@ -1061,13 +1071,13 @@ impl ChatView {
                 color: body.color,
                 registry: None,
             };
-            let text = super::attachments::pasted_body(shown.as_ref(), Some(select));
+            let text = super::attachments::pasted_body(&shown, Some(select));
             let text = self.capped(key, Well::Pasted(i), text, false, cx);
             out.push(
                 super::attachments::pasted_panel(
                     format!("pasted-copy-{i}").into(),
                     a.blob(),
-                    shown.as_ref(),
+                    &shown,
                     text,
                     None,
                 )

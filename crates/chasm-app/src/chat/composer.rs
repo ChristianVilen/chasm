@@ -1133,14 +1133,14 @@ impl ChatView {
                 .max_h(style::r(DRAFT_PASTED_MAX))
                 .overflow_y_scroll()
                 .track_scroll(&self.draft_pasted_scroll)
-                .child(attachments::pasted_body(shown.as_ref(), Some(select)));
+                .child(attachments::pasted_body(&shown, Some(select)));
             div()
                 .px(style::r(10.))
                 .pt(style::space::S6)
                 .child(attachments::pasted_panel(
                     "draft-pasted-copy".into(),
                     &blob,
-                    shown.as_ref(),
+                    &shown,
                     body.into_any_element(),
                     on_edit,
                 ))

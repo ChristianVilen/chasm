@@ -45,6 +45,7 @@ mod skill;
 mod stash;
 mod tasks;
 pub mod ui;
+pub mod viewer;
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
@@ -229,6 +230,8 @@ pub struct ChatView {
     selection: Entity<TextSelection>,
     /// The find bar, while open.
     find: Option<find::Find>,
+    /// The sent image shown at full size, while one is.
+    viewer: Option<viewer::Viewer>,
     /// The minimap's prompts, and its preview or list of them.
     minimap: minimap::Minimap,
     /// The scroll to the current match last done, by its request's
@@ -479,6 +482,7 @@ impl ChatView {
             bounce: Rc::default(),
             selection,
             find: None,
+            viewer: None,
             minimap: minimap::Minimap::default(),
             reveal: Rc::default(),
             shown: Rc::default(),
@@ -1312,7 +1316,8 @@ impl Render for ChatView {
                 .children(quote_button)
                 .children(quote_menu)
                 .children(self.render_minimap(window, cx))
-                .children(self.render_find(window, cx)),
+                .children(self.render_find(window, cx))
+                .children(self.render_viewer(window, cx)),
         };
         // It fills the place its host gives it as a cached view.
         let pane = div()
@@ -1414,6 +1419,7 @@ pub(crate) mod tests {
             composer::init(cx);
             find::init(cx);
             aside::init(cx);
+            viewer::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);
@@ -1622,6 +1628,7 @@ pub(crate) mod tests {
             composer::init(cx);
             find::init(cx);
             aside::init(cx);
+            viewer::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);

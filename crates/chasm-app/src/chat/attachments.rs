@@ -2,9 +2,13 @@
 //! large pastes into the channel's attachment store, the composer's chips
 //! for them, the sent images' thumbnails in the transcript, and a pasted
 //! text's contents under its chip.
+//!
+//! Images and pasted texts are read from the store off the main thread;
+//! the windows draw again as each arrives. Read images are kept up to
+//! [`IMAGE_BUDGET`], the least recently drawn dropped first.
 
-use std::collections::HashMap;
-use std::io::Cursor;
+use std::collections::{HashMap, HashSet};
+use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -38,21 +42,98 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The most of a pasted text its open chip shows; Copy copies all of it.
 const SHOWN_BYTES: usize = 64 * 1024;
+/// The most the images kept in memory may take, counting each one's file
+/// and its decoded pixels.
+const IMAGE_BUDGET: usize = 128 * 1024 * 1024;
 
 /// The channel's paths, for the attachment store.
 struct Store(ChannelPaths);
 
 impl Global for Store {}
 
-/// Images read from the store, by blob, for chips and thumbnails.
-#[derive(Default)]
-struct Images(HashMap<BlobId, Arc<Image>>);
+/// Images read from the store, by blob, for chips, thumbnails and the
+/// viewer, within a budget.
+struct Images {
+    /// Being read, or not to be read again: its file is gone.
+    loading: HashSet<BlobId>,
+    ready: HashMap<BlobId, Cached>,
+    /// What `ready` takes, by [`Cached::cost`].
+    cost: usize,
+    budget: usize,
+    /// Counts draws, for [`Cached::used`].
+    clock: u64,
+}
+
+struct Cached {
+    image: Arc<Image>,
+    /// Its file's bytes and its decoded pixels'.
+    cost: usize,
+    /// When it was last drawn, by [`Images::clock`].
+    used: u64,
+}
+
+impl Default for Images {
+    fn default() -> Self {
+        Self::new(IMAGE_BUDGET)
+    }
+}
 
 impl Global for Images {}
 
+impl Images {
+    fn new(budget: usize) -> Self {
+        Self {
+            loading: HashSet::new(),
+            ready: HashMap::new(),
+            cost: 0,
+            budget,
+            clock: 0,
+        }
+    }
+
+    /// `blob`'s image if it was read, noted as drawn now.
+    fn get(&mut self, blob: &BlobId) -> Option<Arc<Image>> {
+        self.clock += 1;
+        let cached = self.ready.get_mut(blob)?;
+        cached.used = self.clock;
+        Some(cached.image.clone())
+    }
+
+    /// Keeps `image`, read for `blob`, dropping the least recently drawn
+    /// others while over the budget. What it dropped.
+    fn insert(&mut self, blob: BlobId, image: Arc<Image>, cost: usize) -> Vec<Arc<Image>> {
+        self.clock += 1;
+        self.loading.remove(&blob);
+        let used = self.clock;
+        if let Some(old) = self
+            .ready
+            .insert(blob.clone(), Cached { image, cost, used })
+        {
+            self.cost -= old.cost;
+        }
+        self.cost += cost;
+        let mut dropped = Vec::new();
+        while self.cost > self.budget {
+            let Some(oldest) = (self.ready.iter())
+                .filter(|(b, _)| **b != blob)
+                .min_by_key(|(_, c)| c.used)
+                .map(|(b, _)| b.clone())
+            else {
+                break;
+            };
+            let gone = self.ready.remove(&oldest).expect("listed");
+            self.cost -= gone.cost;
+            dropped.push(gone.image);
+        }
+        dropped
+    }
+}
+
 /// Pasted texts read from the store, as shown, by blob.
 #[derive(Default)]
-struct Texts(HashMap<BlobId, Shown>);
+struct Texts {
+    read: HashMap<BlobId, Pasted>,
+}
 
 impl Global for Texts {}
 
@@ -62,6 +143,24 @@ pub struct Shown {
     pub text: SharedString,
     /// Whether the text goes on past [`SHOWN_BYTES`].
     pub cut: bool,
+}
+
+/// A pasted text as far as it was read from the store.
+#[derive(Clone)]
+pub enum Pasted {
+    Loading,
+    Shown(Shown),
+    /// Its file is gone.
+    Gone,
+}
+
+impl Pasted {
+    pub fn shown(&self) -> Option<&Shown> {
+        match self {
+            Pasted::Shown(shown) => Some(shown),
+            Pasted::Loading | Pasted::Gone => None,
+        }
+    }
 }
 
 pub fn init(paths: ChannelPaths, cx: &mut App) {
@@ -311,36 +410,63 @@ fn thousands(n: u32) -> String {
     out
 }
 
-/// The image `blob` of `media_type`, read from the store once.
-fn image(blob: &BlobId, media_type: &str, cx: &mut App) -> Option<Arc<Image>> {
-    if let Some(cached) = cx.try_global::<Images>().and_then(|i| i.0.get(blob)) {
-        return Some(cached.clone());
-    }
-    let paths = paths(cx)?;
-    let format = match media_type {
+/// Image attachment `a`'s picture, once read from the store. The first
+/// ask starts reading it, and the windows draw again when it is read; one
+/// not there yet is looked for again when next drawn.
+pub(super) fn image(a: &Attachment, cx: &mut App) -> Option<Arc<Image>> {
+    let Attachment::Image {
+        blob,
+        media_type,
+        width,
+        height,
+        ..
+    } = a
+    else {
+        return None;
+    };
+    let format = match media_type.as_str() {
         "image/png" => ImageFormat::Png,
         "image/jpeg" => ImageFormat::Jpeg,
         "image/gif" => ImageFormat::Gif,
         "image/webp" => ImageFormat::Webp,
         _ => return None,
     };
-    // One not there yet is looked for again when next drawn.
-    let loaded = std::fs::read(chasm_core::attachments::path(&paths, blob.as_str()))
-        .ok()
-        .map(|bytes| Arc::new(Image::from_bytes(format, bytes)))?;
-    cx.default_global::<Images>()
-        .0
-        .insert(blob.clone(), loaded.clone());
-    Some(loaded)
+    if let Some(image) = cx.default_global::<Images>().get(blob) {
+        return Some(image);
+    }
+    let paths = paths(cx)?;
+    if !cx.default_global::<Images>().loading.insert(blob.clone()) {
+        return None;
+    }
+    let decoded = (*width as usize)
+        .saturating_mul(*height as usize)
+        .saturating_mul(4);
+    let path = chasm_core::attachments::path(&paths, blob.as_str());
+    let read = cx.background_spawn(async move { std::fs::read(path).ok() });
+    let blob = blob.clone();
+    cx.spawn(async move |cx| {
+        let bytes = read.await;
+        cx.update(|cx| {
+            // One that can't be read stays marked, not read on every draw.
+            let Some(bytes) = bytes else { return };
+            let cost = bytes.len().saturating_add(decoded);
+            let image = Arc::new(Image::from_bytes(format, bytes));
+            let dropped = (cx.default_global::<Images>()).insert(blob, image, cost);
+            for image in dropped {
+                image.remove_asset(cx);
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+    None
 }
 
 /// An image attachment's picture, `w`×`h` design pixels with corners of
 /// `radius`, or a placeholder for one whose file is gone.
 fn picture(a: &Attachment, w: f32, h: f32, radius: Pixels, cx: &mut App) -> AnyElement {
     let source = match a {
-        Attachment::Image {
-            blob, media_type, ..
-        } => image(blob, media_type, cx),
+        Attachment::Image { .. } => image(a, cx),
         Attachment::Text { .. } => None,
     };
     match source {
@@ -383,42 +509,91 @@ pub fn pasted_text(blob: &BlobId, cx: &App) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// What an open chip shows of pasted text `blob`: up to
-/// [`SHOWN_BYTES`] of it, ending on a line where it can.
-pub fn shown_text(blob: &BlobId, cx: &mut App) -> Option<Shown> {
-    if let Some(cached) = cx.try_global::<Texts>().and_then(|t| t.0.get(blob)) {
-        return Some(cached.clone());
+/// What an open chip shows of pasted text `blob`: up to [`SHOWN_BYTES`]
+/// of it, ending on a line where it can. The first ask starts reading it,
+/// and the windows draw again when it is read.
+pub fn shown_text(blob: &BlobId, cx: &mut App) -> Pasted {
+    if let Some(cached) = cx.try_global::<Texts>().and_then(|t| t.read.get(blob)) {
+        return cached.clone();
     }
-    let text = pasted_text(blob, cx)?;
-    let shown = shown(text);
+    let Some(paths) = paths(cx) else {
+        return Pasted::Gone;
+    };
     cx.default_global::<Texts>()
-        .0
-        .insert(blob.clone(), shown.clone());
-    Some(shown)
+        .read
+        .insert(blob.clone(), Pasted::Loading);
+    let path = chasm_core::attachments::path(&paths, blob.as_str());
+    let read = cx.background_spawn(async move { read_shown(&path) });
+    let blob = blob.clone();
+    cx.spawn(async move |cx| {
+        let pasted = read.await.map_or(Pasted::Gone, Pasted::Shown);
+        cx.update(|cx| {
+            cx.default_global::<Texts>().read.insert(blob, pasted);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+    Pasted::Loading
 }
 
-fn shown(mut text: String) -> Shown {
-    let cut = text.len() > SHOWN_BYTES;
+/// What a chip shows of the text at `path`, reading no more of it than
+/// that and a byte to tell whether it goes on.
+fn read_shown(path: &Path) -> std::io::Result<Shown> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(SHOWN_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(shown(bytes))
+}
+
+/// What a chip shows of a text that starts with `bytes`: all of them if
+/// there are at most [`SHOWN_BYTES`], else up to the last line within
+/// that.
+fn shown(mut bytes: Vec<u8>) -> Shown {
+    let cut = bytes.len() > SHOWN_BYTES;
     if cut {
-        let mut end = SHOWN_BYTES;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        let end = text[..end].rfind('\n').unwrap_or(end);
-        text.truncate(end);
+        bytes.truncate(SHOWN_BYTES);
+        let end = match bytes.iter().rposition(|b| *b == b'\n') {
+            Some(end) => end,
+            None => whole_chars(&bytes),
+        };
+        bytes.truncate(end);
     }
-    let text = text.trim_end_matches('\n').to_owned();
+    let text = String::from_utf8_lossy(&bytes);
     Shown {
-        text: text.into(),
+        text: text.trim_end_matches('\n').to_owned().into(),
         cut,
     }
 }
 
-/// Copies the whole of pasted text `blob`.
-fn copy_pasted(blob: &BlobId, cx: &mut App) {
-    if let Some(text) = pasted_text(blob, cx) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+/// How much of `bytes` is left with a character a cut split at its end
+/// left out.
+fn whole_chars(bytes: &[u8]) -> usize {
+    let tail = bytes.len().saturating_sub(4);
+    let lead = (tail..bytes.len())
+        .rev()
+        .find(|i| bytes[*i] & 0b1100_0000 != 0b1000_0000);
+    match lead {
+        Some(lead) if std::str::from_utf8(&bytes[lead..]).is_err() => lead,
+        _ => bytes.len(),
     }
+}
+
+/// Copies the whole of pasted text `blob`, once read.
+fn copy_pasted(blob: &BlobId, cx: &mut App) {
+    let Some(paths) = paths(cx) else {
+        return;
+    };
+    let path = chasm_core::attachments::path(&paths, blob.as_str());
+    let read = cx.background_spawn(async move { std::fs::read(path).ok() });
+    cx.spawn(async move |cx| {
+        let Some(bytes) = read.await else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+    })
+    .detach();
 }
 
 /// What a pasted text is in a chip: its glyph, title and size.
@@ -453,11 +628,12 @@ pub type OnEdit = Box<dyn Fn(&mut gpui::Window, &mut App)>;
 pub fn pasted_panel(
     id: SharedString,
     blob: &BlobId,
-    shown: Option<&Shown>,
+    pasted: &Pasted,
     body: AnyElement,
     on_edit: Option<OnEdit>,
 ) -> Div {
     let blob = blob.clone();
+    let shown = pasted.shown();
     let button = |id: ElementId, label: &'static str| {
         div()
             .id(id)
@@ -522,7 +698,7 @@ pub fn pasted_panel(
 
 /// The text of a pasted text's panel, in the code face, its paragraph
 /// `select`'s; or why there is none.
-pub fn pasted_body(shown: Option<&Shown>, select: Option<Select>) -> Div {
+pub fn pasted_body(pasted: &Pasted, select: Option<Select>) -> Div {
     let body = div()
         .border_t_1()
         .border_color(style::border())
@@ -531,8 +707,8 @@ pub fn pasted_body(shown: Option<&Shown>, select: Option<Select>) -> Div {
         .pb(style::space::S9)
         .pl(style::space::S10)
         .pr(style::space::S12);
-    match shown {
-        Some(shown) => body
+    match pasted {
+        Pasted::Shown(shown) => body
             .ty(style::ty::CAPTION.code())
             .text_color(style::text2())
             .child(
@@ -542,7 +718,11 @@ pub fn pasted_body(shown: Option<&Shown>, select: Option<Select>) -> Div {
                 }])
                 .selectable(select),
             ),
-        None => body
+        Pasted::Loading => body
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child("Loading…"),
+        Pasted::Gone => body
             .ty(style::ty::CAPTION)
             .text_color(style::faint())
             .child("The pasted text's file is gone from Chasm's store."),
@@ -693,13 +873,15 @@ pub fn attaching() -> Div {
         .child("Attaching…")
 }
 
-/// The images of a sent prompt, as thumbnails above its text, and a chip
-/// for each pasted text, which `on_open` opens or closes by its index,
-/// open if `open` says so.
+/// The images of a sent prompt, as thumbnails above its text, which
+/// `on_view` shows at full size by its index, and a chip for each pasted
+/// text, which `on_open` opens or closes by its index, open if `open` says
+/// so.
 pub fn thumbnails(
     attachments: &[Attachment],
     open: &dyn Fn(usize) -> bool,
     on_open: impl Fn(usize, &mut App) + Clone + 'static,
+    on_view: impl Fn(usize, &mut gpui::Window, &mut App) + Clone + 'static,
     cx: &mut App,
 ) -> Option<AnyElement> {
     if attachments.is_empty() {
@@ -715,11 +897,16 @@ pub fn thumbnails(
                 let (w, h) = (*width.max(&1) as f32, *height.max(&1) as f32);
                 let scale = (MAX_W / w).min(MAX_H / h).min(1.);
                 let (w, h) = ((w * scale).max(24.), (h * scale).max(24.));
+                let on_view = on_view.clone();
                 div()
+                    .id(("image", i))
                     .flex_none()
                     .rounded(style::radius::R8)
                     .border_1()
                     .border_color(style::border())
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(style::edge()))
+                    .on_click(move |_, window, cx| on_view(i, window, cx))
                     .child(picture(a, w, h, style::radius::R7, cx))
                     .into_any_element()
             }
@@ -762,13 +949,95 @@ mod tests {
 
     #[test]
     fn a_long_paste_shows_its_start_up_to_a_line_and_a_short_one_whole() {
-        let short = shown("a\nb\n".to_owned());
+        let short = shown(b"a\nb\n".to_vec());
         assert_eq!((short.text.as_ref(), short.cut), ("a\nb", false));
         let line = format!("{}\n", "é".repeat(99));
-        let long = shown(line.repeat(SHOWN_BYTES / line.len() + 2));
+        let long = shown(line.repeat(SHOWN_BYTES / line.len() + 2).into_bytes());
         assert!(long.cut);
         assert!(long.text.len() <= SHOWN_BYTES);
         assert!(long.text.lines().all(|l| l == line.trim_end()));
+    }
+
+    #[test]
+    fn a_long_line_is_cut_between_characters() {
+        // "é" is two bytes, so the cut falls inside one.
+        let long = shown(format!("a{}", "é".repeat(SHOWN_BYTES)).into_bytes());
+        assert!(long.cut);
+        assert_eq!(long.text.len(), SHOWN_BYTES - 1);
+        assert!(!long.text.contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn only_the_shown_start_of_a_pasted_text_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("blob");
+        std::fs::write(&path, "x\n".repeat(SHOWN_BYTES)).unwrap();
+        let read = read_shown(&path).unwrap();
+        assert!(read.cut);
+        assert_eq!(read.text.len(), SHOWN_BYTES - 1);
+        std::fs::write(&path, "short\n").unwrap();
+        let read = read_shown(&path).unwrap();
+        assert_eq!((read.text.as_ref(), read.cut), ("short", false));
+    }
+
+    fn blob(c: char) -> BlobId {
+        c.to_string().repeat(64).parse().unwrap()
+    }
+
+    #[test]
+    fn the_image_cache_drops_the_least_recently_drawn_past_its_budget() {
+        let image = || Arc::new(Image::empty());
+        let mut images = Images::new(10);
+        assert!(images.insert(blob('a'), image(), 4).is_empty());
+        assert!(images.insert(blob('b'), image(), 4).is_empty());
+        // `a` was drawn since `b` was read, so `b` goes.
+        assert!(images.get(&blob('a')).is_some());
+        assert_eq!(images.insert(blob('c'), image(), 4).len(), 1);
+        assert!(images.get(&blob('b')).is_none());
+        assert!(images.get(&blob('a')).is_some());
+        assert_eq!(images.cost, 8);
+        // One over the budget alone is kept.
+        assert_eq!(images.insert(blob('d'), image(), 20).len(), 2);
+        assert!(images.get(&blob('d')).is_some());
+        assert_eq!(images.cost, 20);
+    }
+
+    #[gpui::test]
+    fn previews_are_read_off_the_main_thread(cx: &mut gpui::TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let text: BlobId = (chasm_core::attachments::store(&paths, b"hello\n").unwrap())
+            .parse()
+            .unwrap();
+        let image = import(
+            &paths,
+            Pending::Image {
+                bytes: png(4, 3),
+                name: None,
+            },
+        )
+        .unwrap();
+        cx.update(|cx| init(paths, cx));
+
+        assert!(matches!(
+            cx.update(|cx| shown_text(&text, cx)),
+            Pasted::Loading
+        ));
+        assert!(cx.update(|cx| super::image(&image, cx)).is_none());
+        cx.run_until_parked();
+        let Pasted::Shown(shown) = cx.update(|cx| shown_text(&text, cx)) else {
+            panic!("the text wasn't read");
+        };
+        assert_eq!((shown.text.as_ref(), shown.cut), ("hello", false));
+        assert!(cx.update(|cx| super::image(&image, cx)).is_some());
+
+        let gone: BlobId = "f".repeat(64).parse().unwrap();
+        cx.update(|cx| shown_text(&gone, cx));
+        cx.run_until_parked();
+        assert!(matches!(
+            cx.update(|cx| shown_text(&gone, cx)),
+            Pasted::Gone
+        ));
     }
 
     #[test]
