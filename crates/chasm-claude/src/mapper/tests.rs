@@ -286,6 +286,27 @@ fn an_answer_that_allows_once_is_not_always() {
 }
 
 #[test]
+fn an_error_answer_to_an_unsupported_request_is_a_refusal() {
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        json!({"type": "control_request", "request_id": "e1", "request": {
+            "subtype": "elicitation", "message": "token?"}}),
+        json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": "e1", "error": "chasm doesn't support this request"}}),
+    ]);
+    assert!(
+        matches!(
+            events.last(),
+            Some(CanonicalEvent::RequestResolved {
+                how: Resolution::Refused {},
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn a_malformed_allow_rule_voids_the_offer() {
     let rules = |suggestions: Value| {
         let events = decode(&[

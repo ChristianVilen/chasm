@@ -1026,7 +1026,9 @@ impl Mapper {
         };
         let answer = &response["response"];
         let message = |key: &str, v: &Value| v[key].as_str().map(str::to_owned);
-        let how = if response["subtype"] == "error" {
+        let how = if response["subtype"] == "error" && asked == Asked::Unsupported {
+            Resolution::Refused {}
+        } else if response["subtype"] == "error" {
             Resolution::Denied {
                 action: None,
                 message: message("error", response),
