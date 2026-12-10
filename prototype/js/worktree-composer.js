@@ -103,16 +103,20 @@ function locRows(s) {
     const bs = locBases(p); bs.filter(f).forEach(b => rows.push({ base: b })); if (!rows.length) rows.push({ none: 'No branch matches' }); return rows;
   }
   const main = locMain(p), smart = LOCV.v === 'c' && q;
-  if (smart) { // C: what you type is a name, a PR number or a branch
+  const mine = locMine(p).filter(w => f(w.name)), here = f(`main checkout ${main.name}`) || f(p.name);
+  const hits = [...(here ? [{ at: main }] : []), ...mine.map(w => ({ at: w }))];
+  if (!q) { rows.push({ at: main }, { newWt: true }, { fromPr: true }); if (mine.length) rows.push({ head: 'Worktrees' }); mine.forEach(w => rows.push({ at: w })); return rows; }
+  // with something typed, what it finds comes first so ↵ opens it; making a branch or a PR comes after
+  const act = [];
+  if (smart) {
     const num = (q.match(/(?:pull\/|^#)(\d+)\/?$/) || q.match(/^(\d+)$/) || [])[1], pr = num && locPrs(p).find(x => String(x.n) === num);
-    if (num) rows.push(pr ? { pr } : { none: `No open pull request #${num}` });
-    else rows.push({ create: q.includes(' ') ? locSuggest(q) || q : q, raw: q });
-  }
-  if (f(`main checkout ${main.name}`) || f(p.name)) rows.push({ at: main });
-  if (!smart) rows.push({ newWt: true });
-  if (!smart) rows.push({ fromPr: true });
-  const mine = locMine(p).filter(w => f(w.name));
-  if (mine.length) rows.push({ head: 'Worktrees' }); mine.forEach(w => rows.push({ at: w }));
+    if (num) act.push(pr ? { pr } : { none: `No open pull request #${num}` });
+    else act.push({ create: q.includes(' ') ? locSuggest(q) || q : q, raw: q });
+  } else act.push({ newWt: true }, { fromPr: true });
+  const exact = hits.some(r => r.at.name === q);
+  rows.push(...(exact || hits.length && !act.some(r => r.create) ? hits : []));
+  if (!(exact || hits.length && !act.some(r => r.create))) rows.push(...act, ...hits);
+  else rows.push(...act);
   return rows;
 }
 const locSelectable = r => !r.head && !r.err && !r.none;
@@ -137,7 +141,7 @@ function locRowHtml(r, on) {
   if (r.at) { const cur = current().wt === r.at.id && locOf(current()).mode === 'at'; return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.branch, 13)}<span class="mono">${esc(r.at.name)}</span>${r.at.main ? '<span class="d">main checkout</span>' : ''}${r.at.pr ? `<span class="d">#${r.at.pr.n}</span>` : ''}<span class="sp"></span>${cur ? mi(MI.check, 12) : ''}</button>`; }
   if (r.newWt) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>New worktree</span><span class="d">branch named from your prompt</span><span class="sp"></span><kbd>⌘N</kbd></button>`;
   if (r.fromPr) { const why = locRemote(locProj(current())); return `<button class="${cls} ${why ? 'off' : ''}" data-lc="pick" data-r="${r.k}">${mi(MI.pr, 13)}<span>From pull request…</span>${why ? `<span class="d">${esc(why)}</span>` : '<span class="d">a PR’s branch, forks too</span>'}</button>`; }
-  if (r.create) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>New worktree</span><span class="mono acc">${esc(r.create)}</span><span class="sp"></span><kbd>↵</kbd></button>`;
+  if (r.create) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>Create branch</span><span class="mono acc">${esc(r.create)}</span><span class="sp"></span><kbd>↵</kbd></button>`;
   if (r.base) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.branch, 13)}<span class="mono">${esc(r.base)}</span>${r.base === locBase(current()) ? `<span class="sp"></span>${mi(MI.check, 12)}` : ''}</button>`;
   if (r.pr) { const x = r.pr, w = locPrWt(locProj(current()), x.n); return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.pr, 13)}<span class="n">#${x.n}</span><span class="t">${esc(x.t)}</span><span class="sp"></span>${x.draft ? '<span class="d">draft</span>' : ''}${x.fork ? `<span class="d">fork · ${esc(x.fork)}</span>` : ''}${w ? '<span class="d o">has a worktree · opens it</span>' : `<span class="d mono">${esc(x.b)}</span>`}</button>`; }
   return '';
