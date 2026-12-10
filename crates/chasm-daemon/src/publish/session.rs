@@ -173,10 +173,13 @@ pub struct SessionPub {
     /// each timeline subscription is reset after, showing this many rows.
     paused: Option<Vec<u32>>,
     /// The live snapshot last published, and the outbox rows and durable
-    /// state it carries.
+    /// state last read, which it and the facts go by.
     live: Option<LiveSnapshot>,
     outbox: Option<Vec<OutboxRow>>,
     control: Option<Control>,
+    /// The outbox or durable state changed since they were read: the next
+    /// use reads them again, keeping the last read if that fails.
+    control_stale: bool,
     facts: Option<SessionFacts>,
     /// What the live snapshot carries as its `catalog`.
     catalog: Option<CommandCatalog>,
@@ -199,6 +202,7 @@ impl SessionPub {
             live: None,
             outbox: None,
             control: None,
+            control_stale: true,
             facts: None,
             catalog: None,
             aside: None,
@@ -284,52 +288,55 @@ impl SessionPub {
         })
     }
 
-    /// Reads the outbox and the durable state, if either was dropped, in
-    /// one read: a prompt the scheduler moves to the outbox is in exactly
-    /// one of them.
-    fn read_control(&mut self, db: &Connection) {
-        if self.outbox.is_some() && self.control.is_some() {
-            return;
+    /// Reads the outbox and the durable state if they changed, in one
+    /// read: a prompt the scheduler moves to the outbox is in exactly one
+    /// of them. A failed read keeps the last one, to be read again next
+    /// time. Whether there is a read to go by.
+    fn read_control(&mut self, db: &Connection) -> bool {
+        if self.control_stale || self.control.is_none() {
+            let session = self.session.to_string();
+            let read = (|| {
+                let tx = db.unchecked_transaction()?;
+                let rows = outbox_rows(&tx, &session)?;
+                let control = command::control(&tx, &session)?;
+                tx.commit()?;
+                Ok::<_, rusqlite::Error>((rows, control))
+            })();
+            match read {
+                Ok((rows, control)) => {
+                    self.outbox = Some(rows);
+                    self.control = Some(control);
+                    self.control_stale = false;
+                }
+                Err(e) => eprintln!("chasmd: session {session}: cannot read its state: {e}"),
+            }
         }
-        let session = self.session.to_string();
-        let read = (|| {
-            let tx = db.unchecked_transaction()?;
-            let rows = outbox_rows(&tx, &session)?;
-            let control = command::control(&tx, &session)?;
-            tx.commit()?;
-            Ok::<_, rusqlite::Error>((rows, control))
-        })();
-        let (rows, control) = read
-            .inspect_err(|e| eprintln!("chasmd: session {session}: {e}"))
-            .unwrap_or_default();
-        self.outbox = Some(rows);
-        self.control = Some(control);
+        self.control.is_some()
     }
 
-    fn control(&mut self, db: &Connection) -> &Control {
-        self.read_control(db);
-        self.control.as_ref().expect("read")
-    }
-
-    fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> LiveSnapshot {
-        self.read_control(db);
-        let mut control = self.control.clone().expect("read");
+    /// The live snapshot, if the durable state could ever be read.
+    fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> Option<LiveSnapshot> {
+        if !self.read_control(db) {
+            return None;
+        }
+        let control = self.control.as_ref()?;
+        let mut heartbeats = control.heartbeats.clone();
         if let Err(e) =
-            crate::schedule::started(db, &self.session.to_string(), &mut control.heartbeats, live)
+            crate::schedule::started(db, &self.session.to_string(), &mut heartbeats, live)
         {
             eprintln!("chasmd: session {}: {e}", self.session);
         }
-        LiveSnapshot {
+        Some(LiveSnapshot {
             state: live.clone(),
             draft: control.draft(),
-            queued: control.queued,
-            stash: control.stash,
-            outbox: self.outbox.clone().expect("read"),
-            resume_blocked: control.resume_blocked,
-            heartbeats: control.heartbeats,
+            queued: control.queued.clone(),
+            stash: control.stash.clone(),
+            outbox: self.outbox.clone()?,
+            resume_blocked: control.resume_blocked.clone(),
+            heartbeats,
             catalog: self.catalog.clone(),
             aside: self.aside.clone(),
-        }
+        })
     }
 
     /// Registers a subscription and queues its snapshot.
@@ -349,7 +356,14 @@ impl SessionPub {
                 self.live_changed(live, db);
                 let snapshot = match self.live.clone() {
                     Some(snapshot) => snapshot,
-                    None => self.live_snapshot(live, db),
+                    None => match self.live_snapshot(live, db) {
+                        Some(snapshot) => snapshot,
+                        // Said why above. It subscribes again.
+                        None => {
+                            conn.close();
+                            return;
+                        }
+                    },
                 };
                 self.live = Some(snapshot.clone());
                 if conn.subscribe(
@@ -694,10 +708,9 @@ impl SessionPub {
     }
 
     /// The outbox or the durable state changed: re-read them on next
-    /// [`Self::live_changed`].
+    /// [`Self::live_changed`] or [`Self::facts`].
     pub fn control_changed(&mut self) {
-        self.outbox = None;
-        self.control = None;
+        self.control_stale = true;
     }
 
     /// Publishes the live snapshot to `Live` subscriptions if it changed.
@@ -707,18 +720,23 @@ impl SessionPub {
             self.live = None;
             return;
         }
+        if !self.read_control(db) {
+            return;
+        }
         if self.live.as_ref().is_some_and(|l| {
             l.state == *live
                 && l.catalog == self.catalog
                 && l.aside == self.aside
                 && self.outbox.as_ref() == Some(&l.outbox)
                 && self.control.as_ref().is_some_and(|c| {
-                    c.draft() == l.draft && c.queued == l.queued && c.stash == l.stash
+                    c.draft_is(&l.draft) && c.queued == l.queued && c.stash == l.stash
                 })
         }) {
             return;
         }
-        let snapshot = self.live_snapshot(live, db);
+        let Some(snapshot) = self.live_snapshot(live, db) else {
+            return;
+        };
         if self.live.as_ref() == Some(&snapshot) {
             return;
         }
@@ -739,24 +757,28 @@ impl SessionPub {
     }
 
     /// The facts to report to the index, if they changed since the last
-    /// report.
+    /// report. None until the durable state can be read: without it they
+    /// would say the session has no draft or queue.
     pub fn facts(&mut self, live: &LiveState, at_ms: i64, db: &Connection) -> Option<SessionFacts> {
-        let mut control = self.control(db).clone();
+        if !self.read_control(db) {
+            return None;
+        }
+        let control = self.control.as_ref()?;
         // A stop committed just before the run ended may not have reached
         // the durable state read before; its end must draw no attention.
-        if let chasm_model::RunState::Ended { run, .. } = live.run
-            && !control.stopped.contains(&run)
-        {
-            match crate::stop::is_stopped(db, &self.session.to_string(), run) {
-                Ok(true) => control.stopped.push(run),
-                Ok(false) => {}
-                Err(e) => eprintln!("chasmd: session {}: {e}", self.session),
+        let stopped = match live.run {
+            chasm_model::RunState::Ended { run, .. } if !control.stopped.contains(&run) => {
+                crate::stop::is_stopped(db, &self.session.to_string(), run)
+                    .inspect_err(|e| eprintln!("chasmd: session {}: {e}", self.session))
+                    .unwrap_or(false)
             }
-        }
-        let facts = SessionFacts::from_live(&self.session, live, at_ms).with_control(
+            _ => false,
+        };
+        let facts = SessionFacts::from_live(&self.session, live, at_ms).with_control_stopped(
             &self.session,
             live,
-            &control,
+            control,
+            stopped,
         );
         if self.facts.as_ref().is_some_and(|f| f.same_state(&facts)) {
             return None;
@@ -1145,6 +1167,65 @@ mod tests {
                 other => panic!("the dropped subscription got {other:?}"),
             }
         }
+    }
+
+    /// A failed read of the durable state keeps the last one, and the
+    /// next use reads it again; with none read yet, nothing is published.
+    #[test]
+    fn a_failed_control_read_publishes_nothing_empty() {
+        use std::os::unix::net::UnixStream;
+
+        use chasm_protocol::queue::Limits;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(cache::CACHE_FILE);
+        let _cache = cache::open(&path, "1").unwrap();
+        let reader = cache::open_reader(&path).unwrap();
+        let session: SessionId = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
+        let items = Items {
+            cache: &reader,
+            session: "01M91M5TCT9HJRT52DHQ2HS1QE",
+            newer: Vec::new(),
+        };
+        let live = LiveState::default();
+        let mut publish = SessionPub::new(session, 1);
+
+        // Never read: no facts, and a live subscription is refused.
+        let broken = Connection::open_in_memory().unwrap();
+        assert!(publish.facts(&live, 0, &broken).is_none());
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let conn = Arc::new(Conn::new(stream, Limits::default()));
+        let topic = Topic::Live { session };
+        publish.subscribe(conn.clone(), SubId(0), topic, &items, &live, &broken);
+        assert!(conn.is_closed());
+        assert!(!publish.subscribed());
+
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let set_draft = |text: &str| {
+            db.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            db.execute(
+                "INSERT OR REPLACE INTO drafts (session_id, rev, text, attachments) \
+                 VALUES (?1, 1, ?2, '[]')",
+                [&session.to_string(), text],
+            )
+            .unwrap();
+        };
+        set_draft("kept");
+        let facts = publish.facts(&live, 0, &db).unwrap();
+        assert_eq!(facts.draft_preview.as_deref(), Some("kept"));
+
+        // The read fails: the last one stands, and is read again next time.
+        set_draft("newer");
+        db.execute_batch("ALTER TABLE drafts RENAME TO drafts_away")
+            .unwrap();
+        publish.control_changed();
+        assert!(publish.facts(&live, 0, &db).is_none());
+        let control = publish.control.as_ref().unwrap();
+        assert_eq!(control.draft().text, "kept");
+        db.execute_batch("ALTER TABLE drafts_away RENAME TO drafts")
+            .unwrap();
+        let facts = publish.facts(&live, 0, &db).unwrap();
+        assert_eq!(facts.draft_preview.as_deref(), Some("newer"));
     }
 
     #[test]

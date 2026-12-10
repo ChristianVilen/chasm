@@ -187,15 +187,22 @@ impl SessionFacts {
     /// The facts with the session's durable state beside `live`: a
     /// completed turn the user has seen draws no attention, nor does the
     /// end of a run the user asked to stop.
-    pub fn with_control(
+    pub fn with_control(self, session: &SessionId, live: &LiveState, control: &Control) -> Self {
+        self.with_control_stopped(session, live, control, false)
+    }
+
+    /// [`Self::with_control`], with `stopped` if the run that ended was
+    /// asked to stop though `control` doesn't say so.
+    pub fn with_control_stopped(
         mut self,
         session: &SessionId,
         live: &LiveState,
         control: &Control,
+        stopped: bool,
     ) -> Self {
         // chasm's own stops are asked for the same way, but keep their reason.
         let (asked, user_stopped) = match &live.run {
-            RunState::Ended { run, outcome, .. } if control.stopped.contains(run) => (
+            RunState::Ended { run, outcome, .. } if stopped || control.stopped.contains(run) => (
                 true,
                 !matches!(
                     outcome,
@@ -262,9 +269,9 @@ impl SessionFacts {
         // A draft of attachments alone shows its first.
         self.draft_preview = control.draft.as_ref().and_then(|d| {
             let line = d.text.lines().find(|l| !l.trim().is_empty());
-            line.map(str::to_owned)
-                .or_else(|| d.attachments.first().map(|a| a.label()))
-                .map(|l| l.chars().take(DRAFT_PREVIEW).collect())
+            let preview = |l: &str| l.chars().take(DRAFT_PREVIEW).collect();
+            line.map(preview)
+                .or_else(|| d.attachments.first().map(|a| preview(&a.label())))
         });
         self.queued = control.queued.len() as u32;
         self.renamed.clone_from(&control.titles.renamed);
