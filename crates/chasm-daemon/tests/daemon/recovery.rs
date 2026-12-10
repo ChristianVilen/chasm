@@ -23,7 +23,9 @@ use chasm_run::sample;
 use chasm_run::session_dir::{
     self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, IN_LOG, INTENT, InRecord,
 };
-use chasm_shim_protocol::{Event, Features, Request, WriteState, encode_msg, read_msg, write_msg};
+use chasm_shim_protocol::{
+    Error as FrameError, Event, Features, Request, WriteState, encode_msg, read_msg, write_msg,
+};
 use support::*;
 
 fn write(conn: &mut (UnixStream, BufReader<UnixStream>), row: &outbox::Row) {
@@ -108,19 +110,34 @@ fn held_lock_attaches_with_a_new_epoch() {
             RunState::Blocked
         )
     });
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // chasmd stays fenced off: the other controller hears nothing for a
+    // while, then its write goes through.
+    let quiet = std::time::Instant::now() + std::time::Duration::from_millis(500);
     other
         .0
         .set_read_timeout(Some(std::time::Duration::from_millis(100)))
         .unwrap();
-    loop {
+    while std::time::Instant::now() < quiet {
         match read_msg::<Event>(&mut other.1) {
             Ok(Some(Event::Refused { reason, .. })) => panic!("other refused: {reason:?}"),
             Ok(Some(_)) => {}
             Ok(None) => panic!("the other controller was closed"),
-            Err(_) => break,
+            Err(FrameError::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) => {}
+            Err(e) => panic!("the other controller failed: {e}"),
         }
     }
+    other.0.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let req_id = 7;
+    let write = Request::Write {
+        req_id,
+        bytes: user_line("w").into_bytes(),
+    };
+    write_msg(&mut other.0, &write).unwrap();
+    ack(&mut other, req_id, WriteState::Written);
     assert!(alive(shim.child().pid));
 }
 
