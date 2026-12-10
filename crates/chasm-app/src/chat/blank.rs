@@ -233,7 +233,7 @@ impl ChatView {
                         .child(agent)
                         .child(location),
                 )
-                .children(self.new_worktree_error()),
+                .children(self.new_worktree_error(cx)),
         )
     }
 

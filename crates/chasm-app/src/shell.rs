@@ -1911,7 +1911,7 @@ impl Shell {
     }
 
     /// Starts an agent in a new tab of `worktree`, and shows it.
-    fn place_agent(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+    pub(super) fn place_agent(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {
             return;
         }

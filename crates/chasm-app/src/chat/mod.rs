@@ -273,7 +273,7 @@ impl EventEmitter<FocusRequested> for ChatView {}
 pub use file_links::OpenFile;
 pub use file_mention::OpenMentioned;
 pub use side_chat::SideChatRequested;
-pub use launch::{PullRequestsRequested, WorktreeStarted};
+pub use launch::{WorktreeChosen, WorktreeStarted};
 
 /// The chat asks its host to open a terminal in `worktree` running
 /// `command` in `cwd`, or a shell without one.
@@ -1415,6 +1415,8 @@ impl Render for ChatView {
             .flex_col()
             .key_context(find::CHAT_CONTEXT)
             .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::open_location_menu))
+            .on_action(cx.listener(Self::open_base_menu))
             .children(
                 self.unavailable_banner(cx)
                     .or_else(|| self.other_account_banner()),
@@ -1553,7 +1555,7 @@ pub(crate) mod tests {
                     worktree: None,
                     place: None,
                     cwd: String::new(),
-                    branches: Vec::new(),
+                    worktrees: Vec::new(),
                     setup: None,
                 });
                 chat.tell_model(cx);
@@ -3780,7 +3782,7 @@ pub(crate) mod tests {
             worktree: None,
             place: None,
             cwd,
-            branches: Vec::new(),
+            worktrees: Vec::new(),
             setup: None,
         }
     }

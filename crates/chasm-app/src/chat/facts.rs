@@ -11,6 +11,17 @@ use chasm_protocol::{
     WorktreeRef,
 };
 
+/// A worktree of the session's project, as a new worktree's menu lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ProjectWorktree {
+    pub at: WorktreeRef,
+    /// `None` for a detached HEAD.
+    pub branch: Option<String>,
+    pub main: bool,
+    /// The number of its branch's pull request, if it has one.
+    pub pr: Option<u64>,
+}
+
 /// What kind of place a session runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
@@ -62,9 +73,8 @@ pub(super) struct Facts {
     /// known or its worktree is being made.
     pub place: Option<Place>,
     pub cwd: String,
-    /// The branches of its project's worktrees, the main one's first: what a
-    /// new worktree can start from.
-    pub branches: Vec<String>,
+    /// Its project's worktrees, the main one first, then by branch.
+    pub worktrees: Vec<ProjectWorktree>,
     /// The setup of the new worktree it was made in, while its prompts
     /// wait on it.
     pub setup: Option<Box<WorktreeOpRow>>,
@@ -134,17 +144,26 @@ impl Facts {
             .and_then(|p| Some((p, p.profile.as_deref()?)))
             .filter(|(_, owner)| *owner != s.profile)
             .map(|(p, owner)| (label(&s.profile), p.name.clone(), label(owner)));
-        let mut branches: Vec<(bool, String)> = rows
+        let mut worktrees: Vec<ProjectWorktree> = rows
             .values()
             .filter_map(|r| match r {
                 Row::Worktree(w) if Some(&w.project) == s.project.as_ref() => {
-                    Some((!w.main, w.branch.clone()?))
+                    Some(ProjectWorktree {
+                        at: WorktreeRef {
+                            project: w.project.clone(),
+                            path: w.path.clone(),
+                        },
+                        branch: w.branch.clone(),
+                        main: w.main,
+                        pr: w.pr.as_ref().map(|p| p.number),
+                    })
                 }
                 _ => None,
             })
             .collect();
-        branches.sort();
-        let branches = branches.into_iter().map(|(_, b)| b).collect();
+        worktrees.sort_by(|a, b| {
+            (!a.main, &a.branch, &a.at.path).cmp(&(!b.main, &b.branch, &b.at.path))
+        });
         let place = project.and_then(|p| match p.kind {
             ProjectKind::Folder => Some(Place::Folder),
             ProjectKind::Home => Some(Place::Home),
@@ -174,7 +193,7 @@ impl Facts {
             worktree,
             place,
             cwd: s.cwd.clone(),
-            branches,
+            worktrees,
             setup,
         })
     }

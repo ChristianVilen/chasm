@@ -1,34 +1,60 @@
 //! Where a blank session's agent runs, besides where it is: in a new
-//! worktree, whose branch and base are two fields in the composer's head.
-//! ⌘N turns them on and off; sending then creates the worktree with the
-//! draft as its agent's first prompt, and the new agent's chat takes over
-//! while the setup goes on in it. A branch left empty is named from the
-//! prompt by chasmd, so nothing is named while typing.
+//! worktree, whose branch and base are two fields in the composer's head,
+//! or on a pull request's branch. ⌘N turns the fields on and off; the
+//! project before them opens a menu of where else the agent can run (the
+//! main checkout, another worktree, a pull request), and a chevron after
+//! the base one of the branches to start from. Sending creates the
+//! worktree with the draft as its agent's first prompt, and the new
+//! agent's chat takes over while the setup goes on in it. A branch left
+//! empty is named from the prompt by chasmd, so nothing is named while
+//! typing.
+//!
+//! The branch field also takes `#123` or a pull request's URL, which start
+//! the agent on that pull request instead.
 
 use chasm_client::View;
 use chasm_editor::{Editor, EditorStyle};
 use chasm_model::{ActionId, SessionId};
-use chasm_protocol::{ActResult, Action, Created, Key, Rejection, Row, WorktreeOpRow};
-use chasm_ui::menu::{MenuItem, menu_panel};
+use chasm_protocol::{
+    ActResult, Action, Checks, Created, FetchBody, FetchError, FetchId, FetchReq, Key,
+    OpenPullRequest, ProjectId, Rejection, Row, WorktreeOpRow, WorktreeRef,
+};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, KeyBinding, SharedString, Window, actions,
-    anchored, deferred, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, ScrollHandle,
+    SharedString, Window, actions, anchored, deferred, div, prelude::*, px,
 };
 
-use super::facts::Place;
+use super::facts::{Place, ProjectWorktree};
 use super::ui::text_button;
 use super::{ChatView, Mode};
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
+use crate::sync::Fetched;
 
-actions!(launch, [LaunchDone]);
+actions!(
+    launch,
+    [
+        LaunchDone,
+        PickerNext,
+        PickerPrevious,
+        PickerPick,
+        PickerClose,
+        OpenLocationMenu,
+        OpenBaseMenu,
+    ]
+);
 
 /// The key context of the branch and base fields.
 const CONTEXT: &str = "LaunchField";
+/// The key context of the menu's filter.
+const PICKER: &str = "LaunchPicker";
+/// Rows the menu shows before it scrolls.
+const ROWS: f32 = 9.;
+const ROW_HEIGHT: f32 = 28.;
 
-/// Binds the fields' keys, over the editor's own: call after
-/// [`chasm_editor::init`].
+/// Binds the fields' and the menu's keys, over the editor's own: call
+/// after [`chasm_editor::init`].
 pub fn init(cx: &mut App) {
     let field = format!("{CONTEXT} > Editor");
     for ctx in [Some(CONTEXT), Some(field.as_str())] {
@@ -37,6 +63,21 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("escape", LaunchDone, ctx),
         ]);
     }
+    let filter = format!("{PICKER} > Editor");
+    let filter = Some(filter.as_str());
+    cx.bind_keys([
+        KeyBinding::new("down", PickerNext, filter),
+        KeyBinding::new("ctrl-n", PickerNext, filter),
+        KeyBinding::new("up", PickerPrevious, filter),
+        KeyBinding::new("ctrl-p", PickerPrevious, filter),
+        KeyBinding::new("enter", PickerPick, filter),
+        KeyBinding::new("escape", PickerClose, filter),
+    ]);
+    let composer = Some("Composer > Editor");
+    cx.bind_keys([
+        KeyBinding::new("alt-l", OpenLocationMenu, composer),
+        KeyBinding::new("alt-b", OpenBaseMenu, composer),
+    ]);
 }
 
 /// The chat made the worktree's agent: its host shows it.
@@ -44,11 +85,11 @@ pub struct WorktreeStarted(pub SessionId);
 
 impl EventEmitter<WorktreeStarted> for ChatView {}
 
-/// The user asked to start on a pull request's branch: its host shows
-/// the pull requests.
-pub struct PullRequestsRequested;
+/// The user chose a worktree to run in instead: its host starts an agent
+/// there.
+pub struct WorktreeChosen(pub WorktreeRef);
 
-impl EventEmitter<PullRequestsRequested> for ChatView {}
+impl EventEmitter<WorktreeChosen> for ChatView {}
 
 /// What the chat keeps of where its blank session starts.
 #[derive(Default)]
@@ -59,14 +100,115 @@ pub(super) struct Launch {
     closing: bool,
 }
 
+/// A one-shot answer from chasmd.
+struct Remote<T> {
+    req: Option<FetchId>,
+    answer: Option<Result<T, String>>,
+}
+
+impl<T> Default for Remote<T> {
+    fn default() -> Self {
+        Self {
+            req: None,
+            answer: None,
+        }
+    }
+}
+
+/// A pull request the agent starts on, as the create asks for it.
+#[derive(Clone)]
+struct Chosen {
+    /// What the create is given: a number, or the URL.
+    arg: String,
+    label: String,
+    title: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Location,
+    Base,
+    Pulls,
+}
+
+struct Picker {
+    kind: Kind,
+    selected: usize,
+    scroll: ScrollHandle,
+}
+
 struct NewWorktree {
     branch: Entity<Editor>,
     base: Entity<Editor>,
+    /// The menu's filter.
+    filter: Entity<Editor>,
+    picker: Option<Picker>,
+    /// The pull request to start on, instead of a branch.
+    pull: Option<Chosen>,
+    /// The branch exists already: the create checks it out as it is.
+    reuse: bool,
     /// The create on its way, and so the operation it runs as.
     op: Option<ActionId>,
     error: Option<String>,
-    /// The menu of branches to start from is open.
-    menu: bool,
+    branches: Remote<Vec<String>>,
+    pulls: Remote<(String, Vec<OpenPullRequest>)>,
+}
+
+/// What a row of the menu does when picked.
+#[derive(Clone)]
+enum Pick {
+    Worktree(WorktreeRef),
+    NewWorktree,
+    FromPull,
+    Branch(String),
+    Pull(Chosen),
+    /// A branch name typed: the new worktree's.
+    Named(String),
+}
+
+struct PickRow {
+    pick: Option<Pick>,
+    icon: Option<Icon>,
+    mono: bool,
+    label: String,
+    detail: Option<String>,
+    checked: bool,
+    review: bool,
+    checks: Option<Checks>,
+}
+
+impl PickRow {
+    fn new(pick: Pick, icon: Icon, label: impl Into<String>) -> Self {
+        Self {
+            pick: Some(pick),
+            icon: Some(icon),
+            mono: false,
+            label: label.into(),
+            detail: None,
+            checked: false,
+            review: false,
+            checks: None,
+        }
+    }
+
+    /// A heading or a note: not selectable.
+    fn note(label: impl Into<String>) -> Self {
+        Self {
+            pick: None,
+            icon: None,
+            ..Self::new(Pick::NewWorktree, Icon::Plus, label)
+        }
+    }
+
+    fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    fn mono(mut self) -> Self {
+        self.mono = true;
+        self
+    }
 }
 
 fn field_style() -> EditorStyle {
@@ -75,6 +217,55 @@ fn field_style() -> EditorStyle {
         line_height: style::ty::CODE.design_line(),
         ..super::find::query_style()
     }
+}
+
+fn filter_style() -> EditorStyle {
+    EditorStyle {
+        font_size: style::ty::LABEL.design_size(),
+        line_height: style::ty::LABEL.design_line(),
+        ..super::find::query_style()
+    }
+}
+
+/// A pull request typed: `#123`, or a GitHub pull request's URL.
+fn typed_pull(text: &str) -> Option<Chosen> {
+    let text = text.trim();
+    let number = text.strip_prefix('#').filter(|n| n.parse::<u64>().is_ok());
+    let url = text.to_ascii_lowercase();
+    let url = url.contains("github.com/") && url.contains("/pull/");
+    let label = match (number, url) {
+        (Some(n), _) => format!("#{n}"),
+        (None, true) => text
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .map_or_else(|| text.to_owned(), |n| format!("#{n}")),
+        (None, false) => return None,
+    };
+    Some(Chosen {
+        arg: text.to_owned(),
+        label,
+        title: String::new(),
+    })
+}
+
+/// Whether git would refuse the name for a branch.
+fn invalid_name(name: &str) -> bool {
+    name.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+        || name.contains("..")
+        || name.contains("//")
+        || name.contains("@{")
+        || name.starts_with(['-', '/'])
+        || name.ends_with(['/', '.'])
+        || name.ends_with(".lock")
+}
+
+/// What is wrong with the branch typed.
+enum Problem {
+    Invalid(String),
+    HasWorktree(String, WorktreeRef),
+    BranchOnly(String),
 }
 
 impl ChatView {
@@ -93,26 +284,46 @@ impl ChatView {
             Some(new) if new.op.is_some() => {}
             Some(_) => self.launch.new = None,
             None => {
-                let field = |cx: &mut Context<Self>| {
-                    let editor = cx.new(|cx| chasm_ui::theme::editor("", |_| field_style(), cx));
+                let field = |style: fn() -> EditorStyle, cx: &mut Context<Self>| {
+                    cx.new(|cx| chasm_ui::theme::editor("", move |_| style(), cx))
+                };
+                let (branch, base, filter) = (
+                    field(field_style, cx),
+                    field(field_style, cx),
+                    field(filter_style, cx),
+                );
+                for editor in [&branch, &base] {
                     // Each one's placeholder shows while it is empty.
-                    cx.observe(&editor, |this, _, cx| {
+                    cx.observe(editor, |this, _, cx| {
                         if let Some(new) = &mut this.launch.new {
                             new.error = None;
+                            new.reuse = false;
                         }
                         cx.notify()
                     })
                     .detach();
-                    editor
-                };
-                let (branch, base) = (field(cx), field(cx));
+                }
+                cx.observe(&filter, |this, _, cx| {
+                    if let Some(picker) = this.launch.new.as_mut().and_then(|n| n.picker.as_mut()) {
+                        picker.selected = 0;
+                        picker.scroll.scroll_to_item(0);
+                    }
+                    cx.notify()
+                })
+                .detach();
                 self.launch.new = Some(NewWorktree {
                     branch,
                     base,
+                    filter,
+                    picker: None,
+                    pull: None,
+                    reuse: false,
                     op: None,
                     error: None,
-                    menu: false,
+                    branches: Remote::default(),
+                    pulls: Remote::default(),
                 });
+                self.ask_branches(cx);
             }
         }
         cx.notify();
@@ -128,6 +339,608 @@ impl ChatView {
         self.focus_composer(window, cx);
     }
 
+    fn project_id(&self) -> Option<ProjectId> {
+        self.facts.as_ref()?.project.clone()
+    }
+
+    fn ask_branches(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.project_id() else {
+            return;
+        };
+        let me = cx.weak_entity();
+        let id = self.hub.update(cx, |hub, _| {
+            hub.fetch_to(FetchReq::Branches { project }, me, Self::launch_fetched)
+        });
+        if let Some(new) = &mut self.launch.new {
+            new.branches = Remote {
+                req: Some(id),
+                answer: None,
+            };
+        }
+    }
+
+    fn ask_pulls(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.project_id() else {
+            return;
+        };
+        let me = cx.weak_entity();
+        let id = self.hub.update(cx, |hub, _| {
+            hub.fetch_to(FetchReq::PullRequests { project }, me, Self::launch_fetched)
+        });
+        if let Some(new) = &mut self.launch.new {
+            new.pulls = Remote {
+                req: Some(id),
+                answer: None,
+            };
+        }
+    }
+
+    fn launch_fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
+        let Some(new) = &mut self.launch.new else {
+            return;
+        };
+        let why = |e: &FetchError| match e {
+            FetchError::Internal { message } => message.clone(),
+            other => format!("{other:?}"),
+        };
+        if Some(fetched.req) == new.branches.req {
+            new.branches = Remote {
+                req: None,
+                answer: Some(match &fetched.body {
+                    Ok(FetchBody::Branches { branches }) => Ok(branches.clone()),
+                    Ok(other) => Err(format!("unexpected answer {other:?}")),
+                    Err(e) => Err(why(e)),
+                }),
+            };
+        } else if Some(fetched.req) == new.pulls.req {
+            new.pulls = Remote {
+                req: None,
+                answer: Some(match &fetched.body {
+                    Ok(FetchBody::PullRequests { repo, pulls }) => {
+                        Ok((repo.clone(), pulls.clone()))
+                    }
+                    Ok(other) => Err(format!("unexpected answer {other:?}")),
+                    Err(e) => Err(why(e)),
+                }),
+            };
+        } else {
+            return;
+        }
+        cx.notify();
+    }
+
+    // ---- the menu ----
+
+    /// Opens the menu of `kind`, or closes it if it shows that one.
+    fn open_picker(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new) = &mut self.launch.new else {
+            return;
+        };
+        if new.op.is_some() {
+            return;
+        }
+        if new.picker.as_ref().is_some_and(|p| p.kind == kind) {
+            return self.close_picker(window, cx);
+        }
+        new.picker = Some(Picker {
+            kind,
+            selected: 0,
+            scroll: ScrollHandle::new(),
+        });
+        new.filter.update(cx, |f, cx| f.set_text("", cx));
+        let handle = new.filter.read(cx).focus_handle(cx);
+        let stale = match kind {
+            Kind::Pulls => new.pulls.answer.is_none() && new.pulls.req.is_none(),
+            Kind::Base => matches!(new.branches.answer, Some(Err(_))),
+            Kind::Location => false,
+        };
+        window.focus(&handle, cx);
+        if stale {
+            match kind {
+                Kind::Pulls => self.ask_pulls(cx),
+                _ => self.ask_branches(cx),
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(new) = &mut self.launch.new {
+            new.picker = None;
+        }
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn open_location_menu(
+        &mut self,
+        _: &OpenLocationMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Without the fields on, the menu turns them on to have a place.
+        if self.launch.new.is_none() && !self.toggle_new_worktree(cx) {
+            return;
+        }
+        self.open_picker(Kind::Location, window, cx);
+    }
+
+    pub(super) fn open_base_menu(
+        &mut self,
+        _: &OpenBaseMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .launch
+            .new
+            .as_ref()
+            .is_some_and(|n| n.pull.is_none() && !n.reuse)
+        {
+            self.open_picker(Kind::Base, window, cx);
+        }
+    }
+
+    fn picker_move(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self
+            .picker_rows(cx)
+            .iter()
+            .filter(|r| r.pick.is_some())
+            .count();
+        if let Some(picker) = self.launch.new.as_mut().and_then(|n| n.picker.as_mut())
+            && n > 0
+        {
+            picker.selected = (picker.selected as isize + by).rem_euclid(n as isize) as usize;
+            picker.scroll.scroll_to_item(picker.selected);
+            cx.notify();
+        }
+    }
+
+    fn picker_pick(&mut self, _: &PickerPick, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(selected) = self
+            .launch
+            .new
+            .as_ref()
+            .and_then(|n| n.picker.as_ref())
+            .map(|p| p.selected)
+        else {
+            return;
+        };
+        let pick = self
+            .picker_rows(cx)
+            .into_iter()
+            .filter_map(|r| r.pick)
+            .nth(selected);
+        if let Some(pick) = pick {
+            self.launch_pick(pick, window, cx);
+        }
+    }
+
+    fn launch_pick(&mut self, pick: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let default = self.default_branch();
+        let Some(new) = &mut self.launch.new else {
+            return;
+        };
+        match pick {
+            Pick::Worktree(at) => {
+                self.launch.new = None;
+                cx.emit(WorktreeChosen(at));
+                self.focus_composer(window, cx);
+            }
+            Pick::NewWorktree => {
+                new.pull = None;
+                self.close_picker(window, cx);
+            }
+            Pick::FromPull => {
+                new.picker = None;
+                self.open_picker(Kind::Pulls, window, cx);
+            }
+            Pick::Branch(branch) => {
+                // The default branch is what an empty field means.
+                let text = if default.as_deref() == Some(branch.as_str()) {
+                    String::new()
+                } else {
+                    branch
+                };
+                new.base.update(cx, |e, cx| e.set_text(&text, cx));
+                self.close_picker(window, cx);
+            }
+            Pick::Pull(chosen) => {
+                new.pull = Some(chosen);
+                new.branch.update(cx, |e, cx| e.set_text("", cx));
+                self.close_picker(window, cx);
+            }
+            Pick::Named(name) => {
+                new.pull = None;
+                new.branch.update(cx, |e, cx| e.set_text(&name, cx));
+                self.close_picker(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The branch the project's main checkout is on: what an empty base
+    /// means.
+    fn default_branch(&self) -> Option<String> {
+        self.facts
+            .as_ref()?
+            .worktrees
+            .iter()
+            .find(|w| w.main)
+            .and_then(|w| w.branch.clone())
+    }
+
+    /// The branches to start from: chasmd's list once it came, the default
+    /// first, else those the worktrees are on.
+    fn base_branches(&self, new: &NewWorktree) -> Vec<String> {
+        let Some(Ok(all)) = &new.branches.answer else {
+            return self
+                .facts
+                .as_ref()
+                .map(|f| {
+                    f.worktrees
+                        .iter()
+                        .filter_map(|w| w.branch.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+        };
+        let mut all = all.clone();
+        let at = self
+            .default_branch()
+            .and_then(|d| all.iter().position(|b| *b == d));
+        if let Some(at) = at {
+            let default = all.remove(at);
+            all.insert(0, default);
+        }
+        all
+    }
+
+    fn picker_rows(&self, cx: &App) -> Vec<PickRow> {
+        let (Some(new), Some(facts)) = (&self.launch.new, &self.facts) else {
+            return Vec::new();
+        };
+        let Some(picker) = &new.picker else {
+            return Vec::new();
+        };
+        let query = new.filter.read(cx).text().trim().to_owned();
+        let bare = query.trim_start_matches('#').to_owned();
+        let fit = |text: &str| query.is_empty() || super::completion::score(&bare, text).is_some();
+        let mut rows = Vec::new();
+        match picker.kind {
+            Kind::Location => {
+                let shown = |w: &ProjectWorktree| {
+                    let name = w.branch.clone().unwrap_or_else(|| "detached".into());
+                    let row = PickRow::new(Pick::Worktree(w.at.clone()), Icon::Branch, name).mono();
+                    match (w.main, w.pr) {
+                        (true, _) => row.detail("main checkout"),
+                        (_, Some(n)) => row.detail(format!("#{n}")),
+                        _ => row,
+                    }
+                };
+                if query.is_empty() {
+                    if let Some(main) = facts.worktrees.iter().find(|w| w.main) {
+                        rows.push(shown(main));
+                    }
+                    rows.push(
+                        PickRow::new(Pick::NewWorktree, Icon::Plus, "New worktree")
+                            .detail("named from your prompt"),
+                    );
+                    rows.push(
+                        PickRow::new(Pick::FromPull, Icon::Pr, "From pull request…")
+                            .detail("a branch of a PR, forks too"),
+                    );
+                    let others: Vec<_> = facts.worktrees.iter().filter(|w| !w.main).collect();
+                    if !others.is_empty() {
+                        rows.push(PickRow::note("Worktrees"));
+                        rows.extend(others.into_iter().map(shown));
+                    }
+                } else {
+                    let hits: Vec<_> = facts
+                        .worktrees
+                        .iter()
+                        .filter(|w| w.branch.as_deref().is_some_and(&fit))
+                        .collect();
+                    let exact = hits
+                        .iter()
+                        .any(|w| w.branch.as_deref() == Some(query.as_str()));
+                    if let Some(chosen) = typed_pull(&query) {
+                        let label = format!("Pull request {}", chosen.label);
+                        rows.push(PickRow::new(Pick::Pull(chosen), Icon::Pr, label));
+                    }
+                    rows.extend(hits.into_iter().map(shown));
+                    if !exact && typed_pull(&query).is_none() && !invalid_name(&query) {
+                        rows.push(
+                            PickRow::new(Pick::Named(query.clone()), Icon::Plus, "New worktree")
+                                .detail(query.clone()),
+                        );
+                    }
+                }
+            }
+            Kind::Base => {
+                let now = new.base.read(cx).text().trim().to_owned();
+                let default = self.default_branch();
+                let all = self.base_branches(new);
+                let matches: Vec<_> = all.iter().filter(|b| fit(b)).collect();
+                if matches.is_empty() {
+                    rows.push(PickRow::note(match &new.branches.answer {
+                        None => "Loading branches…".to_owned(),
+                        Some(Err(e)) => e.clone(),
+                        Some(Ok(_)) => "No branch matches".to_owned(),
+                    }));
+                }
+                for b in matches {
+                    let mut row =
+                        PickRow::new(Pick::Branch(b.clone()), Icon::Branch, b.clone()).mono();
+                    row.checked = *b == now || (now.is_empty() && Some(b) == default.as_ref());
+                    rows.push(row);
+                }
+            }
+            Kind::Pulls => match &new.pulls.answer {
+                None => rows.push(PickRow::note("Loading pull requests…")),
+                Some(Err(e)) => rows.push(PickRow::note(e.clone())),
+                Some(Ok((repo, pulls))) => {
+                    let number = bare.parse::<u64>().ok();
+                    let mut shown: Vec<_> = pulls
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(at, p)| {
+                            let text = format!("{} {} {}", p.number, p.title, p.author);
+                            let score = if query.is_empty() {
+                                Some(0)
+                            } else {
+                                super::completion::score(&bare, &text)
+                            }?;
+                            Some((p, score, at))
+                        })
+                        .collect();
+                    shown.sort_by_key(|(p, score, at)| {
+                        (Some(p.number) != number, !p.review_requested, -score, *at)
+                    });
+                    if shown.is_empty() {
+                        if let Some(chosen) = typed_pull(&query) {
+                            let label = format!("Pull request {}", chosen.label);
+                            rows.push(PickRow::new(Pick::Pull(chosen), Icon::Pr, label));
+                        } else if pulls.is_empty() {
+                            rows.push(PickRow::note(format!("{repo} has no open pull requests")));
+                        } else {
+                            rows.push(PickRow::note("No pull request matches"));
+                        }
+                    }
+                    for (p, ..) in shown {
+                        let chosen = Chosen {
+                            arg: format!("https://github.com/{repo}/pull/{}", p.number),
+                            label: format!("#{}", p.number),
+                            title: p.title.clone(),
+                        };
+                        let mut row = PickRow::new(Pick::Pull(chosen), Icon::Pr, p.title.clone())
+                            .detail(format!("#{} · {}", p.number, p.author));
+                        row.review = p.review_requested;
+                        row.checks = p.checks;
+                        rows.push(row);
+                    }
+                }
+            },
+        }
+        rows
+    }
+
+    fn picker_panel(&self, new: &NewWorktree, picker: &Picker, cx: &Context<Self>) -> AnyElement {
+        let mut at = 0;
+        let list: Vec<_> = self
+            .picker_rows(cx)
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let d = div()
+                    .id(("launch-row", i))
+                    .flex_none()
+                    .h(style::r(ROW_HEIGHT))
+                    .px(style::space::S8)
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .rounded(style::radius::R5)
+                    .ty(style::ty::LABEL);
+                let Some(pick) = row.pick.clone() else {
+                    return d
+                        .text_color(style::faint())
+                        .child(SharedString::from(row.label))
+                        .into_any_element();
+                };
+                let selected = at == picker.selected;
+                at += 1;
+                let mark = row.checks.map(|checks| {
+                    let (glyph, color) = match checks {
+                        Checks::Passing => (Icon::ChecksPassing, style::run()),
+                        Checks::Failing => (Icon::ChecksFailing, style::fail()),
+                        Checks::Pending => (Icon::ChecksPending, style::wait()),
+                    };
+                    icon(glyph, style::icon::I9).text_color(color)
+                });
+                d.cursor_pointer()
+                    .text_color(style::text())
+                    .when(selected, |d| d.bg(style::sel()))
+                    .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.launch_pick(pick.clone(), window, cx);
+                        }),
+                    )
+                    .children(row.icon.map(|i| {
+                        icon(i, style::icon::I12)
+                            .flex_none()
+                            .text_color(style::muted())
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(row.mono, |d| d.ty(style::ty::CODE))
+                            .child(SharedString::from(row.label)),
+                    )
+                    .children(mark)
+                    .when(row.review, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(style::space::S6)
+                                .rounded(style::radius::R4)
+                                .bg(style::alpha(style::accent(), 0.16))
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::accent())
+                                .child("Review"),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .children(row.detail.map(|t| {
+                        div()
+                            .flex_none()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(SharedString::from(t))
+                    }))
+                    .when(row.checked, |d| {
+                        d.child(icon(Icon::Check, style::icon::I12).text_color(style::muted()))
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let (title, placeholder) = match picker.kind {
+            Kind::Location => (
+                None,
+                "Find a worktree, or type a branch name, #123 or a PR link",
+            ),
+            Kind::Base => (Some("Start from"), "Filter branches"),
+            Kind::Pulls => (Some("Pull requests"), "Filter, or paste a number or link"),
+        };
+        let empty = new.filter.read(cx).text().is_empty();
+        let panel = div()
+            .id("launch-picker")
+            .w(style::r(440.))
+            .flex()
+            .flex_col()
+            .rounded(style::radius::R7)
+            .border_1()
+            .border_color(style::edge())
+            .bg(style::panel2())
+            .shadow(crate::new_worktree::modal_shadow())
+            .overflow_hidden()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
+            .children(title.map(|t| {
+                div()
+                    .px(style::space::S14)
+                    .pt(style::space::S8)
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .child(t)
+            }))
+            .child(
+                div()
+                    .key_context(PICKER)
+                    .on_action(cx.listener(|this, _: &PickerNext, _, cx| this.picker_move(1, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &PickerPrevious, _, cx| this.picker_move(-1, cx)),
+                    )
+                    .on_action(cx.listener(Self::picker_pick))
+                    .on_action(cx.listener(|this, _: &PickerClose, window, cx| {
+                        let pulls = this
+                            .launch
+                            .new
+                            .as_ref()
+                            .and_then(|n| n.picker.as_ref())
+                            .is_some_and(|p| p.kind == Kind::Pulls);
+                        if pulls {
+                            if let Some(new) = &mut this.launch.new {
+                                new.picker = None;
+                            }
+                            this.open_picker(Kind::Location, window, cx);
+                        } else {
+                            this.close_picker(window, cx);
+                        }
+                    }))
+                    .m(style::space::S8)
+                    .h(style::r(30.))
+                    .px(style::space::S8)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .rounded(style::radius::R6)
+                    .border_1()
+                    .border_color(style::accent())
+                    .bg(style::bg())
+                    .child(icon(Icon::Search, style::icon::I12).text_color(style::faint()))
+                    .child(div().flex_1().min_w_0().child(new.filter.clone()))
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(style::r(30.))
+                                .ty(style::ty::LABEL)
+                                .text_color(style::faint())
+                                .child(placeholder),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("launch-list")
+                    .flex()
+                    .flex_col()
+                    .px(style::space::S8)
+                    .pb(style::space::S8)
+                    .max_h(style::r(ROWS * ROW_HEIGHT + 8.))
+                    .overflow_y_scroll()
+                    .track_scroll(&picker.scroll)
+                    .children(list)
+                    .child(chasm_ui::scroll_edges::scroll_edges(&picker.scroll)),
+            );
+        deferred(
+            anchored()
+                .anchor(gpui::Anchor::BottomRight)
+                .offset(gpui::point(
+                    px(0.),
+                    -style::r(8.).to_pixels(chasm_ui::theme::rem(cx)),
+                ))
+                .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
+                .child(panel),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+
+    // ---- send ----
+
+    /// What is wrong with the branch typed.
+    fn problem(&self, cx: &App) -> Option<Problem> {
+        let new = self.launch.new.as_ref()?;
+        if new.pull.is_some() || new.reuse {
+            return None;
+        }
+        let name = new.branch.read(cx).text().trim().to_owned();
+        if name.is_empty() || typed_pull(&name).is_some() {
+            return None;
+        }
+        if invalid_name(&name) {
+            return Some(Problem::Invalid(name));
+        }
+        let facts = self.facts.as_ref()?;
+        if let Some(w) = facts
+            .worktrees
+            .iter()
+            .find(|w| !w.main && w.branch.as_deref() == Some(name.as_str()))
+        {
+            return Some(Problem::HasWorktree(name, w.at.clone()));
+        }
+        match &new.branches.answer {
+            Some(Ok(all)) if all.contains(&name) => Some(Problem::BranchOnly(name)),
+            _ => None,
+        }
+    }
+
     /// Creates the worktree with the draft as its agent's first prompt.
     /// Whether it did: not while one is being made, nor on a name chasmd
     /// would refuse.
@@ -141,13 +954,20 @@ impl ChatView {
         let (Some(project), harness) = (facts.project.clone(), facts.harness) else {
             return true;
         };
-        let name = new.branch.read(cx).text().trim().to_owned();
+        let typed = new.branch.read(cx).text().trim().to_owned();
+        let pull = new
+            .pull
+            .as_ref()
+            .map(|c| c.arg.clone())
+            .or_else(|| typed_pull(&typed).map(|c| c.arg));
+        let name = if pull.is_some() { String::new() } else { typed };
         let base = new.base.read(cx).text().trim().to_owned();
         let prompt = self.draft_text(cx).trim().to_owned();
+        // The problem under the head says what, when there is one.
         let error = if prompt.is_empty() {
             Some("Write a prompt to start with.")
-        } else if name.chars().any(char::is_whitespace) {
-            Some("A branch name has no spaces.")
+        } else if self.problem(cx).is_some() {
+            Some("")
         } else if base.chars().any(char::is_whitespace) {
             Some("A base branch has no spaces.")
         } else if !self.hub.read(cx).state().can_act() {
@@ -157,7 +977,7 @@ impl ChatView {
         };
         if let Some(error) = error {
             if let Some(new) = &mut self.launch.new {
-                new.error = Some(error.into());
+                new.error = (!error.is_empty()).then(|| error.to_owned());
             }
             cx.notify();
             return true;
@@ -165,8 +985,8 @@ impl ChatView {
         let action = Action::CreateWorktree {
             project,
             name,
-            base: (!base.is_empty()).then_some(base),
-            pr: None,
+            base: (pull.is_none() && !base.is_empty()).then_some(base),
+            pr: pull,
             prompt: Some(prompt),
             agent: true,
             harness,
@@ -231,10 +1051,22 @@ impl ChatView {
                     }),
                 ..
             } => self.launched(*session, cx),
-            // A worktree had the branch already, and no agent started.
-            ActResult::Done { .. } => {
-                failed(self, "That branch has a worktree already.".into(), cx)
+            // A worktree had the pull request's branch already.
+            ActResult::Done {
+                created: Some(Created::Worktree { path, .. }),
+                ..
+            } => {
+                let at = self.project_id().map(|project| WorktreeRef {
+                    project,
+                    path: path.clone(),
+                });
+                self.launch.new = None;
+                if let Some(at) = at {
+                    cx.emit(WorktreeChosen(at));
+                }
+                cx.notify();
             }
+            ActResult::Done { .. } => failed(self, "Nothing was started.".into(), cx),
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(failure),
             } => failed(self, failure.message.clone(), cx),
@@ -277,129 +1109,180 @@ impl ChatView {
     }
 
     /// The composer head's place for a new worktree: the project, the
-    /// branch and what it starts from, or the step the create is at.
+    /// branch and what it starts from, a pull request, or the step the
+    /// create is at.
     pub(super) fn new_worktree_location(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let new = self.launch.new.as_ref()?;
         let facts = self.facts.as_ref()?;
         let project = facts.project_name.clone().unwrap_or_default();
         let can_act = self.hub.read(cx).state().can_act();
+        let busy = new.op.is_some();
         let prefix = div()
+            .id("launch-location")
             .flex_none()
+            .h(style::r(22.))
+            .px(style::space::S6)
             .flex()
             .items_center()
             .gap(style::space::S6)
+            .rounded(style::radius::R5)
             .text_color(style::text())
+            .when(!busy, |d| {
+                d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
+                    cx.listener(|this, _, window, cx| this.open_picker(Kind::Location, window, cx)),
+                )
+            })
             .child(
-                icon(Icon::Plus, style::icon::I12)
-                    .flex_none()
-                    .text_color(style::accent()),
+                icon(
+                    if new.pull.is_some() {
+                        Icon::Pr
+                    } else {
+                        Icon::Plus
+                    },
+                    style::icon::I12,
+                )
+                .flex_none()
+                .text_color(style::accent()),
             )
             .child(project)
             .child(div().text_color(style::faint()).child("›"));
-        let body = if let Some(op) = new.op {
-            let step = self.launch_op(op, cx).map_or_else(
-                || "Creating the worktree…".to_owned(),
-                |row| match row.steps.get(row.step as usize) {
-                    Some(label) => {
-                        format!("{label} · step {} of {}", row.step + 1, row.steps.len())
-                    }
-                    None => "Starting the agent…".to_owned(),
-                },
-            );
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(style::muted())
-                .child(SharedString::from(step))
-                .into_any_element()
-        } else {
-            let field = |editor: &Entity<Editor>, width: f32, placeholder: SharedString| {
-                let empty = editor.read(cx).text().is_empty();
+        let body =
+            if let Some(op) = new.op {
+                let step = self.launch_op(op, cx).map_or_else(
+                    || "Creating the worktree…".to_owned(),
+                    |row| match row.steps.get(row.step as usize) {
+                        Some(label) => {
+                            format!("{label} · step {} of {}", row.step + 1, row.steps.len())
+                        }
+                        None => "Starting the agent…".to_owned(),
+                    },
+                );
                 div()
-                    .relative()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(style::muted())
+                    .child(SharedString::from(step))
+                    .into_any_element()
+            } else if let Some(chosen) = &new.pull {
+                div()
                     .flex_1()
-                    .min_w(style::r(48.))
-                    .max_w(style::r(width))
-                    .h(style::r(24.))
-                    .px(style::space::S8)
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .rounded(style::radius::R6)
-                    .border_1()
-                    .border_color(style::border())
-                    .bg(style::bg())
-                    .hover(|s| s.border_color(style::edge()))
-                    .child(div().flex_1().min_w_0().child(editor.clone()))
-                    .when(empty, |d| {
-                        d.child(
+                    .gap(style::space::S8)
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(style::accent())
+                            .child(SharedString::from(chosen.label.clone())),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(style::text())
+                            .child(SharedString::from(chosen.title.clone())),
+                    )
+                    .child(div().flex_1())
+                    .child(text_button("launch-change-pull", "Change", can_act).when(
+                        can_act,
+                        |b| {
+                            b.on_click(cx.listener(|this, _, window, cx| {
+                                this.open_picker(Kind::Pulls, window, cx)
+                            }))
+                        },
+                    ))
+                    .into_any_element()
+            } else {
+                let typed = typed_pull(new.branch.read(cx).text());
+                let field =
+                    |editor: &Entity<Editor>, width: f32, placeholder: SharedString, bad| {
+                        let empty = editor.read(cx).text().is_empty();
+                        let handle = editor.read(cx).focus_handle(cx);
+                        div()
+                            .id(placeholder.clone())
+                            .relative()
+                            .cursor_text()
+                            .on_click(move |_, window, cx| window.focus(&handle, cx))
+                            .flex_1()
+                            .min_w(style::r(48.))
+                            .max_w(style::r(width))
+                            .h(style::r(24.))
+                            .px(style::space::S8)
+                            .flex()
+                            .items_center()
+                            .rounded(style::radius::R6)
+                            .border_1()
+                            .border_color(if bad { style::wait() } else { style::border() })
+                            .bg(style::bg())
+                            .hover(|s| s.border_color(style::edge()))
+                            .child(div().flex_1().min_w_0().child(editor.clone()))
+                            .when(empty, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left(style::space::S8)
+                                        .ty(style::ty::CODE)
+                                        .text_color(style::faint())
+                                        .child(placeholder),
+                                )
+                            })
+                    };
+                let default = self.default_branch().unwrap_or_else(|| "main".into());
+                let bad = self.problem(cx).is_some();
+                let row = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S6)
+                    .key_context(CONTEXT)
+                    .on_action(cx.listener(Self::launch_done))
+                    .child(field(&new.branch, 200., "named on send".into(), bad));
+                if let Some(chosen) = typed {
+                    row.child(div().flex_none().text_color(style::faint()).child(
+                        SharedString::from(format!("starts on pull request {}", chosen.label)),
+                    ))
+                } else if new.reuse {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .text_color(style::faint())
+                            .child("existing branch, checked out as it is"),
+                    )
+                } else {
+                    row.child(div().flex_none().text_color(style::faint()).child("from"))
+                        .child(field(&new.base, 96., default.into(), false))
+                        .child(
                             div()
-                                .absolute()
-                                .left(style::space::S8)
-                                .ty(style::ty::CODE)
-                                .text_color(style::faint())
-                                .child(placeholder),
+                                .id("launch-base-chevron")
+                                .flex_none()
+                                .size(style::r(20.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(style::radius::R5)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(style::hover()))
+                                .child(
+                                    icon(Icon::ChevronDown, style::icon::I10)
+                                        .text_color(style::muted()),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_picker(Kind::Base, window, cx)
+                                })),
                         )
-                    })
-            };
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(style::space::S6)
-                .key_context(CONTEXT)
-                .on_action(cx.listener(Self::launch_done))
-                .child(field(&new.branch, 200., "named on send".into()))
-                .child(div().flex_none().text_color(style::faint()).child("from"))
-                .child(field(
-                    &new.base,
-                    88.,
-                    facts
-                        .branches
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| "main".into())
-                        .into(),
-                ))
-                .child(
-                    div()
-                        .id("launch-base-chevron")
-                        .relative()
-                        .flex_none()
-                        .size(style::r(20.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(style::radius::R5)
-                        .text_color(style::muted())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(style::hover()))
-                        .child(icon(Icon::ChevronDown, style::icon::I10).text_color(style::muted()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(new) = &mut this.launch.new {
-                                new.menu = !new.menu;
-                            }
-                            cx.notify();
-                        }))
-                        .when(new.menu, |d| {
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .right_0()
-                                    .children(self.base_menu(new, cx)),
-                            )
-                        }),
-                )
-                .child(
-                    text_button("launch-pull", "From PR…", can_act).when(can_act, |b| {
-                        b.on_click(cx.listener(|_, _, _, cx| cx.emit(PullRequestsRequested)))
-                    }),
-                )
+                }
                 .into_any_element()
-        };
+            };
+        let menu = new
+            .picker
+            .as_ref()
+            .map(|picker| self.picker_panel(new, picker, cx));
         Some(
             div()
+                .relative()
                 .flex_1()
                 .min_w(style::r(400.))
                 .flex()
@@ -408,108 +1291,59 @@ impl ChatView {
                 .gap(style::space::S6)
                 .child(prefix)
                 .child(body)
+                .children(menu.map(|m| div().absolute().top_0().right_0().child(m)))
                 .into_any_element(),
         )
     }
 
-    /// The branches a new worktree can start from, as a menu under the
-    /// base field.
-    fn base_menu(&self, new: &NewWorktree, cx: &Context<Self>) -> Option<AnyElement> {
-        let facts = self.facts.as_ref()?;
-        let now = new.base.read(cx).text().trim().to_owned();
-        let items: Vec<MenuItem<String>> = std::iter::once(MenuItem {
-            label: "Start from".into(),
-            checked: false,
-            enabled: false,
-            action: None,
-            detail: None,
-            heading: true,
-            icon: None,
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-        })
-        .chain(facts.branches.iter().map(|b| MenuItem {
-            label: b.clone().into(),
-            checked: *b == now || (now.is_empty() && Some(b) == facts.branches.first()),
-            enabled: true,
-            action: Some(b.clone()),
-            detail: None,
-            heading: false,
-            icon: None,
-            icon_color: None,
-            subtitle: None,
-            danger: false,
-        }))
-        .collect();
-        let (this, dismiss, owner) = (
-            cx.entity().downgrade(),
-            cx.entity().downgrade(),
-            cx.entity_id(),
-        );
-        Some(
-            deferred(
-                anchored()
-                    .anchor(gpui::Anchor::BottomRight)
-                    .offset(gpui::point(
-                        px(0.),
-                        -style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
-                    ))
-                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(
-                        div().id("launch-base-menu").child(
-                            menu_panel(
-                                &chasm_ui::theme::Palette::dark(),
-                                &items,
-                                move |branch: String, _, cx| {
-                                    this.update(cx, |this, cx| this.pick_base(&branch, cx)).ok();
-                                },
-                                move |_, cx| {
-                                    dismiss
-                                        .update(cx, |this, cx| {
-                                            if let Some(new) = &mut this.launch.new {
-                                                new.menu = false;
-                                            }
-                                            cx.notify();
-                                        })
-                                        .ok();
-                                },
-                            )
-                            .owner((owner, "launch-base-menu"))
-                            .described(96.),
-                        ),
-                    ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
-    }
-
-    fn pick_base(&mut self, branch: &str, cx: &mut Context<Self>) {
-        let Some(new) = &mut self.launch.new else {
-            return;
+    /// Why the new worktree can't start, under the composer's head, and
+    /// what to do about it.
+    pub(super) fn new_worktree_error(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let new = self.launch.new.as_ref()?;
+        let link = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .cursor_pointer()
+                .text_color(style::accent())
+                .hover(|s| s.underline())
+                .child(label)
         };
-        new.menu = false;
-        let base = new.base.clone();
-        // The default branch is what an empty field means.
-        let main = self
-            .facts
-            .as_ref()
-            .and_then(|f| f.branches.first().cloned());
-        let text = if main.as_deref() == Some(branch) {
-            ""
-        } else {
-            branch
+        let (why, fixes): (SharedString, Vec<AnyElement>) = match self.problem(cx) {
+            Some(Problem::Invalid(name)) => (
+                format!("{name} isn't a valid branch name.").into(),
+                Vec::new(),
+            ),
+            Some(Problem::HasWorktree(name, at)) => (
+                format!("{name} already has a worktree.").into(),
+                vec![
+                    link("launch-open", "Open it")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.launch_pick(Pick::Worktree(at.clone()), window, cx)
+                        }))
+                        .into_any_element(),
+                ],
+            ),
+            Some(Problem::BranchOnly(name)) => (
+                format!("{name} exists as a branch with no worktree.").into(),
+                vec![
+                    link("launch-reuse", "Use that branch")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(new) = &mut this.launch.new {
+                                new.reuse = true;
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ],
+            ),
+            None => (new.error.clone()?.into(), Vec::new()),
         };
-        base.update(cx, |e, cx| e.set_text(text, cx));
-        cx.notify();
-    }
-
-    /// Why the new worktree can't start, under the composer's head.
-    pub(super) fn new_worktree_error(&self) -> Option<AnyElement> {
-        let why = self.launch.new.as_ref()?.error.clone()?;
         Some(
             div()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
                 .px(style::space::S14)
                 .py(style::space::S6)
                 .border_b_1()
@@ -517,8 +1351,35 @@ impl ChatView {
                 .ty(style::ty::CAPTION)
                 .text_color(style::text2())
                 .bg(style::mix(style::wait(), 0.07, style::panel()))
-                .child(SharedString::from(why))
+                .child(div().flex_1().min_w_0().child(why))
+                .children(fixes)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pull_request_is_a_number_or_a_url() {
+        assert_eq!(typed_pull("#123").map(|c| c.label), Some("#123".into()));
+        assert_eq!(
+            typed_pull("https://github.com/o/r/pull/45/").map(|c| c.label),
+            Some("#45".into())
+        );
+        assert!(typed_pull("123").is_none());
+        assert!(typed_pull("feature/x").is_none());
+    }
+
+    #[test]
+    fn git_refuses_these_names() {
+        for bad in ["a b", "a..b", "-a", "a/", "a.lock", "a~1", "a//b", "a@{1}"] {
+            assert!(invalid_name(bad), "{bad}");
+        }
+        for good in ["fix/utf8-paths", "a.b", "v1"] {
+            assert!(!invalid_name(good), "{good}");
+        }
     }
 }

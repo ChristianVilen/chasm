@@ -949,7 +949,7 @@ fn well<E: Styled>(el: E) -> E {
 }
 
 /// The dark ring and long drop shadow under a modal sheet or picker.
-pub fn modal_shadow() -> Vec<gpui::BoxShadow> {
+pub(crate) fn modal_shadow() -> Vec<gpui::BoxShadow> {
     vec![
         chasm_ui::shadow(gpui::black().opacity(0.55), 0., 0., 1.),
         chasm_ui::shadow(gpui::black().opacity(0.6), 28., 70., 0.),

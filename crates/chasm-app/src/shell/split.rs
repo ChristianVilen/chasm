@@ -258,13 +258,9 @@ impl Shell {
             },
         )
         .detach();
-        cx.subscribe_in(
-            &chat,
-            window,
-            |this, _, _: &chat::PullRequestsRequested, window, cx| {
-                this.start_worktree(true, window, cx);
-            },
-        )
+        cx.subscribe(&chat, |this, _, chosen: &chat::WorktreeChosen, cx| {
+            this.place_agent(chosen.0.clone(), cx);
+        })
         .detach();
         cx.subscribe(&chat, |this, _, started: &chat::WorktreeStarted, cx| {
             this.show(Selection::Agent(started.0), cx);
