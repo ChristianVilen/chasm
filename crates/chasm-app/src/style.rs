@@ -96,6 +96,35 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     s.zoomed(zoom)
 }
 
+/// Markdown in a thought: [`chat_markup`] at the label role's size in
+/// the muted tone, with tight gaps. Bold, which Codex's summaries are
+/// made of, and headings keep the full text colour, so a thought's
+/// titles stand out of its prose.
+pub fn thought_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
+    let label = ty::LABEL;
+    let mut s = chat_markup(syntax, 1.);
+    s.text_size = design_px(label.size);
+    s.line_height = label.line.0 / label.size.0;
+    s.text_features = label.features();
+    s.text_color = muted().into();
+    s.strong_color = Some(text().into());
+    s.heading_color = Some(text().into());
+    s.marker_color = Some(faint().into());
+    s.block_gap = design_px(space::S8);
+    s.text_gap = design_px(space::S6);
+    s.heading_gap = design_px(space::S8);
+    s.code_header = None;
+    s.code_copy = None;
+    s.code_inset = Some((
+        design_px(space::S6),
+        design_px(space::S10),
+        design_px(space::S6),
+    ));
+    s.code_text_size = design_px(ty::CAPTION.size);
+    s.code_line_height = ty::CAPTION.line.0 / ty::CAPTION.size.0;
+    s.zoomed(zoom)
+}
+
 /// Markdown in a prompt's bubble: [`chat_markup`] on the bubble's fill,
 /// with code set off from it, tighter gaps, and no language strip over
 /// code, as the text was typed rather than written as a document.

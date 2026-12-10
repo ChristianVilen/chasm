@@ -52,8 +52,15 @@ impl ChatView {
             markup.file_links = links.clone();
             Rc::new(markup)
         };
+        let thought = |streaming_tail: bool| {
+            let mut markup = style::thought_markup(!streaming_tail, self.zoom);
+            markup.file_links = links.clone();
+            Rc::new(markup)
+        };
         self.markup = styled(false);
         self.markup_plain = styled(true);
+        self.markup_thought = thought(false);
+        self.markup_thought_plain = thought(true);
         self.markup_prompt = Rc::new(style::prompt_markup(self.zoom));
         true
     }

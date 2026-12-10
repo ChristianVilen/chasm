@@ -207,6 +207,9 @@ pub struct ChatView {
     markup_plain: Rc<MarkupStyle>,
     /// For prompts' bubbles.
     markup_prompt: Rc<MarkupStyle>,
+    /// For thoughts, and for their block still streaming.
+    markup_thought: Rc<MarkupStyle>,
+    markup_thought_plain: Rc<MarkupStyle>,
     /// The worktree and the listing of its files (by address) the markup
     /// styles link cited files by.
     links_for: Option<(String, String, usize)>,
@@ -481,6 +484,8 @@ impl ChatView {
             reveals: reveal::Reveals::default(),
             frame_at: Instant::now(),
             markup_prompt: Rc::new(style::prompt_markup(zoom)),
+            markup_thought: Rc::new(style::thought_markup(true, zoom)),
+            markup_thought_plain: Rc::new(style::thought_markup(false, zoom)),
             links_for: None,
             zoom,
             mono: style::code_mono(),

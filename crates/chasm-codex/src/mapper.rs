@@ -137,6 +137,8 @@ struct Text {
     native: String,
     open: bool,
     reasoning: bool,
+    /// Reasoning that has a summary: its raw content then isn't shown.
+    summarized: bool,
     text: String,
     at_ms: i64,
     turn: Option<TurnId>,
@@ -556,7 +558,25 @@ impl CodexMapper {
             "item/started" => self.item_started(&params["item"], at, out),
             "item/completed" => self.item_completed(&params["item"], at, out),
             "item/agentMessage/delta" => self.delta(params, false, at, out),
-            "item/reasoning/summaryTextDelta" => self.delta(params, true, at, out),
+            "item/reasoning/summaryTextDelta" => {
+                self.delta(params, true, at, out);
+                let native = params["itemId"].as_str().unwrap_or_default();
+                if let Some(ix) = self.text_ix(native) {
+                    self.texts[ix].summarized = true;
+                }
+            }
+            // A model that reasons in the open, with no summary, streams
+            // its reasoning here. It reads as the summary does, and where
+            // there is a summary it is the one shown.
+            "item/reasoning/textDelta" => {
+                let native = params["itemId"].as_str().unwrap_or_default();
+                if !self
+                    .text_ix(native)
+                    .is_some_and(|ix| self.texts[ix].summarized)
+                {
+                    self.delta(params, true, at, out);
+                }
+            }
             "item/reasoning/summaryPartAdded" => {
                 // A new paragraph of the summary.
                 let native = params["itemId"].as_str().unwrap_or_default();
@@ -665,7 +685,6 @@ impl CodexMapper {
             | "turn/plan/updated"
             | "turn/moderationMetadata"
             | "item/plan/delta"
-            | "item/reasoning/textDelta"
             | "item/fileChange/patchUpdated"
             | "item/commandExecution/terminalInteraction"
             | "item/mcpToolCall/progress"
@@ -807,6 +826,7 @@ impl CodexMapper {
             native: native.to_owned(),
             open: false,
             reasoning,
+            summarized: false,
             text: String::new(),
             at_ms: at.ms,
             turn: self.turn,
@@ -2566,6 +2586,38 @@ mod tests {
             })
             .collect();
         assert_eq!(replies, [("Hi.".to_owned(), Some("U".to_owned()))]);
+    }
+
+    #[test]
+    fn open_reasoning_streams_unless_it_has_a_summary() {
+        let delta = |method: &str, id: &str, text: &str| {
+            (
+                false,
+                json!({"method": method, "params": {"threadId": "T", "turnId": "U",
+                    "itemId": id, "delta": text}}),
+            )
+        };
+        let mut steps = opened().to_vec();
+        steps.extend([
+            turn_start("a"),
+            (false, json!({"id": "a", "result": {"turn": {"id": "U"}}})),
+            delta("item/reasoning/textDelta", "open", "weighing "),
+            delta("item/reasoning/textDelta", "open", "options"),
+            delta("item/reasoning/summaryTextDelta", "both", "**Title**"),
+            delta("item/reasoning/textDelta", "both", "raw words"),
+        ]);
+        let text: Vec<_> = feed(&steps)
+            .into_iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::ItemDelta {
+                    id,
+                    delta: Delta::Text { text },
+                } => Some((id, text)),
+                _ => None,
+            })
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(text, ["weighing ", "options", "**Title**"]);
     }
 
     #[test]

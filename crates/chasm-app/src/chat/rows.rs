@@ -15,6 +15,7 @@ use gpui::{
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use super::ChatView;
 use super::diff::Edit;
@@ -24,7 +25,7 @@ use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
-use chasm_markup_view::SelectBody;
+use chasm_markup_view::{MarkupStyle, SelectBody};
 use chasm_ui::inline_text::{Fade, InlineText, Segment};
 use chasm_ui::selectable::Select;
 
@@ -419,9 +420,11 @@ impl ChatView {
         )
     }
 
-    /// Thoughts in a row as one, folded unless opened.
+    /// Thoughts in a row as one, folded unless opened. Open, they read as
+    /// Markdown in a well of their own, which follows the thought while
+    /// it streams and a long one scrolls in.
     fn thoughts(
-        &self,
+        &mut self,
         key: &RowKey,
         thoughts: &[&TimelineRow],
         ix: usize,
@@ -429,15 +432,20 @@ impl ChatView {
     ) -> AnyElement {
         let open = self.model.is_open(key);
         let streaming = (thoughts.last()).is_some_and(|t| t.item.status == ItemStatus::Streaming);
-        let text = (thoughts.iter())
+        let shown: Vec<(&chasm_model::ItemId, &str)> = (thoughts.iter())
             .filter_map(|t| match &t.item.body {
-                ItemBody::Reasoning { text } => Some(text.trim()),
+                ItemBody::Reasoning { text } => Some((&t.item.id, text.trim())),
                 _ => None,
             })
-            .filter(|t| !t.is_empty())
+            .filter(|(_, t)| !t.is_empty())
+            .collect();
+        // The first thought's item keys the Markdown the thoughts join in.
+        let id = shown.first().map(|(id, _)| (*id).clone());
+        let text = shown
+            .iter()
+            .map(|(_, t)| *t)
             .collect::<Vec<_>>()
             .join("\n\n");
-        let text = text.as_str();
         // A thought still being had shows a shimmering label by its
         // icon in place of the chevron; a click folds it once it has
         // text to show.
@@ -448,20 +456,26 @@ impl ChatView {
             fold_row(ui::chevron(open, style::icon::I12)).child(div().child("Thought"))
         };
         let mut col = div().flex().flex_col();
-        col = if text.is_empty() {
-            col.child(header)
-        } else {
-            col.child(foldable(header, cx.listener(toggle(key))))
+        col = match id {
+            Some(_) => col.child(foldable(header, cx.listener(toggle(key)))),
+            None => col.child(header),
         };
-        if open && !text.is_empty() {
-            col = col.child(
-                div()
-                    .pl(style::r(22.))
-                    .pt(style::r(2.))
-                    .ty(style::ty::LABEL)
-                    .text_color(style::faint())
-                    .child(plain(text.to_owned()).selectable(Some(self.select_at(ix, 0)))),
+        if let (true, Some(id)) = (open, id) {
+            // Where the well is already scrolled to the end it stays
+            // there as the thought grows; scrolled up, it stays put.
+            if streaming
+                && let Some(handle) = self.wells.get(&(key.clone(), Well::Thought))
+                && handle.offset().y <= -handle.max_offset().y + px(2.)
+            {
+                handle.scroll_to_bottom();
+            }
+            let styles = (
+                self.markup_thought.clone(),
+                self.markup_thought_plain.clone(),
             );
+            let body = self.markdown_body(&id, streaming, &text, ix, styles);
+            let well = div().pl(style::r(22.)).pt(style::r(2.)).child(body);
+            col = col.child(self.capped(key, Well::Thought, well, streaming, cx));
         }
         col.into_any_element()
     }
@@ -1673,12 +1687,28 @@ impl ChatView {
 
     fn markdown(&mut self, item: &Item, text: &str, ix: usize) -> AnyElement {
         let streaming = item.status == ItemStatus::Streaming;
-        let parsed = self.markdown.get(&item.id, text, streaming);
+        let styles = (self.markup.clone(), self.markup_plain.clone());
+        let body = self.markdown_body(&item.id, streaming, text, ix, styles);
+        text_end(body, item.status, true).into_any_element()
+    }
+
+    /// `text` as Markdown under cache key `id`, styled `(settled, tail)`:
+    /// the settled blocks, then, while `streaming`, the last chunk as the
+    /// tail, which is still being written.
+    fn markdown_body(
+        &mut self,
+        id: &chasm_model::ItemId,
+        streaming: bool,
+        text: &str,
+        ix: usize,
+        (settled, plain): (Rc<MarkupStyle>, Rc<MarkupStyle>),
+    ) -> Div {
+        let parsed = self.markdown.get(id, text, streaming);
         let mut body = div().flex().flex_col().w_full();
         if !parsed.settled.blocks.is_empty() {
             body = body.child(chasm_markup_view::render(
                 &parsed.settled,
-                &self.markup,
+                &settled,
                 ElementId::Name("md".into()),
                 Some(self.select_body(ix, 0)),
             ));
@@ -1686,21 +1716,19 @@ impl ChatView {
         if let Some(tail) = &parsed.tail {
             // The gap the whole document would have between these blocks.
             let gap = match tail.blocks.first() {
-                Some(next) => self.markup.gap_before(
-                    next,
-                    parsed.settled.blocks.last(),
-                    self.markup.block_gap,
-                ),
+                Some(next) => {
+                    settled.gap_before(next, parsed.settled.blocks.last(), settled.block_gap)
+                }
                 None => px(0.),
             };
             body = body.child(div().pt(gap).child(chasm_markup_view::render(
                 tail,
-                &self.markup_plain,
+                &plain,
                 ElementId::Name("md-tail".into()),
                 Some(self.select_body(ix, 1)),
             )));
         }
-        text_end(body, item.status, true).into_any_element()
+        body
     }
 
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
@@ -3740,6 +3768,8 @@ pub(super) enum Well {
     Detail,
     /// A subagent's report.
     Report,
+    /// The thoughts of a row.
+    Thought,
 }
 
 /// "Read 2 files, searched once and ran 3 commands", for a session of
