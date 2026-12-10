@@ -18,6 +18,7 @@ mod anchoring;
 pub mod aside;
 pub mod attachments;
 mod blank;
+mod commands;
 pub(crate) mod completion;
 pub mod composer;
 pub(crate) mod diff;
@@ -79,6 +80,7 @@ pub(crate) use markdown::PromptDocs;
 use model::{ChatModel, Row, RowKey, Tail, diff};
 
 pub use activation::Mode;
+pub use commands::ComposerMenu;
 pub(crate) use rows::{
     Bubble, calls_sentence, ellipsis, fold_header, folded_prompt, prompt_bubble,
     selectable_tool_summary, tool_name,

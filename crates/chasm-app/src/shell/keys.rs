@@ -119,7 +119,17 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::TextSmaller
         | Cmd::TextReset
         | Cmd::ShowKeys
-        | Cmd::NextAttention => OverHistory::Runs,
+        | Cmd::NextAttention
+        | Cmd::SettleSession
+        | Cmd::RestoreSession
+        | Cmd::SnoozeSession
+        | Cmd::WakeSession
+        | Cmd::ToggleRead
+        | Cmd::StopAgent
+        | Cmd::ShowHistory
+        | Cmd::RevealInFinder
+        | Cmd::RecentlyRemoved
+        | Cmd::CloseProject => OverHistory::Runs,
         _ => OverHistory::Waits,
     }
 }
@@ -225,6 +235,24 @@ impl Shell {
             }
             Cmd::NewAgentTab => self.new_agent(cx),
             Cmd::NewWorktree => self.new_worktree(window, cx),
+            Cmd::SettleSession
+            | Cmd::RestoreSession
+            | Cmd::SnoozeSession
+            | Cmd::WakeSession
+            | Cmd::ToggleRead
+            | Cmd::StopAgent
+            | Cmd::StopTurn
+            | Cmd::ForkSession
+            | Cmd::EditLastPrompt
+            | Cmd::HandOver
+            | Cmd::ChooseModel
+            | Cmd::ChooseMode
+            | Cmd::ChooseEffort
+            | Cmd::FocusComposer
+            | Cmd::ShowHistory
+            | Cmd::RevealInFinder
+            | Cmd::RecentlyRemoved
+            | Cmd::CloseProject => self.run_session_cmd(cmd, window, cx),
             Cmd::RenameSession => {
                 if let Some(Selection::Agent(session)) = self.selected() {
                     self.start_session_rename(session, cx);

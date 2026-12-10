@@ -24,6 +24,7 @@ mod profiles;
 mod rebase;
 mod rename;
 mod replay;
+mod session_commands;
 mod sidebar_view;
 mod split;
 

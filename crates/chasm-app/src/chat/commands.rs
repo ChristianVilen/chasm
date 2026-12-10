@@ -1,0 +1,144 @@
+//! What the window's session commands ask of the chat that shows the
+//! session: its latest reply to fork from, its latest prompt to edit from,
+//! stopping its turn, focusing its composer and opening the composer's
+//! menus. Each says why it can't, in a sentence a palette row shows.
+
+use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
+use gpui::{App, Context, Focusable as _, Window};
+
+use super::composer::Turn;
+use super::settings::Setting;
+use super::{ChatView, Mode, model};
+
+/// A menu of the composer's foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComposerMenu {
+    Model,
+    Mode,
+    Effort,
+}
+
+const NOT_ACTIVE: &str = "The session's chat isn't the one taking input.";
+
+impl ChatView {
+    /// Why the chat can't act for a command; `None` if it can. The
+    /// selected chat can, though an overlay such as the palette has input
+    /// while it is asked: the host makes it active before running one.
+    fn inactive(&self, cx: &App) -> Option<&'static str> {
+        if self.mode == Mode::ReadOnly {
+            return Some(NOT_ACTIVE);
+        }
+        (!self.hub.read(cx).state().can_act()).then_some("chasmd isn't connected.")
+    }
+
+    /// The latest reply of the main conversation that a fork can start
+    /// from, as its "Fork from here" offers.
+    pub fn fork_point(&self, cx: &App) -> Result<ItemId, &'static str> {
+        if let Some(why) = self.inactive(cx) {
+            return Err(why);
+        }
+        if self.forking.is_some() {
+            return Err("A fork of this session is on its way.");
+        }
+        let view = self.view(self.hub.read(cx), &ScopeId::Main {});
+        (view.into_iter().flat_map(|v| v.rows.values().rev()))
+            .find(|r| {
+                matches!(
+                    &r.item.body,
+                    ItemBody::AssistantText {
+                        resume_at: Some(_),
+                        ..
+                    }
+                ) && !model::is_blank(r)
+            })
+            .map(|r| r.item.id.clone())
+            .ok_or("No reply of this session can be forked from.")
+    }
+
+    /// The latest prompt of the main conversation that the session can be
+    /// rewound to before, as its "Edit from here" offers.
+    pub fn rewind_point(&self, cx: &App) -> Result<ItemId, &'static str> {
+        if let Some(why) = self.inactive(cx) {
+            return Err(why);
+        }
+        if matches!(
+            self.status,
+            Some(model::Status::Working { .. } | model::Status::Waiting)
+        ) {
+            return Err("Available when the agent is idle.");
+        }
+        let view = self.view(self.hub.read(cx), &ScopeId::Main {});
+        (view.into_iter().flat_map(|v| v.rows.values().rev()))
+            .find(|r| {
+                matches!(
+                    &r.item.body,
+                    ItemBody::UserMessage {
+                        action: Some(_),
+                        ..
+                    }
+                )
+            })
+            .filter(|r| r.item.status == ItemStatus::Complete)
+            .map(|r| r.item.id.clone())
+            .ok_or("No prompt of this session can be edited from.")
+    }
+
+    /// Why the turn can't be stopped, as the composer's Stop does it.
+    pub fn stop_blocked(&self, cx: &App) -> Option<&'static str> {
+        self.inactive(cx).or_else(|| {
+            Turn::of(self.live_snapshot(cx).as_deref())
+                .running
+                .is_none()
+                .then_some("No turn is running.")
+        })
+    }
+
+    /// Stops the running turn, as the composer's Stop does.
+    pub fn stop_turn(&mut self, cx: &mut Context<Self>) {
+        self.interrupt(cx);
+    }
+
+    /// Gives the composer focus.
+    pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    /// Why `menu` can't open now.
+    pub fn menu_blocked(&self, menu: ComposerMenu, cx: &App) -> Option<&'static str> {
+        if let Some(why) = self.inactive(cx) {
+            return Some(why);
+        }
+        let open = match menu {
+            ComposerMenu::Model => self.model_view(cx).is_some_and(|(_, choosable)| choosable),
+            ComposerMenu::Mode => {
+                self.mode_state(cx).is_some()
+                    && self
+                        .facts
+                        .as_ref()
+                        .is_some_and(|f| !f.harness.modes().is_empty())
+            }
+            ComposerMenu::Effort => {
+                self.effort_text(cx).is_some() && self.efforts(cx).is_some_and(|e| !e.is_empty())
+            }
+        };
+        (!open).then_some(match menu {
+            ComposerMenu::Model => "The session's models aren't known yet.",
+            ComposerMenu::Mode => "The session's agent has no modes to choose.",
+            ComposerMenu::Effort => "The session's model has no efforts to choose.",
+        })
+    }
+
+    /// Opens `menu` under its pill, closing the others, and gives the
+    /// window's focus to the composer so the menu takes the keys from it.
+    pub fn open_menu(&mut self, menu: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_composer(window, cx);
+        self.model_menu = menu == ComposerMenu::Model;
+        self.setting_menu = match menu {
+            ComposerMenu::Model => None,
+            ComposerMenu::Mode => Some(Setting::Mode),
+            ComposerMenu::Effort => Some(Setting::Effort),
+        };
+        cx.notify();
+    }
+}

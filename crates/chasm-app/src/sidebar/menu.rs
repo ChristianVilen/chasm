@@ -124,7 +124,7 @@ pub struct MenuCtx {
 
 impl MenuCtx {
     /// Why nothing can be done to the session now.
-    fn unavailable(self) -> Option<&'static str> {
+    pub fn unavailable(self) -> Option<&'static str> {
         if !self.can_act {
             Some("chasmd isn't available")
         } else if self.pending {
@@ -137,9 +137,38 @@ impl MenuCtx {
 
 /// Whether `row` can be settled now, as its menu would offer it.
 pub fn can_settle(row: &AgentRow, cx: MenuCtx) -> bool {
-    cx.unavailable()
-        .or_else(|| settle_blocker(row, cx.sending))
-        .is_none()
+    settle_why(row, cx).is_none()
+}
+
+/// Why `row` can't be settled now, as its menu says.
+pub fn settle_why(row: &AgentRow, cx: MenuCtx) -> Option<&'static str> {
+    cx.unavailable().or_else(|| settle_blocker(row, cx.sending))
+}
+
+/// What marking `row` read or unread does now, as its menu offers it:
+/// read while its finished turn is unread, unread once it is read.
+pub fn read_op(row: &AgentRow) -> Option<FocusOp> {
+    // Not for one set aside: its finish shows when it is back.
+    if row.disposition.is_some() {
+        return None;
+    }
+    let unread = row.effective.as_ref().map(|e| e.rank) == Some(AttentionRank::FinishedUnread);
+    if unread {
+        Some(FocusOp::MarkRead)
+    } else if row.completed && row.effective.is_none() {
+        Some(FocusOp::MarkUnread)
+    } else {
+        None
+    }
+}
+
+/// Why `row`'s running agent process can't be stopped now, as its menu
+/// says.
+pub fn stop_why(row: &AgentRow, cx: MenuCtx, process: &AgentProcess) -> Option<String> {
+    (cx.unavailable().map(str::to_owned))
+        .or_else(|| (cx.sending).then(|| "prompt queued".to_owned()))
+        .or_else(|| crate::resources::stop_blocker(row, None))
+        .or_else(|| process.blocker.clone())
 }
 
 /// A timed snooze the menu offers.
@@ -276,16 +305,13 @@ pub fn session_menu<Tz: TimeZone>(
         Some(_) => disabled(label, detail, Pick::Act(id, op)),
     };
     let mut items = Vec::new();
-    // Not for one set aside: its finish shows when it is back.
-    if row.disposition.is_none() {
-        let unread = row.effective.as_ref().map(|e| e.rank) == Some(AttentionRank::FinishedUnread);
-        if unread {
-            items.push(entry("Mark as read", None, FocusOp::MarkRead));
-            items.push(separator());
-        } else if row.completed && row.effective.is_none() {
-            items.push(entry("Mark as unread", None, FocusOp::MarkUnread));
-            items.push(separator());
-        }
+    match read_op(row) {
+        Some(op @ FocusOp::MarkRead) => items.push(entry("Mark as read", None, op)),
+        Some(op) => items.push(entry("Mark as unread", None, op)),
+        None => {}
+    }
+    if !items.is_empty() {
+        items.push(separator());
     }
     items.push(match unavailable {
         None => item("Rename", None, Some(Pick::Rename(id))),
@@ -331,11 +357,7 @@ pub fn session_menu<Tz: TimeZone>(
                 Some(b) => format!("Stop the agent's process · frees {}", crate::fmt::bytes(b)),
                 None => "Stop the agent's process".to_owned(),
             };
-            let why = (unavailable.map(str::to_owned))
-                .or_else(|| (cx.sending).then(|| "prompt queued".to_owned()))
-                .or_else(|| crate::resources::stop_blocker(row, None))
-                .or_else(|| process.blocker.clone());
-            match why {
+            match stop_why(row, cx, process) {
                 None => item(label, None, Some(stop)),
                 Some(why) => disabled(label, Some(why), stop),
             }
@@ -352,7 +374,7 @@ pub fn session_menu<Tz: TimeZone>(
             Some(why) => disabled("Don't flag its process", Some(why.into()), pick),
         });
     }
-    match unavailable.or_else(|| settle_blocker(row, cx.sending)) {
+    match settle_why(row, cx) {
         None => items.push(item(
             "Settle",
             // It leaves the list, restorable from the settled sessions;

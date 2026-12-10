@@ -55,6 +55,9 @@ impl Shell {
         match cmd {
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
+            Cmd::FocusComposer | Cmd::ShowHistory | Cmd::RevealInFinder => {
+                return self.session_blocked(cmd, cx).map(Into::into);
+            }
             Cmd::OpenPort => {
                 return (self.port_items(cx).is_empty())
                     .then(|| "Nothing listens on a port.".into());
@@ -113,6 +116,21 @@ impl Shell {
                 }
                 _ => why("No session is shown."),
             },
+            Cmd::SettleSession
+            | Cmd::RestoreSession
+            | Cmd::SnoozeSession
+            | Cmd::WakeSession
+            | Cmd::ToggleRead
+            | Cmd::StopAgent
+            | Cmd::StopTurn
+            | Cmd::ForkSession
+            | Cmd::EditLastPrompt
+            | Cmd::HandOver
+            | Cmd::ChooseModel
+            | Cmd::ChooseMode
+            | Cmd::ChooseEffort
+            | Cmd::RecentlyRemoved
+            | Cmd::CloseProject => self.session_blocked(cmd, cx).map(Into::into),
             Cmd::SwitchProject => (self.all_projects(cx).projects.is_empty())
                 .then(|| "The sidebar lists no project.".into()),
             Cmd::LastProject => (self.last_project(cx).is_none())
@@ -353,6 +371,13 @@ impl Shell {
                     .base
                     .clone()
             }),
+            unread: (self.selected())
+                .and_then(|s| match s {
+                    crate::workspace::Selection::Agent(id) => self.model.agent(id),
+                    _ => None,
+                })
+                .and_then(crate::sidebar::menu::read_op)
+                == Some(crate::actions::focus::FocusOp::MarkRead),
         };
         let popups: Vec<String> = self.interaction.popups.keys().cloned().collect();
         let mut items = palette::items(&self.keymap, &popups, &state, |run| match run {

@@ -171,6 +171,51 @@ pub enum Cmd {
     TextReset,
     /// Opens the list of every key, without the prefix.
     ShowKeys,
+    /// Settles the shown session, as its menu's "Settle" does.
+    SettleSession,
+    /// Lists the settled sessions to restore one, as the sidebar's
+    /// "Settled" does.
+    RestoreSession,
+    /// Opens the shown session's menu, with its snoozes, as its line's
+    /// "Snooze" does.
+    SnoozeSession,
+    /// Wakes the shown session from its snooze.
+    WakeSession,
+    /// Marks the shown session's finished turn read, or unread again.
+    ToggleRead,
+    /// Stops the shown session's idle agent process, as its menu's "Stop
+    /// the agent's process" does.
+    StopAgent,
+    /// Stops the shown session's running turn, as the composer's Stop does.
+    StopTurn,
+    /// Forks the shown session from its latest reply, as that reply's
+    /// "Fork from here" does.
+    ForkSession,
+    /// Asks to rewind the shown session to before its latest prompt, as
+    /// that prompt's "Edit from here" does.
+    EditLastPrompt,
+    /// Lists the harnesses to hand the shown session over to, as its
+    /// header's harness does.
+    HandOver,
+    /// Opens the shown session's model menu in its composer.
+    ChooseModel,
+    /// Opens the shown session's mode menu in its composer.
+    ChooseMode,
+    /// Opens the shown session's reasoning effort menu in its composer.
+    ChooseEffort,
+    /// Gives the shown session's composer focus.
+    FocusComposer,
+    /// Shows History, as the sidebar's "History" does.
+    ShowHistory,
+    /// Reveals the selected worktree in Finder, as its menu's "Reveal in
+    /// Finder" does.
+    RevealInFinder,
+    /// Lists the selected project's removed worktrees, as its menu's
+    /// "Recently removed…" does.
+    RecentlyRemoved,
+    /// Settles and closes what the selected project has live, as its
+    /// menu's "Close project" does.
+    CloseProject,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     /// A key kept for a later feature: it only says so.

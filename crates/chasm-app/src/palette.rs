@@ -91,6 +91,9 @@ pub struct State {
     /// The selected worktree's base, which `rebase-worktree` rebases onto
     /// and `merge-worktree` merges into.
     pub base: Option<String>,
+    /// The shown session's finished turn is unread, so `toggle-read`
+    /// marks it read.
+    pub unread: bool,
 }
 
 /// A command the palette lists.
@@ -136,10 +139,41 @@ const fn toggle(
     }
 }
 
-/// Every command listed, in the order a tie keeps. Left out: the numbered
-/// commands, which the chooser and the sidebar's numbers do better,
-/// `send-prefix`, which only means something after the prefix, and the
-/// palette itself.
+/// The commands a key can name that the palette leaves out, and why.
+/// Every other command of the config file has a row, which the tests
+/// hold to.
+#[cfg(test)]
+const UNLISTED: &[(&str, &str)] = &[
+    ("tab-N", "the chooser and the tab numbers do it better"),
+    ("line-N", "the sidebar's numbers do it better"),
+    ("send-prefix", "it only means something after the prefix"),
+    ("command-palette", "it is the palette"),
+];
+
+/// The composer's commands, by their names in `keys.composer`: the
+/// palette's command that does the same for the shown session, or `None`
+/// for one that only acts on what is typed in the composer.
+#[cfg(test)]
+const COMPOSER: &[(&str, Option<&str>)] = &[
+    ("send", None),
+    ("steer", None),
+    ("stash-draft", None),
+    ("stop", Some("stop-turn")),
+    ("cycle-agent", Some("choose-mode")),
+];
+
+/// Whether [`UNLISTED`] leaves `name` out of the palette.
+#[cfg(test)]
+fn unlisted(name: &str) -> bool {
+    let numbered = |prefix: &str| {
+        name.strip_prefix(prefix)
+            .is_some_and(|n| n.parse::<u8>().is_ok())
+    };
+    UNLISTED.iter().any(|(n, _)| *n == name) || numbered("tab-") || numbered("line-")
+}
+
+/// Every command listed, in the order a tie keeps: each of the config
+/// file's but those `UNLISTED` leaves out.
 const SPECS: &[Spec] = &[
     spec(
         "new-shell-tab",
@@ -157,7 +191,7 @@ const SPECS: &[Spec] = &[
         "new-shell-in",
         "New shell window in…",
         Group::Windows,
-        "terminal tab worktree project",
+        "terminal tab worktree project open",
     ),
     spec(
         "new-agent-in",
@@ -339,7 +373,99 @@ const SPECS: &[Spec] = &[
         "search",
         "Search past sessions",
         Group::Agents,
-        "history resume continue transcript",
+        "history resume continue transcript find",
+    ),
+    spec(
+        "show-history",
+        "Show history",
+        Group::Agents,
+        "past sessions browse transcripts resume continue fork trash",
+    ),
+    spec(
+        "focus-composer",
+        "Focus composer",
+        Group::Agents,
+        "prompt input type write message reply chat",
+    ),
+    spec(
+        "stop-turn",
+        "Stop the turn",
+        Group::Agents,
+        "interrupt cancel abort halt esc agent",
+    ),
+    spec(
+        "fork-session",
+        "Fork from the latest reply",
+        Group::Agents,
+        "session branch copy duplicate clone conversation here",
+    ),
+    spec(
+        "edit-last-prompt",
+        "Edit from the last prompt…",
+        Group::Agents,
+        "rewind undo back retry redo here session",
+    ),
+    spec(
+        "hand-over",
+        "Continue in another agent…",
+        Group::Agents,
+        "hand over handover switch harness claude codex pi agy session",
+    ),
+    spec(
+        "choose-model",
+        "Choose model…",
+        Group::Agents,
+        "switch change set session opus sonnet gpt",
+    ),
+    spec(
+        "choose-mode",
+        "Choose mode…",
+        Group::Agents,
+        "switch change permission plan accept edits bypass approvals cycle",
+    ),
+    spec(
+        "choose-effort",
+        "Choose reasoning effort…",
+        Group::Agents,
+        "switch change thinking think level",
+    ),
+    // Titled by what marking the shown session does now.
+    toggle(
+        "toggle-read",
+        "Mark as unread",
+        "Mark as read",
+        Group::Agents,
+        "seen unseen session finished",
+    ),
+    spec(
+        "snooze-session",
+        "Snooze session…",
+        Group::Agents,
+        "later defer remind postpone hide until",
+    ),
+    spec(
+        "wake-session",
+        "Wake session",
+        Group::Agents,
+        "unsnooze snoozed back now",
+    ),
+    spec(
+        "stop-agent",
+        "Stop the agent's process",
+        Group::Agents,
+        "kill quit free memory idle session",
+    ),
+    spec(
+        "settle-session",
+        "Settle session",
+        Group::Agents,
+        "done finish finished complete resolve dismiss hide archive close",
+    ),
+    spec(
+        "restore-session",
+        "Restore a settled session…",
+        Group::Agents,
+        "settled unsettle undo show list archived done unarchive",
     ),
     spec(
         "next-line",
@@ -366,6 +492,12 @@ const SPECS: &[Spec] = &[
         "Open folder in editor",
         Group::Worktrees,
         "zed code vscode",
+    ),
+    spec(
+        "reveal-in-finder",
+        "Reveal in Finder",
+        Group::Worktrees,
+        "worktree folder open files directory show",
     ),
     spec(
         "remove-worktree",
@@ -396,6 +528,18 @@ const SPECS: &[Spec] = &[
         "Clean up worktrees…",
         Group::Worktrees,
         "remove merged delete prune",
+    ),
+    spec(
+        "recently-removed",
+        "Recently removed…",
+        Group::Worktrees,
+        "restore deleted worktree snapshot undo",
+    ),
+    spec(
+        "close-project",
+        "Close project",
+        Group::Worktrees,
+        "settle end shells agents",
     ),
     spec(
         "set-up-git",
@@ -547,6 +691,7 @@ pub fn items(
             "maximise-changes" => state.changes_max,
             "toggle-focus" => state.project_focus,
             "open-in-editor" => state.folder,
+            "toggle-read" => state.unread,
             _ => false,
         };
         let title = match (spec.on_title, &state.base) {
@@ -1590,8 +1735,7 @@ mod tests {
     fn every_command_is_listed_unless_left_out() {
         let items = listed(never);
         for name in COMMAND_NAMES {
-            let numbered = name.starts_with("tab-") || name.starts_with("line-");
-            let out = numbered || *name == "send-prefix" || *name == "command-palette";
+            let out = unlisted(name);
             assert_eq!(
                 items.iter().any(|i| i.name == *name),
                 !out,
@@ -1603,6 +1747,67 @@ mod tests {
             assert!(COMMAND_NAMES.contains(&spec.name), "{}", spec.name);
         }
         assert!(items.iter().any(|i| i.name == "popup files"));
+        for (name, _) in UNLISTED {
+            let numbered = name.ends_with("-N");
+            assert!(numbered || COMMAND_NAMES.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_composer_command_has_a_row_or_acts_on_the_text() {
+        let items = listed(never);
+        for name in chasm_config::COMPOSER_COMMAND_NAMES {
+            let entry = COMPOSER.iter().find(|(n, _)| n == name);
+            let Some((_, row)) = entry else {
+                panic!("{name} needs an entry in palette::COMPOSER");
+            };
+            if let Some(row) = row {
+                assert!(items.iter().any(|i| i.name == *row), "{name}: {row}");
+            }
+        }
+        for (name, _) in COMPOSER {
+            assert!(chasm_config::COMPOSER_COMMAND_NAMES.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn session_commands_are_found_by_their_synonyms() {
+        let items = listed(never);
+        let found = |query: &str| -> Vec<String> {
+            lines(&items, query, &[])
+                .iter()
+                .filter_map(|l| match l {
+                    Line::Item { item, .. } => Some(items[*item].name.clone()),
+                    Line::Header(_) => None,
+                })
+                .collect()
+        };
+        for (query, name) in [
+            ("settle", "settle-session"),
+            ("done", "settle-session"),
+            ("archive", "settle-session"),
+            ("close", "settle-session"),
+            ("unsettle", "restore-session"),
+            ("settled", "restore-session"),
+            ("snooze", "snooze-session"),
+            ("unsnooze", "wake-session"),
+            ("interrupt", "stop-turn"),
+            ("fork", "fork-session"),
+            ("rewind", "edit-last-prompt"),
+            ("harness", "hand-over"),
+            ("model", "choose-model"),
+            ("permission", "choose-mode"),
+            ("thinking", "choose-effort"),
+            ("unread", "toggle-read"),
+            ("history", "show-history"),
+            ("finder", "reveal-in-finder"),
+            ("restore worktree", "recently-removed"),
+        ] {
+            assert!(found(query).contains(&name.to_owned()), "{query} → {name}");
+        }
+        // A title match still ranks first.
+        assert_eq!(found("settle")[0], "settle-session");
+        assert_eq!(found("close")[0], "close-tab");
     }
 
     #[test]
@@ -1622,8 +1827,11 @@ mod tests {
             project_focus: true,
             folder: true,
             base: Some("dev".into()),
+            unread: true,
         };
         assert_eq!(title(&off, "toggle-zoom"), "Zoom pane");
+        assert_eq!(title(&off, "toggle-read"), "Mark as unread");
+        assert_eq!(title(&on, "toggle-read"), "Mark as read");
         assert_eq!(title(&on, "toggle-zoom"), "Unzoom pane");
         assert_eq!(title(&off, "toggle-changes"), "Show changes");
         assert_eq!(title(&on, "toggle-changes"), "Hide changes");

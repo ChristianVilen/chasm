@@ -313,7 +313,7 @@ impl Shell {
     }
 
     /// What an agent's menu says of its process.
-    pub(super) fn agent_process(&self, row: &AgentRow, cx: &Context<Self>) -> AgentProcess {
+    pub(super) fn agent_process(&self, row: &AgentRow, cx: &gpui::App) -> AgentProcess {
         let jobs = Latest::get(cx);
         let rt = jobs.as_ref().and_then(|s| resources::runtime(s, row.id));
         AgentProcess {

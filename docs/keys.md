@@ -40,9 +40,18 @@ keys:
 - `channels.<channel>` can set any of these for one channel.
 
 Every command that has a name can be bound, including those without a key by
-default: `rotate-panes`, `close-terminal`, `set-up-git`, `rebase-worktree`,
-`merge-worktree`, `copy-branch-name`, `rename-session`, `copy-debug-info`,
-`show-processes`, `open-port` and `stop-process`.
+default:
+
+- Panes and worktrees: `rotate-panes`, `close-terminal`, `set-up-git`,
+  `rebase-worktree`, `merge-worktree`, `copy-branch-name`, `reveal-in-finder`,
+  `recently-removed` and `close-project`.
+- The shown session: `rename-session`, `copy-debug-info`, `settle-session`,
+  `restore-session`, `snooze-session`, `wake-session`, `toggle-read`,
+  `stop-agent`, `stop-turn`, `fork-session`, `edit-last-prompt`, `hand-over`,
+  `choose-model`, `choose-mode`, `choose-effort` and `focus-composer`.
+- The app: `show-history`, `show-processes`, `open-port` and `stop-process`.
+
+The command palette lists each of them by name.
 
 ## The composer's keys
 
