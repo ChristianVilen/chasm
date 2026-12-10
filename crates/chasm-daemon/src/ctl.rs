@@ -302,13 +302,24 @@ pub fn item_text(seq: u64, item: &Item) -> String {
 pub struct TailSnapshot {
     pub run_id: String,
     pub lines: Vec<TailLine>,
-    /// Where the next request continues: just past the last line returned.
+    /// Lines too long to return, in place of their bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<TailSkipped>,
+    /// Where the next request continues: just past the last line returned
+    /// or skipped.
     pub next_offset: u64,
     /// How the run ended, once every line up to its end is returned.
     #[serde(default)]
     pub ended: Option<RunState>,
     #[serde(default)]
     pub final_offset: Option<u64>,
+}
+
+/// A line of `out.bin` too long to return.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailSkipped {
+    pub offset: u64,
+    pub len: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

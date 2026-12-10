@@ -36,8 +36,8 @@ use std::collections::BTreeMap;
 
 use chasm_model::reducer::{Evidence, ItemChange, ItemSeq, State};
 use chasm_model::{
-    ActionId, CanonicalEvent, Item, ItemId, LiveState, RewoundFiles, RunEvidence, RunMapper,
-    RunOutcome, RunSeq, SpoolFile, SpoolPos,
+    ActionId, CanonicalEvent, Item, ItemId, LiveState, Notice, RewoundFiles, RunEvidence,
+    RunMapper, RunOutcome, RunSeq, SpoolFile, SpoolPos,
 };
 use serde::{Deserialize, Serialize};
 
@@ -202,10 +202,6 @@ impl Projector {
         obs_seq: Option<u64>,
         attribute: &mut dyn FnMut(&mut CanonicalEvent, Option<u128>),
     ) -> Vec<ItemChange> {
-        assert_eq!(offset, self.saved.offset, "lines are decoded in order");
-        if let Some(obs_seq) = obs_seq {
-            self.saved.obs_seq = self.saved.obs_seq.max(obs_seq);
-        }
         let run = self.saved.run.expect("a run");
         let events =
             self.mapper
@@ -216,13 +212,61 @@ impl Projector {
                     line,
                     at_ms,
                 });
-        self.saved.offset += line.len() as u64;
+        self.passed(
+            run,
+            offset,
+            line.len() as u64,
+            at_ms,
+            obs_seq,
+            events,
+            attribute,
+        )
+    }
+
+    /// Passes the current run's record at `offset`, which must be the
+    /// cursor, that was too long to keep: its mapper never sees it, and a
+    /// warning takes its place.
+    pub fn oversized(
+        &mut self,
+        offset: u64,
+        len: u64,
+        at_ms: i64,
+        obs_seq: Option<u64>,
+    ) -> Vec<ItemChange> {
+        let run = self.saved.run.expect("a run");
+        let notice = Notice::Note {
+            text: format!("Skipped a {len}-byte line of the agent's output, too long to read"),
+            warn: true,
+            detail: Some(format!("out.bin of run {run}, at offset {offset}")),
+        };
+        let events = vec![CanonicalEvent::Noted { notice }];
+        self.passed(run, offset, len, at_ms, obs_seq, events, &mut |_, _| {})
+    }
+
+    /// Moves the cursor past the `len` bytes at `offset` and applies the
+    /// events they gave.
+    #[allow(clippy::too_many_arguments)]
+    fn passed(
+        &mut self,
+        run: RunSeq,
+        offset: u64,
+        len: u64,
+        at_ms: i64,
+        obs_seq: Option<u64>,
+        events: Vec<CanonicalEvent>,
+        attribute: &mut dyn FnMut(&mut CanonicalEvent, Option<u128>),
+    ) -> Vec<ItemChange> {
+        assert_eq!(offset, self.saved.offset, "lines are decoded in order");
+        if let Some(obs_seq) = obs_seq {
+            self.saved.obs_seq = self.saved.obs_seq.max(obs_seq);
+        }
+        self.saved.offset += len;
         let ev = Evidence {
             pos: SpoolPos {
                 run,
                 file: SpoolFile::Out,
                 offset,
-                len: line.len() as u64,
+                len,
             },
             at_ms,
         };

@@ -10,10 +10,11 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chasm_claude::{LineSplitter, Mapper};
+use chasm_claude::Mapper;
 use chasm_fake::golden::snapshot;
 use chasm_model::reducer::{Evidence, ItemChange, State};
 use chasm_model::{CanonicalEvent, Item, LiveState, RunOutcome, RunSeq, SpoolFile, SpoolPos};
+use chasm_run::lines::{LineSplitter, Record};
 use serde_json::json;
 
 /// Where an event came from: a stdout line, or the run's exit.
@@ -46,10 +47,18 @@ fn decode(run: RunSeq, stdout: &[u8], ended: &RunOutcome, chunk: usize) -> Decod
         }
     };
     for part in stdout.chunks(chunk.max(1)) {
-        splitter.push(part, |offset, bytes| line(&mut mapper, offset, bytes));
+        splitter.push(part, |offset, record| {
+            let Record::Line(bytes) = record else {
+                panic!("a fixture line over the limit at {offset}");
+            };
+            line(&mut mapper, offset, bytes)
+        });
     }
-    let (offset, tail) = splitter.tail();
-    let tail = tail.to_vec();
+    let (offset, tail) = match splitter.tail() {
+        Some((offset, Record::Line(tail))) => (offset, tail.to_vec()),
+        Some((offset, _)) => panic!("a fixture line over the limit at {offset}"),
+        None => (splitter.next(), Vec::new()),
+    };
     line(&mut mapper, offset, &tail);
     for event in mapper.end(ended.clone()) {
         out.push((At::End, event));

@@ -228,6 +228,48 @@ fn kill_9_mid_line_and_restart_feeds_every_line_once() {
 }
 
 #[test]
+fn a_line_too_long_to_keep_is_skipped_with_a_note_and_the_next_one_read() {
+    let long = format!(
+        "{{\"type\":\"assistant\",\"pad\":\"{}\"}}",
+        "x".repeat(chasm_run::lines::MAX_LINE)
+    );
+    let script = format!(
+        ">>> {one}\
+         {{\"type\":\"system\",\"subtype\":\"status\"}}\n\
+         {long}\n\
+         {{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"after-the-long-line\"}}]}}}}\n\
+         ### exit 0\n",
+        one = user_line("one"),
+    );
+    let live = Live::new(&[&script]);
+    let (session, run) = live.new_session();
+    let dir = live.dir(&session, &run);
+    live.sent(&session, &user_line("one"));
+    let tail = wait_ended(&live, &session);
+    let out = out_lines(&dir);
+    assert_eq!(out.len(), 3);
+    assert_eq!(out[1].1.len(), long.len() + 1);
+    // Tail returns the lines around it and says where it was.
+    assert_eq!(lines(&tail), [out[0].clone(), out[2].clone()]);
+    assert_eq!(
+        tail.skipped,
+        [ctl::TailSkipped {
+            offset: out[1].0,
+            len: out[1].1.len() as u64
+        }]
+    );
+    assert_eq!(tail.next_offset, out[2].0 + out[2].1.len() as u64);
+    // The transcript notes it once and decodes the line after it.
+    let mut notes = 0;
+    wait_until("the line after it to be decoded", || {
+        let json = serde_json::to_string(&live.timeline(&session)).unwrap();
+        notes = json.matches("-byte line of the agent's output").count();
+        json.contains("after-the-long-line")
+    });
+    assert_eq!(notes, 1, "{}", live.log());
+}
+
+#[test]
 fn a_blocked_run_holds_up_only_its_own_session() {
     let hang = "### hang\n";
     let echo = format!(

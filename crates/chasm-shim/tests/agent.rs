@@ -1079,6 +1079,29 @@ head -c {SIZE} /dev/zero | tr '\0' x; echo; read line; echo "got $line""#
 /// What a rule cuts out never reaches `out.bin`, however the child's
 /// output is split into reads.
 #[test]
+fn a_configuration_cut_off_by_the_exit_never_reaches_the_spool() {
+    let rule = session_dir::Redaction {
+        when: "/result/config".into(),
+        keep: vec!["/result/config/developer_instructions".into()],
+    };
+    let argv = [
+        "/bin/sh",
+        "-c",
+        r#"printf '{"id":"c","result":{"config":{"mcp_servers":{"x":{"env":{"TOKEN":"sk-SECRET"'"#,
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut s = Session::launch_redacting(argv, BTreeMap::new(), None, None, vec![rule]);
+    s.wait_exit();
+    let out = String::from_utf8(s.out()).unwrap();
+    assert!(
+        !out.contains("sk-") && !out.contains("mcp_servers"),
+        "{out}"
+    );
+    assert_eq!(out, r#"{"chasm_withheld":{"bytes":76,"error":"truncated"}}"#);
+}
+
+#[test]
 fn redacted_output_never_reaches_the_spool() {
     let rule = session_dir::Redaction {
         when: "/result/config".into(),

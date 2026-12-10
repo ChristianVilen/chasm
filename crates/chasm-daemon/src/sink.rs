@@ -12,6 +12,8 @@
 //! starts over from `resume`, so a sink that keeps what it consumed returns
 //! where that ends, or that it needs none of the run.
 
+use chasm_run::lines::{LineSplitter, Record};
+
 use crate::seal::End;
 
 /// `(session_id, run_id)`.
@@ -25,10 +27,10 @@ pub trait RunSink: Send + Sync {
         Some(0)
     }
 
-    /// One complete line of `run`, with its `\n`, starting at `offset`.
-    /// Called from the thread following the run; it must not block on
-    /// another run.
-    fn line(&self, run: &RunKey, offset: u64, line: &[u8]);
+    /// One complete record of `run`, with its `\n`, starting at `offset`:
+    /// a line, or the length of one too long to keep. Called from the
+    /// thread following the run; it must not block on another run.
+    fn line(&self, run: &RunKey, offset: u64, record: Record<'_>);
 
     /// A write to `run`'s agent has its outcome, `Written` or `Failed`, in
     /// `in.log`.
@@ -43,12 +45,10 @@ pub trait RunSink: Send + Sync {
 /// Splits a run's stdout into lines across reads, replays and reconnects.
 #[derive(Debug)]
 pub struct LineFeed {
-    /// Offset of the first byte of `tail`.
-    start: u64,
-    /// Bytes after the last complete line.
-    tail: Vec<u8>,
-    /// [`RunSink::ended`] has been called.
-    pub ended: bool,
+    splitter: LineSplitter,
+    /// [`RunSink::ended`] has been called. The feed holds nothing more and
+    /// bytes pushed are dropped.
+    ended: bool,
     /// The sink takes none of the run: bytes pushed are dropped.
     pub off: bool,
 }
@@ -57,8 +57,7 @@ impl LineFeed {
     /// A feed whose next line starts at `offset`.
     pub fn at(offset: u64) -> Self {
         Self {
-            start: offset,
-            tail: Vec::new(),
+            splitter: LineSplitter::at(offset),
             ended: false,
             off: false,
         }
@@ -74,23 +73,34 @@ impl LineFeed {
 
     /// The offset of the next byte the feed needs.
     pub fn next(&self) -> u64 {
-        self.start + self.tail.len() as u64
+        self.splitter.next()
     }
 
-    pub fn unterminated(&self) -> &[u8] {
-        &self.tail
+    /// The record after the last complete one, if any bytes of it came.
+    pub fn unterminated(&self) -> Option<(u64, Record<'_>)> {
+        self.splitter.tail()
     }
 
-    /// Feeds the bytes at `offset`, calling `line` for each line they
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Marks the run's end told, letting go of its unterminated bytes.
+    pub fn end(&mut self) {
+        self.ended = true;
+        self.splitter = LineSplitter::at(self.splitter.next());
+    }
+
+    /// Feeds the bytes at `offset`, calling `record` for each record they
     /// complete. Bytes before [`LineFeed::next`] were fed already and are
     /// skipped. Bytes after it would leave a hole, so they are refused.
     pub fn push(
         &mut self,
         offset: u64,
         bytes: &[u8],
-        mut line: impl FnMut(u64, &[u8]),
+        record: impl FnMut(u64, Record<'_>),
     ) -> Result<(), String> {
-        if self.off {
+        if self.off || self.ended {
             return Ok(());
         }
         let next = self.next();
@@ -101,21 +111,7 @@ impl LineFeed {
         if skip >= bytes.len() {
             return Ok(());
         }
-        let mut rest = &bytes[skip..];
-        while let Some(i) = rest.iter().position(|&b| b == b'\n') {
-            let (head, tail) = rest.split_at(i + 1);
-            let len = if self.tail.is_empty() {
-                line(self.start, head);
-                head.len()
-            } else {
-                self.tail.extend_from_slice(head);
-                line(self.start, &self.tail);
-                std::mem::take(&mut self.tail).len()
-            };
-            self.start += len as u64;
-            rest = tail;
-        }
-        self.tail.extend_from_slice(rest);
+        self.splitter.push(&bytes[skip..], record);
         Ok(())
     }
 }
@@ -127,7 +123,10 @@ mod tests {
     fn lines(feed: &mut LineFeed, chunks: &[(u64, &[u8])]) -> Vec<(u64, String)> {
         let mut out = Vec::new();
         for (offset, bytes) in chunks {
-            feed.push(*offset, bytes, |o, l| {
+            feed.push(*offset, bytes, |o, r| {
+                let Record::Line(l) = r else {
+                    panic!("{r:?} at {o}")
+                };
                 out.push((o, String::from_utf8(l.to_vec()).unwrap()))
             })
             .unwrap();
@@ -151,7 +150,10 @@ mod tests {
             let mut feed = LineFeed::at(0);
             let (a, b) = text.split_at(cut);
             assert_eq!(lines(&mut feed, &[(0, a), (cut as u64, b)]), whole);
-            assert_eq!(feed.unterminated(), b"last");
+            assert_eq!(
+                feed.unterminated(),
+                Some((text.len() as u64 - 4, Record::Line(b"last")))
+            );
             assert_eq!(feed.next(), text.len() as u64);
         }
     }
@@ -166,6 +168,16 @@ mod tests {
         assert_eq!(got, [(0, "abc\n".into()), (4, "de\n".into())]);
         assert!(feed.push(8, b"x", |_, _| {}).is_err());
         assert_eq!(feed.next(), 7);
+    }
+
+    #[test]
+    fn an_ended_feed_lets_go_of_its_tail_and_takes_no_more() {
+        let mut feed = LineFeed::at(0);
+        assert_eq!(lines(&mut feed, &[(0, b"a\npartial")]), [(0, "a\n".into())]);
+        feed.end();
+        assert!(feed.ended() && feed.unterminated().is_none());
+        assert_eq!(feed.next(), 9);
+        assert!(lines(&mut feed, &[(9, b" more\n")]).is_empty());
     }
 
     #[test]

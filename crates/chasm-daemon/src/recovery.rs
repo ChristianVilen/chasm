@@ -557,8 +557,8 @@ fn follow(
         match read_msg::<Event>(&mut reader) {
             Ok(Some(Event::Data { offset, bytes })) if kind == ShimKind::Agent => {
                 let feed = shared.feed(&key);
-                let pushed = feed.lock().unwrap().push(offset, &bytes, |at, line| {
-                    shared.sink().line(&key, at, line)
+                let pushed = feed.lock().unwrap().push(offset, &bytes, |at, record| {
+                    shared.sink().line(&key, at, record)
                 });
                 // The shim never skips output; if it did, reading the spool
                 // again on the next attach fills the hole.

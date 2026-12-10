@@ -2,6 +2,7 @@
 //! and the identity of its processes. Shared by `chasm-shim`, which writes
 //! them, and chasmd's recovery, which reads what a shim left behind.
 
+pub mod lines;
 pub mod listen;
 mod os;
 pub mod procs;

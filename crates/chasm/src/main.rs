@@ -768,10 +768,19 @@ fn tail(paths: &ChannelPaths, session: &str, follow: bool, mut from: u64) -> Res
         let Response::Tail(tail) = ask(paths, &mut conn, &request)? else {
             bail!("unexpected response");
         };
+        // In offset order, a skipped line's note where it would be.
+        let mut skipped = tail.skipped.iter().peekable();
         for line in &tail.lines {
+            while let Some(s) = skipped.next_if(|s| s.offset < line.offset) {
+                stdout.flush()?;
+                eprintln!("chasm: skipped a {}-byte line at {}", s.len, s.offset);
+            }
             stdout.write_all(&line.bytes)?;
         }
         stdout.flush()?;
+        for s in skipped {
+            eprintln!("chasm: skipped a {}-byte line at {}", s.len, s.offset);
+        }
         let more = tail.next_offset > from;
         from = tail.next_offset;
         run = Some(tail.run_id.clone());

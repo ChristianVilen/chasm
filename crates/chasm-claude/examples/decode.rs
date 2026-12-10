@@ -13,8 +13,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use chasm_claude::{LineSplitter, Mapper};
+use chasm_claude::Mapper;
 use chasm_model::{CanonicalEvent, RunOutcome, RunSeq};
+use chasm_run::lines::{LineSplitter, Record};
 use chasm_run::session_dir::{ExitInfo, IdxRecord, read_json, scan_log};
 
 fn main() -> ExitCode {
@@ -62,12 +63,16 @@ fn run(path: PathBuf) -> std::io::Result<()> {
 
     let mut mapper = Mapper::new(run);
     let mut splitter = LineSplitter::default();
-    splitter.push(&stdout, |offset, line| {
-        let at_ms = time(offset + line.len() as u64);
-        print(&format!("out:{offset}"), mapper.line(offset, line, at_ms));
+    splitter.push(&stdout, |offset, record| match record {
+        Record::Line(line) => {
+            let at_ms = time(offset + line.len() as u64);
+            print(&format!("out:{offset}"), mapper.line(offset, line, at_ms));
+        }
+        Record::Oversized { len, .. } => eprintln!("out:{offset}: {len} bytes, over the limit"),
     });
-    let (offset, tail) = splitter.tail();
-    if !tail.is_empty() && (dir.is_none() || exit.is_some()) {
+    if let Some((offset, Record::Line(tail))) = splitter.tail()
+        && (dir.is_none() || exit.is_some())
+    {
         let tail = tail.to_vec();
         print(&format!("out:{offset}"), mapper.line(offset, &tail, 0));
     }

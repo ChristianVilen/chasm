@@ -3,8 +3,7 @@
 //!
 //! [`Mapper`] decodes one run's stdout a line at a time, keyed by each line's
 //! offset in `out.bin`, and is pure: the same lines give the same events and
-//! item IDs however the bytes arrived. [`LineSplitter`] cuts raw bytes into
-//! those lines.
+//! item IDs however the bytes arrived.
 //!
 //! # Frames
 //!
@@ -80,12 +79,10 @@
 //! request as cancelled.
 
 mod commands;
-mod lines;
 mod mapper;
 mod tools;
 
 pub use commands::initialize_commands;
-pub use lines::LineSplitter;
 pub use mapper::{Mapper, command_prompt};
 pub use tools::{content_text, tool_kind};
 

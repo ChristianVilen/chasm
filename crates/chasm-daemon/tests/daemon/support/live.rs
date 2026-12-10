@@ -357,10 +357,12 @@ impl Live {
             }) else {
                 panic!("not a tail");
             };
-            let done = tail.lines.is_empty();
+            let done = tail.lines.is_empty() && tail.skipped.is_empty();
             all.lines.extend(tail.lines);
+            all.skipped.extend(tail.skipped);
             all = TailSnapshot {
                 lines: all.lines,
+                skipped: all.skipped,
                 ..tail
             };
             if done {

@@ -15,8 +15,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use chasm_claude::{LineSplitter, Mapper};
+use chasm_claude::Mapper;
 use chasm_model::RunSeq;
+use chasm_run::lines::{LineSplitter, Record};
 use serde_json::Value;
 
 struct Counting;
@@ -93,8 +94,10 @@ fn main() {
             let bytes = std::fs::read(path).expect("readable file");
             let mut lines = Vec::new();
             let mut splitter = LineSplitter::default();
-            splitter.push(&bytes, |offset, line| {
-                lines.push((offset, line.to_vec(), kind(line)));
+            splitter.push(&bytes, |offset, record| {
+                if let Record::Line(line) = record {
+                    lines.push((offset, line.to_vec(), kind(line)));
+                }
             });
             lines
         })

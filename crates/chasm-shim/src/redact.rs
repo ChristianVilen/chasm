@@ -1,22 +1,30 @@
 //! Cuts stdout lines down before they are spooled (see
 //! [`Intent::redact`](chasm_run::session_dir::Intent::redact)).
 
+use chasm_run::lines::{LineSplitter, Record};
 use chasm_run::session_dir::Redaction;
 use serde_json::{Map, Value};
 
 /// Takes stdout in pieces and gives back its complete lines, each cut down
 /// by the rule it matches. Bytes of a line that isn't complete wait for its
-/// end, so nothing of a line is spooled before it can be judged.
+/// end, so nothing of a line is spooled before it can be judged. A line
+/// that can't be judged, as it isn't a JSON object or is over
+/// [`MAX_LINE`](chasm_run::lines::MAX_LINE), is spooled as a [`withheld`]
+/// note instead. A blank one holds nothing and passes.
 pub(crate) struct Redactor {
     rules: Vec<Redaction>,
-    pending: Vec<u8>,
+    splitter: LineSplitter,
 }
 
 impl Redactor {
     pub(crate) fn new(rules: &[Redaction]) -> Self {
+        Self::with_splitter(rules, LineSplitter::default())
+    }
+
+    fn with_splitter(rules: &[Redaction], splitter: LineSplitter) -> Self {
         Self {
             rules: rules.to_vec(),
-            pending: Vec::new(),
+            splitter,
         }
     }
 
@@ -27,50 +35,76 @@ impl Redactor {
 
     /// The complete lines that `bytes` finishes, as they are to be spooled.
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
-        self.pending.extend_from_slice(bytes);
-        let Some(end) = self.pending.iter().rposition(|&b| b == b'\n') else {
-            return Vec::new();
-        };
-        let rest = self.pending.split_off(end + 1);
-        let lines = std::mem::replace(&mut self.pending, rest);
-        let mut out = Vec::with_capacity(lines.len());
-        for line in lines.split_inclusive(|&b| b == b'\n') {
-            out.extend(self.line(line));
-        }
+        let mut out = Vec::new();
+        let rules = &self.rules;
+        self.splitter
+            .push(bytes, |_, record| out.extend(judge(rules, record)));
         out
     }
 
     /// What is left at the end of the output: a last line with no newline.
     pub(crate) fn finish(&mut self) -> Vec<u8> {
-        let line = std::mem::take(&mut self.pending);
-        self.line(&line)
-    }
-
-    fn line(&self, line: &[u8]) -> Vec<u8> {
-        let body = line.strip_suffix(b"\n").unwrap_or(line);
-        let Ok(Value::Object(msg)) = serde_json::from_slice::<Value>(body) else {
-            return line.to_vec();
+        let out = match self.splitter.tail() {
+            Some((_, record)) => judge(&self.rules, record),
+            None => Vec::new(),
         };
-        let msg = Value::Object(msg);
-        let Some(rule) = self.rules.iter().find(|r| msg.pointer(&r.when).is_some()) else {
-            return line.to_vec();
-        };
-        let mut kept = Map::new();
-        for key in ["jsonrpc", "id"] {
-            if let Some(v) = msg.get(key) {
-                kept.insert(key.to_owned(), v.clone());
-            }
-        }
-        let mut kept = Value::Object(kept);
-        for pointer in &rule.keep {
-            keep(&mut kept, &msg, pointer);
-        }
-        let mut out = serde_json::to_vec(&kept).expect("a JSON value encodes");
-        if line.ends_with(b"\n") {
-            out.push(b'\n');
-        }
+        self.splitter = LineSplitter::at(self.splitter.next());
         out
     }
+}
+
+/// `record` as it is to be spooled.
+fn judge(rules: &[Redaction], record: Record<'_>) -> Vec<u8> {
+    let line = match record {
+        Record::Line(line) => line,
+        Record::Oversized { len, terminated } => return withheld(len, "too long", terminated),
+    };
+    let body = line.strip_suffix(b"\n").unwrap_or(line);
+    let newline = line.ends_with(b"\n");
+    if body.trim_ascii().is_empty() {
+        return line.to_vec();
+    }
+    let msg = match serde_json::from_slice::<Value>(body) {
+        Ok(Value::Object(msg)) => Value::Object(msg),
+        Ok(_) => return withheld(line.len() as u64, "not an object", newline),
+        Err(e) => {
+            let kind = match e.classify() {
+                serde_json::error::Category::Eof => "truncated",
+                serde_json::error::Category::Syntax => "syntax",
+                serde_json::error::Category::Data | serde_json::error::Category::Io => "data",
+            };
+            return withheld(line.len() as u64, kind, newline);
+        }
+    };
+    let Some(rule) = rules.iter().find(|r| msg.pointer(&r.when).is_some()) else {
+        return line.to_vec();
+    };
+    let mut kept = Map::new();
+    for key in ["jsonrpc", "id"] {
+        if let Some(v) = msg.get(key) {
+            kept.insert(key.to_owned(), v.clone());
+        }
+    }
+    let mut kept = Value::Object(kept);
+    for pointer in &rule.keep {
+        keep(&mut kept, &msg, pointer);
+    }
+    let mut out = serde_json::to_vec(&kept).expect("a JSON value encodes");
+    if newline {
+        out.push(b'\n');
+    }
+    out
+}
+
+/// What is spooled for a line that couldn't be judged: its length and why,
+/// none of its bytes.
+fn withheld(len: u64, error: &str, newline: bool) -> Vec<u8> {
+    let note = serde_json::json!({"chasm_withheld": {"bytes": len, "error": error}});
+    let mut out = serde_json::to_vec(&note).expect("a JSON value encodes");
+    if newline {
+        out.push(b'\n');
+    }
+    out
 }
 
 /// Copies the value at `pointer` from `from` to `to`, making the objects on
@@ -160,7 +194,7 @@ mod tests {
         let line = config(Some("x"));
         let (a, b) = line.as_bytes().split_at(30);
         assert!(r.feed(a).is_empty());
-        let other = "{\"method\":\"turn/started\"}\nnot json\n";
+        let other = "{\"method\":\"turn/started\"}\n\n \n";
         let out = String::from_utf8([r.feed(b), r.feed(other.as_bytes())].concat()).unwrap();
         assert!(!out.contains(SECRET));
         assert!(out.ends_with(other), "{out}");
@@ -169,5 +203,83 @@ mod tests {
         let mut r = Redactor::new(&rules());
         assert!(r.feed(line.trim_end().as_bytes()).is_empty());
         assert!(!String::from_utf8(r.finish()).unwrap().contains(SECRET));
+    }
+
+    fn withheld_note(out: &[u8]) -> Value {
+        serde_json::from_slice::<Value>(out).unwrap()["chasm_withheld"].clone()
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_json_object_is_withheld() {
+        let mut r = Redactor::new(&rules());
+        let line = format!("not json {SECRET}\n");
+        let out = r.feed(line.as_bytes());
+        assert!(out.ends_with(b"\n"));
+        assert_eq!(
+            withheld_note(&out),
+            serde_json::json!({"bytes": line.len(), "error": "syntax"})
+        );
+        let batch = format!("[{}]\n", config(None).trim_end());
+        assert_eq!(
+            withheld_note(&r.feed(batch.as_bytes())),
+            serde_json::json!({"bytes": batch.len(), "error": "not an object"})
+        );
+    }
+
+    #[test]
+    fn a_line_over_the_limit_at_the_end_is_withheld() {
+        let mut r = Redactor::with_splitter(&rules(), LineSplitter::with_max(0, 8));
+        assert!(r.feed(SECRET.as_bytes()).is_empty());
+        let out = r.finish();
+        assert!(!out.ends_with(b"\n"));
+        assert_eq!(
+            withheld_note(&out),
+            serde_json::json!({"bytes": SECRET.len(), "error": "too long"})
+        );
+    }
+
+    #[test]
+    fn a_configuration_cut_off_at_the_end_is_withheld() {
+        let mut r = Redactor::new(&rules());
+        let line = config(Some("x"));
+        let cut = &line.as_bytes()[..line.find(SECRET).unwrap() + 4];
+        assert!(r.feed(cut).is_empty());
+        let out = r.finish();
+        let text = String::from_utf8(out.clone()).unwrap();
+        assert!(
+            !text.contains(&SECRET[..4]) && !text.contains("mcp_servers"),
+            "{text}"
+        );
+        assert!(!out.ends_with(b"\n"));
+        assert_eq!(
+            withheld_note(&out),
+            serde_json::json!({"bytes": cut.len(), "error": "truncated"})
+        );
+        // An empty end stays empty.
+        assert!(r.finish().is_empty());
+    }
+
+    #[test]
+    fn a_line_over_the_limit_is_withheld_and_the_next_judged() {
+        let line = config(Some("x"));
+        let next = "{\"method\":\"turn/started\"}\n";
+        let input = format!("{line}{next}");
+        let max = line.len() - 1;
+        for chunk in 1..input.len() {
+            let mut r = Redactor::with_splitter(&rules(), LineSplitter::with_max(0, max));
+            let mut out = Vec::new();
+            for part in input.as_bytes().chunks(chunk) {
+                out.extend(r.feed(part));
+            }
+            out.extend(r.finish());
+            let text = String::from_utf8(out).unwrap();
+            assert!(!text.contains(SECRET), "{text}");
+            let (note, rest) = text.split_once('\n').unwrap();
+            assert_eq!(
+                withheld_note(note.as_bytes()),
+                serde_json::json!({"bytes": line.len(), "error": "too long"})
+            );
+            assert_eq!(rest, next, "chunk {chunk}");
+        }
     }
 }

@@ -26,10 +26,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chasm_run::lines::Record;
 use chasm_run::session_dir::{self, INTENT, Intent, OUT};
 use chasm_shim_protocol::{Features, Request, ShimKind, write_gated, write_msg};
 
-use crate::ctl::{RunState, TailLine, TailSnapshot};
+use crate::ctl::{RunState, TailLine, TailSkipped, TailSnapshot};
 use crate::outbox::{self, EnqueueError, IntentId};
 use crate::seal::End;
 use crate::sink::{LineFeed, RunKey};
@@ -182,8 +183,10 @@ pub(crate) fn replay(
         return Ok(from);
     }
     spool::read_out(&dir.join(OUT), from, to, |offset, chunk| {
-        feed.push(offset, chunk, |at, line| shared.sink().line(key, at, line))
-            .map_err(io::Error::other)
+        feed.push(offset, chunk, |at, record| {
+            shared.sink().line(key, at, record)
+        })
+        .map_err(io::Error::other)
     })
     .map_err(|e| format!("cannot replay {OUT} from {from}: {e}"))
 }
@@ -213,11 +216,11 @@ pub(crate) fn finish(
     }
     let feed = shared.feed(key);
     let mut feed = feed.lock().unwrap();
-    if feed.ended {
+    if feed.ended() {
         return Ok(());
     }
     replay(shared, key, dir, &mut feed, final_offset)?;
-    feed.ended = true;
+    feed.end();
     // Told with the feed locked, so no line of the run follows it.
     shared.sink().ended(key, end);
     Ok(())
@@ -353,23 +356,35 @@ pub(crate) fn tail(
     // with the next request.
     let end = seal::ended(&shared.db(), session, &run).map_err(|e| e.to_string())?;
     let mut lines = Vec::new();
+    let mut skipped = Vec::new();
     let mut bytes = 0;
     let mut full = false;
+    let mut next_offset = from_offset;
     let mut feed = LineFeed::at(from_offset);
     let read = spool::read_out(&path, from_offset, None, |offset, chunk| {
-        feed.push(offset, chunk, |at, line| {
+        feed.push(offset, chunk, |at, record| {
             if full {
                 return;
             }
-            if lines.len() == TAIL_LINES || (bytes + line.len() > TAIL_BYTES && !lines.is_empty()) {
+            let kept = match record {
+                Record::Line(line) => line.len(),
+                Record::Oversized { .. } => 0,
+            };
+            if lines.len() + skipped.len() == TAIL_LINES
+                || (bytes + kept > TAIL_BYTES && !lines.is_empty())
+            {
                 full = true;
                 return;
             }
-            bytes += line.len();
-            lines.push(TailLine {
-                offset: at,
-                bytes: line.to_vec(),
-            });
+            bytes += kept;
+            next_offset = at + record.len();
+            match record {
+                Record::Line(line) => lines.push(TailLine {
+                    offset: at,
+                    bytes: line.to_vec(),
+                }),
+                Record::Oversized { len, .. } => skipped.push(TailSkipped { offset: at, len }),
+            }
         })
         .map_err(io::Error::other)?;
         if full {
@@ -385,12 +400,19 @@ pub(crate) fn tail(
     };
     // Reported once every line is out, so a follower stops after the last.
     let ended = end.zip(final_offset);
+    // An ended run's unterminated last line is left out, unless it is too
+    // long to return: then it is skipped like any other.
+    if ended.is_some()
+        && let Some((at, Record::Oversized { len, .. })) = feed.unterminated()
+    {
+        skipped.push(TailSkipped { offset: at, len });
+        next_offset = at + len;
+    }
     Ok(TailSnapshot {
         run_id: run,
-        next_offset: lines
-            .last()
-            .map_or(from_offset, |l| l.offset + l.bytes.len() as u64),
+        next_offset,
         lines,
+        skipped,
         ended: ended.map(|(end, _)| RunState::from(end)),
         final_offset: ended.map(|(_, offset)| offset),
     })
