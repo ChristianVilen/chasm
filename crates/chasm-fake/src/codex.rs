@@ -108,7 +108,7 @@ pub fn fake_codex() -> &'static Path {
 }
 
 /// `fake-codex`: `codex app-server`'s JSON-RPC, which also answers
-/// `skills/list` for a probe.
+/// `skills/list` and `model/list` for a probe.
 pub const DIALECT: Dialect = Dialect {
     name: "fake-codex",
     dir_env: "FAKE_CODEX_DIR",
@@ -138,6 +138,16 @@ fn probe() {
                      "enabled": false},
                 ]}]})
             }
+            Some("model/list") => json!({"data": [
+                {"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true,
+                 "defaultReasoningEffort": "medium",
+                 "supportedReasoningEfforts": [{"reasoningEffort": "low"},
+                     {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}]},
+                {"model": "gpt-6-astra", "displayName": "GPT-6-Astra",
+                 "defaultReasoningEffort": "high",
+                 "supportedReasoningEfforts": [{"reasoningEffort": "medium"},
+                     {"reasoningEffort": "high"}, {"reasoningEffort": "xhigh"}]},
+            ]}),
             _ => json!({}),
         };
         writeln!(stdout, "{}", json!({"id": id, "result": result})).unwrap();

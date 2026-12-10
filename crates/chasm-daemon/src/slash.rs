@@ -79,15 +79,26 @@ pub(crate) struct Probe {
 pub(crate) struct Listing {
     pub commands: Vec<AgentCommand>,
     pub models: Vec<ModelOption>,
+    /// What the agent said a session starts on, for a harness that tells.
+    pub started: Option<Started>,
 }
 
 impl From<Vec<AgentCommand>> for Listing {
     fn from(commands: Vec<AgentCommand>) -> Self {
         Self {
             commands,
-            models: Vec::new(),
+            ..Self::default()
         }
     }
+}
+
+/// The model a session starts on where nothing chooses one, and the
+/// effort it runs at there, as the agent answered: `None` where it sends
+/// none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Started {
+    pub model: String,
+    pub effort: Option<String>,
 }
 
 /// What a probe makes of a line.
@@ -108,6 +119,7 @@ type Key = (Harness, PathBuf, Profile);
 struct Entry {
     commands: Vec<AgentCommand>,
     models: Vec<ModelOption>,
+    started: Option<Started>,
     /// Until when the list holds; `None` before one is read.
     fresh_until: Option<Instant>,
     /// The sources' [`stamp`] when the list was read.
@@ -278,6 +290,9 @@ impl Slash {
             if !listing.models.is_empty() || ttl != RETRY {
                 entry.models = listing.models;
             }
+            if listing.started.is_some() || ttl != RETRY {
+                entry.started = listing.started;
+            }
             entry.fresh_until = Some(now + ttl);
             entry.stamp = Some(stamp);
             entry.checked = Some(now);
@@ -291,6 +306,31 @@ impl Slash {
         }
     }
 
+    /// The effort a session of `harness` in `cwd` in `profile` starts on
+    /// `model`, or where `None` on the agent's default model, as the
+    /// harness's last listing says: what the agent answered for that
+    /// model, else the listed model's own default. Nothing is read.
+    pub(crate) fn start_effort(
+        &self,
+        harness: Harness,
+        cwd: &Path,
+        profile: &Profile,
+        model: Option<&str>,
+    ) -> Option<String> {
+        let entries = self.entries.lock().unwrap();
+        let entry = entries.get(&(harness, cwd.to_owned(), profile.clone()))?;
+        if let Some(started) = &entry.started
+            && model.is_none_or(|m| same_model(m, &started.model))
+        {
+            return started.effort.clone();
+        }
+        let listed = match model {
+            Some(m) => ModelOption::find(&entry.models, m),
+            None => entry.models.iter().find(|m| m.default),
+        };
+        listed?.default_effort.clone()
+    }
+
     /// A worker gave up on `key`'s list: it is asked for again after
     /// [`RETRY`].
     fn failed(&self, key: &Key) {
@@ -300,6 +340,12 @@ impl Slash {
             entry.fresh_until = Some(Instant::now() + RETRY);
         }
     }
+}
+
+/// Whether models `a` and `b` are one: by ID, or an alias such as `opus`
+/// and the ID of the version it stands for.
+fn same_model(a: &str, b: &str) -> bool {
+    a == b || chasm_model::model_short_name(a) == chasm_model::model_short_name(b)
 }
 
 /// The most commands a list keeps.

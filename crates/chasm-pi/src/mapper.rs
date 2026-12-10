@@ -1112,6 +1112,7 @@ pub fn model_list(models: &Value) -> Vec<ModelOption> {
                 provider: Some(provider.to_owned()),
                 efforts: efforts(m),
                 default: false,
+                default_effort: None,
             })
         })
         .collect()

@@ -4417,15 +4417,19 @@ fn a_queued_prompt_waits_out_a_removal_of_its_worktree() {
 
 /// Before its first run a session's row says what its agent starts with,
 /// from the harness's settings as they are then; once it runs, the agent
-/// reports its own.
+/// reports its own, and the row keeps only the effort it started on.
 #[test]
 fn an_unstarted_session_shows_what_its_agent_starts_with() {
-    use chasm_protocol::Preset;
+    use chasm_protocol::{Preset, StartDefaults};
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("notes.txt");
     let live = Live::new(&[&rewind_turns(SID, &["first"], 1, &file, "")]);
     let settings = live.fake.path().join("settings.json");
-    fs::write(&settings, r#"{"model": "sonnet", "effortLevel": "low"}"#).unwrap();
+    fs::write(
+        &settings,
+        r#"{"model": "sonnet", "modelSettings": {"sonnet": {"effortLevel": "low"}}}"#,
+    )
+    .unwrap();
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app);
     let index = app.subscribe(Topic::Index {});
@@ -4436,12 +4440,27 @@ fn an_unstarted_session_shows_what_its_agent_starts_with() {
     assert_eq!(defaults.effort, set("low"));
     assert_eq!(defaults.mode, None);
 
-    // An edit of the settings shows with the row's next change.
-    fs::write(&settings, r#"{"model": "haiku"}"#).unwrap();
+    // An edit of the settings shows with the row's next change. The
+    // user's `effortLevel` isn't Claude's for any model.
+    fs::write(&settings, r#"{"model": "haiku", "effortLevel": "low"}"#).unwrap();
     assert_eq!(app.act(set_draft(session)), done(Some(1)));
     let defaults = app.summary(index, session).unwrap().defaults.unwrap();
     assert_eq!(defaults.model, set("haiku"));
     assert_eq!(defaults.effort, None);
+    fs::write(
+        &settings,
+        r#"{"model": "haiku", "modelSettings": {"haiku": {"effortLevel": "high"}}}"#,
+    )
+    .unwrap();
+    let redraft = Action::SetDraft {
+        attachments: Vec::new(),
+        session,
+        text: "xy".into(),
+        base_rev: DraftRev(1),
+    };
+    assert_eq!(app.act(redraft), done(Some(2)));
+    let defaults = app.summary(index, session).unwrap().defaults.unwrap();
+    assert_eq!(defaults.effort, set("high"));
 
     assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
     app.wait("the run", |app| {
@@ -4450,7 +4469,10 @@ fn an_unstarted_session_shows_what_its_agent_starts_with() {
     });
     assert_eq!(
         app.summary(index, session).unwrap().defaults,
-        None,
+        Some(StartDefaults {
+            effort: set("high"),
+            ..StartDefaults::default()
+        }),
         "{}",
         live.log()
     );
@@ -4493,6 +4515,38 @@ fn a_configured_default_mode_starts_claude_bypassing_permissions() {
     let prompt = at(&[r#""type":"user""#]).expect("the prompt");
     let bypass = at(&["set_permission_mode", r#""mode":"bypassPermissions""#]);
     assert!(bypass.is_some_and(|i| i < prompt), "{writes:?}");
+}
+
+/// Claude tells the effort a run takes only when asked: as the run
+/// starts, and once its model changes, which may run at its own.
+#[test]
+fn a_claude_run_reports_the_effort_it_takes() {
+    let live = Live::new(&["### respond"]);
+    fs::write(
+        live.fake.path().join("settings.json"),
+        r#"{"modelSettings": {"claude-haiku-5-5": {"effortLevel": "low"},
+                              "claude-opus-5-5": {"effortLevel": "xhigh"}}}"#,
+    )
+    .unwrap();
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the effort the run starts on", || {
+        live.live_state(&session_id).effort.as_deref() == Some("low")
+    });
+    let choose = Action::SetModel {
+        session,
+        model: "opus".into(),
+    };
+    assert_eq!(app.act(choose), done(None));
+    assert_eq!(
+        app.act(send(session, "second", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the effort of the model chosen", || {
+        live.live_state(&session_id).effort.as_deref() == Some("xhigh")
+    });
 }
 
 /// A run idle for `agents.idle_stop` is stopped without settling its

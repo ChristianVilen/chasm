@@ -76,9 +76,12 @@
 //! `get_context_usage` one is answered with a breakdown of the context;
 //! a `set_model` one switches the model later turns report, `opus` to
 //! `claude-opus-5-5` (`fable` to `claude-fable-5-2`), and answers with
-//! it; an `initialize` one lists a few commands, skills and agents;
-//! as claude does, it starts on the `model` of the settings in
-//! `CLAUDE_CONFIG_DIR`, else on Haiku;
+//! it; an `initialize` one lists a few commands, skills and agents; a
+//! `get_settings` one answers with the model and the effort it applies:
+//! one `apply_flag_settings` gave, else the model's `effortLevel` in
+//! the settings' `modelSettings`, else `medium`; as claude does, it
+//! starts on the `model` of the settings in `CLAUDE_CONFIG_DIR`, else on
+//! Haiku;
 //! other control requests are acknowledged. A prompt during an open turn,
 //! a steer, is replayed into it.
 
@@ -125,6 +128,8 @@ struct Agent<'a, W: Write> {
     model: String,
     /// The permission mode `set_permission_mode` gave it.
     mode: String,
+    /// The effort `apply_flag_settings` gave it.
+    effort: Option<String>,
     /// The background tasks' ids and shells, each leading a session.
     background: Vec<(String, std::process::Child)>,
     /// The conversation has had a turn, so a compaction has something to
@@ -141,15 +146,34 @@ const WINDOW: u64 = 200_000;
 /// The model a process starts on: as claude does, the `model` of the
 /// settings in `CLAUDE_CONFIG_DIR`, if set; else Haiku. Nothing else of
 /// its environment is read, so a test can't take the user's.
-fn start_model() -> String {
-    let settings = || {
-        let dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty())?;
-        let text =
-            std::fs::read_to_string(std::path::Path::new(&dir).join("settings.json")).ok()?;
-        let settings: Value = serde_json::from_str(&text).ok()?;
-        settings["model"].as_str().map(str::to_owned)
+pub fn start_model() -> String {
+    settings()
+        .and_then(|s| s["model"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "claude-haiku-5-5".to_owned())
+}
+
+/// A `get_settings` answer for a process on `model` that
+/// `apply_flag_settings` gave `effort`, if it did: the effort it applies is
+/// that, else the model's `effortLevel` in the settings' `modelSettings`,
+/// else `medium`.
+pub fn settings_answer(model: &str, effort: Option<&str>) -> Value {
+    let set = || {
+        let settings = settings()?;
+        Some(
+            settings["modelSettings"][model]["effortLevel"]
+                .as_str()?
+                .to_owned(),
+        )
     };
-    settings().unwrap_or_else(|| "claude-haiku-5-5".to_owned())
+    let effort = (effort.map(str::to_owned).or_else(set)).unwrap_or_else(|| "medium".to_owned());
+    json!({"effective": {}, "sources": [], "applied": {"model": model, "effort": effort}})
+}
+
+/// The settings in `CLAUDE_CONFIG_DIR`, if set.
+fn settings() -> Option<Value> {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty())?;
+    let text = std::fs::read_to_string(std::path::Path::new(&dir).join("settings.json")).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// Runs the loop for process `n` of its directory.
@@ -239,6 +263,7 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         rejected: false,
         model: start_model(),
         mode: "default".to_owned(),
+        effort: None,
         context: 18_000,
         background: Vec::new(),
         talked: false,
@@ -795,6 +820,13 @@ impl<W: Write> Agent<'_, W> {
         {
             self.mode = mode.to_owned();
             json!({"mode": mode})
+        } else if request["subtype"] == "get_settings" {
+            settings_answer(&self.model, self.effort.as_deref())
+        } else if request["subtype"] == "apply_flag_settings" {
+            if let Some(effort) = request["settings"]["effortLevel"].as_str() {
+                self.effort = Some(effort.to_owned());
+            }
+            json!({})
         } else {
             json!({})
         };

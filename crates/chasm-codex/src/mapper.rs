@@ -189,6 +189,10 @@ pub fn model_list(data: &Value) -> Vec<ModelOption> {
                     .map(str::to_owned)
                     .collect(),
                 default: m["isDefault"] == true,
+                default_effort: m["defaultReasoningEffort"]
+                    .as_str()
+                    .filter(|e| !e.is_empty())
+                    .map(str::to_owned),
             })
         })
         .collect()
@@ -1350,6 +1354,20 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_listed_model_keeps_its_default_effort() {
+        let listed = model_list(&json!([
+            {"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true,
+             "defaultReasoningEffort": "medium",
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"},
+                                           {"reasoningEffort": "medium"}]},
+            {"model": "gpt-6-astra", "displayName": "GPT-6-Astra"},
+        ]));
+        assert_eq!(listed[0].default_effort.as_deref(), Some("medium"));
+        assert!(listed[0].default);
+        assert_eq!(listed[1].default_effort, None);
+    }
 
     /// Feeds `steps`, each chasm's write (`true`) or Codex's line, and
     /// gives every event.

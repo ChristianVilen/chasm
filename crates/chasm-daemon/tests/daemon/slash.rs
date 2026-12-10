@@ -115,6 +115,38 @@ fn a_new_claude_session_lists_commands_before_its_agent_runs() {
     assert_eq!(probes_len(&live), 1);
 }
 
+/// Claude asked while it lists its commands tells the effort a session
+/// starts on, which the session's row shows before it runs: here one its
+/// settings keep for the model it starts on, which chasm can't name.
+#[test]
+fn a_new_claude_session_shows_the_effort_claude_says_it_starts_on() {
+    use chasm_protocol::Preset;
+    let live = Live::new(&[]);
+    fs::write(
+        live.fake.path().join("settings.json"),
+        r#"{"modelSettings": {"claude-haiku-5-5": {"effortLevel": "high"}}}"#,
+    )
+    .unwrap();
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let session = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let index = app.subscribe(Topic::Index {});
+    listed(&mut app, session);
+    let effort = |app: &App| {
+        let defaults = app.summary(index, session)?.defaults?;
+        defaults.effort
+    };
+    app.wait("the effort Claude starts on", |app| effort(app).is_some());
+    assert_eq!(
+        effort(&app),
+        Some(Preset::Fallback {
+            value: "high".into()
+        }),
+        "{}",
+        live.log()
+    );
+}
+
 fn probes_len(live: &Live) -> usize {
     probes(live.fake.path()).len()
 }
@@ -216,6 +248,86 @@ fn a_codex_session_lists_skills_and_custom_prompts() {
     assert_eq!(probes.len(), 1);
     assert_eq!(probes[0]["cwd"], cwd.to_str().unwrap());
     assert!(!live.codex_dir().join("claimed-0").exists());
+}
+
+/// A new Codex session starts at `model_reasoning_effort` of its
+/// `config.toml`, else at the effort its model lists as its default.
+#[test]
+fn a_new_codex_session_shows_its_configured_effort_else_its_models() {
+    use chasm_protocol::Preset;
+    let live = Live::codex(&[]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let cwd = project(&live);
+    let session = new_session(&live, &mut app, Harness::Codex, &cwd);
+    listed(&mut app, session);
+    let effort = |app: &App| app.summary(index, session)?.defaults?.effort;
+    let fallback = |v: &str| {
+        Some(Preset::Fallback {
+            value: v.to_owned(),
+        })
+    };
+    app.wait("the default model's effort", |app| {
+        effort(app) == fallback("medium")
+    });
+    let choose = |model: &str| Action::SetModel {
+        session,
+        model: model.into(),
+    };
+    assert!(matches!(
+        app.act(choose("gpt-6-astra")),
+        ActResult::Done { .. }
+    ));
+    app.wait("the chosen model's effort", |app| {
+        effort(app) == fallback("high")
+    });
+    fs::create_dir_all(live.codex_home()).unwrap();
+    fs::write(
+        live.codex_home().join("config.toml"),
+        "model_reasoning_effort = \"xhigh\"\n",
+    )
+    .unwrap();
+    // Read again as the app opens the session.
+    app.subscribe(Topic::Live { session });
+    app.wait("the configured effort", |app| {
+        effort(app)
+            == Some(Preset::Set {
+                value: "xhigh".into(),
+            })
+    });
+}
+
+/// agy starts on its picker's last choice, read again as the session's
+/// draft changes.
+#[test]
+fn a_new_agy_session_shows_the_level_its_picker_chose_last() {
+    use chasm_protocol::Preset;
+    let live = Live::agy(&[]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let cwd = project(&live);
+    let settings = live.env.home.path().join(".gemini/antigravity-cli");
+    fs::create_dir_all(&settings).unwrap();
+    let settings = settings.join("settings.json");
+    fs::write(&settings, r#"{"model": "Gemini 4 Neon (Low)"}"#).unwrap();
+    let session = new_session(&live, &mut app, Harness::Agy, &cwd);
+    listed(&mut app, session);
+    let effort = |app: &App| app.summary(index, session)?.defaults?.effort;
+    let set = |v: &str| {
+        Some(Preset::Set {
+            value: v.to_owned(),
+        })
+    };
+    app.wait("the picker's level", |app| effort(app) == set("low"));
+    fs::write(&settings, r#"{"model": "Gemini 4 Neon (High)"}"#).unwrap();
+    let draft = Action::SetDraft {
+        attachments: Vec::new(),
+        session,
+        text: "hi".into(),
+        base_rev: chasm_protocol::DraftRev(0),
+    };
+    assert!(matches!(app.act(draft), ActResult::Done { .. }));
+    app.wait("the picker's new level", |app| effort(app) == set("high"));
 }
 
 #[test]

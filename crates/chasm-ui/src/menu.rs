@@ -193,7 +193,8 @@ impl<A: Clone + 'static> MenuPanel<A> {
     /// Draws each item on one line (`.mrow.mm`): its label in a column
     /// `name_width` px wide, or as wide as the widest label up to
     /// [`NAME_MAX`], its subtitle after it, faint until the row is
-    /// selected or checked, and a check at the end in the accent colour.
+    /// selected or checked, its detail, faint, and a check at the end in
+    /// the accent colour.
     /// A label cut short shows whole in a tooltip. Headings keep their
     /// case and show their icon (`.mmh`).
     pub fn described(mut self, name_width: f32) -> Self {
@@ -503,6 +504,13 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                                     .text_color(if lit { c.muted } else { c.faint })
                                     .children(item.subtitle.clone()),
                             )
+                            .children(item.detail.clone().map(|detail| {
+                                div()
+                                    .flex_none()
+                                    .ty(ty::CAPTION)
+                                    .text_color(c.faint)
+                                    .child(detail)
+                            }))
                             .child(
                                 div()
                                     .flex_none()

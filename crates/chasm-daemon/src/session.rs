@@ -450,9 +450,18 @@ impl Engine {
         self.tell(session, Msg::CatalogChanged);
     }
 
-    /// A list of commands `session` got as pending is in.
+    /// A list of commands `session` got as pending is in, with what its
+    /// agent says it starts with.
     pub(crate) fn catalog_changed(&self, session: &str) {
         self.tell(session, Msg::CatalogChanged);
+        if let Ok(id) = session.parse::<SessionId>() {
+            let _ = self.out.global.send(GlobalMsg::StartDefaults(id));
+        }
+    }
+
+    /// The commands, models and start settings agents list.
+    pub(crate) fn slash(&self) -> &crate::slash::Slash {
+        &self.slash
     }
 
     /// The session's rewinds changed. An actor not running projects it
@@ -993,6 +1002,13 @@ impl Actor {
                 self.observe();
                 if matches!(topic, Topic::Live { .. }) {
                     self.refresh_catalog(conn.is_app() || self.publish.app_watches_live());
+                    // Opened in the app: what its agent starts with is read
+                    // again, as its settings may have changed.
+                    if conn.is_app()
+                        && let Ok(id) = self.session.parse()
+                    {
+                        let _ = self.engine.out.global.send(GlobalMsg::StartDefaults(id));
+                    }
                 }
                 let live = self.live().into_owned();
                 let db = self.db.take().expect("opened");

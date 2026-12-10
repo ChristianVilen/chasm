@@ -186,26 +186,33 @@ impl HarnessDriver for Claude {
     }
 
     /// Claude's `initialize` answers with its commands and agents; it
-    /// takes one at any point of a run.
+    /// takes one at any point of a run. Its `get_settings` after it
+    /// answers with the effort the run starts on, which Claude reports
+    /// nowhere else.
     fn list_commands(&self, intent: &str) -> Option<Vec<u8>> {
-        Some(control_request(intent, json!({"subtype": "initialize"})))
+        let mut payload = control_request(intent, json!({"subtype": "initialize"}));
+        payload.extend(get_settings(intent));
+        Some(payload)
     }
 
     /// Claude started with no session kept and no hooks or MCP servers,
     /// asked only `initialize`, which lists the commands, skills and
-    /// agents without a turn; it exits once its input ends. Without an
-    /// answer, the commands and skills of its directories.
+    /// agents without a turn, then `get_settings`, which tells the model
+    /// and effort a session starts on; it exits once its input ends.
+    /// Without an answer, the commands and skills of its directories.
     fn command_probe(
         &self,
         env: &BTreeMap<String, String>,
         _plugins: &crate::plugin::Plugins,
         cwd: &Path,
     ) -> Option<crate::slash::Probe> {
-        use crate::slash::{Probe, Read};
+        use crate::slash::{Listing, Probe, Read, Started};
         const ID: &str = "chasm-commands";
+        const SETTINGS: &str = "chasm-settings";
         let (cwd, config) = (cwd.to_owned(), crate::slash::disk::claude_config(env));
         let project_skills = cwd.join(".claude/skills");
         let user_skills = config.join("skills");
+        let mut listed: Option<Vec<chasm_model::AgentCommand>> = None;
         Some(Probe {
             args: [
                 "--no-session-persistence",
@@ -223,10 +230,28 @@ impl HarnessDriver for Claude {
             })),
             read: Box::new(move |frame| {
                 let response = &frame["response"];
-                if frame["type"] != "control_response" || response["request_id"] != ID {
-                    return Read::More;
+                if frame["type"] != "control_response" {
+                    // Its output ended before `get_settings` answered.
+                    return match (frame.is_null(), listed.take()) {
+                        (true, Some(commands)) => Read::Done(commands.into()),
+                        _ => Read::More,
+                    };
                 }
                 let answer = &response["response"];
+                if response["request_id"] == SETTINGS {
+                    let started = chasm_claude::applied_model(answer).map(|model| Started {
+                        model: model.to_owned(),
+                        effort: chasm_claude::applied_effort(answer).flatten(),
+                    });
+                    return Read::Done(Listing {
+                        commands: listed.take().unwrap_or_default(),
+                        started,
+                        ..Listing::default()
+                    });
+                }
+                if response["request_id"] != ID {
+                    return Read::More;
+                }
                 match chasm_claude::initialize_commands(answer) {
                     Some(mut commands) if !commands.is_empty() => {
                         // `initialize` doesn't tell a skill from a command;
@@ -245,7 +270,12 @@ impl HarnessDriver for Claude {
                                 command.kind = CommandKind::Skill;
                             }
                         }
-                        Read::Done(commands.into())
+                        listed = Some(commands);
+                        Read::Write(line(json!({
+                            "type": "control_request",
+                            "request_id": SETTINGS,
+                            "request": {"subtype": "get_settings"},
+                        })))
                     }
                     _ => Read::Failed(format!("initialize answered {response}")),
                 }
@@ -260,7 +290,9 @@ impl HarnessDriver for Claude {
 
     /// Claude answers a model with the model the alias resolved to, which
     /// its next turn uses, and a mode with the mode. An effort goes to
-    /// its flag settings, which take the efforts its models list.
+    /// its flag settings, which take the efforts its models list. A model
+    /// may run at an effort of its own, which `get_settings` after it
+    /// answers with.
     fn choose(&self, intent: &str, choice: Choice<'_>, _session: Option<&str>) -> Option<Vec<u8>> {
         let request = match choice {
             Choice::Model(model) => json!({"subtype": "set_model", "model": model}),
@@ -270,7 +302,11 @@ impl HarnessDriver for Claude {
                 "settings": {"effortLevel": effort},
             }),
         };
-        Some(control_request(intent, request))
+        let mut payload = control_request(intent, request);
+        if matches!(choice, Choice::Model(_)) {
+            payload.extend(get_settings(intent));
+        }
+        Some(payload)
     }
 
     /// Approving `ExitPlanMode` approves the plan, and Claude leaves plan
@@ -484,6 +520,14 @@ fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
         "request_id": request_id(intent_id),
         "request": request,
     }))
+}
+
+/// The `get_settings` request following another of intent `intent_id`.
+fn get_settings(intent_id: &str) -> Vec<u8> {
+    control_request(
+        &format!("{intent_id}:settings"),
+        json!({"subtype": "get_settings"}),
+    )
 }
 
 /// The ID of the control request chasm writes for intent `intent_id`.

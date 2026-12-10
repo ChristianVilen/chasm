@@ -136,11 +136,16 @@ fn last_str<'a>(layers: &'a [Value], path: &[&str]) -> Option<&'a str> {
 /// (`CLAUDE_CONFIG_DIR`, else `~/.claude`) then the project's shared and
 /// local ones, the last that names one winning; an alias such as `opus`
 /// is what `ANTHROPIC_DEFAULT_OPUS_MODEL` says, if it says. The effort is
-/// the settings' `modelSettings.<model>.effortLevel`, else `effortLevel`;
-/// the mode their `permissions.defaultMode`, which only the user's may
-/// set to one that runs tools unasked (`bypassPermissions`, `auto`): a
-/// repository's can't. Without a model named its default rests on the
-/// account, so it is unknown.
+/// `CLAUDE_CODE_EFFORT_LEVEL` (`auto` and `unset` leave it to the model),
+/// else that of the first settings file, project local first, naming one:
+/// its `modelSettings.<model>.effortLevel`, else its `effortLevel`, which
+/// Claude takes of a project's settings but not the user's, keeping the
+/// user's per model. Without one the model's own default applies, which
+/// rests on Anthropic's servers, so it is unknown until Claude is asked
+/// ([`crate::slash`]). The mode is their `permissions.defaultMode`, which
+/// only the user's may set to one that runs tools unasked
+/// (`bypassPermissions`, `auto`): a repository's can't. Without a model
+/// named its default rests on the account, so it is unknown.
 fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
     let config = src.dir("CLAUDE_CONFIG_DIR", &[".claude"]);
     let project = src.cwd.join(".claude");
@@ -161,6 +166,7 @@ fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
         })
         .filter(|m| !m.is_empty())
         .map(str::to_owned);
+    let projects_len = projects.len();
     let layers: Vec<Value> = user.into_iter().chain(projects).collect();
     let named = src
         .var("ANTHROPIC_MODEL")
@@ -176,19 +182,34 @@ fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
         target.is_some_and(|t| key == t || model_short_name(key) == model_short_name(t))
             || (chosen.is_none() && named == Some(key))
     };
-    let per_model = layers.iter().rev().find_map(|layer| {
+    fn level(v: &Value) -> Option<&str> {
+        v.get("effortLevel")?.as_str().filter(|e| !e.is_empty())
+    }
+    let per_model = |layer: &Value| {
         let models = layer.get("modelSettings")?.as_object()?;
         models
             .iter()
             .filter(|(key, _)| same(key))
-            .find_map(|(_, s)| s.get("effortLevel")?.as_str().filter(|e| !e.is_empty()))
-    });
+            .find_map(|(_, s)| level(s).map(str::to_owned))
+    };
+    let effort = match src.var("CLAUDE_CODE_EFFORT_LEVEL") {
+        Some(e) if e.eq_ignore_ascii_case("auto") || e.eq_ignore_ascii_case("unset") => None,
+        Some(e) => Some(e.to_lowercase()),
+        None => {
+            // The user's settings come first in `layers`.
+            let first_project = layers.len() - projects_len;
+            (layers.iter().enumerate().rev()).find_map(|(i, layer)| {
+                per_model(layer).or_else(|| {
+                    let level = level(layer).filter(|_| i >= first_project)?;
+                    Some(level.to_owned())
+                })
+            })
+        }
+    };
     StartDefaults {
         model: model.as_deref().and_then(set),
         mode: mode.as_deref().and_then(set),
-        effort: per_model
-            .or_else(|| last_str(&layers, &["effortLevel"]))
-            .and_then(set),
+        effort: effort.as_deref().and_then(set),
     }
 }
 
@@ -341,10 +362,15 @@ mod tests {
         );
         let d = f.resolve(Harness::Claude, None);
         assert_eq!(d.model, set("opus"));
-        assert_eq!(d.effort, set("high"));
+        // Claude keeps the user's effort per model, not over all of them.
+        assert_eq!(d.effort, None);
         assert_eq!(d.mode, set("acceptEdits"));
 
-        f.write(false, ".claude/settings.json", r#"{"model": "sonnet"}"#);
+        f.write(
+            false,
+            ".claude/settings.json",
+            r#"{"model": "sonnet", "effortLevel": "high"}"#,
+        );
         f.write(
             false,
             ".claude/settings.local.json",
@@ -403,15 +429,13 @@ mod tests {
                                   "sonnet": {"effortLevel": "low"}}}"#,
         );
         assert_eq!(f.resolve(Harness::Claude, None).effort, set("max"));
-        // A model chosen in chasm takes its own.
+        // A model chosen in chasm takes its own; the user's `effortLevel`
+        // is no model's.
         assert_eq!(
             f.resolve(Harness::Claude, Some("sonnet")).effort,
             set("low")
         );
-        assert_eq!(
-            f.resolve(Harness::Claude, Some("haiku")).effort,
-            set("medium")
-        );
+        assert_eq!(f.resolve(Harness::Claude, Some("haiku")).effort, None);
         // Another version of the family isn't the model; a blank level
         // sets nothing.
         f.write(
@@ -421,10 +445,48 @@ mod tests {
                                   "claude-haiku-5-5": {"effortLevel": ""}}}"#,
         );
         assert_eq!(f.resolve(Harness::Claude, None).effort, set("max"));
-        assert_eq!(
-            f.resolve(Harness::Claude, Some("haiku")).effort,
-            set("medium")
+        assert_eq!(f.resolve(Harness::Claude, Some("haiku")).effort, None);
+    }
+
+    /// As Claude Code 2.1.325 answers `get_settings` for these files.
+    #[test]
+    fn claude_takes_the_first_settings_naming_an_effort_and_the_env_over_all() {
+        let f = Fixture::new();
+        f.write(
+            true,
+            ".claude/settings.json",
+            r#"{"modelSettings": {"opus": {"effortLevel": "xhigh"}}}"#,
         );
+        f.write(
+            false,
+            ".claude/settings.json",
+            r#"{"modelSettings": {"sonnet": {"effortLevel": "low"}}}"#,
+        );
+        let opus = |f: &Fixture| f.resolve(Harness::Claude, Some("claude-opus-5-5")).effort;
+        // A project's setting for another model leaves the user's.
+        assert_eq!(opus(&f), set("xhigh"));
+        // A project's `effortLevel` is over the user's setting per model.
+        f.write(false, ".claude/settings.json", r#"{"effortLevel": "low"}"#);
+        assert_eq!(opus(&f), set("low"));
+        // Within a file, the model's own is over `effortLevel`.
+        f.write(
+            false,
+            ".claude/settings.json",
+            r#"{"effortLevel": "high", "modelSettings": {"opus": {"effortLevel": "low"}}}"#,
+        );
+        assert_eq!(opus(&f), set("low"));
+        // The local file is over the shared one.
+        f.write(
+            false,
+            ".claude/settings.local.json",
+            r#"{"effortLevel": "xhigh"}"#,
+        );
+        assert_eq!(opus(&f), set("xhigh"));
+        let f = f.env("CLAUDE_CODE_EFFORT_LEVEL", "High");
+        assert_eq!(opus(&f), set("high"));
+        // `auto` leaves it to the model, which isn't known here.
+        let f = f.env("CLAUDE_CODE_EFFORT_LEVEL", "auto");
+        assert_eq!(opus(&f), None);
     }
 
     #[test]

@@ -134,6 +134,10 @@ pub struct ModelOption {
     /// The agent starts new sessions on it where nothing chooses a model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default: bool,
+    /// The effort it runs at where nothing chooses one, when the agent
+    /// says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
 }
 
 impl ModelOption {
@@ -592,6 +596,7 @@ mod model_option_tests {
             provider: None,
             efforts: Vec::new(),
             default: false,
+            default_effort: None,
         }
     }
 

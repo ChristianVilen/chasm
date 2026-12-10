@@ -106,6 +106,7 @@ impl HarnessDriver for Agy {
                             .iter()
                             .map(|(id, name)| (id.as_str(), name.as_str())),
                     ),
+                    started: None,
                 }),
                 _ => Read::More,
             }),

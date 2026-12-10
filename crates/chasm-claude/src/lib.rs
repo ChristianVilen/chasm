@@ -86,6 +86,26 @@ pub use commands::initialize_commands;
 pub use mapper::{Mapper, command_prompt};
 pub use tools::{content_text, tool_kind};
 
+/// What a `get_settings` answer says of the effort Claude's next turn
+/// takes, after its environment, settings, the organization's limits and
+/// the model's own default: `Some(None)` where it sends none, as for a
+/// model without efforts or `CLAUDE_CODE_EFFORT_LEVEL=auto`; `None` for
+/// another answer.
+pub fn applied_effort(answer: &serde_json::Value) -> Option<Option<String>> {
+    let effort = answer.get("applied")?.get("effort")?;
+    match effort {
+        serde_json::Value::Null => Some(None),
+        e => Some(Some(e.as_str().filter(|e| !e.is_empty())?.to_owned())),
+    }
+}
+
+/// The model a `get_settings` answer says the next turn takes.
+pub fn applied_model(answer: &serde_json::Value) -> Option<&str> {
+    answer["applied"]["model"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+}
+
 /// The output of tool call `tool_use_id`, if `line` is the user message
 /// carrying its `tool_result` block. A tool's result item points at that
 /// line when its preview is cut short.

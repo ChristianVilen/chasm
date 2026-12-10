@@ -56,8 +56,9 @@
 //! only to list commands, takes no script number: it writes its record to
 //! `probe-record-<k>` for the k-th probe, follows `probe-script` if there is
 //! one (lines `sleep <ms>`, `await <path>`, `exit <code>` or `hang`), then
-//! answers an `initialize` with a few commands, skills and agents and exits
-//! once stdin closes.
+//! answers an `initialize` with a few commands, skills and agents and a
+//! `get_settings` as a run on its start model does, and exits once stdin
+//! closes.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -73,10 +74,12 @@ use serde_json::{Value, json};
 mod respond;
 
 /// Whether a stdin line is a request chasmd sends on its own: a
-/// `get_context_usage` between turns, or the `initialize` asking a run
-/// for its commands.
+/// `get_context_usage` between turns, the `initialize` asking a run for
+/// its commands, or a `get_settings` asking for its effort.
 fn is_probe(line: &str) -> bool {
-    line.contains(r#""subtype":"get_context_usage""#) || line.contains(r#""subtype":"initialize""#)
+    ["get_context_usage", "initialize", "get_settings"]
+        .iter()
+        .any(|s| line.contains(&format!(r#""subtype":"{s}""#)))
 }
 
 fn main() {
@@ -357,15 +360,18 @@ fn probe(dir: &Path) -> ! {
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
-        if request["request"]["subtype"] == "initialize" {
-            let answer = json!({"type": "control_response", "response": {
-                "subtype": "success",
-                "request_id": request["request_id"],
-                "response": respond::commands(),
-            }});
-            writeln!(stdout, "{answer}").unwrap();
-            stdout.flush().unwrap();
-        }
+        let response = match request["request"]["subtype"].as_str() {
+            Some("initialize") => respond::commands(),
+            Some("get_settings") => respond::settings_answer(&respond::start_model(), None),
+            _ => continue,
+        };
+        let answer = json!({"type": "control_response", "response": {
+            "subtype": "success",
+            "request_id": request["request_id"],
+            "response": response,
+        }});
+        writeln!(stdout, "{answer}").unwrap();
+        stdout.flush().unwrap();
     }
     std::process::exit(0)
 }

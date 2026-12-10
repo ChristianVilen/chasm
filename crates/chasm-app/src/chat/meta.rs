@@ -562,6 +562,7 @@ pub(super) mod tests {
             provider: None,
             efforts: vec!["low".into(), "medium".into()],
             default: false,
+            default_effort: None,
         }];
         let view = |reported, chosen, default: Option<&Preset>| {
             let v = ModelView::of(Harness::Agy, &listed, reported, chosen, default);
@@ -590,6 +591,7 @@ pub(super) mod tests {
                 provider: Some("openai-codex".into()),
                 efforts: Vec::new(),
                 default: false,
+                default_effort: None,
             },
             ModelOption {
                 id: "openai/gpt-6.2-astra".into(),
@@ -597,6 +599,7 @@ pub(super) mod tests {
                 provider: Some("openai".into()),
                 efforts: Vec::new(),
                 default: false,
+                default_effort: None,
             },
             ModelOption {
                 id: "deepseek/deepseek-flash".into(),
@@ -604,6 +607,7 @@ pub(super) mod tests {
                 provider: Some("deepseek".into()),
                 efforts: Vec::new(),
                 default: false,
+                default_effort: None,
             },
         ];
         let view = |reported, chosen| ModelView::of(Harness::Pi, &listed, reported, chosen, None);

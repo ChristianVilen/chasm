@@ -26,13 +26,17 @@ function modePill(s) {
   const tip = !nx ? `How the agent works${stepsModes(s) ? ' (⇧⇥)' : ''}` : `${nx} ${tk}; ${now.toLowerCase()} until then`;
   return `<button class="mpill ${modeOf(s) === 'bypass' && !nx ? 'byp' : ''}" data-act="modeMenu" title="${tip}">${nx ? `${modeWord(now)} → ${modeWord(nx)}` : now}${mi(MI.down, 10)}</button>${nx ? `<span class="mnext">${tk}</span>` : ''}`;
 }
-// the bars rise one per level, the first ones lit up to the effort in force; unlit while the default stands
+// the effort in force: the one chosen, else the one the agent starts with, when known
+const effortNow = s => s.effort || EFFORT0[s.harness];
+// the bars rise one per level, the first ones lit up to the effort in force; unlit while it is unknown,
+// when the pill says "Default effort"
 function effortPill(s) {
   const es = EFFORTS[s.harness] || []; if (!es.length) return '';
-  const lvl = s.effort ? es.indexOf(s.effort) + 1 : 0, step = Math.max(1, Math.round(5 / Math.max(1, es.length - 1)));
+  const now = effortNow(s), lvl = now ? es.indexOf(now) + 1 : 0, step = Math.max(1, Math.round(5 / Math.max(1, es.length - 1)));
   const bars = `<span class="ebars">${es.map((_, i) => `<i class="${i < lvl ? 'on' : ''}" style="height:${10 - (es.length - 1 - i) * step}px"></i>`).join('')}</span>`;
-  const label = s.effort ? `${effortLabel(s.effort)} effort` : `Default (${effortLabel(EFFORT0[s.harness]).toLowerCase()} effort)`;
-  return `<button class="mpill" data-act="effortMenu" title="How hard the agent thinks from its next turn">${bars}${label}${mi(MI.down, 10)}</button>${s.nextEffort ? `<span class="mnext">→ ${effortLabel(s.nextEffort).toLowerCase()} effort from the next turn</span>` : ''}`;
+  const label = now ? `${effortLabel(now)} effort` : 'Default effort';
+  const tip = now ? 'How hard the agent thinks from its next turn' : `Whatever ${hname(s.harness)} is configured to use`;
+  return `<button class="mpill" data-act="effortMenu" title="${tip}">${bars}${label}${mi(MI.down, 10)}</button>${s.nextEffort ? `<span class="mnext">→ ${effortLabel(s.nextEffort).toLowerCase()} effort from the next turn</span>` : ''}`;
 }
 const stepsModes = s => (HMODES[s.harness] || []).filter(m => m !== 'bypass').length >= 2;
 function modeMenu(s) {
@@ -42,8 +46,8 @@ function modeMenu(s) {
     + (want !== def ? `<hr><button class="mrow" data-mact="modeDef" data-v="${want}"><span class="t">Use ${MODES[want][2]} for new ${hname(s.harness)} sessions</span></button>` : '');
 }
 function effortMenu(s) {
-  const want = s.nextEffort || s.effort;
-  return '<div class="mh">Reasoning effort</div>' + EFFORTS[s.harness].map(e => `<button class="mrow tall ${want === e ? 'on' : ''}" data-mact="effort" data-v="${e}"><span class="t">${effortLabel(e)}${EFFORT_SUB[e] ? `<small>${EFFORT_SUB[e]}</small>` : ''}</span><span class="r">${want === e ? mi(MI.check, 12) : ''}</span></button>`).join('');
+  const want = s.nextEffort || effortNow(s), def = EFFORT0[s.harness];
+  return '<div class="mh">Reasoning effort</div>' + EFFORTS[s.harness].map(e => `<button class="mrow tall ${want === e ? 'on' : ''}" data-mact="effort" data-v="${e}"><span class="t">${effortLabel(e)}${EFFORT_SUB[e] ? `<small>${EFFORT_SUB[e]}</small>` : ''}</span><span class="r">${def === e ? 'default' : ''}${want === e ? mi(MI.check, 12) : ''}</span></button>`).join('');
 }
 function setMode(s, m) {
   if (busy(s) && s.harness !== 'claude') { s.nextMode = m === modeOf(s) ? null : m; return renderMain(true); }

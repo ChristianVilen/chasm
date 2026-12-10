@@ -635,22 +635,26 @@ impl ChatView {
         (!efforts.is_empty()).then_some(efforts)
     }
 
-    /// What the effort pill says, for a harness with efforts.
-    /// Before the agent lists its efforts, it shows the one it starts
-    /// with if that is known.
-    pub(super) fn effort_text(&self, cx: &gpui::App) -> Option<PillText> {
+    /// The effort the next turn takes: the one reported or chosen, else
+    /// the one the agent starts with, when known.
+    fn effort_in_force(&self, cx: &gpui::App) -> (SettingView<String>, Option<String>) {
         let view = self.effort_view(cx);
-        let fallback = self.fallback(&view, |d| &d.effort);
-        if self.efforts(cx).is_none() && view.now.is_none() && fallback.is_none() {
+        let effort = (view.now.as_deref())
+            .or(self.fallback(&view, |d| &d.effort))
+            .map(str::to_owned);
+        (view, effort)
+    }
+
+    /// What the effort pill says, for a harness with efforts: the effort
+    /// in force, else, unknown until the agent tells, "Default effort".
+    pub(super) fn effort_text(&self, cx: &gpui::App) -> Option<PillText> {
+        let (view, effort) = self.effort_in_force(cx);
+        if self.efforts(cx).is_none() && effort.is_none() {
             return None;
         }
-        let (label, short) = match (&view.now, fallback) {
-            (Some(e), _) => (format!("{} effort", effort_label(e)), effort_label(e)),
-            (None, Some(e)) => (
-                format!("Default ({} effort)", effort_label(e).to_lowercase()),
-                effort_label(e),
-            ),
-            (None, None) => ("Default effort".to_owned(), "Effort".to_owned()),
+        let (label, short) = match &effort {
+            Some(e) => (format!("{} effort", effort_label(e)), effort_label(e)),
+            None => ("Default effort".to_owned(), "Effort".to_owned()),
         };
         Some(PillText {
             label,
@@ -673,28 +677,36 @@ impl ChatView {
         let text = self.effort_text(cx)?;
         let efforts = self.efforts(cx).unwrap_or_default();
         let enabled = enabled && !efforts.is_empty();
-        let view = self.effort_view(cx);
-        // Unlit while the agent's default stands.
-        let level = (view.now.as_ref())
+        let (view, effort) = self.effort_in_force(cx);
+        // Unlit while the effort the agent starts with is unknown.
+        let level = (effort.as_ref())
             .and_then(|now| efforts.iter().position(|e| e == now))
             .map_or(0, |i| i + 1);
         let count = efforts.len();
-        let checked = view.next.as_ref().or(view.now.as_ref());
+        let checked = view.next.as_ref().or(effort.as_ref());
+        let default = self.start_default(|d| &d.effort).map(Preset::value);
         let items = efforts
             .into_iter()
             .map(|e| {
                 let label = effort_label(&e);
                 let checked = checked.is_some_and(|c| *c == e);
-                item(label, effort_subtitle(&e), checked, e)
+                let detail = (default == Some(e.as_str())).then_some("default".into());
+                let mut item = item(label, effort_subtitle(&e), checked, e);
+                item.detail = detail;
+                item
             })
             .collect();
+        let harness = self.facts.as_ref().map(|f| f.harness.display_name());
         let pill = Pill {
             setting: Setting::Effort,
             glyph: (count > 0).then(|| effort_bars(count, level, cx)),
             described: Some(76.),
             label: text.shown(squeeze, Squeeze::Effort).to_owned(),
             note: text.note(squeeze).map(str::to_owned),
-            tip: None,
+            tip: (effort.is_none())
+                .then_some(harness)
+                .flatten()
+                .map(|h| format!("Whatever {h} is configured to use")),
             choices: items,
             choose: Self::set_effort,
         };

@@ -204,6 +204,7 @@ impl HarnessDriver for Pi {
                         Some(commands) if msg["success"] == true => Read::Done(Listing {
                             commands,
                             models: std::mem::take(&mut models),
+                            started: None,
                         }),
                         _ => Read::Failed(format!("get_commands answered {msg}")),
                     },
@@ -1132,6 +1133,7 @@ mod tests {
             provider: None,
             efforts: Vec::new(),
             default: false,
+            default_effort: None,
         };
         let all = || {
             vec![

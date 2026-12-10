@@ -691,6 +691,37 @@ fn the_mode_and_an_effort_given_are_reported_as_claude_takes_them() {
 }
 
 #[test]
+fn a_get_settings_answer_reports_the_effort_claude_applies() {
+    let answer = |effort: Value| {
+        json!({"type": "control_response", "response": {"subtype": "success",
+            "request_id": "chasm-03", "response": {
+                "effective": {"effortLevel": "low"},
+                "sources": [{"source": "userSettings", "settings": {}}],
+                "applied": {"model": "claude-opus-5-5", "effort": effort,
+                            "advisor": null}}}})
+    };
+    let events = decode(&[
+        init("claude-opus-5-5"),
+        answer(json!("medium")),
+        answer(Value::Null),
+    ]);
+    let efforts: Vec<_> = events
+        .into_iter()
+        .filter(|e| matches!(e, CanonicalEvent::Effort { .. }))
+        .collect();
+    assert_eq!(
+        efforts,
+        [
+            CanonicalEvent::Effort {
+                effort: Some("medium".into())
+            },
+            // None is sent: the model decides.
+            CanonicalEvent::Effort { effort: None },
+        ]
+    );
+}
+
+#[test]
 fn a_run_that_fails_before_a_turn_reports_it_in_one() {
     let events = decode(&[
         json!({"type": "result", "subtype": "error_during_execution",

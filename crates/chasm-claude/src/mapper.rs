@@ -997,14 +997,15 @@ impl Mapper {
         let id = response["request_id"].as_str().unwrap_or_default();
         let Some(&asked) = self.requests.get(id) else {
             // chasm's own requests are named `chasm-…`: a context probe, an
-            // `initialize` asking for commands, a `set_model`, answered
+            // `initialize` asking for commands, a `get_settings`, answered
+            // with the effort the next turn takes, a `set_model`, answered
             // with the model it resolved to, a `set_permission_mode`,
             // answered with the mode, or an `apply_flag_settings` giving
             // an effort, answered with nothing.
             let effort = self.efforts.remove(id);
             if id.starts_with("chasm-") && response["subtype"] == "success" {
                 let answer = &response["response"];
-                if let Some(effort) = effort {
+                if let Some(effort) = effort.or_else(|| crate::applied_effort(answer)) {
                     out.push(CanonicalEvent::Effort { effort });
                 } else if let Some(mode) = answer["mode"].as_str() {
                     self.set_mode(mode, out);

@@ -70,6 +70,7 @@ pub fn group<'a>(variants: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<
                     provider: None,
                     efforts: Vec::new(),
                     default: false,
+                    default_effort: None,
                 });
                 models.len() - 1
             }
@@ -114,6 +115,7 @@ mod tests {
             provider: None,
             efforts: efforts.iter().map(|e| (*e).into()).collect(),
             default: false,
+            default_effort: None,
         }
     }
 

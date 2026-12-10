@@ -46,10 +46,10 @@ use chasm_model::{
 };
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
 use chasm_protocol::{
-    AppConfig, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key, Op, ProfileRow,
-    ProjectId, ProjectKind, ProjectRow, PullRequest, Row, RunStop, ServerMsg, SessionStatus,
-    SessionSummary, SubId, TerminalRow, Topic, TopicSnapshot, WorktreeOpRow, WorktreeRef,
-    WorktreeRow,
+    AppConfig, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key, Op, Preset,
+    ProfileRow, ProjectId, ProjectKind, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
+    SessionStatus, SessionSummary, StartDefaults, SubId, TerminalRow, Topic, TopicSnapshot,
+    WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -114,6 +114,9 @@ pub enum GlobalMsg {
     Rearm,
     /// A session was created, or its harness or approval mode changed.
     Session(SessionId),
+    /// What its agent says it starts with may have changed: its row is
+    /// built again.
+    StartDefaults(SessionId),
     /// A project's stored row changed: its last harness.
     Projects,
     /// What the daemon row reports of chasmd itself may have changed.
@@ -267,6 +270,10 @@ struct SessionEntry {
     disposition: disposition::Stored,
     /// A stop of one of its runs that hasn't completed.
     stop: Option<RunStop>,
+    /// The effort it started with where nothing chose one, as last read
+    /// for a session that ran: read again when the app opens it or its
+    /// agent tells, not each time its row is built.
+    start_effort: Option<Preset>,
 }
 
 impl SessionEntry {
@@ -291,6 +298,7 @@ impl SessionEntry {
             facts,
             disposition,
             stop: None,
+            start_effort: None,
         }
     }
 
@@ -1056,6 +1064,20 @@ impl Actor {
                 let _ = ack.done.send(());
             }
             GlobalMsg::Disposition(session) => self.reload_disposition(session),
+            GlobalMsg::StartDefaults(session) => {
+                let Some(entry) = self.sessions.get(&session) else {
+                    return;
+                };
+                if !matches!(entry.facts.status, SessionStatus::New {}) {
+                    let effort = self.start_defaults(session).and_then(|d| d.effort);
+                    let entry = self.sessions.get_mut(&session).expect("tracked");
+                    if entry.start_effort == effort {
+                        return;
+                    }
+                    entry.start_effort = effort;
+                }
+                self.publish_session(session);
+            }
             GlobalMsg::Terminal(id) => {
                 let op = self
                     .terminals
@@ -1537,6 +1559,42 @@ impl Actor {
         self.push(ops);
     }
 
+    /// What session `id` starts with where nothing chooses: its
+    /// harness's settings as read now, and the effort its agent said it
+    /// starts on while listing its commands.
+    fn start_defaults(&self, id: SessionId) -> Option<StartDefaults> {
+        let entry = self.sessions.get(&id)?;
+        let cwd = Path::new(&entry.cwd);
+        let config = self.setup.settings.config();
+        let profile = crate::profile::of_session(&self.setup.db, &config, &id.to_string())
+            .inspect_err(|e| eprintln!("chasmd: session {id}: {e}"))
+            .ok()?;
+        // Where Claude run there last said it keeps its settings, without
+        // profiles; a profile's Claude keeps them in its own.
+        let claude_config = (entry.harness == Harness::Claude && !profile.is_configured())
+            .then(|| crate::claude_jsonl::reported_for(&self.setup.db, cwd))
+            .and_then(|found| {
+                found
+                    .inspect_err(|e| eprintln!("chasmd: cannot read Claude's config dirs: {e}"))
+                    .ok()
+                    .flatten()
+            });
+        let mut defaults = crate::harness::defaults::of_session(
+            &profile,
+            entry.harness,
+            cwd,
+            entry.chosen.model.as_deref(),
+            claude_config,
+        );
+        let model = (entry.chosen.model.as_deref()).or(defaults.model.as_ref().map(Preset::value));
+        let asked = self.setup.shared.upgrade().and_then(|shared| {
+            let slash = shared.engine().slash();
+            slash.start_effort(entry.harness, cwd, &profile, model)
+        });
+        defaults.effort = start_effort(entry.harness, defaults.effort, asked);
+        Some(defaults)
+    }
+
     /// Updates the session's summary row; the op to publish if it changed.
     fn summarize(&mut self, id: SessionId) -> Option<Op> {
         let now = now_ms();
@@ -1563,34 +1621,20 @@ impl Actor {
             .schedule(id, &entry.facts, entry.disposition.snooze.as_ref(), now);
         // Until it runs and its agent reports its own; read each time
         // the row is built, so it follows edits of the harness's settings.
-        let defaults = matches!(entry.facts.status, SessionStatus::New {})
-            .then(|| {
-                let cwd = Path::new(&entry.cwd);
-                let config = self.setup.settings.config();
-                let profile = crate::profile::of_session(&self.setup.db, &config, &id.to_string())
-                    .inspect_err(|e| eprintln!("chasmd: session {id}: {e}"))
-                    .ok()?;
-                // Where Claude run there last said it keeps its settings,
-                // without profiles; a profile's Claude keeps them in its own.
-                let claude_config = (entry.harness == Harness::Claude && !profile.is_configured())
-                    .then(|| crate::claude_jsonl::reported_for(&self.setup.db, cwd))
-                    .and_then(|found| {
-                        found
-                            .inspect_err(|e| {
-                                eprintln!("chasmd: cannot read Claude's config dirs: {e}")
-                            })
-                            .ok()
-                            .flatten()
-                    });
-                Some(crate::harness::defaults::of_session(
-                    &profile,
-                    entry.harness,
-                    cwd,
-                    entry.chosen.model.as_deref(),
-                    claude_config,
-                ))
-            })
-            .flatten();
+        // One that ran keeps its effort, which its agent may not report.
+        let defaults = match entry.facts.status {
+            SessionStatus::New {} => {
+                let defaults = self.start_defaults(id);
+                let entry = self.sessions.get_mut(&id).expect("tracked");
+                entry.start_effort = defaults.as_ref().and_then(|d| d.effort.clone());
+                defaults
+            }
+            _ => (entry.start_effort.clone()).map(|effort| StartDefaults {
+                effort: Some(effort),
+                ..StartDefaults::default()
+            }),
+        };
+        let entry = self.sessions.get_mut(&id).expect("tracked");
         let set_aside = entry.disposition.set_aside();
         let summary = SessionSummary {
             id,
@@ -1850,6 +1894,21 @@ fn cold_live(
 /// The columns of `projects` [`project_row`] reads, in its order.
 pub(crate) const PROJECT_COLUMNS: &str =
     "project_id, name, root, common_git_dir, last_harness, profile_id, kind";
+
+/// The effort a session starts on: what the harness's settings name,
+/// `read`, and what the agent answered of its own, `asked`, while it
+/// listed its commands. Claude's answer counts everything its settings
+/// say and more, its organization's limits and its model's default, so
+/// it leads; another agent's only gives the model's default.
+fn start_effort(harness: Harness, read: Option<Preset>, asked: Option<String>) -> Option<Preset> {
+    match (read, asked) {
+        (Some(Preset::Set { .. }), Some(value)) if harness == Harness::Claude => {
+            Some(Preset::Set { value })
+        }
+        (read @ Some(Preset::Set { .. }), _) | (read, None) => read,
+        (_, Some(value)) => Some(Preset::Fallback { value }),
+    }
+}
 
 /// A project's row, from a query of [`PROJECT_COLUMNS`].
 pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {

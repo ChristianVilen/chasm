@@ -1138,6 +1138,7 @@ impl Dialect for Listing {
             provider: None,
             efforts: vec!["low".into(), "high".into()],
             default: false,
+            default_effort: None,
         }]
     }
 }
