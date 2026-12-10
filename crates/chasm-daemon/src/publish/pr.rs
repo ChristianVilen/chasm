@@ -15,7 +15,8 @@
 //! a push moves it, makes its lookup due. So does an app window becoming
 //! active, for lookups not tried for a while that aren't backing off.
 //!
-//! A failed read keeps the last answer and is retried with backoff. With no
+//! A failed read, of refs or from `gh`, keeps the last answer and is retried
+//! with backoff. With no
 //! `gh`, no lookup runs for a while and worktrees show no pull request,
 //! which is not an error, until `gh` answers again. With `gh` not signed in
 //! to a profile's account on a host, the same holds for that profile's
@@ -45,6 +46,10 @@ pub(crate) fn gh_bin() -> PathBuf {
 /// How often a project's refs are read to notice pushes.
 const PROBE: Duration = Duration::from_secs(20);
 const REFS_TIMEOUT: Duration = Duration::from_secs(5);
+/// The wait before reading again refs that failed to read, doubling with
+/// each failure up to [`REFS_RETRY_MAX`].
+const REFS_RETRY: Duration = Duration::from_secs(5);
+const REFS_RETRY_MAX: Duration = Duration::from_secs(300);
 const GH_TIMEOUT: Duration = Duration::from_secs(20);
 /// Lookups per `gh` run.
 const BATCH: usize = 20;
@@ -326,6 +331,25 @@ struct Project {
     oids: HashMap<String, Option<String>>,
     on_github: bool,
     probed: Instant,
+    /// Reads of the refs that failed since the last that didn't.
+    failures: u32,
+}
+
+impl Project {
+    /// When the refs are next read: after a backoff once they failed to
+    /// read, else every [`PROBE`] for a project on GitHub, and never for one
+    /// known to be elsewhere.
+    fn next_probe(&self) -> Option<Instant> {
+        if self.failures > 0 {
+            let doublings = (self.failures - 1).min(16);
+            let wait = (REFS_RETRY * 2u32.pow(doublings)).min(REFS_RETRY_MAX);
+            Some(self.probed + scaled(wait))
+        } else if self.on_github {
+            Some(self.probed + PROBE)
+        } else {
+            None
+        }
+    }
 }
 
 struct Worker {
@@ -414,8 +438,7 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>, rx: Receiver<PrMsg>) {
             let wake = worker
                 .projects
                 .values()
-                .filter(|p| p.on_github)
-                .map(|p| p.probed + PROBE)
+                .filter_map(Project::next_probe)
                 .chain(worker.schedule.next())
                 .min();
             let msg = match wake {
@@ -452,6 +475,7 @@ impl Worker {
                     oids: HashMap::new(),
                     on_github: false,
                     probed: now,
+                    failures: 0,
                 });
                 entry.root = root;
                 entry.worktrees = worktrees;
@@ -477,7 +501,9 @@ impl Worker {
                     .projects
                     .iter()
                     .filter(|(_, p)| {
-                        p.on_github && now.duration_since(p.probed) >= scaled(FOCUS_PROBE)
+                        p.on_github
+                            && p.failures == 0
+                            && now.duration_since(p.probed) >= scaled(FOCUS_PROBE)
                     })
                     .map(|(id, _)| id.clone())
                     .collect();
@@ -512,7 +538,7 @@ impl Worker {
         let due: Vec<ProjectId> = self
             .projects
             .iter()
-            .filter(|(_, p)| p.on_github && p.probed + PROBE <= now)
+            .filter(|(_, p)| p.next_probe().is_some_and(|at| at <= now))
             .map(|(id, _)| id.clone())
             .collect();
         for id in due {
@@ -535,7 +561,10 @@ impl Worker {
         let refs = match tools.and_then(|tools| Refs::read(&tools, &project.root, REFS_TIMEOUT)) {
             Ok(refs) => refs,
             Err(e) => {
-                // A project that can't be read keeps what it showed.
+                // A project that can't be read keeps what it showed, and
+                // is read again later, timed from when this read gave up.
+                project.failures = project.failures.saturating_add(1);
+                project.probed = Instant::now();
                 eprintln!(
                     "chasmd: cannot read the refs of {}: {e}",
                     project.root.display()
@@ -543,6 +572,7 @@ impl Worker {
                 return;
             }
         };
+        project.failures = 0;
         project.on_github = refs.on_github();
         let mut targets = HashMap::new();
         for (path, branch) in &project.worktrees {
@@ -963,6 +993,36 @@ mod tests {
     }
 
     const S: fn(u64) -> Duration = Duration::from_secs;
+
+    #[test]
+    fn refs_that_failed_to_read_are_read_again_with_backoff() {
+        let t0 = Instant::now();
+        let mut p = Project {
+            root: PathBuf::new(),
+            worktrees: Vec::new(),
+            targets: HashMap::new(),
+            oids: HashMap::new(),
+            on_github: false,
+            probed: t0,
+            failures: 0,
+        };
+        // Known not to be on GitHub: never read on a timer.
+        assert_eq!(p.next_probe(), None);
+        let waits: Vec<Duration> = (1..=8)
+            .map(|failures| {
+                p.failures = failures;
+                p.next_probe().unwrap() - t0
+            })
+            .collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300].map(S).to_vec());
+        p.failures = u32::MAX;
+        assert_eq!(p.next_probe(), Some(t0 + S(300)));
+        // On GitHub: backing off while failing, then every probe interval.
+        p.on_github = true;
+        assert_eq!(p.next_probe(), Some(t0 + S(300)));
+        p.failures = 0;
+        assert_eq!(p.next_probe(), Some(t0 + PROBE));
+    }
 
     #[test]
     fn a_new_lookup_is_due_now_unless_its_stored_answer_is_fresh() {
