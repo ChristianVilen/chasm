@@ -141,8 +141,6 @@ pub struct Props<'a> {
     pub open_key: Option<&'a str>,
     /// The line to bring into view, which tells where it is drawn.
     pub reveal: Option<&'a Reveal>,
-    /// The project whose overview the main area shows.
-    pub overview: Option<&'a ProjectId>,
     /// Where the project being dragged would land.
     pub drop: Option<&'a folds::DropAt>,
 }

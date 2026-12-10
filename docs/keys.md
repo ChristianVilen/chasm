@@ -181,8 +181,8 @@ A project stays in the sidebar once it has had an agent or a shell, until
 `remove-project` takes it out, which it does only for a project with none.
 `move-project-up` and `move-project-down` (⌥⇧⌘K and ⌥⇧⌘J, or `⌃F m` then
 `u` or `d`, again and again) move the project in view among the others;
-dragging its heading does the same. `project-overview` shows its worktrees,
-agents, shells and latest past sessions.
+dragging its heading does the same. Clicking the heading goes back to where
+you were in the project.
 
 | Key | Command |
 |---|---|

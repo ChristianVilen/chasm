@@ -167,10 +167,6 @@ pub enum Cmd {
     },
     /// Stops listing the current project, which has no live work.
     RemoveProject,
-    /// Shows the current project's overview page.
-    ProjectOverview,
-    /// Changes what a click on a project's heading shows.
-    CycleProjectClick,
     /// Opens the find bar of the focused chat or terminal, or selects its
     /// query.
     Find,

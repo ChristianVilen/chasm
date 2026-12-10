@@ -1,14 +1,45 @@
 //! Projects as the sidebar's own list: kept while they have no live work,
-//! in the user's order, and gone to from their headings.
+//! in the user's order, and gone to from their headings; and the past
+//! sessions a worktree without tabs offers to continue.
 //!
 //! The list is the `projects` of the sidebar's [`Folds`], kept in the
 //! profile's `ui_state`. A project joins it, last, when it first has live
 //! work, and leaves it only when removed, which a project with live work
 //! doesn't offer.
 
+use chasm_protocol::{FetchBody, FetchReq, HistoryFilter, HistoryHit, HistoryScope};
+
 use super::*;
 use crate::prefix::Cmd;
-use crate::sidebar::folds::{Click, DropAt};
+use crate::sidebar::folds::DropAt;
+
+/// The past sessions a worktree without tabs lists.
+const RECENT: u32 = 6;
+
+/// A project's latest past sessions, for its worktrees without tabs.
+pub(super) struct Recent {
+    project: ProjectId,
+    /// Newest first; none until chasmd lists them.
+    hits: Vec<HistoryHit>,
+}
+
+impl Recent {
+    /// What the pane draws of it.
+    pub fn stamp(&self) -> (ProjectId, usize) {
+        (self.project.clone(), self.hits.len())
+    }
+}
+
+/// The innermost of `roots` that `cwd` is in.
+fn innermost<'a>(roots: impl Iterator<Item = &'a str>, cwd: &str) -> Option<&'a str> {
+    roots
+        .filter(|root| {
+            let root = root.trim_end_matches('/');
+            cwd.strip_prefix(root)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+        .max_by_key(|root| root.len())
+}
 
 impl Shell {
     /// The IDs of the projects the sidebar lists out of focus mode, in
@@ -42,24 +73,156 @@ impl Shell {
         }
     }
 
-    /// A click on `project`'s heading, as the profile's
-    /// [`Click`] has it.
-    pub(super) fn project_clicked(
-        &mut self,
-        project: ProjectId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let overview = match self.folds.click {
-            Click::Resume => false,
-            Click::Overview => true,
-            Click::Hybrid => self.project_empty(&project, cx),
-        };
-        if overview {
-            return self.open_overview(project, window, cx);
-        }
+    /// A click on `project`'s heading goes back to where the user was in
+    /// it, as the project switcher does.
+    pub(super) fn project_clicked(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         self.close_history(cx);
         self.switch_project(project, cx);
+    }
+
+    /// Asks chasmd for the latest past sessions of the project whose
+    /// worktree shows without tabs, once each time one does.
+    pub(super) fn want_recent(&mut self, cx: &mut Context<Self>) {
+        let project = match (&self.worktree, &self.tab, self.loose) {
+            (Some(worktree), None, None) if self.history.is_none() => worktree.project.clone(),
+            _ => {
+                self.recent = None;
+                return;
+            }
+        };
+        if self.recent.as_ref().is_some_and(|r| r.project == project) {
+            return;
+        }
+        let group = self.model.projects.iter().find(|p| p.id == project);
+        // Its worktrees' sessions; a folder project's folder holds only
+        // its own.
+        let roots: Vec<String> = (group.into_iter())
+            .flat_map(|p| p.worktrees.iter().map(|w| w.path.clone()))
+            .collect();
+        let exact = match group {
+            Some(p) if p.kind.is_folder() => roots.clone(),
+            _ => Vec::new(),
+        };
+        let what = FetchReq::BrowseHistory {
+            query: String::new(),
+            filter: HistoryFilter {
+                scope: Some(HistoryScope {
+                    include: roots,
+                    exact,
+                    ..HistoryScope::default()
+                }),
+                profile: self.profile.clone(),
+                ..HistoryFilter::default()
+            },
+            after: None,
+            limit: RECENT,
+        };
+        let this = cx.weak_entity();
+        let asked = project.clone();
+        self.hub.update(cx, |hub, _| {
+            hub.fetch_then(what, this, move |this: &mut Self, _, body, cx| {
+                if let (Some(recent), Ok(FetchBody::BrowseHistory { hits, .. })) =
+                    (&mut this.recent, body)
+                    && recent.project == asked
+                {
+                    recent.hits = hits;
+                    cx.notify();
+                }
+            })
+        });
+        self.recent = Some(Recent {
+            project,
+            hits: Vec::new(),
+        });
+    }
+
+    /// The past sessions a worktree of `project` without tabs offers to
+    /// continue, each with the branch it ran in; nothing until chasmd
+    /// lists some.
+    pub(super) fn recent_sessions(&self, project: &ProjectId, cx: &Context<Self>) -> Option<Div> {
+        let recent =
+            (self.recent.as_ref()).filter(|r| r.project == *project && !r.hits.is_empty())?;
+        let group = self.model.projects.iter().find(|p| p.id == *project)?;
+        let now = sidebar::now_ms();
+        let faint = |text: String| {
+            div()
+                .flex_none()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child(SharedString::from(text))
+        };
+        let lines = recent.hits.iter().enumerate().map(|(n, hit)| {
+            let title = match hit.title.trim() {
+                "" => sidebar::model::UNTITLED.to_owned(),
+                t => t.lines().next().unwrap_or_default().to_owned(),
+            };
+            let branch = (hit.cwd.as_deref())
+                .and_then(|cwd| innermost(group.worktrees.iter().map(|w| w.path.as_str()), cwd))
+                .and_then(|path| group.worktrees.iter().find(|w| w.path == path))
+                .map_or_else(String::new, |w| w.label.clone());
+            let hit = hit.clone();
+            div()
+                .id(SharedString::from(format!("recent-session-{n}")))
+                .h(style::r(30.))
+                .px(style::r(10.))
+                .flex()
+                .items_center()
+                .gap(style::r(12.))
+                .rounded(style::radius::R6)
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .ty(style::ty::UI)
+                        .text_color(style::text2())
+                        .child(SharedString::from(title)),
+                )
+                .child(
+                    faint(branch)
+                        .max_w(style::r(160.))
+                        .ty(style::ty::CAPTION.mono()),
+                )
+                .child(faint(crate::search::harness_name(hit.harness).to_owned()).w(style::r(56.)))
+                .child(
+                    faint(sidebar::ago(hit.last_ms, now))
+                        .w(style::r(32.))
+                        .flex()
+                        .justify_end(),
+                )
+                .on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.continue_hit(&hit, cx)),
+                )
+        });
+        Some(
+            div()
+                .w_full()
+                .max_w(style::r(620.))
+                .px(style::r(24.))
+                .pt(style::r(20.))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .px(style::r(10.))
+                        .pb(style::r(4.))
+                        .ty(style::ty::CAPTION)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(style::faint())
+                        .child(SharedString::from(format!(
+                            "CONTINUE IN {}",
+                            group.name.to_uppercase()
+                        ))),
+                )
+                .children(lines),
+        )
     }
 
     /// Moves `project` a place up the sidebar, or down.
@@ -109,9 +272,6 @@ impl Shell {
         let next = (self.current_project().as_ref() == Some(&project))
             .then(|| self.last_project(cx))
             .flatten();
-        if self.overview.as_ref().is_some_and(|o| o.project == project) {
-            self.close_history(cx);
-        }
         if self.folds.forget(&project) {
             self.ui_dirty = true;
             self.save_ui_state(cx);
@@ -120,18 +280,6 @@ impl Shell {
             self.switch_project(next, cx);
         }
         self.hint(format!("Removed {name} from the sidebar."), cx);
-        cx.notify();
-    }
-
-    /// Changes what a click on a project's heading shows, and says what.
-    pub(super) fn cycle_project_click(&mut self, cx: &mut Context<Self>) {
-        self.folds.click = self.folds.click.next();
-        self.ui_dirty = true;
-        self.save_ui_state(cx);
-        self.hint(
-            format!("Project click → {}", self.folds.click.describe()),
-            cx,
-        );
         cx.notify();
     }
 
@@ -152,5 +300,22 @@ impl Shell {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_past_session_belongs_to_the_innermost_worktree_it_ran_in() {
+        let roots = ["/code/acme", "/code/acme/wt/login", "/code/acme-docs"];
+        let of = |cwd| innermost(roots.into_iter(), cwd);
+        assert_eq!(of("/code/acme"), Some("/code/acme"));
+        assert_eq!(of("/code/acme/src"), Some("/code/acme"));
+        assert_eq!(of("/code/acme/wt/login/src"), Some("/code/acme/wt/login"));
+        // A sibling whose name only starts the same is another worktree.
+        assert_eq!(of("/code/acme-docs/guide"), Some("/code/acme-docs"));
+        assert_eq!(of("/code/other"), None);
     }
 }

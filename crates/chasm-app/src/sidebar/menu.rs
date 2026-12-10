@@ -61,8 +61,6 @@ pub enum Pick {
     RemoveFromSidebar(ProjectId),
     /// Moves the project a place up the sidebar, or down.
     StepProject(ProjectId, bool),
-    /// Shows the project's overview page.
-    Overview(ProjectId),
     /// Gives the project to that profile.
     MoveProject(ProjectId, String),
     /// Focus mode on that project, going to it; or, with none, off.
@@ -876,9 +874,8 @@ pub fn project_menu(
     items
 }
 
-/// Adds to a project's menu what acts on its place in the sidebar: its
-/// overview and a move up or down before the close, and after it the
-/// removal, which a project with live work (`empty` not) doesn't offer.
+/// Adds to a project's menu what acts on its place in the sidebar: a move
+/// up or down before the close, and after it the removal, which a project with live work (`empty` not) doesn't offer.
 pub fn with_listing(
     mut items: Vec<MenuItem<Pick>>,
     id: &ProjectId,
@@ -896,7 +893,6 @@ pub fn with_listing(
     items.splice(
         at..at,
         [
-            item("Project overview", None, Some(Pick::Overview(id.clone()))),
             step("Move up", false, first),
             step("Move down", true, last),
             separator(),

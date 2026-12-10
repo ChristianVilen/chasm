@@ -629,18 +629,6 @@ const SPECS: &[Spec] = &[
         "sidebar hide forget unpin close empty",
     ),
     spec(
-        "project-overview",
-        "Project overview",
-        Group::Windows,
-        "home dashboard worktrees branches sessions",
-    ),
-    spec(
-        "cycle-project-click",
-        "Prototype: change what clicking a project shows",
-        Group::View,
-        "sidebar heading resume overview hybrid variant",
-    ),
-    spec(
         "last-project",
         "Last project",
         Group::Windows,

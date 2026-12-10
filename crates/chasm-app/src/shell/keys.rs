@@ -113,8 +113,6 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::LastProject
         | Cmd::StepProject { .. }
         | Cmd::RemoveProject
-        | Cmd::ProjectOverview
-        | Cmd::CycleProjectClick
         | Cmd::ShowProcesses
         | Cmd::OpenPort
         | Cmd::StopProcess
@@ -223,13 +221,6 @@ impl Shell {
                 }
                 return;
             }
-            Cmd::ProjectOverview => {
-                if let Some(project) = self.current_project() {
-                    self.open_overview(project, window, cx);
-                }
-                return;
-            }
-            Cmd::CycleProjectClick => return self.cycle_project_click(cx),
             Cmd::ToggleChanges => return self.toggle_changes(window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
@@ -947,8 +938,7 @@ impl Shell {
 
     /// Stops showing History; what's selected takes the keys again.
     pub(super) fn close_history(&mut self, cx: &mut Context<Self>) {
-        let overview = self.overview.take().is_some();
-        if self.history.take().is_some() || overview {
+        if self.history.take().is_some() {
             self.focus_selected = true;
             self.refresh_status(cx);
             cx.notify();

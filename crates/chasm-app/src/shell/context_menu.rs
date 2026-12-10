@@ -209,7 +209,6 @@ impl Shell {
                         menu::Pick::StepProject(project, down) => {
                             this.step_project(&project, down, cx)
                         }
-                        menu::Pick::Overview(project) => this.open_overview(project, window, cx),
                         menu::Pick::MoveProject(project, profile) => {
                             this.move_project(project, profile, cx)
                         }

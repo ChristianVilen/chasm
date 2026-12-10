@@ -167,10 +167,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .is_some_and(|w| w.project == project.group.id);
     // No line in any card, as a quiet card shows none.
     let quiet = project.elsewhere.is_empty() && project.cards.iter().all(|c| c.lines.is_empty());
-    // Its overview is what the main area shows.
-    let overview = cx.props.overview == Some(&project.group.id);
     let (color, weight) = match () {
-        _ if overview => (style::text(), FontWeight::SEMIBOLD),
         _ if project.empty => (style::faint(), FontWeight::MEDIUM),
         _ if quiet => (style::muted(), FontWeight::MEDIUM),
         _ if current => (style::text(), FontWeight::SEMIBOLD),
@@ -291,7 +288,6 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .rounded(style::radius::R6)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
-        .when(overview, |d| d.bg(style::sel()))
         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_select(SidebarEvent::SelectProject(select.clone()), window, cx)

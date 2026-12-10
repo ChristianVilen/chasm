@@ -74,8 +74,6 @@ pub(super) struct SidebarInputs {
     pub profile: Option<crate::switcher::ButtonState>,
     /// The key that opens a project, which the empty sidebar names.
     pub open_key: Option<String>,
-    /// The project whose overview the main area shows.
-    pub overview: Option<chasm_protocol::ProjectId>,
     /// Where the project being dragged would land.
     pub drop: Option<crate::sidebar::folds::DropAt>,
 }
@@ -505,7 +503,6 @@ impl Shell {
             peek_memory,
             profile: self.profile_button(),
             open_key: self.keymap.shortcut(crate::prefix::Cmd::NewShellIn),
-            overview: self.overview.as_ref().map(|o| o.project.clone()),
             drop: self.project_drop.clone(),
         }
     }
@@ -595,9 +592,7 @@ impl Render for SidebarView {
         let on_event: sidebar::OnEvent = Rc::new(move |event, window, cx| {
             let _ = this.update(cx, |this, cx| match event {
                 sidebar::SidebarEvent::OpenProject => this.open_project(window, cx),
-                sidebar::SidebarEvent::SelectProject(project) => {
-                    this.project_clicked(project, window, cx)
-                }
+                sidebar::SidebarEvent::SelectProject(project) => this.project_clicked(project, cx),
                 // Run as ⌘K is, so the same states hold it back.
                 sidebar::SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
                 sidebar::SidebarEvent::History => this.open_history(window, cx),
@@ -743,7 +738,6 @@ impl Rows {
             strays: &inputs.strays,
             open_key: inputs.open_key.as_deref(),
             reveal: self.reveal.as_ref(),
-            overview: inputs.overview.as_ref(),
             drop: inputs.drop.as_ref(),
         };
         let focus = self.listing.borrow_dependent();

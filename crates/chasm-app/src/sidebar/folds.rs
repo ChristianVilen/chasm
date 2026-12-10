@@ -26,50 +26,6 @@ pub struct Folds {
     /// The projects the sidebar keeps listed, with live work or without,
     /// in the user's order; `None` until the first are noted.
     pub order: Option<Vec<ProjectId>>,
-    /// What a click on a project's heading shows.
-    pub click: Click,
-}
-
-/// What a click on a project's heading shows in the main area.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Click {
-    /// Where the user was in the project, as the project switcher does.
-    #[default]
-    Resume,
-    /// The project's overview page.
-    Overview,
-    /// Where the user was while the project has live work, else its
-    /// overview page.
-    Hybrid,
-}
-
-impl Click {
-    pub const ALL: [Click; 3] = [Click::Resume, Click::Overview, Click::Hybrid];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Click::Resume => "resume",
-            Click::Overview => "overview",
-            Click::Hybrid => "hybrid",
-        }
-    }
-
-    /// What it does, for the hint that names it.
-    pub fn describe(self) -> &'static str {
-        match self {
-            Click::Resume => "A: resume where you were",
-            Click::Overview => "B: project overview",
-            Click::Hybrid => "C: resume, or the overview when the project is empty",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Click::Resume => Click::Overview,
-            Click::Overview => Click::Hybrid,
-            Click::Hybrid => Click::Resume,
-        }
-    }
 }
 
 /// Where a dragged project's heading would land.
@@ -113,9 +69,6 @@ impl Folds {
                     .filter_map(|id| id.as_str().map(|s| ProjectId(s.to_owned())))
                     .collect()
             }),
-            click: (focus.get("project_click").and_then(Value::as_str))
-                .and_then(|name| Click::ALL.into_iter().find(|c| c.name() == name))
-                .unwrap_or_default(),
         }
     }
 
@@ -152,11 +105,6 @@ impl Folds {
             None => {
                 focus.remove("projects");
             }
-        }
-        if self.click == Click::default() {
-            focus.remove("project_click");
-        } else {
-            focus.insert("project_click".into(), self.click.name().into());
         }
         root.insert(KEY.into(), Value::Object(focus));
         Some(Value::Object(root).to_string())
@@ -318,7 +266,6 @@ mod tests {
         assert!(folds.move_to(&listed, &p("b"), &at("c", true)));
         assert!(!folds.move_to(&listed, &p("b"), &at("b", true)));
         assert_eq!(folds.order, Some(vec![p("a"), p("c"), p("b")]));
-        folds.click = Click::Hybrid;
         let blob = folds.patch(Some(r#"{"v":3,"visits":{}}"#)).unwrap();
         assert_eq!(Folds::parse(Some(&blob)), folds);
         assert!(folds.forget(&p("c")) && !folds.forget(&p("c")));

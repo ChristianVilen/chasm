@@ -529,8 +529,6 @@ impl Cmd {
             "move-project-up" => StepProject { down: false },
             "move-project-down" => StepProject { down: true },
             "remove-project" => RemoveProject,
-            "project-overview" => ProjectOverview,
-            "cycle-project-click" => CycleProjectClick,
             "find" => Find,
             "find-next" => FindNext,
             "find-prev" => FindPrev,
