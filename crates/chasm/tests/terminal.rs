@@ -18,12 +18,30 @@ fn create_wait_prints_the_output_and_exits_with_the_command_s_code() {
     let out = wait(&chasm, "echo out; echo err >&2; exit 7", &[]);
     assert_eq!(out.status.code(), Some(7), "{}", text(&out));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "out\nerr\n");
+    // No output is no output, not an error.
     let out = wait(&chasm, "true", &[]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert!(out.stdout.is_empty(), "{}", text(&out));
+    assert!(out.stderr.is_empty(), "{}", text(&out));
     // A signal that ends it gives 128 plus its number.
     let out = wait(&chasm, "kill -TERM $$", &[]);
     assert_eq!(out.status.code(), Some(128 + 15), "{}", text(&out));
+}
+
+#[test]
+fn create_wait_says_when_it_lost_output_and_exits_125() {
+    let chasm = Chasm::start("lost", 0);
+    // The command ends the `tee` capturing its output, a sibling under the
+    // wrapper that is its shell's grandparent.
+    let out = wait(
+        &chasm,
+        "echo one; w=$(ps -o ppid= -p $PPID | tr -d ' '); pkill -x -P \"$w\" tee; \
+         sleep 0.2; echo two; exit 0",
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(125), "{}", text(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("output was lost"), "{stderr}");
 }
 
 #[test]

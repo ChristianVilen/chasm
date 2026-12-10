@@ -50,3 +50,10 @@ fn writing_to_a_closed_stdout_ends_chasm_quietly() {
     let out = closed(chasm.command(&["ctl", "watch", "workspace"]));
     assert_quiet(&out, chasm.home.path(), &chasm.channel);
 }
+
+#[test]
+fn printing_a_waited_terminal_s_output_to_a_closed_stdout_ends_chasm_quietly() {
+    let chasm = Chasm::start("closed-wait", 0);
+    let cmd = chasm.command(&["terminal", "create", "--wait", "--command", "echo out"]);
+    assert_quiet(&closed(cmd), chasm.home.path(), &chasm.channel);
+}

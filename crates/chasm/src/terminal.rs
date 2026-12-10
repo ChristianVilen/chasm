@@ -8,13 +8,13 @@
 //! to the target, else at the target's root. chasmd resolves the target
 //! before anything is created, and an unknown or ambiguous one is an error.
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
 use chasm_client::View;
 use chasm_core::channel::ChannelPaths;
@@ -38,7 +38,7 @@ const WORKTREE_ENV: &str = chasm_daemon::launch::WORKTREE_ENV;
 /// The exit code of `create --wait` when `--timeout` ran out.
 const EXIT_TIMEOUT: u8 = 124;
 /// The exit code of `create --wait` when it couldn't run the command to its
-/// end or learn how it ended.
+/// end, learn how it ended, or capture all of its output.
 const EXIT_UNKNOWN: u8 = 125;
 /// How often a create retries when another edit moved the layout on.
 const CONFLICT_RETRIES: usize = 5;
@@ -67,7 +67,8 @@ enum Command {
     /// it waits for the command to end, prints its output and exits with its
     /// exit code (128 plus the signal if one ended it); 124 if `--timeout`
     /// ran out, leaving it running, and 125 if chasm couldn't tell how it
-    /// ended. Its tab stays, showing its exit status. The command's input
+    /// ended or lost some of its output. Its tab stays, showing its exit
+    /// status. The command's input
     /// is the tab's; its output is captured as written to a pipe, and
     /// standard error is merged into it.
     Create {
@@ -130,6 +131,7 @@ pub fn run(paths: &ChannelPaths, terminal: Terminal) -> Result<ExitCode> {
             match create_wait(paths, command, name, target, cwd, timeout) {
                 Ok(code) => code,
                 Err(e) => {
+                    crate::closed_stdout::check(&e);
                     eprintln!("chasm: {e:#}");
                     ExitCode::from(EXIT_UNKNOWN)
                 }
@@ -259,12 +261,42 @@ fn create(
 }
 
 /// The script `create --wait` runs under `/bin/sh`: its arguments are the
-/// command, the file for its output and the file for its status. The
-/// command runs in the tab's shell, so it is the one the user writes for;
-/// `tee` shows the output in the tab as it is captured, and the script
-/// exits with the command's code, which the tab shows as its status.
+/// command, the file for its output, the file for its status and the file
+/// for `tee`'s. The command runs in the tab's shell, so it is the one the
+/// user writes for; `tee` shows the output in the tab as it is captured,
+/// and the script exits with the command's code, which the tab shows as
+/// its status.
 const WAIT_SCRIPT: &str = r#"{ "$SHELL" -c "$1"; echo $? 2>/dev/null >"$3"; } 2>&1 | tee -i "$2"
-rc=$(cat "$3" 2>/dev/null); exit "${rc:-125}""#;
+echo $? >"$4"; rc=$(cat "$3" 2>/dev/null); exit "${rc:-125}""#;
+
+/// The files of a `create --wait` run, in its scratch directory.
+struct Capture {
+    out: PathBuf,
+    status: PathBuf,
+    tee: PathBuf,
+}
+
+impl Capture {
+    fn new(dir: &Path) -> Self {
+        Self {
+            out: dir.join("out"),
+            status: dir.join("status"),
+            tee: dir.join("tee"),
+        }
+    }
+
+    /// `command` wrapped in [`WAIT_SCRIPT`], capturing into these files.
+    fn wrap(&self, command: &str) -> String {
+        format!(
+            "exec /bin/sh -c {} sh {} {} {} {}",
+            quote(WAIT_SCRIPT),
+            quote(command),
+            quote(&self.out.to_string_lossy()),
+            quote(&self.status.to_string_lossy()),
+            quote(&self.tee.to_string_lossy()),
+        )
+    }
+}
 
 /// `s` as one word in the syntax of any shell that quotes with `'`.
 fn quote(s: &str) -> String {
@@ -353,14 +385,8 @@ fn create_wait(
     timeout: Option<Duration>,
 ) -> Result<ExitCode> {
     let scratch = Scratch::new()?;
-    let (out, status) = (scratch.0.join("out"), scratch.0.join("status"));
-    let wrapped = format!(
-        "exec /bin/sh -c {} sh {} {} {}",
-        quote(WAIT_SCRIPT),
-        quote(&command),
-        quote(&out.to_string_lossy()),
-        quote(&status.to_string_lossy()),
-    );
+    let capture = Capture::new(&scratch.0);
+    let wrapped = capture.wrap(&command);
     let resolved = resolve(paths, target, cwd)?;
     let name = name.unwrap_or_else(|| tab_name(&command));
     let placed = match place(paths, &resolved, &wrapped, Some(&name), true)? {
@@ -378,10 +404,16 @@ fn create_wait(
         // cleanup of the temporary directory takes them.
         std::mem::forget(scratch);
     }
-    let output = std::fs::read(&out).unwrap_or_default();
-    let mut stdout = std::io::stdout().lock();
-    let _ = stdout.write_all(&output).and_then(|()| stdout.flush());
     let terminal = placed.terminal;
+    let output = match std::fs::read(&capture.out) {
+        Ok(output) => output,
+        // It never started capturing; how it ended says why.
+        Err(e) if e.kind() == ErrorKind::NotFound && !matches!(ended, Ended::Exited) => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("cannot read the output of {terminal}")),
+    };
+    let mut stdout = std::io::stdout().lock();
+    (stdout.write_all(&output).and_then(|()| stdout.flush()))
+        .with_context(|| format!("cannot print the output of {terminal}"))?;
     Ok(ExitCode::from(match ended {
         Ended::TimedOut => {
             eprintln!("chasm: timed out; {terminal} is still running");
@@ -395,10 +427,14 @@ fn create_wait(
             eprintln!("chasm: {terminal} was closed before it ended");
             EXIT_UNKNOWN
         }
-        Ended::Exited => match read_status(&status) {
-            Some(code) => code,
-            None => {
+        Ended::Exited => match (read_status(&capture.status), read_status(&capture.tee)) {
+            (Some(code), Some(0)) => code,
+            (None, _) => {
                 eprintln!("chasm: {terminal} ended without reporting its exit code");
+                EXIT_UNKNOWN
+            }
+            (Some(_), _) => {
+                eprintln!("chasm: some of {terminal}'s output was lost: capturing it failed");
                 EXIT_UNKNOWN
             }
         },
@@ -566,26 +602,28 @@ mod tests {
     /// returns what the wrapper printed, captured and recorded.
     fn wrapped(command: &str) -> (String, String, Option<u8>) {
         let scratch = Scratch::new().unwrap();
-        let (out, status) = (scratch.0.join("out"), scratch.0.join("status"));
-        let script = format!(
-            "exec /bin/sh -c {} sh {} {} {}",
-            quote(WAIT_SCRIPT),
-            quote(command),
-            quote(&out.to_string_lossy()),
-            quote(&status.to_string_lossy()),
-        );
+        let capture = Capture::new(&scratch.0);
         let ran = std::process::Command::new("/bin/sh")
-            .args(["-c", &script])
+            .args(["-c", &capture.wrap(command)])
             .env("SHELL", "/bin/sh")
             .output()
             .unwrap();
-        let captured = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            ran.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        let captured = std::fs::read_to_string(&capture.out).unwrap();
         // The tab shows the command's own code as its status.
-        assert_eq!(ran.status.code().map(|c| c as u8), read_status(&status));
+        assert_eq!(
+            ran.status.code().map(|c| c as u8),
+            read_status(&capture.status)
+        );
+        assert_eq!(read_status(&capture.tee), Some(0));
         (
             String::from_utf8(ran.stdout).unwrap(),
             captured,
-            read_status(&status),
+            read_status(&capture.status),
         )
     }
 
