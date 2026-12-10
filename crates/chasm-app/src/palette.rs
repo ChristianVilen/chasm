@@ -557,7 +557,7 @@ const SPECS: &[Spec] = &[
         "close-project",
         "Close project",
         Group::Worktrees,
-        "settle end shells agents",
+        "archive end shells agents sidebar remove hide forget",
     ),
     spec(
         "set-up-git",
@@ -621,12 +621,6 @@ const SPECS: &[Spec] = &[
         "Move project down",
         Group::Windows,
         "sidebar reorder order sort",
-    ),
-    spec(
-        "remove-project",
-        "Remove project from sidebar",
-        Group::Windows,
-        "sidebar hide forget unpin close empty",
     ),
     spec(
         "last-project",

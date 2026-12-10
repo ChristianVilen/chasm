@@ -112,7 +112,6 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::SwitchProject
         | Cmd::LastProject
         | Cmd::StepProject { .. }
-        | Cmd::RemoveProject
         | Cmd::ShowProcesses
         | Cmd::OpenPort
         | Cmd::StopProcess
@@ -212,12 +211,6 @@ impl Shell {
             Cmd::StepProject { down } => {
                 if let Some(project) = self.current_project() {
                     self.step_project(&project, down, cx);
-                }
-                return;
-            }
-            Cmd::RemoveProject => {
-                if let Some(project) = self.current_project() {
-                    self.remove_from_sidebar(project, cx);
                 }
                 return;
             }

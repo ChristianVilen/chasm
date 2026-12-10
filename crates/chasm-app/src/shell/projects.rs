@@ -282,6 +282,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// Closes `project`; one with no live work has nothing to stop, so it
+    /// is only taken out of the sidebar.
+    pub(super) fn close_or_remove(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        match self.project_empty(&project, cx) {
+            true => self.remove_from_sidebar(project, cx),
+            false => self.close_project(project, cx),
+        }
+    }
+
     /// Stops listing `project`, which has no live work, and goes to the
     /// project visited before it if it was the one in view.
     pub(super) fn remove_from_sidebar(&mut self, project: ProjectId, cx: &mut Context<Self>) {
@@ -316,9 +325,6 @@ impl Shell {
         match cmd {
             Cmd::StepProject { .. } if self.focus_model(cx).focused => {
                 Some("Show all projects to reorder them.")
-            }
-            Cmd::RemoveProject if !self.project_empty(&project, cx) => {
-                Some("Close the project first: it has agents or shells.")
             }
             _ => None,
         }

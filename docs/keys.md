@@ -178,8 +178,10 @@ If the merge left work only in the worktree, or something new runs there, the
 sheet shows it and waits for you.
 
 A project stays in the sidebar once it has had an agent or a shell, until
-it is closed, or `remove-project` takes it out, which it does only for a
-project with none.
+`close-project` closes it: its agents are archived, whatever they are doing,
+and its tabs and shells close, after a question when something is at work or
+waiting on you, and the sidebar stops listing it. For a project with nothing
+live it only takes it out.
 `move-project-up` and `move-project-down` (⌥⇧⌘K and ⌥⇧⌘J, or `⌃F m` then
 `u` or `d`, again and again) move the project in view among the others;
 dragging its heading does the same. Clicking the heading goes back to where

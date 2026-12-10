@@ -120,8 +120,7 @@ impl Shell {
             }
             Cmd::CloseProject => match self.selected_worktree() {
                 None => why(Err("No project is selected.")),
-                Some(w) => (self.closing(&w.project, cx).summary().is_none())
-                    .then(|| "The project has nothing to close.".to_owned()),
+                Some(_) => None,
             },
             _ => None,
         }
@@ -230,7 +229,7 @@ impl Shell {
             }
             Cmd::CloseProject => {
                 if let Some(worktree) = self.selected_worktree() {
-                    self.close_project(worktree.project, window, cx);
+                    self.close_or_remove(worktree.project, cx);
                 }
             }
             _ => {}

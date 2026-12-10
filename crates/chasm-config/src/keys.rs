@@ -267,7 +267,6 @@ pub const COMMAND_NAMES: &[&str] = &[
     "last-project",
     "move-project-up",
     "move-project-down",
-    "remove-project",
     "find",
     "find-next",
     "find-prev",

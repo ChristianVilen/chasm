@@ -165,8 +165,6 @@ pub enum Cmd {
     StepProject {
         down: bool,
     },
-    /// Stops listing the current project, which has no live work.
-    RemoveProject,
     /// Opens the find bar of the focused chat or terminal, or selects its
     /// query.
     Find,

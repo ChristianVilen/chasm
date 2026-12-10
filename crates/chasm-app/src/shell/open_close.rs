@@ -50,6 +50,12 @@ impl Shell {
     /// Closes `project`, asking first when it ends an agent at work or
     /// waiting on the user, or a shell running a command.
     pub(super) fn close_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint(
+                "chasmd isn't connected; the project can't be closed now.",
+                cx,
+            );
+        }
         let closing = self.closing(&project, cx);
         let ends: Vec<String> = [
             closing.interrupts().map(|what| format!("{what}.")),
