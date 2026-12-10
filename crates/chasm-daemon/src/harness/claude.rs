@@ -405,10 +405,6 @@ impl HarnessDriver for Claude {
         claude_jsonl::capture(db, source, session, run, provider)
     }
 
-    fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
-        claude_jsonl::is_recorded(db, session, run)
-    }
-
     fn observer(
         &self,
         source: &std::sync::Arc<dyn RunSource>,

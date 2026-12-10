@@ -356,7 +356,6 @@ impl HarnessDriver for Agy {
         run: RunSeq,
         provider: Option<&str>,
     ) -> Result<(), String> {
-        let run_id = run.to_string();
         let home = || -> Result<Option<PathBuf>, String> {
             let intent = source
                 .intent(session, run)
@@ -371,30 +370,7 @@ impl HarnessDriver for Agy {
                 .filter(|b| b.is_dir()),
             None => None,
         };
-        let state = match (provider, &brain) {
-            (None, _) => "none",
-            (Some(_), Some(_)) => "linked",
-            (Some(_), None) => "missing",
-        };
-        db.execute(
-            "INSERT OR IGNORE INTO run_jsonl \
-             (session_id, run_id, provider_session_id, state, source_path, recorded_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                session,
-                run_id,
-                provider,
-                state,
-                brain.map(|b| b.to_string_lossy().into_owned()),
-                crate::now_ms()
-            ],
-        )
-        .map(drop)
-        .map_err(|e| format!("cannot record the conversation of run {run}: {e}"))
-    }
-
-    fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
-        crate::claude_jsonl::is_recorded(db, session, run)
+        crate::claude_jsonl::record_linked(db, session, run, provider, brain.as_deref())
     }
 
     fn observer(

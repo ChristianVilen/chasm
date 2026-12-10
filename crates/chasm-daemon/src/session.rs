@@ -596,12 +596,7 @@ impl RunSink for Engine {
         let running = self.actors.lock().unwrap().contains_key(&run.0);
         let recorded = || {
             let db = self.db.lock().unwrap();
-            crate::harness::session_driver(&db, &run.0)
-                .and_then(|driver| {
-                    driver
-                        .captured(&db, &run.0, &run.1)
-                        .map_err(|e| e.to_string())
-                })
+            crate::claude_jsonl::is_recorded(&db, &run.0, &run.1)
                 .inspect_err(|e| eprintln!("chasmd: {e}"))
                 .unwrap_or(false)
         };

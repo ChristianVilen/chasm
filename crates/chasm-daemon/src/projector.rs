@@ -798,9 +798,6 @@ mod tests {
             ) -> Result<(), String> {
                 unimplemented!()
             }
-            fn captured(&self, _: &Connection, _: &str, _: &str) -> rusqlite::Result<bool> {
-                unimplemented!()
-            }
         }
 
         /// One piece of a run's merged evidence: a write, or a line

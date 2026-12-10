@@ -291,9 +291,6 @@ pub(crate) trait HarnessDriver: Sync {
         provider: Option<&str>,
     ) -> Result<(), String>;
 
-    /// Whether [`HarnessDriver::capture`] is done for `run`.
-    fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool>;
-
     /// What reads the agent's own files beside `session`'s evidence, which
     /// `source` reads, for a harness that keeps something there its runs'
     /// output doesn't say: in the directories of the session's `profile`.

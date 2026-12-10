@@ -236,8 +236,4 @@ impl HarnessDriver for DemoAgy {
     ) -> Result<(), String> {
         Claude.capture(db, source, session, run, provider)
     }
-
-    fn captured(&self, db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
-        Claude.captured(db, session, run)
-    }
 }
