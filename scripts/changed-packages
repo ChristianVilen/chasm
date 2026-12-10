@@ -2,7 +2,8 @@
 # Usage: scripts/changed-packages [BASE]
 #
 # Prints the workspace packages this checkout changes relative to its
-# merge-base with BASE (default: main, or CHASM_CHECK_BASE), one per line.
+# merge-base with BASE (default: main, or CHASM_CHECK_BASE), one per line;
+# on BASE itself, relative to its upstream.
 # Committed, staged, unstaged and untracked files all count. Prints `all`
 # instead when a change affects how every package builds or tests.
 # CHASM_CHANGED_PACKAGES, when set, is printed instead: scripts/check-route
@@ -15,7 +16,17 @@ if [[ -n ${CHASM_CHANGED_PACKAGES+set} ]]; then
   exit 0
 fi
 
-base=$(git merge-base HEAD "${1:-${CHASM_CHECK_BASE:-main}}")
+ref=${1:-${CHASM_CHECK_BASE:-main}}
+# On the base branch itself, the merge-base is HEAD and hides every commit:
+# its upstream is the base then, and without one every package counts.
+head=$(git symbolic-ref -q HEAD || true)
+if [[ -n $head && $head == "$(git rev-parse -q --symbolic-full-name "$ref")" ]]; then
+  if ! ref=$(git rev-parse -q --verify "$ref@{upstream}"); then
+    echo all
+    exit 0
+  fi
+fi
+base=$(git merge-base HEAD "$ref")
 
 {
   git diff --name-only "$base"

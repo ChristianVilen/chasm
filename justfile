@@ -106,7 +106,7 @@ bench *args:
 # Time a one-letter History browse over a heavy user's index; its wall-clock
 # budget is kept out of `just check`, where parallel load skews it
 bench-history:
-    cargo nextest run --target-dir target/test -p chasm-history --lib \
+    scripts/nextest --target-dir target/test -p chasm-history --lib \
       --locked --run-ignored ignored-only --no-capture -E 'test(a_one_letter_browse_answers_within_50_ms)'
 
 # Soak chasm on a throwaway channel: fake agents, floods, kill -9 of chasmd

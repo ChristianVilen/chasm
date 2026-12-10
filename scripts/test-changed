@@ -17,9 +17,11 @@ fi
 
 args=()
 if [[ $changed != all ]]; then
-  default_members=$(grep '^default-members' Cargo.toml)
+  # With no package selection, cargo tree starts from the default members.
+  default_members=$(cargo tree --locked --depth 0 --prefix none --format '{p}' \
+    --color never | awk 'NF { print $1 }')
   while IFS= read -r package; do
-    if [[ $default_members == *"\"crates/$package\""* ]]; then
+    if grep -qxF "$package" <<<"$default_members"; then
       args+=(-p "$package")
     fi
   done <<<"$changed"
