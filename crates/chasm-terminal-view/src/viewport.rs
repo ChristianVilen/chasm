@@ -100,6 +100,22 @@ pub struct Synced {
     pub rows_arrived: bool,
 }
 
+/// What decides the line and row each slot of the view shows, beside the
+/// live screen's cells: views with the same slots show the same rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slots {
+    /// The live screen, row for slot.
+    Live,
+    /// Scrolled back to `top`, the live screen starting at `live_top` (or
+    /// anywhere below the view, at its end), with the history rows as
+    /// they were at `history` changes.
+    Back {
+        top: u64,
+        live_top: u64,
+        history: u64,
+    },
+}
+
 /// The view's position and the history rows it has.
 #[derive(Debug, Default)]
 pub struct Scrollback {
@@ -107,6 +123,8 @@ pub struct Scrollback {
     key: Option<Key>,
     alt: bool,
     rows: BTreeMap<u64, (Row, Arc<Links>)>,
+    /// Counts the changes to `rows`.
+    changes: u64,
     cells: usize,
     /// Lines below this are gone from the shim's history.
     floor: u64,
@@ -145,6 +163,7 @@ impl Scrollback {
     pub fn trim(&mut self) {
         if self.position == Position::Live {
             self.rows = BTreeMap::new();
+            self.changes += 1;
             self.cells = 0;
             self.asked = None;
             self.limit = None;
@@ -172,6 +191,7 @@ impl Scrollback {
             synced.renumbered = self.key.is_some();
             self.key = Some(key);
             self.rows.clear();
+            self.changes += 1;
             self.cells = 0;
             self.floor = 0;
             self.position = Position::Live;
@@ -202,6 +222,7 @@ impl Scrollback {
                     self.cells -= old.cells.len();
                 }
                 synced.rows_arrived = true;
+                self.changes += 1;
             }
         }
         // Asked again unless a page came and didn't bring the line: a wake
@@ -224,7 +245,11 @@ impl Scrollback {
         }
         self.floor = line;
         let kept = self.rows.split_off(&line);
-        for (row, _) in std::mem::replace(&mut self.rows, kept).values() {
+        let gone = std::mem::replace(&mut self.rows, kept);
+        if !gone.is_empty() {
+            self.changes += 1;
+        }
+        for (row, _) in gone.values() {
             self.cells -= row.cells.len();
         }
     }
@@ -253,6 +278,7 @@ impl Scrollback {
                 return;
             };
             if let Some((row, _)) = self.rows.remove(&victim) {
+                self.changes += 1;
                 self.cells -= row.cells.len();
             }
         }
@@ -376,6 +402,30 @@ impl Scrollback {
     /// Back to the live screen. Returns whether the view moved.
     pub fn follow_live(&mut self) -> bool {
         std::mem::replace(&mut self.position, Position::Live) != Position::Live
+    }
+
+    /// What decides the line and row each slot shows.
+    pub fn slots(&self, screen: &Screen) -> Slots {
+        match self.position {
+            Position::Live => Slots::Live,
+            Position::At(top) => Slots::Back {
+                top,
+                live_top: live_top(screen).min(top + screen.rows.len() as u64),
+                history: self.changes,
+            },
+        }
+    }
+
+    /// The slot showing row `r` of the live screen, if the view shows it.
+    pub fn screen_slot(&self, screen: &Screen, r: usize) -> Option<usize> {
+        let slot = match self.position {
+            Position::Live => r,
+            Position::At(_) if screen.alt_screen => return None,
+            Position::At(top) => {
+                usize::try_from((live_top(screen) + r as u64).checked_sub(top)?).ok()?
+            }
+        };
+        (slot < screen.rows.len()).then_some(slot)
     }
 
     /// The row displayed in slot `r`, or `None` for a blank slot.
@@ -587,6 +637,40 @@ mod tests {
         // Scrolling down to the live top follows live again.
         assert!(sb.scroll(&s, -10));
         assert_eq!(sb.position, Position::Live);
+    }
+
+    #[test]
+    fn slots_change_only_when_the_view_or_its_history_does() {
+        let mut sb = Scrollback::default();
+        let s = screen(20, false, 1);
+        sb.sync(&s, Vec::new(), true, None);
+        assert_eq!(sb.slots(&s), Slots::Live);
+        assert_eq!(sb.screen_slot(&s, 1), Some(1));
+        assert!(sb.scroll(&s, 2));
+        let back = sb.slots(&s);
+        // Output that leaves the view where it was keeps its slots.
+        sb.sync(&s, Vec::new(), true, None);
+        assert_eq!(sb.slots(&s), back);
+        // Live row 0 shows in the last slot; rows below the view in none.
+        assert_eq!(sb.screen_slot(&s, 0), Some(2));
+        assert_eq!(sb.screen_slot(&s, 2), None);
+        // History arriving changes them.
+        sb.sync(&s, vec![page(20, 10, 1)], false, None);
+        let arrived = sb.slots(&s);
+        assert_ne!(arrived, back);
+        // So does the live screen moving down off the view, but not on
+        // below it.
+        let s = screen(25, false, 1);
+        sb.sync(&s, Vec::new(), true, None);
+        let moved = sb.slots(&s);
+        assert_ne!(moved, arrived);
+        assert_eq!(sb.screen_slot(&s, 0), None);
+        let s = screen(26, false, 1);
+        sb.sync(&s, Vec::new(), true, None);
+        assert_eq!(sb.slots(&s), moved);
+        // Scrolling changes them.
+        assert!(sb.scroll(&s, 1));
+        assert_ne!(sb.slots(&s), moved);
     }
 
     #[test]

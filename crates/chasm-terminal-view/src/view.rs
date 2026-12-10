@@ -19,7 +19,7 @@ use crate::grid::{Grid, ShapeKey};
 use crate::pointer::Pointer;
 use crate::selection::{CopyText, Selection};
 use crate::theme::TerminalTheme;
-use crate::viewport::{LineId, Links, Position, Scrollback};
+use crate::viewport::{LineId, Links, Position, Scrollback, Slots};
 
 /// Painted in place of a history row not fetched yet.
 static BLANK: Row = Row {
@@ -143,8 +143,8 @@ pub struct TerminalView {
     pub(crate) pointer: Pointer,
     /// A copy waiting for history rows of the selection.
     copy: Option<CopyText>,
-    /// Whether the grid was last prepared from the live screen.
-    prepared_live: bool,
+    /// What decided the rows the grid was last prepared from.
+    prepared: Option<Slots>,
     /// Graphemes the last prepare shaped that no view had shaped.
     pub(crate) shaped: usize,
     /// Whether the program can take input: it hasn't exited and the
@@ -191,7 +191,7 @@ impl TerminalView {
             selection: None,
             pointer: Pointer::default(),
             copy: None,
-            prepared_live: true,
+            prepared: None,
             shaped: 0,
             takes_input: true,
             hits: None,
@@ -209,7 +209,7 @@ impl TerminalView {
             Some(screen) if !frame.full => {
                 screen.apply(frame)?;
                 self.shift_rows(frame.shift.as_slice());
-                self.grid.mark_rows(frame.changed_rows().map(usize::from));
+                self.mark_screen_rows(frame.changed_rows().map(usize::from));
             }
             _ => {
                 self.screen = Some(Screen::from_full(frame).ok_or(OutOfSync)?);
@@ -239,7 +239,7 @@ impl TerminalView {
         }
         match &updates.damage {
             Damage::None => {}
-            Damage::Rows(rows) => self.grid.mark_rows(rows.iter().map(|r| usize::from(*r))),
+            Damage::Rows(rows) => self.mark_screen_rows(rows.iter().map(|r| usize::from(*r))),
             Damage::All => self.grid.mark_all(),
         }
         let takes_input = !matches!(updates.status, Status::Exited { .. } | Status::Failed(_));
@@ -269,9 +269,27 @@ impl TerminalView {
     /// Moves the prepared rows as `shifts` moved the screen's, while they
     /// are the live screen's rows.
     fn shift_rows(&mut self, shifts: &[RowShift]) {
-        if !shifts.is_empty() && self.prepared_live && self.scroll.position == Position::Live {
+        if !shifts.is_empty()
+            && self.prepared == Some(Slots::Live)
+            && self.scroll.position == Position::Live
+        {
             self.grid.shift(shifts);
         }
+    }
+
+    /// Says rows of the live screen changed, marking the slots that show
+    /// them. Slots other than those prepared may show other rows, so
+    /// then all are marked.
+    fn mark_screen_rows(&mut self, rows: impl Iterator<Item = usize>) {
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        let scroll = &self.scroll;
+        if self.prepared != Some(scroll.slots(screen)) {
+            self.grid.mark_all();
+            return;
+        }
+        (self.grid).mark_rows(rows.filter_map(|r| scroll.screen_slot(screen, r)));
     }
 
     /// What the view shows of the screen, beyond the rows' cells.
@@ -538,11 +556,13 @@ impl TerminalView {
         let Some(screen) = &self.screen else {
             return geometry;
         };
-        let live = self.scroll.position == Position::Live;
-        if !live || !self.prepared_live {
+        // Slots show other lines or rows once these change: scrolled, or
+        // history arrived or went. Live rows that move were shifted.
+        let slots = self.scroll.slots(screen);
+        if self.prepared != Some(slots) {
             self.grid.mark_all();
         }
-        self.prepared_live = live;
+        self.prepared = Some(slots);
         let scroll = &self.scroll;
         let row = |r: usize| {
             let line = scroll.line(screen, r);
