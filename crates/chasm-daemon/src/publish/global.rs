@@ -1244,14 +1244,11 @@ impl Actor {
     /// it is in, a folder project's only if `cwd` is its folder. Of each
     /// profile's Home, that of `profile`.
     fn project_of(&self, cwd: &Path, profile: &str) -> Option<ProjectId> {
-        self.index
-            .worktrees
-            .values()
+        let worktrees = (self.index.worktrees.values())
             .filter_map(|w| Some((w, self.index.projects.get(&w.project)?)))
-            .filter(|(w, p)| crate::folder::holds(p.kind, Path::new(&w.path), cwd))
             .filter(|(_, p)| p.kind != ProjectKind::Home || p.profile.as_deref() == Some(profile))
-            .max_by_key(|(w, _)| w.path.len())
-            .map(|(w, _)| w.project.clone())
+            .map(|(w, p)| (p.kind, Path::new(&w.path), &w.project));
+        crate::folder::owner(worktrees, cwd).cloned()
     }
 
     /// Has actors decode, one at a time, the sessions whose index facts

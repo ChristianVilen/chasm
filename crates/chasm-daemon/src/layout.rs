@@ -1453,10 +1453,7 @@ fn placeable(
 /// The deepest of `listed` that holds `cwd`: a folder project only its
 /// own folder.
 fn owner<'a>(listed: &'a [Listed], cwd: &Path) -> Option<&'a Listed> {
-    listed
-        .iter()
-        .filter(|(_, w, kind)| crate::folder::holds(*kind, w, cwd))
-        .max_by_key(|(_, w, _)| w.components().count())
+    crate::folder::owner(listed.iter().map(|l| (l.2, l.1.as_path(), l)), cwd)
 }
 
 #[cfg(test)]

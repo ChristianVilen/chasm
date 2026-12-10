@@ -52,7 +52,7 @@ use std::time::{Duration, Instant};
 use chasm_model::{ActionId, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, GoneWorktree, Host, Job, JobOwner, JobProc, JobRole, JobsSnapshot, MemoryPressure,
-    Port, ProjectId, ServerMsg, SubId, TopicSnapshot, WorktreeRef,
+    Port, ProjectId, ProjectKind, ServerMsg, SubId, TopicSnapshot, WorktreeRef,
 };
 use chasm_run::listen::ListenReader;
 use chasm_run::sample::{self, ArgsReader, Pressure, Proc};
@@ -223,18 +223,16 @@ pub struct Owners {
     /// started, and its harness.
     pub sessions: Vec<(SessionId, PathBuf, Option<i64>, Harness)>,
     pub terminals: Vec<(TerminalId, WorktreeRef)>,
+    /// The worktrees of git projects.
     pub worktrees: Vec<WorktreeRef>,
 }
 
 impl Owners {
     /// The worktree holding `dir`: the deepest one, as worktrees nest.
     fn worktree_of(&self, dir: &Path) -> Option<usize> {
-        self.worktrees
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| dir.starts_with(&w.path))
-            .max_by_key(|(_, w)| w.path.len())
-            .map(|(i, _)| i)
+        let worktrees = (self.worktrees.iter().enumerate())
+            .map(|(i, w)| (ProjectKind::Git, Path::new(&w.path), i));
+        crate::folder::owner(worktrees, dir)
     }
 }
 

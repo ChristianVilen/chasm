@@ -36,6 +36,19 @@ pub(crate) fn holds(kind: ProjectKind, worktree: &Path, dir: &Path) -> bool {
     }
 }
 
+/// Of `worktrees`, each its project's kind, its path and what names it,
+/// the deepest that [`holds`] `dir`, as worktrees nest.
+pub(crate) fn owner<'a, T>(
+    worktrees: impl IntoIterator<Item = (ProjectKind, &'a Path, T)>,
+    dir: &Path,
+) -> Option<T> {
+    worktrees
+        .into_iter()
+        .filter(|(kind, worktree, _)| holds(*kind, worktree, dir))
+        .max_by_key(|(_, worktree, _)| worktree.components().count())
+        .map(|(_, _, owner)| owner)
+}
+
 /// `projects.kind`'s text for `kind`.
 pub(crate) fn kind_text(kind: ProjectKind) -> &'static str {
     match kind {
