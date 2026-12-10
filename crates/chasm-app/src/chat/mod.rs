@@ -46,6 +46,7 @@ mod setup;
 mod skill;
 mod stash;
 mod tasks;
+mod to_composer;
 pub mod ui;
 pub mod viewer;
 
@@ -1410,6 +1411,7 @@ impl Render for ChatView {
             Mode::Active => pane
                 .capture_key_down(cx.listener(Self::pick_key))
                 .capture_key_down(cx.listener(Self::quote_key))
+                .on_key_down(cx.listener(Self::transcript_key))
                 .children(self.dock(window, cx))
                 .children(self.aside_panel(window, cx))
                 .child(edge)

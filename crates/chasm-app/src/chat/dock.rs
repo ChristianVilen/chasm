@@ -1116,6 +1116,13 @@ impl ChatView {
     }
 
     /// The questions of `request` if it is open and can be answered now.
+    /// Whether digits pick an open question's options now.
+    pub(super) fn picking(&self, cx: &App) -> bool {
+        self.live_ref(cx)
+            .and_then(|l| key_target(&l.state.open_requests))
+            .is_some_and(|open| self.can_pick(&open.id, cx).is_some())
+    }
+
     pub(super) fn can_pick(&self, request: &RequestId, cx: &App) -> Option<Vec<Question>> {
         if !self.hub.read(cx).state().can_act()
             || self.actions.read(cx).request_busy(self.session, request)
