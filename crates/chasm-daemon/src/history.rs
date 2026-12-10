@@ -68,10 +68,6 @@ const MAX_MESSAGES: u32 = 100;
 /// Why History can't fork `harness`'s sessions of `profile` (the default
 /// profile's when unknown) into a chasm session; `None` when it can.
 fn no_fork(harness: chasm_model::Harness, profile: Option<&str>) -> Option<String> {
-    let name = harness.display_name();
-    if crate::harness::driver(harness).is_err() {
-        return Some(format!("chasm doesn't run {name} sessions yet"));
-    }
     let config = crate::profile::current_config();
     let profile = match profile {
         Some(id) => Profile::resolve(&config, id),
@@ -81,11 +77,9 @@ fn no_fork(harness: chasm_model::Harness, profile: Option<&str>) -> Option<Strin
         Ok(profile) => profile,
         Err(reason) => return Some(reason),
     };
-    match crate::harness::startable(harness, &profile) {
-        Err(unavailable) => Some(unavailable.reason),
-        Ok(driver) if !driver.forks_whole() => Some(format!("{name} sessions can't be forked")),
-        Ok(_) => None,
-    }
+    crate::harness::startable(harness, &profile)
+        .err()
+        .map(|unavailable| unavailable.reason)
 }
 
 /// Answers one search.

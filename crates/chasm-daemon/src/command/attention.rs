@@ -68,10 +68,7 @@ pub(super) fn decide(
             };
             // One per action: interrupting again after one that went
             // nowhere writes again.
-            let driver = match driver_of(tx, &session)? {
-                Ok(driver) => driver,
-                Err(reason) => return Ok(rejected(reason)),
-            };
+            let driver = driver_of(tx, &session)?;
             let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
             let ready = live.ready_session(turn.run);
             let native = live.native_turn.as_deref();
@@ -111,10 +108,7 @@ pub(super) fn decide(
                 Writable::Gone => return Ok(rejected(Rejection::TaskNotRunning {})),
                 Writable::NotNow => return Ok(rejected(Rejection::RunUnavailable {})),
             };
-            let driver = match driver_of(tx, &session)? {
-                Ok(driver) => driver,
-                Err(reason) => return Ok(rejected(reason)),
-            };
+            let driver = driver_of(tx, &session)?;
             let intent = format!("stop_task:{session}:{run}:{}:{action_id}", task.0);
             let Some(payload) = driver.stop_task(&intent, task) else {
                 return Ok(rejected(Rejection::Unsupported {}));
@@ -186,10 +180,7 @@ pub(super) fn answer(
             _ => Rejection::NotFound {},
         }));
     };
-    let driver = match driver_of(tx, session)? {
-        Ok(driver) => driver,
-        Err(reason) => return Ok(rejected(reason)),
-    };
+    let driver = driver_of(tx, session)?;
     let reply = match (action, &open.req) {
         (Action::Deny { .. }, Request::Unsupported { .. }) => Reply::Refuse,
         (_, Request::Unsupported { .. }) => {

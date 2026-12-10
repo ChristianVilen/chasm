@@ -97,7 +97,7 @@ fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, Strin
     if !config.titles.generate {
         return Ok(None);
     }
-    let driver = crate::harness::driver(Harness::Claude).map_err(|e| e.to_string())?;
+    let driver = crate::harness::driver(Harness::Claude);
     // The session's own account writes its title, if its profile can run
     // Claude.
     let profile = crate::profile::of_session(&shared.db(), &config, session)?;

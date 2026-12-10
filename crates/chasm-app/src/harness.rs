@@ -72,13 +72,14 @@ fn draw_mark(
 }
 
 /// Whether chasmd can start `harness`'s agents, as `rows` from its
-/// `DaemonRow` say. Claude's can run until chasmd says otherwise.
+/// `DaemonRow` say. Claude's can run until chasmd says otherwise; no other
+/// can before it says.
 pub fn availability(rows: &[HarnessRow], harness: Harness) -> Availability {
     rows.iter().find(|h| h.harness == harness).map_or(
         if harness == Harness::Claude {
             Availability::Ready {}
         } else {
-            Availability::NotBuilt {}
+            Availability::Missing {}
         },
         |h| h.availability.clone(),
     )
@@ -122,10 +123,6 @@ pub fn unavailable(harness: Harness, availability: &Availability) -> Option<(Str
     };
     Some(match availability {
         Availability::Ready {} => return None,
-        Availability::NotBuilt {} => (
-            format!("Chasm can't run {} agents yet", harness.display_name()),
-            String::new(),
-        ),
         Availability::Missing {} => (format!("{name} isn't installed"), install.to_owned()),
         Availability::Unavailable { reason } => (reason.clone(), String::new()),
         Availability::TooOld { version, minimum } => (

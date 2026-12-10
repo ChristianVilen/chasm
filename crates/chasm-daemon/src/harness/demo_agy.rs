@@ -150,9 +150,7 @@ impl HarnessDriver for DemoAgy {
             Availability::TooOld { version, minimum } => {
                 Some(format!("agy {version} is older than {minimum}"))
             }
-            Availability::Missing {} | Availability::NotBuilt {} => {
-                Some("agy is not installed".to_owned())
-            }
+            Availability::Missing {} => Some("agy is not installed".to_owned()),
             Availability::Unavailable { reason } => Some(reason),
         }
     }

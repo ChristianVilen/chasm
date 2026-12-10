@@ -144,10 +144,7 @@ impl Slash {
         harness: Harness,
         cwd: &Path,
     ) -> Option<CommandCatalog> {
-        let driver = crate::harness::driver(harness).ok()?;
-        if !driver.lists_commands() {
-            return None;
-        }
+        let driver = crate::harness::driver(harness);
         let profile = engine.upgrade()?.profile_of(session).ok()?;
         // A harness its profile can't start isn't probed for its commands.
         if profile.unavailable(harness).is_some() {
@@ -248,14 +245,12 @@ impl Slash {
     /// it.
     fn work(&self, job: Job) {
         let (harness, cwd, profile) = &job.key;
-        let listed = crate::harness::driver(*harness)
-            .map_err(|e| e.to_string())
-            .and_then(|driver| {
-                let env = crate::launch::agent_env(profile, driver, None)?;
-                let reader = reader_env(&job.engine, profile, *harness, env.clone(), cwd);
-                let stamp = stamp(&driver.command_sources(&reader, cwd));
-                Ok((list(driver, &job.paths, env, &reader, cwd), stamp))
-            });
+        let driver = crate::harness::driver(*harness);
+        let listed = crate::launch::agent_env(profile, driver, None).map(|env| {
+            let reader = reader_env(&job.engine, profile, *harness, env.clone(), cwd);
+            let stamp = stamp(&driver.command_sources(&reader, cwd));
+            (list(driver, &job.paths, env, &reader, cwd), stamp)
+        });
         let ((mut listing, ttl), stamp) = match listed {
             Ok(listed) => listed,
             Err(e) => {

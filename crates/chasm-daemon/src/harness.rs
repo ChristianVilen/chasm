@@ -179,12 +179,6 @@ pub(crate) trait HarnessDriver: Sync {
         None
     }
 
-    /// Whether [`Self::command_probe`] lists commands, or the models
-    /// sessions can start on.
-    fn lists_commands(&self) -> bool {
-        false
-    }
-
     /// How chasmd lists the commands a prompt can name in `cwd` without a
     /// run of a session, by starting the agent only to ask it; `env` is
     /// the agent's as a run gets it. `None` if the harness can't be asked
@@ -262,12 +256,6 @@ pub(crate) trait HarnessDriver: Sync {
             ForkAt::Reply(_) => "the agent can't continue from a reply".to_owned(),
             ForkAt::Whole => "the agent can't fork its sessions".to_owned(),
         })
-    }
-
-    /// Whether a new run can fork one of the agent's sessions whole
-    /// ([`ForkAt::Whole`]), as History's Fork does.
-    fn forks_whole(&self) -> bool {
-        false
     }
 
     /// Where a new run continues the agent's session `native` of chasm
@@ -495,13 +483,13 @@ impl From<Unavailable> for Rejection {
 
 /// The driver of `harness`, which projects its runs and speaks to its
 /// agents. chasmd may still be unable to start new ones ([`startable`]).
-pub(crate) fn driver(harness: Harness) -> Result<&'static dyn HarnessDriver, Unavailable> {
+pub(crate) fn driver(harness: Harness) -> &'static dyn HarnessDriver {
     match harness {
-        Harness::Claude => Ok(&claude::Claude),
-        Harness::Agy if demo_agy::availability().is_some() => Ok(&demo_agy::DemoAgy),
-        Harness::Agy => Ok(&agy::Agy),
-        Harness::Pi => Ok(&pi::Pi),
-        Harness::Codex => Ok(&codex::Codex),
+        Harness::Claude => &claude::Claude,
+        Harness::Agy if demo_agy::availability().is_some() => &demo_agy::DemoAgy,
+        Harness::Agy => &agy::Agy,
+        Harness::Pi => &pi::Pi,
+        Harness::Codex => &codex::Codex,
     }
 }
 
@@ -512,7 +500,7 @@ pub(crate) fn startable(
     harness: Harness,
     profile: &Profile,
 ) -> Result<&'static dyn HarnessDriver, Unavailable> {
-    let driver = driver(harness)?;
+    let driver = driver(harness);
     if let Some(reason) = profile.unavailable(harness) {
         return Err(Unavailable { harness, reason });
     }
@@ -527,9 +515,6 @@ pub(crate) fn startable(
 /// Whether chasmd can start `harness`'s agents in `profile`, for clients
 /// to say.
 pub(crate) fn availability(harness: Harness, profile: &Profile) -> Availability {
-    if driver(harness).is_err() {
-        return Availability::NotBuilt {};
-    }
     if let Some(reason) = profile.unavailable(harness) {
         return Availability::Unavailable { reason };
     }
@@ -588,7 +573,7 @@ pub(crate) fn session_driver(
     session: &str,
 ) -> Result<&'static dyn HarnessDriver, String> {
     let harness = session_harness(db, session).map_err(|e| e.to_string())?;
-    driver(harness).map_err(|e| format!("session {session}: {e}"))
+    Ok(driver(harness))
 }
 
 /// Whether `driver`'s write of a prompt of `content` takes at most `max`

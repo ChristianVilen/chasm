@@ -55,8 +55,6 @@ pub struct Pending {
 /// What decides, besides `Live`, whether a prompt goes out now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Gate {
-    /// The harness takes steer prompts into a running turn.
-    pub steers: bool,
     /// The session's worktree is still being set up: prompts wait for it.
     pub held: bool,
 }
@@ -89,7 +87,7 @@ fn goes_now(live: &LiveSnapshot, gate: Gate, mode: SendMode, in_flight: bool) ->
             .any(|r| matches!(r.req, Request::Unsupported { .. }));
     !blocked
         && match live.state.turn {
-            TurnState::Running { .. } => mode == SendMode::Steer && gate.steers,
+            TurnState::Running { .. } => mode == SendMode::Steer,
             TurnState::Idle {} => !in_flight,
         }
 }
@@ -97,12 +95,9 @@ fn goes_now(live: &LiveSnapshot, gate: Gate, mode: SendMode, in_flight: bool) ->
 /// The queued prompt chasmd writes next once nothing holds the session, as
 /// its scheduler picks it: into a running turn only a steer, the first one,
 /// and between turns the head of the queue.
-fn next(live: &LiveSnapshot, gate: Gate) -> Option<&QueuedPrompt> {
+fn next(live: &LiveSnapshot) -> Option<&QueuedPrompt> {
     match live.state.turn {
-        TurnState::Running { .. } if gate.steers => {
-            live.queued.iter().find(|q| q.mode == SendMode::Steer)
-        }
-        TurnState::Running { .. } => None,
+        TurnState::Running { .. } => live.queued.iter().find(|q| q.mode == SendMode::Steer),
         TurnState::Idle {} => live.queued.first(),
     }
 }
@@ -186,7 +181,7 @@ impl Prompts {
         echoed: impl Fn(ActionId) -> bool,
     ) {
         let list = self.sessions.entry(session).or_default();
-        if let Some(head) = next(live, gate)
+        if let Some(head) = next(live)
             && !list.iter().any(|p| p.id == head.action)
             && !echoed(head.action)
             && goes_now(live, gate, head.mode, list.iter().any(|p| p.going(live)))
@@ -257,8 +252,8 @@ impl Prompts {
                 // Queued, or about to be: it goes now only if chasmd picks
                 // it next.
                 let first = match p.queued(live) {
-                    Some(_) => next(live, gate).map(|q| q.action) == Some(p.id),
-                    None => next(live, gate).is_none(),
+                    Some(_) => next(live).map(|q| q.action) == Some(p.id),
+                    None => next(live).is_none(),
                 };
                 first && goes_now(live, gate, p.mode(live), in_flight)
             };
@@ -343,10 +338,7 @@ mod tests {
         }
     }
 
-    const GATE: Gate = Gate {
-        steers: true,
-        held: false,
-    };
+    const GATE: Gate = Gate { held: false };
 
     fn add(p: &mut Prompts, mode: SendMode) -> ActionId {
         let id = chasm_client::new_action_id();
@@ -474,11 +466,6 @@ mod tests {
         running(&mut l, 1);
         let steer = add(&mut p, SendMode::Steer);
         assert_eq!(step(&mut p, &l), [steer]);
-        let held = Gate {
-            steers: false,
-            held: false,
-        };
-        assert!(p.transcript(session(), &l, held).is_empty());
 
         // chasmd takes a steer into the turn past prompts that wait for it.
         let mut p = Prompts::default();
@@ -560,10 +547,7 @@ mod tests {
         let mut p = Prompts::default();
         let id = add(&mut p, SendMode::Queue);
         let mut l = live();
-        let held = Gate {
-            steers: true,
-            held: true,
-        };
+        let held = Gate { held: true };
         assert!(p.transcript(session(), &l, held).is_empty());
         l.resume_blocked = Some("changed".into());
         assert!(p.transcript(session(), &l, GATE).is_empty());

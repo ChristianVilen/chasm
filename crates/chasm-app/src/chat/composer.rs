@@ -1390,11 +1390,9 @@ impl ChatView {
         if self.ask_aside(cx) {
             return;
         }
-        // A steer needs a turn to land in, and an agent that takes one;
-        // without either it is a prompt.
+        // A steer needs a turn to land in; without one it is a prompt.
         let mode = match (mode, turn.running) {
             (SendMode::Steer, None) => SendMode::Queue,
-            (SendMode::Steer, Some(_)) if !self.steers() => SendMode::Queue,
             (mode, _) => mode,
         };
         let session = self.session;
@@ -1543,7 +1541,6 @@ impl ChatView {
             Some(hint_text("Sends when the worktree is ready", style::wait()))
         } else if turn.running.is_some()
             && !empty
-            && self.steers()
             && let Some(key) = keymap::composer_shortcut("steer", cx)
         {
             Some(
@@ -1585,10 +1582,8 @@ impl ChatView {
                         })
                     }
                     (Some(_), None) => match keymap::composer_shortcut("steer", cx) {
-                        Some(key) if self.steers() => {
-                            format!("Queue a follow-up, or steer with {key}").into()
-                        }
-                        _ => "Queue a follow-up".into(),
+                        Some(key) => format!("Queue a follow-up, or steer with {key}").into(),
+                        None => "Queue a follow-up".into(),
                     },
                     (None, None) => {
                         format!("Message {}", crate::harness::short_name(harness)).into()
@@ -1869,11 +1864,6 @@ impl ChatView {
         self.facts.as_ref().map_or(Harness::Claude, |f| f.harness)
     }
 
-    /// Whether a prompt sent while a turn runs can join it.
-    fn steers(&self) -> bool {
-        self.harness().caps().steer
-    }
-
     /// Whether the agent is in a turn.
     pub(super) fn in_turn(&self, cx: &App) -> bool {
         self.live_ref(cx)
@@ -1881,10 +1871,10 @@ impl ChatView {
     }
 
     /// What the model pill shows, and whether it opens a menu; nothing
-    /// for a harness that reports no model and has no choice.
+    /// while there is no model to show nor a choice to make.
     pub(super) fn model_view(&self, cx: &App) -> Option<(meta::ModelView, bool)> {
         let harness = self.harness();
-        let choosable = harness.caps().model_picker && self.facts.is_some();
+        let choosable = self.facts.is_some();
         let state = self.live_ref(cx).map(|l| &l.state);
         let reported = state.and_then(|s| s.model.clone());
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());

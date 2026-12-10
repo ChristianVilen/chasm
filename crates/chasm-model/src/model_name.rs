@@ -41,8 +41,9 @@ const CLAUDE: &[ModelChoice] = &[
 
 impl Harness {
     /// The models a session of this harness can be switched to, in menu
-    /// order; none for a harness without
-    /// [`model_picker`](crate::HarnessCaps::model_picker).
+    /// order, as known without an agent running; none for a harness with
+    /// [`reported_models`](crate::HarnessCaps::reported_models), whose
+    /// agent lists them.
     pub fn models(self) -> &'static [ModelChoice] {
         match self {
             Self::Claude => CLAUDE,
@@ -55,11 +56,7 @@ impl Harness {
     /// models only once an agent runs, a name of the form it takes, which
     /// the list, once read, decides.
     pub fn check_model(self, model: &str) -> Result<(), String> {
-        let caps = self.caps();
-        if !caps.model_picker {
-            return Err(format!("{self} has no choice of model"));
-        }
-        if caps.reported_models {
+        if self.caps().reported_models {
             let named = match self {
                 // `<provider>/<model ID>`, as Pi's `set_model` takes it.
                 Self::Pi => model.split_once('/').is_some_and(|(provider, id)| {

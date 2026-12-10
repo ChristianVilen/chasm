@@ -50,9 +50,7 @@ pub(crate) fn of_session(
     model: Option<&str>,
     claude_config: Option<PathBuf>,
 ) -> StartDefaults {
-    let Ok(driver) = super::driver(harness) else {
-        return StartDefaults::default();
-    };
+    let driver = super::driver(harness);
     let Ok(env) = crate::launch::agent_env(profile, driver, None) else {
         return StartDefaults::default();
     };

@@ -886,13 +886,10 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                     }
                     // No chasm session runs it yet, so the agent's own
                     // store is all there is to check.
-                    (_, Some(native)) if driver.forks_whole() => driver
+                    (_, Some(native)) => driver
                         .fork_check(shared, &profile, "", native, crate::harness::ForkAt::Whole)
                         .map(|()| crate::fork::Past::whole())
                         .map_err(|reason| Rejection::CannotFork { reason }),
-                    _ => Err(Rejection::CannotFork {
-                        reason: format!("{} sessions can't be forked", harness.display_name()),
-                    }),
                 };
                 match tip {
                     Ok(tip) => fork_tip = Some(tip),
@@ -1170,14 +1167,9 @@ fn startable_now(
         }))
 }
 
-/// The driver of `session`'s harness, or the rejection of an action on a
-/// session of a harness chasmd can't drive.
-fn driver_of(
-    tx: &Connection,
-    session: &str,
-) -> rusqlite::Result<Result<&'static dyn HarnessDriver, Rejection>> {
-    let harness = crate::harness::session_harness(tx, session)?;
-    Ok(crate::harness::driver(harness).map_err(Rejection::from))
+/// The driver of `session`'s harness.
+fn driver_of(tx: &Connection, session: &str) -> rusqlite::Result<&'static dyn HarnessDriver> {
+    crate::harness::session_harness(tx, session).map(crate::harness::driver)
 }
 
 /// The chasm session, not settled, whose conversation is `harness`'s

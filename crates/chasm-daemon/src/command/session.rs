@@ -340,7 +340,7 @@ pub(super) fn decide(
             } else {
                 harness.models().iter().any(|m| m.id == model)
             };
-            if !caps.model_picker || !offered {
+            if !offered {
                 return Ok(rejected(Rejection::Unsupported {}));
             }
             // The choice already made stands: its run was given it, or will be.

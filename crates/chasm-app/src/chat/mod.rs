@@ -994,7 +994,6 @@ impl ChatView {
     /// What decides, besides `Live`, whether a prompt goes out now.
     fn gate(&self) -> Gate {
         Gate {
-            steers: self.harness().caps().steer,
             held: self.setup_row().is_some(),
         }
     }

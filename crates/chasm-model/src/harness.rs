@@ -48,73 +48,41 @@ impl Harness {
     pub fn caps(self) -> HarnessCaps {
         match self {
             Self::Claude => HarnessCaps {
-                deny_message: true,
-                question_free_text: true,
-                question_multi_select: true,
                 interrupt_turn_scoped: true,
-                steer: true,
                 stop_task: true,
                 subagent_items: true,
                 context_split: true,
-                rate_limits: true,
-                resume: true,
                 rewind: true,
-                terminal_skill: true,
-                model_picker: true,
                 reported_models: false,
                 approvals_mode: false,
                 asides: true,
             },
             Self::Agy => HarnessCaps {
-                deny_message: false,
-                question_free_text: true,
-                question_multi_select: true,
                 interrupt_turn_scoped: false,
-                steer: true,
                 stop_task: false,
                 subagent_items: false,
                 context_split: false,
-                rate_limits: false,
-                resume: true,
                 rewind: true,
-                terminal_skill: true,
-                model_picker: true,
                 reported_models: true,
                 approvals_mode: true,
                 asides: false,
             },
             Self::Pi => HarnessCaps {
-                deny_message: false,
-                question_free_text: true,
-                question_multi_select: false,
                 interrupt_turn_scoped: false,
-                steer: true,
                 stop_task: false,
                 subagent_items: false,
                 context_split: false,
-                rate_limits: false,
-                resume: true,
                 rewind: true,
-                terminal_skill: false,
-                model_picker: true,
                 reported_models: true,
                 approvals_mode: false,
                 asides: true,
             },
             Self::Codex => HarnessCaps {
-                deny_message: false,
-                question_free_text: true,
-                question_multi_select: false,
                 interrupt_turn_scoped: true,
-                steer: true,
                 stop_task: false,
                 subagent_items: false,
                 context_split: false,
-                rate_limits: true,
-                resume: true,
                 rewind: true,
-                terminal_skill: true,
-                model_picker: true,
                 reported_models: true,
                 approvals_mode: true,
                 asides: false,
@@ -143,37 +111,22 @@ pub enum ContextCommand {
     Compact,
 }
 
-/// What a harness supports beyond sending prompts, answering approvals and
-/// interrupting ([`Harness::caps`]).
+/// What a harness supports beyond what every one does: sending prompts,
+/// steering a running turn with one, answering approvals, interrupting,
+/// resuming an ended session and choosing its model ([`Harness::caps`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessCaps {
-    /// A denial carries the user's reason to the agent.
-    pub deny_message: bool,
-    /// A question takes free text besides its options.
-    pub question_free_text: bool,
-    /// A question can take several of its options.
-    pub question_multi_select: bool,
     /// An interrupt stops only the turn it names; without, it stops
     /// whatever turn runs when it arrives.
     pub interrupt_turn_scoped: bool,
-    /// A prompt sent while a turn runs joins it.
-    pub steer: bool,
     /// A background task can be stopped on its own.
     pub stop_task: bool,
     /// A subagent's own items show under it.
     pub subagent_items: bool,
     /// The context's split into system and conversation is reported.
     pub context_split: bool,
-    /// The provider's rate limits are reported.
-    pub rate_limits: bool,
-    /// An ended session continues in a new run.
-    pub resume: bool,
     /// The session can go back to before one of its prompts.
     pub rewind: bool,
-    /// The agent gets chasm's skill, so it can open chasm terminals.
-    pub terminal_skill: bool,
-    /// The model can be chosen.
-    pub model_picker: bool,
     /// The agent lists the models a session can switch to and their
     /// efforts ([`LiveState::models`](crate::LiveState::models)), which
     /// chasm doesn't know beforehand: a choice is one of those it listed.

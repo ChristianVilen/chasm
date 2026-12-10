@@ -15,7 +15,7 @@
 //! come back whenever it is projected afresh.
 //!
 //! History's Fork makes a session that continues a past session of any
-//! harness that forks ([`HarnessDriver::forks_whole`]): a Claude session
+//! harness that forks ([`HarnessDriver::fork_check`]): a Claude session
 //! from its last reply that waits on no tool ([`claude_tip`]), another
 //! whole. It shows nothing of the conversation it continues
 //! ([`record_tip`]).
@@ -25,7 +25,6 @@
 //! model and mode its transcript last names.
 //!
 //! [`HarnessDriver::fork_check`]: crate::harness::HarnessDriver::fork_check
-//! [`HarnessDriver::forks_whole`]: crate::harness::HarnessDriver::forks_whole
 
 use std::collections::HashSet;
 use std::path::Path;

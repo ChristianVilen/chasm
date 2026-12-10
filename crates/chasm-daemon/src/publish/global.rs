@@ -1791,9 +1791,7 @@ fn cold_live(
     run: &str,
 ) -> (LiveState, bool) {
     let session = &id.to_string();
-    let Ok(driver) = crate::harness::driver(harness) else {
-        return (LiveState::default(), true);
-    };
+    let driver = crate::harness::driver(harness);
     let restored = match cache::checkpoint(cache, session) {
         Ok(Some(c)) => Projector::restore(driver, &c.state).ok(),
         Ok(None) => Some(Projector::new(driver)),

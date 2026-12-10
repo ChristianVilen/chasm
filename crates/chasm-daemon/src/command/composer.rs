@@ -122,10 +122,7 @@ pub(super) fn decide(
             if unsupported(live) {
                 return Ok(rejected(Rejection::UnsupportedRequest {}));
             }
-            let driver = match driver_of(tx, &session.to_string())? {
-                Ok(driver) => driver,
-                Err(reason) => return Ok(rejected(reason)),
-            };
+            let driver = driver_of(tx, &session.to_string())?;
             // A prompt to a session with no live run starts one.
             if !matches!(live.run, RunState::Running { .. })
                 && let Err(reason) = startable_now(tx, config, &session.to_string())?
@@ -616,10 +613,7 @@ pub(crate) fn queue_system_prompt(
     if let Some(reason) = fenced(tx, &id)? {
         return Ok(Err(reason));
     }
-    let driver = match driver_of(tx, &id)? {
-        Ok(driver) => driver,
-        Err(reason) => return Ok(Err(reason)),
-    };
+    let driver = driver_of(tx, &id)?;
     if !matches!(live.run, RunState::Running { .. })
         && let Err(reason) = startable_now(tx, config, &id)?
     {

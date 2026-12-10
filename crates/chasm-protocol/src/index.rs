@@ -664,8 +664,6 @@ impl Preset {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Availability {
     Ready {},
-    /// chasm has no driver for it.
-    NotBuilt {},
     /// Its command isn't installed.
     Missing {},
     /// The profile can't run it: it's turned off there, or a directory

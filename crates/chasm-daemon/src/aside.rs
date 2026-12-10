@@ -770,9 +770,7 @@ mod tests {
             dir: Path::new("/nonexistent"),
         };
         for harness in Harness::ALL {
-            let Ok(driver) = crate::harness::driver(harness) else {
-                continue;
-            };
+            let driver = crate::harness::driver(harness);
             let refused = driver
                 .aside_argv(&env, launch)
                 .is_err_and(|e| e.contains("can't answer side questions"));

@@ -332,15 +332,6 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
         return Ok(None);
     }
     let (steer_only, wait_turn) = match live.turn {
-        // A harness that can't steer takes the prompt once the turn ends.
-        TurnState::Running { .. }
-            if !crate::harness::session_harness(&shared.db(), session)
-                .map_err(|e| e.to_string())?
-                .caps()
-                .steer =>
-        {
-            return Ok(None);
-        }
         TurnState::Running { .. } => (true, None),
         TurnState::Idle {} => {
             if in_flight(&shared.db(), session, run, &live).map_err(|e| e.to_string())? {

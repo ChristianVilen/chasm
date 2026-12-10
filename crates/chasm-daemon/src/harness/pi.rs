@@ -165,10 +165,6 @@ impl HarnessDriver for Pi {
         inherits(key)
     }
 
-    fn lists_commands(&self) -> bool {
-        true
-    }
-
     /// Pi in RPC mode with no session kept, asked `get_commands` and
     /// `get_available_models`; it exits once its input ends.
     fn command_probe(
@@ -389,10 +385,6 @@ impl HarnessDriver for Pi {
                 .map(drop)
                 .ok_or_else(|| format!("Pi has no file of session {native}")),
         }
-    }
-
-    fn forks_whole(&self) -> bool {
-        true
     }
 
     /// Pi's session file is a tree of entries, but none says which of

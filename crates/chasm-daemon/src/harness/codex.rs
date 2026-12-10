@@ -186,10 +186,6 @@ impl HarnessDriver for Codex {
         }
     }
 
-    fn lists_commands(&self) -> bool {
-        true
-    }
-
     /// Codex's app server, initialized and asked `skills/list` for the
     /// skills it loads in `cwd`, chasm's among them, then left to exit on
     /// the end of its input; no thread is opened. Its custom prompts come
@@ -514,10 +510,6 @@ impl HarnessDriver for Codex {
         rollout(&env, native)
             .map(drop)
             .ok_or_else(|| format!("Codex has no rollout of thread {native}"))
-    }
-
-    fn forks_whole(&self) -> bool {
-        true
     }
 
     /// The turn Codex started for the prompt, which a fork leaves out with

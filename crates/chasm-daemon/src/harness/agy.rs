@@ -74,10 +74,6 @@ impl HarnessDriver for Agy {
         inherits(key)
     }
 
-    fn lists_commands(&self) -> bool {
-        true
-    }
-
     /// `agy models`, which lists every model and thinking level the
     /// account offers without opening a session; agy's commands are
     /// listed only in one.
@@ -332,10 +328,6 @@ impl HarnessDriver for Agy {
             ForkAt::Reply(_) => Err("agy can only fork a whole session".to_owned()),
             ForkAt::Whole => Ok(()),
         }
-    }
-
-    fn forks_whole(&self) -> bool {
-        true
     }
 
     /// agy keeps its sessions in its own store and says on

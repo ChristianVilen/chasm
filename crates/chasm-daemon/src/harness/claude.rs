@@ -191,10 +191,6 @@ impl HarnessDriver for Claude {
         Some(control_request(intent, json!({"subtype": "initialize"})))
     }
 
-    fn lists_commands(&self) -> bool {
-        true
-    }
-
     /// Claude started with no session kept and no hooks or MCP servers,
     /// asked only `initialize`, which lists the commands, skills and
     /// agents without a turn; it exits once its input ends. Without an
@@ -362,10 +358,6 @@ impl HarnessDriver for Claude {
             }
         }
         Err(format!("{} has no entry {at}", path.display()))
-    }
-
-    fn forks_whole(&self) -> bool {
-        true
     }
 
     fn rewind_point(
