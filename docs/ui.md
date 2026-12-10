@@ -15,6 +15,10 @@ What hover reveals eases in over `motion::FADE` (120 ms) instead of popping: giv
 
 A scroll area with a clipped viewport shows soft shadows at the edges past which it has more content (`chasm_ui::scroll_edges`): add `scroll_edges(&handle)` after an area whose view keeps a `ScrollHandle`, `ListState` or `UniformListScrollHandle`, or wrap a handle-less `Stateful<Div>` in `shaded(…)`. They fade in like hover reveals, and only then ask for frames.
 
+## Toasts and banners
+
+Say that a routine action went as asked (removed, merged, rebased, copied) with a toast, `Shell::toast` (`crates/chasm-app/src/toast.rs`): one line at the main area's bottom right, with at most one action, which goes by itself after 5 s, 8 s with an action, and holds while the pointer is on it. It never takes focus. A failure, a refusal or something that needs the user stays a banner (`Notice` in `shell.rs`) until dismissed, as do the connection, config and crash banners.
+
 ## The prototype
 
 `prototype/` holds the HTML prototype, the behaviour and look reference for the app. It has no build: `python3 -m http.server 8123 --directory prototype` serves it with live reload. Its README covers the source layout and deploy, and `prototype/docs/` the design doc and research. Checks skip it.

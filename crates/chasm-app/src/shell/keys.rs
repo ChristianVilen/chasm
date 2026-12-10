@@ -14,7 +14,7 @@ use gpui::{
     Task, Window,
 };
 
-use super::{Notice, PendingSheet, Shell};
+use super::{PendingSheet, Shell};
 use crate::actions::Actions;
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
 use crate::chooser::{self, Chooser, ChooserEvent, Opens, Target};
@@ -631,7 +631,7 @@ impl Shell {
                     } => {
                         this.focus_selected = true;
                         this.open_in(worktree.clone(), *opens, cx);
-                        this.notice = Some(Notice::Calm(notice.clone()));
+                        this.toast(notice.clone(), None, cx);
                     }
                     ChooserEvent::Dismissed(_) => {
                         // Focus goes back where it was, unless the selection

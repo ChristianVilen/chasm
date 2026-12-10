@@ -21,9 +21,8 @@ use gpui::{
 
 use super::model::AgentRow;
 use crate::actions::focus::{FocusOp, UndoOffer};
-use crate::icons::{Icon, icon};
+use crate::icons::Icon;
 use crate::style;
-use crate::style::Typed as _;
 
 /// What a menu item does, to which session or project.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -900,77 +899,13 @@ pub fn toast(
     on_dismiss: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let enabled = !offer.undoing;
-    let undo = div()
-        .id("undo-focus")
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(style::r(6.))
-        .h(style::r(22.))
-        .px(style::r(6.))
-        .rounded(style::radius::R5)
-        .text_color(if enabled {
-            style::accent()
-        } else {
-            style::faint()
-        })
-        .child(icon(Icon::Undo, style::icon::I12).text_color(if enabled {
-            style::accent()
-        } else {
-            style::faint()
-        }))
-        .child("Undo")
-        .when(enabled, |b| {
-            b.cursor_pointer()
-                .hover(|s| s.bg(style::hover()))
-                .on_click(on_undo)
-        });
-    let dismiss = div()
-        .id("dismiss-undo")
-        .flex_none()
-        .size(style::r(22.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(style::radius::R5)
-        .cursor_pointer()
-        .hover(|s| s.bg(style::hover()))
-        .on_click(on_dismiss)
-        .child(icon(Icon::X, style::icon::I11).text_color(style::faint()));
-    div()
-        .id("undo-toast")
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(style::r(8.))
-        .h(style::r(30.))
+    let undo = crate::toast::action("undo-focus", Some(Icon::Undo), "Undo".into(), enabled)
+        .when(enabled, |b| b.on_click(on_undo));
+    crate::toast::card("undo-toast", SharedString::from(offer.text()))
         .mx(style::r(8.))
         .mb(style::r(8.))
-        .pl(style::r(10.))
-        .pr(style::r(4.))
-        .rounded(style::radius::R7)
-        .border_1()
-        .border_color(style::edge())
-        .bg(style::panel2())
-        .shadow(vec![chasm_ui::shadow(
-            style::alpha(style::shadow(), 0.35).into(),
-            6.,
-            18.,
-            0.,
-        )])
-        .ty(style::ty::LABEL)
-        .text_color(style::text2())
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(SharedString::from(offer.text())),
-        )
         .child(undo)
-        .child(dismiss)
+        .child(crate::toast::close("dismiss-undo").on_click(on_dismiss))
         .into_any_element()
 }
 

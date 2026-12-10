@@ -35,7 +35,7 @@ impl Shell {
         match &body {
             Ok(FetchBody::SessionInfo { info }) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(info.to_lines()));
-                self.hint("Copied debug info", cx);
+                self.toast("Copied debug info", None, cx);
             }
             Ok(_) => self.hint("chasmd answered something else.", cx),
             Err(e) => self.hint(

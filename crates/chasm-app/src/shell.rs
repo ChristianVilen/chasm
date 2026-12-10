@@ -27,6 +27,7 @@ mod replay;
 mod session_commands;
 mod sidebar_view;
 mod split;
+mod toasts;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -86,6 +87,7 @@ use crate::workspace::{self, LayoutOps, Outcome, Overlay, Place, Selection};
 use marks::Seen;
 use rename::{RenameTarget, Renaming};
 use sidebar_view::{ActionsShown, Peekable, SidebarView};
+use toasts::{ToastAction, ToastStack};
 
 actions!(
     shell,
@@ -121,32 +123,22 @@ struct Mounted {
     _observe: Option<Subscription>,
 }
 
-/// What the banner says of the last thing done or refused: its text, its
-/// tone and what its button does.
+/// What the banner says of the last thing that failed or was refused,
+/// until dismissed: its text and what its button does. What went as asked
+/// is a toast instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Notice {
     /// Something failed or was refused.
     Failed(String),
-    /// What happened, not a failure.
-    Calm(String),
-    /// A worktree removed as its PR merged, which its project's Recently
-    /// removed restores.
-    Removed { text: String, project: ProjectId },
     /// A rebase stopped at a conflict, left in its worktree, where the
     /// banner offers a terminal.
     RebaseStopped { text: String, worktree: WorktreeRef },
-    /// A finished merge, whose worktree the banner offers to remove.
-    Merged { text: String, worktree: WorktreeRef },
 }
 
 impl Notice {
     fn into_text(self) -> String {
         match self {
-            Notice::Failed(text)
-            | Notice::Calm(text)
-            | Notice::Removed { text, .. }
-            | Notice::RebaseStopped { text, .. }
-            | Notice::Merged { text, .. } => text,
+            Notice::Failed(text) | Notice::RebaseStopped { text, .. } => text,
         }
     }
 }
@@ -358,6 +350,8 @@ pub struct Shell {
     changes: Option<keys::Changes>,
     /// A brief word shown in the prefix bar's place, until its task ends.
     hint: Option<(SharedString, Task<()>)>,
+    /// What routine actions did, for a few seconds each.
+    toasts: ToastStack,
     /// Where ⌃F Space last went.
     traversal: Option<traversal::Cursor>,
     prefix: Prefix,
@@ -467,11 +461,11 @@ impl Shell {
                     pr,
                 } = edge
                 {
-                    this.notice = Some(Notice::Removed {
-                        text: format!("Removed {branch} · PR #{pr} merged"),
-                        project: worktree.project.clone(),
-                    });
-                    cx.notify();
+                    this.toast(
+                        format!("Removed {branch} · PR #{pr} merged"),
+                        Some(ToastAction::RecentlyRemoved(worktree.project.clone())),
+                        cx,
+                    );
                 }
             }
         })
@@ -657,6 +651,7 @@ impl Shell {
             history: None,
             changes: None,
             hint: None,
+            toasts: ToastStack::default(),
             traversal: None,
             prefix: Prefix::new(prefix_focus),
             armed_over: None,
@@ -1969,12 +1964,14 @@ impl Shell {
             // Shown, the sheet says it itself.
             CleanupEvent::Finished { .. } if shown => return,
             CleanupEvent::Finished { summary, failed } => {
-                let notice =
-                    format!("{summary}. Restore one from Recently removed in its project's menu.");
-                self.notice = Some(match failed {
-                    true => Notice::Failed(notice),
-                    false => Notice::Calm(notice),
-                });
+                match failed {
+                    true => {
+                        self.notice = Some(Notice::Failed(format!(
+                            "{summary}. Restore one from Recently removed in its project's menu."
+                        )))
+                    }
+                    false => self.toast(summary.clone(), None, cx),
+                }
                 self.cleanup = None;
                 cx.notify();
                 return;
@@ -2012,28 +2009,37 @@ impl Shell {
         let on_event = |this: &mut Self, event: &RemoveEvent, cx: &mut Context<Self>| {
             match event {
                 RemoveEvent::Dismissed => {}
-                RemoveEvent::Removed { name, kept, merged } => {
+                RemoveEvent::Removed {
+                    name,
+                    project,
+                    snapshot,
+                    kept,
+                    merged,
+                } => {
                     let merged = merged
                         .as_ref()
                         .map_or_else(String::new, |m| format!("{m} "));
-                    let notice = match kept {
-                        Some(kept) => format!(
-                            "{merged}Removed {name}, but {kept}. Restore it from Recently removed \
-                             in its project's menu."
-                        ),
-                        None => format!(
-                            "{merged}Removed {name}. Restore it from Recently removed in its \
-                             project's menu."
-                        ),
-                    };
-                    this.notice = Some(Notice::Calm(notice));
-                }
-                RemoveEvent::Merged { worktree, text } => {
-                    this.notice = Some(Notice::Merged {
-                        text: text.clone(),
-                        worktree: worktree.clone(),
+                    let restore = snapshot.clone().map(|snapshot| ToastAction::Restore {
+                        project: project.clone(),
+                        snapshot,
+                        name: name.clone(),
                     });
+                    match kept {
+                        // Part of it failed, which stays until dismissed.
+                        Some(kept) => {
+                            this.notice = Some(Notice::Failed(format!(
+                                "{merged}Removed {name}, but {kept}. Restore it from Recently \
+                                 removed in its project's menu."
+                            )))
+                        }
+                        None => this.toast(format!("{merged}Removed {name}"), restore, cx),
+                    }
                 }
+                RemoveEvent::Merged { worktree, text } => this.toast(
+                    text.clone(),
+                    Some(ToastAction::Remove(worktree.clone())),
+                    cx,
+                ),
                 RemoveEvent::OpenTerminal(worktree) => this.new_shell(worktree.clone(), cx),
                 RemoveEvent::Restored(worktree) => this.select_worktree(worktree.clone(), cx),
             }
@@ -2683,42 +2689,9 @@ impl Shell {
         if held.is_none()
             && let Some(notice) = notice
         {
-            let tone = match &notice {
-                Notice::Failed(_) | Notice::RebaseStopped { .. } => style::fail(),
-                Notice::Calm(_) => style::muted(),
-                // A merge, or a removal on merge, isn't a failure.
-                Notice::Removed { .. } | Notice::Merged { .. } => style::merged(),
-            };
+            let tone = style::fail();
             let action = match &notice {
-                Notice::Failed(_) | Notice::Calm(_) => None,
-                Notice::Removed { project, .. } => {
-                    let project = project.clone();
-                    Some(
-                        button("restore-removed", "Restore checkout…").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.notice = None;
-                                this.pending_sheet =
-                                    Some(PendingSheet::RecentlyRemoved(project.clone()));
-                                cx.notify();
-                            },
-                        )),
-                    )
-                }
-                Notice::Merged { worktree, .. } => {
-                    let worktree = worktree.clone();
-                    Some(
-                        button("remove-merged", "Remove worktree…").on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.notice = None;
-                                this.pending_sheet = Some(PendingSheet::Remove {
-                                    worktree: worktree.clone(),
-                                    merge: false,
-                                });
-                                cx.notify();
-                            },
-                        )),
-                    )
-                }
+                Notice::Failed(_) => None,
                 Notice::RebaseStopped { worktree, .. } => {
                     let worktree = worktree.clone();
                     Some(
@@ -3431,7 +3404,8 @@ impl Shell {
                     .min_h_0()
                     .flex()
                     .child(sidebar)
-                    .child(pane),
+                    .child(pane)
+                    .children(self.toast_stack(window, cx)),
             )
             .child(self.status_bar.clone().cached(StatusBar::frame()))
             .child(spinners)

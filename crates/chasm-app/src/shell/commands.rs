@@ -454,7 +454,7 @@ impl Shell {
                     PaletteEvent::Port(port, ..) => {
                         let text = format!("localhost:{}", port.port);
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                        this.hint(format!("Copied localhost:{}", port.port), cx);
+                        this.toast(format!("Copied localhost:{}", port.port), None, cx);
                     }
                     PaletteEvent::Stop(job, ..) => {
                         this.stop_job(job.pid, job.start_us, job.command.clone(), cx)

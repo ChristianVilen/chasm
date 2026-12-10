@@ -1,9 +1,9 @@
 //! Merging the selected worktree into its base, as `chasm worktree merge
-//! --rebase` does: chasmd runs it, and the banner says how it went. A merge
-//! that would conflict changes nothing. A merged worktree stays; the banner
-//! offers the Remove worktree sheet, which asks before stopping anything
-//! running in it. `merge-and-remove-worktree` runs the merge from that
-//! sheet instead, which removes the worktree after it.
+//! --rebase` does: chasmd runs it, and a toast says it merged, or the banner
+//! why it didn't. A merge that would conflict changes nothing. A merged
+//! worktree stays; the toast offers the Remove worktree sheet, which asks
+//! before stopping anything running in it. `merge-and-remove-worktree` runs
+//! the merge from that sheet instead, which removes the worktree after it.
 
 use super::*;
 
@@ -86,10 +86,11 @@ impl Shell {
                     }),
                 ..
             } => {
-                self.notice = Some(Notice::Merged {
-                    text: merged(branch, into, *commits, *rebased),
-                    worktree: merging.worktree,
-                });
+                self.toast(
+                    merged(branch, into, *commits, *rebased),
+                    Some(ToastAction::Remove(merging.worktree)),
+                    cx,
+                );
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected {

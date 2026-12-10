@@ -1,5 +1,6 @@
 //! Rebasing the selected worktree onto its base, as `chasm worktree rebase`
-//! does: chasmd runs it, and the banner says how it went. A conflict stops
+//! does: chasmd runs it, and a toast says it rebased, or the banner why it
+//! didn't. A conflict stops
 //! the rebase and leaves it in the worktree, as the CLI does; the banner
 //! names the files and offers a terminal there to resolve it.
 
@@ -113,7 +114,7 @@ impl Shell {
                     }),
                 ..
             } => {
-                self.notice = Some(Notice::Calm(rebased(branch, onto, *moved, *commits)));
+                self.toast(rebased(branch, onto, *moved, *commits), None, cx);
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected {

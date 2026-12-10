@@ -79,11 +79,13 @@ pub fn init(cx: &mut App) {
 /// What a sheet asks of the shell.
 pub enum RemoveEvent {
     Dismissed,
-    /// The worktree was removed.
-    /// `kept` says why what was asked to go along with it stayed, and
-    /// `merged` what the merge before it did.
+    /// The worktree was removed, into `snapshot` when chasmd said it,
+    /// which `RestoreWorktree` takes. `kept` says why what was asked to go
+    /// along with it stayed, and `merged` what the merge before it did.
     Removed {
         name: String,
+        project: ProjectId,
+        snapshot: Option<String>,
         kept: Option<String>,
         merged: Option<String>,
     },
@@ -512,15 +514,24 @@ impl RemoveWorktree {
         }
         match &acked.result {
             ActResult::Done { created, .. } => {
-                let kept = match created {
+                let (snapshot, kept) = match created {
                     Some(Created::Removed {
-                        branch: RemovedBranch::NotDeleted { name, reason },
-                        ..
-                    }) => Some(format!("its branch {name} wasn't deleted: {reason}")),
-                    _ => None,
+                        snapshot, branch, ..
+                    }) => (
+                        Some(snapshot.clone()),
+                        match branch {
+                            RemovedBranch::NotDeleted { name, reason } => {
+                                Some(format!("its branch {name} wasn't deleted: {reason}"))
+                            }
+                            _ => None,
+                        },
+                    ),
+                    _ => (None, None),
                 };
                 cx.emit(RemoveEvent::Removed {
                     name: self.name.clone(),
+                    project: self.worktree.project.clone(),
+                    snapshot,
                     kept,
                     merged: self.merge.as_mut().and_then(|m| m.done.take()),
                 });

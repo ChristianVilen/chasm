@@ -123,7 +123,7 @@ impl Shell {
     }
 
     /// Sets git up in folder project `project`'s folder, which then is a
-    /// git project; a notice says how it went.
+    /// git project; a toast or the banner says how it went.
     pub(super) fn set_up_git(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
         let Some(group) = (self.model.projects.iter())
             .find(|p| p.id == *project && p.kind == ProjectKind::Folder)
@@ -142,19 +142,23 @@ impl Shell {
             path: group.root.clone(),
             init: true,
         };
-        self.notice = Some(Notice::Calm(format!("Setting up git in {name}…")));
+        self.hint(format!("Setting up git in {name}…"), cx);
         self.act_then(action, cx, move |this, _, result, cx| {
             this.setting_up = None;
-            let notice = match result {
-                ActResult::Rejected { reason } => Notice::Failed(format!(
-                    "Couldn't set up git in {name}: {}",
-                    describe(&reason)
-                )),
-                ActResult::Done { .. } => Notice::Calm(format!(
-                    "Set up git in {name}: git init and an empty first commit; its files stay untracked."
-                )),
-            };
-            this.notice = Some(notice);
+            this.hint = None;
+            match result {
+                ActResult::Rejected { reason } => {
+                    this.notice = Some(Notice::Failed(format!(
+                        "Couldn't set up git in {name}: {}",
+                        describe(&reason)
+                    )))
+                }
+                ActResult::Done { .. } => this.toast(
+                    format!("Set up git in {name}: git init and an empty first commit"),
+                    None,
+                    cx,
+                ),
+            }
             cx.notify();
         });
         cx.notify();

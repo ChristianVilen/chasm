@@ -426,10 +426,7 @@ impl Shell {
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(pending.text));
-        self.notice = Some(Notice::Calm(
-            "Copied the popup's result to the clipboard.".to_owned(),
-        ));
-        cx.notify();
+        self.toast("Copied the popup's result", None, cx);
     }
 
     /// Puts `text` where the popup was opened from, or on the clipboard.
@@ -463,10 +460,7 @@ impl Shell {
             Target::None => {}
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.notice = Some(Notice::Calm(
-            "Copied the popup's result to the clipboard.".to_owned(),
-        ));
-        cx.notify();
+        self.toast("Copied the popup's result", None, cx);
     }
 }
 
