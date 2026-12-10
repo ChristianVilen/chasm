@@ -558,7 +558,11 @@ pub(super) fn rewind(
     prepared: crate::rewind::Prepared,
 ) -> rusqlite::Result<ActResult> {
     let Env {
-        tx, action_id, now, ..
+        tx,
+        action_id,
+        now,
+        worktree_ops,
+        ..
     } = env;
     let session = id.to_string();
     if disposition::is_settled(tx, &session)? {
@@ -607,7 +611,7 @@ pub(super) fn rewind(
         // Nothing else changes the files there meanwhile.
         Some(files)
             if crate::removal::fenced(tx, &files.top)?
-                || crate::worktree::running_in(tx, &files.top)? =>
+                || crate::worktree::running_in(worktree_ops, tx, &files.top)? =>
         {
             return Ok(rejected(Rejection::WorktreeBusy {}));
         }

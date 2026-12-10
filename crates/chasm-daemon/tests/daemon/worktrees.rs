@@ -2048,6 +2048,90 @@ fn a_worktree_is_measured_apart_from_its_linked_folders() {
     );
 }
 
+/// Waits in `pre_merge` for `release` beside the project.
+const GATED_MERGE: &str = r#"pre_merge:
+  - |
+    echo merging
+    echo $$ > "$WM_PROJECT_ROOT/../merge.pid"
+    while [ ! -e "$WM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
+"#;
+
+/// A merge holds its worktree and its base's checkout while it runs: the
+/// same action sent again waits for it, and neither checkout can be
+/// rebased or merged meanwhile. Its result is kept, and the Index shows
+/// the base moved when it is acknowledged.
+#[test]
+fn a_merge_runs_once_and_holds_both_checkouts() {
+    let fx = Fixture::with_config(30_000, GATED_MERGE);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(fx.create("held", false)));
+    created(&app.act(fx.create("other", false)));
+    let wt = fx.path("held");
+    fs::write(wt.join("new"), "new\n").unwrap();
+    git(&wt, &["add", "new"]);
+    git(&wt, &["commit", "-q", "-m", "new"]);
+    let merge = Action::MergeWorktree {
+        worktree: fx.worktree("held"),
+    };
+    let id = chasm_client::new_action_id();
+    app.client.act_with_id(id, merge.clone());
+    wait_for_pid("the pre_merge hook to start", &fx.dir.join("merge.pid"));
+
+    let mut again = App::with_kind(&fx.live, ClientKind::Ctl);
+    again.client.act_with_id(id, merge.clone());
+    let mut other = App::with_kind(&fx.live, ClientKind::Ctl);
+    let busy = ActResult::Rejected {
+        reason: Rejection::WorktreeBusy {},
+    };
+    assert_eq!(
+        other.act(Action::RebaseWorktree {
+            worktree: fx.worktree("held"),
+        }),
+        busy
+    );
+    let main = WorktreeRef {
+        project: fx.project.clone(),
+        path: fx.root.to_string_lossy().into_owned(),
+    };
+    assert_eq!(
+        other.act(Action::RebaseWorktree {
+            worktree: main.clone()
+        }),
+        busy
+    );
+    assert_eq!(
+        other.act(Action::MergeWorktree {
+            worktree: fx.worktree("other"),
+        }),
+        busy,
+        "its base is held"
+    );
+
+    fs::write(fx.dir.join("release"), "").unwrap();
+    let result = app.ack(id);
+    assert!(
+        matches!(
+            result,
+            ActResult::Done {
+                created: Some(Created::Merged { .. }),
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let main_row = index_rows(&app, index).into_iter().find_map(|r| match r {
+        Row::Worktree(w) if w.path == main.path => Some(w),
+        _ => None,
+    });
+    assert_eq!(main_row.and_then(|w| w.head), Some(head));
+    assert_eq!(again.ack(id), result);
+    assert_eq!(other.act_as(id, merge), result);
+    let merges = fx.calls().iter().filter(|c| c[0] == "echo merging").count();
+    assert_eq!(merges, 1);
+}
+
 /// A merge into the base fast-forwards main's checkout and keeps the
 /// worktree; one that conflicts is aborted and moves nothing; with nothing
 /// left to merge it is refused.

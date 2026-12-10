@@ -1223,7 +1223,7 @@ pub(crate) fn put_back(
         )?;
         // Nothing else changes the files there meanwhile.
         if crate::removal::fenced(&tx, Path::new(top))?
-            || crate::worktree::running_in(&tx, Path::new(top))?
+            || crate::worktree::running_in(&shared.worktree_ops, &tx, Path::new(top))?
         {
             return Ok(Err(Rejection::WorktreeBusy {}));
         }

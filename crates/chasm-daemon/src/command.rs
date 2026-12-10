@@ -989,7 +989,10 @@ fn execute_with(
         tx.savepoint().and_then(|sp| {
             let result = decide(
                 &sp,
-                &st,
+                Ctx {
+                    st: &st,
+                    worktree_ops: &shared.worktree_ops,
+                },
                 action_id,
                 action,
                 live.as_ref(),
@@ -1406,6 +1409,8 @@ fn unsupported(live: &LiveState) -> bool {
 struct Env<'a> {
     tx: &'a Connection,
     st: &'a State,
+    /// What worktree operations, rebases, merges and unlocks hold.
+    worktree_ops: &'a crate::worktree::Running,
     action_id: ActionId,
     live: &'a LiveState,
     now: i64,
@@ -1416,9 +1421,15 @@ struct Env<'a> {
     resuming: bool,
 }
 
+/// What deciding reads of chasmd's state besides the database.
+struct Ctx<'a> {
+    st: &'a State,
+    worktree_ops: &'a crate::worktree::Running,
+}
+
 fn decide(
     tx: &Connection,
-    st: &State,
+    ctx: Ctx<'_>,
     action_id: ActionId,
     action: &Action,
     live: Option<&LiveState>,
@@ -1427,9 +1438,11 @@ fn decide(
 ) -> rusqlite::Result<ActResult> {
     let default_live = LiveState::default();
     let config = prepared.config.clone();
+    let Ctx { st, worktree_ops } = ctx;
     let env = Env {
         tx,
         st,
+        worktree_ops,
         action_id,
         live: live.unwrap_or(&default_live),
         now: now_ms(),
@@ -1640,10 +1653,10 @@ fn route(action: &Action) -> Route<'_> {
         | Action::RetryWorktreeOp { .. }
         | Action::ContinueWorktreeOp { .. }
         | Action::StopWorktreeOp { .. }
-        | Action::DismissWorktreeOp { .. }
-        | Action::UnlockWorktree { .. }
+        | Action::DismissWorktreeOp { .. } => Route::Worktree,
+        Action::UnlockWorktree { .. }
         | Action::RebaseWorktree { .. }
-        | Action::MergeWorktree { .. } => Route::Worktree,
+        | Action::MergeWorktree { .. } => Route::Detached(crate::worktree::land),
         Action::AskAside { .. } | Action::CloseAside { .. } | Action::UndoAside { .. } => {
             Route::Aside
         }
@@ -1951,7 +1964,8 @@ pub(crate) fn act_detached(
         return;
     }
     match receipt(&shared.db(), action_id, &hash) {
-        Ok(Some(result)) => return ack(&conn, result),
+        // Behind the rows the run published, which may still be queued.
+        Ok(Some(result)) => return queue_ack(&shared, &conn, result),
         Ok(None) => {}
         Err(e) => return ack(&conn, internal(e)),
     }
@@ -2219,7 +2233,10 @@ mod tests {
         let resend = ActionId(ulid::Ulid::generate());
         let result = decide(
             &db,
-            &State::default(),
+            Ctx {
+                st: &State::default(),
+                worktree_ops: &crate::worktree::Running::default(),
+            },
             resend,
             &Action::Resend {
                 session,
@@ -2307,7 +2324,10 @@ mod tests {
             };
             let result = decide(
                 &db,
-                &State::default(),
+                Ctx {
+                    st: &State::default(),
+                    worktree_ops: &crate::worktree::Running::default(),
+                },
                 ActionId(ulid::Ulid::generate()),
                 &action,
                 None,

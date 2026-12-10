@@ -222,7 +222,7 @@ fn mtime_ms(path: &Path) -> Option<i64> {
 /// session, or a rewind or undo holds the worktree at `path`.
 pub(crate) fn operation(shared: &Shared, path: &Path, except: Option<ActionId>) -> bool {
     shared
-        .with_db(|db| crate::worktree::op_holds(db, path, except))
+        .with_db(|db| crate::worktree::op_holds(&shared.worktree_ops, db, path, except))
         .unwrap_or_else(|e| {
             eprintln!("chasmd: cannot read operations on {}: {e}", path.display());
             // Unknown holds: nothing is removed on a guess.

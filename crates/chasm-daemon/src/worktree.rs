@@ -33,9 +33,14 @@
 //! transaction, and its session's prompts go.
 //!
 //! A running row found when chasmd starts belongs to an operation it
-//! stopped during: its hook, if it still runs, is stopped, and the row is
+//! stopped during: what its hooks left running is stopped, and the row is
 //! interrupted at its step, for `RetryWorktreeOp`; a removal starts again
 //! with its check against the inspection the user saw.
+//!
+//! `UnlockWorktree`, `RebaseWorktree` and `MergeWorktree` keep no row:
+//! [`land`] runs them, with their receipts kept as any detached action's,
+//! and while one runs it holds the checkouts it works in, a merge its
+//! base's too, so no operation, rebase, merge or unlock starts there.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -108,9 +113,15 @@ impl Reply {
     }
 }
 
-/// Operations running now, by operation ID.
+/// Operations running now, and the checkouts rebases, merges and unlocks
+/// work in. Locked in this order: `runs`, then the database, then `held`.
 #[derive(Default)]
-pub struct Running(Mutex<HashMap<ActionId, Waiters>>);
+pub struct Running {
+    /// By operation ID.
+    runs: Mutex<HashMap<ActionId, Waiters>>,
+    /// The checkouts each rebase, merge or unlock works in, by its action.
+    held: Mutex<HashMap<ActionId, Vec<PathBuf>>>,
+}
 
 struct Waiters {
     /// The action whose `Ack` the run gives.
@@ -382,7 +393,7 @@ pub(crate) fn act_internal(
 
 fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Action) {
     let hash = command::hash(action);
-    let mut running = shared.worktree_ops.0.lock().unwrap();
+    let mut running = shared.worktree_ops.runs.lock().unwrap();
     match join(&mut running, conn, action_id, &hash) {
         Joined::Yes => return,
         Joined::Mismatch => {
@@ -407,74 +418,6 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
             drop(running);
             return ack(shared, conn, action_id, result);
         }
-        Action::UnlockWorktree { worktree } => {
-            // Not under a creation or removal running on it.
-            let busy = busy(&running, Path::new(&worktree.path));
-            drop(running);
-            if busy {
-                return ack(
-                    shared,
-                    conn,
-                    action_id,
-                    rejected(Rejection::WorktreeBusy {}),
-                );
-            }
-            let result = match unlock(shared, worktree) {
-                Ok(()) => ActResult::Done {
-                    created: None,
-                    draft_rev: None,
-                },
-                Err(e) => rejected(Rejection::WorktreeFailed(failure(
-                    WorktreeStage::Check,
-                    e,
-                    None,
-                ))),
-            };
-            return ack(shared, conn, action_id, result);
-        }
-        Action::RebaseWorktree { worktree } | Action::MergeWorktree { worktree } => {
-            // Not under a creation or removal running on it.
-            let busy = busy(&running, Path::new(&worktree.path));
-            drop(running);
-            if busy {
-                return ack(
-                    shared,
-                    conn,
-                    action_id,
-                    rejected(Rejection::WorktreeBusy {}),
-                );
-            }
-            let merge = matches!(action, Action::MergeWorktree { .. });
-            // git may take a while; the connection doesn't wait for it.
-            let (thread_shared, thread_conn, worktree) =
-                (shared.clone(), conn.clone(), worktree.clone());
-            let spawned = thread::Builder::new()
-                .name(
-                    if merge {
-                        "chasmd-worktree-merge"
-                    } else {
-                        "chasmd-worktree-rebase"
-                    }
-                    .into(),
-                )
-                .spawn(move || {
-                    let result = match merge {
-                        true => merge_into_base(&thread_shared, &worktree),
-                        false => rebase(&thread_shared, &worktree),
-                    };
-                    ack(&thread_shared, &thread_conn, action_id, result);
-                });
-            if let Err(e) = spawned {
-                let what = if merge { "merge" } else { "rebase" };
-                ack(
-                    shared,
-                    conn,
-                    action_id,
-                    internal(format!("cannot start the {what}: {e}")),
-                );
-            }
-            return;
-        }
         Action::RetryWorktreeOp { op, attempt } => {
             resume(shared, &running, action_id, &hash, *op, *attempt, false)
         }
@@ -485,7 +428,7 @@ fn act_now(shared: &Arc<Shared>, conn: &Reply, action_id: ActionId, action: &Act
             // Planning runs git, so it runs without the map locked.
             drop(running);
             let planned = plan(shared, action_id, &hash, action);
-            running = shared.worktree_ops.0.lock().unwrap();
+            running = shared.worktree_ops.runs.lock().unwrap();
             // The same action, sent again meanwhile, may have started.
             match join(&mut running, conn, action_id, &hash) {
                 Joined::Yes => return,
@@ -608,10 +551,22 @@ fn join(
     Joined::Yes
 }
 
-/// Whether a run holds the worktree at `path`.
-fn busy(running: &HashMap<ActionId, Waiters>, path: &Path) -> bool {
-    let path = path.to_string_lossy();
-    running.values().any(|w| w.progress.row().path == path)
+/// Whether a run, rebase, merge or unlock holds the worktree at `path`.
+fn busy(shared: &Shared, running: &HashMap<ActionId, Waiters>, path: &Path) -> bool {
+    let held = shared.worktree_ops.held.lock().unwrap();
+    running
+        .values()
+        .any(|w| Path::new(&w.progress.row().path) == path)
+        || held.values().flatten().any(|held| held == path)
+}
+
+/// Whether a rebase, merge or unlock works on, in or above the worktree
+/// at `dir`.
+fn held_over(ops: &Running, dir: &Path) -> bool {
+    let held = ops.held.lock().unwrap();
+    held.values()
+        .flatten()
+        .any(|path| path.starts_with(dir) || dir.starts_with(path))
 }
 
 /// Queues `result` as `conn`'s `Ack` and waits until it is queued.
@@ -924,9 +879,13 @@ fn plan(
     ))
 }
 
-/// Whether an operation runs on the worktree at `dir`, one in it, or one
-/// above it: a rewind or undo doesn't put files back there meanwhile.
-pub(crate) fn running_in(db: &Connection, dir: &Path) -> rusqlite::Result<bool> {
+/// Whether an operation, rebase, merge or unlock runs on the worktree at
+/// `dir`, one in it, or one above it: a rewind or undo doesn't put files
+/// back there meanwhile.
+pub(crate) fn running_in(ops: &Running, db: &Connection, dir: &Path) -> rusqlite::Result<bool> {
+    if held_over(ops, dir) {
+        return Ok(true);
+    }
     let mut stmt = db.prepare_cached(
         "SELECT path FROM worktree_ops WHERE state = 'running' AND path IS NOT NULL",
     )?;
@@ -939,14 +898,18 @@ pub(crate) fn running_in(db: &Connection, dir: &Path) -> rusqlite::Result<bool> 
         .any(|path| path.starts_with(dir) || dir.starts_with(path)))
 }
 
-/// Whether a running operation other than `except` is on, in or above
-/// the worktree at `path`, a setup holding a session keeps it, or a
-/// rewind or undo puts files back there.
+/// Whether a running operation other than `except`, or a rebase, merge
+/// or unlock, is on, in or above the worktree at `path`, a setup holding
+/// a session keeps it, or a rewind or undo puts files back there.
 pub(crate) fn op_holds(
+    ops: &Running,
     db: &Connection,
     path: &Path,
     except: Option<ActionId>,
 ) -> rusqlite::Result<bool> {
+    if held_over(ops, path) {
+        return Ok(true);
+    }
     let mut stmt = db.prepare_cached(
         "SELECT op_id, path FROM worktree_ops WHERE state = 'running' AND path IS NOT NULL",
     )?;
@@ -990,7 +953,7 @@ fn admit(
     let hash = hash.as_slice();
     let held =
         op.kind == WorktreeOpKind::Remove && held(&shared.db(), op.path()).map_err(internal)?;
-    if held || busy(running, op.path()) {
+    if held || busy(shared, running, op.path()) {
         return Err(store_rejection(
             shared,
             action_id,
@@ -1238,7 +1201,7 @@ fn resume(
             Err(rejected(Rejection::AlreadyResolved {}))
         }
         Some(Ok(stored)) if stored.state == "running" => Err(rejected(Rejection::WorktreeBusy {})),
-        Some(Ok(stored)) if busy(running, stored.op.path()) => {
+        Some(Ok(stored)) if busy(shared, running, stored.op.path()) => {
             Err(rejected(Rejection::WorktreeBusy {}))
         }
         // A rewind or undo putting files back there.
@@ -1517,7 +1480,7 @@ fn run(
     // and the workspace are published, and the waiters acknowledged, first.
     // What only starts work, spawning shims and waking the scheduler, runs
     // after the lock is released, as nothing a retry reads depends on it.
-    let mut running = shared.worktree_ops.0.lock().unwrap();
+    let mut running = shared.worktree_ops.runs.lock().unwrap();
     let waiters = running.remove(&op.id);
     publish(shared, op.id, row);
     let mut launches = Vec::with_capacity(terminals.len());
@@ -2093,7 +2056,7 @@ fn reopen_admitted(
             Ok(held) => held,
             Err(e) => return internal(e),
         };
-        if held || busy(running, path) {
+        if held || busy(shared, running, path) {
             return store_rejection(
                 shared,
                 action_id,
@@ -2508,7 +2471,7 @@ pub fn reconcile(shared: &Shared) -> Vec<String> {
         // Before the row goes, so a stop meanwhile leaves the removal to
         // drop it again.
         if let Some(Ok(stored)) = shared.with_db(|db| read_op(db, id)).ok().flatten() {
-            forget_unremoved(&stored);
+            forget_unremoved(shared, &stored);
         }
         let stored = (|| {
             let mut db = shared.db();
@@ -2587,10 +2550,92 @@ fn taken_by(
         .any(|(plan, since)| plan.took(snapshot, *since))
 }
 
+/// Unlocks, rebases or merges a worktree as `UnlockWorktree`,
+/// `RebaseWorktree` or `MergeWorktree` asks, for
+/// [`command::act_detached`], which keeps its receipt. It holds the
+/// checkouts it works in meanwhile, so no operation, rebase, merge or
+/// unlock starts there, and has the project's worktrees read again once
+/// git ran.
+pub(crate) fn land(
+    shared: &Arc<Shared>,
+    action_id: ActionId,
+    action: &Action,
+) -> Result<Option<Created>, Rejection> {
+    let (Action::UnlockWorktree { worktree }
+    | Action::RebaseWorktree { worktree }
+    | Action::MergeWorktree { worktree }) = action
+    else {
+        unreachable!("routed by its kind")
+    };
+    let mut hold = Hold {
+        shared,
+        action: action_id,
+    };
+    hold.add(Path::new(&worktree.path))?;
+    let result = match action {
+        Action::UnlockWorktree { .. } => unlock(shared, worktree),
+        Action::RebaseWorktree { .. } => rebase(shared, worktree),
+        _ => merge_into_base(shared, &mut hold, worktree),
+    };
+    match result {
+        ActResult::Done { created, .. } => Ok(created),
+        ActResult::Rejected { reason } => Err(reason),
+    }
+}
+
+/// The checkouts a rebase, merge or unlock works in, let go when it is
+/// dropped.
+struct Hold<'a> {
+    shared: &'a Shared,
+    action: ActionId,
+}
+
+impl Hold<'_> {
+    /// Holds the worktree at `path` too, unless an operation, another
+    /// rebase, merge or unlock, or a rewind or undo putting files back is
+    /// there.
+    fn add(&mut self, path: &Path) -> Result<(), Rejection> {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let ops = &self.shared.worktree_ops;
+        let running = ops.runs.lock().unwrap();
+        // Locked until it is held, so no rewind or undo begins between.
+        let db = self.shared.db();
+        let stepping = crate::rewind::stepping_in(&db, &path).map_err(|e| Rejection::Internal {
+            message: e.to_string(),
+        })?;
+        if stepping || busy(self.shared, &running, &path) {
+            return Err(Rejection::WorktreeBusy {});
+        }
+        let mut held = ops.held.lock().unwrap();
+        held.entry(self.action).or_default().push(path);
+        Ok(())
+    }
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        let mut held = (self.shared.worktree_ops.held.lock()).unwrap_or_else(|e| e.into_inner());
+        held.remove(&self.action);
+    }
+}
+
 /// Unlocks `worktree`, if git has it locked.
-fn unlock(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> Result<(), String> {
-    let project = project_of(shared, &worktree.project)?.ok_or("no such project")?;
-    chasm_worktree::remove::unlock(&tools()?, &project, Path::new(&worktree.path))
+fn unlock(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult {
+    let unlocked = (|| {
+        let project = project_of(shared, &worktree.project)?.ok_or("no such project")?;
+        let tools = crate::profile::of_project(shared, &worktree.project)
+            .and_then(|profile| tools_for(&profile))?;
+        let unlocked = chasm_worktree::remove::unlock(&tools, &project, Path::new(&worktree.path));
+        refresh(shared, &project.root);
+        unlocked
+    })();
+    match unlocked {
+        Ok(()) => ActResult::Done {
+            created: None,
+            draft_rev: None,
+        },
+        Err(e) => check_failed(e, None),
+    }
 }
 
 /// How long a rebase or a merge may run, its hooks with it.
@@ -2663,7 +2708,9 @@ fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult 
         on_line: &mut |_| {},
         on_spawn: &mut |_| {},
     };
-    match chasm_worktree::land::rebase(&catalog.project, &found, None, &mut ctx) {
+    let rebased = chasm_worktree::land::rebase(&catalog.project, &found, None, &mut ctx);
+    refresh(shared, &catalog.project.root);
+    match rebased {
         Ok(done) => ActResult::Done {
             created: Some(Created::Rebased {
                 branch: done.branch.unwrap_or_default(),
@@ -2685,9 +2732,13 @@ fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult 
 }
 
 /// Merges `worktree` into its base as `chasm worktree merge --rebase` does,
-/// unless an agent in it or in the base's checkout is busy. The worktree
-/// stays.
-fn merge_into_base(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult {
+/// unless an agent in it or in the base's checkout is busy, or `hold`
+/// can't take the base's checkout too. The worktree stays.
+fn merge_into_base(
+    shared: &Shared,
+    hold: &mut Hold<'_>,
+    worktree: &chasm_protocol::WorktreeRef,
+) -> ActResult {
     let (catalog, found, tools) = match rewritable(shared, worktree) {
         Ok(found) => found,
         Err(result) => return result,
@@ -2697,10 +2748,14 @@ fn merge_into_base(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> A
     let base_dir = (catalog.worktrees.iter())
         .find(|w| base.is_some() && w.branch_name() == base.as_deref())
         .map(|w| w.path.clone());
-    if let Some(dir) = base_dir
-        && let Err(result) = agents_busy(shared, &dir)
-    {
-        return result;
+    if let Some(dir) = base_dir.filter(|dir| *dir != found.path) {
+        // Its rebase or conflict isn't the merge's to abort.
+        if let Err(reason) = hold.add(&dir) {
+            return rejected(reason);
+        }
+        if let Err(result) = agents_busy(shared, &dir) {
+            return result;
+        }
     }
     let stop = AtomicBool::new(false);
     let mut ctx = StepCtx {
@@ -2710,7 +2765,9 @@ fn merge_into_base(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> A
         on_line: &mut |_| {},
         on_spawn: &mut |_| {},
     };
-    match chasm_worktree::land::merge_into_base(&catalog.project, &found, &mut ctx) {
+    let merged = chasm_worktree::land::merge_into_base(&catalog.project, &found, &mut ctx);
+    refresh(shared, &catalog.project.root);
+    match merged {
         Ok(merged) => ActResult::Done {
             created: Some(Created::Merged {
                 branch: merged.branch,
@@ -2756,11 +2813,13 @@ fn expire(shared: &Shared, tools: &Tools, root: &Path) -> Result<Vec<String>, St
 
 /// Deletes the snapshot an interrupted removal took, if its worktree is
 /// still as the snapshot holds it, as a failed one does.
-fn forget_unremoved(stored: &Stored) {
+fn forget_unremoved(shared: &Shared, stored: &Stored) {
     let Plan::Remove(plan) = &stored.op.plan else {
         return;
     };
-    let forgotten = tools().and_then(|tools| plan.forget_unremoved(&tools, stored.op.started_ms));
+    let forgotten = crate::profile::of_project(shared, &stored.op.project)
+        .and_then(|profile| tools_for(&profile))
+        .and_then(|tools| plan.forget_unremoved(&tools, stored.op.started_ms));
     if let Err(e) = forgotten {
         eprintln!(
             "chasmd: cannot drop the snapshot of the removal of {}: {e}",
