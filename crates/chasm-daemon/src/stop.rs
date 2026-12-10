@@ -353,6 +353,10 @@ struct Schedule {
     /// from. A stop's stored request time comes from the clock a demo may
     /// hold, and the system clock may be set back, so neither counts it.
     seen: HashMap<RunKey, Instant>,
+    /// When each stop's grace ends. Its stored SIGTERM time counts only
+    /// for the first look in this process, so the clock moving meanwhile
+    /// can't move it.
+    grace: HashMap<RunKey, Instant>,
     /// When to read the stops again after failing to.
     reread: Option<Instant>,
 }
@@ -374,6 +378,16 @@ impl Schedule {
         self.due
             .insert(key.clone(), (Instant::now() + pause, pause));
         pause
+    }
+
+    /// What is left of `key`'s grace, from its SIGTERM at `term_ms` as the
+    /// system clock read `now`.
+    fn grace_left(&mut self, key: &RunKey, now: i64, term_ms: i64) -> Duration {
+        let end = *self
+            .grace
+            .entry(key.clone())
+            .or_insert_with(|| Instant::now() + grace_left(now, term_ms));
+        end.saturating_duration_since(Instant::now())
     }
 
     fn at(&mut self, key: &RunKey, after: Duration) {
@@ -435,6 +449,9 @@ fn work(shared: &Weak<Shared>, rx: &Receiver<Wake>) {
         schedule
             .seen
             .retain(|key, _| rows.iter().any(|r| &r.key == key));
+        schedule
+            .grace
+            .retain(|key, _| rows.iter().any(|r| &r.key == key));
         let now = Instant::now();
         for row in rows {
             let due = schedule.due.get(&row.key).is_none_or(|(at, _)| *at <= now);
@@ -481,6 +498,9 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
             None => {
                 if live::signal(shared, &row.key, ShimKind::Agent, libc::SIGTERM) {
                     record_term(shared, &row.key, now);
+                    schedule
+                        .grace
+                        .insert(row.key.clone(), Instant::now() + GRACE);
                     schedule.at(&row.key, GRACE);
                 } else {
                     schedule.backoff(&row.key);
@@ -488,7 +508,7 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
                 running(shared, &row.key, "SIGTERM")
             }
             Some(term_ms) => {
-                let left = grace_left(now, term_ms);
+                let left = schedule.grace_left(&row.key, now, term_ms);
                 if !left.is_zero() {
                     schedule.at(&row.key, left);
                     running(shared, &row.key, "SIGTERM")
@@ -741,6 +761,21 @@ mod tests {
         );
         writer.join().unwrap();
         assert_eq!(stopped_runs(&db, "s").unwrap(), vec![RunSeq(2)]);
+    }
+
+    /// Once a stop's grace end is known, the clock moving back or forward
+    /// doesn't move it.
+    #[test]
+    fn a_grace_end_once_known_stays() {
+        let mut schedule = Schedule::default();
+        let key = ("s".to_owned(), "2".to_owned());
+        let first = schedule.grace_left(&key, 10_000, 9_000);
+        assert!(first <= Duration::from_secs(1), "{first:?}");
+        for now in [9_500, 0, 50_000] {
+            let left = schedule.grace_left(&key, now, 9_000);
+            assert!(left <= first, "{now}: {left:?}");
+            assert!(!left.is_zero(), "{now}: {left:?}");
+        }
     }
 
     #[test]
