@@ -255,23 +255,26 @@ pub(crate) fn sheet(
         .pt(window.viewport_size().height * 0.13)
         .bg(style::modal_scrim())
         .child(
-            div()
-                .id("remove-panel")
-                .w(style::r(520.))
-                .max_w(window.viewport_size().width - px(48.))
-                .max_h(window.viewport_size().height * 0.8)
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(style::r(12.))
-                .px(style::r(18.))
-                .py(style::r(16.))
-                .rounded(style::radius::R12)
-                .border_1()
-                .border_color(style::edge())
-                .bg(style::panel())
-                .shadow(modal_shadow())
-                .child(content),
+            chasm_ui::scroll_edges::shaded(
+                div()
+                    .id("remove-panel")
+                    .w(style::r(520.))
+                    .max_w(window.viewport_size().width - px(48.))
+                    .max_h(window.viewport_size().height * 0.8)
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(style::r(12.))
+                    .px(style::r(18.))
+                    .py(style::r(16.))
+                    .rounded(style::radius::R12)
+                    .border_1()
+                    .border_color(style::edge())
+                    .bg(style::panel())
+                    .shadow(modal_shadow())
+                    .child(content),
+            )
+            .rounded(style::radius::R12),
         )
 }
 

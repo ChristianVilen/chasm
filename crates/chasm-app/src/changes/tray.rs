@@ -113,7 +113,7 @@ impl ChangesView {
                 .border_t_1()
                 .border_color(style::border())
                 .when(self.tray_open && n > 0 || draft_away.is_some(), |d| {
-                    d.child(list)
+                    d.child(chasm_ui::scroll_edges::shaded(list))
                 })
                 .child(
                     div()

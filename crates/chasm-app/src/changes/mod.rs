@@ -296,6 +296,8 @@ pub struct ChangesView {
     generation: u64,
     /// The file tree shows.
     tree_open: bool,
+    /// Where the file tree is scrolled to.
+    tree_scroll: gpui::UniformListScrollHandle,
     /// Where the comments and the comment being written are in each
     /// file's diff, by path: their rows, the column each was picked in,
     /// and whether it is the one being written.
@@ -417,6 +419,7 @@ impl ChangesView {
             wanted: Vec::new(),
             generation: 0,
             tree_open: true,
+            tree_scroll: gpui::UniformListScrollHandle::new(),
             marks: HashMap::new(),
             pairs: HashMap::new(),
             split_on: false,

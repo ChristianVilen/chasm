@@ -130,30 +130,32 @@ impl ChatView {
             return None;
         }
         Some(
-            div()
-                .id("dock")
-                .flex_none()
-                .max_h(relative(0.5))
-                .overflow_y_scroll()
-                .w_full()
-                .flex()
-                .justify_center()
-                .px(style::column::GUTTER)
-                // The cards' gap, clear of the composer's 3px focus ring.
-                .pb(style::space::S9)
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(style::column::MAX_WIDTH)
-                        .flex()
-                        .flex_col()
-                        .gap(style::space::S6)
-                        .children(cards)
-                        .children(tasks)
-                        .children(strip)
-                        .children(prompts),
-                )
-                .into_any_element(),
+            chasm_ui::scroll_edges::shaded(
+                div()
+                    .id("dock")
+                    .flex_none()
+                    .max_h(relative(0.5))
+                    .overflow_y_scroll()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .px(style::column::GUTTER)
+                    // The cards' gap, clear of the composer's 3px focus ring.
+                    .pb(style::space::S9)
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(style::column::MAX_WIDTH)
+                            .flex()
+                            .flex_col()
+                            .gap(style::space::S6)
+                            .children(cards)
+                            .children(tasks)
+                            .children(strip)
+                            .children(prompts),
+                    ),
+            )
+            .into_any_element(),
         )
     }
 

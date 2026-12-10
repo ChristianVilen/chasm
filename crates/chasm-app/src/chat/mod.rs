@@ -1372,6 +1372,8 @@ impl Render for ChatView {
                     .fade_bottom(FADE, fade_background),
                 )
                 .child(fade)
+                // The bottom fades into the composer already.
+                .child(chasm_ui::scroll_edges::scroll_edges(&self.list).top_only())
                 .children(quote_button)
                 .children(quote_menu)
                 .children(self.render_minimap(window, cx))

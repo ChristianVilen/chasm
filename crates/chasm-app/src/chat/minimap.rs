@@ -950,7 +950,8 @@ impl ChatView {
                         .flex()
                         .flex_col()
                         .children(rows)
-                        .children(none),
+                        .children(none)
+                        .child(chasm_ui::scroll_edges::scroll_edges(&list.rows)),
                 ),
         )
     }

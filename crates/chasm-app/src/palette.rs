@@ -1510,7 +1510,8 @@ impl Render for Palette {
                                         }),
                                 )
                             })
-                            .children(rows),
+                            .children(rows)
+                            .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll)),
                     )
                     .when(list.is_some(), |d| {
                         d.child(

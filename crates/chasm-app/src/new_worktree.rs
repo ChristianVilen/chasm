@@ -743,6 +743,9 @@ impl NewWorktree {
             .border_color(style::border())
             .bg(style::bg())
             .children(rows)
+            .child(
+                chasm_ui::scroll_edges::scroll_edges(&self.pulls.scroll).rounded(style::radius::R6),
+            )
             .into_any_element()
     }
 
@@ -910,8 +913,12 @@ fn tail_well(lines: Vec<String>) -> gpui::Div {
 }
 
 /// Hook output in a scrolling monospace well.
-fn log_well(id: &'static str, log: String) -> gpui::Stateful<gpui::Div> {
-    well(div().id(id).overflow_y_scroll()).child(chasm_ui::selectable::SelectableText::new(id, log))
+fn log_well(id: &'static str, log: String) -> chasm_ui::scroll_edges::Shaded {
+    chasm_ui::scroll_edges::shaded(
+        well(div().id(id).overflow_y_scroll())
+            .child(chasm_ui::selectable::SelectableText::new(id, log)),
+    )
+    .rounded(style::radius::R6)
 }
 
 fn well<E: Styled>(el: E) -> E {
@@ -1063,43 +1070,45 @@ impl Render for NewWorktree {
             .pt(window.viewport_size().height * 0.13)
             .bg(style::modal_scrim())
             .child(
-                div()
-                    .id("new-worktree-panel")
-                    .w(style::r(520.))
-                    .max_w(window.viewport_size().width - px(48.))
-                    .max_h(window.viewport_size().height * 0.8)
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(style::r(12.))
-                    .px(style::r(18.))
-                    .py(style::r(16.))
-                    .rounded(style::radius::R12)
-                    .border_1()
-                    .border_color(style::edge())
-                    .bg(style::panel())
-                    .shadow(modal_shadow())
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .items_baseline()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .ty(style::ty::BODY)
-                                    .text_color(style::strong())
-                                    .child("New worktree"),
-                            )
-                            .child(
-                                div()
-                                    .ty(style::ty::LABEL)
-                                    .text_color(style::muted())
-                                    .child(SharedString::from(format!("in {}", self.project_name))),
-                            ),
-                    )
-                    .child(self.body(window, cx))
-                    .child(buttons),
+                chasm_ui::scroll_edges::shaded(
+                    div()
+                        .id("new-worktree-panel")
+                        .w(style::r(520.))
+                        .max_w(window.viewport_size().width - px(48.))
+                        .max_h(window.viewport_size().height * 0.8)
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(style::r(12.))
+                        .px(style::r(18.))
+                        .py(style::r(16.))
+                        .rounded(style::radius::R12)
+                        .border_1()
+                        .border_color(style::edge())
+                        .bg(style::panel())
+                        .shadow(modal_shadow())
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_baseline()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .ty(style::ty::BODY)
+                                        .text_color(style::strong())
+                                        .child("New worktree"),
+                                )
+                                .child(
+                                    div().ty(style::ty::LABEL).text_color(style::muted()).child(
+                                        SharedString::from(format!("in {}", self.project_name)),
+                                    ),
+                                ),
+                        )
+                        .child(self.body(window, cx))
+                        .child(buttons),
+                )
+                .rounded(style::radius::R12),
             )
     }
 }

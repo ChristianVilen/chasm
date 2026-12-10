@@ -220,6 +220,11 @@ pub mod color {
     pub const fn shadow() -> Rgba {
         rgba(0x00000080)
     }
+    /// The soft shadow along a scrolled viewport's edge, where more
+    /// content lies past it; it fades out away from the edge.
+    pub const fn scroll_edge() -> Rgba {
+        rgba(0x00000066)
+    }
 
     /// Highlighted code (the prototype's `.tk-*` classes).
     pub mod syntax {

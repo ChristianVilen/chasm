@@ -96,6 +96,8 @@ impl ChangesView {
                     .pb(style::space::S8),
                 ),
             )
+            // Under the sticky header, which has an edge of its own.
+            .child(chasm_ui::scroll_edges::scroll_edges(&self.list))
             .children(
                 sticky.map(|header| div().absolute().top_0().left_0().right_0().child(header)),
             )
@@ -193,6 +195,7 @@ impl ChangesView {
                             .pb(style::space::S8),
                         ),
                     )
+                    .child(chasm_ui::scroll_edges::scroll_edges(&viewing.list))
                     .into_any_element()
             }
         };

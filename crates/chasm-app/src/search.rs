@@ -713,7 +713,8 @@ impl Render for SearchPalette {
                                     .text_color(style::faint())
                                     .child(SharedString::from(s))
                             }))
-                            .children(rows),
+                            .children(rows)
+                            .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll)),
                     )
                     .child(
                         div()

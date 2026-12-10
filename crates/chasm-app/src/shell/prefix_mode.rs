@@ -87,6 +87,7 @@ impl Shell {
         let popups = self.interaction.popups.clone();
         let here = self.prefix_here(cx);
         let keys = self.prefix.viewing_keys();
+        let scroll = self.prefix.card_scroll.clone();
         let cancel = cx.listener(|this, _: &MouseDownEvent, window, cx| {
             this.cancel_prefix(window, cx);
         });
@@ -116,9 +117,9 @@ impl Shell {
             let (card_width, columns) = prefix::card_size(width, rem);
             let (left, width) = (left + (width - card_width) / 2., card_width);
             let mut card = if keys {
-                prefix::keys_card(&keymap, &popups, &here, columns)
+                prefix::keys_card(&keymap, &popups, &here, columns, &scroll)
             } else {
-                prefix::card(&keymap, &popups, &here, columns)
+                prefix::card(&keymap, &popups, &here, columns, &scroll)
             }
             .w(width)
             .max_h((bottom - gap - top).max(px(0.)))

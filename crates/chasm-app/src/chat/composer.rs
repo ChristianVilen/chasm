@@ -803,7 +803,8 @@ impl ChatView {
             .overflow_y_scroll()
             .track_scroll(&menu.scroll)
             .p(style::space::S4)
-            .children(rows);
+            .children(rows)
+            .child(chasm_ui::scroll_edges::scroll_edges(&menu.scroll));
         let list = if menu.entries.is_empty() {
             let query = menu.trigger.as_ref().map_or("", |t| t.query.as_str());
             // What the composer's send key does with the command as typed.
@@ -1130,7 +1131,10 @@ impl ChatView {
                 .max_h(style::r(DRAFT_PASTED_MAX))
                 .overflow_y_scroll()
                 .track_scroll(&self.draft_pasted_scroll)
-                .child(attachments::pasted_body(&shown, Some(select)));
+                .child(attachments::pasted_body(&shown, Some(select)))
+                .child(chasm_ui::scroll_edges::scroll_edges(
+                    &self.draft_pasted_scroll,
+                ));
             div()
                 .px(style::r(10.))
                 .pt(style::space::S6)

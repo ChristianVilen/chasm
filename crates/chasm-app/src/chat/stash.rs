@@ -182,7 +182,7 @@ impl ChatView {
                         .text_color(style::faint())
                         .child("Stashed in this session"),
                 )
-                .child(
+                .child(chasm_ui::scroll_edges::shaded(
                     div()
                         .id("stash-rows")
                         .flex()
@@ -190,7 +190,7 @@ impl ChatView {
                         .max_h(style::r(MAX_ROWS * 28.))
                         .overflow_y_scroll()
                         .children(rows),
-                )
+                ))
         });
         Some(
             div()

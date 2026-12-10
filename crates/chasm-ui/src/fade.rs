@@ -44,9 +44,14 @@ pub(crate) fn set_reduced(reduced: bool) {
     }
 }
 
+/// Whether motion is reduced, as the theme last set it.
+pub(crate) fn reduced() -> bool {
+    REDUCED.get()
+}
+
 /// How far into its fade something that started at `since` is, from 0 to 1,
 /// eased out.
-fn eased(since: Instant, now: Instant) -> f32 {
+pub(crate) fn eased(since: Instant, now: Instant) -> f32 {
     let t = now.saturating_duration_since(since).as_secs_f32() / motion::FADE.as_secs_f32();
     // As CSS's `ease-out` rises: fast at first, then settling.
     let rest = 1. - t.clamp(0., 1.);

@@ -612,7 +612,8 @@ impl Shell {
                     .child(res::CPU_NOTE),
             )
             // After the tables: their spinners turn over them.
-            .child(open.spinners.clone());
+            .child(open.spinners.clone())
+            .child(chasm_ui::scroll_edges::scroll_edges(&open.scroll));
         let placed = match &open.scope {
             Some(_) => anchored().position(point(
                 style::r(self.sidebar_width + 8.).to_pixels(rem),

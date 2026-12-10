@@ -118,7 +118,7 @@ impl ChatView {
             .child(header)
             .child(bar)
             // A long list scrolls; its buttons stay in view.
-            .child(
+            .child(chasm_ui::scroll_edges::shaded(
                 div()
                     .id("setup-steps")
                     .max_h(style::r(320.))
@@ -128,7 +128,7 @@ impl ChatView {
                     .gap(style::r(2.))
                     .children(steps)
                     .children(why),
-            )
+            ))
             .child(buttons)
             .children(refused);
         Some(

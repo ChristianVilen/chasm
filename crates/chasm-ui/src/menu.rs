@@ -572,6 +572,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 }
             });
         }
+        panel = panel
+            .child(crate::scroll_edges::scroll_edges(&state.read(cx).scroll).rounded(radius::R8));
         let fade =
             state.read(cx).opened.elapsed().as_secs_f32() / motion::MENU_FADE_IN.as_secs_f32();
         if fade < 1. && !cx.reduce_motion() {

@@ -370,7 +370,7 @@ impl Render for Switcher {
                                     ))),
                             )
                     }))
-                    .child(
+                    .child(chasm_ui::scroll_edges::shaded(
                         div()
                             .id("profile-rows")
                             .p(style::r(5.))
@@ -380,7 +380,7 @@ impl Render for Switcher {
                             .max_h(style::r(320.))
                             .overflow_y_scroll()
                             .children(rows),
-                    )
+                    ))
                     .child(
                         div()
                             .px(style::r(13.))

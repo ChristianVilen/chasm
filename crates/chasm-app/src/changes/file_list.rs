@@ -34,8 +34,10 @@ impl ChangesView {
                         range.map(|i| this.tree_row(i, cx)).collect::<Vec<_>>()
                     }),
                 )
+                .track_scroll(&self.tree_scroll)
                 .h(style::r(22. * count.min(12) as f32)),
             )
+            .child(chasm_ui::scroll_edges::scroll_edges(&self.tree_scroll))
             .when(self.hide_tests, |d| {
                 d.child(
                     div()

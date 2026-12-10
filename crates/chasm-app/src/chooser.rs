@@ -1698,7 +1698,8 @@ impl Render for Chooser {
                                     .child(SharedString::from(format!(
                                         "Repositories under the project roots aren't listed: {e}"
                                     )))
-                            })),
+                            }))
+                            .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll)),
                     )
                     .child(
                         div()

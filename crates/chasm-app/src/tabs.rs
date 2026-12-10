@@ -95,7 +95,7 @@ pub fn render(
             .and_then(|(_, e)| e.take());
         tabs = tabs.child(tab_element(tab, editor, props.can_act, &on_event));
     }
-    strip = strip.child(tabs);
+    strip = strip.child(chasm_ui::scroll_edges::shaded(tabs));
     let plus = |id: &'static str, glyph: Icon, label: &'static str, cmd: Cmd, event: TabEvent| {
         let on_event = on_event.clone();
         div()

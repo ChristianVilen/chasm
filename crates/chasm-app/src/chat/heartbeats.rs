@@ -446,7 +446,7 @@ impl ChatView {
                         style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
                     ))
                     .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(panel),
+                    .child(chasm_ui::scroll_edges::shaded(panel).rounded(style::radius::R8)),
             )
             .with_priority(1)
             .into_any_element(),

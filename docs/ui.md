@@ -11,6 +11,8 @@ For the GPUI crates: `chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-te
 
 What hover reveals eases in over `motion::FADE` (120 ms) instead of popping: give the hover group (a `.group(name)` that is unique on screen, not shared by every row) a `Hover::probe(name)` child, and its revealed element `Hover::revealed(el, &name)` in place of `.invisible().group_hover(…)` (`chasm_ui::fade`). An element the app mounts on hover state takes `Hover::appearance` and `Hover::appearing`. They fade in and go at once, and ask for frames only while the pointer is on the group and the fade runs. Reduce Motion and the demo's frozen clock turn them off, so tests and screenshots see elements at once. Hover tints are GPUI hover styles and stay instant.
 
+A scroll area with a clipped viewport shows soft shadows at the edges past which it has more content (`chasm_ui::scroll_edges`): add `scroll_edges(&handle)` after an area whose view keeps a `ScrollHandle`, `ListState` or `UniformListScrollHandle`, or wrap a handle-less `Stateful<Div>` in `shaded(…)`. They fade in like hover reveals, and only then ask for frames.
+
 ## The prototype
 
 `prototype/` holds the HTML prototype, the behaviour and look reference for the app. It has no build: `python3 -m http.server 8123 --directory prototype` serves it with live reload. Its README covers the source layout and deploy, and `prototype/docs/` the design doc and research. Checks skip it.

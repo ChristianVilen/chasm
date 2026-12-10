@@ -602,7 +602,8 @@ impl ChatView {
                     .pb(style::space::S8)
                     .flex()
                     .flex_col()
-                    .children(exchanges),
+                    .children(exchanges)
+                    .child(chasm_ui::scroll_edges::scroll_edges(&self.aside.list)),
             )
             .child(
                 div()

@@ -170,7 +170,7 @@ impl ChatView {
                 .bg(style::panel())
                 .overflow_hidden()
                 .child(header)
-                .child(
+                .child(chasm_ui::scroll_edges::shaded(
                     div()
                         .id("task-list")
                         .max_h(LIST_MAX)
@@ -180,7 +180,7 @@ impl ChatView {
                         .pb(style::space::S6)
                         .ty(style::ty::LABEL)
                         .children(rows),
-                )
+                ))
                 .into_any_element(),
         )
     }

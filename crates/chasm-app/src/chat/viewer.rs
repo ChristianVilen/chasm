@@ -140,6 +140,7 @@ impl ChatView {
                             .justify_center()
                             .child(img(source).flex_none().w(px(w / scale)).h(px(h / scale))),
                     )
+                    .child(chasm_ui::scroll_edges::scroll_edges(&viewer.scroll))
                     .into_any_element()
             }
             // Fitted to the view, never larger than its own pixels.

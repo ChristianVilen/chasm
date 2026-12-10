@@ -1731,6 +1731,7 @@ impl HistoryBrowser {
                         .size_full(),
                     )),
                 )
+                .child(chasm_ui::scroll_edges::scroll_edges(&p.list))
                 .into_any_element(),
             None => note("".into()),
         };
@@ -2013,20 +2014,24 @@ impl Render for HistoryBrowser {
         let status = self.list_status(cx);
         let more = self.more.is_some();
         let end = style::r(8.);
-        let rows = div().flex_1().min_h_0().child(
-            ListBounce::new(
-                "history-bounce",
-                self.bounce.clone(),
-                self.list.clone(),
-                list(
+        let rows = div()
+            .flex_1()
+            .min_h_0()
+            .child(
+                ListBounce::new(
+                    "history-bounce",
+                    self.bounce.clone(),
                     self.list.clone(),
-                    cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
+                    list(
+                        self.list.clone(),
+                        cx.processor(|this, ix: usize, _, cx| this.line(ix, cx)),
+                    )
+                    .size_full()
+                    .pb(end),
                 )
-                .size_full()
-                .pb(end),
+                .padding(end.to_pixels(window.rem_size())),
             )
-            .padding(end.to_pixels(window.rem_size())),
-        );
+            .child(chasm_ui::scroll_edges::scroll_edges(&self.list));
         let preview = self.preview_pane(cx);
         div()
             .key_context(KEY_CONTEXT)

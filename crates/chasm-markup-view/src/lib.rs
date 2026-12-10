@@ -781,24 +781,26 @@ impl<'a> Renderer<'a> {
                         .child(code)
                         .into_any_element()
                 } else {
-                    self.code_inset(div())
-                        .id(self.id())
-                        .overflow_x_scroll()
-                        .restrict_scroll_to_axis()
-                        .flex()
-                        .child(
-                            // Unshrunk so long lines widen the content and
-                            // scroll.
-                            div()
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .font_family(style.mono_family.clone())
-                                .font_features(style.mono_features.clone())
-                                .text_size(style.code_text_size)
-                                .line_height(relative(style.code_line_height))
-                                .child(code),
-                        )
-                        .into_any_element()
+                    chasm_ui::scroll_edges::shaded(
+                        self.code_inset(div())
+                            .id(self.id())
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .flex()
+                            .child(
+                                // Unshrunk so long lines widen the content and
+                                // scroll.
+                                div()
+                                    .flex_none()
+                                    .whitespace_nowrap()
+                                    .font_family(style.mono_family.clone())
+                                    .font_features(style.mono_features.clone())
+                                    .text_size(style.code_text_size)
+                                    .line_height(relative(style.code_line_height))
+                                    .child(code),
+                            ),
+                    )
+                    .into_any_element()
                 };
                 let header = style
                     .code_header
@@ -978,21 +980,23 @@ impl<'a> Renderer<'a> {
                 cells.push(cell.child(self.text(spans)));
             }
         }
-        div()
-            .id(self.id())
-            .overflow_x_scroll()
-            .restrict_scroll_to_axis()
-            .flex()
-            .child(
-                // Like GitHub, the table takes its max-content width and
-                // scrolls instead of wrapping cells.
-                div()
-                    .flex_none()
-                    .grid()
-                    .grid_cols_max_content(columns as u16)
-                    .children(cells),
-            )
-            .into_any_element()
+        chasm_ui::scroll_edges::shaded(
+            div()
+                .id(self.id())
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .flex()
+                .child(
+                    // Like GitHub, the table takes its max-content width and
+                    // scrolls instead of wrapping cells.
+                    div()
+                        .flex_none()
+                        .grid()
+                        .grid_cols_max_content(columns as u16)
+                        .children(cells),
+                ),
+        )
+        .into_any_element()
     }
 
     /// Inline content as one wrapped paragraph; web and mail links, and

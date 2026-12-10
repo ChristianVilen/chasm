@@ -3066,13 +3066,15 @@ fn strip(
                         .child(message),
                 )
                 .children(detail.map(|d| {
-                    div()
-                        .id("banner-detail")
-                        .max_h(style::r(160.))
-                        .overflow_y_scroll()
-                        .ty(style::ty::CAPTION.mono())
-                        .text_color(style::muted())
-                        .child(d)
+                    chasm_ui::scroll_edges::shaded(
+                        div()
+                            .id("banner-detail")
+                            .max_h(style::r(160.))
+                            .overflow_y_scroll()
+                            .ty(style::ty::CAPTION.mono())
+                            .text_color(style::muted())
+                            .child(d),
+                    )
                 })),
         )
 }

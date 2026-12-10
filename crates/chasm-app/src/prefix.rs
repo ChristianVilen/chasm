@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use gpui::{
     App, Div, FocusHandle, FontWeight, KeyBinding, Keystroke, Modifiers, NoAction, Pixels,
-    SharedString, actions, div, prelude::*, px,
+    ScrollHandle, SharedString, actions, div, prelude::*, px,
 };
 
 use crate::keymap::{Keymap, Leader, Step};
@@ -786,6 +786,8 @@ pub struct Prefix {
     /// A key the prefix took and that is still down: its repeats are
     /// swallowed too, wherever focus went.
     pub held: Option<Held>,
+    /// Where the card's keys are scrolled to.
+    pub card_scroll: ScrollHandle,
 }
 
 /// A key the prefix took, as gpui named it, and the modifiers held with
@@ -829,6 +831,7 @@ impl Prefix {
             keys: false,
             leader: None,
             held: None,
+            card_scroll: ScrollHandle::new(),
         }
     }
 
@@ -843,6 +846,8 @@ impl Prefix {
         self.card = false;
         self.keys = false;
         self.leader = None;
+        // The card opens at its top.
+        self.card_scroll.set_offset(gpui::Point::default());
     }
 
     /// Shows the list of every key, which takes the keyboard as the armed
@@ -1175,6 +1180,7 @@ pub fn card(
     popups: &BTreeMap<String, chasm_config::Popup>,
     here: &Here,
     n: usize,
+    scroll: &ScrollHandle,
 ) -> Div {
     card_of(
         here.heading(&crate::keymap::prefix_label(keymap)),
@@ -1183,6 +1189,7 @@ pub fn card(
             groups: groups(keymap, popups, here),
         }],
         n,
+        scroll,
     )
 }
 
@@ -1194,6 +1201,7 @@ pub fn keys_card(
     popups: &BTreeMap<String, chasm_config::Popup>,
     here: &Here,
     n: usize,
+    scroll: &ScrollHandle,
 ) -> Div {
     let prefix = crate::keymap::prefix_label(keymap);
     let prefixed = groups(keymap, popups, here);
@@ -1208,7 +1216,7 @@ pub fn keys_card(
         });
     }
     bands.retain(|band| !band.groups.is_empty());
-    card_of(here.heading("Keys"), bands, n)
+    card_of(here.heading("Keys"), bands, n, scroll)
 }
 
 /// A band's title: a keycap, if it has one, then words.
@@ -1244,7 +1252,7 @@ fn dim_note(needs: &[Needs]) -> Option<String> {
     Some(format!("Dimmed keys do nothing here: they need {list}."))
 }
 
-fn card_of(heading: String, bands: Vec<Band>, n: usize) -> Div {
+fn card_of(heading: String, bands: Vec<Band>, n: usize, scroll: &ScrollHandle) -> Div {
     let needs: Vec<Needs> = (bands.iter())
         .flat_map(|band| &band.groups)
         .flat_map(|(_, lines)| lines)
@@ -1330,9 +1338,11 @@ fn card_of(heading: String, bands: Vec<Band>, n: usize) -> Div {
                 .id("prefix-card-keys")
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(scroll)
                 .flex()
                 .flex_col()
-                .children(bands),
+                .children(bands)
+                .child(chasm_ui::scroll_edges::scroll_edges(scroll)),
         )
         .children(note.map(|note| {
             div()

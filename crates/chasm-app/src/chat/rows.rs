@@ -659,7 +659,7 @@ impl ChatView {
 
     /// A note with details to show on request.
     fn render_note(
-        &self,
+        &mut self,
         key: &RowKey,
         notice: &Notice,
         detail: &str,
@@ -675,6 +675,9 @@ impl ChatView {
         if !open {
             return row;
         }
+        let scroll = (self.wells.entry((key.clone(), Well::Detail)))
+            .or_default()
+            .clone();
         div()
             .flex()
             .flex_col()
@@ -685,6 +688,7 @@ impl ChatView {
                     .id("note-detail")
                     .max_h(px(240.))
                     .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .px(style::space::S10)
                     .py(style::space::S8)
                     .rounded(style::radius::R8)
@@ -693,7 +697,8 @@ impl ChatView {
                     .bg(style::panel())
                     .ty(style::ty::CAPTION.mono())
                     .text_color(style::muted())
-                    .child(plain(detail.to_owned()).selectable(Some(self.select_at(ix, 1)))),
+                    .child(plain(detail.to_owned()).selectable(Some(self.select_at(ix, 1))))
+                    .child(chasm_ui::scroll_edges::scroll_edges(&scroll).rounded(style::radius::R8)),
             )
             .into_any_element()
     }
@@ -3198,6 +3203,7 @@ impl ChatView {
                 .absolute()
                 .size_0(),
             )
+            .child(chasm_ui::scroll_edges::scroll_edges(&handle))
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
                 if this.latch.held_by_transcript(event) {
                     return;
@@ -3260,6 +3266,8 @@ pub(super) enum Well {
     File(u64),
     /// The instructions a skill gave.
     Instructions,
+    /// A note's details.
+    Detail,
 }
 
 /// "Read 2 files, searched once and ran 3 commands".

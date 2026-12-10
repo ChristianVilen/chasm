@@ -1625,14 +1625,14 @@ impl Render for Cleanup {
                             .child(self.header(cx)),
                     )
                     .child(columns)
-                    .child(
+                    .child(chasm_ui::scroll_edges::shaded(
                         div()
                             .id("cleanup-rows")
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
                             .children(body),
-                    )
+                    ))
                     .child(
                         div()
                             .flex()

@@ -736,22 +736,25 @@ fn failure_view(failure: &WorktreeFailure) -> gpui::AnyElement {
         .child(note(&failure.message, style::text2()))
         .when(!failure.output.trim().is_empty(), |d| {
             d.child(
-                div()
-                    .id("remove-log")
-                    .max_h(style::r(132.))
-                    .overflow_y_scroll()
-                    .px(style::r(10.))
-                    .py(style::r(8.))
-                    .rounded(style::radius::R6)
-                    .bg(style::well())
-                    .border_1()
-                    .border_color(style::border())
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(style::muted())
-                    .child(chasm_ui::selectable::SelectableText::new(
-                        "remove-log-text",
-                        failure.output.clone(),
-                    )),
+                chasm_ui::scroll_edges::shaded(
+                    div()
+                        .id("remove-log")
+                        .max_h(style::r(132.))
+                        .overflow_y_scroll()
+                        .px(style::r(10.))
+                        .py(style::r(8.))
+                        .rounded(style::radius::R6)
+                        .bg(style::well())
+                        .border_1()
+                        .border_color(style::border())
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(style::muted())
+                        .child(chasm_ui::selectable::SelectableText::new(
+                            "remove-log-text",
+                            failure.output.clone(),
+                        )),
+                )
+                .rounded(style::radius::R6),
             )
         })
         .into_any_element()
