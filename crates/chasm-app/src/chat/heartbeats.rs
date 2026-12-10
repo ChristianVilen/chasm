@@ -423,7 +423,7 @@ impl ChatView {
                     .to_pixels(chasm_ui::theme::rem(cx))
                     .min(self.room),
             )
-            .overflow_y_scroll()
+            .p_0()
             // A press on a mark toggles the popover instead.
             .on_mouse_down_out(move |_, _, cx| {
                 dismiss
@@ -435,7 +435,22 @@ impl ChatView {
                     })
                     .ok();
             })
-            .children(rows);
+            // The rows scroll inside the frame, which an absolute menu mark
+            // fills: GPUI would count that as content of a scrolling frame
+            // and leave rows that fit scrollable by the padding.
+            .child(
+                chasm_ui::scroll_edges::shaded(
+                    div()
+                        .id("heartbeat-rows")
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .p(style::r(4.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .rounded(style::radius::R8),
+            );
         Some(
             deferred(
                 anchored()
@@ -446,7 +461,7 @@ impl ChatView {
                         style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
                     ))
                     .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(chasm_ui::scroll_edges::shaded(panel).rounded(style::radius::R8)),
+                    .child(panel),
             )
             .with_priority(1)
             .into_any_element(),

@@ -15,9 +15,9 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, Corners, Div, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ListState, Pixels, Point, Position, ScrollHandle, Stateful,
-    StatefulInteractiveElement, Style, UniformListScrollHandle, Window, fill, linear_color_stop,
-    linear_gradient, point, px, size,
+    IntoElement, LayoutId, ListState, Overflow, Pixels, Point, Position, ScrollHandle, Stateful,
+    StatefulInteractiveElement, Style, Styled, UniformListScrollHandle, Window, fill,
+    linear_color_stop, linear_gradient, point, px, size,
 };
 
 use crate::fade::{eased, reduced};
@@ -121,6 +121,14 @@ impl ScrollEdges {
         self
     }
 
+    /// Shades only the top and bottom edges, for an area that scrolls only
+    /// vertically: GPUI reports how far its content reaches sideways too,
+    /// though nothing scrolls it there.
+    pub fn vertical(mut self) -> Self {
+        self.edges = [true, true, false, false];
+        self
+    }
+
     /// Rounds the shadows' outer corners by `radius`, for a viewport inside
     /// rounded corners.
     pub fn rounded(mut self, radius: Pixels) -> Self {
@@ -188,14 +196,18 @@ impl Element for ScrollEdges {
     }
 }
 
-/// `area`, a scroll area, with shadows over its edges; see the module. It
-/// keeps the area's scroll handle as its element state, under the area's
-/// id, so the area must have no handle of its own.
-pub fn shaded(area: Stateful<Div>) -> Shaded {
+/// `area`, a scroll area, with shadows over the edges along the axes it
+/// scrolls; see the module. It keeps the area's scroll handle as its
+/// element state, under the area's id, so the area must have no handle of
+/// its own.
+pub fn shaded(mut area: Stateful<Div>) -> Shaded {
+    let overflow = area.style().overflow.clone();
+    let y = overflow.y == Some(Overflow::Scroll);
+    let x = overflow.x == Some(Overflow::Scroll);
     Shaded {
         id: Element::id(&area).expect("a scroll area has an id"),
         area: Some(area),
-        edges: [true; 4],
+        edges: [y, y, x, x],
         radius: Pixels::ZERO,
     }
 }

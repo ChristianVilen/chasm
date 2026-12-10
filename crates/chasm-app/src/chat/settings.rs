@@ -257,6 +257,7 @@ fn effort_subtitle(effort: &str) -> Option<&'static str> {
         "high" => "Thinks hard about complex tasks",
         "xhigh" => "Thinks longer still",
         "max" => "Thinks as long as it needs",
+        "ultra" => "Max, plus subtask delegation",
         _ => return None,
     })
 }

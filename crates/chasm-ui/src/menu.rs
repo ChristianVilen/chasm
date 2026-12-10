@@ -425,8 +425,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 state.update(cx, |state, cx| {
                     state.selected = next_enabled(&enabled, state.selected, backwards);
                     if let Some(ix) = state.selected {
-                        // The panel's first child is its menu mark.
-                        state.scroll.scroll_to_item(ix + 1);
+                        state.scroll.scroll_to_item(ix);
                     }
                     cx.notify();
                 })
@@ -440,8 +439,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .min_w(r(220.))
             .max_w(r(360.))
             .max_h(r(height))
-            .overflow_y_scroll()
-            .track_scroll(&state.read(cx).scroll)
+            // The rows scroll inside the frame: GPUI counts every child of
+            // a scroll area as content, the frame's absolute menu mark too,
+            // and adds the padding again, which would leave a menu whose
+            // rows fit scrollable by its padding.
+            .p_0()
             .on_mouse_down_out({
                 let dismiss = dismiss.clone();
                 let owner = self.owner;
@@ -476,8 +478,16 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 }
             })
             .on_key_down(|_, _, cx| cx.stop_propagation());
+        let mut rows = div()
+            .id("menu-rows")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .p(r(INSET - 1.))
+            .overflow_y_scroll()
+            .track_scroll(&state.read(cx).scroll);
         for (ix, item) in self.items.iter().enumerate() {
-            panel = panel.child(match &item.action {
+            rows = rows.child(match &item.action {
                 None if item.heading && described.is_some() => div()
                     .id(("menu-heading", ix))
                     .flex_none()
@@ -671,8 +681,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 }
             });
         }
-        panel = panel
-            .child(crate::scroll_edges::scroll_edges(&state.read(cx).scroll).rounded(radius::R8));
+        panel = panel.child(rows).child(
+            crate::scroll_edges::scroll_edges(&state.read(cx).scroll)
+                .vertical()
+                .rounded(radius::R8),
+        );
         let fade =
             state.read(cx).opened.elapsed().as_secs_f32() / motion::MENU_FADE_IN.as_secs_f32();
         if fade < 1. && !cx.reduce_motion() {
@@ -832,7 +845,8 @@ mod tests {
         assert_eq!(next_enabled(&[false, false], None, true), None);
     }
 
-    struct Long;
+    /// A menu of a heading and `self.0` items.
+    struct Long(usize);
 
     impl gpui::Render for Long {
         fn render(
@@ -840,8 +854,20 @@ mod tests {
             _: &mut gpui::Window,
             _: &mut gpui::Context<Self>,
         ) -> impl gpui::IntoElement {
-            let items: Vec<MenuItem<usize>> = (0..200)
-                .map(|ix| MenuItem {
+            let heading = MenuItem {
+                label: "Heading".into(),
+                checked: false,
+                enabled: true,
+                action: None,
+                detail: None,
+                heading: true,
+                icon: None,
+                icon_color: None,
+                subtitle: None,
+                danger: false,
+            };
+            let items: Vec<MenuItem<usize>> = std::iter::once(heading)
+                .chain((1..=self.0).map(|ix| MenuItem {
                     label: format!("item {ix}").into(),
                     checked: false,
                     enabled: true,
@@ -852,14 +878,16 @@ mod tests {
                     icon_color: None,
                     subtitle: None,
                     danger: false,
-                })
+                }))
                 .collect();
-            super::menu_panel(
+            use gpui::ParentElement as _;
+            // Sized by its rows, not stretched to the window.
+            gpui::div().child(super::menu_panel(
                 &crate::theme::Palette::dark(),
                 &items,
                 |_, _, _| {},
                 |_, _| {},
-            )
+            ))
         }
     }
 
@@ -972,7 +1000,7 @@ mod tests {
     #[gpui::test]
     fn keyboard_navigation_keeps_the_selected_row_in_view(cx: &mut gpui::TestAppContext) {
         cx.update(super::init);
-        let (_, cx) = cx.add_window_view(|_, _| Long);
+        let (_, cx) = cx.add_window_view(|_, _| Long(200));
         cx.run_until_parked();
         let shown = |cx: &mut gpui::VisualTestContext, ix: usize| {
             let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
@@ -981,13 +1009,59 @@ mod tests {
                 .expect("the row is drawn");
             row.top() >= panel.top() && row.bottom() <= panel.bottom()
         };
-        for ix in 0..120 {
+        for ix in 1..120 {
             cx.simulate_keystrokes("down");
             assert!(shown(cx, ix), "row {ix} is in view");
         }
-        for ix in (0..119).rev() {
+        for ix in (1..119).rev() {
             cx.simulate_keystrokes("up");
             assert!(shown(cx, ix), "row {ix} is in view going up");
         }
+    }
+
+    /// Scrolls the wheel over the menu, down by `dy` pixels.
+    fn wheel(cx: &mut gpui::VisualTestContext, dy: f32) {
+        let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
+        cx.simulate_event(gpui::ScrollEvent {
+            position: panel.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-dy))),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_menu_whose_rows_fit_does_not_scroll(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (_, cx) = cx.add_window_view(|_, _| Long(8));
+        cx.run_until_parked();
+        let first = cx.debug_bounds("menu-item-1").expect("the row is drawn");
+        let last = cx.debug_bounds("menu-item-8").expect("the row is drawn");
+        let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
+        // Its padding and edge at both ends, and nothing more to scroll.
+        let rows = HEADING_HEIGHT + 8. * ROW_HEIGHT;
+        assert_eq!(panel.size.height, gpui::px(rows + 2. * INSET));
+        for dy in [40., -40., -40.] {
+            wheel(cx, dy);
+            assert_eq!(cx.debug_bounds("menu-item-1"), Some(first));
+            assert_eq!(cx.debug_bounds("menu-item-8"), Some(last));
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_that_overflows_scrolls_to_its_padding(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (_, cx) = cx.add_window_view(|_, _| Long(200));
+        cx.run_until_parked();
+        let first = cx.debug_bounds("menu-item-1").expect("the row is drawn");
+        wheel(cx, 40.);
+        let moved = cx.debug_bounds("menu-item-1").expect("the row is drawn");
+        assert_eq!(moved.top(), first.top() - gpui::px(40.));
+        wheel(cx, 200. * ROW_HEIGHT);
+        let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
+        let last = cx.debug_bounds("menu-item-200").expect("the row is drawn");
+        assert_eq!(last.bottom(), panel.bottom() - gpui::px(INSET));
+        wheel(cx, -200. * ROW_HEIGHT);
+        assert_eq!(cx.debug_bounds("menu-item-1"), Some(first));
     }
 }
