@@ -198,19 +198,19 @@ pub(super) fn agent_line(
             chasm_protocol::StopState::Stopping {} => tag,
         }
     });
-    // The hover strip's buttons: the menu, and Settle where it applies.
+    // The hover strip's buttons: the menu, and Archive where it applies.
     let buttons = row.filter(|_| can_act).map_or(0, |row| {
         1 + usize::from(menu::can_settle(row, (cx.props.menu_ctx)(a.id)))
     });
     let actions = row.filter(|_| can_act).map(|row| {
         let id = a.id;
         let on_settle = cx.on_event.clone();
-        // Settle shows only while its menu would offer it.
+        // Archive shows only while its menu would offer it.
         let settle = menu::can_settle(row, (cx.props.menu_ctx)(id)).then(|| {
             row_button(
                 SharedString::from(format!("settle-{id}")),
                 Icon::Check,
-                "Settle",
+                "Archive",
             )
             .on_click(move |_: &ClickEvent, window, cx| {
                 cx.stop_propagation();

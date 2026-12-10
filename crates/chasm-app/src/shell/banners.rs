@@ -42,7 +42,7 @@ impl Shell {
             // Every profile's: another's shows once its profile does.
             Selection::Agent(session) => match self.all.agent(session) {
                 None => self.hint("That agent is gone", cx),
-                Some(agent) if agent.settled() => self.hint("That agent is settled", cx),
+                Some(agent) if agent.settled() => self.hint("That agent is archived", cx),
                 Some(_) => self.show(target, cx),
             },
             Selection::Terminal(id) => match self.all.shell(id) {

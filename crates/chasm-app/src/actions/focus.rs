@@ -25,6 +25,8 @@ pub enum FocusOp {
     Snooze(SnoozeUntil),
     Wake,
     Settle,
+    /// Settles it whatever it is doing, as closing its project does.
+    Close,
     Restore,
     /// Marks its latest, completed turn unseen.
     MarkUnread,
@@ -52,6 +54,10 @@ impl FocusOp {
                 session,
                 force: false,
             },
+            Self::Close => Action::Settle {
+                session,
+                force: true,
+            },
             Self::Restore => Action::Restore { session },
             Self::MarkUnread => Action::MarkUnread { session },
             Self::MarkRead => Action::MarkSeen {
@@ -69,14 +75,15 @@ impl FocusOp {
 
     /// Whether it waits for the draft to be saved.
     fn keeps_draft(self) -> bool {
-        matches!(self, Self::Snooze(_) | Self::Settle)
+        matches!(self, Self::Snooze(_) | Self::Settle | Self::Close)
     }
 
     fn verb(self) -> &'static str {
         match self {
             Self::Snooze(_) => "snooze",
             Self::Wake => "wake",
-            Self::Settle => "settle",
+            Self::Settle => "archive",
+            Self::Close => "close",
             Self::Restore => "restore",
             Self::MarkUnread => "mark unread",
             Self::MarkRead => "mark read",
@@ -101,7 +108,7 @@ impl UndoOffer {
     pub fn text(&self) -> String {
         let done = match self.undo {
             Undo::Snooze(_) => "Snoozed",
-            Undo::Settle(_) => "Settled",
+            Undo::Settle(_) => "Archived",
         };
         format!("{done} “{}”", self.title)
     }
@@ -275,6 +282,10 @@ impl FocusActions {
             (FocusOp::Settle, ActResult::Done { .. }) => {
                 self.undo = Some(offer(Undo::Settle(id)));
             }
+            // Closing a project offers no undo for each of its agents.
+            (FocusOp::Close, ActResult::Done { .. }) => {
+                self.undo.take_if(|o| o.session == session);
+            }
             (FocusOp::Undo(undo), ActResult::Done { .. }) => {
                 self.undo.take_if(|o| o.undo == undo);
             }
@@ -295,7 +306,7 @@ impl FocusActions {
                     self.undo.take_if(|o| o.undo == undo);
                     let what = match undo {
                         Undo::Snooze(_) => "it was woken or snoozed again since",
-                        Undo::Settle(_) => "it was restored or settled again since",
+                        Undo::Settle(_) => "it was restored or archived again since",
                     };
                     self.notice = Some(format!("Couldn't undo for “{title}”: {what}."));
                 } else {
@@ -313,7 +324,7 @@ impl FocusActions {
             // discarded meanwhile, as closing a project does: there is
             // nothing left to settle.
             (
-                FocusOp::Settle,
+                FocusOp::Settle | FocusOp::Close,
                 ActResult::Rejected {
                     reason: Rejection::NotFound {},
                 },
@@ -321,7 +332,7 @@ impl FocusActions {
             (op, ActResult::Rejected { reason }) => {
                 let why = match (op, reason) {
                     (FocusOp::Restore, Rejection::AlreadyResolved {}) => {
-                        "it isn't settled".to_owned()
+                        "it isn't archived".to_owned()
                     }
                     (FocusOp::Snooze(_), Rejection::Expired {}) => {
                         "that time has passed".to_owned()
@@ -481,7 +492,7 @@ mod tests {
         assert!(f.acked(settle, &done(), t0));
         let offer = f.undo_offer().unwrap();
         assert_eq!(offer.undo, Undo::Settle(settle));
-        assert_eq!(offer.text(), "Settled “a”");
+        assert_eq!(offer.text(), "Archived “a”");
         assert_eq!(offer.expires, t0 + UNDO_WINDOW);
         f.expire(t0 + UNDO_WINDOW - Duration::from_millis(1));
         assert!(f.undo_offer().is_some());
@@ -519,7 +530,7 @@ mod tests {
         });
         f.acked(sent.last(), &busy, t1);
         assert_eq!(f.undo_offer().unwrap().session, sid(2));
-        assert_eq!(f.notice(), Some("Couldn't settle “c”: a turn is running."));
+        assert_eq!(f.notice(), Some("Couldn't archive “c”: a turn is running."));
         // Waking its session ends it.
         f.start(sid(2), "b".into(), FocusOp::Restore);
         advance(&mut f, &mut sent, Readiness::Ready);
@@ -621,7 +632,7 @@ mod tests {
         assert!(f.undo_offer().is_none());
         assert_eq!(
             f.notice(),
-            Some("Couldn't undo for “a”: it was restored or settled again since.")
+            Some("Couldn't undo for “a”: it was restored or archived again since.")
         );
     }
 

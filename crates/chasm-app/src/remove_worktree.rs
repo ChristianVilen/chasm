@@ -849,7 +849,7 @@ impl RemoveWorktree {
         if agents > 0 {
             c = c.child(note(
                 &format!(
-                    "{} in this worktree will be settled. Transcripts stay in History.",
+                    "{} in this worktree will be archived. Transcripts stay in History.",
                     plural(agents, "live agent", "live agents")
                 ),
                 style::muted(),

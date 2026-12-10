@@ -308,7 +308,7 @@ pub struct Agents {
     /// `agents.auto_continue`: once a rate limit whose reset time the
     /// agent gave ends the session's latest turn, chasmd sends it a short
     /// prompt to continue once the limit resets, unless the user sent it
-    /// anything since or settled or snoozed it. Default `true`.
+    /// anything since or archived or snoozed it. Default `true`.
     pub auto_continue: bool,
     /// `agents.direnv`: start an agent in a folder with the environment
     /// direnv gives it, as a shell started there would, so a parent

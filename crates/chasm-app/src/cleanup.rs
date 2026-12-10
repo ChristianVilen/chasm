@@ -1239,7 +1239,7 @@ impl Cleanup {
         };
         let mut stops = Vec::new();
         if agents > 0 {
-            stops.push(format!("settles {}", plural(agents, "agent", "agents")));
+            stops.push(format!("archives {}", plural(agents, "agent", "agents")));
         }
         if terminals > 0 {
             stops.push(format!(

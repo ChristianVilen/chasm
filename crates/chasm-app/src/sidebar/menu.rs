@@ -386,8 +386,8 @@ pub fn session_menu<Tz: TimeZone>(
     }
     match settle_why(row, cx) {
         None => items.push(item(
-            "Settle",
-            // It leaves the list, restorable from the settled sessions;
+            "Archive",
+            // It leaves the list, restorable from the archived sessions;
             // without a process there is nothing to stop.
             Some(match super::has_process(row) {
                 true => "stops the agent, hides the session".into(),
@@ -396,7 +396,7 @@ pub fn session_menu<Tz: TimeZone>(
             Some(Pick::Act(id, FocusOp::Settle)),
         )),
         Some(why) => items.push(disabled(
-            "Settle",
+            "Archive",
             Some(why.into()),
             Pick::Act(id, FocusOp::Settle),
         )),
@@ -429,7 +429,7 @@ pub fn settled_menu(
     cx: impl Fn(SessionId) -> MenuCtx,
     now_ms: i64,
 ) -> Vec<MenuItem<Pick>> {
-    let mut items = vec![heading("Restore a settled session")];
+    let mut items = vec![heading("Restore an archived session")];
     items.extend(rows.iter().map(|row| {
         let pick = Pick::Act(row.id, FocusOp::Restore);
         let label = label(rows, row);
@@ -865,11 +865,7 @@ pub fn project_menu(
         separator(),
         match (can_act, closing.summary()) {
             (false, _) => disabled("Close project", Some("chasmd isn't available".into()), close),
-            // Agents that wait on the user or work are not closed.
-            (true, None) => match closing.keeps() {
-                Some(kept) => disabled("Close project", Some(kept), close),
-                None => disabled("Close project", Some("nothing to close".into()), close),
-            },
+            (true, None) => disabled("Close project", Some("nothing to close".into()), close),
             (true, Some(what)) => item("Close project", Some(what), Some(close)),
         },
     ]);
@@ -1454,38 +1450,38 @@ pub(crate) mod tests {
         };
         assert_eq!(
             settle(&row(SessionStatus::Idle {}), ctx()),
-            "Settle (stops the agent, hides the session)"
+            "Archive (stops the agent, hides the session)"
         );
         assert_eq!(
             settle(&row(crate::sidebar::model::ended_status()), ctx()),
-            "Settle (hides the session)"
+            "Archive (hides the session)"
         );
         assert_eq!(
             settle(&row(SessionStatus::Working {}), ctx()),
-            "-Settle (turn running)"
+            "-Archive (turn running)"
         );
         assert_eq!(
             settle(&row(SessionStatus::Blocked {}), ctx()),
-            "-Settle (waiting for you)"
+            "-Archive (waiting for you)"
         );
         let asks = AgentRow {
             open_request: Some("Run ls?".into()),
             ..row(SessionStatus::Idle {})
         };
-        assert_eq!(settle(&asks, ctx()), "-Settle (waiting for you)");
+        assert_eq!(settle(&asks, ctx()), "-Archive (waiting for you)");
         let queued = AgentRow {
             queued: 1,
             background: None,
             ..row(SessionStatus::Idle {})
         };
-        assert_eq!(settle(&queued, ctx()), "-Settle (prompt queued)");
+        assert_eq!(settle(&queued, ctx()), "-Archive (prompt queued)");
         let sending = MenuCtx {
             sending: true,
             ..ctx()
         };
         assert_eq!(
             settle(&row(SessionStatus::Idle {}), sending),
-            "-Settle (prompt queued)"
+            "-Archive (prompt queued)"
         );
         // A saved draft doesn't keep it.
         let draft = AgentRow {
@@ -1494,7 +1490,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             settle(&draft, ctx()),
-            "Settle (stops the agent, hides the session)"
+            "Archive (stops the agent, hides the session)"
         );
     }
 
@@ -1518,7 +1514,7 @@ pub(crate) mod tests {
                 "Next week (Mon 9:00)",
                 "Until it needs you",
                 "-Stop the agent's process (mid-turn)",
-                "-Settle (turn running)",
+                "-Archive (turn running)",
             ]
         );
         let snoozed = AgentRow {

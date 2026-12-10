@@ -217,8 +217,8 @@ impl DeleteHistory {
                                      conversation in Chasm.",
                                     plural(
                                         deletion.settled as usize,
-                                        "settled Chasm session",
-                                        "settled Chasm sessions"
+                                        "archived Chasm session",
+                                        "archived Chasm sessions"
                                     )
                                 ),
                                 style::muted(),

@@ -1,14 +1,12 @@
-//! Closing a project, which takes it out of the sidebar once nothing in
-//! it needs the user: its agents that can be settled are, and its tabs
-//! and shells close. Agents working or waiting on the user are kept, with
-//! the tabs showing them, so the project stays until they are done.
+//! Closing a project, which takes it out of the sidebar: its agents are
+//! settled whatever they are doing, and its tabs and shells close.
 
 use std::collections::HashSet;
 
 use chasm_client::WorkspaceView;
 use chasm_model::{SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::Binding;
-use chasm_protocol::{PaneId, ProjectId, SessionStatus, WorktreeRef};
+use chasm_protocol::{PaneId, ProjectId, WorktreeRef};
 
 use super::menu::settle_blocker;
 use super::model::{AgentRow, ShellRow, SidebarModel};
@@ -17,7 +15,7 @@ use super::model::{AgentRow, ShellRow, SidebarModel};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Closing {
     pub settle: Vec<SessionId>,
-    /// Its tabs showing no kept agent, with their panes.
+    /// Its tabs, with their panes.
     pub tabs: Vec<(WorktreeRef, WindowId, Vec<PaneId>)>,
     /// Its live shells in no tab.
     pub shells: Vec<TerminalId>,
@@ -25,10 +23,12 @@ pub struct Closing {
     pub terminals: usize,
     /// What the live shells it closes run besides the shell itself.
     pub running: Vec<String>,
-    /// The agents kept as they wait on the user.
-    pub kept_waiting: usize,
-    /// The agents kept as their turn runs.
-    pub kept_working: usize,
+    /// The agents closed as they wait on the user.
+    pub waiting: usize,
+    /// The agents closed as their turn runs.
+    pub working: usize,
+    /// The agents closed with a prompt queued, which is kept as a draft.
+    pub queued: usize,
 }
 
 /// Whether `name`, a foreground process, is a shell at its prompt.
@@ -66,20 +66,13 @@ impl Closing {
         agents: &[&AgentRow],
     ) -> Self {
         let mut this = Self::default();
-        let mut kept: HashSet<SessionId> = HashSet::new();
         for agent in agents {
+            this.settle.push(agent.id);
             match settle_blocker(agent, false) {
-                None => this.settle.push(agent.id),
-                Some(_) => {
-                    kept.insert(agent.id);
-                    let waiting =
-                        agent.open_request.is_some() || agent.status == (SessionStatus::Blocked {});
-                    if waiting {
-                        this.kept_waiting += 1;
-                    } else {
-                        this.kept_working += 1;
-                    }
-                }
+                Some("waiting for you") => this.waiting += 1,
+                Some("turn running") => this.working += 1,
+                Some(_) => this.queued += 1,
+                None => {}
             }
         }
         let shell = |id: TerminalId| model.shells().find(|s| s.id == id);
@@ -101,12 +94,6 @@ impl Closing {
                     })
                     .collect();
                 in_tabs.extend(&terminals);
-                let keeps = leaves.iter().any(
-                    |(_, b)| matches!(b, Binding::Agent { session } if kept.contains(session)),
-                );
-                if keeps {
-                    continue;
-                }
                 this.terminals += terminals.len();
                 this.running.extend(
                     terminals
@@ -146,26 +133,19 @@ impl Closing {
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 
-    /// The agents it keeps, if any, as "2 agents waiting on you".
-    pub fn keeps(&self) -> Option<String> {
-        let agents = |n: usize| {
-            if n == 1 {
-                "1 agent".into()
-            } else {
-                format!("{n} agents")
-            }
+    /// What closing it interrupts or discards, if anything, as the
+    /// question put before it is done.
+    pub fn interrupts(&self) -> Option<String> {
+        let agents = |n: usize| match n {
+            1 => "1 agent".to_owned(),
+            n => format!("{n} agents"),
         };
-        match (self.kept_working, self.kept_waiting) {
+        match (self.working, self.waiting) {
             (0, 0) => None,
             (0, w) => Some(format!("{} waiting on you", agents(w))),
             (r, 0) => Some(format!("{} working", agents(r))),
             (r, w) => Some(format!("{} working and {w} waiting on you", agents(r))),
         }
-    }
-
-    /// What it keeps, for `project`, if anything.
-    pub fn kept(&self, project: &str) -> Option<String> {
-        self.keeps().map(|what| format!("{project}: kept {what}"))
     }
 }
 
@@ -178,6 +158,8 @@ mod tests {
     use chasm_protocol::{
         ProjectRow, Row, SessionSummary, TerminalKind, TerminalLifecycle, TerminalRow, WorktreeRow,
     };
+
+    use chasm_protocol::SessionStatus;
 
     use super::*;
 
@@ -270,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn settles_what_it_can_and_keeps_tabs_of_agents_it_keeps() {
+    fn closes_everything_and_says_what_it_interrupts() {
         let rows = vec![
             Row::Project(ProjectRow {
                 profile: None,
@@ -322,7 +304,7 @@ mod tests {
         };
         let mut layout = WorktreeLayout::new(wt("/a"), LayoutRev(1));
         tab(&mut layout, 1, &[agent(1), term(10)]);
-        // Its agent's turn runs: kept with the shell beside it.
+        // Its agent's turn runs.
         tab(&mut layout, 2, &[agent(2), term(13)]);
         tab(&mut layout, 3, &[term(11)]);
         let view = WorkspaceView {
@@ -338,29 +320,41 @@ mod tests {
             .filter(|a| a.project.as_ref() == Some(&p))
             .collect();
         let closing = Closing::plan(&model, Some(&view), &p, &agents);
-        assert_eq!(closing.settle, [ulid::<SessionId>(1), ulid::<SessionId>(5)]);
+        assert_eq!(
+            closing.settle,
+            [
+                ulid::<SessionId>(1),
+                ulid::<SessionId>(2),
+                ulid::<SessionId>(3),
+                ulid::<SessionId>(5)
+            ]
+        );
         assert_eq!(
             closing
                 .tabs
                 .iter()
                 .map(|(_, w, panes)| (*w, panes.len()))
                 .collect::<Vec<_>>(),
-            [(ulid::<WindowId>(1), 2), (ulid::<WindowId>(3), 1)]
+            [
+                (ulid::<WindowId>(1), 2),
+                (ulid::<WindowId>(2), 2),
+                (ulid::<WindowId>(3), 1)
+            ]
         );
         // The shell in no tab.
         assert_eq!(closing.shells, [ulid::<TerminalId>(12)]);
-        assert_eq!(closing.terminals, 3);
-        // vim stays with its tab; a login shell is at its prompt.
-        assert_eq!(closing.running, ["cargo"]);
-        assert_eq!(closing.summary().as_deref(), Some("2 agents, 3 terminals"));
+        assert_eq!(closing.terminals, 4);
+        // A login shell is at its prompt.
+        assert_eq!(closing.running, ["vim", "cargo"]);
+        assert_eq!(closing.summary().as_deref(), Some("4 agents, 4 terminals"));
         assert_eq!(
-            closing.kept("acme").as_deref(),
-            Some("acme: kept 1 agent working and 1 waiting on you")
+            closing.interrupts().as_deref(),
+            Some("1 agent working and 1 waiting on you")
         );
 
         let none = Closing::plan(&model, None, &ProjectId("none".into()), &[]);
         assert_eq!(none, Closing::default());
         assert_eq!(none.summary(), None);
-        assert_eq!(none.kept("none"), None);
+        assert_eq!(none.interrupts(), None);
     }
 }

@@ -841,7 +841,7 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
         .tooltip_beside(|_, cx| {
-            crate::tooltip::command("Settled sessions, to restore one", Cmd::RestoreSession, cx)
+            crate::tooltip::command("Archived sessions, to restore one", Cmd::RestoreSession, cx)
         })
         .on_click(move |event: &ClickEvent, window, cx| {
             let at = chasm_ui::menu::press_position(event);
@@ -856,7 +856,7 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
                 .text_color(style::faint())
                 .group_hover("settled", |s| s.text_color(style::text())),
         )
-        .child("Settled")
+        .child("Archived")
         .child(
             div()
                 .ty(style::ty::MICRO.mono())
@@ -1484,7 +1484,7 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
         SessionStatus::Failed { .. } => ("Couldn't start the agent".into(), style::fail()),
     };
     if row.settled() {
-        return (glyph, tone, "Settled".into(), style::faint());
+        return (glyph, tone, "Archived".into(), style::faint());
     }
     if row.snoozed() {
         return (glyph, tone, "Snoozed".into(), style::faint());
@@ -1799,7 +1799,7 @@ mod tests {
         );
         let mut settled = row(SessionStatus::Idle {});
         settled.disposition = Some(chasm_protocol::Disposition::Settled { since_ms: 0 });
-        assert_eq!(status_label(Some(&settled), true).2, "Settled");
+        assert_eq!(status_label(Some(&settled), true).2, "Archived");
     }
 
     #[test]

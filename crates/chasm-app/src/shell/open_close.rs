@@ -47,8 +47,8 @@ impl Shell {
         Closing::plan(&self.model, view, project, &agents)
     }
 
-    /// Closes `project`, asking first when a shell it closes runs a
-    /// command.
+    /// Closes `project`, asking first when it ends an agent at work or
+    /// waiting on the user, or a shell running a command.
     pub(super) fn close_project(
         &mut self,
         project: ProjectId,
@@ -59,20 +59,28 @@ impl Shell {
         let name = (self.model.projects.iter())
             .find(|p| p.id == project)
             .map_or_else(|| "the project".to_owned(), |p| p.name.clone());
-        if closing.running.is_empty() {
-            self.close(&project, &name, cx);
+        let agents = closing.interrupts().map(|what| format!("{what}."));
+        let running = match closing.running.as_slice() {
+            [] => None,
+            [one] => Some(format!("{one} is still running.")),
+            many => Some(format!("{} are still running.", many.join(", "))),
+        };
+        if agents.is_none() && running.is_none() {
+            self.close(&project, cx);
             return;
         }
-        let running = match closing.running.as_slice() {
-            [one] => format!("{one} is still running."),
-            many => format!("{} are still running.", many.join(", ")),
-        };
+        let detail = [agents, running]
+            .into_iter()
+            .flatten()
+            .chain(["Closing the project ends them; sessions stay in History.".to_owned()])
+            .collect::<Vec<_>>()
+            .join(" ");
         cx.spawn_in(window, async move |this, cx| {
             let answer = this.update_in(cx, |_, window, cx| {
                 window.prompt(
                     PromptLevel::Warning,
                     &format!("Close {name}?"),
-                    Some(&format!("{running} Closing the project ends it.")),
+                    Some(&detail),
                     &["Close", "Cancel"],
                     cx,
                 )
@@ -80,17 +88,16 @@ impl Shell {
             if let Ok(answer) = answer
                 && answer.await == Ok(0)
             {
-                this.update(cx, |this, cx| this.close(&project, &name, cx))
-                    .ok();
+                this.update(cx, |this, cx| this.close(&project, cx)).ok();
             }
         })
         .detach();
     }
 
-    /// Settles what of `project` can be, closes its tabs and shells, and
-    /// says which agents it kept. The sidebar stops listing it once that
+    /// Settles the agents of `project` whatever they are doing, and
+    /// closes its tabs and shells. The sidebar stops listing it once that
     /// leaves it no live work.
-    pub(super) fn close(&mut self, project: &ProjectId, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn close(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
         if !self.hub.read(cx).state().can_act() {
             return;
         }
@@ -107,9 +114,8 @@ impl Shell {
             self.close_shell(*terminal, cx);
         }
         for session in &closing.settle {
-            self.focus_act(*session, FocusOp::Settle, cx);
+            self.focus_act(*session, FocusOp::Close, cx);
         }
-        self.notice = closing.kept(name).map(Notice::Failed);
         if !self.leaving.contains(project) {
             self.leaving.push(project.clone());
         }
