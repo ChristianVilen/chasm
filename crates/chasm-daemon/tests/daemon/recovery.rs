@@ -856,6 +856,63 @@ fn delayed_shim_keeps_its_session_closed_until_attached() {
     });
 }
 
+/// A shim that answers in a protocol chasmd doesn't speak is left running
+/// with its child, and its run blocked.
+#[test]
+fn a_shim_of_another_protocol_is_left_blocked() {
+    let env = Env::new();
+    let run = env.run("r1");
+    let (dir, _fake) = env.intent("s1", &run, "### hang\n");
+    let _lock = session_dir::SessionLock::try_acquire(&dir)
+        .unwrap()
+        .unwrap();
+    let mut sleeper = sleeper(&[]);
+    let pid = sleeper.id() as i32;
+    let child = ChildInfo {
+        pid,
+        pgid: pid,
+        boot_uuid: procs::boot_session_uuid().unwrap(),
+        start_us: sample::proc(pid).unwrap().start_us,
+        run_id: run.clone(),
+        run_token: String::new(),
+    };
+    session_dir::write_json_atomic(&dir, CHILD, &child).unwrap();
+    env.paths.ensure_shim_socket_dir().unwrap();
+    let listener =
+        std::os::unix::net::UnixListener::bind(env.paths.shim_socket_path("s1", &run).unwrap())
+            .unwrap();
+    let shim = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(conn.try_clone().unwrap());
+        let _hello: Request = read_msg(&mut reader).unwrap().unwrap();
+        let ack = Event::HelloAck {
+            protocol: chasm_shim_protocol::PROTOCOL + 1,
+            kind: chasm_shim_protocol::ShimKind::Agent,
+            build_id: "newer".into(),
+            child_pid: pid,
+            pgid: pid,
+            out_start: 0,
+            out_end: 0,
+            session_id: Some("s1".into()),
+            run_id: Some(run.clone()),
+            features: Features::EMPTY,
+        };
+        write_msg(&mut conn, &ack).unwrap();
+        (conn, reader, run)
+    });
+
+    let daemon = env.daemon_unrecovered();
+    daemon.recover();
+    let (_conn, _reader, run) = shim.join().unwrap();
+    wait_until("the run to be blocked by the protocol", || {
+        let status = run_state(&daemon.status(), &run);
+        status.state == RunState::Blocked && status.detail.contains("protocol")
+    });
+    assert!(sleeper.try_wait().unwrap().is_none(), "the child runs on");
+    sleeper.kill().unwrap();
+    let _ = sleeper.wait();
+}
+
 /// Restores a directory's mode when dropped.
 struct Mode(PathBuf, u32);
 

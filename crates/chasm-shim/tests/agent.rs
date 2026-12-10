@@ -620,6 +620,21 @@ fn higher_epoch_fences_and_others_are_refused_with_a_reason() {
         features: Features::EMPTY,
     };
     assert_eq!(reason(s.refused(other_run)), Refusal::WrongSession);
+    // A protocol the shim doesn't speak, older or newer.
+    for protocol in [0, PROTOCOL + 1] {
+        let other_protocol = Request::Hello {
+            protocol,
+            channel: s.channel.clone(),
+            epoch,
+            role,
+            frames: false,
+            session_id: Some(SESSION_ID.into()),
+            run_id: None,
+            features: Features::EMPTY,
+        };
+        let refused = reason(s.refused(other_protocol));
+        assert_eq!(refused, Refusal::UnsupportedProtocol, "protocol {protocol}");
+    }
 
     // Viewers can't write; the connection stays open.
     let (mut v, _) = s.connect(Role::Viewer, 0);

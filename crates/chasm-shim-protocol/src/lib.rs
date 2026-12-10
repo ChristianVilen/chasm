@@ -56,3 +56,11 @@ pub const MAX_CELLS: usize = 100_000;
 
 /// Version of this protocol, exchanged in `Hello` and `HelloAck`.
 pub const PROTOCOL: u16 = 1;
+
+/// Whether this build can talk to a peer whose `Hello` or `HelloAck` says
+/// `protocol`. A shim refuses a `Hello` it can't, with
+/// [`Refusal::UnsupportedProtocol`], and a client drops a shim it can't
+/// talk to. A build that speaks more than one version says so here.
+pub fn speaks(protocol: u16) -> bool {
+    protocol == PROTOCOL
+}

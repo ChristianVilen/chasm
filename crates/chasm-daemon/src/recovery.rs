@@ -411,6 +411,11 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
     write_msg(&mut writer, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
     let (kind, build_id, child_pid, ack_run, out_end, features) =
         match read_msg::<Event>(&mut reader) {
+            Ok(Some(Event::HelloAck { protocol, .. })) if !chasm_shim_protocol::speaks(protocol) => {
+                return Err(Fatal(format!(
+                    "shim speaks protocol {protocol}, chasmd {PROTOCOL}"
+                )));
+            }
             Ok(Some(Event::HelloAck {
                 kind,
                 build_id,

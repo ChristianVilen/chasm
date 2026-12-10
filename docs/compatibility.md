@@ -71,6 +71,10 @@ build as `build_id=`.
   a new message or field only when the connection negotiated its `Features`
   bit, so every pairing of builds works, whichever side is newer.
 - A shim refuses a `Hello` from another channel or for another run.
+- A shim refuses a `Hello` of a protocol it doesn't speak with
+  `UnsupportedProtocol`, and chasmd and the app don't attach to a shim whose
+  `HelloAck` names one they don't speak; chasmd shows its run as blocked.
+  `chasm_shim_protocol::speaks` says which versions a build speaks.
 - A shim protocol 2 must ship with a chasmd and app that still speak 1 to the
   shims already running. A shim that can't be attached keeps its child
   running, and chasmd shows the run as blocked; it is never killed to make

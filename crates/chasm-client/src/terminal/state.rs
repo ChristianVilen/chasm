@@ -77,8 +77,10 @@ pub(super) fn check_ack(target: &Target, first: Event) -> Handshake {
             features,
             ..
         } => {
-            if protocol < 1 {
-                return failed(format!("shim speaks protocol {protocol}"));
+            if !chasm_shim_protocol::speaks(protocol) {
+                return failed(format!(
+                    "shim speaks protocol {protocol}, this build {PROTOCOL}"
+                ));
             }
             if kind != ShimKind::Pty {
                 return failed(format!("shim runs {kind:?}, not a PTY"));
@@ -870,6 +872,14 @@ mod tests {
             *run_id = None;
         }
         assert!(matches!(check_ack(&t, no_ids), Handshake::Failed(_)));
+        let mut newer = ack(ShimKind::Pty, "S", "1", 5);
+        if let Event::HelloAck { protocol, .. } = &mut newer {
+            *protocol = PROTOCOL + 1;
+        }
+        assert!(matches!(
+            check_ack(&t, newer),
+            Handshake::Failed(Failure::Mismatch(_))
+        ));
         let refused = Event::Refused {
             reason: Refusal::WrongChannel,
             req_id: None,

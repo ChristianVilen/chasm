@@ -513,7 +513,7 @@ fn check_hello(
     else {
         return Err(refused(Refusal::BadRequest, None, "expected Hello"));
     };
-    if protocol < 1 {
+    if !chasm_shim_protocol::speaks(protocol) {
         return Err(refused(
             Refusal::UnsupportedProtocol,
             None,
