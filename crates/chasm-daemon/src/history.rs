@@ -855,6 +855,10 @@ impl SearchWorker {
     fn hit(&mut self, hit: index::Hit) -> HistoryHit {
         let cwd = Some(hit.cwd.clone()).filter(|c| !c.is_empty());
         let session = self.chasm_session(hit.harness, &hit.native_id);
+        let settled = match session {
+            Some(_) => None,
+            None => self.settled_session(hit.harness, &hit.native_id),
+        };
         let resume = self
             .adapters
             .iter()
@@ -891,6 +895,7 @@ impl SearchWorker {
                 matches: ranges(s.matches),
             }),
             session,
+            settled,
             path: hit.path.to_string_lossy().into_owned(),
             profile: hit.profile,
             resume,
@@ -899,9 +904,8 @@ impl SearchWorker {
     }
 
     /// The chasm session, not settled, that runs `harness`'s session
-    /// `native_id` ([`crate::command::owner_of_provider_session`]). A
-    /// settled one can't be shown, so the hit resumes as the harness's
-    /// adapter says.
+    /// `native_id` ([`crate::command::owner_of_provider_session`]); a
+    /// settled one is [`Self::settled_session`].
     fn chasm_session(&mut self, harness: Harness, native_id: &str) -> Option<chasm_model::SessionId> {
         if self.chasm.is_none() {
             self.chasm = open_chasm(&self.db);
@@ -915,6 +919,22 @@ impl SearchWorker {
                 None
             }
         }
+    }
+
+    /// The settled chasm session that ran `harness`'s session `native_id`,
+    /// if one did and none runs it unsettled.
+    fn settled_session(
+        &mut self,
+        harness: Harness,
+        native_id: &str,
+    ) -> Option<chasm_model::SessionId> {
+        let db = self.chasm.as_ref()?;
+        crate::command::settled_owner_of_provider_session(db, harness, native_id).unwrap_or_else(
+            |e| {
+                eprintln!("chasmd: cannot look up settled {harness:?} session {native_id}: {e}");
+                None
+            },
+        )
     }
 }
 

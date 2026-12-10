@@ -16,6 +16,7 @@ use gpui::{
 
 use super::{PendingSheet, Shell};
 use crate::actions::Actions;
+use crate::actions::focus::FocusOp;
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
 use crate::chooser::{self, Chooser, ChooserEvent, Opens, Target};
 use crate::history::{HistoryBrowser, HistoryEvent};
@@ -984,6 +985,7 @@ impl Shell {
         match search::continuation(&self.all, hit, fallback) {
             Err(why) => self.hint(why, cx),
             Ok(Continue::Show(session)) => self.show(Selection::Agent(session), cx),
+            Ok(Continue::Restore(session)) => self.focus_act(session, FocusOp::Restore, cx),
             Ok(Continue::Claude { native_id, cwd }) => {
                 if self.new_agent.is_some() {
                     return;
@@ -998,6 +1000,12 @@ impl Shell {
                 };
                 self.notice = None;
                 self.start_agent(action, cx);
+                self.toast(
+                    "Continuing the session: the agent has its conversation, but earlier \
+                     messages aren't shown here.",
+                    None,
+                    cx,
+                );
                 cx.notify();
             }
             Ok(Continue::Command { worktree: None, .. }) => {

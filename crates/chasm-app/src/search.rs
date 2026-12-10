@@ -36,6 +36,9 @@ const REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 pub enum Continue {
     /// Chasm runs it: show that session.
     Show(chasm_model::SessionId),
+    /// A settled chasm session ran it: restore that session, which shows
+    /// its conversation, then show it.
+    Restore(chasm_model::SessionId),
     /// A new chasm session resuming Claude session `native_id` in `cwd`.
     Claude { native_id: String, cwd: String },
     /// A new tab of `worktree` running `command` in `cwd`, which is in it
@@ -84,6 +87,9 @@ pub fn continuation(
 ) -> Result<Continue, &'static str> {
     if let Some(session) = hit.session {
         return Ok(Continue::Show(session));
+    }
+    if let Some(session) = hit.settled {
+        return Ok(Continue::Restore(session));
     }
     let holder = hit.cwd.as_deref().and_then(|c| worktree_holding(model, c));
     match &hit.resume {
@@ -816,6 +822,7 @@ mod tests {
             path: String::new(),
             resume,
             no_fork: None,
+            settled: None,
         }
     }
 
@@ -850,6 +857,23 @@ mod tests {
         let mut shown = hit(Some("/code/acme"), command());
         let session: chasm_model::SessionId = "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap();
         shown.session = Some(session);
+        assert_eq!(continuation(&m, &shown, None), Ok(Continue::Show(session)));
+        // A settled session of Chasm's restores, whatever else the hit says.
+        for resume in [
+            command(),
+            HistoryResume::Claude {
+                native_id: "c".into(),
+            },
+        ] {
+            let mut settled = hit(None, resume);
+            settled.settled = Some(session);
+            assert_eq!(
+                continuation(&m, &settled, None),
+                Ok(Continue::Restore(session))
+            );
+        }
+        // One shown wins over a settled one.
+        shown.settled = Some(session);
         assert_eq!(continuation(&m, &shown, None), Ok(Continue::Show(session)));
 
         assert_eq!(

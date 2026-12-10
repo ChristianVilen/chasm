@@ -384,6 +384,7 @@ mod tests {
                 native_id: id.into(),
             },
             no_fork: None,
+            settled: None,
         }
     }
 

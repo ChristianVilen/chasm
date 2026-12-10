@@ -1055,6 +1055,11 @@ pub struct HistoryHit {
     /// showing that session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    /// The settled chasm session that ran it, when no unsettled one does:
+    /// continuing it means restoring that session, which shows the
+    /// conversation as it was, not starting another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<SessionId>,
     /// The transcript it was indexed from.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,

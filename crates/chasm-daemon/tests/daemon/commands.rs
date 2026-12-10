@@ -737,6 +737,21 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         let state = live.live_state(&session_id);
         state.turn == TurnState::Idle {} && state.last_turn.is_some()
     });
+    // Once settled, no session shows it, but search names the settled one
+    // to restore; restored, it is found as the session again.
+    assert_eq!(app.act(Action::Settle { session }), done(None));
+    wait_until("the settled session to be found as settled", || {
+        let hits = search_history(&mut app, "zebra", 1);
+        hits[0].session.is_none() && hits[0].settled == Some(session)
+    });
+    // Its run is stopped first.
+    wait_until("the settled run to stop", || {
+        app.act(Action::Restore { session }) == done(None)
+    });
+    wait_until("the restored session to be found again", || {
+        let hits = search_history(&mut app, "zebra", 1);
+        hits[0].session == Some(session) && hits[0].settled.is_none()
+    });
     // An ID that isn't one passes to claude as nothing.
     let refused = app.act(Action::NewSession {
         parent: None,

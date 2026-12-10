@@ -2196,6 +2196,7 @@ mod tests {
                 native_id: format!("s{n}"),
             },
             no_fork: None,
+            settled: None,
         }
     }
 

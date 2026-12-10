@@ -1262,6 +1262,35 @@ pub(crate) fn owner_of_provider_session(
     Ok(id.and_then(|id| id.parse().ok()))
 }
 
+/// The settled chasm session that last ran `harness`'s session `native`,
+/// when [`owner_of_provider_session`] finds none: restoring it brings the
+/// conversation back, transcript and all. Not one a rewind of it went back
+/// from.
+pub(crate) fn settled_owner_of_provider_session(
+    db: &Connection,
+    harness: Harness,
+    native: &str,
+) -> rusqlite::Result<Option<SessionId>> {
+    let id: Option<String> = db
+        .prepare_cached(
+            "SELECT p.session_id FROM provider_sessions p \
+             JOIN sessions s ON s.session_id = p.session_id \
+             WHERE p.provider_session_id = ?1 AND coalesce(s.harness, ?3) = ?2 \
+               AND s.side_chat_of IS NULL \
+               AND EXISTS (SELECT 1 FROM dispositions d \
+                 WHERE d.session_id = p.session_id AND d.kind = 'settled') \
+               AND NOT EXISTS (SELECT 1 FROM session_rewinds r \
+                 WHERE r.session_id = p.session_id AND r.provider = p.provider_session_id) \
+             ORDER BY s.created_at DESC LIMIT 1",
+        )?
+        .query_row(
+            params![native, harness.as_str(), Harness::Claude.as_str()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(id.and_then(|id| id.parse().ok()))
+}
+
 /// The chasm session, settled or not, that last ran `harness`'s session
 /// `native`: a fork of it takes that session's choices.
 fn fork_owner(
