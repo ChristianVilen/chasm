@@ -397,8 +397,9 @@ impl HarnessDriver for Codex {
     /// when the card offered it, `decline`, which lets the turn go on
     /// without the call, or `cancel`, which ends the turn. A question's
     /// answers go by Codex's question IDs, the labels picked then any
-    /// text. Codex's other requests are refused as methods chasm doesn't
-    /// serve.
+    /// text; declining one answers none of its questions, which Codex
+    /// takes as the user skipping them. Codex's other requests are refused
+    /// as methods chasm doesn't serve.
     fn reply(&self, provider: &str, req: &Request, reply: Reply<'_>) -> Option<Vec<u8>> {
         let id = wire::request_id(provider)?;
         let msg = match (req, reply) {
@@ -429,6 +430,9 @@ impl HarnessDriver for Codex {
                     by_id.insert(id, json!({"answers": picked}));
                 }
                 json!({"id": id, "result": {"answers": by_id}})
+            }
+            (Request::Question { .. }, Reply::Deny { .. } | Reply::Refuse) => {
+                json!({"id": id, "result": {"answers": {}}})
             }
             (_, Reply::Refuse) => {
                 let method = match req {
@@ -1181,6 +1185,14 @@ mod tests {
             msg["result"]["answers"],
             json!({"colour": {"answers": ["Teal"]}, "why": {"answers": ["calm"]}})
         );
+        // Denied, or refused for an interrupt, it answers none of them.
+        for reply in [Reply::Deny { message: None }, Reply::Refuse] {
+            let line = Codex.reply("8", &req, reply).unwrap();
+            assert_eq!(
+                parse(&line).remove(0),
+                json!({"id": 8, "result": {"answers": {}}})
+            );
+        }
     }
 
     #[test]

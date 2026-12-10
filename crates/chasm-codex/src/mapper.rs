@@ -330,10 +330,19 @@ impl CodexMapper {
         }
     }
 
-    /// chasm's answer to Codex's request `id`.
+    /// chasm's answer to Codex's request `id`. An approval's `cancel` and
+    /// a question answered with no answers at all are chasm declining it,
+    /// for the user or for an interrupt.
     fn answered(&mut self, id: &str, msg: &Value, out: &mut Vec<CanonicalEvent>) {
+        let declined = msg["result"]["answers"]
+            .as_object()
+            .is_some_and(|a| a.is_empty());
         let how = match msg["result"]["decision"].as_str() {
             _ if msg.get("error").is_some() => Resolution::Refused {},
+            None if declined => Resolution::Denied {
+                action: None,
+                message: None,
+            },
             Some(decision @ ("accept" | ACCEPT_FOR_SESSION)) => Resolution::Approved {
                 action: None,
                 always: decision == ACCEPT_FOR_SESSION,
@@ -1603,6 +1612,44 @@ mod tests {
             })
             .collect();
         assert_eq!(always, [false, true]);
+    }
+
+    #[test]
+    fn a_question_answered_with_nothing_is_denied() {
+        let ask = |id: i64| {
+            (
+                false,
+                json!({"id": id, "method": "item/tool/requestUserInput", "params": {"itemId": "x",
+                    "questions": [{"id": "q", "header": "Q", "question": "Which?", "options": null}]}}),
+            )
+        };
+        let events = feed(&[
+            turn_start("a"),
+            ask(0),
+            (true, json!({"id": 0, "result": {"answers": {}}})),
+            ask(1),
+            (
+                true,
+                json!({"id": 1, "result": {"answers": {"q": {"answers": ["teal"]}}}}),
+            ),
+        ]);
+        let how: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::RequestResolved { how, .. } => Some(how.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            how,
+            [
+                Resolution::Denied {
+                    action: None,
+                    message: None
+                },
+                Resolution::Answered { action: None },
+            ]
+        );
     }
 
     #[test]

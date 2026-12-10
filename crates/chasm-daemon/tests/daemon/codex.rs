@@ -460,6 +460,28 @@ fn a_question_codex_asks_is_answered() {
     );
 }
 
+/// Denying Codex's question answers none of its questions.
+#[test]
+fn a_question_codex_asks_can_be_denied() {
+    let live = Live::codex(&scripts("question"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Ask me which colour.");
+    let open = wait_request(&live, &session_id);
+    assert!(matches!(open.req, Request::Question { .. }), "{open:?}");
+    done(app.act(Action::Deny {
+        session,
+        request: open.id.clone(),
+        message: None,
+    }));
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let writes = written(&live, &session_id, "1");
+    let answer = writes.iter().find(|w| w["id"] == 7).expect("an answer");
+    assert_eq!(answer["result"], serde_json::json!({"answers": {}}));
+    assert!(live.live_state(&session_id).open_requests.is_empty());
+}
+
 #[test]
 fn a_request_chasm_does_not_serve_is_refused() {
     let live = Live::codex(&scripts("unsupported"));
