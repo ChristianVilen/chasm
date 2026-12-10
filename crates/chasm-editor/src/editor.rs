@@ -1029,14 +1029,23 @@ impl Editor {
 
     /// Closes the context menu, or else drops the extra selections.
     fn dismiss_menu(&mut self, _: &DismissMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dismiss(window, cx) {
+            cx.propagate();
+        }
+    }
+
+    /// What Escape does in the editor: closes its context menu, else drops
+    /// the extra selections. Whether there was either.
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.context_menu.is_some() {
             self.close_context_menu(cx);
         } else if !self.extra_selections.is_empty() {
             self.extra_selections.clear();
             self.after_change(Some(window), false, cx);
         } else {
-            cx.propagate();
+            return false;
         }
+        true
     }
 
     fn render_context_menu(

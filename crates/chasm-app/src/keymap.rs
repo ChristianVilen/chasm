@@ -294,6 +294,15 @@ impl Keymap {
         Some(format!("{} {}", display_key(prefix), display_key(key)))
     }
 
+    /// How the composer shows the key of its command `name` (one of
+    /// `keys.composer`'s): the first key bound to it, Return as `↵` and
+    /// Escape as `esc` as the composer's keycaps spell them. `None` when no
+    /// key runs it.
+    pub fn composer_shortcut(&self, name: &str) -> Option<String> {
+        let (key, _) = (self.composer.iter()).find(|(_, c)| *c == Some(name))?;
+        Some(display_key(key).replace('↩', "↵").replace("Esc", "esc"))
+    }
+
     /// Like `shortcut`, but the prefix and its key come first when there is
     /// a prefix, as in the hints that teach the prefix.
     pub fn prefix_shortcut(&self, cmd: Cmd) -> Option<String> {
@@ -564,6 +573,15 @@ impl Global for Current {}
 /// if no key runs it.
 pub fn shortcut(cmd: Cmd, cx: &App) -> Option<String> {
     cx.try_global::<Current>()?.0.shortcut(cmd)
+}
+
+/// `Keymap::composer_shortcut` of the keymap in force, or of the built-in
+/// one before a keymap is.
+pub fn composer_shortcut(name: &str, cx: &App) -> Option<String> {
+    match cx.try_global::<Current>() {
+        Some(current) => current.0.composer_shortcut(name),
+        None => Keymap::default().composer_shortcut(name),
+    }
 }
 
 /// `Keymap::prefix_shortcut` of the keymap in force.
@@ -879,6 +897,25 @@ mod tests {
         assert!(!has("enter", Some("send")));
         assert!(has("cmd-enter", Some("send")) && has("alt-cmd-enter", Some("steer")));
         assert!(has("escape", Some("stop")));
+    }
+
+    #[test]
+    fn composer_hints_show_the_keys_in_force() {
+        let keymap = Keymap::default();
+        assert_eq!(keymap.composer_shortcut("send").as_deref(), Some("↵"));
+        assert_eq!(keymap.composer_shortcut("steer").as_deref(), Some("⌘↵"));
+        assert_eq!(keymap.composer_shortcut("stop").as_deref(), Some("esc"));
+        assert_eq!(
+            keymap.composer_shortcut("stash-draft").as_deref(),
+            Some("⌘S")
+        );
+        let keymap = configured(
+            "keys:\n  composer:\n    enter: none\n    cmd-enter: send\n    alt-cmd-enter: steer\n    escape: none\n",
+        );
+        assert_eq!(keymap.composer_shortcut("send").as_deref(), Some("⌘↵"));
+        assert_eq!(keymap.composer_shortcut("steer").as_deref(), Some("⌥⌘↵"));
+        // Unbound, it shows no key.
+        assert_eq!(keymap.composer_shortcut("stop"), None);
     }
 
     #[test]

@@ -420,10 +420,11 @@ impl Actions {
     /// Returns whether it went.
     pub fn stash(&mut self, session: SessionId, cx: &mut Context<Self>) -> bool {
         if self.draft(session).is_none_or(DraftMachine::is_blank) {
-            self.notices.insert(
-                session,
-                "Nothing to stash: ⌘S sets aside what you are typing.".into(),
-            );
+            let notice = match crate::keymap::composer_shortcut("stash-draft", cx) {
+                Some(key) => format!("Nothing to stash: {key} sets aside what you are typing."),
+                None => "Nothing to stash.".to_owned(),
+            };
+            self.notices.insert(session, notice);
             cx.notify();
             return false;
         }

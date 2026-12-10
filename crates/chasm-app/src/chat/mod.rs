@@ -3259,6 +3259,52 @@ pub(crate) mod tests {
         assert_eq!(menu(&chat, cx), ["[/commit]"]);
     }
 
+    fn running_live() -> chasm_protocol::LiveSnapshot {
+        let mut l = live(1, "");
+        l.state.turn = chasm_model::TurnState::Running {
+            turn: chasm_model::TurnId {
+                run: chasm_model::RunSeq(1),
+                n: 1,
+            },
+            cause: chasm_model::TurnCause::Prompt {
+                action: None,
+                message: None,
+            },
+            since_ms: 0,
+            work: chasm_model::WorkClock::start(0),
+        };
+        l
+    }
+
+    fn interrupting(cx: &mut VisualTestContext) -> bool {
+        cx.update(|_, cx| {
+            Actions::global(cx)
+                .read(cx)
+                .is_busy(&crate::actions::Busy::Interrupt(session(1)))
+        })
+    }
+
+    #[gpui::test]
+    fn esc_stops_a_running_turn_and_keeps_the_draft(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, running_live());
+        cx.simulate_input("half a correction");
+        cx.simulate_keystrokes("escape");
+        assert!(interrupting(cx));
+        assert_eq!(text(&chat, cx), "half a correction");
+    }
+
+    #[gpui::test]
+    fn esc_closes_the_completion_menu_before_stopping(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, running_live());
+        cx.simulate_input("/");
+        assert!(chat.read_with(cx, |c, _| c.completing.showing()));
+        cx.simulate_keystrokes("escape");
+        assert!(!chat.read_with(cx, |c, _| c.completing.showing()));
+        assert!(!interrupting(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(interrupting(cx));
+    }
+
     #[gpui::test]
     fn enter_waits_for_what_is_being_attached(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, ""));

@@ -17,7 +17,7 @@ use crate::style::Typed as _;
 const MAX_ROWS: f32 = 10.;
 
 impl ChatView {
-    /// Stashes the composer's draft, ⌘S.
+    /// Stashes the composer's draft, by the `stash-draft` key.
     pub(super) fn stash(&mut self, cx: &mut Context<Self>) {
         if self.mode != Mode::Active {
             return;
@@ -74,7 +74,11 @@ impl ChatView {
             .cursor_pointer()
             .hover(|s| s.text_color(style::text()))
             .tooltip_beside(|_, cx| {
-                crate::tabs::tip("Stashed drafts. ⌘S stashes what you are typing.", cx)
+                let tip = match crate::keymap::composer_shortcut("stash-draft", cx) {
+                    Some(key) => format!("Stashed drafts. {key} stashes what you are typing."),
+                    None => "Stashed drafts.".to_owned(),
+                };
+                crate::tabs::tip(tip, cx)
             })
             .child("Stash")
             .child(

@@ -48,6 +48,7 @@ use super::{attachments, meta};
 use crate::actions::{Actions, Busy};
 use crate::files::FileIndex;
 use crate::icons::{Icon, icon};
+use crate::keymap;
 use crate::style;
 use crate::style::Typed as _;
 
@@ -808,21 +809,32 @@ impl ChatView {
             .children(rows);
         let list = if menu.entries.is_empty() {
             let query = menu.trigger.as_ref().map_or("", |t| t.query.as_str());
+            // What the composer's send key does with the command as typed.
+            let send = keymap::composer_shortcut("send", cx);
             let (title, hint) = match kind {
                 // A list on its way can't rule out what was typed.
                 Kind::Command if self.live_ref(cx).is_some_and(|l| l.commands_pending()) => (
                     div()
                         .debug_selector(|| "commands-loading".to_owned())
                         .child(format!("Loading {harness} commands…")),
-                    format!("↵ sends /{query} to {harness} as typed"),
+                    match &send {
+                        Some(key) => format!("{key} sends /{query} to {harness} as typed"),
+                        None => format!("/{query} is sent to {harness} as typed"),
+                    },
                 ),
                 Kind::Command if self.live_ref(cx).is_some_and(|l| !l.commands().is_empty()) => (
                     empty_title("No command matches ", &format!("/{query}"), ""),
-                    format!("↵ sends it to {harness} as typed"),
+                    match &send {
+                        Some(key) => format!("{key} sends it to {harness} as typed"),
+                        None => format!("It is sent to {harness} as typed"),
+                    },
                 ),
                 Kind::Command => (
                     empty_title(&format!("{harness} has no commands Chasm can list"), "", ""),
-                    "Type one in full; ↵ sends it as typed".to_owned(),
+                    match &send {
+                        Some(key) => format!("Type one in full; {key} sends it as typed"),
+                        None => "Type one in full; it is sent as typed".to_owned(),
+                    },
                 ),
                 Kind::File => {
                     let name = self
@@ -1452,7 +1464,7 @@ impl ChatView {
             send_button(
                 "answer",
                 "Answer",
-                Some("↵"),
+                Some("↵".into()),
                 Some(style::ask()),
                 Press::when(enabled),
             )
@@ -1466,7 +1478,9 @@ impl ChatView {
                 send_button("stop", "Stopping…", None, None, Press::Dimmed).into_any_element()
             } else {
                 // Esc goes to the question's keys while one is asked.
-                let key = (!self.asking(cx)).then_some("esc");
+                let key = (!self.asking(cx))
+                    .then(|| keymap::composer_shortcut("stop", cx))
+                    .flatten();
                 send_button("stop", "Stop", key, None, Press::when(enabled))
                     .child(stop_square())
                     .when(enabled, |b| {
@@ -1497,9 +1511,18 @@ impl ChatView {
             } else {
                 Press::Dimmed
             };
-            send_button("send", label, Some("↵"), enabled.then(style::accent), press)
+            let key = keymap::composer_shortcut("send", cx);
+            // The stop key still stops the turn with a draft.
+            let stop = (turn.running.is_some() && !self.asking(cx))
+                .then(|| keymap::composer_shortcut("stop", cx))
+                .flatten();
+            send_button("send", label, key, enabled.then(style::accent), press)
                 .when(enabled, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| this.send(SendMode::Queue, cx)))
+                })
+                .when_some(stop, |b, stop| {
+                    let tip = SharedString::from(format!("Stop the turn with {stop}."));
+                    b.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                 })
                 .into_any_element()
         };
@@ -1518,14 +1541,18 @@ impl ChatView {
             None
         } else if held {
             Some(hint_text("Sends when the worktree is ready", style::wait()))
-        } else if turn.running.is_some() && !empty && self.steers() {
+        } else if turn.running.is_some()
+            && !empty
+            && self.steers()
+            && let Some(key) = keymap::composer_shortcut("steer", cx)
+        {
             Some(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(style::space::S5)
-                    .child(kbd("⌘↵", Cap::Outline))
+                    .child(kbd(key, Cap::Outline))
                     .child("steer")
                     .into_any_element(),
             )
@@ -1557,10 +1584,12 @@ impl ChatView {
                             "Write the first prompt while the worktree is set up"
                         })
                     }
-                    (Some(_), None) if self.steers() => {
-                        "Queue a follow-up, or steer with ⌘↵".into()
-                    }
-                    (Some(_), None) => "Queue a follow-up".into(),
+                    (Some(_), None) => match keymap::composer_shortcut("steer", cx) {
+                        Some(key) if self.steers() => {
+                            format!("Queue a follow-up, or steer with {key}").into()
+                        }
+                        _ => "Queue a follow-up".into(),
+                    },
                     (None, None) => {
                         format!("Message {}", crate::harness::short_name(harness)).into()
                     }
@@ -1659,6 +1688,9 @@ impl ChatView {
                 }
             }))
             .on_action(cx.listener(|this, _: &MenuClose, _, cx| {
+                if this.close_stash(cx) {
+                    return;
+                }
                 if let Some(t) = &this.completing.trigger {
                     this.completing.dismissed = Some((t.kind, t.range.start));
                 }
@@ -1709,11 +1741,14 @@ impl ChatView {
                     window.focus(&transcript, cx);
                     return;
                 }
-                let running = Turn::of(this.live_ref(cx)).running.is_some();
-                if running && this.blank_follow_up(cx) {
+                // The editor's own Escape first, then the turn's; the draft
+                // stays as it is.
+                if this.editor.update(cx, |e, cx| e.dismiss(window, cx)) {
+                    return;
+                }
+                if Turn::of(this.live_ref(cx)).running.is_some() {
                     this.interrupt(cx);
                 } else {
-                    // The editor's own Escape.
                     cx.propagate();
                 }
             }))
@@ -1764,9 +1799,11 @@ impl ChatView {
             )
         });
         let action = if running {
-            send_button("stop", "Stop", Some("esc"), None, Press::Idle).child(stop_square())
+            let key = keymap::composer_shortcut("stop", cx);
+            send_button("stop", "Stop", key, None, Press::Idle).child(stop_square())
         } else {
-            send_button("send", "Send", Some("↵"), None, Press::Idle)
+            let key = keymap::composer_shortcut("send", cx);
+            send_button("send", "Send", key, None, Press::Idle)
         };
         let body = div()
             .h(style::r(
@@ -2217,7 +2254,7 @@ impl Press {
 fn send_button(
     id: &'static str,
     label: &'static str,
-    key: Option<&'static str>,
+    key: Option<String>,
     fill: Option<gpui::Rgba>,
     press: Press,
 ) -> gpui::Stateful<Div> {

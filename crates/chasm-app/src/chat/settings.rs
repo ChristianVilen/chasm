@@ -718,23 +718,20 @@ impl ChatView {
             choose,
         } = pill;
         let (id, menu_id, heading, setting_tip) = match setting {
-            Setting::Mode if self.steps_modes() => (
-                "agent-mode",
-                "agent-mode-menu",
-                "Mode",
-                "How the agent works (⇧⇥)",
-            ),
             Setting::Mode => (
                 "agent-mode",
                 "agent-mode-menu",
                 "Mode",
-                "How the agent works",
+                match crate::keymap::composer_shortcut("cycle-agent", cx) {
+                    Some(key) if self.steps_modes() => format!("How the agent works ({key})"),
+                    _ => "How the agent works".to_owned(),
+                },
             ),
             Setting::Effort => (
                 "agent-effort",
                 "agent-effort-menu",
                 "Reasoning effort",
-                "How hard the agent thinks from its next turn",
+                "How hard the agent thinks from its next turn".to_owned(),
             ),
         };
         let pill = div()
@@ -761,7 +758,7 @@ impl ChatView {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
                     .tooltip_beside(move |_, cx| {
-                        let tip = own_tip.clone().unwrap_or_else(|| setting_tip.to_owned());
+                        let tip = own_tip.clone().unwrap_or_else(|| setting_tip.clone());
                         crate::tabs::tip(gpui::SharedString::from(tip), cx)
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
