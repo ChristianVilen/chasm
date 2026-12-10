@@ -130,15 +130,21 @@ impl ChatView {
     }
 
     /// Opens `menu` under its pill, closing the others, and gives the
-    /// window's focus to the composer so the menu takes the keys from it.
+    /// window's focus to the composer so the menu takes the keys from it;
+    /// closes `menu` if it is open.
     pub fn open_menu(&mut self, menu: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_composer(window, cx);
-        self.model_menu = menu == ComposerMenu::Model;
-        self.setting_menu = match menu {
+        let setting = match menu {
             ComposerMenu::Model => None,
             ComposerMenu::Mode => Some(Setting::Mode),
             ComposerMenu::Effort => Some(Setting::Effort),
         };
+        let open = match menu {
+            ComposerMenu::Model => self.model_menu,
+            _ => self.setting_menu == setting,
+        };
+        self.focus_composer(window, cx);
+        self.model_menu = !open && menu == ComposerMenu::Model;
+        self.setting_menu = setting.filter(|_| !open);
         cx.notify();
     }
 }

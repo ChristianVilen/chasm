@@ -1085,7 +1085,10 @@ impl Shell {
                 .hover(|s| s.bg(style::hover()))
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let target = MenuTarget::Harness(id);
-                    this.sidebar_event(SidebarEvent::OpenMenu(target, event.position()), cx);
+                    this.sidebar_event(
+                        SidebarEvent::OpenMenu(target, chasm_ui::menu::press_position(event)),
+                        cx,
+                    );
                 }))
                 .child(crate::icons::beside_text(
                     crate::harness::mark(a.harness, style::icon::I14, style::muted(), 1.),
@@ -1182,7 +1185,7 @@ impl Shell {
                             .hover(|s| s.bg(style::hover()))
                             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                                 let target = MenuTarget::Worktree(worktree.clone());
-                                let at = event.position();
+                                let at = chasm_ui::menu::press_position(event);
                                 this.sidebar_event(SidebarEvent::OpenMenu(target, at), cx);
                             }))
                     })

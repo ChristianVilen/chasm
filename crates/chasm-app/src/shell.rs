@@ -1535,6 +1535,10 @@ impl Shell {
             | SidebarEvent::ToggleProfileSwitcher => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             SidebarEvent::OpenMenu(target, at) => {
+                // The press that opens it closed it.
+                if chasm_ui::menu::closed_by(&target, at, cx) {
+                    return;
+                }
                 self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
                 self.menus_opened += 1;
                 self.menu = Some(OpenMenu {

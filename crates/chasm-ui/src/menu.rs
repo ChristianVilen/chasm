@@ -1,12 +1,14 @@
 //! AppKit-style pop-up and context menus, drawn in the window.
 
 use crate::tip::Beside as _;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    App, FocusHandle, FontWeight, Hsla, IntoElement, RenderOnce, ScrollHandle, SharedString,
-    Window, anchored, div, ease_out_quint, point, prelude::*, px, svg,
+    App, ClickEvent, FocusHandle, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent,
+    Pixels, Point, RenderOnce, ScrollHandle, SharedString, Window, anchored, div, ease_out_quint,
+    point, prelude::*, px, svg,
 };
 
 use crate::shadow;
@@ -169,6 +171,78 @@ fn popup_geometry(checked_top: f32, room: f32) -> (f32, f32, f32) {
     (height, visible_top, checked_top - visible_top)
 }
 
+/// The left press that last closed a menu from outside it: the key of
+/// the control that opens that menu, and where the press was.
+///
+/// A menu closes when a press lands outside it, and the control that
+/// opens it is outside it too; the click that press begins on that
+/// control would open the menu again. The control asks [`closed_by`]
+/// first, so a click on it closes its open menu.
+#[derive(Default)]
+struct Closed(Option<(u64, Point<Pixels>)>);
+
+impl gpui::Global for Closed {}
+
+fn owner_key(owner: &impl Hash) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    owner.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Notes that `press`, outside the menu the control keyed `owner` opens,
+/// closed it.
+fn note_closed(owner: u64, press: &MouseDownEvent, cx: &mut App) {
+    if press.button == MouseButton::Left {
+        cx.set_global(Closed(Some((owner, press.position))));
+    }
+}
+
+fn take_closed(owner: u64, at: Point<Pixels>, cx: &mut App) -> bool {
+    let closed = cx.default_global::<Closed>();
+    let hit = closed.0 == Some((owner, at));
+    if hit {
+        closed.0 = None;
+    }
+    hit
+}
+
+/// Whether the press at `at` closed the menu `owner` opens, so what it
+/// begins on that control leaves the menu closed.
+pub fn closed_by(owner: &impl Hash, at: Point<Pixels>, cx: &mut App) -> bool {
+    take_closed(owner_key(owner), at, cx)
+}
+
+/// Where the press that began `click` was: where a menu it opens goes,
+/// and what [`closed_by`] compares.
+pub fn press_position(click: &ClickEvent) -> Point<Pixels> {
+    match click {
+        ClickEvent::Mouse(mouse) => mouse.down.position,
+        _ => click.position(),
+    }
+}
+
+/// A control that opens a menu and closes it again.
+pub trait MenuTrigger: StatefulInteractiveElement {
+    /// Calls `listener` on a click, unless the click's press closed the
+    /// menu `owner` opens: the menu it opens is given the same `owner`
+    /// with [`MenuPanel::owner`], so a click on this control while its
+    /// menu is open closes it.
+    fn on_menu_click(
+        self,
+        owner: impl Hash,
+        listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let owner = owner_key(&owner);
+        self.on_click(move |click, window, cx| {
+            if !take_closed(owner, press_position(click), cx) {
+                listener(click, window, cx);
+            }
+        })
+    }
+}
+
+impl<E: StatefulInteractiveElement> MenuTrigger for E {}
+
 type Pick<A> = Rc<dyn Fn(A, &mut Window, &mut App)>;
 type Dismiss = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -182,11 +256,21 @@ pub struct MenuPanel<A: Clone + 'static> {
     /// One line per item, its label in a column at least this wide
     /// (`.mrow.mm`).
     described: Option<f32>,
+    /// The key of the control that opens it.
+    owner: Option<u64>,
 }
 
 impl<A: Clone + 'static> MenuPanel<A> {
     pub fn popup(mut self) -> Self {
         self.popup = true;
+        self
+    }
+
+    /// Names the control that opens the menu, which opens it with
+    /// [`MenuTrigger::on_menu_click`] or asks [`closed_by`]: a press on
+    /// that control closes the menu and leaves it closed.
+    pub fn owner(mut self, owner: impl Hash) -> Self {
+        self.owner = Some(owner_key(&owner));
         self
     }
 
@@ -240,6 +324,7 @@ pub fn menu_panel<A: Clone + 'static>(
         on_dismiss: Rc::new(on_dismiss),
         popup: false,
         described: None,
+        owner: None,
     }
 }
 
@@ -359,7 +444,13 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .track_scroll(&state.read(cx).scroll)
             .on_mouse_down_out({
                 let dismiss = dismiss.clone();
-                move |_, window, cx| dismiss(window, cx)
+                let owner = self.owner;
+                move |press, window, cx| {
+                    if let Some(owner) = owner {
+                        note_closed(owner, press, cx);
+                    }
+                    dismiss(window, cx)
+                }
             })
             .on_action({
                 let navigate = navigate.clone();
@@ -770,6 +861,112 @@ mod tests {
                 |_, _| {},
             )
         }
+    }
+
+    /// Two controls, each opening its own menu below the controls.
+    struct Triggers {
+        open: Option<&'static str>,
+    }
+
+    impl gpui::Render for Triggers {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use super::MenuTrigger as _;
+            use gpui::{div, prelude::*, px};
+            let trigger = |name: &'static str| {
+                div()
+                    .id(name)
+                    .debug_selector(move || name.to_owned())
+                    .size(px(40.))
+                    .on_menu_click(
+                        name,
+                        cx.listener(move |this, _, _, cx| {
+                            this.open = (this.open != Some(name)).then_some(name);
+                            cx.notify();
+                        }),
+                    )
+            };
+            let item = MenuItem {
+                label: "a".into(),
+                checked: false,
+                enabled: true,
+                action: Some(()),
+                detail: None,
+                heading: false,
+                icon: None,
+                icon_color: None,
+                subtitle: None,
+                danger: false,
+            };
+            let this = cx.entity().downgrade();
+            div()
+                .flex()
+                .flex_col()
+                .child(div().flex().child(trigger("a")).child(trigger("b")))
+                .children(self.open.map(|name| {
+                    super::menu_panel(
+                        &crate::theme::Palette::dark(),
+                        &[item],
+                        |_, _, _| {},
+                        move |_, cx| {
+                            this.update(cx, |this, cx| {
+                                this.open = None;
+                                cx.notify();
+                            })
+                            .ok();
+                        },
+                    )
+                    .owner(name)
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn a_menu_s_control_closes_it_and_another_opens_its_own(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (view, cx) = cx.add_window_view(|_, _| Triggers { open: None });
+        let click = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+            let bounds = cx.debug_bounds(name).expect("the control is drawn");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        };
+        let open = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.open);
+        click(cx, "a");
+        assert_eq!(open(cx), Some("a"));
+        click(cx, "a");
+        assert_eq!(open(cx), None);
+        click(cx, "a");
+        assert_eq!(open(cx), Some("a"));
+        click(cx, "b");
+        assert_eq!(open(cx), Some("b"));
+        click(cx, "b");
+        assert_eq!(open(cx), None);
+    }
+
+    #[gpui::test]
+    fn a_press_that_closed_a_menu_is_known_only_where_it_was(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, point, px};
+        let press = |x: f32, button| MouseDownEvent {
+            button,
+            position: point(px(x), px(0.)),
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        cx.update(|cx| {
+            let owner = super::owner_key(&"a");
+            super::note_closed(owner, &press(1., MouseButton::Left), cx);
+            assert!(!super::closed_by(&"b", point(px(1.), px(0.)), cx));
+            assert!(!super::closed_by(&"a", point(px(2.), px(0.)), cx));
+            assert!(super::closed_by(&"a", point(px(1.), px(0.)), cx));
+            // It answers once.
+            assert!(!super::closed_by(&"a", point(px(1.), px(0.)), cx));
+            // A right press reopens a context menu where it lands.
+            super::note_closed(owner, &press(1., MouseButton::Right), cx);
+            assert!(!super::closed_by(&"a", point(px(1.), px(0.)), cx));
+        });
     }
 
     #[gpui::test]

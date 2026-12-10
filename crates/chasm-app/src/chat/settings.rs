@@ -14,7 +14,7 @@
 
 use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
-use chasm_ui::menu::{MenuItem, menu_panel};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
 use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*};
 
@@ -773,13 +773,16 @@ impl ChatView {
                         let tip = own_tip.clone().unwrap_or_else(|| setting_tip.clone());
                         crate::tabs::tip(gpui::SharedString::from(tip), cx)
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.setting_menu = match this.setting_menu {
-                            Some(open) if open == setting => None,
-                            _ => Some(setting),
-                        };
-                        cx.notify();
-                    }))
+                    .on_menu_click(
+                        (cx.entity_id(), menu_id),
+                        cx.listener(move |this, _, _, cx| {
+                            this.setting_menu = match this.setting_menu {
+                                Some(open) if open == setting => None,
+                                _ => Some(setting),
+                            };
+                            cx.notify();
+                        }),
+                    )
             });
         let menu = (enabled && self.setting_menu == Some(setting)).then(|| {
             let items: Vec<_> = std::iter::once(MenuItem {
@@ -798,6 +801,7 @@ impl ChatView {
             .collect();
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
+            let owner = cx.entity_id();
             deferred(
                 anchored()
                     .anchor(gpui::Anchor::BottomLeft)
@@ -824,6 +828,7 @@ impl ChatView {
                                     .ok();
                             },
                         );
+                        let panel = panel.owner((owner, menu_id));
                         match described {
                             Some(width) => panel.described(width),
                             None => panel,

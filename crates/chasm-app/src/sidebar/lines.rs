@@ -340,7 +340,7 @@ pub(super) fn runaway(
         move |event: &ClickEvent, window, cx| {
             cx.stop_propagation();
             on_open(
-                SidebarEvent::OpenMenu(target.clone(), event.position()),
+                SidebarEvent::OpenMenu(target.clone(), chasm_ui::menu::press_position(event)),
                 window,
                 cx,
             )
@@ -519,7 +519,10 @@ pub(super) fn ports_badge(
                 cx.open_url(&first.url());
             } else {
                 on_click(
-                    SidebarEvent::OpenMenu(click_target.clone(), event.position()),
+                    SidebarEvent::OpenMenu(
+                        click_target.clone(),
+                        chasm_ui::menu::press_position(event),
+                    ),
                     window,
                     cx,
                 )
@@ -571,7 +574,7 @@ pub(super) fn stray_line(stray: &crate::resources::StrayLine, cx: &Ctx) -> State
     line_frame(SharedString::from(id), false)
         .on_click(move |event: &ClickEvent, window, cx| {
             on_click(
-                SidebarEvent::OpenMenu(click_target.clone(), event.position()),
+                SidebarEvent::OpenMenu(click_target.clone(), chasm_ui::menu::press_position(event)),
                 window,
                 cx,
             )

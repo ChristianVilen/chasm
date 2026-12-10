@@ -30,7 +30,7 @@ use chasm_protocol::{
     HistoryMessage, HistoryResume, WorktreeRef,
 };
 use chasm_ui::bounce::{Bounce, ListBounce};
-use chasm_ui::menu::{MenuItem, menu_panel};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
 use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, Entity, EventEmitter, FocusHandle,
@@ -93,7 +93,7 @@ enum Line {
 }
 
 /// Which filter's menu is open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Menu {
     Harness,
     When,
@@ -1297,6 +1297,7 @@ impl HistoryBrowser {
         };
         let this = cx.entity().downgrade();
         let dismiss = this.clone();
+        let owner = cx.entity_id();
         let menu = open.then(|| {
             deferred(
                 anchored()
@@ -1308,22 +1309,27 @@ impl HistoryBrowser {
                         style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
                     ))
                     .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
-                    .child(div().child(menu_panel(
-                        &chasm_ui::theme::Palette::dark(),
-                        &items,
-                        move |pick: Pick, window, cx| {
-                            let _ = this.update(cx, |this, cx| {
-                                this.pick(pick, cx);
-                                this.keep_keys(window, cx);
-                            });
-                        },
-                        move |_, cx| {
-                            let _ = dismiss.update(cx, |this, cx| {
-                                this.menu = None;
-                                cx.notify();
-                            });
-                        },
-                    ))),
+                    .child(
+                        div().child(
+                            menu_panel(
+                                &chasm_ui::theme::Palette::dark(),
+                                &items,
+                                move |pick: Pick, window, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.pick(pick, cx);
+                                        this.keep_keys(window, cx);
+                                    });
+                                },
+                                move |_, cx| {
+                                    let _ = dismiss.update(cx, |this, cx| {
+                                        this.menu = None;
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .owner((owner, which)),
+                        ),
+                    ),
             )
             .with_priority(1)
         });
@@ -1333,6 +1339,7 @@ impl HistoryBrowser {
             .child(
                 div()
                     .id(ElementId::Name(format!("history-filter-{which:?}").into()))
+                    .debug_selector(move || format!("history-filter-{which:?}"))
                     .h(style::r(24.))
                     .px(style::r(9.))
                     .flex()
@@ -1346,14 +1353,17 @@ impl HistoryBrowser {
                     .text_color(if on { style::text() } else { style::muted() })
                     .cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.keep_keys(window, cx);
-                        this.menu = match this.menu {
-                            Some(m) if m == which => None,
-                            _ => Some(which),
-                        };
-                        cx.notify();
-                    }))
+                    .on_menu_click(
+                        (owner, which),
+                        cx.listener(move |this, _, window, cx| {
+                            this.keep_keys(window, cx);
+                            this.menu = match this.menu {
+                                Some(m) if m == which => None,
+                                _ => Some(which),
+                            };
+                            cx.notify();
+                        }),
+                    )
                     .child(label)
                     .child(icon(Icon::ChevronDown, style::icon::I11).text_color(style::faint())),
             )
@@ -2337,6 +2347,27 @@ mod tests {
             assert_eq!(view.hits.len(), 1);
             assert_eq!(view.hits[0].native_id, "s5");
         });
+    }
+
+    #[gpui::test]
+    fn a_filter_s_chip_closes_its_open_menu(cx: &mut TestAppContext) {
+        let (view, _, cx) = mount(cx);
+        let click = |cx: &mut VisualTestContext, which: &'static str| {
+            let chip = cx.debug_bounds(which).expect("the chip is drawn");
+            cx.simulate_click(chip.center(), gpui::Modifiers::none());
+        };
+        let open = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.menu);
+        click(cx, "history-filter-Harness");
+        assert_eq!(open(cx), Some(Menu::Harness));
+        click(cx, "history-filter-Harness");
+        assert_eq!(open(cx), None);
+        click(cx, "history-filter-Harness");
+        assert_eq!(open(cx), Some(Menu::Harness));
+        // Another chip's press closes the menu and opens its own.
+        click(cx, "history-filter-When");
+        assert_eq!(open(cx), Some(Menu::When));
+        click(cx, "history-filter-When");
+        assert_eq!(open(cx), None);
     }
 
     #[gpui::test]

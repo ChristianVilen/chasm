@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
 use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
-use chasm_ui::menu::{MenuItem, menu_panel};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FontWeight,
     HighlightStyle, Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, StyledText, Task,
@@ -1927,10 +1927,13 @@ impl ChatView {
             .when(enabled, |p| {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.model_menu = !this.model_menu;
-                        cx.notify();
-                    }))
+                    .on_menu_click(
+                        (cx.entity_id(), "model-menu"),
+                        cx.listener(|this, _, _, cx| {
+                            this.model_menu = !this.model_menu;
+                            cx.notify();
+                        }),
+                    )
             });
         let menu = (enabled && self.model_menu).then(|| {
             let heading = MenuItem {
@@ -1979,6 +1982,7 @@ impl ChatView {
             let items: Vec<_> = std::iter::once(heading).chain(choices).collect();
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
+            let owner = cx.entity_id();
             deferred(
                 anchored()
                     .anchor(gpui::Anchor::BottomLeft)
@@ -2006,6 +2010,7 @@ impl ChatView {
                                         .ok();
                                 },
                             )
+                            .owner((owner, "model-menu"))
                             .described(96.),
                         ),
                     ),

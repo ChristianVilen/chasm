@@ -319,7 +319,11 @@ pub(super) fn focused_heading(
         .tooltip_beside(|_, cx| crate::tabs::tip("Agents waiting on you in other projects", cx))
         .on_click(move |event: &ClickEvent, window, cx| {
             let target = menu::MenuTarget::Elsewhere(target.clone());
-            on_open(SidebarEvent::OpenMenu(target, event.position()), window, cx)
+            on_open(
+                SidebarEvent::OpenMenu(target, chasm_ui::menu::press_position(event)),
+                window,
+                cx,
+            )
         })
     });
     let on_all = cx.on_event.clone();
@@ -466,9 +470,10 @@ pub(super) fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful
         let event = match waiting.as_slice() {
             [] => return,
             [one] => SidebarEvent::Select(Selection::Agent(*one)),
-            _ => {
-                SidebarEvent::OpenMenu(menu::MenuTarget::NeedsYou(target.clone()), event.position())
-            }
+            _ => SidebarEvent::OpenMenu(
+                menu::MenuTarget::NeedsYou(target.clone()),
+                chasm_ui::menu::press_position(event),
+            ),
         };
         on_open(event, window, cx)
     })

@@ -85,7 +85,7 @@ pub enum OpenIn {
 }
 
 /// Where a menu opens.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum MenuTarget {
     /// An agent's line or snoozed row.
     Session(SessionId),
@@ -844,10 +844,11 @@ pub fn snoozed_until<Tz: TimeZone>(until: &SnoozeUntil, now: &DateTime<Tz>) -> S
     format!("Snoozed until {}", at.naive_local().format(format))
 }
 
-/// A menu over everything at `at`, in window coordinates, the `key`th
-/// opened.
+/// `target`'s menu over everything at `at`, in window coordinates, the
+/// `key`th opened.
 pub fn overlay(
     key: usize,
+    target: &MenuTarget,
     items: Vec<MenuItem<Pick>>,
     at: Point<Pixels>,
     on_pick: impl Fn(Pick, &mut Window, &mut App) + 'static,
@@ -856,13 +857,15 @@ pub fn overlay(
     let palette = chasm_ui::theme::Palette::dark();
     deferred(
         anchored()
-            .position(at)
+            // A pixel past the pointer, which stays on what it pressed:
+            // pressed there again, that closes the menu.
+            .position(at + gpui::point(gpui::px(1.), gpui::px(1.)))
             .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
             // Each opening starts with a fresh selection and focus.
             .child(
                 div()
                     .id(("focus-menu", key))
-                    .child(menu_panel(&palette, &items, on_pick, on_dismiss)),
+                    .child(menu_panel(&palette, &items, on_pick, on_dismiss).owner(target)),
             ),
     )
     .with_priority(1)

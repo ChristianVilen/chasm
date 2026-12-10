@@ -703,7 +703,7 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
         .tooltip_beside(|_, cx| crate::tabs::tip("Settled sessions, to restore one", cx))
         .on_click(move |event: &ClickEvent, window, cx| {
-            let at = event.position();
+            let at = chasm_ui::menu::press_position(event);
             on_open(
                 SidebarEvent::OpenMenu(menu::MenuTarget::Settled, at),
                 window,
@@ -736,7 +736,7 @@ fn menu_button(id: SessionId, cx: &Ctx) -> Stateful<Div> {
     )
     .on_click(move |event: &ClickEvent, window, cx| {
         cx.stop_propagation();
-        let at = event.position();
+        let at = chasm_ui::menu::press_position(event);
         on_open(
             SidebarEvent::OpenMenu(menu::MenuTarget::Session(id), at),
             window,
@@ -985,7 +985,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     .on_click(move |event: &ClickEvent, window, cx| {
         cx.stop_propagation();
         on_more(
-            SidebarEvent::OpenMenu(more_target.clone(), event.position()),
+            SidebarEvent::OpenMenu(more_target.clone(), chasm_ui::menu::press_position(event)),
             window,
             cx,
         )

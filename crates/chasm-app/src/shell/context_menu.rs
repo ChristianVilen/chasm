@@ -138,6 +138,7 @@ impl Shell {
         let dismiss = pick.clone();
         menu::overlay(
             menu.key,
+            &menu.target,
             items,
             menu.at,
             move |pick_, window, cx| {

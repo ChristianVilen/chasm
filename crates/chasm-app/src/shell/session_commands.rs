@@ -236,8 +236,13 @@ impl Shell {
     }
 
     /// Opens the menu of `target` where the palette shows, near the top
-    /// of the window's middle.
+    /// of the window's middle, or closes it if it is open.
     fn open_menu_here(&mut self, target: MenuTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.as_ref().is_some_and(|m| m.target == target) {
+            self.menu = None;
+            cx.notify();
+            return;
+        }
         let size = window.viewport_size();
         self.menus_opened += 1;
         self.menu = Some(OpenMenu {
