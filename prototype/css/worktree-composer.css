@@ -81,3 +81,8 @@ button.lchip:hover, .lchip.on { background: var(--hover); color: var(--text); }
 .lbar .lbg { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .lbar .lbg > button { height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border); color: var(--muted); }
 .lbar .lbg > button:hover { color: var(--text); background: var(--hover); } .lbar .lbg > button.on { background: var(--sel); color: var(--strong); border-color: var(--edge); }
+/* a name being made keeps the last one, dimmed */
+.lbw .nmt { display: flex; align-items: center; gap: 5px; margin-left: 4px; color: var(--faint); font: 11px var(--ui); white-space: nowrap; }
+.lbw .nmt .st { width: 10px; height: 10px; }
+.lbw.nm input, .lchip input.nm { color: var(--muted); }
+.lchip.smart .st { width: 10px; height: 10px; flex: none; }
