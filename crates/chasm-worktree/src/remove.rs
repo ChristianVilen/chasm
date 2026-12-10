@@ -382,13 +382,14 @@ impl RemovePlan {
                             changes.push(format!("ignored {path} appeared"));
                         }
                     }
-                    let trees = [kept.work_tree.as_str(), kept.index_tree.as_str()];
-                    for (tree, what) in [
-                        (&now_token.work_tree, "files"),
-                        (&now_token.index_tree, "the index"),
-                    ] {
-                        let ok = inspect::covered(tools, &self.path, tree, &trees)
-                            .map_err(|e| failed(StepError::failed(e), &snapshot))?;
+                    let ok = inspect::covered(
+                        tools,
+                        &self.path,
+                        &[&now_token.work_tree, &now_token.index_tree],
+                        &[&kept.work_tree, &kept.index_tree],
+                    )
+                    .map_err(|e| failed(StepError::failed(e), &snapshot))?;
+                    for (ok, what) in ok.into_iter().zip(["files", "the index"]) {
                         if !ok {
                             changes
                                 .push(format!("{what} changed to what the snapshot doesn't have"));

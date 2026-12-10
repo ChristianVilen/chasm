@@ -604,14 +604,16 @@ fn upstream(tools: &Tools, path: &Path, branch: &str) -> Result<Upstream, String
     })
 }
 
-/// Whether every entry of `tree` is in one of `kept`, by path, mode and
-/// object: what is in `tree` would be recovered from them.
+/// For each of `trees`, whether every entry of it is in one of `kept`, by
+/// path, mode and object: what is in it would be recovered from them. A
+/// tree that is one of `kept` is covered without reading either, and
+/// each tree is read once.
 pub(crate) fn covered(
     tools: &Tools,
     dir: &Path,
-    tree: &str,
+    trees: &[&str],
     kept: &[&str],
-) -> Result<bool, String> {
+) -> Result<Vec<bool>, String> {
     let entries = |tree: &str| -> Result<std::collections::HashSet<Vec<u8>>, String> {
         let out = git::run(tools, dir, ["ls-tree", "-r", "-z", "--full-tree", tree])?;
         Ok(out
@@ -620,11 +622,29 @@ pub(crate) fn covered(
             .map(<[u8]>::to_vec)
             .collect())
     };
-    let mut known = std::collections::HashSet::new();
-    for k in kept {
-        known.extend(entries(k)?);
+    let mut known: Option<std::collections::HashSet<Vec<u8>>> = None;
+    let mut out: Vec<bool> = Vec::with_capacity(trees.len());
+    for (i, tree) in trees.iter().enumerate() {
+        if kept.contains(tree) {
+            out.push(true);
+            continue;
+        }
+        if let Some(same) = trees[..i].iter().position(|t| t == tree) {
+            out.push(out[same]);
+            continue;
+        }
+        if known.is_none() {
+            let mut all = std::collections::HashSet::new();
+            for (j, k) in kept.iter().enumerate() {
+                if !kept[..j].contains(k) {
+                    all.extend(entries(k)?);
+                }
+            }
+            known = Some(all);
+        }
+        out.push(entries(tree)?.is_subset(known.as_ref().expect("built above")));
     }
-    Ok(entries(tree)?.is_subset(&known))
+    Ok(out)
 }
 
 #[cfg(test)]
