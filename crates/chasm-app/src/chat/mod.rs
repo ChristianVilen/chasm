@@ -179,6 +179,9 @@ pub struct ChatView {
     list: ListState,
     /// A topic or the user changed what the rows should be.
     dirty: bool,
+    /// `Live`, the timeline, the pending prompts or the gate changed since
+    /// the pending prompts were last reconciled with them.
+    unreconciled: bool,
     markdown: MarkdownCache,
     /// How much of each streaming reply is let out.
     reveals: reveal::Reveals,
@@ -310,9 +313,11 @@ impl ChatView {
             if shown == this.actions_shown {
                 return;
             }
-            // Prompts on their way show in the transcript.
+            // Prompts on their way show in the transcript, and are
+            // reconciled with it.
             if shown.prompts != this.actions_shown.prompts {
                 this.dirty = true;
+                this.unreconciled = true;
             }
             this.actions_shown = shown;
             // A read-only chat shows no editor; it catches up once shown.
@@ -450,6 +455,7 @@ impl ChatView {
             gate_shown: Gate::default(),
             list,
             dirty: true,
+            unreconciled: true,
             markdown: MarkdownCache::default(),
             prompt_docs: markdown::PromptDocs::default(),
             diffs: diff::DiffCache::default(),
@@ -584,6 +590,7 @@ impl ChatView {
     }
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
+        self.unreconciled = true;
         let live = self.live_snapshot(cx).map(|mut live| {
             let session = self.session;
             self.actions
@@ -646,9 +653,11 @@ impl ChatView {
     }
 
     /// Drops the pending prompts `Live` and the transcript have taken over,
-    /// and marks the session seen once its latest turn is over while the
-    /// chat is active in the key window.
-    fn reconcile(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// once something they depend on changed.
+    fn reconcile(&mut self, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.unreconciled) {
+            return;
+        }
         let Some(live) = self.live_snapshot(cx) else {
             return;
         };
@@ -667,17 +676,9 @@ impl ChatView {
         self.prune_picks(&live.state.open_requests);
         let session = self.session;
         let gate = self.gate();
-        let seen = self.mode.seen_turn(
-            window.is_window_active() && window.is_visible(),
-            &live.state.turn,
-            live.state.last_turn,
-        );
-        self.actions.update(cx, |a, cx| {
+        self.actions.update(cx, |a, _| {
             a.prompts
                 .reconcile(session, &live, gate, |id| echoed.contains(&id));
-            if let Some(turn) = seen {
-                a.mark_seen(session, turn, cx);
-            }
         });
         // Shown as it now is, not drawn again for what this changed, but
         // projected again if the prompts changed.
@@ -688,13 +689,30 @@ impl ChatView {
         self.actions_shown = shown;
     }
 
+    /// Marks the session seen once its latest turn is over while the chat
+    /// is active in the key window.
+    fn mark_seen(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let key = window.is_window_active() && window.is_visible();
+        let seen = (self.live_ref(cx))
+            .and_then(|l| self.mode.seen_turn(key, &l.state.turn, l.state.last_turn));
+        if let Some(turn) = seen {
+            let session = self.session;
+            self.actions
+                .update(cx, |a, cx| a.mark_seen(session, turn, cx));
+        }
+    }
+
     pub fn session(&self) -> SessionId {
         self.session
     }
 
     fn hold(hub: &Entity<SyncHub>, topic: Topic, cx: &mut Context<Self>) -> Held {
         let lease = hub.update(cx, |hub, cx| hub.acquire(topic, cx));
-        let observe = cx.observe(lease.cell(), |this, _, cx| this.invalidate(cx));
+        // A prompt the transcript now echoes is reconciled away.
+        let observe = cx.observe(lease.cell(), |this, _, cx| {
+            this.unreconciled = true;
+            this.invalidate(cx)
+        });
         Held {
             lease,
             _observe: observe,
@@ -1213,8 +1231,10 @@ impl Render for ChatView {
         if gate != self.gate_shown {
             self.gate_shown = gate;
             self.dirty = true;
+            self.unreconciled = true;
         }
-        self.reconcile(window, cx);
+        self.reconcile(cx);
+        self.mark_seen(window, cx);
         self.sync_answering(cx);
         self.sync_aside(window, cx);
         let now = Instant::now();
