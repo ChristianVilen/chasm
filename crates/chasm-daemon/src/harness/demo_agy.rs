@@ -229,7 +229,7 @@ impl HarnessDriver for DemoAgy {
     fn capture(
         &self,
         db: &Connection,
-        source: &dyn RunSource,
+        source: &RunSource,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,

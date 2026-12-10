@@ -199,7 +199,7 @@ pub struct SessionPub {
 /// Where a session's whole tool outputs are read: its runs' stdout, by its
 /// harness's driver.
 pub(crate) struct Spool<'a> {
-    pub source: &'a dyn RunSource,
+    pub source: &'a RunSource,
     pub driver: &'a dyn HarnessDriver,
 }
 

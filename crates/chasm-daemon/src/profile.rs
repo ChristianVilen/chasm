@@ -266,7 +266,7 @@ fn ran_by_chasm(
 /// intent, the session's profile's ([`Profile::harness_env`]).
 pub(crate) fn run_harness_env(
     db: &rusqlite::Connection,
-    source: &dyn crate::source::RunSource,
+    source: &crate::source::RunSource,
     session: &str,
     run: chasm_model::RunSeq,
 ) -> Result<BTreeMap<String, String>, String> {

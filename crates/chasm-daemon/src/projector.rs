@@ -791,7 +791,7 @@ mod tests {
             fn capture(
                 &self,
                 _: &Connection,
-                _: &dyn RunSource,
+                _: &RunSource,
                 _: &str,
                 _: RunSeq,
                 _: Option<&str>,

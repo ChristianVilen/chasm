@@ -397,7 +397,7 @@ impl HarnessDriver for Claude {
     fn capture(
         &self,
         db: &Connection,
-        source: &dyn RunSource,
+        source: &RunSource,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,
@@ -407,7 +407,7 @@ impl HarnessDriver for Claude {
 
     fn observer(
         &self,
-        source: &std::sync::Arc<dyn RunSource>,
+        source: &std::sync::Arc<RunSource>,
         session: &str,
         profile: &crate::profile::Profile,
     ) -> Option<Box<dyn Observer>> {

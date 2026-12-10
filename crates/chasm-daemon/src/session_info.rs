@@ -317,7 +317,7 @@ fn place(shared: &Shared, cwd: &Path) -> Option<(Option<String>, Option<PathBuf>
 
 /// The version Claude reported starting run `run`: the
 /// `claude_code_version` of its `system/init` frame.
-fn claude_version(source: &dyn RunSource, session: &str, run: RunSeq) -> Option<String> {
+fn claude_version(source: &RunSource, session: &str, run: RunSeq) -> Option<String> {
     let mut line = Vec::new();
     let mut found = None;
     let read = source.read_out(session, run, 0, Some(INIT_SCAN), &mut |_, bytes| {

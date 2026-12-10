@@ -285,7 +285,7 @@ pub(crate) trait HarnessDriver: Sync {
     fn capture(
         &self,
         db: &Connection,
-        source: &dyn RunSource,
+        source: &RunSource,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,
@@ -296,7 +296,7 @@ pub(crate) trait HarnessDriver: Sync {
     /// output doesn't say: in the directories of the session's `profile`.
     fn observer(
         &self,
-        _source: &Arc<dyn RunSource>,
+        _source: &Arc<RunSource>,
         _session: &str,
         _profile: &crate::profile::Profile,
     ) -> Option<Box<dyn Observer>> {

@@ -1,55 +1,34 @@
-//! The consumer of a run's stdout: [`RunSink`].
+//! Feeding a run's stdout to the session engine.
 //!
-//! chasmd hands every agent run's `out.bin` to the sink as complete lines,
-//! each with the offset it starts at, whether the bytes come from replaying
-//! the spool or from the shim's live `Data`. A [`LineFeed`] per run holds
-//! the unterminated tail between them, so a line cut by the handoff from
-//! replay to live output, or by a reconnect, reaches the sink once and
-//! whole.
+//! chasmd hands every agent run's `out.bin` to the [`Engine`] as complete
+//! lines, each with the offset it starts at, whether the bytes come from
+//! replaying the spool or from the shim's live `Data`. A [`LineFeed`] per
+//! run holds the unterminated tail between them, so a line cut by the
+//! handoff from replay to live output, or by a reconnect, reaches the
+//! engine once and whole.
 //!
-//! Within one chasmd process a sink sees each line of a run once, in offset
-//! order, starting at its [`RunSink::resume`] offset. A restarted chasmd
-//! starts over from `resume`, so a sink that keeps what it consumed returns
-//! where that ends, or that it needs none of the run.
+//! Within one chasmd process the engine sees each line of a run once, in
+//! offset order, starting at its [`Engine::resume`] offset, and is told of
+//! the run's end ([`Engine::ended`]) after its last line. A restarted chasmd
+//! starts over from `resume`, which returns where what the engine kept ends,
+//! or that it needs none of the run.
 
 use chasm_run::lines::{LineSplitter, Record};
 
-use crate::seal::End;
+#[cfg(doc)]
+use crate::session::Engine;
 
 /// `(session_id, run_id)`.
 pub type RunKey = (String, String);
-
-pub trait RunSink: Send + Sync {
-    /// The line boundary in `out.bin` to start `run` from: everything before
-    /// it was consumed by an earlier chasmd. 0 replays the whole run, and
-    /// `None` feeds none of it.
-    fn resume(&self, _run: &RunKey) -> Option<u64> {
-        Some(0)
-    }
-
-    /// One complete record of `run`, with its `\n`, starting at `offset`:
-    /// a line, or the length of one too long to keep. Called from the
-    /// thread following the run; it must not block on another run.
-    fn line(&self, run: &RunKey, offset: u64, record: Record<'_>);
-
-    /// A write to `run`'s agent has its outcome, `Written` or `Failed`, in
-    /// `in.log`.
-    fn written(&self, _run: &RunKey) {}
-
-    /// `run` ended as `end`, after every line it is fed. Output after the
-    /// last `\n` is never fed as a line; it stays in `out.bin`. Called once
-    /// per process.
-    fn ended(&self, run: &RunKey, end: End);
-}
 
 /// Splits a run's stdout into lines across reads, replays and reconnects.
 #[derive(Debug)]
 pub struct LineFeed {
     splitter: LineSplitter,
-    /// [`RunSink::ended`] has been called. The feed holds nothing more and
+    /// [`Engine::ended`] has been called. The feed holds nothing more and
     /// bytes pushed are dropped.
     ended: bool,
-    /// The sink takes none of the run: bytes pushed are dropped.
+    /// The engine takes none of the run: bytes pushed are dropped.
     pub off: bool,
 }
 
@@ -63,7 +42,7 @@ impl LineFeed {
         }
     }
 
-    /// A feed for a run the sink takes none of.
+    /// A feed for a run the engine takes none of.
     pub fn off() -> Self {
         Self {
             off: true,

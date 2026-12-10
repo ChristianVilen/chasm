@@ -351,7 +351,7 @@ impl HarnessDriver for Agy {
     fn capture(
         &self,
         db: &Connection,
-        source: &dyn RunSource,
+        source: &RunSource,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,
@@ -375,7 +375,7 @@ impl HarnessDriver for Agy {
 
     fn observer(
         &self,
-        _source: &std::sync::Arc<dyn RunSource>,
+        _source: &std::sync::Arc<RunSource>,
         _session: &str,
         _profile: &crate::profile::Profile,
     ) -> Option<Box<dyn Observer>> {

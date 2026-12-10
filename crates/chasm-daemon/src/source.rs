@@ -1,9 +1,8 @@
 //! [`RunSource`]: where the session engine reads a run's evidence.
 //!
-//! The engine never opens a run's files itself, so it doesn't care whether
-//! a run is still a live directory or, once sealing lands, an archive. A
-//! source gives byte ranges of `out.bin` and the records of `out.idx` and
-//! `in.log` from a position, so a run being written can be followed.
+//! The engine never opens a run's files itself. The source gives byte
+//! ranges of `out.bin` and the records of `out.idx` and `in.log` from a
+//! position, so a run being written can be followed.
 
 use std::io;
 use std::path::PathBuf;
@@ -15,56 +14,9 @@ use chasm_run::{RUNS_DIR, SESSIONS_DIR, run_dir};
 
 use crate::spool::{self, Follower, LogEnd};
 
-pub trait RunSource: Send + Sync {
-    /// The session's runs, in order. Directories whose name isn't a run
-    /// number are not runs of a chasm session and are left out.
-    fn runs(&self, session: &str) -> io::Result<Vec<RunSeq>>;
-
-    /// Calls `chunk` with the bytes of the run's stdout from `from` to `to`
-    /// or its end, in order; returns the offset reached. See
-    /// [`spool::read_out`].
-    fn read_out(
-        &self,
-        session: &str,
-        run: RunSeq,
-        from: u64,
-        to: Option<u64>,
-        chunk: &mut dyn FnMut(u64, &[u8]) -> io::Result<()>,
-    ) -> io::Result<u64>;
-
-    /// The run's `out.idx` records from position `from`, a `valid_len` an
-    /// earlier call returned. `log` keeps what one read leaves for the next
-    /// of the same run.
-    fn visit_idx(
-        &self,
-        session: &str,
-        run: RunSeq,
-        log: &mut Follower,
-        from: u64,
-        visit: &mut dyn FnMut(IdxRecord),
-    ) -> io::Result<LogEnd>;
-
-    /// The run's `in.log` records from position `from`, as
-    /// [`RunSource::visit_idx`] reads `out.idx`.
-    fn visit_in(
-        &self,
-        session: &str,
-        run: RunSeq,
-        log: &mut Follower,
-        from: u64,
-        visit: &mut dyn FnMut(InRecord),
-    ) -> io::Result<LogEnd>;
-
-    fn intent(&self, session: &str, run: RunSeq) -> io::Result<Option<Intent>>;
-
-    /// The run's directory, where what chasm keeps beside the spool, such as
-    /// the copy of Claude's transcript, goes.
-    fn dir(&self, session: &str, run: RunSeq) -> PathBuf;
-}
-
-/// Runs read from their live directories under the channel's data
+/// Reads runs from their live directories under the channel's data
 /// directory.
-pub struct LiveDirSource {
+pub struct RunSource {
     pub paths: ChannelPaths,
 }
 
@@ -75,8 +27,10 @@ pub fn parse_run(name: &str) -> Option<RunSeq> {
     (n > 0 && n.to_string() == name).then_some(RunSeq(n))
 }
 
-impl RunSource for LiveDirSource {
-    fn runs(&self, session: &str) -> io::Result<Vec<RunSeq>> {
+impl RunSource {
+    /// The session's runs, in order. Directories whose name isn't a run
+    /// number are not runs of a chasm session and are left out.
+    pub fn runs(&self, session: &str) -> io::Result<Vec<RunSeq>> {
         let dir = self
             .paths
             .data_dir
@@ -101,7 +55,10 @@ impl RunSource for LiveDirSource {
         Ok(runs)
     }
 
-    fn read_out(
+    /// Calls `chunk` with the bytes of the run's stdout from `from` to `to`
+    /// or its end, in order; returns the offset reached. See
+    /// [`spool::read_out`].
+    pub fn read_out(
         &self,
         session: &str,
         run: RunSeq,
@@ -112,7 +69,10 @@ impl RunSource for LiveDirSource {
         spool::read_out(&self.dir(session, run).join(OUT), from, to, chunk)
     }
 
-    fn visit_idx(
+    /// The run's `out.idx` records from position `from`, a `valid_len` an
+    /// earlier call returned. `log` keeps what one read leaves for the next
+    /// of the same run.
+    pub fn visit_idx(
         &self,
         session: &str,
         run: RunSeq,
@@ -123,7 +83,9 @@ impl RunSource for LiveDirSource {
         log.visit_from(|| self.dir(session, run).join(OUT_IDX), from, visit)
     }
 
-    fn visit_in(
+    /// The run's `in.log` records from position `from`, as
+    /// [`RunSource::visit_idx`] reads `out.idx`.
+    pub fn visit_in(
         &self,
         session: &str,
         run: RunSeq,
@@ -134,11 +96,13 @@ impl RunSource for LiveDirSource {
         log.visit_from(|| self.dir(session, run).join(IN_LOG), from, visit)
     }
 
-    fn intent(&self, session: &str, run: RunSeq) -> io::Result<Option<Intent>> {
+    pub fn intent(&self, session: &str, run: RunSeq) -> io::Result<Option<Intent>> {
         session_dir::read_json(&self.dir(session, run), INTENT)
     }
 
-    fn dir(&self, session: &str, run: RunSeq) -> PathBuf {
+    /// The run's directory, where what chasm keeps beside the spool, such as
+    /// the copy of Claude's transcript, goes.
+    pub fn dir(&self, session: &str, run: RunSeq) -> PathBuf {
         run_dir(&self.paths, session, &run.to_string())
     }
 }
@@ -161,7 +125,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let channel = chasm_core::channel::Channel::parse("test-source").unwrap();
         let paths = ChannelPaths::new(channel, home.path(), 501);
-        let source = LiveDirSource { paths };
+        let source = RunSource { paths };
         assert!(source.runs("S").unwrap().is_empty());
         for run in ["2", "10", "1", "r1", "3.sealed"] {
             std::fs::create_dir_all(run_dir(&source.paths, "S", run)).unwrap();

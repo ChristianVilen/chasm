@@ -456,7 +456,7 @@ impl HarnessDriver for Pi {
     fn capture(
         &self,
         db: &Connection,
-        source: &dyn RunSource,
+        source: &RunSource,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,
@@ -470,7 +470,7 @@ impl HarnessDriver for Pi {
 
     fn observer(
         &self,
-        _source: &std::sync::Arc<dyn RunSource>,
+        _source: &std::sync::Arc<RunSource>,
         _session: &str,
         profile: &Profile,
     ) -> Option<Box<dyn Observer>> {

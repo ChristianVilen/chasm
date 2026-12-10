@@ -1,11 +1,11 @@
 //! The session engine: one actor thread per session, projecting its runs'
 //! evidence into timeline items and [`LiveState`].
 //!
-//! [`Engine`] is chasmd's [`RunSink`]. Each line it receives goes to the
-//! actor of the line's session, which feeds it to the session's
-//! [`Projector`] with its time from `out.idx` and commits items to
-//! `cache.sqlite` ([`crate::cache`]) at the reducer's watermarks, together
-//! with a checkpoint of where it stands.
+//! [`Engine`] takes every agent run's stdout ([`crate::sink`]). Each line
+//! it receives goes to the actor of the line's session, which feeds it to
+//! the session's [`Projector`] with its time from `out.idx` and commits
+//! items to `cache.sqlite` ([`crate::cache`]) at the reducer's watermarks,
+//! together with a checkpoint of where it stands.
 //!
 //! # Position
 //!
@@ -19,7 +19,7 @@
 //!
 //! # Memory
 //!
-//! Nothing is kept per ended run. On start, [`RunSink::resume`] starts a
+//! Nothing is kept per ended run. On start, [`Engine::resume`] starts a
 //! live run's feed at its checkpoint and skips runs the cache covers; an
 //! actor restores the checkpoint and decodes the current run's earlier
 //! lines once to rebuild its mapper. A run that ended while chasmd was away
@@ -88,7 +88,7 @@ use crate::publish::session::{Items, SessionPub, Spool};
 use crate::recovery;
 use crate::scheduler::Poke;
 use crate::seal::{self, End};
-use crate::sink::{RunKey, RunSink};
+use crate::sink::RunKey;
 use crate::source::{RunSource, parse_run};
 use crate::spool::Follower;
 
@@ -190,10 +190,10 @@ struct Backlog {
 pub struct Engine {
     this: Weak<Engine>,
     paths: ChannelPaths,
-    source: Arc<dyn RunSource>,
+    source: Arc<RunSource>,
     cache_path: PathBuf,
     writer: cache::Writer,
-    /// For [`RunSink::resume`] and [`RunSink::ended`].
+    /// For [`Engine::resume`] and [`Engine::ended`].
     cache: Mutex<Connection>,
     db: Mutex<Connection>,
     actors: Mutex<HashMap<String, Mailbox>>,
@@ -237,7 +237,7 @@ impl Engine {
     /// version, and starts its writer.
     pub fn start(
         paths: ChannelPaths,
-        source: Arc<dyn RunSource>,
+        source: Arc<RunSource>,
         out: Outlets,
     ) -> Result<Arc<Self>, String> {
         crate::aside::sweep(&paths.data_dir);
@@ -446,7 +446,7 @@ impl Engine {
         }
     }
 
-    pub fn source(&self) -> &Arc<dyn RunSource> {
+    pub fn source(&self) -> &Arc<RunSource> {
         &self.source
     }
 
@@ -544,11 +544,13 @@ impl Engine {
     }
 }
 
-impl RunSink for Engine {
-    /// Where a live run's feed starts: its checkpoint if the cache stopped
-    /// inside it, 0 for a run it hasn't reached, and nothing for a run it
-    /// covers, has ended, or isn't a chasm session's.
-    fn resume(&self, run: &RunKey) -> Option<u64> {
+/// Where the engine takes a run's stdout ([`crate::sink`]).
+impl Engine {
+    /// The line boundary in `out.bin` to start a live run's feed from: its
+    /// checkpoint if the cache stopped inside it, 0 for a run it hasn't
+    /// reached, and nothing for a run it covers, has ended, or isn't a chasm
+    /// session's.
+    pub(crate) fn resume(&self, run: &RunKey) -> Option<u64> {
         let (_, seq) = projected(run)?;
         // An ended run is read from disk when it is needed.
         let ended = seal::ended(&self.db.lock().unwrap(), &run.0, &run.1);
@@ -567,7 +569,10 @@ impl RunSink for Engine {
         Some(offset)
     }
 
-    fn line(&self, run: &RunKey, offset: u64, record: Record<'_>) {
+    /// One complete record of `run`, with its `\n`, starting at `offset`:
+    /// a line, or the length of one too long to keep. Called from the
+    /// thread following the run; it doesn't block on another run.
+    pub(crate) fn line(&self, run: &RunKey, offset: u64, record: Record<'_>) {
         if let Some((_, seq)) = projected(run) {
             self.send(
                 &run.0,
@@ -580,16 +585,20 @@ impl RunSink for Engine {
         }
     }
 
-    fn written(&self, run: &RunKey) {
+    /// A write to `run`'s agent has its outcome, `Written` or `Failed`, in
+    /// `in.log`.
+    pub(crate) fn written(&self, run: &RunKey) {
         if let Some((_, seq)) = projected(run) {
             self.send(&run.0, Msg::Written { run: seq });
         }
     }
 
-    /// Tells a running actor the run ended. With none running, a run whose
-    /// transcript isn't recorded yet is projected now, so it is copied as
-    /// the run left it; any other is left for when it is asked for.
-    fn ended(&self, run: &RunKey, _end: End) {
+    /// `run` ended, after every line it is fed; output after its last `\n`
+    /// is never fed as a line. Called once per process. Tells a running
+    /// actor the run ended. With none running, a run whose transcript isn't
+    /// recorded yet is projected now, so it is copied as the run left it;
+    /// any other is left for when it is asked for.
+    pub(crate) fn ended(&self, run: &RunKey) {
         let Some((_, seq)) = projected(run) else {
             return;
         };
@@ -1003,7 +1012,7 @@ impl Actor {
                 let driver = self.projector().driver();
                 let (publish, items) = self.split();
                 let spool = Spool {
-                    source: &*source,
+                    source: &source,
                     driver,
                 };
                 publish.fetch(&conn, req, what, &items, live.as_ref(), spool);
@@ -1197,7 +1206,7 @@ impl Actor {
             let mut splitter = LineSplitter::at(0);
             let mut lines = Vec::new();
             let (source, session) = (self.engine.source.clone(), self.session.clone());
-            read_in_log(&mut io, &*source, &session)?;
+            read_in_log(&mut io, &source, &session)?;
             // The evidence before the checkpoint is all on disk, so it
             // merges as a final run's does.
             source
@@ -1456,7 +1465,7 @@ impl Actor {
         let session = self.session.clone();
         self.projector().driver().capture(
             self.db()?,
-            &*source,
+            &source,
             &session,
             run,
             provider.as_deref(),
@@ -1570,7 +1579,7 @@ impl Actor {
         let session = self.session.clone();
         // Read after `out.idx`: a write numbered before a line seen there
         // is in `in.log` by then. Opened before the projector is borrowed.
-        let read = read_in_log(&mut io, &*source, &session).and_then(|()| self.db().map(drop));
+        let read = read_in_log(&mut io, &source, &session).and_then(|()| self.db().map(drop));
         if let Err(e) = read {
             self.io = Some(io);
             return Err(e);
@@ -1589,7 +1598,7 @@ impl Actor {
             let db = self.db.as_ref().unwrap();
             let projector = self.projector.as_mut().expect("loaded");
             let changes = inputs(projector, &writes, &mut |event, via| {
-                attribute(event, &mut io, &*source, &session, db, via)
+                attribute(event, &mut io, &source, &session, db, via)
             });
             self.io = Some(io);
             self.collect(changes);
@@ -1615,7 +1624,7 @@ impl Actor {
         let db = self.db.as_ref().unwrap();
         let projector = self.projector.as_mut().expect("loaded");
         let mut attribute = |event: &mut CanonicalEvent, via: Option<u128>| {
-            attribute(event, &mut io, &*source, &session, db, via)
+            attribute(event, &mut io, &source, &session, db, via)
         };
         let mut changes = inputs(projector, &writes, &mut attribute);
         changes.extend(match record {
@@ -1655,7 +1664,7 @@ impl Actor {
             .take()
             .filter(|io| io.run == run)
             .unwrap_or_else(|| RunIo::new(run));
-        if let Err(e) = read_in_log(&mut io, &*source, &session) {
+        if let Err(e) = read_in_log(&mut io, &source, &session) {
             self.io = Some(io);
             return Err(e);
         }
@@ -1667,7 +1676,7 @@ impl Actor {
         let db = self.db.as_ref().unwrap();
         let projector = self.projector.as_mut().expect("loaded");
         let changes = inputs(projector, &writes, &mut |event, via| {
-            attribute(event, &mut io, &*source, &session, db, via)
+            attribute(event, &mut io, &source, &session, db, via)
         });
         self.io = Some(io);
         if !writes.is_empty() {
@@ -1935,7 +1944,7 @@ pub(crate) fn outcome(
 fn attribute(
     event: &mut CanonicalEvent,
     io: &mut RunIo,
-    source: &dyn RunSource,
+    source: &RunSource,
     session: &str,
     db: &Connection,
     via: Option<u128>,
@@ -2006,7 +2015,7 @@ fn sent_prompt(
 fn attribute_action(
     event: &mut CanonicalEvent,
     io: &mut RunIo,
-    source: &dyn RunSource,
+    source: &RunSource,
     session: &str,
     db: &Connection,
     via: Option<u128>,
@@ -2068,7 +2077,7 @@ fn attribute_action(
 
 /// Reads the run's new `in.log` records into the attribution maps and the
 /// merge.
-fn read_in_log(io: &mut RunIo, source: &dyn RunSource, session: &str) -> Result<(), String> {
+fn read_in_log(io: &mut RunIo, source: &RunSource, session: &str) -> Result<(), String> {
     let (users, answers, merge) = (&mut io.users, &mut io.answers, &mut io.merge);
     let read = source.visit_in(session, io.run, &mut io.in_log, io.in_pos, &mut |record| {
         let json = match &record {
@@ -2125,7 +2134,7 @@ mod tests {
         let paths = ChannelPaths::new(channel, home, 501);
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         crate::db::open(&paths.data_dir.join(crate::db::DB_FILE)).unwrap();
-        let source = Arc::new(crate::source::LiveDirSource {
+        let source = Arc::new(crate::source::RunSource {
             paths: paths.clone(),
         });
         let out = Outlets {

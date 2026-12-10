@@ -1,6 +1,6 @@
 //! Driving attached agent runs: writing outbox rows to their shims as they
 //! are enqueued, retrying writes a shim couldn't take, and feeding their
-//! output to the [`RunSink`](crate::sink::RunSink).
+//! output to the [`Engine`](crate::session::Engine).
 //!
 //! # Gates
 //!
@@ -32,7 +32,6 @@ use chasm_shim_protocol::{Features, Request, ShimKind, write_gated, write_msg};
 
 use crate::ctl::{RunState, TailLine, TailSkipped, TailSnapshot};
 use crate::outbox::{self, EnqueueError, IntentId};
-use crate::seal::End;
 use crate::sink::{LineFeed, RunKey};
 use crate::{Shared, now_ms, seal, spool};
 
@@ -170,7 +169,7 @@ pub(crate) fn retry_later(shared: &Arc<Shared>, key: &RunKey, req_id: u128) {
 }
 
 /// Feeds the run's `out.bin` from where its feed stands up to `to`, or the
-/// end of the file, into the sink. Returns the offset reached.
+/// end of the file, into the engine. Returns the offset reached.
 pub(crate) fn replay(
     shared: &Shared,
     key: &RunKey,
@@ -184,22 +183,21 @@ pub(crate) fn replay(
     }
     spool::read_out(&dir.join(OUT), from, to, |offset, chunk| {
         feed.push(offset, chunk, |at, record| {
-            shared.sink().line(key, at, record)
+            shared.engine.line(key, at, record)
         })
         .map_err(io::Error::other)
     })
     .map_err(|e| format!("cannot replay {OUT} from {from}: {e}"))
 }
 
-/// Feeds the rest of an ended agent run's output to the sink and tells it
+/// Feeds the rest of an ended agent run's output to the engine and tells it
 /// how the run ended, unless it was told already in this process. An agent
 /// run that never started has no `out.bin` and ends with no output. A
-/// terminal's output is not for the sink.
+/// terminal's output is not for the engine.
 pub(crate) fn finish(
     shared: &Shared,
     key: &RunKey,
     dir: &Path,
-    end: End,
     final_offset: Option<u64>,
 ) -> Result<(), String> {
     let intent: Option<Intent> =
@@ -222,7 +220,7 @@ pub(crate) fn finish(
     replay(shared, key, dir, &mut feed, final_offset)?;
     feed.end();
     // Told with the feed locked, so no line of the run follows it.
-    shared.sink().ended(key, end);
+    shared.engine.ended(key);
     Ok(())
 }
 

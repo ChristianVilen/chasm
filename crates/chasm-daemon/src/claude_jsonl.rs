@@ -82,7 +82,7 @@ pub fn record_linked(
 /// already is left alone, so the copy is always what the run left.
 pub fn capture(
     db: &Connection,
-    source: &dyn RunSource,
+    source: &RunSource,
     session: &str,
     run: RunSeq,
     provider_session: Option<&str>,
@@ -188,7 +188,7 @@ const REPORT_SCAN: u64 = 8 << 20;
 /// can't see, such as a `claude` wrapper script exporting
 /// `CLAUDE_CONFIG_DIR`, or the variable set in Claude's settings.
 pub(crate) fn run_config(
-    source: &dyn RunSource,
+    source: &RunSource,
     session: &str,
     run: RunSeq,
 ) -> io::Result<Option<PathBuf>> {
@@ -207,11 +207,7 @@ pub(crate) fn run_config(
 /// the `output-styles` of the configuration directory as Claude resolves
 /// it. `None` before the answer is written, or from a Claude that doesn't
 /// report it.
-fn reported_config(
-    source: &dyn RunSource,
-    session: &str,
-    run: RunSeq,
-) -> io::Result<Option<PathBuf>> {
+fn reported_config(source: &RunSource, session: &str, run: RunSeq) -> io::Result<Option<PathBuf>> {
     // What a run reported stays so: it is read once.
     static REPORTED: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
     let key = source.dir(session, run);
@@ -226,7 +222,7 @@ fn reported_config(
 }
 
 /// [`reported_config`] read from the run's output.
-fn scan_report(source: &dyn RunSource, session: &str, run: RunSeq) -> io::Result<Option<PathBuf>> {
+fn scan_report(source: &RunSource, session: &str, run: RunSeq) -> io::Result<Option<PathBuf>> {
     const KEY: &[u8] = br#""user_output_styles_dir""#;
     let id = crate::harness::claude::request_id(&crate::outbox::IntentId::commands(
         session,
@@ -297,7 +293,7 @@ impl std::error::Error for Stop {}
 /// ([`Profile::claude_dir`](crate::profile::Profile::claude_dir)), where
 /// a session chasm never ran is.
 pub(crate) fn locate(
-    source: &dyn RunSource,
+    source: &RunSource,
     session: Option<&str>,
     sid: &str,
     own: &Path,
@@ -324,7 +320,7 @@ pub(crate) fn locate(
 /// the run ended, or now. A run whose output can't be read is left for
 /// the next time. `db` is taken only while it is read or written, not
 /// while the runs' output is.
-pub(crate) fn record_reports(db: &Mutex<Connection>, source: &dyn RunSource) -> Result<(), String> {
+pub(crate) fn record_reports(db: &Mutex<Connection>, source: &RunSource) -> Result<(), String> {
     let todo: Vec<(String, String, Option<i64>)> = {
         let db = db.lock().unwrap();
         let mut stmt = db
@@ -680,26 +676,20 @@ mod tests {
     const SID: &str = "0b9c1d7e-1111-4222-8333-444455556666";
 
     /// A channel whose session `S` has runs, under `home`.
-    fn source(home: &Path) -> crate::source::LiveDirSource {
+    fn source(home: &Path) -> crate::source::RunSource {
         let channel = chasm_core::channel::Channel::parse("test-jsonl").unwrap();
-        crate::source::LiveDirSource {
+        crate::source::RunSource {
             paths: chasm_core::channel::ChannelPaths::new(channel, home, 501),
         }
     }
 
     /// Run `run` of `S`, started with `env` and writing `out`.
-    fn run(source: &crate::source::LiveDirSource, run: u32, env: Value, out: &str) {
+    fn run(source: &crate::source::RunSource, run: u32, env: Value, out: &str) {
         run_of(source, "S", run, env, out);
     }
 
     /// Run `run` of `session`, started with `env` and writing `out`.
-    fn run_of(
-        source: &crate::source::LiveDirSource,
-        session: &str,
-        run: u32,
-        env: Value,
-        out: &str,
-    ) {
+    fn run_of(source: &crate::source::RunSource, session: &str, run: u32, env: Value, out: &str) {
         let dir = source.dir(session, RunSeq(run));
         fs::create_dir_all(&dir).unwrap();
         let intent = json!({"session_id": session, "run_id": run.to_string(),

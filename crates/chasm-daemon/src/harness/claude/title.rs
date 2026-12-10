@@ -49,7 +49,7 @@ impl Transcript {
     /// The transcript of `session`'s provider session, where
     /// [`claude_jsonl::locate`] finds it, `own` the Claude directory of
     /// the session's profile.
-    pub(super) fn new(source: Arc<dyn RunSource>, session: &str, own: PathBuf) -> Self {
+    pub(super) fn new(source: Arc<RunSource>, session: &str, own: PathBuf) -> Self {
         let session = session.to_owned();
         Self::with(Box::new(move |sid| {
             claude_jsonl::locate(source.as_ref(), Some(&session), sid, &own)

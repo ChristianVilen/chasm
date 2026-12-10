@@ -17,7 +17,7 @@
 //!    new work ([`live`]).
 //!
 //! It then starts runs ([`launch`]), follows each agent run's output
-//! into the [`sink::RunSink`] and stops the runs the user asked to
+//! into the [`session::Engine`] and stops the runs the user asked to
 //! ([`stop`]).
 
 // Children start through chasm_core::spawn (see clippy.toml), except in tests.
@@ -106,8 +106,8 @@ use crate::publish::Publisher;
 use crate::publish::global::GlobalMsg;
 use crate::session::Engine;
 use crate::singleton::{DaemonLock, SocketGuard};
-use crate::sink::{LineFeed, RunKey, RunSink};
-use crate::source::LiveDirSource;
+use crate::sink::{LineFeed, RunKey};
+use crate::source::RunSource;
 
 #[derive(Debug)]
 pub enum StartError {
@@ -307,7 +307,7 @@ impl Daemon {
         let epoch = db::bump_epoch(&conn).map_err(|e| other("cannot raise the epoch", &e))?;
         let socket = SocketGuard::publish(&paths, &lock)
             .map_err(|e| other("cannot publish chasmd.sock", &e))?;
-        let source = Arc::new(LiveDirSource {
+        let source = Arc::new(RunSource {
             paths: paths.clone(),
         });
         // Read first: the engine and History resolve profiles from it.
@@ -502,14 +502,14 @@ impl Shared {
         self.publish(GlobalMsg::Phase);
     }
 
-    /// The feed of run `key`'s output, starting where the sink resumes.
+    /// The feed of run `key`'s output, starting where the engine resumes.
     fn feed(&self, key: &RunKey) -> Arc<Mutex<LineFeed>> {
         if let Some(feed) = self.feeds.lock().unwrap().get(key) {
             return feed.clone();
         }
-        // Asked without the map locked: a sink may take its time.
+        // Asked without the map locked: the engine may take its time.
         let feed = self
-            .sink()
+            .engine
             .resume(key)
             .map_or_else(LineFeed::off, LineFeed::at);
         self.feeds
@@ -518,10 +518,6 @@ impl Shared {
             .entry(key.clone())
             .or_insert_with(|| Arc::new(Mutex::new(feed)))
             .clone()
-    }
-
-    fn sink(&self) -> &dyn RunSink {
-        &*self.engine
     }
 
     pub fn engine(&self) -> &Arc<Engine> {
