@@ -291,7 +291,7 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
         },
     )?;
     each(
-        "SELECT session_id, run_id FROM stop_intents",
+        "SELECT session_id, run_id FROM stop_intents WHERE cleanup = 0",
         &mut |c, r| {
             c.stopped
                 .extend(crate::source::parse_run(&r.get::<_, String>(1)?));
@@ -2246,6 +2246,13 @@ mod tests {
         for (sql, id) in sql.iter().zip(&ids) {
             db.execute(sql, [id]).unwrap();
         }
+        // A crashed run's cleanup isn't a user's stop.
+        db.execute(
+            "INSERT INTO stop_intents (session_id, run_id, requested_ms, cleanup) \
+             VALUES (?1, '1', 0, 1)",
+            [&ids[0]],
+        )
+        .unwrap();
         // One with rows in every table.
         db.execute(sql[1], [&ids[2]]).unwrap();
         let busy = &ids[4];
@@ -2283,6 +2290,8 @@ mod tests {
             assert_eq!(controls[id], alone, "session {id}");
         }
         assert_eq!(controls[&ids[0]].titles.renamed.as_deref(), Some("named"));
+        assert!(controls[&ids[0]].stopped.is_empty());
+        assert_eq!(controls[&ids[3]].stopped, [chasm_model::RunSeq(1)]);
         assert!(controls[&ids[1]].seen.is_some());
         assert!(controls[&ids[2]].draft.is_some() && controls[&ids[2]].seen.is_some());
         let busy = &controls[busy];

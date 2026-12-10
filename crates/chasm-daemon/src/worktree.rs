@@ -617,6 +617,13 @@ fn held_over(ops: &Running, dir: &Path) -> bool {
         .any(|path| path.starts_with(dir) || dir.starts_with(path))
 }
 
+/// Whether a rebase, merge or unlock works on, in or above `dir`, where a
+/// session's turn would start.
+pub(crate) fn landing_in(shared: &Shared, dir: &Path) -> bool {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    held_over(&shared.worktree_ops, &dir)
+}
+
 /// Queues `result` as `conn`'s `Ack` and waits until it is queued.
 fn ack(shared: &Shared, conn: &Reply, action_id: ActionId, result: ActResult) {
     let conn = match conn {
@@ -2689,6 +2696,9 @@ impl Drop for Hold<'_> {
     fn drop(&mut self) {
         let mut held = (self.shared.worktree_ops.held.lock()).unwrap_or_else(|e| e.into_inner());
         held.remove(&self.action);
+        drop(held);
+        // The prompts the hold kept from starting a turn look again.
+        self.shared.engine().poke_all();
     }
 }
 

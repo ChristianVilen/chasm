@@ -1117,10 +1117,21 @@ fn drain(
         let mut waiting = Vec::new();
         for agent in &inv.agents {
             let id = agent.session.to_string();
-            let pending = shared
-                .with_db(|db| stop::pending(db, &id))
+            // A stop's worker signals its run on its own deadline, a crash
+            // cleanup's too, though `pending` hides that until it fails:
+            // killing here would cut its SIGTERM grace short.
+            let stopping = shared
+                .with_db(|db| {
+                    Ok::<_, rusqlite::Error>(
+                        stop::pending(db, &id)?.is_some()
+                            || match &agent.last_run {
+                                Some(run) => stop::unfinished(db, &id, run)?,
+                                None => false,
+                            },
+                    )
+                })
                 .map_err(|e| failed(e.to_string()))?;
-            if pending.is_some() {
+            if stopping {
                 waiting.push(format!("agent {id}"));
                 continue;
             }

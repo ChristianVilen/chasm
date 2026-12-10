@@ -1403,6 +1403,20 @@ fn commit(
     if crate::removal::holds_session(&tx, session).map_err(|e| e.to_string())? {
         return Ok(Committed::No);
     }
+    // Nor while a rebase, merge or unlock works in its checkout, which
+    // checked that no turn ran; releasing the hold pokes the session.
+    if let Some(cwd) = tx
+        .query_row(
+            "SELECT cwd FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        && crate::worktree::landing_in(shared, Path::new(&cwd))
+    {
+        return Ok(Committed::No);
+    }
     let Some(next) = next_prompt(&tx, session, turn.steer_only)? else {
         return Ok(Committed::No);
     };

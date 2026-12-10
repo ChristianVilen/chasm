@@ -1070,7 +1070,7 @@ fn ended(shared: &Shared, session: &str, run: RunSeq) -> Result<(), String> {
             .with_db(|db| {
                 Ok::<_, rusqlite::Error>((
                     crate::seal::ended(db, session, &id)?.is_some(),
-                    crate::stop::pending(db, session)?.is_some_and(|s| s.run == run),
+                    crate::stop::unfinished(db, session, &id)?,
                 ))
             })
             .map_err(|e| e.to_string())?;
