@@ -30,8 +30,8 @@ use crate::fmt::plural;
 use crate::icons::{Icon, icon};
 use crate::paths::basename;
 use crate::sheet::{
-    Look, block, block_with, button, checkbox, checking, fetch_error, kbd, line, note, sheet,
-    small_action, title,
+    Look, block, block_with, button, checkbox, checking, fetch_error, inline_error, kbd, line,
+    note, sheet, small_action, title,
 };
 use crate::style;
 use crate::style::Typed as _;
@@ -700,7 +700,7 @@ impl RemoveWorktree {
                 checking(&format!("Merging into {into}…"), cx)
             }
             Stage::Removing(id) => checking(&self.removing_step(*id, cx), cx),
-            Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
+            Stage::Unavailable(message) => inline_error(message).into_any_element(),
             Stage::Failed(_, failure) => failure_view(failure),
             Stage::Review {
                 inspection,
@@ -766,12 +766,11 @@ impl RemoveWorktree {
             } else {
                 format!(" ({reason})")
             };
-            c = c.child(note(
-                &format!("It is locked{why}, so it can't be removed until it is unlocked."),
-                style::fail(),
-            ));
+            c = c.child(inline_error(&format!(
+                "It is locked{why}, so it can't be removed until it is unlocked."
+            )));
             if let Some(e) = &self.unlock_error {
-                c = c.child(note(e, style::fail()));
+                c = c.child(inline_error(e));
             }
         }
         if !inspection.conflicted.is_empty() {
@@ -877,7 +876,7 @@ impl RemoveWorktree {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_branch(cx))),
             )
         })
-        .when_some(error, |c, e| c.child(note(e, style::fail())))
+        .when_some(error, |c, e| c.child(inline_error(e)))
         .into_any_element()
     }
 
@@ -948,7 +947,7 @@ impl RemoveWorktree {
             );
         }
         for e in &self.stop_errors {
-            out.push(note(e, style::fail()).into_any_element());
+            out.push(inline_error(e).into_any_element());
         }
         out
     }
@@ -1010,7 +1009,7 @@ fn failure_view(failure: &WorktreeFailure) -> gpui::AnyElement {
         _ => "Removing the worktree failed",
     };
     column()
-        .child(note(what, style::fail()))
+        .child(inline_error(what))
         .child(note(&failure.message, style::text2()))
         .when(!failure.output.trim().is_empty(), |d| {
             d.child(
@@ -1416,7 +1415,7 @@ impl Render for RecentlyRemoved {
         let now = crate::sidebar::now_ms();
         let body = match &self.list {
             List::Loading(_) => checking("Loading…", cx),
-            List::Failed(e) => note(e, style::fail()).into_any_element(),
+            List::Failed(e) => inline_error(e).into_any_element(),
             List::Shown(list) if list.is_empty() => note(
                 "No worktree of this project was removed in the last 30 days.",
                 style::muted(),
@@ -1543,7 +1542,7 @@ impl Render for RecentlyRemoved {
                     style::muted(),
                 ))
                 .child(body)
-                .when_some(self.error.clone(), |d, e| d.child(note(&e, style::fail())))
+                .when_some(self.error.clone(), |d, e| d.child(inline_error(&e)))
                 .child(
                     div().flex().justify_end().child(
                         button("removed-close", "Close", Look::Quiet)

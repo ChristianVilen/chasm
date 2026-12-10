@@ -13,7 +13,9 @@ use crate::actions::draft::describe;
 use crate::fmt::plural;
 use crate::icons::Icon;
 use crate::paths::tilde;
-use crate::sheet::{Look, block, button, checking, fetch_error, kbd, line, note, sheet, title};
+use crate::sheet::{
+    Look, block, button, checking, fetch_error, inline_error, kbd, line, note, sheet, title,
+};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, SyncHub};
@@ -175,7 +177,7 @@ impl DeleteHistory {
         match &self.stage {
             Stage::Checking(_) => checking("Looking at what it would delete…", cx),
             Stage::Deleting(_) => checking("Moving it to the Trash…", cx),
-            Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
+            Stage::Unavailable(message) => inline_error(message).into_any_element(),
             Stage::Review { deletion, error } => {
                 if let Some(refused) = &deletion.refused {
                     return div()
@@ -227,7 +229,7 @@ impl DeleteHistory {
                     "You can put the files back from the Trash; History finds them again.",
                     style::faint(),
                 ))
-                .when_some(error.clone(), |c, e| c.child(note(&e, style::fail())))
+                .when_some(error.clone(), |c, e| c.child(inline_error(&e)))
                 .into_any_element()
             }
         }

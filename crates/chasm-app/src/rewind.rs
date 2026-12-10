@@ -13,7 +13,9 @@ use gpui::{
 use crate::actions::draft::describe;
 use crate::fmt::plural;
 use crate::icons::Icon;
-use crate::sheet::{Look, block, button, checking, fetch_error, kbd, line, note, sheet, title};
+use crate::sheet::{
+    Look, block, button, checking, fetch_error, inline_error, kbd, line, note, sheet, title,
+};
 use crate::style;
 use crate::sync::{Acked, Fetched, SyncHub};
 
@@ -170,7 +172,7 @@ impl Rewind {
         match &self.stage {
             Stage::Checking(_) => checking("Looking at what changed since…", cx),
             Stage::Rewinding(..) => checking("Rewinding…", cx),
-            Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
+            Stage::Unavailable(message) => inline_error(message).into_any_element(),
             Stage::Review { preview, error } => {
                 // Refused, what it would do doesn't apply: only why.
                 if let Some(refused) = &preview.refused {
@@ -200,7 +202,7 @@ impl Rewind {
                     ));
                 }
                 c.children(files_part(preview))
-                    .when_some(error.clone(), |c, e| c.child(note(&e, style::fail())))
+                    .when_some(error.clone(), |c, e| c.child(inline_error(&e)))
                     .into_any_element()
             }
         }

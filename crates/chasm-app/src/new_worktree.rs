@@ -24,6 +24,7 @@ use gpui::{
 
 use crate::actions::draft::describe;
 use crate::icons::{Icon, icon};
+use crate::sheet::{Tone, inline, inline_error};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, Lease, SyncHub};
@@ -210,10 +211,19 @@ impl NewWorktree {
         }
     }
 
+    /// From PR is the source and the project's pull requests can't be
+    /// listed, so there is nothing for Create to check out.
+    fn blocked(&self) -> bool {
+        self.source == Source::Pull && matches!(self.pulls.answer, Some(Err(_)))
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Stage::Editing { .. } = self.stage else {
             return;
         };
+        if self.blocked() {
+            return;
+        }
         let name = self.name.read(cx).text().trim().to_owned();
         let base = self.base.read(cx).text().trim().to_owned();
         let prompt = self.prompt.read(cx).text().trim().to_owned();
@@ -417,28 +427,22 @@ impl NewWorktree {
                     window,
                     cx,
                 ))
-                .child(
-                    div()
+                .child(match error {
+                    Some(error) => inline_error(error).into_any_element(),
+                    None => div()
                         .ty(style::ty::CAPTION)
-                        .text_color(if error.is_some() {
-                            style::fail()
-                        } else {
-                            style::faint()
-                        })
-                        .child(SharedString::from(error.clone().unwrap_or_else(|| {
-                            match self.source {
-                                Source::Branch => {
-                                    "A worktree on a new branch, with an agent in \
-                                                   it. ⇧↵ adds a line."
-                                }
-                                Source::Pull => {
-                                    "A worktree on the pull request's branch, from a \
-                                                 fork too. One that has it opens instead."
-                                }
+                        .text_color(style::faint())
+                        .child(match self.source {
+                            Source::Branch => {
+                                "A worktree on a new branch, with an agent in it. ⇧↵ adds a line."
                             }
-                            .to_owned()
-                        }))),
-                )
+                            Source::Pull => {
+                                "A worktree on the pull request's branch, from a fork too. \
+                                 One that has it opens instead."
+                            }
+                        })
+                        .into_any_element(),
+                })
                 .into_any_element(),
             Stage::Creating { op, .. } => {
                 let row = self.op_row(*op, cx);
@@ -710,7 +714,13 @@ impl NewWorktree {
         };
         let pulls = match &self.pulls.answer {
             None => return note("Loading pull requests…".into(), false),
-            Some(Err(e)) => return note(e.clone(), true),
+            Some(Err(e)) => {
+                let (tone, text) = pulls_problem(e);
+                return div()
+                    .py(style::r(4.))
+                    .child(inline(tone, &text))
+                    .into_any_element();
+            }
             Some(Ok((repo, pulls))) if pulls.is_empty() => {
                 return note(format!("{repo} has no open pull requests."), false);
             }
@@ -941,6 +951,31 @@ pub fn modal_shadow() -> Vec<gpui::BoxShadow> {
     ]
 }
 
+/// How to tell the user that the pull requests can't be listed, from
+/// chasmd's reason. A project without a GitHub remote has no pull requests
+/// to open, which is nothing the user got wrong; a missing or signed-out
+/// `gh` says what to do about it.
+fn pulls_problem(reason: &str) -> (Tone, String) {
+    if reason.contains("no GitHub remote") {
+        (
+            Tone::Quiet,
+            "No GitHub remote: add one to open pull requests.".into(),
+        )
+    } else if reason.contains("gh is not installed") {
+        (
+            Tone::Error,
+            "Install the GitHub CLI (gh) to list pull requests.".into(),
+        )
+    } else if reason.contains("gh is not signed in") {
+        (
+            Tone::Error,
+            "Sign in with gh auth login to list pull requests.".into(),
+        )
+    } else {
+        (Tone::Error, crate::sheet::sentence_case(reason))
+    }
+}
+
 fn field_style(rows: (usize, usize)) -> EditorStyle {
     let palette = chasm_ui::theme::Palette::dark();
     EditorStyle {
@@ -992,7 +1027,7 @@ impl Render for NewWorktree {
             window.focus(&handle, cx);
         }
         let editing = matches!(self.stage, Stage::Editing { .. });
-        let can_act = self.hub.read(cx).state().can_act();
+        let can_act = self.hub.read(cx).state().can_act() && !self.blocked();
         let failed = matches!(self.stage, Stage::Failed(..));
         // A failure that kept its operation can run again from its step.
         let retry = match self.stage {
@@ -1110,5 +1145,29 @@ impl Render for NewWorktree {
                 )
                 .rounded(style::radius::R12),
             )
+    }
+}
+
+#[cfg(test)]
+mod pulls_problem_tests {
+    use super::*;
+
+    #[test]
+    fn a_project_without_a_remote_is_not_an_error() {
+        let (tone, text) = pulls_problem("the project has no GitHub remote");
+        assert!(tone == Tone::Quiet);
+        assert_eq!(text, "No GitHub remote: add one to open pull requests.");
+    }
+
+    #[test]
+    fn a_signed_out_gh_says_how_to_sign_in() {
+        let (tone, text) = pulls_problem("gh is not signed in to github.com");
+        assert!(tone == Tone::Error);
+        assert_eq!(text, "Sign in with gh auth login to list pull requests.");
+    }
+
+    #[test]
+    fn other_reasons_are_shown_as_sentences() {
+        assert_eq!(pulls_problem("timed out").1, "Timed out.");
     }
 }

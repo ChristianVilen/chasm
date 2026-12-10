@@ -1648,17 +1648,9 @@ impl Render for Chooser {
                             .flex_none()
                             .px(style::r(16.))
                             .py(style::r(8.))
-                            .flex()
-                            .items_start()
-                            .gap(style::r(8.))
                             .border_t_1()
                             .border_color(style::border())
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::text2())
-                            .child(div().flex_none().pt(style::r(1.)).child(
-                                icon(Icon::Warn, style::icon::I13).text_color(style::fail()),
-                            ))
-                            .child(div().min_w_0().child(SharedString::from(e)))
+                            .child(crate::sheet::inline_error(&e))
                     }))
                     .child(
                         div()
