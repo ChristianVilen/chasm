@@ -1519,14 +1519,9 @@ fn decide(
                 Some(p) => p.clone(),
                 None => crate::profile::active(tx, &config)?,
             };
-            if !crate::layout::ui_state_fits(tx, &profile, ui_state)? {
+            if !crate::layout::set_ui_state(tx, &profile, ui_state)? {
                 return Ok(rejected(Rejection::LayoutLimit {}));
             }
-            tx.execute(
-                "INSERT INTO ui_state (profile_id, blob) VALUES (?1, ?2) \
-                 ON CONFLICT (profile_id) DO UPDATE SET blob = excluded.blob",
-                [&profile, ui_state],
-            )?;
             done()
         }
         Action::SetActiveProfile { profile } => {

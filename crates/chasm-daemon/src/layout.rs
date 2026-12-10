@@ -43,7 +43,6 @@
 //! Every write keeps the whole `Workspace` snapshot, layouts, selection and
 //! stored UI state, inside [`BUDGET`], so it always fits in one frame.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use chasm_model::{DividerId, Harness, PaneId, SessionId, TerminalId, WindowId};
@@ -181,14 +180,14 @@ fn row_bytes(layout: &WorktreeLayout) -> usize {
 }
 
 /// Bytes the stored UI state `blob` takes in a snapshot.
-fn ui_state_bytes(blob: Option<&str>) -> usize {
+pub(crate) fn ui_state_bytes(blob: Option<&str>) -> usize {
     blob.map_or(0, |b| {
         serde_json::to_vec(b).expect("a string encodes").len()
     })
 }
 
 /// Bytes `selection` takes in a snapshot, with its separator.
-fn selection_bytes(selection: &WorkspaceSelection) -> usize {
+pub(crate) fn selection_bytes(selection: &WorkspaceSelection) -> usize {
     let row = Row::WorkspaceSelection(selection.clone());
     serde_json::to_vec(&row).expect("a row encodes").len() + 1
 }
@@ -197,64 +196,55 @@ fn selection_bytes(selection: &WorkspaceSelection) -> usize {
 enum Change<'a> {
     /// The layout of a worktree, taking this many bytes.
     Layout(&'a WorktreeRef, usize),
-    /// A profile's UI state.
-    UiState(&'a str, &'a str),
-    /// A profile's selection.
-    Selection(&'a str, &'a WorkspaceSelection),
+    /// A profile's UI state, taking this many bytes.
+    UiState(&'a str, usize),
+    /// A profile's selection, taking this many bytes.
+    Selection(&'a str, usize),
 }
 
 /// Whether every profile's snapshot stays inside [`BUDGET`] with `change`
 /// made: the layouts are each profile's, and the UI state and selection
 /// its own.
 fn fits(tx: &Connection, change: Change) -> rusqlite::Result<bool> {
-    let (project, path, bytes) = match change {
-        Change::Layout(w, n) => (w.project.0.as_str(), w.path.as_str(), n),
-        _ => ("", "", 0),
-    };
-    let layouts: i64 = tx.query_row(
-        "SELECT COALESCE(SUM(bytes), 0) FROM worktree_layouts \
-         WHERE body IS NOT NULL AND NOT (project_id = ?1 AND worktree = ?2)",
-        params![project, path],
-        |r| r.get(0),
-    )?;
-    // Each profile's UI state and selection, in bytes.
-    let mut own: HashMap<String, usize> = HashMap::new();
-    let mut stmt = tx.prepare_cached("SELECT profile_id, blob FROM ui_state")?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-        let (profile, blob) = row?;
-        *own.entry(profile).or_default() += ui_state_bytes(Some(&blob));
-    }
-    let mut stmt = tx.prepare_cached("SELECT profile_id FROM workspace_selection")?;
-    let profiles: Vec<String> = stmt
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    for profile in profiles {
-        let bytes = selection_of(tx, &profile)?
-            .as_ref()
-            .map_or(0, selection_bytes);
-        *own.entry(profile).or_default() += bytes;
-    }
+    let (mut layout, mut ui_state, mut selection) = ((None, 0), (None, 0), (None, 0));
     match change {
-        Change::UiState(profile, blob) => {
-            let old = ui_state_of(tx, profile)?;
-            let entry = own.entry(profile.to_owned()).or_default();
-            *entry = *entry - ui_state_bytes(old.as_deref()) + ui_state_bytes(Some(blob));
-        }
-        Change::Selection(profile, s) => {
-            let old = selection_of(tx, profile)?;
-            let entry = own.entry(profile.to_owned()).or_default();
-            *entry = *entry - old.as_ref().map_or(0, selection_bytes) + selection_bytes(s);
-        }
-        Change::Layout(..) => {}
+        Change::Layout(w, n) => layout = (Some((w.project.0.as_str(), w.path.as_str())), n),
+        Change::UiState(profile, n) => ui_state = (Some(profile), n),
+        Change::Selection(profile, n) => selection = (Some(profile), n),
     }
-    let largest = own.into_values().max().unwrap_or(0);
-    Ok(layouts as usize + bytes + largest <= BUDGET)
+    let (project, path) = layout.0.unzip();
+    // The other layouts, and the largest profile's UI state and selection.
+    let stored: i64 = tx
+        .prepare_cached(
+            "SELECT (SELECT COALESCE(SUM(bytes), 0) FROM worktree_layouts                WHERE body IS NOT NULL AND NOT (project_id IS ?1 AND worktree IS ?2))              + (SELECT COALESCE(MAX(own), 0) FROM (SELECT SUM(bytes) AS own FROM (                  SELECT profile_id, bytes FROM ui_state WHERE profile_id IS NOT ?3                  UNION ALL SELECT ?3, ?4 WHERE ?3 IS NOT NULL                  UNION ALL SELECT profile_id, bytes FROM workspace_selection                    WHERE profile_id IS NOT ?5                  UNION ALL SELECT ?5, ?6 WHERE ?5 IS NOT NULL)                GROUP BY profile_id))",
+        )?
+        .query_row(
+            params![
+                project,
+                path,
+                ui_state.0,
+                ui_state.1 as i64,
+                selection.0,
+                selection.1 as i64
+            ],
+            |r| r.get(0),
+        )?;
+    Ok(stored as usize + layout.1 <= BUDGET)
 }
 
-/// Whether replacing `profile`'s stored UI state by `blob` keeps every
-/// profile's snapshot inside [`BUDGET`].
-pub(crate) fn ui_state_fits(tx: &Connection, profile: &str, blob: &str) -> rusqlite::Result<bool> {
-    fits(tx, Change::UiState(profile, blob))
+/// Stores `blob` as `profile`'s UI state, unless it would take a profile's
+/// snapshot past [`BUDGET`]; whether it was stored.
+pub(crate) fn set_ui_state(tx: &Connection, profile: &str, blob: &str) -> rusqlite::Result<bool> {
+    let bytes = ui_state_bytes(Some(blob));
+    if !fits(tx, Change::UiState(profile, bytes))? {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO ui_state (profile_id, blob, bytes) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (profile_id) DO UPDATE SET blob = excluded.blob, bytes = excluded.bytes",
+        params![profile, blob, bytes as i64],
+    )?;
+    Ok(true)
 }
 
 /// `profile`'s UI state, if the app stored any.
@@ -1366,15 +1356,23 @@ fn select_worktree(
         rev: LayoutRev(next),
         worktree: Some(worktree.clone()),
     };
-    if !fits(tx, Change::Selection(&profile, &proposed))? {
+    let bytes = selection_bytes(&proposed);
+    if !fits(tx, Change::Selection(&profile, bytes))? {
         return Ok(rejected(Rejection::LayoutLimit {}));
     }
     tx.execute(
-        "INSERT INTO workspace_selection (profile_id, rev, project_id, worktree) \
-         VALUES (?4, ?1, ?2, ?3) \
+        "INSERT INTO workspace_selection (profile_id, rev, project_id, worktree, bytes) \
+         VALUES (?4, ?1, ?2, ?3, ?5) \
          ON CONFLICT (profile_id) DO UPDATE SET rev = excluded.rev, \
-         project_id = excluded.project_id, worktree = excluded.worktree",
-        params![next as i64, worktree.project.0, worktree.path, profile],
+         project_id = excluded.project_id, worktree = excluded.worktree, \
+         bytes = excluded.bytes",
+        params![
+            next as i64,
+            worktree.project.0,
+            worktree.path,
+            profile,
+            bytes as i64
+        ],
     )?;
     Ok(done(None))
 }
@@ -1889,18 +1887,17 @@ mod tests {
     #[test]
     fn the_budget_counts_the_ui_state_and_other_layouts() {
         let (_tmp, conn) = db();
+        let fits_ui = |conn: &Connection, profile, blob: &str| {
+            fits(conn, Change::UiState(profile, ui_state_bytes(Some(blob))))
+        };
         let big = "\"".repeat(BUDGET / 2);
         // Escaped, each quote takes two bytes.
-        assert!(!ui_state_fits(&conn, "work", &big).unwrap());
-        assert!(ui_state_fits(&conn, "work", &big[..BUDGET / 4]).unwrap());
+        assert!(!fits_ui(&conn, "work", &big).unwrap());
+        assert!(fits_ui(&conn, "work", &big[..BUDGET / 4]).unwrap());
         // Another profile's stored UI state counts toward the layouts' room.
-        conn.execute(
-            "INSERT INTO ui_state (profile_id, blob) VALUES ('work', ?1)",
-            [&big[..BUDGET / 4]],
-        )
-        .unwrap();
+        assert!(set_ui_state(&conn, "work", &big[..BUDGET / 4]).unwrap());
         assert!(!fits(&conn, Change::Layout(&worktree("/a"), BUDGET / 2 + 10)).unwrap());
-        assert!(ui_state_fits(&conn, "work", "").unwrap());
+        assert!(fits_ui(&conn, "work", "").unwrap());
         conn.execute("DELETE FROM ui_state", []).unwrap();
         conn.execute(
             "INSERT INTO worktree_layouts (project_id, worktree, rev, body, bytes) \
@@ -1908,7 +1905,7 @@ mod tests {
             [(BUDGET - 10) as i64],
         )
         .unwrap();
-        assert!(!ui_state_fits(&conn, "personal", "0123456789").unwrap());
+        assert!(!fits_ui(&conn, "personal", "0123456789").unwrap());
         assert!(fits(&conn, Change::Layout(&worktree("/a"), BUDGET)).unwrap());
         assert!(!fits(&conn, Change::Layout(&worktree("/b"), 11)).unwrap());
         let select = LayoutAction::SelectWorktree {

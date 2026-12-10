@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_profile_views.sql"),
     include_str!("../migrations/0004_session_parent.sql"),
     include_str!("../migrations/0005_folder_projects.sql"),
+    include_str!("../migrations/0006_snapshot_bytes.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they
@@ -527,6 +528,50 @@ mod tests {
             Some("work")
         );
         assert_eq!(profile("01JPROJECTNONE000000000000"), None);
+    }
+
+    /// The sizes the migration stores are those chasmd computes.
+    #[test]
+    fn stored_snapshot_bytes_match_the_encoding() {
+        use chasm_protocol::layout::{LayoutRev, WorkspaceSelection};
+        use chasm_protocol::{ProjectId, WorktreeRef};
+        let mut conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..5] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 5).unwrap();
+        let blob = "{\"a\":\"é\\n\u{1}\t/\"}";
+        let selection = WorkspaceSelection {
+            rev: LayoutRev(42),
+            worktree: Some(WorktreeRef {
+                project: ProjectId("01J\"x".into()),
+                path: "/src/ä \\b".into(),
+            }),
+        };
+        conn.execute(
+            "INSERT INTO ui_state (profile_id, blob) VALUES ('default', ?1)",
+            [blob],
+        )
+        .unwrap();
+        let worktree = selection.worktree.as_ref().unwrap();
+        conn.execute(
+            "INSERT INTO workspace_selection (profile_id, rev, project_id, worktree) \
+             VALUES ('default', 42, ?1, ?2)",
+            [&worktree.project.0, &worktree.path],
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let bytes = |table: &str| -> usize {
+            conn.query_row(&format!("SELECT bytes FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap() as usize
+        };
+        assert_eq!(bytes("ui_state"), crate::layout::ui_state_bytes(Some(blob)));
+        assert_eq!(
+            bytes("workspace_selection"),
+            crate::layout::selection_bytes(&selection)
+        );
     }
 
     #[test]
