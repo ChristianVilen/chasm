@@ -210,6 +210,9 @@ pub struct AgentRow {
     pub stop: Option<RunStop>,
     /// It holds an unsent draft.
     pub draft: bool,
+    /// The first line of the unsent draft, which names a session that has
+    /// no title yet.
+    pub draft_preview: Option<String>,
     pub queued: u32,
     /// What the background command keeping its idle process up runs.
     pub background: Option<String>,
@@ -278,6 +281,7 @@ impl AgentRow {
                 .draft_preview
                 .as_deref()
                 .is_some_and(|d| !d.trim().is_empty()),
+            draft_preview: s.draft_preview.clone().filter(|d| !d.trim().is_empty()),
             queued: s.queued,
             background: s.background.clone(),
             project: None,

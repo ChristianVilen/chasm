@@ -153,6 +153,7 @@ mod tests {
             disposition: None,
             stop: None,
             draft: false,
+            draft_preview: None,
             queued: 0,
             background: None,
             project: None,

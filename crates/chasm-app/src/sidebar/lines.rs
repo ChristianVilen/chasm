@@ -158,7 +158,15 @@ pub(super) fn agent_line(
     let cause = row.and_then(|r| r.effective.as_ref().filter(|_| r.needs_attention()));
     // Lines that need nothing from the user recede.
     let recede = cause.is_none() && !selected;
-    let title_text = model::agent_name(row);
+    // A session with no title is named by the draft waiting in it, unless
+    // that is what the pane shows.
+    let title_text = match row {
+        Some(r) if !r.titled && !selected => r
+            .draft_preview
+            .clone()
+            .unwrap_or_else(|| model::agent_name(row)),
+        _ => model::agent_name(row),
+    };
     let group_name = SharedString::from(format!("ag-{}", a.id));
     let can_act = cx.props.can_act && row.is_some();
     // The hover strip covers the line's end; what it covers hides, so
