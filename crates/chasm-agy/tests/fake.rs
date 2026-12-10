@@ -82,7 +82,7 @@ fn play(name: &str, script: &str, mut child: Child) -> ExitStatus {
                 assert_eq!(received, msg, "{name}");
             }
             Step::EmitRaw(text) => assert_eq!(read(&mut stdout), format!("{text}\n"), "{name}"),
-            Step::Sleep(_) => {}
+            Step::Sleep(_) | Step::Wait(_) => {}
             Step::Exit(_) | Step::Kill => {
                 // Whatever is left is the process's own end.
                 assert_eq!(read(&mut stdout), "", "{name}");

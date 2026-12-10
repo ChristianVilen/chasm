@@ -17,8 +17,9 @@
 //! - `{"dir": "out", "msg": M}`: print `M`, with a response's ID mapped to
 //!   the one the client used. `{"dir": "out", "msg": {"raw": "text"}}`
 //!   prints `text` as is, as a line that isn't JSON.
-//! - `{"do": "sleep", "ms": N}`, `{"do": "exit", "code": N}`,
-//!   `{"do": "kill"}` (die of SIGKILL, as a crash would).
+//! - `{"do": "sleep", "ms": N}`, `{"do": "wait", "file": NAME}` (block
+//!   until the test creates `NAME` in `FAKE_AGY_DIR`), `{"do": "exit",
+//!   "code": N}`, `{"do": "kill"}` (die of SIGKILL, as a crash would).
 //!
 //! Recorded times (`t_ms`) are ignored: the client's messages pace the
 //! script. Once its steps are done, the script waits for stdin to close

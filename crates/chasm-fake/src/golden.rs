@@ -63,7 +63,7 @@ pub fn run_of(script: &str) -> Run {
             }
             Step::Emit(msg) => out(msg.to_string()),
             Step::EmitRaw(text) => out(text),
-            Step::Sleep(_) => {}
+            Step::Sleep(_) | Step::Wait(_) => {}
             Step::Exit(code) => {
                 ended = RunOutcome::Exited {
                     status: Some(code),

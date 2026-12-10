@@ -419,6 +419,20 @@ fn a_send_after_agy_exits_resumes_its_session() {
 }
 
 /// Whether the `n`th agy process skipped approvals.
+/// The "resume" scenario with run 1's turn held open before its end until
+/// [`release`].
+fn held_resume() -> Vec<String> {
+    let mut runs = scripts("resume");
+    let end = runs[0].trim_end().rfind('\n').unwrap() + 1;
+    runs[0].insert_str(end, "{\"do\": \"wait\", \"file\": \"release\"}\n");
+    runs
+}
+
+/// Lets a turn [`held_resume`] holds end.
+fn release(live: &Live) {
+    fs::write(live.agy_dir().join("release"), "").unwrap();
+}
+
 fn skipped_approvals(live: &Live, n: usize) -> bool {
     live.agy_record(n)["args"]
         .as_array()
@@ -498,11 +512,7 @@ fn an_approvals_switch_restarts_an_idle_agy() {
 /// prompt queued meanwhile goes to the new run.
 #[test]
 fn an_approvals_switch_mid_turn_applies_when_the_turn_ends() {
-    let mut runs = scripts("resume");
-    // Holds the turn open before its end.
-    let end = runs[0].trim_end().rfind('\n').unwrap() + 1;
-    runs[0].insert_str(end, "{\"do\": \"sleep\", \"ms\": 1500}\n");
-    let live = Live::agy(&runs);
+    let live = Live::agy(&held_resume());
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app, true);
     let session_id = session.to_string();
@@ -516,6 +526,7 @@ fn an_approvals_switch_mid_turn_applies_when_the_turn_ends() {
         matches!(live.live_state(&session_id).turn, TurnState::Running { .. }),
         "the turn still runs"
     );
+    release(&live);
     wait_turn(&live, &session_id, RunSeq(2), 1);
     assert!(!skipped_approvals(&live, 0));
     assert!(skipped_approvals(&live, 1), "run 2 skips");
@@ -534,9 +545,14 @@ fn an_approvals_switch_mid_turn_applies_when_the_turn_ends() {
 /// Switching the mode and back before the turn ends restarts nothing.
 #[test]
 fn an_approvals_switch_undone_mid_turn_keeps_the_run() {
-    let mut runs = scripts("resume");
-    let end = runs[0].trim_end().rfind('\n').unwrap() + 1;
-    runs[0].insert_str(end, "{\"do\": \"sleep\", \"ms\": 1500}\n");
+    let mut runs = held_resume();
+    // The second prompt in the same process, the turn run 2 has.
+    let again: String = runs[1]
+        .lines()
+        .skip(4)
+        .map(|l| format!("{}\n", l.replace("\"id\": 3", "\"id\": 4")))
+        .collect();
+    runs[0].push_str(&again);
     let live = Live::agy(&runs);
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app, false);
@@ -547,9 +563,12 @@ fn an_approvals_switch_undone_mid_turn_keeps_the_run() {
     });
     set_approvals(&mut app, session, ApprovalMode::Ask);
     set_approvals(&mut app, session, ApprovalMode::Skip);
+    release(&live);
     wait_turn(&live, &session_id, RunSeq(1), 1);
-    // Long enough for a restart to have begun.
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // The scheduler decides on a restart before it sends a prompt, so one
+    // that reaches run 1 shows it kept the run.
+    send(&mut app, session, "What was the code word?");
+    wait_turn(&live, &session_id, RunSeq(1), 2);
     assert_eq!(
         live.live_state(&session_id).run,
         RunState::Running { run: RunSeq(1) }
@@ -828,10 +847,7 @@ fn search_history(app: &mut App, query: &str) -> Vec<chasm_protocol::HistoryHit>
 /// the new run.
 #[test]
 fn an_approvals_restart_waits_out_a_removal_of_its_worktree() {
-    let mut runs = scripts("resume");
-    let end = runs[0].trim_end().rfind('\n').unwrap() + 1;
-    runs[0].insert_str(end, "{\"do\": \"sleep\", \"ms\": 1500}\n");
-    let live = Live::agy(&runs);
+    let live = Live::agy(&held_resume());
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app, true);
     let session_id = session.to_string();
@@ -842,14 +858,17 @@ fn an_approvals_restart_waits_out_a_removal_of_its_worktree() {
     set_approvals(&mut app, session, ApprovalMode::Skip);
     send(&mut app, session, "What was the code word?");
     let fence = live.fence(&session_id);
+    release(&live);
     wait_until("run 1 to end for its restart", || {
         matches!(
             live.live_state(&session_id).run,
             RunState::Ended { run: RunSeq(1), .. }
         )
     });
-    // Long enough for a restart to have been tried.
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    wait_until("the restart to wait for the removal", || {
+        live.log()
+            .contains(&format!("session {session_id}: restart waits for"))
+    });
     assert!(!live.dir(&session_id, "2").exists());
     let restart: i64 = live
         .env

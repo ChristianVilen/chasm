@@ -3,7 +3,9 @@
 //! Each line is `{"dir": "in", "msg": M}` (the agent reads a message
 //! from the client), `{"dir": "out", "msg": M}` (it prints one;
 //! `{"raw": "text"}` prints `text` as is), or a directive: `{"do":
-//! "sleep", "ms": N}`, `{"do": "exit", "code": N}`, `{"do": "kill"}`. An
+//! "sleep", "ms": N}`, `{"do": "wait", "file": NAME}` (block until the file
+//! `NAME` exists in the fake's directory, which a test creates to let the
+//! script go on), `{"do": "exit", "code": N}`, `{"do": "kill"}`. An
 //! `in` line may carry `"match": P`, a JSON value the message must
 //! contain. What an `in` message must be like is each agent's own rule.
 
@@ -25,6 +27,7 @@ pub enum Step {
     Emit(Value),
     EmitRaw(String),
     Sleep(u64),
+    Wait(String),
     Exit(i32),
     Kill,
 }
@@ -92,6 +95,13 @@ pub fn claim(dir: &Path, prefix: &str) -> Result<usize, String> {
     unreachable!()
 }
 
+/// Blocks until the file `name` exists in `dir`: a [`Step::Wait`].
+pub fn wait_for(dir: &Path, name: &str) {
+    while !dir.join(name).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// A script's steps. Blank lines are skipped.
 pub fn parse(script: &str) -> Result<Vec<Step>, String> {
     script
@@ -113,6 +123,12 @@ fn step(line: &str) -> Result<Step, String> {
                     .as_i64()
                     .and_then(|c| i32::try_from(c).ok())
                     .ok_or_else(needs)?,
+            ),
+            "wait" => Step::Wait(
+                v["file"]
+                    .as_str()
+                    .ok_or("wait needs a file name")?
+                    .to_owned(),
             ),
             "kill" => Step::Kill,
             _ => return Err(format!("unknown directive {action}")),

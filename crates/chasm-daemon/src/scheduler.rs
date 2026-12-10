@@ -473,6 +473,7 @@ fn resume_restarted(shared: &Arc<Shared>, session: &str, run: &str) -> Result<()
         return Ok(());
     }
     if crate::removal::holds_session(&shared.db(), session).map_err(|e| e.to_string())? {
+        eprintln!("chasmd: session {session}: restart waits for its worktree's removal");
         return Ok(());
     }
     let Some(permit) = resume::Permit::try_begin(shared, session) else {

@@ -97,6 +97,7 @@ fn main() {
                 stdout.flush().unwrap();
             }
             Step::Sleep(ms) => std::thread::sleep(Duration::from_millis(ms)),
+            Step::Wait(name) => chasm_fake::scenario::wait_for(&dir, &name),
             Step::Exit(code) => std::process::exit(code),
             #[cfg(unix)]
             Step::Kill => {
