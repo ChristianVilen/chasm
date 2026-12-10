@@ -740,7 +740,7 @@ impl State {
     /// Keeps the provider's latest report, and opens, extends or ends the
     /// run's rejection episode. A rejection once a known reset time has
     /// passed starts another; a status this doesn't know leaves it.
-    fn rate_limit(&mut self, ev: &Evidence, run: RunSeq, mut limit: RateLimitInfo) {
+    fn rate_limit(&mut self, ev: &Evidence, run: RunSeq, limit: RateLimitInfo) {
         match limit.status.as_str() {
             "rejected" => match &mut self.live.rate_limit_rejection {
                 Some(episode) if episode.active_at(ev.at_ms) => {
@@ -760,15 +760,12 @@ impl State {
             "allowed" | "allowed_warning" => self.live.rate_limit_rejection = None,
             _ => {}
         }
-        // Kept once, as the plan's usage.
-        let windows = std::mem::take(&mut limit.windows);
-        if !windows.is_empty() {
+        if !limit.windows.is_empty() {
             self.live.plan_usage = Some(PlanUsage {
                 at_ms: ev.at_ms,
-                windows,
+                windows: limit.windows,
             });
         }
-        self.live.rate_limit = Some(limit);
     }
 
     fn context(&mut self, model: Option<String>, tokens: Option<u64>, window: Option<u64>) {

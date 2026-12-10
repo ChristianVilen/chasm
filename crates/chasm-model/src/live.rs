@@ -88,8 +88,6 @@ pub struct LiveState {
     pub context: Option<ContextUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<UsageSnapshot>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rate_limit: Option<RateLimitInfo>,
     /// The provider's latest report of how much of the user's plan is
     /// used, kept across runs: a report without it leaves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -153,10 +153,6 @@
               "cache_creation_tokens": 800,
               "context_window": 200000,
               "cost_usd": 0.0425
-            },
-            "rate_limit": {
-              "status": "allowed",
-              "resets_at_ms": 1764860000000
             }
           },
           "draft": {
