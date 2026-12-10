@@ -217,6 +217,11 @@ impl NewWorktree {
         self.source == Source::Pull && matches!(self.pulls.answer, Some(Err(_)))
     }
 
+    /// Starts on the From PR tab.
+    pub fn show_pulls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch(Source::Pull, window, cx);
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Stage::Editing { .. } = self.stage else {
             return;

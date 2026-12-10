@@ -30,6 +30,7 @@ mod foot;
 mod goal;
 mod heartbeats;
 mod latch;
+pub mod launch;
 mod markdown;
 mod mentions;
 mod meta;
@@ -258,6 +259,8 @@ pub struct ChatView {
     shown: Rc<Shown>,
     /// The button and menu that quote the selection into the draft.
     quote: quote::QuoteUi,
+    /// Where the blank session starts, if not where it is.
+    launch: launch::Launch,
     /// The goal sent from the draft and its text, until chasmd answers.
     goal_sent: Option<goal::Sent>,
 }
@@ -270,6 +273,7 @@ impl EventEmitter<FocusRequested> for ChatView {}
 pub use file_links::OpenFile;
 pub use file_mention::OpenMentioned;
 pub use side_chat::SideChatRequested;
+pub use launch::{PullRequestsRequested, WorktreeStarted};
 
 /// The chat asks its host to open a terminal in `worktree` running
 /// `command` in `cwd`, or a shell without one.
@@ -330,6 +334,7 @@ impl ChatView {
             actions.update(cx, |a, _| a.rearm_seen(session));
         }
         cx.observe(&actions, |this, actions, cx| {
+            this.launch_settle(cx);
             let shown = actions.read(cx).chat_shown(this.session);
             if shown == this.actions_shown {
                 return;
@@ -366,6 +371,7 @@ impl ChatView {
             this.setup_acked(acked, cx);
             this.default_acked(acked, cx);
             this.goal_acked(acked, cx);
+            this.launch_acked(acked, cx);
         })
         .detach();
         // Mentioned paths' chips show what the paths are once known.
@@ -506,6 +512,7 @@ impl ChatView {
             reveal_well: Rc::default(),
             shown: Rc::default(),
             quote: quote::QuoteUi::default(),
+            launch: launch::Launch::default(),
             goal_sent: None,
         };
         // A topic another view holds or that lingers already has its view.
@@ -527,6 +534,7 @@ impl ChatView {
             cx.notify();
         }
         self.tell_model(cx);
+        self.launch_progress(cx);
     }
 
     /// Emits [`ModelChanged`] if the model's name changed since it last

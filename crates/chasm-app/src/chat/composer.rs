@@ -1406,6 +1406,9 @@ impl ChatView {
             return;
         }
         self.adopt_recalled(cx);
+        if self.starts_worktree() && self.start_worktree(cx) {
+            return;
+        }
         // A side chat's question or a goal is neither queued nor steered,
         // and answers no form.
         if self.start_side_chat(cx) || self.send_goal(cx) {

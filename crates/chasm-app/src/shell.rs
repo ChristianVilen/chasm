@@ -300,6 +300,10 @@ pub struct Shell {
     focus: FocusHandle,
     /// A `NewSession` whose session is shown once created.
     new_agent: Option<ActionId>,
+    /// ⌘N started a blank agent whose composer should start in a new
+    /// worktree once its chat is up: the session shown then, which isn't
+    /// it, and when it was asked.
+    flip_worktree: Option<(Option<SessionId>, std::time::Instant)>,
     /// A `ForkSession` waiting for its session, to show it, and the chat
     /// whose reply it forks from.
     forking: Option<(ActionId, WeakEntity<ChatView>)>,
@@ -637,6 +641,7 @@ impl Shell {
             focus_selected: false,
             focus,
             new_agent: None,
+            flip_worktree: None,
             forking: None,
             handing_over: None,
             closed_side_chats: Default::default(),
@@ -1992,7 +1997,42 @@ impl Shell {
         crate::harness::default_for(&self.model, project)
     }
 
+    /// Turns a new worktree on in the blank chat ⌘N started, once it is
+    /// up and shows its place.
+    fn apply_flip_worktree(&mut self, cx: &mut Context<Self>) {
+        let Some((before, at)) = self.flip_worktree else {
+            return;
+        };
+        if at.elapsed() > std::time::Duration::from_secs(4) {
+            self.flip_worktree = None;
+            return;
+        }
+        let Some(chat) = self.selected_chat().cloned() else {
+            return;
+        };
+        if Some(chat.read(cx).session()) == before {
+            return;
+        }
+        if chat.update(cx, |chat, cx| chat.toggle_new_worktree(cx)) {
+            self.flip_worktree = None;
+        } else {
+            cx.notify();
+        }
+    }
+
     fn new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_worktree(false, window, cx);
+    }
+
+    /// Starts an agent in a new worktree: the composer of a blank session
+    /// takes the branch and base, the one ⌘N starts if none is shown. The
+    /// sheet picks a pull request's.
+    pub(super) fn start_worktree(
+        &mut self,
+        pull: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.commit_rename(cx);
         if self.modal_open() || !self.hub.read(cx).state().can_act() {
             return;
@@ -2011,10 +2051,21 @@ impl Shell {
             cx.notify();
             return;
         };
+        if !pull {
+            if let Some(chat) = self.selected_chat().cloned()
+                && chat.update(cx, |chat, cx| chat.toggle_new_worktree(cx))
+            {
+                return;
+            }
+            let shown = self.selected_chat().map(|c| c.read(cx).session());
+            self.flip_worktree = Some((shown, std::time::Instant::now()));
+            self.new_agent(cx);
+            return;
+        }
         let (id, name) = (project.id.clone(), project.name.clone());
-        // What a new agent in the project runs, as ⌃T starts it.
         let harness = self.new_harness(Some(&id));
         let sheet = cx.new(|cx| NewWorktree::new(id, name, harness, window, cx));
+        sheet.update(cx, |sheet, cx| sheet.show_pulls(window, cx));
         let subscription = cx.subscribe_in(&sheet, window, |this, _, event, _, cx| {
             match event {
                 SheetEvent::Created(session) => this.show(Selection::Agent(*session), cx),
@@ -3567,6 +3618,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         tests::PANES.with(|n| n.set(n.get() + 1));
+        self.apply_flip_worktree(cx);
         self.pane_drawn = Some(self.pane_stamp(window, cx));
         self.pane_replay.rendered();
         // The splits drawn now lay their dividers out again.

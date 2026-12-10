@@ -163,42 +163,46 @@ impl ChatView {
             (Some(project), _) => project.clone(),
             (None, _) => crate::paths::tilde(&facts.cwd),
         };
-        let location = div()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(style::space::S6)
-            .child(
-                icon(icon_kind, style::icon::I12)
-                    .flex_none()
-                    .text_color(style::muted()),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .ty(style::ty::CODE)
-                    .text_color(style::text2())
-                    .child(name),
-            )
-            .when_some(kind, |d, kind| {
-                // It gives way before the name does.
-                d.child(
+        let new_location = self.new_worktree_location(cx);
+        let location = new_location.unwrap_or_else(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(style::space::S6)
+                .child(
+                    icon(icon_kind, style::icon::I12)
+                        .flex_none()
+                        .text_color(style::muted()),
+                )
+                .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .map(|mut d| {
-                            d.style().flex_shrink = Some(1000.);
-                            d
-                        })
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child(format!("· {kind}")),
+                        .ty(style::ty::CODE)
+                        .text_color(style::text2())
+                        .child(name),
                 )
-            });
+                .when_some(kind, |d, kind| {
+                    // It gives way before the name does.
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .map(|mut d| {
+                                d.style().flex_shrink = Some(1000.);
+                                d
+                            })
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(format!("· {kind}")),
+                    )
+                })
+                .into_any_element()
+        });
         Some(
             div()
                 .flex()
@@ -221,9 +225,15 @@ impl ChatView {
                         .border_color(style::border())
                         .ty(style::ty::LABEL)
                         .whitespace_nowrap()
+                        // The new worktree's fields wrap under the agents
+                        // when the pane is too narrow for both.
+                        .when(self.starts_worktree(), |d| {
+                            d.flex_wrap().py(style::space::S4)
+                        })
                         .child(agent)
                         .child(location),
-                ),
+                )
+                .children(self.new_worktree_error()),
         )
     }
 

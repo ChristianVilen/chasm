@@ -258,6 +258,19 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &chat,
+            window,
+            |this, _, _: &chat::PullRequestsRequested, window, cx| {
+                this.start_worktree(true, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe(&chat, |this, _, started: &chat::WorktreeStarted, cx| {
+            this.show(Selection::Agent(started.0), cx);
+            this.focus_selected = true;
+        })
+        .detach();
         cx.subscribe(&chat, |this, _, show: &chat::ShowSession, cx| {
             this.show(Selection::Agent(show.0), cx);
         })
