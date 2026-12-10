@@ -183,6 +183,7 @@ pub(crate) fn recover_all(shared: &Arc<Shared>) -> Vec<String> {
         .collect();
     let mut seen = HashSet::new();
     shared.state().recovering = (0, scan.runs.len() as u64);
+    shared.publish(GlobalMsg::Phase);
     for (session, run, dir) in &scan.runs {
         recover_run(shared, session, run, dir);
         seen.insert((session.clone(), run.clone()));
