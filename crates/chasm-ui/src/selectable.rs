@@ -19,7 +19,7 @@
 //! where the match the search is at was placed, to scroll to it.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -60,6 +60,24 @@ pub type TextRegistry = Rc<RefCell<BTreeMap<Key, SharedString>>>;
 pub struct Pos {
     pub key: Key,
     pub offset: usize,
+}
+
+impl Pos {
+    /// Before every paragraph of `body`.
+    fn start_of(body: usize) -> Self {
+        Pos {
+            key: (body, 0),
+            offset: 0,
+        }
+    }
+
+    /// Past every paragraph of `body`.
+    fn end_of(body: usize) -> Self {
+        Pos {
+            key: (body, usize::MAX),
+            offset: 0,
+        }
+    }
 }
 
 /// What marks an [`InlineText`](crate::inline_text::InlineText) selectable:
@@ -124,8 +142,8 @@ pub struct TextSelection {
     /// reset, including ones scrolled out of a list since.
     texts: BTreeMap<Key, SharedString>,
     /// The text bodies were typed as, by body, which a selection of a whole
-    /// body copies in place of its paragraphs.
-    sources: HashMap<usize, SharedString>,
+    /// body copies in place of its paragraphs, drawn or not.
+    sources: BTreeMap<usize, SharedString>,
     /// Paragraphs painted in the current frame, in paint order.
     painted: Vec<Painted>,
     /// Where the current frame painted the selection, one rectangle per
@@ -206,7 +224,7 @@ impl TextSelection {
         Self {
             focus: cx.focus_handle(),
             texts: BTreeMap::new(),
-            sources: HashMap::new(),
+            sources: BTreeMap::new(),
             painted: Vec::new(),
             rects: Vec::new(),
             anchor: None,
@@ -401,6 +419,8 @@ impl TextSelection {
 
     /// Sets the text body `body` was typed as, such as a prompt's markdown,
     /// which copying the whole body copies; `None` copies what it shows.
+    /// A body with a source is selected and copied whole even where none
+    /// of it was drawn, as in a list scrolled away from it.
     pub fn set_source(&mut self, body: usize, source: Option<SharedString>) {
         match source {
             Some(source) => self.sources.insert(body, source),
@@ -465,38 +485,45 @@ impl TextSelection {
         let Some((start, end)) = self.range() else {
             return String::new();
         };
-        // Whether the selection takes all of `body`'s paragraphs.
+        // Whether the selection takes all of `body`: its paragraphs, or a
+        // body none of which was drawn.
         let whole = |body: usize| {
             let mut paragraphs = self.texts.range((body, 0)..=(body, usize::MAX));
             let first = paragraphs.next();
             let last = paragraphs.next_back().or(first);
-            first.zip(last).is_some_and(|((first, _), (last, text))| {
-                start
-                    <= Pos {
+            let (first, last) = match first.zip(last) {
+                Some(((first, _), (last, text))) => (
+                    Pos {
                         key: *first,
                         offset: 0,
-                    }
-                    && Pos {
+                    },
+                    Pos {
                         key: *last,
                         offset: text.len(),
-                    } <= end
-            })
+                    },
+                ),
+                None => (Pos::start_of(body), Pos::end_of(body)),
+            };
+            start <= first && last <= end
         };
+        let bodies: std::collections::BTreeSet<usize> = (self.texts.range(start.key..=end.key))
+            .map(|(key, _)| key.0)
+            .chain(self.sources.range(start.key.0..=end.key.0).map(|(b, _)| *b))
+            .collect();
         let mut out = Vec::new();
-        let mut sourced = None;
-        for (key, text) in self.texts.range(start.key..=end.key) {
-            if let Some(source) = self.sources.get(&key.0).filter(|_| whole(key.0)) {
-                if sourced != Some(key.0) {
-                    sourced = Some(key.0);
-                    out.push(source.as_ref());
-                }
+        for body in bodies {
+            if let Some(source) = self.sources.get(&body).filter(|_| whole(body)) {
+                out.push(source.as_ref());
                 continue;
             }
-            if let Some(range) = self.range_in(*key, text.len()) {
-                let range = floor_boundary(text, range.start)..floor_boundary(text, range.end);
-                out.push(&text[range]);
-            } else {
-                out.push("");
+            let paragraphs = self.texts.range((body, 0)..=(body, usize::MAX));
+            for (key, text) in paragraphs.filter(|(key, _)| (start.key..=end.key).contains(key)) {
+                if let Some(range) = self.range_in(*key, text.len()) {
+                    let range = floor_boundary(text, range.start)..floor_boundary(text, range.end);
+                    out.push(&text[range]);
+                } else {
+                    out.push("");
+                }
             }
         }
         // A selection from a gap starts at the end of the paragraph above
@@ -689,20 +716,29 @@ impl TextSelection {
         )
     }
 
+    /// Selects every paragraph drawn so far and every body with a source.
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        let (Some((first, _)), Some((last, text))) =
-            (self.texts.first_key_value(), self.texts.last_key_value())
-        else {
+        let first = (self.texts.first_key_value())
+            .map(|(key, _)| Pos {
+                key: *key,
+                offset: 0,
+            })
+            .into_iter()
+            .chain(self.sources.keys().next().map(|b| Pos::start_of(*b)))
+            .min();
+        let last = (self.texts.last_key_value())
+            .map(|(key, text)| Pos {
+                key: *key,
+                offset: text.len(),
+            })
+            .into_iter()
+            .chain(self.sources.keys().next_back().map(|b| Pos::end_of(*b)))
+            .max();
+        let (Some(first), Some(last)) = (first, last) else {
             return;
         };
-        self.anchor = Some(Pos {
-            key: *first,
-            offset: 0,
-        });
-        self.head = Some(Pos {
-            key: *last,
-            offset: text.len(),
-        });
+        self.anchor = Some(first);
+        self.head = Some(last);
         cx.emit(SelectionChanged);
         cx.notify();
     }
@@ -972,6 +1008,42 @@ mod tests {
         );
         // Part of it copies what shows.
         assert_eq!(copied(pos((2, 1), 0), pos((2, 2), 2), cx), "run\nls");
+    }
+
+    #[gpui::test]
+    fn select_all_takes_bodies_never_drawn(cx: &mut gpui::TestAppContext) {
+        let selection = cx.new(TextSelection::new);
+        let all = |cx: &mut gpui::TestAppContext| {
+            selection.update(cx, |s, cx| {
+                s.select_all(cx);
+                s.selected_text()
+            })
+        };
+        // Bodies 1 to 4 have sources; only 3 was drawn, and 5, which has
+        // none.
+        selection.update(cx, |s, _| {
+            for body in 1..=4 {
+                s.set_source(body, Some(format!("body {body}").into()));
+            }
+            let texts = [((3, 0), "body"), ((3, 1), "3"), ((5, 0), "drawn")];
+            let texts = texts.into_iter().map(|(k, t)| (k, SharedString::from(t)));
+            s.texts = texts.collect();
+        });
+        assert_eq!(all(cx), "body 1\nbody 2\nbody 3\nbody 4\ndrawn");
+        // Whatever was drawn since.
+        selection.update(cx, |s, _| {
+            s.texts = [((3, 0), SharedString::from("body"))].into();
+        });
+        assert_eq!(all(cx), "body 1\nbody 2\nbody 3\nbody 4");
+        // A selection from inside one body to inside another takes the
+        // bodies between whole.
+        let text = selection.update(cx, |s, cx| {
+            s.texts = [((1, 0), "one".into()), ((4, 0), "four".into())].into();
+            let pos = |key, offset| Pos { key, offset };
+            s.select(pos((1, 0), 1), pos((4, 0), 2), cx);
+            s.selected_text()
+        });
+        assert_eq!(text, "ne\nbody 2\nbody 3\nfo");
     }
 
     #[test]

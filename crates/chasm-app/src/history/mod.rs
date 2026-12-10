@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use chasm_editor::{DeleteToLineStart, Editor, EditorEvent};
 use chasm_markup_view::SelectBody;
+use chasm_model::ItemStatus;
 use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
     HistoryMessage, HistoryResume, WorktreeRef,
@@ -172,6 +173,29 @@ impl Preview {
         match row {
             Shown::Message(at) => self.messages[*at].id,
             Shown::Calls(calls) => self.messages[calls.start].id,
+        }
+    }
+}
+
+/// What copying all of `m` copies, drawn or not: a prompt as typed, as
+/// far as it shows unless `open`; a reply as its paragraphs read, `docs`
+/// keeping it parsed; a call or a notice as its line says it.
+fn copied(
+    m: &HistoryMessage,
+    open: bool,
+    dirs: &[String],
+    docs: &mut HashMap<i64, Rc<Document>>,
+) -> String {
+    match (&m.tool, &m.notice) {
+        (Some(t), _) => crate::chat::tool_arg(t.tool, &t.input, dirs),
+        (None, Some(notice)) => crate::chat::context_text(notice, ItemStatus::Complete).0,
+        (None, None) if m.user => match folded_prompt(&m.text).filter(|_| !open) {
+            Some(folded) => folded,
+            None => m.text.clone(),
+        },
+        (None, None) => {
+            let doc = (docs.entry(m.id)).or_insert_with(|| Rc::new(markup::github::parse(&m.text)));
+            chasm_markup_view::doc_texts(doc).join("\n")
         }
     }
 }
@@ -526,6 +550,23 @@ impl HistoryBrowser {
                     let before = preview.rows.len();
                     preview.messages = all;
                     preview.rows = shown(&preview.messages);
+                    // Selecting all and copying takes every message
+                    // loaded, those never drawn included.
+                    let dirs = self.dirs();
+                    let Some(preview) = &mut self.preview else {
+                        return;
+                    };
+                    let sources: Vec<_> = (preview.messages.iter())
+                        .map(|m| {
+                            let open = preview.open.contains(&m.id);
+                            (m.id as usize, copied(m, open, &dirs, &mut preview.docs))
+                        })
+                        .collect();
+                    preview.selection.update(cx, |s, _| {
+                        for (body, source) in sources {
+                            s.set_source(body, Some(source.into()));
+                        }
+                    });
                     preview.earlier = *earlier;
                     preview.answered = true;
                     preview.error = None;
@@ -768,9 +809,18 @@ impl HistoryBrowser {
         cx.notify();
     }
 
+    /// The directory the selected hit's session ran in, which a command's
+    /// `cd` into it leaves unsaid.
+    fn dirs(&self) -> Vec<String> {
+        (self.selected_hit().and_then(|h| h.cwd.clone()))
+            .into_iter()
+            .collect()
+    }
+
     /// Unfolds or folds the prompt or run of calls whose first message is
     /// `id`.
     fn toggle_open(&mut self, id: i64, cx: &mut Context<Self>) {
+        let dirs = self.dirs();
         let Some(p) = &mut self.preview else {
             return;
         };
@@ -780,7 +830,13 @@ impl HistoryBrowser {
         }
         // A prompt drawn shorter leaves no paragraphs behind to select.
         let body = id as usize;
-        p.selection.update(cx, |s, _| s.forget_body(body..body + 1));
+        let open = p.open.contains(&id);
+        let source =
+            (p.messages.iter().find(|m| m.id == id)).map(|m| copied(m, open, &dirs, &mut p.docs).into());
+        p.selection.update(cx, |s, _| {
+            s.forget_body(body..body + 1);
+            s.set_source(body, source);
+        });
         // Its line moves as earlier messages load.
         if let Some(at) = p.rows.iter().position(|r| p.first_id(r) == id) {
             p.list.splice(at + 1..at + 2, 1);
@@ -1713,11 +1769,7 @@ impl HistoryBrowser {
     fn message(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let markup = self.markup.clone();
         let prompt_markup = self.prompt_markup.clone();
-        let dirs: Vec<String> = self
-            .selected_hit()
-            .and_then(|h| h.cwd.clone())
-            .into_iter()
-            .collect();
+        let dirs = self.dirs();
         let Some(preview) = &mut self.preview else {
             return div().into_any_element();
         };
@@ -1838,8 +1890,7 @@ impl HistoryBrowser {
                 color,
                 registry: None,
             };
-            let row =
-                crate::chat::context_row(notice, chasm_model::ItemStatus::Complete, m.at_ms, select);
+            let row = crate::chat::context_row(notice, ItemStatus::Complete, m.at_ms, select);
             return column(div().py(style::r(8.)).child(row)).into_any_element();
         }
         let body = if m.user {
@@ -1850,9 +1901,6 @@ impl HistoryBrowser {
                 Some(f) => f,
                 None => m.text.clone(),
             };
-            // Copying the whole prompt copies it as typed.
-            let source = SharedString::from(shown.clone());
-            (preview.selection).update(cx, |s, _| s.set_source(m.id as usize, Some(source)));
             let doc = preview.prompt_docs.get(&shown);
             let text = chasm_markup_view::render_decorated(
                 &doc,
@@ -2530,6 +2578,51 @@ mod tests {
             "{text:?}"
         );
         assert!(text.contains("Found it."), "{text:?}");
+    }
+
+    #[gpui::test]
+    fn select_all_in_the_preview_takes_every_message_loaded(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            chasm_editor::init(cx);
+            chasm_ui::selectable::init(cx);
+        });
+        let (view, sent, cx) = mount(cx);
+        answer(&view, last(&sent).0, page(0..1, false), cx);
+        // Far more than the preview draws, the newest at its bottom.
+        let messages = (1..=200)
+            .map(|id| match id % 3 {
+                0 => call(id, &format!("ls {id}")),
+                1 => message(id, true, &format!("prompt {id}")),
+                // Copied as it reads, not as written.
+                _ => message(id, false, &format!("**reply** {id}")),
+            })
+            .collect();
+        let body = FetchBody::HistoryMessages {
+            messages,
+            earlier: false,
+        };
+        answer(&view, last(&sent).0, body, cx);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let selection = view.read_with(cx, |view, _| {
+            view.preview.as_ref().unwrap().selection.clone()
+        });
+        let drawn = selection.read_with(cx, |s, _| s.paragraphs().count());
+        assert!(drawn < 100, "{drawn} paragraphs drawn");
+        cx.update(|window, cx| {
+            let focus = gpui::Focusable::focus_handle(selection.read(cx), cx);
+            window.focus(&focus, cx);
+        });
+        cx.dispatch_action(chasm_ui::selectable::SelectAllText);
+        let text = selection.read_with(cx, |s, _| s.selected_text());
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 200, "{text}");
+        assert_eq!(
+            lines[..3],
+            ["prompt 1", "reply 2", "ls 3"],
+            "the oldest first"
+        );
+        assert_eq!(lines[199], "reply 200");
     }
 
     #[gpui::test]

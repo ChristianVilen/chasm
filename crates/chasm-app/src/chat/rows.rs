@@ -2605,7 +2605,7 @@ pub(super) fn tool_state(status: ItemStatus, result: Option<&ToolResult>) -> Too
 }
 
 /// What a call works on, for its one-line header.
-fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String]) -> String {
+pub(crate) fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String]) -> String {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_owned);
     let arg = match tool {
         ToolKind::Bash => field("command").map(|c| shown_command(&c, dirs)),
@@ -3727,25 +3727,27 @@ pub(crate) fn context_row(
     at_ms: i64,
     select: Select,
 ) -> AnyElement {
-    let (text, color, glyph) = match (notice, status) {
+    let (text, color) = context_text(notice, status);
+    let glyph = match (notice, status) {
         (Notice::Compacting {}, ItemStatus::Streaming) => {
-            let (text, color) = notice_text(notice);
-            let spinner = super::ui::spinner(style::icon::I12, style::faint());
-            (text, color, Some(spinner))
+            Some(super::ui::spinner(style::icon::I12, style::faint()))
         }
-        (Notice::Compacting {}, _) => (
-            "Compaction stopped".to_owned(),
-            style::wait(),
-            notice_glyph(notice),
-        ),
-        _ => {
-            let (text, color) = notice_text(notice);
-            (text, color, notice_glyph(notice))
-        }
+        _ => notice_glyph(notice),
     };
     let when = super::heartbeats::clock(at_ms, crate::sidebar::now_ms());
     let tip = (!when.is_empty()).then(|| SharedString::from(when));
     divider(text, color, glyph, None, select, tip)
+}
+
+/// What a [`context_row`] says, and in what color: a compaction no
+/// longer running says it stopped.
+pub(crate) fn context_text(notice: &Notice, status: ItemStatus) -> (String, Rgba) {
+    match (notice, status) {
+        (Notice::Compacting {}, status) if status != ItemStatus::Streaming => {
+            ("Compaction stopped".to_owned(), style::wait())
+        }
+        _ => notice_text(notice),
+    }
 }
 
 /// What a notice's divider says, and in what color.

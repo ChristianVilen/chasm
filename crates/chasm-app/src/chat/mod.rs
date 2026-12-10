@@ -38,7 +38,7 @@ mod quote;
 mod recall;
 mod reveal;
 mod rows;
-pub(crate) use rows::context_row;
+pub(crate) use rows::{context_row, context_text, tool_arg};
 mod settings;
 mod setup;
 mod skill;
