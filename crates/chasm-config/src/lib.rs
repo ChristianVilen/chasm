@@ -38,6 +38,7 @@ mod keys;
 mod popups;
 mod profiles;
 mod sections;
+mod show;
 use crate::sections::Table;
 mod yaml;
 
@@ -569,6 +570,11 @@ pub struct Parsed {
     pub config: Option<Config>,
     /// Each key's source, by dotted path; absent ones are defaults.
     pub sources: BTreeMap<&'static str, Source>,
+    /// The source of each entry of a section keyed by the user's own
+    /// names, which a later layer replaces one at a time: `keys.prefix_key`,
+    /// `keys.<table>.<canonical key>`, `popups.<name>`,
+    /// `popup_sizes.<name>` and `agents.presets.<name>`.
+    pub entries: BTreeMap<String, Source>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -578,6 +584,7 @@ impl Parsed {
         Self {
             config: Some(Config::default()),
             sources: BTreeMap::new(),
+            entries: BTreeMap::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -586,6 +593,7 @@ impl Parsed {
         Self {
             config: None,
             sources: BTreeMap::new(),
+            entries: BTreeMap::new(),
             diagnostics: vec![diagnostic],
         }
     }
@@ -655,6 +663,7 @@ pub fn parse_with_fonts(text: &str, channel: &str, home: &Path, fonts: &dyn Font
     let mut merge = Merge {
         config: Config::default(),
         sources: BTreeMap::new(),
+        entries: BTreeMap::new(),
         diagnostics: Vec::new(),
         binding_lines: BTreeMap::new(),
         font_lines: None,
@@ -684,6 +693,7 @@ pub fn parse_with_fonts(text: &str, channel: &str, home: &Path, fonts: &dyn Font
     Parsed {
         config: Some(merge.config),
         sources: merge.sources,
+        entries: merge.entries,
         diagnostics: merge.diagnostics,
     }
 }
@@ -1020,22 +1030,27 @@ fn get_mode(c: &Config, harness: Harness) -> Option<String> {
 /// A key as `chasm config show` lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shown {
-    pub key: &'static str,
+    pub key: String,
     /// The value in force, or what the default is when it has no value of
     /// its own.
     pub value: String,
     pub source: Source,
 }
 
-/// Every key of `config`, in the order of [`Config`]'s fields.
+/// Every setting in force in `config`: the fixed keys in the order of
+/// [`Config`]'s fields, then each entry of the sections keyed by the
+/// user's own names, built-in key bindings among them.
 pub fn show(config: &Config, parsed: &Parsed) -> Vec<Shown> {
-    KEYS.iter()
+    let mut rows: Vec<Shown> = KEYS
+        .iter()
         .map(|key| Shown {
-            key: key.path,
+            key: key.path.to_owned(),
             value: (key.get)(config).unwrap_or_else(|| format!("({})", key.default)),
             source: parsed.source(key.path),
         })
-        .collect()
+        .collect();
+    show::sections(config, parsed, &mut rows);
+    rows
 }
 
 /// A key binding as the file wrote it.
@@ -1049,6 +1064,7 @@ struct Written {
 struct Merge<'a> {
     config: Config,
     sources: BTreeMap<&'static str, Source>,
+    entries: BTreeMap<String, Source>,
     diagnostics: Vec<Diagnostic>,
     /// Where each key binding was written, by table and canonical key.
     binding_lines: BTreeMap<(Table, String), Written>,
@@ -1074,7 +1090,7 @@ impl Merge<'_> {
                 continue;
             }
             if path == "agents.presets" {
-                self.presets(entry, &shown);
+                self.presets(entry, &shown, source);
                 continue;
             }
             if prefix.is_empty() && sections::SECTIONS.contains(&entry.key.as_str()) {

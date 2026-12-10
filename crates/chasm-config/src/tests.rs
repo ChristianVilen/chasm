@@ -375,7 +375,7 @@ fn show_lists_every_key_with_its_source() {
     let parsed = parse("retention: { keep: 1h }\nchannels: { dev-x: { editor: zed } }\n");
     let shown = show(parsed.config.as_ref().unwrap(), &parsed);
     let line = |key: &str| shown.iter().find(|s| s.key == key).unwrap().clone();
-    assert_eq!(shown.len(), KEYS.len());
+    assert!(KEYS.iter().zip(&shown).all(|(k, s)| k.path == s.key));
     assert_eq!(line("editor").value, "zed");
     assert_eq!(line("editor").source, Source::Channel);
     assert_eq!(line("retention.keep").value, "1h");
@@ -387,6 +387,56 @@ fn show_lists_every_key_with_its_source() {
         line("terminal.shell").value,
         "(the login shell, else /bin/zsh)"
     );
+}
+
+#[test]
+fn show_lists_each_named_entry_with_its_source() {
+    let parsed = parse(
+        "popups:\n  p: { command: a }\n  q: { command: q, size: { width: 120, height: 30% } }\n\
+         popup_sizes: { wide: { width: 100, height: 20 } }\n\
+         keys:\n  prefix:\n    ctrl-y: popup p\n    ctrl-g: popup p --x\n    x: none\n\
+         agents: { presets: { fast: { model: haiku } } }\n\
+         profiles:\n  work: { env: { API_KEY: secret-value } }\n\
+         channels:\n  dev-x:\n    popups:\n      p: { command: b }\n    keys:\n      prefix:\n        ctrl-y: none\n",
+    );
+    assert_eq!(parsed.diagnostics, []);
+    let shown = show(parsed.config.as_ref().unwrap(), &parsed);
+    let line = |key: &str| {
+        let s = shown.iter().find(|s| s.key == key);
+        let s = s.unwrap_or_else(|| panic!("no {key} in {shown:?}"));
+        (s.value.as_str(), s.source)
+    };
+    assert_eq!(line("keys.prefix.ctrl-y"), ("none", Source::Channel));
+    assert_eq!(line("keys.prefix.ctrl-g"), ("popup p --x", Source::File));
+    assert_eq!(line("keys.prefix.x"), ("none", Source::File));
+    assert_eq!(line("keys.prefix.c"), ("new-shell-tab", Source::Default));
+    assert_eq!(line("keys.prefix_key"), ("ctrl-f", Source::Default));
+    assert_eq!(
+        line("keys.direct.cmd-t"),
+        ("new-agent-tab", Source::Default)
+    );
+    assert_eq!(line("popups.p.command"), ("b", Source::Channel));
+    assert_eq!(line("popups.p.size"), ("medium", Source::Channel));
+    assert_eq!(line("popups.q.command"), ("q", Source::File));
+    assert_eq!(
+        line("popups.q.size"),
+        ("{ width: 120, height: 30% }", Source::File)
+    );
+    assert_eq!(
+        line("popup_sizes.wide"),
+        ("{ width: 100, height: 20 }", Source::File)
+    );
+    assert_eq!(line("agents.presets.fast.model"), ("haiku", Source::File));
+    assert_eq!(line("profiles.work.env"), ("[API_KEY]", Source::File));
+    assert!(shown.iter().all(|s| !s.value.contains("secret-value")));
+}
+
+#[test]
+fn show_lists_the_implicit_profile_by_default() {
+    let parsed = parse("");
+    let shown = show(parsed.config.as_ref().unwrap(), &parsed);
+    let profiles = shown.iter().find(|s| s.key == "profiles").unwrap();
+    assert_eq!(profiles.source, Source::Default);
 }
 
 #[test]

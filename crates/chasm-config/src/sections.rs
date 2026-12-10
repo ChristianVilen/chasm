@@ -16,6 +16,17 @@ pub(crate) enum Table {
     Composer,
 }
 
+impl Table {
+    /// Its key under `keys`.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Table::Prefix => "prefix",
+            Table::Direct => "direct",
+            Table::Composer => "composer",
+        }
+    }
+}
+
 pub(crate) const SECTIONS: [&str; 4] = ["keys", "popups", "popup_sizes", "profiles"];
 
 impl Merge<'_> {
@@ -40,9 +51,9 @@ impl Merge<'_> {
         self.sources.insert(name, source);
         match name {
             "keys" => self.keys(entries, label, source),
-            "popups" => self.popups(entries, label),
+            "popups" => self.popups(entries, label, source),
             "profiles" => self.profiles(entry.line, entries, label),
-            _ => self.popup_sizes(entries, label),
+            _ => self.popup_sizes(entries, label, source),
         }
     }
 
@@ -76,6 +87,7 @@ impl Merge<'_> {
                     match result {
                         Ok(key) => {
                             self.config.keys.prefix_key = key;
+                            self.entries.insert("keys.prefix_key".to_owned(), source);
                         }
                         Err(message) => self.error(value.line, &shown, message),
                     }
@@ -167,6 +179,8 @@ impl Merge<'_> {
         if table == Table::Prefix {
             self.drop_overlapped(&canonical, source);
         }
+        self.entries
+            .insert(format!("keys.{}.{canonical}", table.name()), source);
         let before = self.binding_lines.insert((table, canonical), written);
         if let (Some(spelt), Some(before)) = (earlier, before)
             && spelt != entry.key
@@ -358,7 +372,7 @@ impl Merge<'_> {
 
     /// Applies `agents.presets`; each preset merges over a same-named one
     /// from an earlier layer only as a whole.
-    pub(crate) fn presets(&mut self, entry: &Entry, label: &str) {
+    pub(crate) fn presets(&mut self, entry: &Entry, label: &str, source: Source) {
         let Kind::Map(entries) = &entry.value.kind else {
             if !entry.value.is_null() {
                 self.error(
@@ -392,6 +406,8 @@ impl Merge<'_> {
             }
             if let Some(preset) = self.preset(fields, &shown) {
                 self.config.agents.presets.insert(item.key.clone(), preset);
+                self.entries
+                    .insert(format!("agents.presets.{}", item.key), source);
             }
         }
     }
@@ -453,7 +469,7 @@ impl Merge<'_> {
         ok.then_some(preset)
     }
 
-    fn popups(&mut self, entries: &[Entry], label: &str) {
+    fn popups(&mut self, entries: &[Entry], label: &str, source: Source) {
         for entry in entries {
             let shown = format!("{label}.{}", entry.key);
             if entry.value.is_null() {
@@ -477,6 +493,7 @@ impl Merge<'_> {
             }
             if let Some(popup) = self.popup(fields, &shown, entry.line) {
                 self.config.popups.insert(entry.key.clone(), popup);
+                self.entries.insert(format!("popups.{}", entry.key), source);
             }
         }
     }
@@ -548,7 +565,7 @@ impl Merge<'_> {
         }
     }
 
-    fn popup_sizes(&mut self, entries: &[Entry], label: &str) {
+    fn popup_sizes(&mut self, entries: &[Entry], label: &str, source: Source) {
         for entry in entries {
             let shown = format!("{label}.{}", entry.key);
             if entry.value.is_null() {
@@ -565,6 +582,8 @@ impl Merge<'_> {
             match size(&entry.value, false) {
                 Ok(SizeSpec::Dims(dims)) => {
                     self.config.popup_sizes.insert(entry.key.clone(), dims);
+                    self.entries
+                        .insert(format!("popup_sizes.{}", entry.key), source);
                 }
                 Ok(SizeSpec::Preset(_)) => {}
                 Err(message) => self.error(entry.value.line, &shown, message),
