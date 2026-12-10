@@ -69,8 +69,8 @@ impl ChangesView {
         if self.draft_has_text(cx) {
             return self.nudge(window, cx);
         }
-        if self.drafting.take().is_some() {
-            self.relist();
+        if let Some(drafting) = self.drafting.take() {
+            self.relist_path(&drafting.path);
         }
         self.pick = Some(Pick {
             path,
@@ -128,16 +128,27 @@ impl ChangesView {
         if !keep {
             self.editor.update(cx, |e, cx| e.set_text("", cx));
         }
-        self.drafting = Some(Drafting {
+        self.redraft(Drafting {
             path: pick.path,
             anchor,
             press,
             edit,
             scope,
         });
-        self.relist();
         window.focus(&self.editor_focus, cx);
         cx.notify();
+    }
+
+    /// `drafting` becomes the comment being written: its file's items
+    /// and those of the file of the one it replaces are brought up to
+    /// date.
+    fn redraft(&mut self, drafting: Drafting) {
+        let path = drafting.path.clone();
+        let before = self.drafting.replace(drafting);
+        if let Some(before) = before.filter(|d| d.path != path) {
+            self.relist_path(&before.path);
+        }
+        self.relist_path(&path);
     }
 
     /// Brings the comment being written into view and shakes it, for a
@@ -168,14 +179,13 @@ impl ChangesView {
         };
         self.editor
             .update(cx, |e, cx| e.set_text(&comment.text, cx));
-        self.drafting = Some(Drafting {
+        self.redraft(Drafting {
             path: comment.path,
             press: comment.anchor.first,
             anchor: comment.anchor,
             edit: Some(id),
             scope: comment.scope,
         });
-        self.relist();
         window.focus(&self.editor_focus, cx);
         cx.notify();
     }
@@ -189,6 +199,7 @@ impl ChangesView {
             self.drafting = Some(drafting);
             return;
         }
+        let path = drafting.path.clone();
         let list = self.comments.entry(worktree).or_default();
         match drafting
             .edit
@@ -212,25 +223,38 @@ impl ChangesView {
         self.outcome = None;
         self.editor.update(cx, |e, cx| e.set_text("", cx));
         window.focus(&self.focus, cx);
-        self.relist();
+        self.relist_path(&path);
         self.release(cx);
         cx.notify();
     }
 
     pub(super) fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drafting = None;
+        let gone = self.drafting.take();
         self.editor.update(cx, |e, cx| e.set_text("", cx));
         window.focus(&self.focus, cx);
-        self.relist();
+        if let Some(drafting) = gone {
+            self.relist_path(&drafting.path);
+        }
         self.release(cx);
         cx.notify();
     }
 
     pub(super) fn remove_comment(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(list) = (self.worktree.as_ref()).and_then(|w| self.comments.get_mut(w)) {
-            list.retain(|c| c.id != id);
+        let Some(list) = (self.worktree.as_ref()).and_then(|w| self.comments.get_mut(w)) else {
+            return;
+        };
+        let Some(at) = list.iter().position(|c| c.id == id) else {
+            return;
+        };
+        let comment = list.remove(at);
+        // Its edit goes with it, or saving it would add it back.
+        if self.drafting.as_ref().is_some_and(|d| d.edit == Some(id)) {
+            self.drafting = None;
+            self.editor.update(cx, |e, cx| e.set_text("", cx));
+            self.refocus = true;
+            self.release(cx);
         }
-        self.relist();
+        self.relist_path(&comment.path);
         cx.notify();
     }
 
@@ -241,14 +265,21 @@ impl ChangesView {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// A saved comment is being edited: its saved text isn't what the
+    /// reader means to send.
+    pub(super) fn editing(&self) -> bool {
+        self.drafting.as_ref().is_some_and(|d| d.edit.is_some())
+    }
+
     /// Sends this worktree's comments as one prompt. They leave the list
-    /// while on their way, and come back if chasmd refuses them.
+    /// while on their way, and come back if chasmd refuses them. Not while
+    /// one of them is being edited.
     pub(super) fn send(&mut self, cx: &mut Context<Self>) {
         let (Some(recipient), Some(worktree)) = (self.recipient.clone(), self.worktree.clone())
         else {
             return;
         };
-        if self.pending().is_empty() || self.sending.is_some() {
+        if self.pending().is_empty() || self.sending.is_some() || self.editing() {
             return;
         }
         let comments = self.comments.remove(&worktree).unwrap_or_default();

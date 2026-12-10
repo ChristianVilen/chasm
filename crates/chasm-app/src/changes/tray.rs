@@ -262,9 +262,11 @@ impl ChangesView {
             (Some(to), false) => format!("Send to {}", short(to, 34)),
             (None, false) => "Send to agent".to_owned(),
         };
-        let enabled = to.is_some() && !sending;
+        let editing = self.editing();
+        let enabled = to.is_some() && !sending && !editing;
         let tip = match (&to, self.recipient.as_ref().is_some_and(|r| r.working)) {
             (None, _) => "No agent works in this worktree".to_owned(),
+            (Some(_), _) if editing => "Save or cancel the comment being edited first".to_owned(),
             (Some(to), busy) => format!(
                 "Send the {} to {to} as one prompt{}",
                 if n == 1 { "comment" } else { "comments" },

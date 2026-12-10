@@ -191,6 +191,16 @@ struct Drafting {
     scope: String,
 }
 
+/// A file's items in the diff's list, as [`ChangesView::file_items`]
+/// makes them.
+struct FileItems {
+    items: Vec<Item>,
+    /// Where its comments are, once its rows are read.
+    marks: Option<Vec<(Placed, Option<Side>, bool)>>,
+    /// Its rows side by side, once read, while split.
+    pairs: Option<Vec<review::Pair>>,
+}
+
 /// Where in a file [`ChangesView::arrive`] brings the diff.
 #[derive(Clone, Debug)]
 enum Goal {
@@ -333,6 +343,9 @@ pub struct ChangesView {
     /// Comments not sent yet, by worktree.
     comments: HashMap<WorktreeRef, Vec<Comment>>,
     drafting: Option<Drafting>,
+    /// The comments being written in the worktrees not shown, and their
+    /// text: each comes back when its worktree shows again.
+    parked: HashMap<WorktreeRef, (Drafting, String)>,
     pick: Option<Pick>,
     /// Counts the nudges of the comment being written, each shaking it.
     nudged: usize,
@@ -436,6 +449,7 @@ impl ChangesView {
             held: false,
             comments: HashMap::new(),
             drafting: None,
+            parked: HashMap::new(),
             pick: None,
             nudged: 0,
             going: None,
@@ -551,7 +565,7 @@ impl ChangesView {
         // that ended may have settled since chasmd last said they changed.
         let turn_moved = !other_agent
             && recipient.as_ref().map(|r| r.working) != self.recipient.as_ref().map(|r| r.working);
-        self.worktree = worktree;
+        let left = std::mem::replace(&mut self.worktree, worktree);
         self.recipient = recipient;
         if other_agent {
             self.turns.clear();
@@ -561,9 +575,7 @@ impl ChangesView {
             self.moved = None;
             self.unwatch(cx);
             self.watch(cx);
-        }
-        if moved {
-            self.drop_draft();
+            self.park(left, cx);
             self.going = None;
             self.viewing = None;
         }
@@ -684,10 +696,26 @@ impl ChangesView {
         self.listing = Listing::Failed(why);
     }
 
-    fn drop_draft(&mut self) {
-        if self.drafting.take().is_some() {
-            self.refocus = true;
+    /// Puts the comment being written away under `left`, the worktree the
+    /// panel left, with its text, and brings back the one put away under
+    /// the worktree it shows now.
+    fn park(&mut self, left: Option<WorktreeRef>, cx: &mut Context<Self>) {
+        let gone = self.drafting.take();
+        let had = gone.is_some();
+        // One with no text isn't kept.
+        let text = self.editor.read(cx).text().to_owned();
+        if let (Some(drafting), Some(left)) = (gone, left)
+            && !text.trim().is_empty()
+        {
+            self.parked.insert(left, (drafting, text));
         }
+        let back = (self.worktree.as_ref()).and_then(|w| self.parked.remove(w));
+        if had || back.is_some() {
+            self.refocus = true;
+            let text = back.as_ref().map_or("", |(_, text)| text.as_str());
+            self.editor.update(cx, |e, cx| e.set_text(text, cx));
+        }
+        self.drafting = back.map(|(drafting, _)| drafting);
     }
 
     /// Reads the changes held back while a comment was written.
@@ -983,7 +1011,7 @@ impl ChangesView {
         if !self.folded.remove(&path) {
             self.folded.insert(path);
         }
-        self.relist();
+        self.relist_file(index);
         cx.notify();
     }
 
@@ -1004,107 +1032,181 @@ impl ChangesView {
     /// patches, keeping the row at the top where it is.
     fn relist(&mut self) {
         let mut items = Vec::new();
-        let mut marks_of = HashMap::new();
-        let mut pairs_of = HashMap::new();
+        let mut marks = HashMap::new();
+        let mut pairs = HashMap::new();
         for index in self.shown_files() {
-            items.push(Item::Header(index));
-            let file = &self.files()[index];
-            let path = &file.path;
-            if self.all_files && self.folded.contains(path) {
-                continue;
+            let listed = self.file_items(index);
+            items.extend(listed.items);
+            let path = &self.files()[index].path;
+            if let Some(m) = listed.marks {
+                marks.insert(path.clone(), m);
             }
-            if self.ignore_whitespace && file.whitespace_only {
-                items.push(Item::Whitespace(index));
-                continue;
+            if let Some(p) = listed.pairs {
+                pairs.insert(path.clone(), p);
             }
-            let Some(Patch::Ready { prepared, .. }) = self.patches.get(path) else {
-                items.push(Item::Note(index));
-                continue;
-            };
-            let (under, marks) = under(
-                path,
-                self.comments_on(path),
-                self.drafting.as_ref(),
-                prepared,
-            );
-            let cards = |items: &mut Vec<Item>, rows: [Option<usize>; 2]| {
-                let on =
-                    (under.iter()).filter(|(at, _)| rows[0] == Some(*at) || rows[1] == Some(*at));
-                items.extend(on.map(|(_, what)| match what {
-                    Some(id) => Item::Card(index, *id),
-                    None => Item::Draft(index),
-                }));
-            };
-            if self.split_on {
-                let pairs = review::pairs(&**prepared);
-                for (k, pair) in pairs.iter().enumerate() {
-                    items.push(Item::Pair(index, k));
-                    // A comment opens under the pair its last line is in.
-                    let rows = if pair.old == pair.new {
-                        [pair.old, None]
-                    } else {
-                        [pair.old, pair.new]
-                    };
-                    cards(&mut items, rows);
-                }
-                pairs_of.insert(path.clone(), pairs);
-            } else {
-                for row in 0..prepared.rows.len() {
-                    items.push(Item::Row(index, row));
-                    cards(&mut items, [Some(row), None]);
-                }
-            }
-            if prepared.hidden > 0 {
-                items.push(Item::More(index));
-            }
-            marks_of.insert(path.clone(), marks);
         }
-        self.marks = marks_of;
-        let old = &self.items;
+        self.marks = marks;
+        self.replace(0..self.items.len(), items, |all| *all = pairs);
+    }
+
+    /// Brings the items of the file at `index` up to date, if it is
+    /// shown, leaving the other files' as they are; where its items are
+    /// after.
+    fn relist_file(&mut self, index: usize) -> Option<Range<usize>> {
+        let start = self.items.iter().position(|i| *i == Item::Header(index))?;
+        let end = (self.items[start + 1..].iter())
+            .position(|i| matches!(i, Item::Header(_)))
+            .map_or(self.items.len(), |n| start + 1 + n);
+        let listed = self.file_items(index);
+        let path = self.files()[index].path.clone();
+        let len = listed.items.len();
+        match listed.marks {
+            Some(m) => self.marks.insert(path.clone(), m),
+            None => self.marks.remove(&path),
+        };
+        self.replace(start..end, listed.items, |all| match listed.pairs {
+            Some(p) => {
+                all.insert(path, p);
+            }
+            None => {
+                all.remove(&path);
+            }
+        });
+        Some(start..start + len)
+    }
+
+    /// Brings the items of the file at `path` up to date, if it is shown.
+    fn relist_path(&mut self, path: &str) {
+        if let Some(index) = self.files().iter().position(|f| f.path == path) {
+            self.relist_file(index);
+        }
+    }
+
+    /// The items of the file at `index`, and, once its rows are read,
+    /// where its comments are and, side by side, its pairs.
+    fn file_items(&self, index: usize) -> FileItems {
+        let mut items = vec![Item::Header(index)];
+        let none = |items| FileItems {
+            items,
+            marks: None,
+            pairs: None,
+        };
+        let file = &self.files()[index];
+        let path = &file.path;
+        if self.all_files && self.folded.contains(path) {
+            return none(items);
+        }
+        if self.ignore_whitespace && file.whitespace_only {
+            items.push(Item::Whitespace(index));
+            return none(items);
+        }
+        let Some(Patch::Ready { prepared, .. }) = self.patches.get(path) else {
+            items.push(Item::Note(index));
+            return none(items);
+        };
+        let (under, marks) = under(
+            path,
+            self.comments_on(path),
+            self.drafting.as_ref(),
+            prepared,
+        );
+        let cards = |items: &mut Vec<Item>, rows: [Option<usize>; 2]| {
+            let on = (under.iter()).filter(|(at, _)| rows[0] == Some(*at) || rows[1] == Some(*at));
+            items.extend(on.map(|(_, what)| match what {
+                Some(id) => Item::Card(index, *id),
+                None => Item::Draft(index),
+            }));
+        };
+        let mut pairs = None;
+        if self.split_on {
+            let split = review::pairs(prepared);
+            for (k, pair) in split.iter().enumerate() {
+                items.push(Item::Pair(index, k));
+                // A comment opens under the pair its last line is in.
+                let rows = if pair.old == pair.new {
+                    [pair.old, None]
+                } else {
+                    [pair.old, pair.new]
+                };
+                cards(&mut items, rows);
+            }
+            pairs = Some(split);
+        } else {
+            for row in 0..prepared.rows.len() {
+                items.push(Item::Row(index, row));
+                cards(&mut items, [Some(row), None]);
+            }
+        }
+        if prepared.hidden > 0 {
+            items.push(Item::More(index));
+        }
+        FileItems {
+            items,
+            marks: Some(marks),
+            pairs,
+        }
+    }
+
+    /// Puts `items` in place of the list's items in `range`, keeping the
+    /// row at the top where it is; `pairs` brings the pairs up to date
+    /// with them.
+    fn replace(
+        &mut self,
+        range: Range<usize>,
+        items: Vec<Item>,
+        pairs: impl FnOnce(&mut HashMap<String, Vec<review::Pair>>),
+    ) {
+        // Only the items between the ends they share change.
+        let old = &self.items[range.clone()];
         let head = old.iter().zip(&items).take_while(|(a, b)| a == b).count();
         let tail = (old[head..].iter().rev())
             .zip(items[head..].iter().rev())
             .take_while(|(a, b)| a == b)
             .count();
-        let top = self.list.logical_scroll_top();
+        let gone = range.start + head..range.end - tail;
+        let changed = &items[head..items.len() - tail];
         // The row at the top stays there, as its own item or its pair's
-        // when side by side turned on or off.
-        let row_of = |item: &Item, pairs: &HashMap<String, Vec<review::Pair>>| match *item {
+        // when side by side turned on or off. A pair is found by its row:
+        // its index may now be another pair's, in the ends shared.
+        let top = self.list.logical_scroll_top();
+        let row_of = |item: Item, pairs: &HashMap<String, Vec<review::Pair>>| match item {
             Item::Row(f, r) => Some((f, r)),
             Item::Pair(f, k) => {
-                let pair = pairs.get(&self.files()[f].path)?.get(k)?;
+                let pair = pairs.get(&self.files().get(f)?.path)?.get(k)?;
                 Some((f, pair.new.or(pair.old)?))
             }
             _ => None,
         };
-        let kept = (old.get(top.item_ix))
-            .filter(|_| top.item_ix >= head)
-            .and_then(|item| {
-                let same = items.iter().position(|i| i == item);
-                same.or_else(|| {
-                    let (f, r) = row_of(item, &self.pairs)?;
-                    let path = &self.files()[f].path;
-                    let k = (pairs_of.get(path))
-                        .and_then(|p| p.iter().position(|p| p.old == Some(r) || p.new == Some(r)));
-                    (items.iter()).position(|i| {
-                        *i == Item::Row(f, r) || Some(*i) == k.map(|k| Item::Pair(f, k))
-                    })
-                })
-            });
+        let was = (self.items.get(top.item_ix)).filter(|_| gone.contains(&top.item_ix));
+        let was_row = was.and_then(|item| row_of(*item, &self.pairs));
+        let was = was.copied();
+        pairs(&mut self.pairs);
+        let kept = was.and_then(|item| {
+            let row = || {
+                let (f, r) = was_row?;
+                let path = &self.files().get(f)?.path;
+                let k = (self.pairs.get(path))
+                    .and_then(|p| p.iter().position(|p| p.old == Some(r) || p.new == Some(r)));
+                (items.iter())
+                    .position(|i| *i == Item::Row(f, r) || Some(*i) == k.map(|k| Item::Pair(f, k)))
+            };
+            row().or_else(|| items.iter().position(|i| *i == item))
+        });
+        if gone.is_empty() && changed.is_empty() {
+            return;
+        }
         let focus = self.editor_focus.clone();
         self.list.splice_focusable(
-            head..old.len() - tail,
-            (items[head..items.len() - tail].iter())
-                .map(|item| matches!(item, Item::Draft(_)).then(|| focus.clone())),
+            gone.clone(),
+            (changed.iter()).map(|item| matches!(item, Item::Draft(_)).then(|| focus.clone())),
         );
-        if let Some(item_ix) = kept {
+        if let Some(at) = kept {
             self.list.scroll_to(ListOffset {
-                item_ix,
+                item_ix: range.start + at,
                 offset_in_item: top.offset_in_item,
             });
         }
-        self.pairs = pairs_of;
-        self.items = items;
+        self.items.splice(gone, changed.iter().copied());
     }
 
     /// The patch of the file at `index` of the listing as the panel asks
@@ -1195,13 +1297,9 @@ impl ChangesView {
             note => note,
         };
         self.patches.insert(path.clone(), patch);
-        self.relist();
         // Its rows may have changed in place.
-        if let Some(first) = self.items.iter().position(|i| i.file() == index) {
-            let end = (self.items[first..].iter())
-                .position(|i| i.file() != index)
-                .map_or(self.items.len(), |n| first + n);
-            self.list.remeasure_items(first..end);
+        if let Some(items) = self.relist_file(index) {
+            self.list.remeasure_items(items);
         }
     }
 
@@ -1273,11 +1371,13 @@ impl ChangesView {
             return;
         };
         let path = path.clone();
-        if self.folded.remove(&path) || self.selected != Some(index) || !self.all_files {
-            if !self.all_files && self.selected != Some(index) {
-                self.selected = Some(index);
-                self.scroll_x = px(0.);
+        if self.all_files {
+            if self.folded.remove(&path) {
+                self.relist_file(index);
             }
+        } else if self.selected != Some(index) {
+            self.selected = Some(index);
+            self.scroll_x = px(0.);
             self.relist();
         }
         self.went_to = self.all_files.then_some(index);
@@ -1946,9 +2046,23 @@ mod tests {
         assert!(!waiting.is_empty() && !waiting.contains(&59) && !waiting.contains(&1));
         // An answer lets the next one in view be asked.
         patched(&view, cx);
+        assert_relisted(&view, cx);
         assert_eq!(asked_paths(&view, cx).len(), FETCHES);
         assert_eq!(asked_paths(&view, cx)[..2], ["f03.txt", "f04.txt"]);
         assert!(!asked_paths(&view, cx).contains(&"f59.txt".to_owned()));
+    }
+
+    /// The items a patch's arrival left are those of a full relist, as
+    /// are their marks and pairs.
+    fn assert_relisted(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
+        view.update(cx, |view, _| {
+            let (items, marks, pairs) =
+                (view.items.clone(), view.marks.clone(), view.pairs.clone());
+            view.relist();
+            assert_eq!(items, view.items);
+            assert_eq!(marks, view.marks);
+            assert_eq!(pairs, view.pairs);
+        });
     }
 
     /// Answers the first patch asked for with `lines` in one hunk from
@@ -2056,6 +2170,7 @@ mod tests {
             assert_eq!(view.pending()[0].text, "Why three lines?");
             assert_eq!(view.pending()[0].anchor.range, "1 (+1 removed)");
         });
+        assert_relisted(&view, cx);
 
         // Its lines changed: outdated, and not drawn.
         view.update(cx, |view, cx| view.refresh(cx));
@@ -2084,6 +2199,155 @@ mod tests {
             view.go(comment.path, comment.anchor, cx);
             assert_eq!(view.scope, ChangeScope::Branch {});
         });
+    }
+
+    /// Send waits while a saved comment is edited, so it can't send the
+    /// old text; saved, it is still one comment.
+    #[gpui::test]
+    fn a_comment_being_edited_holds_the_send(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        });
+        listed(&view, cx);
+        patched_with(&view, &[" keep", "-old", "+new"], cx);
+        view.update_in(cx, |view, window, cx| {
+            view.press(0, 2, None, false, window, cx);
+            view.open_draft(false, window, cx);
+        });
+        typed(&view, "first", cx);
+        view.update_in(cx, |view, window, cx| view.add_comment(window, cx));
+        let id = view.read_with(cx, |view, _| view.pending()[0].id);
+
+        view.update_in(cx, |view, window, cx| view.edit_comment(id, window, cx));
+        typed(&view, "second", cx);
+        view.update(cx, |view, cx| view.send(cx));
+        view.read_with(cx, |view, _| {
+            assert!(view.sending.is_none() && view.outcome.is_none());
+            assert_eq!(view.pending().len(), 1);
+        });
+        view.update_in(cx, |view, window, cx| view.add_comment(window, cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.pending().len(), 1);
+            assert_eq!(view.pending()[0].text, "second");
+        });
+
+        // Removed while edited, the edit goes too: Send is back, and
+        // nothing is saved again.
+        view.update_in(cx, |view, window, cx| {
+            view.edit_comment(id, window, cx);
+            view.remove_comment(id, cx);
+        });
+        view.read_with(cx, |view, _| {
+            assert!(view.drafting.is_none() && !view.editing());
+            assert!(view.pending().is_empty());
+        });
+    }
+
+    /// Side by side, the row at the top stays there when the file's
+    /// patch is read again and its rows pair up differently.
+    #[gpui::test]
+    fn the_row_at_the_top_stays_as_a_patch_is_read_again(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        });
+        listed(&view, cx);
+        view.update(cx, |view, _| {
+            let read = |lines: &[&str]| {
+                let hunk = chasm_model::Hunk {
+                    old_start: 1,
+                    new_start: 1,
+                    lines: lines.iter().map(|l| l.to_string()).collect(),
+                };
+                prepare(
+                    "a.txt",
+                    &FilePatch::Hunks {
+                        hunks: vec![hunk],
+                        truncated: false,
+                    },
+                )
+            };
+            view.split_on = true;
+            view.patches
+                .insert("a.txt".into(), read(&["-a", "-b", " c", "+d"]));
+            view.relist();
+            // Pair 2 holds row 2, ` c`.
+            view.list.scroll_to(ListOffset {
+                item_ix: 3,
+                offset_in_item: px(5.),
+            });
+            view.patches
+                .insert("a.txt".into(), read(&["-a", "-b", "+c", "+d"]));
+            view.relist_file(0);
+            // Row 2 is now beside `-a`, in pair 0.
+            assert_eq!(view.items[1], Item::Pair(0, 0));
+            let top = view.list.logical_scroll_top();
+            assert_eq!((top.item_ix, top.offset_in_item), (1, px(5.)));
+        });
+    }
+
+    /// A comment being written stays with its worktree: it goes when
+    /// another shows and comes back, text and lines, when it shows again.
+    #[gpui::test]
+    fn an_unfinished_comment_waits_in_its_worktree(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        });
+        listed(&view, cx);
+        patched_with(&view, &[" keep", "-old", "+new"], cx);
+        view.update_in(cx, |view, window, cx| {
+            view.press(0, 2, None, false, window, cx);
+            view.open_draft(false, window, cx);
+        });
+        typed(&view, "half a thought", cx);
+        let anchor = view.read_with(cx, |view, _| view.drafting.as_ref().unwrap().anchor.clone());
+
+        let mut other = worktree();
+        other.path = "/w2".to_owned();
+        view.update(cx, |view, cx| {
+            view.set_target(Some(other.clone()), Some(recipient(false)), cx)
+        });
+        view.read_with(cx, |view, cx| {
+            assert!(view.drafting.is_none());
+            assert_eq!(view.editor.read(cx).text(), "");
+        });
+        let req = listing(&view, cx).unwrap();
+        let empty = Changes::default();
+        answer(&view, req, Ok(FetchBody::Changes { changes: empty }), cx);
+
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx)
+        });
+        listed(&view, cx);
+        patched_with(&view, &[" keep", "-old", "+new"], cx);
+        view.read_with(cx, |view, cx| {
+            let drafting = view.drafting.as_ref().expect("the comment came back");
+            assert_eq!(
+                (drafting.path.as_str(), &drafting.anchor),
+                ("a.txt", &anchor)
+            );
+            assert_eq!(view.editor.read(cx).text(), "half a thought");
+            assert!(view.items.contains(&Item::Draft(0)));
+            assert!(view.parked.is_empty());
+        });
+        assert_relisted(&view, cx);
     }
 
     /// A list that can't be read again draws none of the last one.
