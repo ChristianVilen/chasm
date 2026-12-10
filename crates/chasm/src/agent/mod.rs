@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use clap::{Args, Subcommand};
+use chasm_client::ctl::{self, Response};
 use chasm_core::channel::ChannelPaths;
 use chasm_core::clock::now_ms;
-use chasm_daemon::ctl::{self, Response};
 use chasm_model::{ActionId, Harness, RequestId, SessionId, TurnState};
 use chasm_protocol::{
     ActResult, Action, BusyReason, Created, FetchBody, FetchError, FetchReq, LiveSnapshot,
@@ -36,7 +36,7 @@ use address::{Agent, Agents};
 use wait::Outcome;
 
 /// Names, in an agent run's environment, the session it belongs to.
-pub const SESSION_ENV: &str = chasm_daemon::launch::SESSION_ENV;
+pub const SESSION_ENV: &str = chasm_core::SESSION_ENV;
 
 #[derive(Args)]
 pub struct AgentCmd {
@@ -394,7 +394,7 @@ impl<'a> Ctx<'a> {
     /// The worktree the caller works in: CHASM_WORKTREE, else the one
     /// holding the current directory.
     fn here(&self) -> Result<WorktreeRef> {
-        let worktree = std::env::var_os(chasm_daemon::launch::WORKTREE_ENV)
+        let worktree = std::env::var_os(chasm_core::WORKTREE_ENV)
             .filter(|w| !w.is_empty())
             .map(PathBuf::from);
         let request = ctl::Request::ResolveTarget {

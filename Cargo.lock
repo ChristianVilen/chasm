@@ -1904,13 +1904,11 @@ dependencies = [
  "chasm-client",
  "chasm-config",
  "chasm-core",
- "chasm-daemon",
  "chasm-model",
  "chasm-protocol",
  "chasm-run",
  "chasm-worktree",
  "libc",
- "rusqlite",
  "serde",
  "serde_json",
  "shlex",
@@ -2015,6 +2013,7 @@ dependencies = [
 name = "chasm-client"
 version = "0.1.0"
 dependencies = [
+ "chasm-build",
  "chasm-claude-rpc",
  "chasm-core",
  "chasm-model",

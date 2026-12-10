@@ -119,6 +119,15 @@ impl Profile {
     }
 }
 
+/// The IDs of the profiles a config's `profiles` sets: just [`IMPLICIT`]
+/// without profiles.
+pub fn profile_ids(profiles: Option<&[Profile]>) -> std::collections::BTreeSet<String> {
+    match profiles {
+        None => std::collections::BTreeSet::from([IMPLICIT.to_owned()]),
+        Some(profiles) => profiles.iter().map(|p| p.id.clone()).collect(),
+    }
+}
+
 /// The profile of `profiles` shown at first: the one with `default: true`.
 pub fn default_profile(profiles: &[Profile]) -> Option<&Profile> {
     profiles.iter().find(|p| p.default).or(profiles.first())

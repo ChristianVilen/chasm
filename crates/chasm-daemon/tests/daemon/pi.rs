@@ -6,7 +6,7 @@ use crate::support;
 use std::fs;
 use std::path::PathBuf;
 
-use chasm_daemon::ctl::{self, Request as Ctl, Response};
+use chasm_client::ctl::{self, Request as Ctl, Response};
 use chasm_model::{
     ActionId, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState, SessionId,
     TurnOutcome, TurnState,

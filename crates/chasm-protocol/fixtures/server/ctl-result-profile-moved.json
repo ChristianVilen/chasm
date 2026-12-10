@@ -1,0 +1,12 @@
+{
+  "CtlResult": {
+    "req": 66,
+    "response": {
+      "ProfileMoved": {
+        "root": "/code/acme",
+        "from": "home",
+        "to": "work"
+      }
+    }
+  }
+}

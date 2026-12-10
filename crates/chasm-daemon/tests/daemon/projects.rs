@@ -8,8 +8,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_client::{TopicHandle, View};
-use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchReq, ProjectId, ProjectKind, ProjectRow, Rejection,
     Repo, Row, SessionSummary, Topic, WorktreeRow,

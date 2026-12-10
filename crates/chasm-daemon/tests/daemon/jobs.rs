@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chasm_client::View;
-use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_model::{Harness, RunSeq, TaskKind, TaskStatus};
 use chasm_protocol::{
     ActResult, Action, Created, Job, JobOwner, JobRole, JobsSnapshot, SendMode, Topic, WorktreeRef,

@@ -1,0 +1,17 @@
+{
+  "CtlResult": {
+    "req": 57,
+    "response": {
+      "ProjectAdded": {
+        "project_id": "01JF0000000000000000000002",
+        "kind": "git",
+        "name": "acme",
+        "root": "/code/acme",
+        "worktrees": [
+          "/code/acme",
+          "/code/acme__worktrees/fix"
+        ]
+      }
+    }
+  }
+}

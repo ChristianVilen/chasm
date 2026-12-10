@@ -8,6 +8,7 @@ license.workspace = true
 # The app's side of the chasmd socket, without GPUI: synchronous threads and
 # std channels, like chasmd.
 [dependencies]
+chasm-build = { path = "../chasm-build" }
 chasm-core = { path = "../chasm-core" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }

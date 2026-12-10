@@ -1,0 +1,165 @@
+{
+  "CtlResult": {
+    "req": 41,
+    "response": {
+      "Status": {
+        "pid": 4242,
+        "channel": "stable",
+        "epoch": 7,
+        "phase": "Recovering",
+        "scheduler_enabled": false,
+        "build_id": "b1",
+        "blockers": [
+          "run 01JF0000000000000000000012 is blocked"
+        ],
+        "blocked_sessions": [
+          "01JF0000000000000000000000"
+        ],
+        "stopping": false,
+        "keeping_awake": true,
+        "runs": [
+          {
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000010",
+            "state": "Starting",
+            "signaled": [],
+            "detail": "",
+            "kind": null,
+            "build_id": null,
+            "title": null,
+            "cwd": null,
+            "fg": null,
+            "spool_broken_at": null,
+            "retrying": false
+          },
+          {
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000011",
+            "state": {
+              "Attached": {
+                "child_pid": 4343
+              }
+            },
+            "signaled": [],
+            "detail": "",
+            "kind": "Pty",
+            "build_id": "b1",
+            "child_start_us": 1764979200000000,
+            "title": "vim",
+            "cwd": "/code/acme",
+            "fg": "vim",
+            "spool_broken_at": 4096,
+            "retrying": false
+          },
+          {
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000012",
+            "state": "Blocked",
+            "signaled": [],
+            "detail": "the shim holds its lock but doesn't answer",
+            "kind": "Agent",
+            "build_id": null,
+            "title": null,
+            "cwd": null,
+            "fg": null,
+            "spool_broken_at": null,
+            "retrying": true
+          },
+          {
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000013",
+            "state": "SpawnFailed",
+            "signaled": [],
+            "detail": "",
+            "kind": "Agent",
+            "build_id": null,
+            "title": null,
+            "cwd": null,
+            "fg": null,
+            "spool_broken_at": null,
+            "retrying": false
+          },
+          {
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000014",
+            "state": {
+              "Interrupted": {
+                "reason": "ShimCrash"
+              }
+            },
+            "signaled": [
+              4444
+            ],
+            "detail": "",
+            "kind": null,
+            "build_id": null,
+            "title": null,
+            "cwd": null,
+            "fg": null,
+            "spool_broken_at": null,
+            "retrying": false
+          },
+          {
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000015",
+            "state": {
+              "Interrupted": {
+                "reason": "HostRestart"
+              }
+            },
+            "signaled": [],
+            "detail": "",
+            "kind": null,
+            "build_id": null,
+            "title": null,
+            "cwd": null,
+            "fg": null,
+            "spool_broken_at": null,
+            "retrying": false
+          },
+          {
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000016",
+            "state": {
+              "Exited": {
+                "status": 0,
+                "signal": null
+              }
+            },
+            "signaled": [],
+            "detail": "",
+            "kind": null,
+            "build_id": null,
+            "title": null,
+            "cwd": null,
+            "fg": null,
+            "spool_broken_at": null,
+            "retrying": false
+          },
+          {
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000017",
+            "state": "Missing",
+            "signaled": [],
+            "detail": "",
+            "kind": null,
+            "build_id": null,
+            "title": null,
+            "cwd": null,
+            "fg": null,
+            "spool_broken_at": null,
+            "retrying": false
+          }
+        ],
+        "outbox": {
+          "pending": 1,
+          "awaiting_ack": 1,
+          "written": 1,
+          "uncertain": 1,
+          "failed": 1,
+          "unsent": 1
+        }
+      }
+    }
+  }
+}

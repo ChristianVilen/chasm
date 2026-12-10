@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_client::{ChannelConnector, Client, Config, Events, Store, View};
-use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_daemon::publish::pr::GH_BIN_ENV;
 use chasm_protocol::{Checks, ClientKind, PrState, Row, Topic, WorktreeRow};
 use support::TIMEOUT;

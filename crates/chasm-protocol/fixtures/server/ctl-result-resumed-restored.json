@@ -1,0 +1,12 @@
+{
+  "CtlResult": {
+    "req": 54,
+    "response": {
+      "Resumed": {
+        "run_id": "01JF0000000000000000000001",
+        "state": "Starting",
+        "check": "restored"
+      }
+    }
+  }
+}

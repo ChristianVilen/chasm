@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chasm_model::{ActionId, CanonicalEvent, ItemBody, ItemId, ItemKind, Request};
+use chasm_protocol::ctl;
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction, Node, PlaceResource, Placed, Placement, Side,
 };
@@ -428,6 +429,15 @@ fn fixtures_cover_every_variant() {
         ("JobRole", variants::<JobRole>()),
         ("MemoryPressure", variants::<MemoryPressure>()),
         ("RunawayKind", variants::<RunawayKind>()),
+        ("CtlRequest", variants::<ctl::Request>()),
+        ("CtlResponse", variants::<ctl::Response>()),
+        ("CtlRunState", variants::<ctl::RunState>()),
+        ("Phase", variants::<ctl::Phase>()),
+        ("Check", variants::<ctl::Check>()),
+        ("StopRequested", variants::<ctl::StopRequested>()),
+        ("IntentStatus", variants::<ctl::IntentStatus>()),
+        ("ProfilePlaced", variants::<ctl::ProfilePlaced>()),
+        ("ShimKind", variants::<chasm_shim_protocol::ShimKind>()),
         ("Result", &["Ok", "Err"][..]),
     ]);
     let unlisted: Vec<_> = seen

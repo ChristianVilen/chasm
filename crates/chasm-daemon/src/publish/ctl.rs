@@ -1,4 +1,4 @@
-//! Answers `chasm ctl` requests ([`crate::ctl`]) arriving as
+//! Answers `chasm ctl` requests ([`chasm_protocol::ctl`]) arriving as
 //! [`ClientMsg::Ctl`](chasm_protocol::ClientMsg::Ctl). Each runs on its own
 //! thread, as some wait on a run or an actor, and answers with a
 //! `CtlResult` on its connection.
@@ -8,8 +8,8 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
+use chasm_model::SessionId;
 use chasm_model::reducer::ItemSeq;
-use chasm_model::{RawJson, SessionId};
 use chasm_protocol::{FetchId, ServerMsg};
 
 use super::global::GlobalMsg;
@@ -26,22 +26,13 @@ pub fn spawn(
     shared: Arc<Shared>,
     conn: Arc<Conn>,
     req: FetchId,
-    request: RawJson,
+    request: Request,
     shutdown: Sender<()>,
 ) {
     thread::spawn(move || {
-        let response = match serde_json::from_str::<Request>(request.0.get()) {
-            Ok(request) => answer(&shared, request),
-            Err(e) => Response::Error(format!("not a request this chasmd knows: {e}")),
-        };
+        let response = answer(&shared, request);
         let stop = matches!(response, Response::ShuttingDown);
-        let response = serde_json::value::to_raw_value(&response).unwrap_or_else(|e| {
-            serde_json::value::to_raw_value(&Response::Error(format!(
-                "cannot encode the response: {e}"
-            )))
-            .expect("a string encodes")
-        });
-        let response = RawJson(response);
+        let response = Box::new(response);
         conn.push_global(ServerMsg::CtlResult { req, response });
         if stop {
             conn.close_when_drained();
@@ -229,6 +220,13 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             let config = shared.settings.config();
             match crate::ownership::report(&shared.db(), &config) {
                 Ok(report) => Response::Profiles(report),
+                Err(e) => Response::Error(e.to_string()),
+            }
+        }
+        Request::UnknownProfiles { profiles } => {
+            let known = profiles.into_iter().collect();
+            match crate::ownership::unknown_beside(&shared.db(), &known) {
+                Ok(unknown) => Response::UnknownProfiles(unknown),
                 Err(e) => Response::Error(e.to_string()),
             }
         }

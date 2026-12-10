@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
 use chasm_client::View;
+use chasm_client::ctl::{self, Response};
 use chasm_core::channel::ChannelPaths;
-use chasm_daemon::ctl::{self, Response};
 use chasm_model::TerminalId;
 use chasm_protocol::layout::{
     LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement,
@@ -34,7 +34,7 @@ use crate::layout::first_snapshot;
 
 /// The environment variable naming the worktree an agent's terminals go
 /// to.
-const WORKTREE_ENV: &str = chasm_daemon::launch::WORKTREE_ENV;
+const WORKTREE_ENV: &str = chasm_core::WORKTREE_ENV;
 /// The exit code of `create --wait` when `--timeout` ran out.
 const EXIT_TIMEOUT: u8 = 124;
 /// The exit code of `create --wait` when it couldn't run the command to its

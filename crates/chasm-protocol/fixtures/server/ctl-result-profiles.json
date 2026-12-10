@@ -1,0 +1,37 @@
+{
+  "CtlResult": {
+    "req": 64,
+    "response": {
+      "Profiles": {
+        "profiles": [
+          "home",
+          "work"
+        ],
+        "projects": [
+          [
+            "/code/acme",
+            "work"
+          ],
+          [
+            "/code/new",
+            null
+          ]
+        ],
+        "places": [
+          [
+            "/notes",
+            "home"
+          ]
+        ],
+        "unknown": {
+          "sessions": 2,
+          "projects": 1,
+          "places": 0,
+          "ids": [
+            "old"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -57,11 +57,12 @@
 //!   typed [`layout::WorktreeLayout`] row, the channel's selected worktree,
 //!   and an opaque UI state blob chasmd stores for the app.
 //! - `chasm ctl` speaks this protocol too, as [`ClientKind::Ctl`]: its
-//!   administrative requests travel as JSON in [`ClientMsg::Ctl`].
+//!   administrative requests ([`ctl`]) travel in [`ClientMsg::Ctl`].
 //! - [`ServerMsg::Refused`] answers a `Hello` or `ShutdownForUpgrade` chasmd
 //!   won't accept.
 
 mod action;
+pub mod ctl;
 mod fetch;
 mod index;
 mod jobs;

@@ -63,7 +63,7 @@ pub use crate::keys::{
     parse_sequence,
 };
 pub use crate::popups::{DEFAULT_PRESET, Dim, Dims, Dir, PRESETS, Paste, Popup, SizeSpec};
-pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile};
+pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile, profile_ids};
 use crate::yaml::{Entry, Kind, Node};
 
 /// Names the config file instead of the default location.

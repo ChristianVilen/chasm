@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use chasm_claude_rpc::scenario;
+use chasm_client::ctl::{self, Phase, RunStatus, Status};
 use chasm_core::channel::{Channel, ChannelPaths};
 use chasm_daemon::Daemon;
-use chasm_daemon::ctl::{self, Phase, RunStatus, Status};
 use chasm_daemon::db;
 use chasm_daemon::outbox::{self, IntentId};
 use chasm_run::procs::ChannelGuard;

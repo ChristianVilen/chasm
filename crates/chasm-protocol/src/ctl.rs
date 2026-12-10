@@ -1,33 +1,26 @@
-//! The control requests `chasm ctl` sends to chasmd over `chasmd.sock`: JSON
-//! carried in the sync protocol's [`ClientMsg::Ctl`] and
-//! [`ServerMsg::CtlResult`] on a [`ClientKind::Ctl`] connection. Fields are
-//! only added, as optional fields with defaults, so a `chasm` and a chasmd
-//! from different builds understand each other.
+//! The control requests `chasm ctl` sends to chasmd, carried in
+//! [`ClientMsg::Ctl`] and answered by [`ServerMsg::CtlResult`] on a
+//! [`ClientKind::Ctl`] connection. They are part of the protocol: a chasmd
+//! and a `chasm` that agree on [`PROTOCOL`] agree on these types, and
+//! changing them changes the version.
+//!
+//! [`ClientMsg::Ctl`]: crate::ClientMsg::Ctl
+//! [`ServerMsg::CtlResult`]: crate::ServerMsg::CtlResult
+//! [`ClientKind::Ctl`]: crate::ClientKind::Ctl
+//! [`PROTOCOL`]: crate::PROTOCOL
 
-use std::fmt::Write as _;
-use std::io::{self, BufReader};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
+use std::fmt::{self, Write as _};
 use std::path::PathBuf;
-use std::time::Duration;
 
-use chasm_core::channel::ChannelPaths;
-use chasm_model::{Item, ItemBody, LiveState, PromptSource, RawJson, ScopeId};
-use chasm_protocol::layout::LayoutRev;
-use chasm_protocol::{
-    ClientKind, ClientMsg, FetchId, PROTOCOL, Refusal, ServerMsg, WorktreeRef, wire,
-};
+use chasm_model::{Item, ItemBody, LiveState, PromptSource, ScopeId};
 use chasm_shim_protocol::ShimKind;
 use serde::{Deserialize, Serialize};
 
-use crate::outbox;
-use crate::recovery::InterruptReason;
-pub use crate::resume::Check;
-use crate::singleton::SOCKET;
-
-const TIMEOUT: Duration = Duration::from_secs(10);
+use crate::WorktreeRef;
+use crate::layout::LayoutRev;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "CtlRequest")]
 pub enum Request {
     /// chasmd's state, bounded whatever the outbox holds.
     Status,
@@ -38,21 +31,27 @@ pub enum Request {
     Shutdown,
     /// [`Self::Shutdown`] for the chasmd of `epoch` only; another answers
     /// with an error.
-    ShutdownEpoch { epoch: u64 },
-    /// Run a retention pass now ([`crate::prune`]).
+    ShutdownEpoch {
+        epoch: u64,
+    },
+    /// Run a retention pass now.
     Prune,
     /// Stop the agents idle for `agents.idle_stop` as of `now_ms`, or of
-    /// now ([`crate::idle_stop`]).
-    IdleStop { now_ms: Option<i64> },
+    /// now.
+    IdleStop {
+        now_ms: Option<i64>,
+    },
     /// Continue, as of `now_ms` or of now, the next session whose turn a
-    /// rate limit failed and that `agents.auto_continue` continues
-    /// ([`crate::auto_continue`]).
-    AutoContinue { now_ms: Option<i64> },
+    /// rate limit failed and that `agents.auto_continue` continues.
+    AutoContinue {
+        now_ms: Option<i64>,
+    },
     /// Look at the heartbeats as of `now_ms` or of now: fall due and admit
-    /// the wakes ([`crate::schedule`]).
-    Heartbeats { now_ms: Option<i64> },
-    /// The latest jobs snapshot ([`crate::jobs`]), sampled again first if
-    /// `fresh`.
+    /// the wakes.
+    Heartbeats {
+        now_ms: Option<i64>,
+    },
+    /// The latest jobs snapshot, sampled again first if `fresh`.
     Jobs {
         #[serde(default)]
         fresh: bool,
@@ -119,11 +118,22 @@ pub enum Request {
     ProfileMove { path: PathBuf, profile: String },
     /// Choose profile `profile` for `path`, a place outside every
     /// profile's roots, or a project yet to have one.
-    ProfilePlace { path: PathBuf, profile: String },
+    ProfilePlace {
+        path: PathBuf,
+        profile: String,
+    },
+    /// The rows owned by a profile not among `profiles`, the IDs a config
+    /// has: what that config would leave without a profile.
+    UnknownProfiles {
+        profiles: Vec<String>,
+    },
     /// Stop run `run_id`, the current run of agent session `session_id`,
-    /// and what it left running ([`crate::stop`]). Asking again for the
-    /// same run changes nothing.
-    StopRun { session_id: String, run_id: String },
+    /// and what it left running. Asking again for the same run changes
+    /// nothing.
+    StopRun {
+        session_id: String,
+        run_id: String,
+    },
     /// Where `chasm terminal create`, run in `caller`, puts a terminal:
     /// `worktree`, a registered worktree, or else the deepest one holding
     /// `caller`. It starts in `launch`, which must belong to that worktree,
@@ -139,12 +149,13 @@ pub enum Request {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename = "CtlResponse")]
 pub enum Response {
     Status(Status),
     Outbox(OutboxPage),
     ShuttingDown,
     /// What the retention pass deleted.
-    Pruned(crate::prune::Pruned),
+    Pruned(Pruned),
     /// The sessions whose idle runs are being stopped.
     IdleStopped(Vec<String>),
     /// The session continued, if one was.
@@ -201,15 +212,17 @@ pub enum Response {
         layout_rev: Option<LayoutRev>,
     },
     /// What a `StopRun` did.
-    StopRequested(crate::stop::Requested),
+    StopRequested(StopRequested),
     /// The jobs snapshot; `None` before the first sample.
-    Jobs(Option<Box<chasm_protocol::JobsSnapshot>>),
+    Jobs(Option<Box<crate::JobsSnapshot>>),
     /// What `Profiles` asked for.
-    Profiles(crate::ownership::Report),
+    Profiles(ProfileReport),
+    /// What `UnknownProfiles` asked for.
+    UnknownProfiles(UnknownProfiles),
     /// What a `ProfileMove` changed.
-    ProfileMoved(crate::ownership::Moved),
+    ProfileMoved(ProfileMoved),
     /// What a `ProfilePlace` changed.
-    ProfilePlaced(crate::ownership::Placed),
+    ProfilePlaced(ProfilePlaced),
     /// The request was accepted.
     Done,
     /// The request was refused or failed.
@@ -377,7 +390,7 @@ pub struct Status {
     #[serde(default)]
     pub stopping: bool,
     /// chasmd keeps the machine from sleeping while it is idle, as an agent
-    /// works ([`crate::power`]).
+    /// works.
     #[serde(default)]
     pub keeping_awake: bool,
     pub runs: Vec<RunStatus>,
@@ -447,6 +460,7 @@ pub struct RunStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "CtlRunState")]
 pub enum RunState {
     /// chasmd started the run's shim and hasn't attached to it yet.
     Starting,
@@ -474,7 +488,7 @@ pub struct OutboxEntry {
     pub intent_id: String,
     pub session_id: String,
     pub run_id: String,
-    pub status: outbox::Status,
+    pub status: IntentStatus,
     /// Pending and waiting for the shim's `WriteAck`.
     #[serde(default)]
     pub awaiting_ack: bool,
@@ -587,121 +601,204 @@ fn opt(v: Option<i32>) -> String {
     v.map_or_else(|| "-".into(), |v| v.to_string())
 }
 
-/// chasmd refused a ctl connection's `Hello`.
-#[derive(Debug)]
-pub struct Refused(pub Refusal);
+/// What the retention pass deleted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pruned {
+    pub receipts: u64,
+    pub outbox: u64,
+    pub prompts: u64,
+    pub payloads: u64,
+    pub resume_attempts: u64,
+    pub transcript_copies: u64,
+    pub attachments: u64,
+    /// Checkpoint refs no rewind can use.
+    #[serde(default)]
+    pub checkpoints: u64,
+    /// Bytes of the files deleted.
+    pub file_bytes: u64,
+}
 
-impl std::fmt::Display for Refused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
-            Refusal::Protocol {
-                min, max, build_id, ..
-            } => write!(
-                f,
-                "chasmd (build {build_id}) speaks protocol {min}..={max}, this chasm speaks \
-                 {PROTOCOL}; `chasm ctl stop` replaces an older chasmd"
-            ),
-            reason => write!(f, "chasmd refused: {reason:?}"),
+impl Pruned {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl fmt::Display for Pruned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "receipts={} outbox={} prompts={} payloads={} resume_attempts={} \
+             transcript_copies={} attachments={} checkpoints={} file_bytes={}",
+            self.receipts,
+            self.outbox,
+            self.prompts,
+            self.payloads,
+            self.resume_attempts,
+            self.transcript_copies,
+            self.attachments,
+            self.checkpoints,
+            self.file_bytes
+        )
+    }
+}
+
+/// Why a run ended without its shim recording an exit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InterruptReason {
+    /// The shim died on this boot.
+    ShimCrash,
+    /// The run is from an earlier boot.
+    HostRestart,
+}
+
+impl fmt::Display for InterruptReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ShimCrash => "shim_crash",
+            Self::HostRestart => "host_restart",
+        })
+    }
+}
+
+/// How a resumed session's provider transcript compared with what chasm
+/// recorded of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Check {
+    Match,
+    Restored,
+    Diverged,
+    Unavailable,
+}
+
+impl Check {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Match => "match",
+            Self::Restored => "restored",
+            Self::Diverged => "diverged",
+            Self::Unavailable => "unavailable",
         }
     }
 }
 
-impl std::error::Error for Refused {}
-
-impl Refused {
-    /// The refusal `e` carries, if it is one.
-    pub fn of(e: &io::Error) -> Option<&Refusal> {
-        e.get_ref()?.downcast_ref::<Self>().map(|r| &r.0)
-    }
+/// What a `StopRun` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StopRequested {
+    /// The stop is recorded.
+    Accepted,
+    /// It was recorded before; `completed` if it has completed.
+    Again { completed: bool },
+    /// The run's end was recorded before the stop was asked for, so there
+    /// is nothing to stop and its end isn't exempt from attention.
+    Ended,
 }
 
-/// Sends one request to the channel's chasmd. Fails with `NotFound` or
-/// `ConnectionRefused` if none is running, with `UnexpectedEof`,
-/// `BrokenPipe`, `ConnectionReset` or `NotConnected` if chasmd drops the
-/// connection, and
-/// with a [`Refused`] error if chasmd refuses the connection.
-pub fn request(paths: &ChannelPaths, request: &Request) -> io::Result<Response> {
-    Session::connect(paths)?.request(request)
+/// Where an outbox intent, a write to a run's stdin, got to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IntentStatus {
+    Pending,
+    Written,
+    Uncertain,
+    Failed,
+    /// The run never recorded a child, or its child had already exited, so
+    /// the intent can't have reached one. Whatever it belongs to can be
+    /// retried with a new intent.
+    Unsent,
 }
 
-/// A connection to the channel's chasmd for requests sent one after
-/// another, such as the pages of a listing. Its errors are [`request`]'s.
-pub struct Session {
-    writer: UnixStream,
-    reader: BufReader<UnixStream>,
-    last: FetchId,
-    frame: Vec<u8>,
-}
-
-impl Session {
-    /// Connects and says `Hello`; the first request follows it without
-    /// waiting for the welcome.
-    pub fn connect(paths: &ChannelPaths) -> io::Result<Self> {
-        let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
-        let stream = UnixStream::connect(path)?;
-        // macOS refuses socket options once the peer has closed the connection.
-        let closed = |e: io::Error| match e.kind() {
-            io::ErrorKind::InvalidInput => io::Error::new(io::ErrorKind::ConnectionReset, e),
-            _ => e,
-        };
-        stream.set_read_timeout(Some(TIMEOUT)).map_err(closed)?;
-        stream.set_write_timeout(Some(TIMEOUT)).map_err(closed)?;
-        let mut session = Session {
-            writer: stream.try_clone()?,
-            reader: BufReader::new(stream),
-            last: FetchId(0),
-            frame: Vec::new(),
-        };
-        session.send(&ClientMsg::Hello {
-            protocol_min: PROTOCOL,
-            protocol_max: PROTOCOL,
-            channel: paths.channel.to_string(),
-            client: ClientKind::Ctl,
-            build_id: chasm_build::BUILD_ID.to_owned(),
-            build_seq: chasm_build::BUILD_SEQ,
-        })?;
-        Ok(session)
-    }
-
-    /// Sends `request` and waits for its response. After an error the
-    /// connection may be partway through a frame: it is shut down, and
-    /// later requests fail.
-    pub fn request(&mut self, request: &Request) -> io::Result<Response> {
-        let result = self.exchange(request);
-        if result.is_err() {
-            let _ = self.writer.shutdown(Shutdown::Both);
-        }
-        result
-    }
-
-    fn exchange(&mut self, request: &Request) -> io::Result<Response> {
-        self.last = FetchId(self.last.0 + 1);
-        let req = self.last;
-        self.send(&ClientMsg::Ctl {
-            req,
-            request: RawJson(serde_json::value::to_raw_value(request).map_err(io::Error::other)?),
-        })?;
-        loop {
-            let Some(msg) = wire::read::<ServerMsg>(&mut self.reader).map_err(wire::io_error)?
-            else {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "chasmd closed the connection",
-                ));
-            };
-            match msg {
-                ServerMsg::CtlResult { req: r, response } if r == req => {
-                    return serde_json::from_str(response.0.get()).map_err(io::Error::other);
-                }
-                ServerMsg::Refused { reason } => return Err(io::Error::other(Refused(reason))),
-                _ => {}
-            }
+impl IntentStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Written => "written",
+            Self::Uncertain => "uncertain",
+            Self::Failed => "failed",
+            Self::Unsent => "unsent",
         }
     }
 
-    fn send(&mut self, msg: &ClientMsg) -> io::Result<()> {
-        wire::write_with(&mut self.writer, &mut self.frame, msg).map_err(wire::io_error)
+    /// The status [`Self::as_str`] names.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => Self::Pending,
+            "written" => Self::Written,
+            "uncertain" => Self::Uncertain,
+            "failed" => Self::Failed,
+            "unsent" => Self::Unsent,
+            _ => return None,
+        })
     }
+}
+
+impl fmt::Display for IntentStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// What `chasm ctl profile list` prints.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileReport {
+    /// The configured profiles, by ID; none without profiles.
+    pub profiles: Vec<String>,
+    /// Each project's root and profile, `None` while it's yet to be
+    /// chosen.
+    pub projects: Vec<(String, Option<String>)>,
+    /// Each place a profile was chosen for, and the profile.
+    pub places: Vec<(String, String)>,
+    pub unknown: UnknownProfiles,
+}
+
+/// Rows owned by a profile the config doesn't have, as one removed or
+/// renamed leaves them: they open nothing until it's back, or moved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnknownProfiles {
+    pub sessions: u64,
+    pub projects: u64,
+    pub places: u64,
+    /// The profile IDs they name.
+    pub ids: Vec<String>,
+}
+
+impl UnknownProfiles {
+    pub fn is_empty(&self) -> bool {
+        self.sessions + self.projects + self.places == 0
+    }
+}
+
+impl fmt::Display for UnknownProfiles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} sessions, {} projects and {} places belong to profiles not in the config \
+             ({}); add the profile back, or move the projects with chasm ctl profile move",
+            self.sessions,
+            self.projects,
+            self.places,
+            self.ids.join(", ")
+        )
+    }
+}
+
+/// What a project move changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileMoved {
+    pub root: String,
+    pub from: Option<String>,
+    pub to: String,
+}
+
+/// What choosing a place's profile changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProfilePlaced {
+    /// The project rooted there, which had no profile yet, is the
+    /// profile's.
+    Project { root: String },
+    /// New sessions and shells in the place, and the projects registered
+    /// there, are the profile's.
+    Place { path: String },
 }
 
 #[cfg(test)]
@@ -709,6 +806,7 @@ mod tests {
     use chasm_model::{OpenRequest, Request as ModelRequest};
 
     use super::*;
+    use crate::{FetchId, ServerMsg, wire};
 
     #[test]
     fn a_request_chasm_does_not_understand_crosses_the_socket() {
@@ -725,12 +823,9 @@ mod tests {
             }],
             ..LiveState::default()
         };
-        // As carried in a `CtlResult`.
         let msg = ServerMsg::CtlResult {
             req: FetchId(1),
-            response: RawJson(
-                serde_json::value::to_raw_value(&Response::Live(Box::new(live.clone()))).unwrap(),
-            ),
+            response: Box::new(Response::Live(Box::new(live.clone()))),
         };
         let frame = wire::encode(&msg).unwrap();
         let back = wire::read::<ServerMsg>(&mut frame.as_slice())
@@ -739,8 +834,7 @@ mod tests {
         let ServerMsg::CtlResult { response, .. } = back else {
             panic!()
         };
-        let back: Response = serde_json::from_str(response.0.get()).unwrap();
-        assert_eq!(back, Response::Live(Box::new(live)));
+        assert_eq!(*response, Response::Live(Box::new(live)));
     }
 
     #[test]

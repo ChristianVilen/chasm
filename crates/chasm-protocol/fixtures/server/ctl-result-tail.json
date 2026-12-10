@@ -1,0 +1,24 @@
+{
+  "CtlResult": {
+    "req": 50,
+    "response": {
+      "Tail": {
+        "run_id": "01JF0000000000000000000001",
+        "lines": [
+          {
+            "offset": 0,
+            "bytes": "7b2274797065223a2273797374656d227d0a"
+          }
+        ],
+        "next_offset": 18,
+        "ended": {
+          "Exited": {
+            "status": null,
+            "signal": 15
+          }
+        },
+        "final_offset": 18
+      }
+    }
+  }
+}

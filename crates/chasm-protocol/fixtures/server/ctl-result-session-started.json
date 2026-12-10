@@ -1,0 +1,16 @@
+{
+  "CtlResult": {
+    "req": 48,
+    "response": {
+      "SessionStarted": {
+        "session_id": "01JF0000000000000000000000",
+        "run_id": "01JF0000000000000000000001",
+        "state": {
+          "Attached": {
+            "child_pid": 4343
+          }
+        }
+      }
+    }
+  }
+}

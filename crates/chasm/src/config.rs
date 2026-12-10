@@ -123,13 +123,18 @@ fn check(paths: &ChannelPaths, file: &File) -> bool {
     !parsed.has_errors()
 }
 
-/// Warns of the channel's rows owned by a profile `config` doesn't have.
+/// Warns of the channel's rows owned by a profile `config` doesn't have,
+/// as chasmd counts them; says nothing when chasmd can't be asked.
 fn owners(paths: &ChannelPaths, config: &chasm_config::Config) {
-    let db = paths.data_dir.join(chasm_daemon::db::DB_FILE);
-    if let Some(unknown) = chasm_daemon::ownership::unknown_at(&db, config)
+    use chasm_client::ctl::{self, Request, Response};
+    let profiles = chasm_config::profile_ids(config.profiles.as_deref());
+    let request = Request::UnknownProfiles {
+        profiles: profiles.into_iter().collect(),
+    };
+    if let Ok(Response::UnknownProfiles(unknown)) = ctl::request(paths, &request)
         && !unknown.is_empty()
     {
-        println!("warning: {}", chasm_daemon::ownership::describe(&unknown));
+        println!("warning: {unknown}");
     }
 }
 

@@ -1,0 +1,10 @@
+{
+  "Ctl": {
+    "req": 17,
+    "request": {
+      "Heartbeats": {
+        "now_ms": 1764979200000
+      }
+    }
+  }
+}

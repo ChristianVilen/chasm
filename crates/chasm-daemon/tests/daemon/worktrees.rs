@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_client::{TopicHandle, View};
-use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_daemon::worktree::NAMING_BIN_ENV;
 use chasm_model::{ActionId, SessionId, TerminalId};
 use chasm_protocol::{

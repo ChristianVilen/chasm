@@ -52,14 +52,7 @@ pub const SHIM_BIN_ENV: &str = "CHASM_SHIM_BIN";
 /// Overrides where chasmd finds the `chasm` it puts on its children's `PATH`;
 /// by default it is the `chasm` next to chasmd's executable.
 pub const CLI_BIN_ENV: &str = "CHASM_CLI_BIN";
-/// Names, in an agent run's environment, the worktree that owns the
-/// session's directory, as git lists it: where `chasm terminal create` run by
-/// the agent puts its terminal.
-pub const WORKTREE_ENV: &str = "CHASM_WORKTREE";
-/// Names, in an agent run's environment, the chasm session the run belongs
-/// to: what `chasm agent` run by the agent marks as the caller, and names as
-/// the sender of the prompts it sends.
-pub const SESSION_ENV: &str = "CHASM_SESSION";
+pub use chasm_core::{SESSION_ENV, WORKTREE_ENV};
 /// Variables every child takes from chasmd's environment, besides `LC_*`:
 /// what a shell session, git, ssh and an agent's network settings need,
 /// and the demo's clock, which the shim stamps output with. A

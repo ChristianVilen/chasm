@@ -1,0 +1,12 @@
+{
+  "Ctl": {
+    "req": 19,
+    "request": {
+      "SessionNew": {
+        "cwd": "/code/acme",
+        "harness": "Claude",
+        "ask_approvals": true
+      }
+    }
+  }
+}

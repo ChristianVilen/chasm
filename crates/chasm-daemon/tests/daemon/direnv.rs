@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use chasm_claude_rpc::scenario;
 use chasm_client::View;
-use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_protocol::{FetchBody, FetchReq};
 use chasm_run::session_dir::{INTENT, Intent};
 use support::app::App;

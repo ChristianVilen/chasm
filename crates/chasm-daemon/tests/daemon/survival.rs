@@ -45,7 +45,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chasm_claude_rpc::scenario;
-use chasm_daemon::ctl::{RunState, Status};
+use chasm_client::ctl::{RunState, Status};
 use chasm_daemon::fold::fold;
 use chasm_daemon::outbox::{self, IntentId};
 use chasm_run::sample;

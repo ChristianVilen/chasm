@@ -25,7 +25,6 @@
 //! chasmd leaves the run blocked.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::fs;
 use std::io::{self, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -66,22 +65,7 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_millis(50);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum InterruptReason {
-    /// The shim died on this boot.
-    ShimCrash,
-    /// The run is from an earlier boot.
-    HostRestart,
-}
-
-impl fmt::Display for InterruptReason {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::ShimCrash => "shim_crash",
-            Self::HostRestart => "host_restart",
-        })
-    }
-}
+pub use chasm_protocol::ctl::InterruptReason;
 
 /// A record in `life.log`. Fields are only added, as optional fields with
 /// defaults.

@@ -1,6 +1,6 @@
 //! Top-level messages.
 
-use chasm_model::{ActionId, InstanceId, RawJson, SessionId, TerminalId};
+use chasm_model::{ActionId, InstanceId, SessionId, TerminalId};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{ActResult, Action};
@@ -54,12 +54,10 @@ pub enum ClientMsg {
         build_seq: u64,
     },
     /// An administrative request from `chasm ctl`, answered by
-    /// [`ServerMsg::CtlResult`]. `request` is chasmd's own ctl request type
-    /// as exact JSON text: an inspection and debugging surface outside this protocol's
-    /// compatibility rules, which only tools built with chasmd use.
+    /// [`ServerMsg::CtlResult`].
     Ctl {
         req: FetchId,
-        request: RawJson,
+        request: Box<crate::ctl::Request>,
     },
     /// A window of the app became active: a hint to refresh what chasmd
     /// reads from elsewhere, such as pull requests, if it is stale. Not
@@ -205,10 +203,10 @@ pub enum ServerMsg {
     },
     /// Recovery finished; chasmd accepts actions.
     DaemonReady {},
-    /// The answer to a [`ClientMsg::Ctl`]: chasmd's ctl response as JSON.
+    /// The answer to a [`ClientMsg::Ctl`].
     CtlResult {
         req: FetchId,
-        response: RawJson,
+        response: Box<crate::ctl::Response>,
     },
 }
 

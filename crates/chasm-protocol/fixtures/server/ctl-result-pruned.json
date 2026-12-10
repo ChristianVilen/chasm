@@ -1,0 +1,18 @@
+{
+  "CtlResult": {
+    "req": 44,
+    "response": {
+      "Pruned": {
+        "receipts": 1,
+        "outbox": 2,
+        "prompts": 3,
+        "payloads": 4,
+        "resume_attempts": 5,
+        "transcript_copies": 6,
+        "attachments": 7,
+        "checkpoints": 8,
+        "file_bytes": 9000
+      }
+    }
+  }
+}

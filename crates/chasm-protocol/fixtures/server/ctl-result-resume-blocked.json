@@ -1,0 +1,11 @@
+{
+  "CtlResult": {
+    "req": 55,
+    "response": {
+      "ResumeBlocked": {
+        "check": "diverged",
+        "detail": "the transcript has turns chasm never saw"
+      }
+    }
+  }
+}

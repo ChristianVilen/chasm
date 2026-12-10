@@ -9,8 +9,8 @@ use std::fs;
 use std::time::Instant;
 
 use chasm_claude_rpc::scenario;
+use chasm_client::ctl::{Request as Ctl, Response, RunState};
 use chasm_client::{Event, View};
-use chasm_daemon::ctl::{Request as Ctl, Response, RunState};
 use chasm_daemon::stop::{GRACE, Requested};
 use chasm_model::{RunSeq, SessionId};
 use chasm_protocol::{

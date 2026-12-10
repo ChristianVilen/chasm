@@ -1,0 +1,12 @@
+{
+  "CtlResult": {
+    "req": 61,
+    "response": {
+      "StopRequested": {
+        "Again": {
+          "completed": true
+        }
+      }
+    }
+  }
+}

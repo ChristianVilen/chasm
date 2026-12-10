@@ -69,7 +69,6 @@ use std::time::{Duration, SystemTime};
 use chasm_core::attachments;
 use chasm_model::ActionId;
 use rusqlite::{Connection, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
 
 use crate::outbox::IntentId;
 use crate::{Shared, now_ms};
@@ -95,47 +94,7 @@ pub fn expired(db: &Connection, action: ActionId) -> rusqlite::Result<bool> {
     Ok(i64::try_from(action.0.timestamp_ms()).unwrap_or(i64::MAX) < before)
 }
 
-/// What a pass deleted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pruned {
-    pub receipts: u64,
-    pub outbox: u64,
-    pub prompts: u64,
-    pub payloads: u64,
-    pub resume_attempts: u64,
-    pub transcript_copies: u64,
-    pub attachments: u64,
-    /// Checkpoint refs no rewind can use.
-    #[serde(default)]
-    pub checkpoints: u64,
-    /// Bytes of the files deleted.
-    pub file_bytes: u64,
-}
-
-impl Pruned {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
-impl std::fmt::Display for Pruned {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "receipts={} outbox={} prompts={} payloads={} resume_attempts={} \
-             transcript_copies={} attachments={} checkpoints={} file_bytes={}",
-            self.receipts,
-            self.outbox,
-            self.prompts,
-            self.payloads,
-            self.resume_attempts,
-            self.transcript_copies,
-            self.attachments,
-            self.checkpoints,
-            self.file_bytes
-        )
-    }
-}
+pub use chasm_protocol::ctl::Pruned;
 
 /// Runs a pass every `retention.prune_every` while chasmd runs, the
 /// interval read again after each wait.

@@ -1,0 +1,11 @@
+{
+  "CtlResult": {
+    "req": 56,
+    "response": {
+      "ResumeBlocked": {
+        "check": "unavailable",
+        "detail": "no transcript"
+      }
+    }
+  }
+}

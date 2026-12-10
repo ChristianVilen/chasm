@@ -11,8 +11,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use chasm_claude_rpc::scenario;
+use chasm_client::ctl::{Request as Ctl, Response, RunState};
 use chasm_client::{TopicHandle, View};
-use chasm_daemon::ctl::{Request as Ctl, Response, RunState};
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TerminalId};
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placed, Placement, Side,

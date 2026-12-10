@@ -15,53 +15,31 @@ use std::path::Path;
 use chasm_config::Config;
 use chasm_model::{TaskStatus, TurnState};
 use chasm_protocol::ProjectId;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::Shared;
 use crate::profile::{self, Profile};
 
-/// What `chasm ctl profile list` prints.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Report {
-    /// The configured profiles, by ID; none without profiles.
-    pub profiles: Vec<String>,
-    /// Each project's root and profile, `None` while it's yet to be
-    /// chosen.
-    pub projects: Vec<(String, Option<String>)>,
-    /// Each place a profile was chosen for, and the profile.
-    pub places: Vec<(String, String)>,
-    pub unknown: Unknown,
-}
-
-/// Rows owned by a profile the config doesn't have, as one removed or
-/// renamed leaves them: they open nothing until it's back, or moved.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Unknown {
-    pub sessions: u64,
-    pub projects: u64,
-    pub places: u64,
-    /// The profile IDs they name.
-    pub ids: Vec<String>,
-}
-
-impl Unknown {
-    pub fn is_empty(&self) -> bool {
-        self.sessions + self.projects + self.places == 0
-    }
-}
+pub use chasm_protocol::ctl::{
+    ProfileMoved as Moved, ProfilePlaced as Placed, ProfileReport as Report,
+    UnknownProfiles as Unknown,
+};
 
 /// The profile IDs `config` has: just the implicit one without profiles.
 pub(crate) fn known(config: &Config) -> BTreeSet<String> {
-    match &config.profiles {
-        None => BTreeSet::from([chasm_config::IMPLICIT_PROFILE.to_owned()]),
-        Some(profiles) => profiles.iter().map(|p| p.id.clone()).collect(),
-    }
+    chasm_config::profile_ids(config.profiles.as_deref())
 }
 
 /// The rows of `db` owned by a profile `config` doesn't have.
 pub fn unknown(db: &Connection, config: &Config) -> rusqlite::Result<Unknown> {
-    let known = known(config);
+    unknown_beside(db, &known(config))
+}
+
+/// The rows of `db` owned by a profile not in `known`.
+pub(crate) fn unknown_beside(
+    db: &Connection,
+    known: &BTreeSet<String>,
+) -> rusqlite::Result<Unknown> {
     let mut unknown = Unknown::default();
     let mut ids = BTreeSet::new();
     for (table, count) in [
@@ -84,13 +62,6 @@ pub fn unknown(db: &Connection, config: &Config) -> rusqlite::Result<Unknown> {
     }
     unknown.ids = ids.into_iter().collect();
     Ok(unknown)
-}
-
-/// [`unknown`] of the database at `path`, opened only to read; `None` if
-/// there is none, or it is too old to have profiles.
-pub fn unknown_at(path: &Path, config: &Config) -> Option<Unknown> {
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    unknown(&db, config).ok()
 }
 
 /// The profiles, projects and places of `db` under `config`.
@@ -167,14 +138,6 @@ fn held(db: &Connection, filter: &str, value: &str) -> Result<Option<Held>, Stri
     )
     .optional()
     .map_err(|e| format!("cannot read the projects: {e}"))
-}
-
-/// What a project move changed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Moved {
-    pub root: String,
-    pub from: Option<String>,
-    pub to: String,
 }
 
 /// Moves the project holding `dir` to profile `to`, if nothing of it is
@@ -291,17 +254,6 @@ fn working_session(shared: &Shared, held: &Held) -> Result<Option<String>, Strin
     Ok(None)
 }
 
-/// What choosing a place's profile changed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Placed {
-    /// The project rooted there, which had no profile yet, is the
-    /// profile's.
-    Project { root: String },
-    /// New sessions and shells in the place, and the projects registered
-    /// there, are the profile's.
-    Place { path: String },
-}
-
 /// Chooses profile `to` for `dir`: for the project holding it if that has
 /// no profile yet, else for the place, or the main checkout of the
 /// repository holding it. A place a profile's roots hold, or a project
@@ -383,18 +335,6 @@ pub(crate) fn place(shared: &Shared, dir: &Path, to: &str) -> Result<Placed, Str
 
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
-}
-
-/// One line saying what of `unknown` there is, and how to own it again.
-pub fn describe(unknown: &Unknown) -> String {
-    format!(
-        "{} sessions, {} projects and {} places belong to profiles not in the config ({}); \
-         add the profile back, or move the projects with chasm ctl profile move",
-        unknown.sessions,
-        unknown.projects,
-        unknown.places,
-        unknown.ids.join(", ")
-    )
 }
 
 /// Carries out `MoveProjectProfile` and `AssignPlaceProfile`.

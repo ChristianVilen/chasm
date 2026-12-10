@@ -17,54 +17,19 @@ use std::fmt;
 use chasm_model::ActionId;
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Status {
-    Pending,
-    Written,
-    Uncertain,
-    Failed,
-    /// The run never recorded a child, or its child had already exited, so
-    /// the intent can't have reached one. Whatever it belongs to can be
-    /// retried with a new intent.
-    Unsent,
-}
+pub use chasm_protocol::ctl::IntentStatus as Status;
 
-impl Status {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Written => "written",
-            Self::Uncertain => "uncertain",
-            Self::Failed => "failed",
-            Self::Unsent => "unsent",
-        }
-    }
-
-    fn parse(s: &str) -> rusqlite::Result<Self> {
-        Ok(match s {
-            "pending" => Self::Pending,
-            "written" => Self::Written,
-            "uncertain" => Self::Uncertain,
-            "failed" => Self::Failed,
-            "unsent" => Self::Unsent,
-            _ => {
-                return Err(rusqlite::Error::InvalidColumnType(
-                    0,
-                    format!("outbox status {s:?}"),
-                    rusqlite::types::Type::Text,
-                ));
-            }
-        })
-    }
-}
-
-impl fmt::Display for Status {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
+/// The status a row's `status` column names.
+fn parse_status(s: &str) -> rusqlite::Result<Status> {
+    Status::parse(s).ok_or_else(|| {
+        rusqlite::Error::InvalidColumnType(
+            0,
+            format!("outbox status {s:?}"),
+            rusqlite::types::Type::Text,
+        )
+    })
 }
 
 /// Builds intent IDs from their triggers.
@@ -177,7 +142,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         req_id: req_id_column(r, 3)?,
         kind: r.get(4)?,
         payload: r.get(5)?,
-        status: Status::parse(&r.get::<_, String>(6)?)?,
+        status: parse_status(&r.get::<_, String>(6)?)?,
         created_at: r.get(7)?,
     })
 }
@@ -353,7 +318,7 @@ pub fn summaries(conn: &Connection) -> rusqlite::Result<Vec<Summary>> {
             session_id: r.get(1)?,
             run_id: r.get(2)?,
             req_id: req_id_column(r, 3)?,
-            status: Status::parse(&r.get::<_, String>(4)?)?,
+            status: parse_status(&r.get::<_, String>(4)?)?,
         })
     })?
     .collect()
@@ -379,7 +344,7 @@ pub fn summaries_after(
                 session_id: r.get(1)?,
                 run_id: r.get(2)?,
                 req_id: req_id_column(r, 3)?,
-                status: Status::parse(&r.get::<_, String>(4)?)?,
+                status: parse_status(&r.get::<_, String>(4)?)?,
             },
         ))
     })?
@@ -391,7 +356,7 @@ pub fn counts(conn: &Connection) -> rusqlite::Result<Vec<(Status, u64)>> {
     let mut stmt =
         conn.prepare_cached("SELECT status, COUNT(*) FROM outbox GROUP BY status ORDER BY status")?;
     stmt.query_map([], |r| {
-        Ok((Status::parse(&r.get::<_, String>(0)?)?, r.get(1)?))
+        Ok((parse_status(&r.get::<_, String>(0)?)?, r.get(1)?))
     })?
     .collect()
 }

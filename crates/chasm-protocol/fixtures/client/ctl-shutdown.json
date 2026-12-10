@@ -1,0 +1,6 @@
+{
+  "Ctl": {
+    "req": 12,
+    "request": "Shutdown"
+  }
+}

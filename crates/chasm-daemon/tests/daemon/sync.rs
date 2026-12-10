@@ -11,11 +11,11 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_client::{
     Applied, ChannelConnector, Client, Config, Event, Events, Store, TopicHandle, View,
 };
 use chasm_core::channel::ChannelPaths;
-use chasm_daemon::ctl::{Request as Ctl, Response};
 use chasm_daemon::singleton::SOCKET;
 use chasm_model::{Item, ItemBody, ItemStatus, RunState, ScopeId, SessionId, TurnState};
 use chasm_protocol::{

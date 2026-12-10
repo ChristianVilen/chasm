@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_client::ctl::{Request as Ctl, Response};
 use support::live::{Live, link_script};
 use support::wait_until;
 

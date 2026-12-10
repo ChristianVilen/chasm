@@ -1,0 +1,12 @@
+{
+  "Ctl": {
+    "req": 26,
+    "request": {
+      "ProjectNew": {
+        "target": "widgets",
+        "root": "/code",
+        "init": true
+      }
+    }
+  }
+}

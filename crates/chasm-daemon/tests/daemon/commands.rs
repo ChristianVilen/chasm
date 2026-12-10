@@ -1807,8 +1807,8 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     let before = refs();
     assert!(!before.contains("/undo-"), "{before}");
     assert_eq!(before.lines().count(), 5, "{before}");
-    match live.ctl(chasm_daemon::ctl::Request::Prune) {
-        chasm_daemon::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 2, "{p:?}"),
+    match live.ctl(chasm_client::ctl::Request::Prune) {
+        chasm_client::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 2, "{p:?}"),
         other => panic!("{other:?}"),
     }
     // The first prompt discarded stays: the turn before it ends there.
@@ -2087,8 +2087,8 @@ fn rewinds_undone_in_turn_put_the_files_back_after_a_prune() {
     });
     assert_eq!(fs::read_to_string(&file).unwrap(), "first");
 
-    match live.ctl(chasm_daemon::ctl::Request::Prune) {
-        chasm_daemon::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 0, "{p:?}"),
+    match live.ctl(chasm_client::ctl::Request::Prune) {
+        chasm_client::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 0, "{p:?}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(
@@ -2784,8 +2784,8 @@ fn an_undo_cut_short_after_it_was_recorded_has_its_refs_deleted_later() {
             .collect::<Vec<_>>()
     };
     assert_eq!(refs().len(), 2, "{:?}", refs());
-    match r.live.ctl(chasm_daemon::ctl::Request::Prune) {
-        chasm_daemon::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 2, "{p:?}"),
+    match r.live.ctl(chasm_client::ctl::Request::Prune) {
+        chasm_client::ctl::Response::Pruned(p) => assert_eq!(p.checkpoints, 2, "{p:?}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(refs(), Vec::<String>::new());
@@ -3104,7 +3104,7 @@ fn a_send_to_an_ended_session_resumes_it_after_a_crash() {
     assert_eq!(marked(&live), None, "the mark is cleared once tried");
 
     // A tail of the first run still reads it, and reports its end.
-    let chasm_daemon::ctl::Response::Tail(first) = live.ctl(chasm_daemon::ctl::Request::Tail {
+    let chasm_client::ctl::Response::Tail(first) = live.ctl(chasm_client::ctl::Request::Tail {
         session_id: session_id.clone(),
         from_offset: 0,
         run_id: Some("1".into()),
@@ -3115,13 +3115,13 @@ fn a_send_to_an_ended_session_resumes_it_after_a_crash() {
     assert!(first.ended.is_some());
     // A run the session doesn't have is refused, not tailed as empty.
     for run in ["3", "../2", "/etc"] {
-        let response = live.ctl(chasm_daemon::ctl::Request::Tail {
+        let response = live.ctl(chasm_client::ctl::Request::Tail {
             session_id: session_id.clone(),
             from_offset: 0,
             run_id: Some(run.into()),
         });
         assert!(
-            matches!(response, chasm_daemon::ctl::Response::Error(_)),
+            matches!(response, chasm_client::ctl::Response::Error(_)),
             "{run}: {response:?}"
         );
     }
@@ -3215,7 +3215,7 @@ fn an_unavailable_run_holds_up_only_its_own_actions() {
     ));
     wait_until("the run to be blocked", || {
         support::run_state(&live.env.status().unwrap(), &run).state
-            == chasm_daemon::ctl::RunState::Blocked
+            == chasm_client::ctl::RunState::Blocked
     });
 
     assert_eq!(
@@ -3315,12 +3315,12 @@ fn a_harness_that_cannot_start_gets_no_session() {
                 }
             }
         );
-        let started = live.ctl(chasm_daemon::ctl::Request::SessionNew {
+        let started = live.ctl(chasm_client::ctl::Request::SessionNew {
             cwd,
             harness,
             ask_approvals: false,
         });
-        assert_eq!(started, chasm_daemon::ctl::Response::Error(not_installed));
+        assert_eq!(started, chasm_client::ctl::Response::Error(not_installed));
         assert!(
             fs::read_dir(&sessions).map_or(true, |mut d| d.next().is_none()),
             "no session directory"
@@ -3788,8 +3788,8 @@ fn session_in_a_project(live: &Live) -> (App, chasm_client::TopicHandle, Session
         assert!(status.success(), "git {args:?}");
     }
     let repo = fs::canonicalize(&repo).unwrap();
-    match live.ctl(chasm_daemon::ctl::Request::ProjectAdd { path: repo.clone() }) {
-        chasm_daemon::ctl::Response::ProjectAdded { .. } => {}
+    match live.ctl(chasm_client::ctl::Request::ProjectAdd { path: repo.clone() }) {
+        chasm_client::ctl::Response::ProjectAdded { .. } => {}
         other => panic!("{other:?}"),
     }
     let mut app = App::new(live);
@@ -4526,10 +4526,10 @@ fn an_idle_run_is_stopped_and_the_next_prompt_resumes_it() {
     live.sent(&session_id, INIT);
     let mut app = App::new(&live);
     let index = app.subscribe(Topic::Index {});
-    let idle_stop = |now_ms| match live.ctl(chasm_daemon::ctl::Request::IdleStop {
+    let idle_stop = |now_ms| match live.ctl(chasm_client::ctl::Request::IdleStop {
         now_ms: Some(now_ms),
     }) {
-        chasm_daemon::ctl::Response::IdleStopped(stopped) => stopped,
+        chasm_client::ctl::Response::IdleStopped(stopped) => stopped,
         other => panic!("{other:?}"),
     };
     assert_eq!(
@@ -4601,8 +4601,8 @@ fn the_machine_is_kept_awake_while_a_turn_runs() {
     let (session_id, _) = live.new_session();
     let session: SessionId = session_id.parse().unwrap();
     live.sent(&session_id, INIT);
-    let awake = || match live.ctl(chasm_daemon::ctl::Request::Status) {
-        chasm_daemon::ctl::Response::Status(status) => status.keeping_awake,
+    let awake = || match live.ctl(chasm_client::ctl::Request::Status) {
+        chasm_client::ctl::Response::Status(status) => status.keeping_awake,
         other => panic!("{other:?}"),
     };
     assert!(!awake());
@@ -4666,10 +4666,10 @@ fn turns_a_rate_limit_failed_are_continued_once_it_resets() {
     let user_sent = limited_script(Some("again"), None);
     let live = Live::new(&[&continued, &continued, &user_sent]);
     let mut app = App::new(&live);
-    let auto_continue = |now_ms| match live.ctl(chasm_daemon::ctl::Request::AutoContinue {
+    let auto_continue = |now_ms| match live.ctl(chasm_client::ctl::Request::AutoContinue {
         now_ms: Some(now_ms),
     }) {
-        chasm_daemon::ctl::Response::AutoContinued(session) => session,
+        chasm_client::ctl::Response::AutoContinued(session) => session,
         other => panic!("{other:?}"),
     };
     let failed = |session: &str, n: u32| {
@@ -4792,8 +4792,8 @@ fn an_idle_stop_keeps_its_rows_time_across_a_restart_without_a_cache() {
     drop(app);
     let ended = live.live_state(&session_id).last_turn_end.unwrap().at_ms;
     let stop = ended + 3_600_000;
-    match live.ctl(chasm_daemon::ctl::Request::IdleStop { now_ms: Some(stop) }) {
-        chasm_daemon::ctl::Response::IdleStopped(stopped) => {
+    match live.ctl(chasm_client::ctl::Request::IdleStop { now_ms: Some(stop) }) {
+        chasm_client::ctl::Response::IdleStopped(stopped) => {
             assert_eq!(stopped, [session_id.as_str()])
         }
         other => panic!("{other:?}"),
@@ -4890,10 +4890,10 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
     let mut app = App::new(&live);
     let heartbeat_pass = |now_ms| {
         assert!(matches!(
-            live.ctl(chasm_daemon::ctl::Request::Heartbeats {
+            live.ctl(chasm_client::ctl::Request::Heartbeats {
                 now_ms: Some(now_ms)
             }),
-            chasm_daemon::ctl::Response::HeartbeatsRan
+            chasm_client::ctl::Response::HeartbeatsRan
         ));
     };
     assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
@@ -4981,7 +4981,7 @@ fn removing_or_settling_cancels_a_pending_wake() {
     live.sent(&session_id, INIT);
     let mut app = App::new(&live);
     let pass = |now_ms| {
-        live.ctl(chasm_daemon::ctl::Request::Heartbeats {
+        live.ctl(chasm_client::ctl::Request::Heartbeats {
             now_ms: Some(now_ms),
         })
     };

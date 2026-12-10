@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_daemon::publish::pr::GH_BIN_ENV;
 use chasm_protocol::{
     ActResult, Action, Checks, Created, FetchBody, FetchError, FetchReq, ProjectId, Rejection,

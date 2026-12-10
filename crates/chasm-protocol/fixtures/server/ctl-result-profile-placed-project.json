@@ -1,0 +1,12 @@
+{
+  "CtlResult": {
+    "req": 67,
+    "response": {
+      "ProfilePlaced": {
+        "Project": {
+          "root": "/code/new"
+        }
+      }
+    }
+  }
+}

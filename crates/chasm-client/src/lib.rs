@@ -9,6 +9,8 @@
 //! - [`Store`] keeps the subscribed topics' views from the client's events,
 //!   checking `seq`, `base_len` and pages; a [`Desync`] means resubscribe.
 //!
+//! - [`ctl`] sends `chasm ctl`'s requests one at a time and waits for each
+//!   answer.
 //! - [`terminal::Viewer`] attaches to a terminal run's PTY shim directly,
 //!   separately from the chasmd connection.
 //!
@@ -31,6 +33,7 @@
 
 mod conn;
 mod core;
+pub mod ctl;
 mod store;
 pub mod terminal;
 

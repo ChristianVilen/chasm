@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use chasm_client::ctl::{self, Phase, Response};
 use chasm_client::{Config, Incompatible, Upgrade};
 use chasm_core::channel::ChannelPaths;
 use chasm_core::daemon::{self, ALREADY_RUNNING};
-use chasm_daemon::ctl::{self, Phase, Response};
 use chasm_protocol::{ClientKind, Refusal};
 use chasm_run::session_dir;
 
@@ -278,9 +278,9 @@ fn run() -> Result<ExitCode> {
         print!(
             "{}",
             match topic {
-                None => chasm_daemon::skill::BODY,
-                Some(SkillTopic::Coordinator) => chasm_daemon::skill::COORDINATOR,
-                Some(SkillTopic::Merge) => chasm_daemon::skill::MERGE,
+                None => chasm_core::skill::BODY,
+                Some(SkillTopic::Coordinator) => chasm_core::skill::COORDINATOR,
+                Some(SkillTopic::Merge) => chasm_core::skill::MERGE,
             }
         );
         return Ok(ExitCode::SUCCESS);
@@ -381,7 +381,7 @@ fn run() -> Result<ExitCode> {
         }
         Ctl::Session(Session::Info { session, json }) => {
             let session = match session.as_str() {
-                "current" => std::env::var(chasm_daemon::launch::SESSION_ENV)
+                "current" => std::env::var(chasm_core::SESSION_ENV)
                     .map_err(|_| anyhow::anyhow!("chasm doesn't run this in a session"))?,
                 _ => session,
             };
@@ -553,10 +553,10 @@ fn run() -> Result<ExitCode> {
                     profile: profile.clone(),
                 },
             )? {
-                Response::ProfilePlaced(chasm_daemon::ownership::Placed::Project { root }) => {
+                Response::ProfilePlaced(ctl::ProfilePlaced::Project { root }) => {
                     println!("project {root}: {profile}")
                 }
-                Response::ProfilePlaced(chasm_daemon::ownership::Placed::Place { path }) => {
+                Response::ProfilePlaced(ctl::ProfilePlaced::Place { path }) => {
                     println!("{path}: {profile}")
                 }
                 other => bail!("unexpected response {other:?}"),
@@ -690,7 +690,7 @@ fn expand_home(path: &str) -> anyhow::Result<PathBuf> {
     Ok(chasm_config::expand_home(path, &home))
 }
 
-fn print_profiles(report: &chasm_daemon::ownership::Report) {
+fn print_profiles(report: &ctl::ProfileReport) {
     if report.profiles.is_empty() {
         println!("no profiles are configured");
     } else {
@@ -706,7 +706,7 @@ fn print_profiles(report: &chasm_daemon::ownership::Report) {
         println!("place {path}: {profile}");
     }
     if !report.unknown.is_empty() {
-        println!("{}", chasm_daemon::ownership::describe(&report.unknown));
+        println!("{}", report.unknown);
     }
 }
 
@@ -1029,17 +1029,9 @@ fn restart(paths: &ChannelPaths) -> Result<()> {
 }
 
 /// Asks the chasmd of `epoch` to stop; one that answers for another epoch
-/// stays. A chasmd that doesn't know the request, from before it, is asked
-/// to stop as `stop` asks.
+/// stays.
 fn shutdown_epoch(paths: &ChannelPaths, epoch: u64) -> Result<()> {
     match ctl::request(paths, &ctl::Request::ShutdownEpoch { epoch }) {
-        Ok(Response::Error(e)) if e.starts_with("not a request this chasmd knows") => {
-            match ctl::request(paths, &ctl::Request::Shutdown) {
-                Ok(_) => Ok(()),
-                Err(e) if gone(&e) => Ok(()),
-                Err(e) => Err(e).context("cannot reach chasmd"),
-            }
-        }
         Ok(_) => Ok(()),
         Err(e) if gone(&e) => Ok(()),
         Err(e) => Err(e).context("cannot reach chasmd"),
@@ -1194,7 +1186,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use chasm_core::channel::Channel;
-    use chasm_daemon::singleton::DaemonLock;
+    use chasm_core::daemon::DaemonLock;
 
     use super::*;
 
@@ -1203,9 +1195,9 @@ mod tests {
     fn the_skill_s_commands_parse() {
         use clap::Parser as _;
         let guides = [
-            chasm_daemon::skill::BODY,
-            chasm_daemon::skill::COORDINATOR,
-            chasm_daemon::skill::MERGE,
+            chasm_core::skill::BODY,
+            chasm_core::skill::COORDINATOR,
+            chasm_core::skill::MERGE,
         ];
         let mut seen = 0;
         for guide in guides {

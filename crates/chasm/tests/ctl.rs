@@ -149,7 +149,7 @@ fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
         .join(&channel);
     std::fs::create_dir_all(&data_dir).unwrap();
     // A chasmd that has unlinked its socket and not yet let go of the lock.
-    let lock = chasm_daemon::singleton::DaemonLock::try_acquire(&data_dir)
+    let lock = chasm_core::daemon::DaemonLock::try_acquire(&data_dir)
         .unwrap()
         .unwrap();
     let ctl = |sub: &str| {
@@ -187,12 +187,15 @@ fn old_chasmd(
     data_dir: &std::path::Path,
 ) -> std::thread::JoinHandle<bool> {
     use chasm_protocol::{ClientMsg, Refusal, ServerMsg, wire};
-    let lock = chasm_daemon::singleton::DaemonLock::try_acquire(data_dir)
+    let lock = chasm_core::daemon::DaemonLock::try_acquire(data_dir)
         .unwrap()
         .unwrap();
-    let socket = chasm_daemon::singleton::SocketGuard::publish(&paths, &lock).unwrap();
+    paths.ensure_runtime_dir().unwrap();
+    let socket = paths.socket_path(chasm_core::daemon::SOCKET).unwrap();
+    let _ = std::fs::remove_file(&socket);
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     std::thread::spawn(move || {
-        for stream in socket.listener.incoming() {
+        for stream in listener.incoming() {
             let stream = stream.unwrap();
             let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
             let mut writer = stream;
@@ -210,7 +213,7 @@ fn old_chasmd(
             wire::write(&mut writer, &refused).unwrap();
             if let Ok(Some(ClientMsg::ShutdownForUpgrade { .. })) = wire::read(&mut reader) {
                 drop((writer, reader));
-                drop(socket);
+                let _ = std::fs::remove_file(&socket);
                 // Stopping takes a moment; `stop` waits for the lock.
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 drop(lock);
@@ -272,7 +275,7 @@ fn stop_replaces_a_chasmd_of_an_older_protocol() {
     assert_eq!(stdout, "stopped\n", "{stderr}");
     // `stop` returned once the old chasmd let go of the channel.
     assert!(
-        chasm_daemon::singleton::DaemonLock::try_acquire(&data_dir)
+        chasm_core::daemon::DaemonLock::try_acquire(&data_dir)
             .unwrap()
             .is_some()
     );

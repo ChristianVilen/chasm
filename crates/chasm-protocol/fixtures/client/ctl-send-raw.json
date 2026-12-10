@@ -1,0 +1,12 @@
+{
+  "Ctl": {
+    "req": 20,
+    "request": {
+      "SendRaw": {
+        "session_id": "01JF0000000000000000000000",
+        "json": "{\"type\":\"user\"}",
+        "nonce": "n1"
+      }
+    }
+  }
+}

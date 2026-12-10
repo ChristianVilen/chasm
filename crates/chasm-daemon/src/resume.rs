@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use chasm_model::RunSeq;
 use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 
 use crate::ctl::RunState;
 use crate::harness::ForkAt;
@@ -25,25 +24,7 @@ use crate::rewind::Continue;
 use crate::source::parse_run;
 use crate::{Shared, launch, now_ms, seal};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Check {
-    Match,
-    Restored,
-    Diverged,
-    Unavailable,
-}
-
-impl Check {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Match => "match",
-            Self::Restored => "restored",
-            Self::Diverged => "diverged",
-            Self::Unavailable => "unavailable",
-        }
-    }
-}
+pub use chasm_protocol::ctl::Check;
 
 #[derive(Debug)]
 pub enum Resumed {

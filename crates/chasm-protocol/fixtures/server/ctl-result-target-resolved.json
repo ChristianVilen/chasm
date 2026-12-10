@@ -1,0 +1,15 @@
+{
+  "CtlResult": {
+    "req": 59,
+    "response": {
+      "TargetResolved": {
+        "worktree": {
+          "project": "01JF0000000000000000000002",
+          "path": "/code/acme"
+        },
+        "cwd": "/code/acme/src",
+        "layout_rev": 3
+      }
+    }
+  }
+}

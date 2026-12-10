@@ -36,7 +36,6 @@ use chasm_run::session_dir::{self, CHILD, ChildInfo};
 use chasm_run::{procs, run_dir};
 use chasm_shim_protocol::ShimKind;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::{Deserialize, Serialize};
 
 use crate::publish::global::GlobalMsg;
 use crate::sink::RunKey;
@@ -52,16 +51,7 @@ const RETRY: Duration = Duration::from_millis(250);
 const MAX_RETRY: Duration = Duration::from_secs(10);
 
 /// What [`request`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Requested {
-    /// The stop is recorded.
-    Accepted,
-    /// It was recorded before; `completed` if it has completed.
-    Again { completed: bool },
-    /// The run's end was recorded before the stop was asked for, so there
-    /// is nothing to stop and its end isn't exempt from attention.
-    Ended,
-}
+pub use chasm_protocol::ctl::StopRequested as Requested;
 
 /// Records a stop of run `run` of agent session `session` in `tx`. Only
 /// the session's current run can be stopped; asking again for a stop

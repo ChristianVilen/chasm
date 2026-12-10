@@ -695,13 +695,13 @@ fn agy_not_installed_gets_no_session() {
     };
     assert_eq!(harness, Harness::Agy);
     assert!(reason.starts_with("agy is not installed"), "{reason}");
-    let started = live.ctl(chasm_daemon::ctl::Request::SessionNew {
+    let started = live.ctl(chasm_client::ctl::Request::SessionNew {
         cwd,
         harness: Harness::Agy,
         ask_approvals: false,
     });
     assert!(
-        matches!(&started, chasm_daemon::ctl::Response::Error(e) if e.starts_with("agy is not installed")),
+        matches!(&started, chasm_client::ctl::Response::Error(e) if e.starts_with("agy is not installed")),
         "{started:?}"
     );
 }

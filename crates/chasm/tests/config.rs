@@ -4,6 +4,10 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+mod support;
+
+use support::chasm_bin;
+
 fn chasm_config(file: &Path, args: &[&str]) -> Output {
     Command::new(chasm_bin())
         .arg("config")
@@ -59,37 +63,31 @@ fn check_prints_problems_and_fails_on_errors() {
     );
 }
 
+/// chasmd counts the rows a profile the checked file lacks owns.
 #[test]
 fn check_and_edit_warn_of_rows_owned_by_a_profile_the_file_lacks() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("config.yaml");
-    fs::write(&file, "profiles:\n  work: {}\n").unwrap();
-    let home = dir.path().join("home");
+    let chasm = support::Chasm::prepare("owners", 0);
+    let file = chasm.home.path().join("config.yaml");
+    fs::write(&file, "profiles:\n  work: {}\n  gone: {}\n").unwrap();
     let run = |args: &[&str]| {
-        Command::new(chasm_bin())
-            .args(args)
-            .env("HOME", &home)
-            .env("CHASM_CHANNEL", "test-config")
+        chasm
+            .command(args)
             .env("CHASM_CONFIG", &file)
             .env_remove("VISUAL")
             .env("EDITOR", "true")
             .output()
             .unwrap()
     };
-    let channel = stdout(&run(&["ctl", "channel"]));
-    let data_dir = channel
-        .lines()
-        .find_map(|l| l.strip_prefix("data_dir="))
-        .unwrap();
-    fs::create_dir_all(data_dir).unwrap();
-    let db = rusqlite::Connection::open(Path::new(data_dir).join("chasm.sqlite")).unwrap();
-    db.execute_batch(
-        "CREATE TABLE sessions (profile_id TEXT);
-         CREATE TABLE projects (profile_id TEXT);
-         CREATE TABLE place_profiles (profile_id TEXT);
-         INSERT INTO sessions VALUES ('gone');",
-    )
-    .unwrap();
+    let notes = chasm.home.path().join("notes");
+    fs::create_dir(&notes).unwrap();
+    for args in [
+        &["ctl", "start"][..],
+        &["ctl", "profile", "place", notes.to_str().unwrap(), "gone"],
+    ] {
+        let out = run(args);
+        assert!(out.status.success(), "{args:?}: {}", support::text(&out));
+    }
+    fs::write(&file, "profiles:\n  work: {}\n").unwrap();
     for args in [&["config", "check"][..], &["config", "edit"]] {
         let out = run(args);
         assert!(out.status.success(), "{args:?}: a warning isn't an error");
@@ -134,9 +132,4 @@ fn show_annotates_each_setting_with_its_source() {
     fs::write(&file, "editor: [\n").unwrap();
     let out = chasm_config(&file, &["show"]);
     assert!(!out.status.success());
-}
-
-/// The `chasm` under test; see [`chasm_claude_rpc::scenario::own_bin`].
-fn chasm_bin() -> std::path::PathBuf {
-    chasm_claude_rpc::scenario::own_bin("CHASM_TEST_CHASM_BIN", env!("CARGO_BIN_EXE_chasm"))
 }

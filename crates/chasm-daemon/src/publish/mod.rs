@@ -1082,7 +1082,13 @@ fn handle(
             return false;
         }
         ClientMsg::Ctl { req, request } => {
-            ctl::spawn(shared.clone(), conn.clone(), req, request, shutdown.clone());
+            ctl::spawn(
+                shared.clone(),
+                conn.clone(),
+                req,
+                *request,
+                shutdown.clone(),
+            );
         }
         ClientMsg::Focused {} => shared.focused(),
         ClientMsg::WatchJobs {

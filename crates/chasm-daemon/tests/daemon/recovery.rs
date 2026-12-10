@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use chasm_claude_rpc::scenario;
-use chasm_daemon::ctl::{self, Phase, RunState};
+use chasm_client::ctl::{self, Phase, RunState};
 use chasm_daemon::outbox;
 use chasm_daemon::recovery::{InterruptReason, LIFE_LOG, LifeRecord};
 use chasm_daemon::{db, seal};

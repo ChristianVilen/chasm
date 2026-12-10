@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_client::{TopicHandle, View as TopicView};
-use chasm_daemon::ctl::{Request as Ctl, Response, RunState, RunStatus};
+use chasm_client::ctl::{Request as Ctl, Response, RunState, RunStatus};
 use chasm_daemon::terminal::{QUICK_EXIT, ReopenCwd, reopen_cwd};
 use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::{

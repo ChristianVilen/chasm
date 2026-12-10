@@ -1,6 +1,6 @@
 //! The guides for agents using chasm: `chasm skill` prints [`BODY`], and the
 //! agents chasm runs get it as the `chasm` skill, [`SKILL_MD`], through
-//! [`crate::plugin`]. [`COORDINATOR`] teaches running work across agents,
+//! chasmd's plugin. [`COORDINATOR`] teaches running work across agents,
 //! also a skill, [`COORDINATOR_SKILL_MD`]; [`MERGE`] is the steps a worker
 //! follows to merge its own branch, which a coordinator tells it to read
 //! with `chasm skill merge`.

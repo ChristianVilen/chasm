@@ -14,7 +14,6 @@ chasm-catalog = { path = "../chasm-catalog" }
 chasm-client = { path = "../chasm-client" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
-chasm-daemon = { path = "../chasm-daemon" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
@@ -26,6 +25,5 @@ unicode-width = "0.2"
 
 [dev-dependencies]
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }
-rusqlite = { version = "0.37", features = ["bundled"] }
 shlex = "2"
 tempfile = "3"

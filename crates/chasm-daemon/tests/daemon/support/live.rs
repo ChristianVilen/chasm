@@ -9,7 +9,7 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 use chasm_claude_rpc::scenario;
-use chasm_daemon::ctl::{self, Request as Ctl, Response, RunState, TailSnapshot};
+use chasm_client::ctl::{self, Request as Ctl, Response, RunState, TailSnapshot};
 use chasm_model::{Item, LiveState};
 use chasm_run::run_dir;
 

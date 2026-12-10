@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use chasm_claude_rpc::scenario;
-use chasm_daemon::ctl::{self, Phase, Request as Ctl, Response, RunState, TailSnapshot};
+use chasm_client::ctl::{self, Phase, Request as Ctl, Response, RunState, TailSnapshot};
 use chasm_daemon::outbox;
 use chasm_daemon::seal;
 use chasm_model::{Item, ItemBody, SessionId};

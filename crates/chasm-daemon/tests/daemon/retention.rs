@@ -8,7 +8,7 @@ use crate::support;
 use std::fs;
 use std::time::{Duration, SystemTime};
 
-use chasm_daemon::ctl::{Request as Ctl, Response};
+use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_daemon::prune::Pruned;
 use chasm_model::{Attachment, SessionId};
 use chasm_protocol::{ActResult, Action, Rejection, SnoozeUntil};

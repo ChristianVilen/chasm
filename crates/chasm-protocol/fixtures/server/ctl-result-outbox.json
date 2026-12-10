@@ -1,0 +1,47 @@
+{
+  "CtlResult": {
+    "req": 42,
+    "response": {
+      "Outbox": {
+        "entries": [
+          {
+            "intent_id": "intent-1",
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000001",
+            "status": "Pending",
+            "awaiting_ack": true
+          },
+          {
+            "intent_id": "intent-2",
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000001",
+            "status": "Written",
+            "awaiting_ack": false
+          },
+          {
+            "intent_id": "intent-3",
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000001",
+            "status": "Uncertain",
+            "awaiting_ack": false
+          },
+          {
+            "intent_id": "intent-4",
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000001",
+            "status": "Failed",
+            "awaiting_ack": false
+          },
+          {
+            "intent_id": "intent-5",
+            "session_id": "01JF0000000000000000000000",
+            "run_id": "01JF0000000000000000000001",
+            "status": "Unsent",
+            "awaiting_ack": false
+          }
+        ],
+        "next": 5
+      }
+    }
+  }
+}
