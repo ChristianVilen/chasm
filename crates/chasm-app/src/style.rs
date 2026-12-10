@@ -145,3 +145,11 @@ pub fn prompt_markup(zoom: f32) -> chasm_markup_view::MarkupStyle {
     s.quote_padding = design_px(space::S10);
     s.zoomed(zoom)
 }
+
+/// The dark ring and long drop shadow under a modal sheet or picker.
+pub(crate) fn modal_shadow() -> Vec<gpui::BoxShadow> {
+    vec![
+        chasm_ui::shadow(gpui::black().opacity(0.55), 0., 0., 1.),
+        chasm_ui::shadow(gpui::black().opacity(0.6), 28., 70., 0.),
+    ]
+}

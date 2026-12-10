@@ -1600,7 +1600,7 @@ impl Render for Palette {
                     .border_1()
                     .border_color(style::edge())
                     .bg(style::panel())
-                    .shadow(crate::new_worktree::modal_shadow())
+                    .shadow(crate::style::modal_shadow())
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(

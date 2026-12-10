@@ -1356,7 +1356,7 @@ fn card_of(heading: String, bands: Vec<Band>, n: usize, scroll: &ScrollHandle) -
         .border_color(style::edge())
         .rounded(style::radius::R10)
         .overflow_hidden()
-        .shadow(crate::new_worktree::modal_shadow())
+        .shadow(crate::style::modal_shadow())
         .text_color(style::text2())
         .ty(style::ty::LABEL)
         .child(

@@ -149,6 +149,9 @@ struct NewWorktree {
     reuse: bool,
     /// The create on its way, and so the operation it runs as.
     op: Option<ActionId>,
+    /// The draft's text and attachments, which the new agent's composer
+    /// takes instead of a first prompt when there are attachments.
+    carry: Option<(String, Vec<chasm_model::Attachment>)>,
     error: Option<String>,
     branches: Remote<Vec<String>>,
     pulls: Remote<(String, Vec<OpenPullRequest>)>,
@@ -319,6 +322,7 @@ impl ChatView {
                     pull: None,
                     reuse: false,
                     op: None,
+                    carry: None,
                     error: None,
                     branches: Remote::default(),
                     pulls: Remote::default(),
@@ -328,6 +332,16 @@ impl ChatView {
         }
         cx.notify();
         true
+    }
+
+    /// Whether the branch or base field, or the menu's filter, has focus:
+    /// a press in the pane leaves it there.
+    pub fn launch_field_focused(&self, window: &Window, cx: &App) -> bool {
+        self.launch.new.as_ref().is_some_and(|n| {
+            [&n.branch, &n.base, &n.filter]
+                .iter()
+                .any(|e| e.read(cx).focus_handle(cx).contains_focused(window, cx))
+        })
     }
 
     /// Whether the composer's send starts a new worktree.
@@ -826,7 +840,7 @@ impl ChatView {
             .border_1()
             .border_color(style::edge())
             .bg(style::panel2())
-            .shadow(crate::new_worktree::modal_shadow())
+            .shadow(crate::style::modal_shadow())
             .overflow_hidden()
             .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
             .children(title.map(|t| {
@@ -963,9 +977,18 @@ impl ChatView {
         let name = if pull.is_some() { String::new() } else { typed };
         let base = new.base.read(cx).text().trim().to_owned();
         let prompt = self.draft_text(cx).trim().to_owned();
+        let attachments = self
+            .actions
+            .read(cx)
+            .draft(self.session)
+            .map(|d| d.attachments().to_vec())
+            .unwrap_or_default();
         // The problem under the head says what, when there is one.
-        let error = if prompt.is_empty() {
+        let error = if prompt.is_empty() && attachments.is_empty() {
             Some("Write a prompt to start with.")
+        } else if !attachments.is_empty() && name.is_empty() && pull.is_none() {
+            // The branch is named from a prompt, which attachments aren't.
+            Some("Name the branch to start with attachments.")
         } else if self.problem(cx).is_some() {
             Some("")
         } else if base.chars().any(char::is_whitespace) {
@@ -987,7 +1010,7 @@ impl ChatView {
             name,
             base: (pull.is_none() && !base.is_empty()).then_some(base),
             pr: pull,
-            prompt: Some(prompt),
+            prompt: attachments.is_empty().then(|| prompt.clone()),
             agent: true,
             harness,
             from: None,
@@ -998,6 +1021,7 @@ impl ChatView {
         if let Some(new) = &mut self.launch.new {
             new.op = Some(id);
             new.error = None;
+            new.carry = (!attachments.is_empty()).then_some((prompt, attachments));
         }
         cx.notify();
         true
@@ -1077,7 +1101,14 @@ impl ChatView {
     }
 
     fn launched(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        self.launch.new = None;
+        let carry = self.launch.new.take().and_then(|n| n.carry);
+        if let Some((text, attachments)) = carry {
+            // The agent got no prompt: its composer holds the draft.
+            self.actions.update(cx, |a, cx| {
+                a.edited(session, &text, cx);
+                a.set_attachments(session, attachments, cx);
+            });
+        }
         // Its prompt went with the worktree; the blank session closes.
         let own = self.session;
         self.actions.update(cx, |a, cx| a.edited(own, "", cx));
@@ -1200,11 +1231,21 @@ impl ChatView {
                     |editor: &Entity<Editor>, width: f32, placeholder: SharedString, bad| {
                         let empty = editor.read(cx).text().is_empty();
                         let handle = editor.read(cx).focus_handle(cx);
+                        let owner = editor.clone();
                         div()
                             .id(placeholder.clone())
                             .relative()
                             .cursor_text()
-                            .on_click(move |_, window, cx| window.focus(&handle, cx))
+                            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                                // The composer around the head takes the focus on a
+                                // click, unless it is told this one is handled.
+                                cx.stop_propagation();
+                                window.prevent_default();
+                                window.focus(&handle, cx);
+                                // A cached editor paints again, and takes the typed
+                                // text, only once it is told its focus changed.
+                                owner.update(cx, |_, cx| cx.notify());
+                            })
                             .flex_1()
                             .min_w(style::r(48.))
                             .max_w(style::r(width))

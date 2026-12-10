@@ -5,9 +5,9 @@ use chasm_protocol::FetchError;
 use gpui::{FocusHandle, FontWeight, SharedString, Window, div, prelude::*, px};
 
 use crate::icons::{Icon, icon};
-use crate::new_worktree::modal_shadow;
 use crate::style;
 use crate::style::Typed as _;
+use crate::style::modal_shadow;
 
 pub(crate) fn checking(what: &str, cx: &gpui::App) -> gpui::AnyElement {
     div()

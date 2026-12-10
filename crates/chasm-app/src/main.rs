@@ -11,7 +11,6 @@ mod history;
 mod icons;
 mod keymap;
 mod markdown_demo;
-mod new_worktree;
 mod notifications;
 mod open_in;
 mod palette;

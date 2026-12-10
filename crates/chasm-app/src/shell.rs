@@ -43,7 +43,7 @@ use chasm_model::{ActionId, Harness, ItemId, PaneId, RunSeq, SessionId, Terminal
 use chasm_protocol::layout::{Binding, LayoutAction, LayoutRev, PlaceResource, Placement};
 use chasm_protocol::{
     ActResult, Action, Created, DaemonPhase, HistoryHit, Interaction, Key, ProjectId, ProjectKind,
-    Refusal, Rejection, Row, TerminalLifecycle, Topic, WorktreeRef, WorktreeStage,
+    Refusal, Rejection, Row, TerminalLifecycle, Topic, WorktreeRef,
 };
 use chasm_shim_protocol::Rgb;
 use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
@@ -63,7 +63,6 @@ use crate::cleanup::{Cleanup, CleanupEvent};
 use crate::history::delete::{DeleteEvent, DeleteHistory};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
-use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
 use crate::remove_worktree::{MergeFirst, RecentlyRemoved, RemoveEvent, RemoveWorktree};
 use crate::rewind::{Rewind, RewindEvent};
@@ -313,8 +312,6 @@ pub struct Shell {
     closed_side_chats: side_chat::ClosedSideChats,
     /// `CloseTerminal`s waiting for their result.
     closing: HashMap<ActionId, TerminalId>,
-    /// A worktree still being created after its sheet was dismissed.
-    creating: Option<ActionId>,
     /// A repository being registered, to open a shell or an agent in
     /// once it is.
     opening: Option<(ActionId, Opens)>,
@@ -646,7 +643,6 @@ impl Shell {
             handing_over: None,
             closed_side_chats: Default::default(),
             closing: HashMap::new(),
-            creating: None,
             opening: None,
             setting_up: None,
             notice: None,
@@ -2021,18 +2017,12 @@ impl Shell {
     }
 
     fn new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_worktree(false, window, cx);
+        self.start_worktree(window, cx);
     }
 
     /// Starts an agent in a new worktree: the composer of a blank session
-    /// takes the branch and base, the one ⌘N starts if none is shown. The
-    /// sheet picks a pull request's.
-    pub(super) fn start_worktree(
-        &mut self,
-        pull: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// takes the branch and base, the one ⌘N starts if none is shown.
+    pub(super) fn start_worktree(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename(cx);
         if self.modal_open() || !self.hub.read(cx).state().can_act() {
             return;
@@ -2045,41 +2035,19 @@ impl Shell {
             cx.notify();
             return;
         }
-        let Some(project) = in_view.or_else(|| self.model.new_worktree_project(self.selected()))
-        else {
+        let Some(_) = in_view.or_else(|| self.model.new_worktree_project(self.selected())) else {
             self.notice = Some(Notice::Failed("No project to create a worktree in.".into()));
             cx.notify();
             return;
         };
-        if !pull {
-            if let Some(chat) = self.selected_chat().cloned()
-                && chat.update(cx, |chat, cx| chat.toggle_new_worktree(cx))
-            {
-                return;
-            }
-            let shown = self.selected_chat().map(|c| c.read(cx).session());
-            self.flip_worktree = Some((shown, std::time::Instant::now()));
-            self.new_agent(cx);
+        if let Some(chat) = self.selected_chat().cloned()
+            && chat.update(cx, |chat, cx| chat.toggle_new_worktree(cx))
+        {
             return;
         }
-        let (id, name) = (project.id.clone(), project.name.clone());
-        let harness = self.new_harness(Some(&id));
-        let sheet = cx.new(|cx| NewWorktree::new(id, name, harness, window, cx));
-        sheet.update(cx, |sheet, cx| sheet.show_pulls(window, cx));
-        let subscription = cx.subscribe_in(&sheet, window, |this, _, event, _, cx| {
-            match event {
-                SheetEvent::Created(session) => this.show(Selection::Agent(*session), cx),
-                SheetEvent::OpenWorktree(worktree) => this.select_worktree(worktree.clone(), cx),
-                SheetEvent::DismissedCreating(id) => this.track_creating(*id, cx),
-                SheetEvent::Dismissed => {}
-            }
-            this.sheet = None;
-            // Focus goes back to what is selected.
-            this.focus_selected = true;
-            cx.notify();
-        });
-        self.sheet = Some((sheet.into(), subscription));
-        cx.notify();
+        let shown = self.selected_chat().map(|c| c.read(cx).session());
+        self.flip_worktree = Some((shown, std::time::Instant::now()));
+        self.new_agent(cx);
     }
 
     fn cleanup_event(
@@ -2406,51 +2374,6 @@ impl Shell {
         cx.notify();
     }
 
-    /// Follows the worktree creation `id`, still going after its sheet was
-    /// dismissed, until chasmd answers.
-    fn track_creating(&mut self, id: ActionId, cx: &mut Context<Self>) {
-        self.creating = Some(id);
-        let this = cx.weak_entity();
-        self.hub
-            .update(cx, |hub, _| hub.on_acked(id, this, Self::worktree_created));
-    }
-
-    /// chasmd answered the creation `id` of a worktree whose sheet is gone;
-    /// nothing happens if another has been tracked since.
-    fn worktree_created(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
-        if self.creating != Some(id) {
-            return;
-        }
-        self.creating = None;
-        match &result {
-            // Its checkout's setup failed; the agent's chat shows it.
-            ActResult::Rejected {
-                reason: Rejection::WorktreeFailed(failure),
-            } if !matches!(
-                failure.stage,
-                WorktreeStage::Plan
-                    | WorktreeStage::Fetch
-                    | WorktreeStage::Create
-                    | WorktreeStage::Session
-            ) =>
-            {
-                self.notice = Some(Notice::Failed(format!(
-                    "The new worktree's setup failed: {}",
-                    failure.message
-                )));
-                cx.notify();
-            }
-            ActResult::Rejected { reason } => {
-                self.notice = Some(Notice::Failed(format!(
-                    "No new worktree: {}",
-                    describe(reason)
-                )));
-                cx.notify();
-            }
-            ActResult::Done { .. } => {}
-        }
-    }
-
     /// chasmd answered the `CloseTerminal` `id`.
     pub(super) fn terminal_closed(
         &mut self,
@@ -2657,7 +2580,10 @@ impl Shell {
             },
             Some(Selection::Agent(_)) => match self.selected_chat() {
                 // A press in the transcript keeps focus there, for copying.
-                Some(chat) if chat.read(cx).transcript_focused(window, cx) => {
+                Some(chat)
+                    if chat.read(cx).transcript_focused(window, cx)
+                        || chat.read(cx).launch_field_focused(window, cx) =>
+                {
                     self.focus_selected = false;
                     return;
                 }
