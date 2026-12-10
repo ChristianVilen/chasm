@@ -604,23 +604,41 @@ impl Actor {
         self.update_usage();
     }
 
+    /// Reads every stored session, in one transaction, each table at once.
     fn load_sessions(&mut self) -> rusqlite::Result<()> {
         let cache = cache::open_reader(&self.setup.cache_path)?;
-        let mut stmt = self.setup.db.prepare(&format!(
+        let db = self.setup.db.unchecked_transaction()?;
+        let mut controls = crate::command::index_controls(&db)
+            .inspect_err(|e| eprintln!("chasmd: cannot read the sessions' composers: {e}"))
+            .ok();
+        let mut dispositions = disposition::all(&db)?;
+        // Few sessions have a stop that hasn't completed.
+        let stopping: HashSet<String> = db
+            .prepare("SELECT session_id FROM stop_intents WHERE completed_ms IS NULL")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt = db.prepare(&format!(
             "SELECT session_id, cwd, current_run, created_at, harness, ask_approvals, model, \
-                 run_ask_approvals, {} FROM sessions ORDER BY session_id",
+                 run_ask_approvals, profile_id, parent_session, {} \
+             FROM sessions ORDER BY session_id",
             pending_choices_sql()
         ))?;
         let rows = stmt.query_map([], |r| {
             Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, i64>(3)?,
-                crate::harness::column(r, 4)?,
-                approvals(r, 5)?,
-                chosen(r, 6, 8, 9)?,
-                run_approvals(r, 5, 7)?,
+                (
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, i64>(3)?,
+                    crate::harness::column(r, 4)?,
+                ),
+                (
+                    approvals(r, 5)?,
+                    chosen(r, 6, 10, 11)?,
+                    run_approvals(r, 5, 7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                ),
             ))
         })?;
         // agy's titles, read once for every agy session.
@@ -629,7 +647,10 @@ impl Actor {
         // transcripts, once for every Claude session.
         let mut claude_titles: Option<HashMap<String, String>> = None;
         for row in rows {
-            let (id, cwd, run, created_ms, harness, approvals, chosen, run_approvals) = row?;
+            let (
+                (id, cwd, run, created_ms, harness),
+                (approvals, chosen, run_approvals, profile, parent),
+            ) = row?;
             let Ok(session) = id.parse::<SessionId>() else {
                 continue;
             };
@@ -637,7 +658,7 @@ impl Actor {
             let mut whole = true;
             let mut live = match run {
                 Some(run) => {
-                    let (live, stale) = cold_live(&self.setup.db, &cache, session, harness, &run);
+                    let (live, stale) = cold_live(&db, &cache, session, harness, &run);
                     if stale {
                         self.stale.push(session);
                     }
@@ -677,25 +698,32 @@ impl Actor {
             {
                 facts.last_activity_ms = facts.last_activity_ms.max(*at_ms);
             }
-            let facts = match crate::command::control(&self.setup.db, &id) {
+            let control = match controls.as_mut().and_then(|c| c.remove(&id)) {
+                Some(control) => Ok(control),
+                None => crate::command::control(&db, &id),
+            };
+            let facts = match control {
                 Ok(control) => facts.with_control(&session, &live, &control),
                 Err(e) => {
                     eprintln!("chasmd: session {id}: {e}");
                     facts
                 }
             };
-            let disposition = disposition::read(&self.setup.db, &id)?;
+            let disposition = dispositions.remove(&id).unwrap_or_default();
             let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
-            entry.profile = session_profile(&self.setup.db, &id)?;
-            entry.parent = session_parent(&self.setup.db, &id)?;
+            entry.profile = profile;
+            entry.parent = parent.and_then(|p| p.parse().ok());
             entry.approvals = approvals;
             entry.chosen = chosen;
             entry.run_approvals = run_approvals;
-            entry.stop = crate::stop::pending(&self.setup.db, &id)?;
+            if stopping.contains(&id) {
+                entry.stop = crate::stop::pending(&db, &id)?;
+            }
             self.attention.loaded(session, whole);
             self.sessions.insert(session, entry);
         }
-        Ok(())
+        drop(stmt);
+        db.finish()
     }
 
     fn handle(&mut self, msg: GlobalMsg) {
@@ -1056,23 +1084,34 @@ impl Actor {
             .query_row(
                 &format!(
                     "SELECT cwd, created_at, harness, ask_approvals, model, run_ask_approvals, \
-                     {} FROM sessions WHERE session_id = ?1",
+                     profile_id, parent_session, {} FROM sessions WHERE session_id = ?1",
                     pending_choices_sql()
                 ),
                 [session.to_string()],
                 |r| {
                     Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        crate::harness::column(r, 2)?,
-                        approvals(r, 3)?,
-                        chosen(r, 4, 6, 7)?,
-                        run_approvals(r, 3, 5)?,
+                        (
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(1)?,
+                            crate::harness::column(r, 2)?,
+                            approvals(r, 3)?,
+                        ),
+                        (
+                            chosen(r, 4, 8, 9)?,
+                            run_approvals(r, 3, 5)?,
+                            r.get::<_, String>(6)?,
+                            r.get::<_, Option<String>>(7)?,
+                        ),
                     ))
                 },
             )
-            .optional();
-        let Ok(Some((cwd, created_ms, harness, approvals, chosen, run_approvals))) = row else {
+            .optional()
+            .inspect_err(|e| eprintln!("chasmd: cannot read session {session}: {e}"));
+        let Ok(Some((
+            (cwd, created_ms, harness, approvals),
+            (chosen, run_approvals, profile, parent),
+        ))) = row
+        else {
             return false;
         };
         let disposition = match disposition::read(&self.setup.db, &session.to_string()) {
@@ -1084,14 +1123,8 @@ impl Actor {
         };
         self.catalog(&cwd);
         let mut entry = SessionEntry::new(harness, cwd, created_ms, facts, disposition);
-        entry.profile = match session_profile(&self.setup.db, &session.to_string()) {
-            Ok(profile) => profile,
-            Err(e) => {
-                eprintln!("chasmd: cannot read session {session}'s profile: {e}");
-                return false;
-            }
-        };
-        entry.parent = session_parent(&self.setup.db, &session.to_string()).unwrap_or_default();
+        entry.profile = profile;
+        entry.parent = parent.and_then(|p| p.parse().ok());
         entry.approvals = approvals;
         entry.chosen = chosen;
         entry.run_approvals = run_approvals;
@@ -1719,16 +1752,6 @@ fn harness_rows(profile: Result<crate::profile::Profile, String>) -> Vec<Harness
             },
         })
         .collect()
-}
-
-/// The agent that started `session`, if one did.
-fn session_parent(db: &Connection, session: &str) -> rusqlite::Result<Option<SessionId>> {
-    let parent: Option<String> = db.query_row(
-        "SELECT parent_session FROM sessions WHERE session_id = ?1",
-        [session],
-        |r| r.get(0),
-    )?;
-    Ok(parent.and_then(|p| p.parse().ok()))
 }
 
 /// The profile whose session `session` is.

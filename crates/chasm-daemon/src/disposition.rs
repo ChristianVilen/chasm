@@ -14,6 +14,8 @@
 //! restored; nothing but a restore, or an undo of the `Settle` action that
 //! settled it, ends it. A snooze doesn't replace it.
 
+use std::collections::HashMap;
+
 use chasm_model::ActionId;
 use chasm_protocol::{Disposition, SnoozeUntil};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -68,25 +70,33 @@ impl Stored {
 }
 
 pub fn read(db: &Connection, session: &str) -> rusqlite::Result<Stored> {
-    let row = db
-        .query_row(
-            "SELECT generation, kind, since_ms, until_ms, baseline FROM dispositions \
-             WHERE session_id = ?1",
-            [session],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((generation, kind, since_ms, until_ms, baseline)) = row else {
-        return Ok(Stored::default());
-    };
+    db.query_row(
+        "SELECT generation, kind, since_ms, until_ms, baseline FROM dispositions \
+         WHERE session_id = ?1",
+        [session],
+        |r| stored_at(r, 0),
+    )
+    .optional()
+    .map(Option::unwrap_or_default)
+}
+
+/// Every session's stored disposition but the default, by session ID.
+pub fn all(db: &Connection) -> rusqlite::Result<HashMap<String, Stored>> {
+    db.prepare(
+        "SELECT session_id, generation, kind, since_ms, until_ms, baseline FROM dispositions",
+    )?
+    .query_map([], |r| Ok((r.get(0)?, stored_at(r, 1)?)))?
+    .collect()
+}
+
+/// A [`Stored`] from `generation`, `kind`, `since_ms`, `until_ms` and
+/// `baseline` of `row`, from column `at` on.
+fn stored_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Stored> {
+    let generation: i64 = row.get(at)?;
+    let kind: String = row.get(at + 1)?;
+    let since_ms: Option<i64> = row.get(at + 2)?;
+    let until_ms: Option<i64> = row.get(at + 3)?;
+    let baseline: Option<String> = row.get(at + 4)?;
     let settled_ms = (kind == "settled").then(|| since_ms.unwrap_or(0));
     let snooze = (kind == "snoozed").then(|| Snooze {
         since_ms: since_ms.unwrap_or(0),

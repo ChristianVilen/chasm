@@ -47,6 +47,7 @@
 //! complete and change nothing but its disposition. No session takes a
 //! prompt while a run of it is being stopped.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -167,16 +168,20 @@ pub fn titles(db: &Connection, session: &str) -> rusqlite::Result<Titles> {
     db.query_row(
         "SELECT renamed, generated_title, title_claimed FROM sessions WHERE session_id = ?1",
         [session],
-        |r| {
-            Ok(Titles {
-                renamed: r.get(0)?,
-                generated: r.get(1)?,
-                claimed: r.get(2)?,
-            })
-        },
+        |r| titles_at(r, 0),
     )
     .optional()
     .map(Option::unwrap_or_default)
+}
+
+/// [`Titles`] from `renamed`, `generated_title` and `title_claimed` of
+/// `row`, from column `at` on.
+fn titles_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Titles> {
+    Ok(Titles {
+        renamed: row.get(at)?,
+        generated: row.get(at + 1)?,
+        claimed: row.get(at + 2)?,
+    })
 }
 
 impl Control {
@@ -192,25 +197,8 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
          WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
     )?;
     let queued = stmt
-        .query_map([session], |r| {
-            let action: String = r.get(0)?;
-            let mode: String = r.get(2)?;
-            let attachments: String = r.get(4)?;
-            Ok((action, r.get(1)?, mode, r.get(3)?, attachments))
-        })?
-        .filter_map(|row| {
-            let (action, text, mode, queued_ms, attachments) = match row {
-                Ok(row) => row,
-                Err(e) => return Some(Err(e)),
-            };
-            Some(Ok(QueuedPrompt {
-                action: action.parse().ok()?,
-                text,
-                attachments: attach::from_json(&attachments),
-                mode: parse_mode(&mode),
-                queued_ms,
-            }))
-        })
+        .query_map([session], |r| queued_at(r, 0))?
+        .filter_map(Result::transpose)
         .collect::<rusqlite::Result<_>>()?;
     Ok(Control {
         draft,
@@ -225,19 +213,121 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
     })
 }
 
+/// A queued prompt from `action_id`, `text`, `mode`, `queued_at` and
+/// `attachments` of `row`, from column `at` on; none if its action ID
+/// can't be read.
+fn queued_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Option<QueuedPrompt>> {
+    let action: String = row.get(at)?;
+    let text = row.get(at + 1)?;
+    let mode: String = row.get(at + 2)?;
+    let queued_ms = row.get(at + 3)?;
+    let attachments: String = row.get(at + 4)?;
+    Ok(action.parse().ok().map(|action| QueuedPrompt {
+        action,
+        text,
+        attachments: attach::from_json(&attachments),
+        mode: parse_mode(&mode),
+        queued_ms,
+    }))
+}
+
+/// Every stored session's [`control`] as the Index reads it, each table
+/// read once: without the stash and heartbeats, which only a session's own
+/// topics show. Read in a transaction, they are of one state.
+pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Control>> {
+    let mut controls: HashMap<String, Control> = HashMap::new();
+    let mut stmt =
+        db.prepare("SELECT session_id, renamed, generated_title, title_claimed FROM sessions")?;
+    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, titles_at(r, 1)?)))? {
+        let (session, titles) = row?;
+        controls.insert(
+            session,
+            Control {
+                titles,
+                ..Control::default()
+            },
+        );
+    }
+    // Rows of sessions no longer stored are left out.
+    let mut each =
+        |sql: &str,
+         fold: &mut dyn FnMut(&mut Control, &rusqlite::Row<'_>) -> rusqlite::Result<()>|
+         -> rusqlite::Result<()> {
+            let mut stmt = db.prepare(sql)?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                if let Some(control) = controls.get_mut(&row.get::<_, String>(0)?) {
+                    fold(control, row)?;
+                }
+            }
+            Ok(())
+        };
+    each(
+        "SELECT session_id, rev, text, attachments FROM drafts",
+        &mut |c, r| {
+            c.draft = Some(draft_at(r, 1)?);
+            Ok(())
+        },
+    )?;
+    each(
+        "SELECT session_id, action_id, text, mode, queued_at, attachments, resume_from \
+         FROM prompts WHERE status = 'queued' ORDER BY seq",
+        &mut |c, r| {
+            c.queued.extend(queued_at(r, 1)?);
+            let from: Option<String> = r.get(6)?;
+            if let Some(run) = from.as_deref().and_then(crate::source::parse_run)
+                && !c.resuming.contains(&run)
+            {
+                c.resuming.push(run);
+            }
+            Ok(())
+        },
+    )?;
+    each(
+        "SELECT session_id, run, turn FROM seen_marks",
+        &mut |c, r| {
+            c.seen = Some(turn_at(r, 1)?);
+            Ok(())
+        },
+    )?;
+    each(
+        "SELECT session_id, run_id FROM stop_intents",
+        &mut |c, r| {
+            c.stopped
+                .extend(crate::source::parse_run(&r.get::<_, String>(1)?));
+            Ok(())
+        },
+    )?;
+    // As [`resume_blocked`] reads it: the latest attempt from the current
+    // run wins.
+    each(
+        "SELECT a.session_id, a.new_run, a.detail FROM resume_attempts a JOIN sessions s \
+         ON s.session_id = a.session_id AND s.current_run = a.from_run ORDER BY a.attempt_id",
+        &mut |c, r| {
+            let new_run: Option<String> = r.get(1)?;
+            c.resume_blocked = new_run.is_none().then(|| r.get(2)).transpose()?;
+            Ok(())
+        },
+    )?;
+    Ok(controls)
+}
+
 /// The latest turn the user has seen of the session, if any.
 pub fn seen(db: &Connection, session: &str) -> rusqlite::Result<Option<TurnId>> {
     db.query_row(
         "SELECT run, turn FROM seen_marks WHERE session_id = ?1",
         [session],
-        |r| {
-            Ok(TurnId {
-                run: chasm_model::RunSeq(r.get(0)?),
-                n: r.get(1)?,
-            })
-        },
+        |r| turn_at(r, 0),
     )
     .optional()
+}
+
+/// A [`TurnId`] from `run` and `turn` of `row`, from column `at` on.
+fn turn_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<TurnId> {
+    Ok(TurnId {
+        run: chasm_model::RunSeq(row.get(at)?),
+        n: row.get(at + 1)?,
+    })
 }
 
 /// The actions that queued the session's queued prompts.
@@ -277,15 +367,19 @@ pub(crate) fn draft(db: &Connection, session: &str) -> rusqlite::Result<Option<D
     db.query_row(
         "SELECT rev, text, attachments FROM drafts WHERE session_id = ?1",
         [session],
-        |r| {
-            Ok(Draft {
-                rev: DraftRev(r.get::<_, i64>(0)? as u64),
-                text: r.get(1)?,
-                attachments: attach::from_json(&r.get::<_, String>(2)?),
-            })
-        },
+        |r| draft_at(r, 0),
     )
     .optional()
+}
+
+/// A [`Draft`] from `rev`, `text` and `attachments` of `row`, from column
+/// `at` on.
+fn draft_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Draft> {
+    Ok(Draft {
+        rev: DraftRev(row.get::<_, i64>(at)? as u64),
+        text: row.get(at + 1)?,
+        attachments: attach::from_json(&row.get::<_, String>(at + 2)?),
+    })
 }
 
 fn empty_draft() -> Draft {
@@ -2126,6 +2220,72 @@ fn wait(queued: &Receiver<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Read in bulk, each session's control is what reading it alone gives.
+    #[test]
+    fn every_sessions_control_read_at_once_is_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let ids: Vec<String> = (0..5)
+            .map(|at| {
+                let id = SessionId(ulid::Ulid::generate());
+                insert_session(&db, id, "default", "/", Harness::Claude, false, at).unwrap();
+                id.to_string()
+            })
+            .collect();
+        let sql = [
+            "UPDATE sessions SET renamed = 'named', title_claimed = 1 WHERE session_id = ?1",
+            "INSERT INTO seen_marks (session_id, run, turn) VALUES (?1, 1, 2)",
+            "INSERT INTO drafts (session_id, rev, text) VALUES (?1, 3, 'half')",
+            "INSERT INTO stop_intents (session_id, run_id, requested_ms) VALUES (?1, '1', 0)",
+        ];
+        for (sql, id) in sql.iter().zip(&ids) {
+            db.execute(sql, [id]).unwrap();
+        }
+        // One with rows in every table.
+        db.execute(sql[1], [&ids[2]]).unwrap();
+        let busy = &ids[4];
+        db.execute(sql[2], [busy]).unwrap();
+        db.execute(sql[3], [busy]).unwrap();
+        db.execute(
+            "UPDATE sessions SET current_run = '1' WHERE session_id = ?1",
+            [busy],
+        )
+        .unwrap();
+        for (n, from) in [(1, None), (2, Some("1")), (3, Some("1"))] {
+            db.execute(
+                "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, \
+                 resume_from) VALUES (?1, ?2, 'p', 'queue', 'queued', ?3, ?4)",
+                params![ActionId(ulid::Ulid::generate()).to_string(), busy, n, from],
+            )
+            .unwrap();
+        }
+        for (new_run, detail) in [(Some("2"), "started"), (None, "blocked")] {
+            db.execute(
+                "INSERT INTO resume_attempts (session_id, from_run, new_run, check_result, \
+                 detail, created_at) VALUES (?1, '1', ?2, 'match', ?3, 0)",
+                params![busy, new_run, detail],
+            )
+            .unwrap();
+        }
+        let controls = index_controls(&db).unwrap();
+        assert_eq!(controls.len(), ids.len());
+        for id in &ids {
+            let alone = Control {
+                stash: Vec::new(),
+                heartbeats: Vec::new(),
+                ..control(&db, id).unwrap()
+            };
+            assert_eq!(controls[id], alone, "session {id}");
+        }
+        assert_eq!(controls[&ids[0]].titles.renamed.as_deref(), Some("named"));
+        assert!(controls[&ids[1]].seen.is_some());
+        assert!(controls[&ids[2]].draft.is_some() && controls[&ids[2]].seen.is_some());
+        let busy = &controls[busy];
+        assert_eq!(busy.queued.len(), 3);
+        assert_eq!(busy.resuming, [chasm_model::RunSeq(1)]);
+        assert_eq!(busy.resume_blocked.as_deref(), Some("blocked"));
+    }
 
     /// A fork takes the choices of whichever session of its harness last
     /// ran the session it forks, settled or not.
