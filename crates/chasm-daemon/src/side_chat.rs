@@ -4,9 +4,9 @@
 //!
 //! The side chat's agent continues the parent's conversation up to the
 //! parent's newest finished reply ([`point`]): Claude and Codex fork the
-//! parent's agent session at that reply, an idle Pi forks all of it, and
-//! a busy Pi, or a parent whose reply can't be forked at, starts afresh
-//! with the conversation carried in its first prompt, as a handover's is.
+//! parent's agent session at that reply, while Pi, or a parent whose
+//! reply can't be forked at, starts afresh with the conversation carried
+//! in its first prompt, as a handover's is.
 //! With no finished reply there is nothing to continue.
 //!
 //! Its first prompt also carries the side chat's framing and a digest of
@@ -17,7 +17,7 @@
 //! question. Above the timeline is one [`Notice::SideChat`] ([`seed`]),
 //! not the parent's conversation.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -52,9 +52,6 @@ pub(crate) enum Point {
     /// It forks the parent's agent session at the reply `items[reply]`,
     /// which ends at `at` there.
     Reply { reply: usize, at: String },
-    /// It forks all of the parent's agent session, which ends with the
-    /// parent's newest finished reply, `items[reply]`.
-    Whole { reply: usize },
     /// It starts afresh, and its first prompt carries the conversation
     /// through the reply `items[reply]`.
     Afresh { reply: usize },
@@ -67,7 +64,6 @@ impl Point {
     fn after<'a>(&self, items: &'a [Item]) -> &'a [Item] {
         match self {
             Point::Reply { reply, .. } | Point::Afresh { reply } => &items[reply + 1..],
-            Point::Whole { .. } => &[],
             Point::None => items,
         }
     }
@@ -76,7 +72,7 @@ impl Point {
     /// it starts afresh, carried the conversation instead.
     fn afresh(self) -> Point {
         match self {
-            Point::Reply { reply, .. } | Point::Whole { reply } => Point::Afresh { reply },
+            Point::Reply { reply, .. } => Point::Afresh { reply },
             point => point,
         }
     }
@@ -85,14 +81,12 @@ impl Point {
 /// Where a side chat of a `harness` parent with `items` starts: at its
 /// newest complete main-scope reply outside its `running` turn. Claude
 /// and Codex fork at the newest such reply that says where it ends in
-/// their session, the rest left to the digest. Pi is never forked while
-/// `busy`, as its session file is being written; a parent with no
-/// `provider` session has nothing to fork.
+/// their session, the rest left to the digest. Pi, which can't fork at a
+/// reply, and a parent with no `provider` session start afresh.
 pub(crate) fn point(
     harness: Harness,
     items: &[Item],
     running: Option<TurnId>,
-    busy: bool,
     provider: bool,
 ) -> Point {
     let finished = |item: &Item| {
@@ -123,7 +117,6 @@ pub(crate) fn point(
         Harness::Claude | Harness::Codex if provider => {
             anchored().unwrap_or(Point::Afresh { reply })
         }
-        Harness::Pi if provider && !busy => Point::Whole { reply },
         Harness::Claude | Harness::Codex | Harness::Pi | Harness::Agy => Point::Afresh { reply },
     }
 }
@@ -364,14 +357,10 @@ pub(crate) fn prepare(
         TurnState::Idle {} => None,
     };
     let mid_turn = running.is_some() || !live.open_requests.is_empty();
-    let busy = mid_turn
-        || crate::handover::waiting(&shared.db(), &session, &live)
-            .map_err(|e| internal(e.to_string()))?;
-    let mut point = point(harness, &items, running, busy, provider.is_some());
+    let mut point = point(harness, &items, running, provider.is_some());
     // As `session_forks.resume_at` holds it.
     let fork_at = |point: &Point| match point {
         Point::Reply { at, .. } => Some(at.clone()),
-        Point::Whole { .. } => Some(ForkAt::Whole.to_stored().to_owned()),
         Point::Afresh { .. } | Point::None => None,
     };
     // One the agent can't fork there carries the conversation instead.
@@ -468,49 +457,6 @@ pub(crate) fn owed_text(
     )
     .optional()
     .map(Option::flatten)
-}
-
-/// The file an idle Pi side chat `session` forks: a copy of its parent's
-/// session file, in the side chat's own directory.
-pub(crate) fn snapshot_path(
-    paths: &chasm_core::channel::ChannelPaths,
-    session: SessionId,
-) -> PathBuf {
-    (paths.data_dir.join(chasm_run::SESSIONS_DIR))
-        .join(session.to_string())
-        .join("fork.jsonl")
-}
-
-/// Has side chat `session`, starting as `start`, fork a copy of its
-/// parent's Pi session file taken now, if it forks all of it: Pi forks a
-/// file at the side chat's first launch, and the parent's own may hold a
-/// turn it started since.
-pub(crate) fn snapshot(
-    shared: &Shared,
-    session: SessionId,
-    start: &mut Start,
-) -> Result<(), Rejection> {
-    let whole = ForkAt::stored(&start.context.resume_at) == ForkAt::Whole;
-    let (Harness::Pi, Some(native), true) = (start.harness, &start.context.provider, whole) else {
-        return Ok(());
-    };
-    let file = crate::harness::pi::session_file(&start.profile.harness_env(), native).ok_or_else(
-        || Rejection::CannotFork {
-            reason: format!("Pi has no file of session {native}"),
-        },
-    )?;
-    let copy = snapshot_path(&shared.paths, session);
-    std::fs::copy(&file, &copy).map_err(|e| Rejection::Internal {
-        message: format!("cannot copy {} to {}: {e}", file.display(), copy.display()),
-    })?;
-    let copy = copy
-        .into_os_string()
-        .into_string()
-        .map_err(|c| Rejection::Internal {
-            message: format!("{} is not UTF-8", Path::new(&c).display()),
-        })?;
-    start.context.provider = Some(copy);
-    Ok(())
 }
 
 /// Where a side chat's pane is: its window and pane.
@@ -933,7 +879,7 @@ mod tests {
         let mut midway = running_parent();
         midway.truncate(5);
         midway[3] = reply(4, 2, ItemStatus::Complete, "looking now", None);
-        let at = point(Harness::Codex, &midway, None, false, true);
+        let at = point(Harness::Codex, &midway, None, true);
         let want = Point::Reply {
             reply: 1,
             at: "a1".into(),
@@ -942,13 +888,13 @@ mod tests {
         assert!(ctx(&midway, &at).contains("- Assistant: looking now"));
         let items = running_parent();
         for harness in [Harness::Claude, Harness::Codex] {
-            let at = point(harness, &items, Some(turn(2)), true, true);
+            let at = point(harness, &items, Some(turn(2)), true);
             let want = Point::Reply {
                 reply: 1,
                 at: "a1".into(),
             };
             assert_eq!(at, want, "{harness:?}");
-            let idle = point(harness, &items[..4], None, false, true);
+            let idle = point(harness, &items[..4], None, true);
             let want = Point::Reply {
                 reply: 3,
                 at: "a2".into(),
@@ -957,23 +903,18 @@ mod tests {
         }
     }
 
-    /// An idle Pi forks its whole session, a busy one nothing: it starts
-    /// afresh, carried the conversation through the newest finished reply.
+    /// Pi can't fork at a reply: it starts afresh, carried the
+    /// conversation through the newest finished reply, idle or not.
     #[test]
-    fn pi_forks_whole_when_idle_and_starts_afresh_when_busy() {
+    fn pi_starts_afresh() {
         let items = running_parent();
         assert_eq!(
-            point(Harness::Pi, &items[..4], None, false, true),
-            Point::Whole { reply: 3 }
-        );
-        assert_eq!(
-            point(Harness::Pi, &items, Some(turn(2)), true, true),
-            Point::Afresh { reply: 1 }
-        );
-        // A prompt on its way makes it busy too.
-        assert_eq!(
-            point(Harness::Pi, &items[..4], None, true, true),
+            point(Harness::Pi, &items[..4], None, true),
             Point::Afresh { reply: 3 }
+        );
+        assert_eq!(
+            point(Harness::Pi, &items, Some(turn(2)), true),
+            Point::Afresh { reply: 1 }
         );
     }
 
@@ -984,14 +925,14 @@ mod tests {
         let items = running_parent();
         for harness in Harness::ALL {
             assert_eq!(
-                point(harness, &items[2..], Some(turn(2)), true, true),
+                point(harness, &items[2..], Some(turn(2)), true),
                 Point::None,
                 "{harness:?}"
             );
-            assert_eq!(point(harness, &[], None, false, true), Point::None);
+            assert_eq!(point(harness, &[], None, true), Point::None);
         }
         assert_eq!(
-            point(Harness::Claude, &items[..2], None, false, false),
+            point(Harness::Claude, &items[..2], None, false),
             Point::Afresh { reply: 1 }
         );
         let anchorless = [
@@ -999,12 +940,15 @@ mod tests {
             reply(2, 1, ItemStatus::Complete, "a", None),
         ];
         assert_eq!(
-            point(Harness::Codex, &anchorless, None, false, true),
+            point(Harness::Codex, &anchorless, None, true),
             Point::Afresh { reply: 1 }
         );
         // An agent that can't fork there starts afresh from the same reply.
-        let whole = Point::Whole { reply: 3 };
-        assert_eq!(whole.afresh(), Point::Afresh { reply: 3 });
+        let at = Point::Reply {
+            reply: 3,
+            at: "a".into(),
+        };
+        assert_eq!(at.afresh(), Point::Afresh { reply: 3 });
         let seed = seed(ids().1, None, true, &Point::None);
         let ItemBody::Notice {
             notice: Notice::SideChat {
@@ -1022,7 +966,7 @@ mod tests {
     #[test]
     fn the_digest_covers_the_running_turn_with_its_unfinished_items() {
         let items = running_parent();
-        let at = point(Harness::Claude, &items, Some(turn(2)), true, true);
+        let at = point(Harness::Claude, &items, Some(turn(2)), true);
         let text = ctx(&items, &at);
         assert_eq!(
             text,
@@ -1034,7 +978,7 @@ mod tests {
         );
         assert!(!text.contains("first"), "{text}");
         // Nothing after the fork point: the framing alone.
-        let idle = point(Harness::Pi, &items[..4], None, false, true);
+        let idle = point(Harness::Claude, &items[..4], None, true);
         assert_eq!(ctx(&items[..4], &idle), FRAMING);
         // No finished reply: all of it.
         let fresh = ctx(&items[2..], &Point::None);
@@ -1143,13 +1087,13 @@ mod tests {
         assert_eq!(lines[3], "- User: (1 attachments)");
     }
 
-    /// A busy Pi's side chat is carried the conversation through the
+    /// A Pi side chat is carried the conversation through the
     /// newest finished reply, then the framing and the digest of the turn
     /// that runs.
     #[test]
     fn a_busy_pi_side_chat_carries_the_whole_conversation() {
         let items = running_parent();
-        let at = point(Harness::Pi, &items, Some(turn(2)), true, true);
+        let at = point(Harness::Pi, &items, Some(turn(2)), true);
         let text = ctx(&items, &at);
         let conversation = text.find("User: first question\n\nAssistant: first answer");
         let framing = text.find(FRAMING);
@@ -1179,7 +1123,7 @@ mod tests {
             .unwrap();
         }
         let items = running_parent();
-        let at = point(Harness::Claude, &items, Some(turn(2)), true, true);
+        let at = point(Harness::Claude, &items, Some(turn(2)), true);
         let start = Context {
             provider: Some("native".into()),
             resume_at: "a1".into(),

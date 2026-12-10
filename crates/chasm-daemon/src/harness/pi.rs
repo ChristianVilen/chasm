@@ -94,15 +94,7 @@ impl HarnessDriver for Pi {
         plugins: &crate::plugin::Plugins,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
-        // A side chat's copy of its parent's file, in chasm's own sessions.
-        let sessions = plugins.data_dir().join(chasm_run::SESSIONS_DIR);
-        let copy = matches!(launch.fork_at, Some(ForkAt::Whole))
-            && launch.resume.is_some_and(|r| {
-                let path = Path::new(r);
-                path.is_absolute() && path.starts_with(&sessions)
-            });
         if let Some(session) = launch.resume
-            && !copy
             && !self.valid_native_id(session)
         {
             return Err(format!("{session:?} is not a Pi session ID"));
@@ -111,7 +103,7 @@ impl HarnessDriver for Pi {
         let guide = plugins.arg(&crate::plugin::PI);
         // A session Pi has a file of continues from that file wherever it
         // is; Pi looks an ID up only in the run directory's sessions.
-        let file = launch.resume.and_then(|id| file_of(env, id));
+        let file = launch.resume.and_then(|id| session_file(env, id));
         let file = file.as_deref().and_then(Path::to_str);
         let resume = resume(launch.resume, launch.fork_at, file)?;
         argv.extend(chasm_pi::launch::args(resume, guide.as_slice()));
@@ -352,7 +344,7 @@ impl HarnessDriver for Pi {
     ) -> Result<(), String> {
         match at {
             ForkAt::Reply(_) => Err("Pi can't continue from a reply".to_owned()),
-            ForkAt::Whole => file_of(&profile.harness_env(), native)
+            ForkAt::Whole => session_file(&profile.harness_env(), native)
                 .map(drop)
                 .ok_or_else(|| format!("Pi has no file of session {native}")),
         }
@@ -488,17 +480,6 @@ pub(crate) fn session_file(env: &BTreeMap<String, String>, id: &str) -> Option<P
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .find_map(|dir| in_dir(&dir))
-}
-
-/// The file of Pi's session `id`, as [`session_file`] finds it, or `id`
-/// itself if it is the path of a copy of one, which a side chat forks
-/// ([`crate::side_chat::snapshot`]).
-fn file_of(env: &BTreeMap<String, String>, id: &str) -> Option<PathBuf> {
-    let path = Path::new(id);
-    match path.is_absolute() {
-        true => path.is_file().then(|| path.to_owned()),
-        false => session_file(env, id),
-    }
 }
 
 /// How a run opens Pi's session `id`, forked `fork_at`, given the file Pi

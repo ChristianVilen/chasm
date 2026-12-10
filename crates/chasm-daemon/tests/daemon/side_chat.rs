@@ -683,62 +683,11 @@ fn pi_args(live: &Live, n: usize) -> Vec<String> {
         .collect()
 }
 
-/// An idle Pi parent's side chat forks a copy of the parent's session
-/// file taken as it starts, so a turn the parent starts before the side
-/// chat's first run isn't in it.
+/// A Pi side chat starts a Pi session of its own, whether or not its parent
+/// is running, carried the conversation through the parent's last reply and
+/// what the parent did since.
 #[test]
-fn an_idle_pi_side_chat_forks_the_parents_file_as_it_was_at_start() {
-    let parent_run = chasm_fake::pi::scripts("resume").unwrap().remove(0);
-    let live = Live::pi(&[parent_run, pi_side()]);
-    let file = live
-        .pi_agent_dir()
-        .join("sessions/--w--")
-        .join(format!("2026-12-07T00-00-00-000Z_{PI_SESSION}.jsonl"));
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let header = format!("{{\"type\":\"session\",\"id\":\"{PI_SESSION}\"}}\n");
-    fs::write(&file, &header).unwrap();
-    let mut app = App::new(&live);
-    let cwd = project(&live);
-    let parent = new_session(&live, &mut app, Harness::Pi, &cwd);
-    let parent_id = parent.to_string();
-    done(app.act(send(parent, "Remember the word teal.")));
-    wait_turn(&live, &parent_id, 1);
-
-    let (side, _) = start(&live, &mut app, parent, "why?");
-    let side_id = side.to_string();
-    // The parent's next turn, written before the side chat's Pi starts.
-    fs::write(&file, format!("{header}{{\"type\":\"message\"}}\n")).unwrap();
-    wait_turn(&live, &side_id, 1);
-    let copy = live
-        .env
-        .paths
-        .data_dir
-        .join("sessions")
-        .join(&side_id)
-        .join("fork.jsonl");
-    let args = pi_args(&live, 1);
-    let at = args.iter().position(|a| a == "--fork").expect("--fork");
-    assert_eq!(args[at + 1], copy.to_str().unwrap(), "{args:?}");
-    assert_eq!(fs::read_to_string(&copy).unwrap(), header);
-    let prompts = pi_prompts(&live, &side_id);
-    assert_eq!(prompts.len(), 1, "{prompts:?}");
-    assert!(
-        prompts[0].starts_with("You are in a side chat"),
-        "{prompts:?}"
-    );
-    assert!(prompts[0].ends_with("\n\nwhy?"), "{prompts:?}");
-    assert_eq!(user_texts(&live.timeline(&side_id)), ["why?"]);
-    assert_eq!(
-        live.live_state(&side_id).provider_session.as_deref(),
-        Some(PI_CHILD)
-    );
-}
-
-/// A busy Pi parent's file is being written, so its side chat starts a
-/// Pi session of its own, carried the conversation through the parent's
-/// last reply and what the parent did since.
-#[test]
-fn a_busy_pi_side_chat_starts_afresh_with_the_conversation_carried() {
+fn a_pi_side_chat_starts_afresh_with_the_conversation_carried() {
     let parent_run = chasm_fake::pi::scripts("resume").unwrap().remove(0);
     // A second turn that starts and never ends.
     let second = [

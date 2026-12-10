@@ -701,10 +701,8 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
     (result, fx)
 }
 
-/// Removes what [`allocate`] made for `session`, and a side chat's
-/// snapshot ([`crate::side_chat::snapshot`]), once no row records it.
+/// Removes what [`allocate`] made for `session`, once no row records it.
 fn unallocate(shared: &Shared, session: SessionId) {
-    let _ = fs::remove_file(crate::side_chat::snapshot_path(&shared.paths, session));
     let run = chasm_run::run_dir(&shared.paths, &session.to_string(), "1");
     for dir in run.ancestors().skip(1).take(2) {
         let _ = fs::remove_dir(dir);
@@ -967,19 +965,9 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             let placeable = prepared.owner.is_some();
             prepared.kind = Prep::StartSideChat(Box::new(
                 match crate::side_chat::prepare(shared, *session, question, placeable) {
-                    Ok(mut start) => {
-                        fits(shared, action_id, start.harness, &start.profile, question)
-                            .and_then(|()| allocate(shared, &start.cwd, &start.profile))
-                            .and_then(|allocated| {
-                                match crate::side_chat::snapshot(shared, allocated.0, &mut start) {
-                                    Ok(()) => Ok((allocated, start)),
-                                    Err(reason) => {
-                                        unallocate(shared, allocated.0);
-                                        Err(reason)
-                                    }
-                                }
-                            })
-                    }
+                    Ok(start) => fits(shared, action_id, start.harness, &start.profile, question)
+                        .and_then(|()| allocate(shared, &start.cwd, &start.profile))
+                        .map(|allocated| (allocated, start)),
                     Err(reason) => Err(reason),
                 },
             ));
