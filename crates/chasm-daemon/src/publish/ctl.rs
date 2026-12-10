@@ -143,7 +143,9 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             .timeline(&session_id, after_seq.map(ItemSeq), TIMELINE_PAGE)
         {
             Ok(items) => Response::Timeline(TimelinePage {
-                items: items.into_iter().map(|(seq, item)| (seq.0, item)).collect(),
+                items: (items.into_iter())
+                    .map(|(seq, item)| (seq.0, super::session::clip(item).0))
+                    .collect(),
             }),
             Err(e) => Response::Error(e),
         },

@@ -31,26 +31,18 @@ pub enum Request {
     Shutdown,
     /// [`Self::Shutdown`] for the chasmd of `epoch` only; another answers
     /// with an error.
-    ShutdownEpoch {
-        epoch: u64,
-    },
+    ShutdownEpoch { epoch: u64 },
     /// Run a retention pass now.
     Prune,
     /// Stop the agents idle for `agents.idle_stop` as of `now_ms`, or of
     /// now.
-    IdleStop {
-        now_ms: Option<i64>,
-    },
+    IdleStop { now_ms: Option<i64> },
     /// Continue, as of `now_ms` or of now, the next session whose turn a
     /// rate limit failed and that `agents.auto_continue` continues.
-    AutoContinue {
-        now_ms: Option<i64>,
-    },
+    AutoContinue { now_ms: Option<i64> },
     /// Look at the heartbeats as of `now_ms` or of now: fall due and admit
     /// the wakes.
-    Heartbeats {
-        now_ms: Option<i64>,
-    },
+    Heartbeats { now_ms: Option<i64> },
     /// The latest jobs snapshot, sampled again first if `fresh`.
     Jobs {
         #[serde(default)]
@@ -118,22 +110,14 @@ pub enum Request {
     ProfileMove { path: PathBuf, profile: String },
     /// Choose profile `profile` for `path`, a place outside every
     /// profile's roots, or a project yet to have one.
-    ProfilePlace {
-        path: PathBuf,
-        profile: String,
-    },
+    ProfilePlace { path: PathBuf, profile: String },
     /// The rows owned by a profile not among `profiles`, the IDs a config
     /// has: what that config would leave without a profile.
-    UnknownProfiles {
-        profiles: Vec<String>,
-    },
+    UnknownProfiles { profiles: Vec<String> },
     /// Stop run `run_id`, the current run of agent session `session_id`,
     /// and what it left running. Asking again for the same run changes
     /// nothing.
-    StopRun {
-        session_id: String,
-        run_id: String,
-    },
+    StopRun { session_id: String, run_id: String },
     /// Where `chasm terminal create`, run in `caller`, puts a terminal:
     /// `worktree`, a registered worktree, or else the deepest one holding
     /// `caller`. It starts in `launch`, which must belong to that worktree,

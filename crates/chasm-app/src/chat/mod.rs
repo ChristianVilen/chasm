@@ -1043,7 +1043,12 @@ impl ChatView {
     /// to a streaming reply lays out only its last part.
     fn split_text(&mut self, rows: Vec<Row>, cx: &Context<Self>) -> Vec<Row> {
         let hub = self.hub.read(cx);
-        let (scopes, markdown, reveals) = (&self.scopes, &mut self.markdown, &mut self.reveals);
+        let (scopes, markdown, reveals, outputs) = (
+            &self.scopes,
+            &mut self.markdown,
+            &mut self.reveals,
+            &self.outputs,
+        );
         let now = self.frame_at;
         markdown.hold();
         model::split(rows, |scope, id| {
@@ -1053,15 +1058,21 @@ impl ChatView {
             };
             let Some((
                 rev,
+                total,
                 Item {
                     id,
                     status,
                     body: ItemBody::AssistantText { text, .. },
                     ..
                 },
-            )) = row.map(|row| (row.rev, &row.item))
+            )) = row.map(|row| (row.rev, row.text_total, &row.item))
             else {
                 return Vec::new();
+            };
+            // A reply read whole is parsed whole.
+            let text = match total.and_then(|t| outputs.get(id, &output::whole_text(t))) {
+                Some(output::Output::Loaded(full)) => full,
+                _ => text.as_str(),
             };
             let shown = reveals.observe(id, text, *status, now);
             // A reply being revealed changes without a new revision.
@@ -2139,6 +2150,27 @@ pub(crate) mod tests {
             Some(Copying::Copied)
         );
         assert!(cx.debug_bounds("copy-reply").is_some());
+    }
+
+    /// A reply the row carries only the start of offers to read the rest,
+    /// and asks for it when the button is clicked.
+    #[gpui::test]
+    fn a_cut_reply_offers_the_rest(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = chats[0].clone();
+        let mut row = reply(1, "The start", chasm_model::ItemStatus::Complete);
+        row.text_total = Some(5 << 20);
+        let id = row.item.id.clone();
+        serve_timeline(cx, 1, vec![row]);
+        chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+        find::tests::frames(cx);
+        let at = cx.debug_bounds("load-text").expect("the button").center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.simulate_click(at, gpui::Modifiers::none());
+        find::tests::frames(cx);
+        let whole = output::whole_text(5 << 20);
+        assert!(chat.read_with(cx, |chat, _| chat.outputs.loading(&id, &whole)));
     }
 
     /// A bash card's copy buttons: the command as run, and the whole

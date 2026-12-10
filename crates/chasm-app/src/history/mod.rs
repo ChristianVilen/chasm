@@ -822,8 +822,8 @@ impl HistoryBrowser {
         // A prompt drawn shorter leaves no paragraphs behind to select.
         let body = id as usize;
         let open = p.open.contains(&id);
-        let source =
-            (p.messages.iter().find(|m| m.id == id)).map(|m| copied(m, open, &dirs, &mut p.docs).into());
+        let source = (p.messages.iter().find(|m| m.id == id))
+            .map(|m| copied(m, open, &dirs, &mut p.docs).into());
         p.selection.update(cx, |s, _| {
             s.forget_body(body..body + 1);
             s.set_source(body, source);

@@ -145,26 +145,81 @@ impl Items<'_> {
 /// is cut short.
 type Clipped = (ItemSeq, Item, Option<u64>);
 
-/// `item` as published: a text over [`ROW_TEXT_BYTES`] is cut to a preview,
-/// and its whole length returned.
-fn clip(mut item: Item) -> (Item, Option<u64>) {
+/// Bytes of a tool call's input string or a subagent's prompt a published
+/// row carries at most. Nothing reads the rest from the row, so this only
+/// keeps a row under the frame cap.
+const ROW_FIELD_BYTES: usize = 64 << 10;
+/// Bytes of a result's patch a published row carries at most; a larger one
+/// is left out.
+const ROW_PATCH_BYTES: usize = 256 << 10;
+
+/// `s` cut to at most `max` bytes, at a character boundary.
+fn cut(s: &mut String, max: usize) {
+    if s.len() > max {
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+}
+
+fn cut_strings(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) => cut(s, ROW_FIELD_BYTES),
+        serde_json::Value::Array(values) => values.iter_mut().for_each(cut_strings),
+        serde_json::Value::Object(map) => map.values_mut().for_each(cut_strings),
+        _ => {}
+    }
+}
+
+fn bound_result(result: &mut Option<chasm_model::ToolResult>) {
+    if let Some(result) = result {
+        let patch: usize = (result.patch.iter())
+            .flat_map(|hunk| &hunk.lines)
+            .map(|line| line.len() + 1)
+            .sum();
+        if patch > ROW_PATCH_BYTES {
+            result.patch.clear();
+        }
+    }
+}
+
+/// `item` as published. A text over [`ROW_TEXT_BYTES`] is cut to a
+/// preview, and its whole length returned. Of a tool call or subagent,
+/// whose whole content nothing reads from the row, long input strings are
+/// cut and an oversized patch is left out, as a last resort that keeps the
+/// row inside a frame.
+pub(super) fn clip(mut item: Item) -> (Item, Option<u64>) {
     let text = match &mut item.body {
         ItemBody::AssistantText { text, .. }
         | ItemBody::Reasoning { text }
         | ItemBody::UserMessage { text, .. }
         | ItemBody::SkillInstructions { text } => text,
         ItemBody::Plan { markdown } => markdown,
+        ItemBody::ToolCall { input, result, .. } => {
+            cut_strings(input);
+            bound_result(result);
+            return (item, None);
+        }
+        ItemBody::Subagent {
+            description,
+            prompt,
+            result,
+            ..
+        } => {
+            cut(description, ROW_FIELD_BYTES);
+            cut(prompt, ROW_FIELD_BYTES);
+            bound_result(result);
+            return (item, None);
+        }
         _ => return (item, None),
     };
     let total = text.len();
     if total <= ROW_TEXT_BYTES {
         return (item, None);
     }
-    let mut end = ROW_TEXT_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
+    cut(text, ROW_TEXT_BYTES);
     (item, Some(total as u64))
 }
 
@@ -1316,6 +1371,34 @@ mod tests {
                 if matches!(r.as_ref(), Row::Item(r) if r.item.id == marker.id)),
             "{got:?}"
         );
+    }
+
+    /// A tool call's long input strings and huge patch are cut, so its
+    /// row stays small.
+    #[test]
+    fn a_tool_call_row_is_bounded() {
+        let mut item = reply("t", String::new(), chasm_model::ItemStatus::Complete);
+        item.body = ItemBody::ToolCall {
+            tool: chasm_model::ToolKind::Other,
+            name: "Write".into(),
+            input: serde_json::json!({ "content": "é".repeat(1 << 20), "path": "a" }),
+            live_tail: None,
+            result: Some(chasm_model::ToolResult {
+                outcome: chasm_model::ToolOutcome::Success,
+                preview: String::new(),
+                full: None,
+                exit_code: None,
+                patch: vec![chasm_model::Hunk {
+                    old_start: 1,
+                    new_start: 1,
+                    lines: vec!["+x".repeat(1 << 20)],
+                }],
+            }),
+            ended_ms: None,
+        };
+        let (item, total) = clip(item);
+        assert_eq!(total, None);
+        assert!(serde_json::to_vec(&item).unwrap().len() < 128 << 10);
     }
 
     /// A live subscription opened in the same actor turn as a state change

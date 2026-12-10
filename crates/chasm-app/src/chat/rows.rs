@@ -35,6 +35,52 @@ const REPLY_ACTIONS_H: f32 = 20.;
 /// Lines of a user message shown before it folds.
 const USER_LINES: usize = 12;
 
+/// What follows the last part of a reply the row carries only the start of:
+/// that, and a button to read the rest.
+fn cut_note(
+    item: &chasm_model::ItemId,
+    total: u64,
+    loading: bool,
+    failed: bool,
+    me: &WeakEntity<ChatView>,
+) -> Div {
+    let ask = |label: &'static str| {
+        let (id, me) = (item.clone(), me.clone());
+        div()
+            .id("load-text")
+            .debug_selector(|| "load-text".to_owned())
+            .px(style::r(7.))
+            .rounded(style::radius::R5)
+            .text_color(style::muted())
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            .on_click(move |_, _, cx| {
+                let id = id.clone();
+                me.update(cx, |this, cx| {
+                    this.load_output(id, super::output::whole_text(total), cx)
+                })
+                .ok();
+            })
+            .child(label)
+    };
+    let note = div()
+        .flex()
+        .items_center()
+        .gap(style::space::S5)
+        .py(style::space::S5)
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint());
+    match (loading, failed) {
+        (true, _) => note.child("Loading the rest of the reply…"),
+        (_, true) => note
+            .child("Couldn't load the rest of the reply")
+            .child(ask("Try again")),
+        _ => note
+            .child("Later text not shown")
+            .child(ask("Show the rest")),
+    }
+}
+
 impl ChatView {
     pub(super) fn render_row(
         &mut self,
@@ -80,17 +126,16 @@ impl ChatView {
             RowKey::Part(scope, id, n) => {
                 let hub = self.hub.clone();
                 let hub = hub.read(cx);
-                match self
-                    .view(hub, scope)
-                    .and_then(|v| v.get(id))
-                    .map(|r| &r.item)
-                {
-                    Some(
-                        item @ Item {
-                            body: ItemBody::AssistantText { text, .. },
-                            ..
-                        },
-                    ) => self.text_part(item, text, *n, ix, &me, cx),
+                match self.view(hub, scope).and_then(|v| v.get(id)) {
+                    Some(TimelineRow {
+                        item:
+                            item @ Item {
+                                body: ItemBody::AssistantText { text, .. },
+                                ..
+                            },
+                        text_total,
+                        ..
+                    }) => self.text_part(item, text, *text_total, *n, ix, &me, cx),
                     _ => div().into_any_element(),
                 }
             }
@@ -127,14 +172,20 @@ impl ChatView {
                 };
                 // A reply draws from its parse, without a copy of its text.
                 if let RowKey::Item(..) = &row.key
-                    && let Some(
-                        item @ Item {
-                            body: ItemBody::AssistantText { text, .. },
-                            ..
-                        },
-                    ) = view.get(id).map(|r| &r.item)
+                    && let Some(TimelineRow {
+                        item:
+                            item @ Item {
+                                body: ItemBody::AssistantText { text, .. },
+                                ..
+                            },
+                        text_total,
+                        ..
+                    }) = view.get(id)
                 {
-                    return frame(&row, self.text_part(item, text, 0, ix, &me, cx));
+                    return frame(
+                        &row,
+                        self.text_part(item, text, *text_total, 0, ix, &me, cx),
+                    );
                 }
                 let members = || -> Vec<TimelineRow> {
                     (row.members.iter().filter_map(|m| view.get(m)))
@@ -232,10 +283,7 @@ impl ChatView {
             ),
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
-                match row.text_total {
-                    None => self.text_part(item, text, 0, ix, &me, cx),
-                    Some(total) => self.clipped_text(item, text, total, ix, &me, cx),
-                }
+                self.text_part(item, text, row.text_total, 0, ix, &me, cx)
             }
             ItemBody::Reasoning { .. } => self.thoughts(key, &[row], ix, cx),
             ItemBody::ToolCall {
@@ -1336,70 +1384,38 @@ impl ChatView {
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
     /// caret, or the note on a reply cut off, under it, or the reply's
     /// actions (`.macts`), shown on hover.
-    /// A reply of which the row carries the start, `total` bytes long
-    /// whole: the start with a button that reads the rest, then all of it.
-    fn clipped_text(
-        &mut self,
-        item: &Item,
-        preview: &str,
-        total: u64,
-        ix: usize,
-        me: &WeakEntity<ChatView>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let whole = super::output::whole_text(total);
-        let read = self.outputs.get(&item.id, &whole);
-        if let Some(super::output::Output::Loaded(full)) = read {
-            let full = full.to_owned();
-            return self.text_part(item, &full, 0, ix, me, cx);
-        }
-        let (loading, failed) = (
-            matches!(read, Some(super::output::Output::Loading)),
-            matches!(read, Some(super::output::Output::Failed)),
-        );
-        let part = self.text_part(item, preview, 0, ix, me, cx);
-        let ask = |label: &'static str| {
-            let (id, whole) = (item.id.clone(), whole.clone());
-            div()
-                .id("load-text")
-                .px(style::r(7.))
-                .rounded(style::radius::R5)
-                .text_color(style::muted())
-                .cursor_pointer()
-                .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.load_output(id.clone(), whole.clone(), cx)
-                }))
-                .child(label)
-        };
-        let note = div()
-            .flex()
-            .items_center()
-            .gap(style::space::S5)
-            .py(style::space::S5)
-            .ty(style::ty::CAPTION)
-            .text_color(style::faint());
-        let note = match (loading, failed) {
-            (true, _) => note.child("Loading the rest of the reply…"),
-            (_, true) => note
-                .child("Couldn't load the rest of the reply")
-                .child(ask("Try again")),
-            _ => note
-                .child("Later text not shown")
-                .child(ask("Show the rest")),
-        };
-        div().child(part).child(note).into_any_element()
-    }
-
+    /// Part `n` of a reply's text. Where the row carries only the start of
+    /// it, `total` bytes long whole, the last part is followed by a button
+    /// that reads the rest, and once read all of it is drawn.
+    #[allow(clippy::too_many_arguments)]
     fn text_part(
         &mut self,
         item: &Item,
         text: &str,
+        total: Option<u64>,
         n: usize,
         ix: usize,
         me: &WeakEntity<ChatView>,
         cx: &App,
     ) -> AnyElement {
+        let read = total.map(|total| {
+            (
+                total,
+                self.outputs
+                    .get(&item.id, &super::output::whole_text(total)),
+            )
+        });
+        let full = match &read {
+            Some((_, Some(super::output::Output::Loaded(full)))) => Some((*full).to_owned()),
+            _ => None,
+        };
+        let text = full.as_deref().unwrap_or(text);
+        let cut = match read {
+            Some((_, Some(super::output::Output::Loaded(_)))) | None => None,
+            Some((total, Some(super::output::Output::Loading))) => Some((total, true, false)),
+            Some((total, Some(super::output::Output::Failed))) => Some((total, false, true)),
+            Some((total, None)) => Some((total, false, false)),
+        };
         // As much of it as is let out yet.
         let shown = self.reveals.shown(&item.id, text, item.status);
         let (text, status) = (shown.text, shown.status);
@@ -1453,7 +1469,10 @@ impl ChatView {
         }
         if last {
             body = text_end(body, status, !caret_inline && super::reveal::caret());
-            if let Some(actions) = self.reply_actions(item, me)
+            if let Some((total, loading, failed)) = cut {
+                body = body.child(cut_note(&item.id, total, loading, failed, me));
+            }
+            if let Some(actions) = self.reply_actions(item, total, me)
                 && status == ItemStatus::Complete
             {
                 let active = self.mode == super::Mode::Active;
@@ -1558,7 +1577,12 @@ impl ChatView {
     /// [`REPLY_ACTIONS_H`] high, scaled with the text: copy its Markdown
     /// source, and, in the main conversation where the agent can continue
     /// from there, fork the session from it.
-    fn reply_actions(&self, item: &Item, me: &WeakEntity<ChatView>) -> Option<Div> {
+    fn reply_actions(
+        &self,
+        item: &Item,
+        total: Option<u64>,
+        me: &WeakEntity<ChatView>,
+    ) -> Option<Div> {
         let ItemBody::AssistantText { text, resume_at } = &item.body else {
             return None;
         };
@@ -1586,7 +1610,12 @@ impl ChatView {
                 )
                 .child(label)
         };
-        let of = CopyOf::Reply(item.id.clone());
+        // Where the row has only the start of the reply, copying reads the
+        // whole first.
+        let of = match total {
+            Some(_) => CopyOf::Output(item.id.clone()),
+            None => CopyOf::Reply(item.id.clone()),
+        };
         let (glyph, label, color) = match self.copying(&of) {
             Some(_) => (Icon::Check, "Copied", style::run()),
             None => (Icon::Copy, "Copy", style::muted()),
@@ -1598,7 +1627,13 @@ impl ChatView {
             .on_click(move |_, _, cx| {
                 let (of, source) = (of.clone(), source.clone());
                 copier
-                    .update(cx, |this, cx| this.copied(of, source, cx))
+                    .update(cx, |this, cx| match (&of, total) {
+                        (CopyOf::Output(id), Some(total)) => {
+                            let whole = super::output::whole_text(total);
+                            this.copy_output(id.clone(), Some(whole), &source, cx)
+                        }
+                        _ => this.copied(of, source, cx),
+                    })
                     .ok();
             });
         // Drawn only while shown, so each showing fades in from nothing.
