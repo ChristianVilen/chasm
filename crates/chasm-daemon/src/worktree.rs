@@ -3050,13 +3050,15 @@ pub(crate) fn removed_snapshots(
     Ok(out)
 }
 
-/// Answers `InspectWorktree`, `RemovedWorktrees` and `PullRequests`. Runs
+/// Answers `InspectWorktree`, `RemovedWorktrees`, `PullRequests` and `Branches`. Runs
 /// git and `gh`, so on a thread of the caller's.
 pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
     let project_id = match what {
         FetchReq::InspectWorktree { worktree } => &worktree.project,
-        FetchReq::RemovedWorktrees { project } | FetchReq::PullRequests { project } => project,
+        FetchReq::RemovedWorktrees { project }
+        | FetchReq::PullRequests { project }
+        | FetchReq::Branches { project } => project,
         _ => unreachable!("only worktree fetches come here"),
     };
     let project = project_of(shared, project_id)
@@ -3100,6 +3102,9 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
                     .collect(),
             })
         }
+        FetchReq::Branches { .. } => Ok(FetchBody::Branches {
+            branches: chasm_worktree::list::branches(&tools, &project).map_err(internal)?,
+        }),
         FetchReq::PullRequests { .. } => {
             let repo = chasm_worktree::pr::repo(&tools, shared.settings.hosts(), &project, None)
                 .map_err(internal)?;

@@ -976,7 +976,10 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
-            what: what @ (FetchReq::RemovedWorktrees { .. } | FetchReq::PullRequests { .. }),
+            what:
+                what @ (FetchReq::RemovedWorktrees { .. }
+                | FetchReq::PullRequests { .. }
+                | FetchReq::Branches { .. }),
         } => {
             let shared = shared.clone();
             spawn_fetch("chasmd-worktree-fetch", conn, req, move || {
@@ -1077,6 +1080,7 @@ fn handle(
                 | FetchReq::WorktreeSize { .. }
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
+                | FetchReq::Branches { .. }
                 | FetchReq::RewindPreview { .. }
                 | FetchReq::SessionInfo { .. }
                 | FetchReq::Changes { .. }

@@ -1,0 +1,15 @@
+{
+  "FetchResult": {
+    "req": 13,
+    "body": {
+      "Ok": {
+        "Branches": {
+          "branches": [
+            "feature/json-output",
+            "main"
+          ]
+        }
+      }
+    }
+  }
+}

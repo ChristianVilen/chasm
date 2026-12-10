@@ -117,6 +117,9 @@ pub enum FetchReq {
     /// most recently updated. `Internal` with why when `gh` is missing, not
     /// signed in, or the project has no GitHub remote.
     PullRequests { project: ProjectId },
+    /// The names of the project's local branches, the checked-out ones
+    /// too, for choosing what a new worktree starts from.
+    Branches { project: ProjectId },
     /// The repositories the user may open: the registered projects whose
     /// root is still there, and the git repositories directly under
     /// chasmd's project roots, by path.
@@ -230,6 +233,9 @@ pub enum FetchBody {
     },
     Heartbeats {
         heartbeats: Vec<crate::Heartbeat>,
+    },
+    Branches {
+        branches: Vec<String>,
     },
     PullRequests {
         /// `owner/name`.

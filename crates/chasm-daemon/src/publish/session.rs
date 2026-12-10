@@ -987,6 +987,7 @@ impl SessionPub {
             | FetchReq::WorktreeSize { .. }
             | FetchReq::RemovedWorktrees { .. }
             | FetchReq::PullRequests { .. }
+            | FetchReq::Branches { .. }
             | FetchReq::RewindPreview { .. }
             | FetchReq::SessionInfo { .. }
             | FetchReq::Changes { .. }

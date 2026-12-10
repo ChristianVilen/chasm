@@ -291,6 +291,20 @@ pub fn commit_by(
     )
 }
 
+/// The names of the repository's local branches, sorted.
+pub fn local_branches(tools: &Tools, dir: &Path) -> Result<Vec<String>, Error> {
+    let mut names: Vec<String> = text(
+        tools,
+        dir,
+        ["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )?
+    .lines()
+    .map(str::to_owned)
+    .collect();
+    names.sort();
+    Ok(names)
+}
+
 /// Whether local branch `branch` exists.
 pub fn branch_exists(tools: &Tools, dir: &Path, branch: &str) -> Result<bool, Error> {
     Ok(maybe(

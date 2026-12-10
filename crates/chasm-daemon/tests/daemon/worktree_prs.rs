@@ -252,6 +252,25 @@ fn refused(result: ActResult) -> String {
 }
 
 #[test]
+fn local_branches_are_listed_with_those_worktrees_have() {
+    let fx = Fixture::new();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    app.wait("the index", |a| {
+        matches!(a.store.get(index).map(|t| &t.view), Some(chasm_client::View::Index(rows)) if !rows.is_empty())
+    });
+    let branches = |app: &mut App| match app.fetch(FetchReq::Branches {
+        project: fx.project.clone(),
+    }) {
+        Ok(FetchBody::Branches { branches }) => branches,
+        other => panic!("{other:?}\n{}", fx.live.log()),
+    };
+    assert_eq!(branches(&mut app), ["main", "stale"]);
+    created(&app.act(fx.create("1", None)));
+    assert_eq!(branches(&mut app), ["feature", "main", "stale"]);
+}
+
+#[test]
 fn pull_requests_are_listed_checked_out_and_reopened() {
     let fx = Fixture::new();
     let mut app = App::new(&fx.live);

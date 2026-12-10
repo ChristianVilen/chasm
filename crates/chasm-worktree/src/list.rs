@@ -5,6 +5,12 @@ use serde::Serialize;
 
 use crate::{git, inspect, land};
 
+/// The names of the project's local branches, sorted: what a new worktree
+/// can start from.
+pub fn branches(tools: &Tools, project: &Project) -> Result<Vec<String>, String> {
+    git::local_branches(tools, &project.root).map_err(|e| e.to_string())
+}
+
 /// One worktree as listed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Entry {
