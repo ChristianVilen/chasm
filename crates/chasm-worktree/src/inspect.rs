@@ -46,6 +46,10 @@ pub struct Inspection {
     pub ignored: Vec<String>,
     /// Paths with merge conflicts, which a snapshot can't keep.
     pub conflicted: Vec<String>,
+    /// Populated submodules with changes or untracked files of their own,
+    /// which a snapshot can't keep: it records only the commit each is at.
+    #[serde(default)]
+    pub submodules: Vec<String>,
     /// Commits on HEAD that no remote-tracking branch, tag or other local
     /// branch has, newest first, at most [`LISTED_COMMITS`]: those only
     /// its branch keeps, or on a detached HEAD those no branch keeps.
@@ -167,7 +171,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         .ok_or_else(|| format!("{} isn't a worktree of {}", path.display(), project.name()))?;
     let branch = worktree.branch_name().map(str::to_owned);
     let head = git::maybe(tools, &path, ["rev-parse", "--verify", "--quiet", "HEAD"])?;
-    let mut status = status(tools, &path, true)?;
+    let mut status = status(tools, &path, true, true)?;
     status.ignored.retain(|p| !leaves_nothing(&path, p));
     let interrupted =
         head.is_some() && interrupted(tools, &path, worktree.locked.as_deref(), &status)?;
@@ -218,6 +222,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
         untracked: status.untracked,
         ignored: status.ignored,
         conflicted: status.conflicted,
+        submodules: status.submodules,
         unpushed,
         unpushed_count,
         upstream,
@@ -260,7 +265,7 @@ pub fn light(
     locked: Option<&str>,
     count_unpushed: bool,
 ) -> Result<Light, String> {
-    let mut status = status(tools, path, false)?;
+    let mut status = status(tools, path, false, false)?;
     status.ignored.retain(|p| !leaves_nothing(path, p));
     let head = git::maybe(tools, path, ["rev-parse", "--verify", "--quiet", "HEAD"])?;
     let interrupted = head.is_some() && interrupted(tools, path, locked, &status)?;
@@ -341,29 +346,34 @@ struct Status {
     untracked: Vec<String>,
     ignored: Vec<String>,
     conflicted: Vec<String>,
+    /// As [`Inspection::submodules`].
+    submodules: Vec<String>,
 }
 
 /// The worktree's files' status; with `fsmonitor`, as the repository's
-/// file system monitor, if it has one, tells it. An ignored directory is
+/// file system monitor, if it has one, tells it; with `submodules`, every
+/// submodule's own changes and untracked files, whatever the config says
+/// to ignore. An ignored directory is
 /// one entry, which git lists without reading what is in it: a build or
 /// dependency directory can hold hundreds of thousands of files.
-fn status(tools: &Tools, path: &Path, fsmonitor: bool) -> Result<Status, String> {
+fn status(tools: &Tools, path: &Path, fsmonitor: bool, submodules: bool) -> Result<Status, String> {
     let mut cmd = git::command(tools, path);
     // Reading doesn't refresh the index, whose mtime tells of activity.
     cmd.env("GIT_OPTIONAL_LOCKS", "0");
     if !fsmonitor {
         cmd.args(["-c", "core.fsmonitor=false"]);
     }
-    let out = git::run_with(
-        cmd,
-        [
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--untracked-files=normal",
-            "--ignored=matching",
-        ],
-    )?;
+    let mut args = vec![
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--untracked-files=normal",
+        "--ignored=matching",
+    ];
+    if submodules {
+        args.push("--ignore-submodules=none");
+    }
+    let out = git::run_with(cmd, args)?;
     let mut status = Status::default();
     let mut records = out.split(|&b| b == 0).filter(|r| !r.is_empty());
     while let Some(record) = records.next() {
@@ -379,9 +389,15 @@ fn status(tools: &Tools, path: &Path, fsmonitor: bool) -> Result<Status, String>
                 if matches!(text.split(' ').nth(1), Some("D." | ".D")) {
                     status.deleted += 1;
                 }
+                if dirty_submodule(&text) {
+                    status.submodules.push(field(8));
+                }
                 status.changed.push(field(8));
             }
             b'2' => {
+                if dirty_submodule(&text) {
+                    status.submodules.push(field(9));
+                }
                 status.changed.push(field(9));
                 // The rename's original path follows as its own record.
                 records.next();
@@ -393,6 +409,16 @@ fn status(tools: &Tools, path: &Path, fsmonitor: bool) -> Result<Status, String>
         }
     }
     Ok(status)
+}
+
+/// Whether a changed-entry record of `git status --porcelain=v2` is of a
+/// submodule with changes or untracked files: its `<sub>` field is
+/// `S<c><m><u>`.
+fn dirty_submodule(record: &str) -> bool {
+    record.split(' ').nth(2).is_some_and(|sub| {
+        let sub = sub.as_bytes();
+        sub.len() == 4 && sub[0] == b'S' && (sub[2] == b'M' || sub[3] == b'U')
+    })
 }
 
 /// How old an index lock is before it is taken as left by a git that

@@ -1788,6 +1788,7 @@ fn a_restore_fills_in_ignored_files_of_a_directory_the_snapshot_recreated() {
         );
     }
 }
+
 #[test]
 fn merging_into_the_base_never_overwrites_an_ignored_file_there() {
     let sb = Sandbox::new("");
@@ -1805,4 +1806,91 @@ fn merging_into_the_base_never_overwrites_an_ignored_file_there() {
         "LOCAL=1\n"
     );
     assert_eq!(sb.git(&sb.root, &["rev-parse", "HEAD"]), main);
+}
+
+/// A worktree with the submodule `lib` populated.
+fn with_submodule(sb: &Sandbox, branch: &str) -> PathBuf {
+    let lib = sb.base().join("lib");
+    if !lib.exists() {
+        fs::create_dir(&lib).unwrap();
+        sb.git(&lib, &["init", "-q", "-b", "main"]);
+        fs::write(lib.join("lib.txt"), "v1\n").unwrap();
+        sb.git(&lib, &["add", "-A"]);
+        sb.git(&lib, &["commit", "-q", "-m", "lib"]);
+        let url = lib.to_string_lossy().into_owned();
+        sb.git(
+            &sb.root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                &url,
+                "lib",
+            ],
+        );
+        sb.git(&sb.root, &["commit", "-q", "-m", "add lib"]);
+    }
+    let wt = sb.created(branch);
+    sb.git(
+        &wt,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ],
+    );
+    wt
+}
+
+#[test]
+fn a_submodule_with_changes_stops_the_removal_before_and_after_pre_remove() {
+    let sb = Sandbox::new("");
+    for (branch, file) in [("edited", "lib.txt"), ("untracked", "new.txt")] {
+        let wt = with_submodule(&sb, branch);
+        fs::write(wt.join("lib").join(file), "mine\n").unwrap();
+        let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+        assert_eq!(shown.submodules, ["lib"]);
+        match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
+            Err(RemoveError::Failed {
+                step: 0,
+                error,
+                snapshot: None,
+            }) => assert!(
+                error.message.contains("submodule lib has changes"),
+                "{}",
+                error.message
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(wt.join("lib").join(file)).unwrap(),
+            "mine\n"
+        );
+    }
+
+    let wt = with_submodule(&sb, "clean");
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    assert!(shown.submodules.is_empty());
+    sb.remove(&wt, shown.token.as_ref().unwrap(), false)
+        .unwrap();
+    assert!(!wt.exists());
+
+    let sb = Sandbox::new("pre_remove:\n  - echo hook >> lib/lib.txt\n");
+    let wt = with_submodule(&sb, "hooked");
+    let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
+        Err(RemoveError::Changed {
+            changes, snapshot, ..
+        }) => {
+            assert_eq!(changes, ["submodule lib has changes a snapshot can't keep"]);
+            assert!(snapshot.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(wt.join("lib/lib.txt").exists());
 }

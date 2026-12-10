@@ -318,6 +318,15 @@ impl RemovePlan {
                             &None,
                         ));
                     }
+                    if !now.submodules.is_empty() {
+                        return Err(failed(
+                            StepError::failed(format!(
+                                "{}; commit or discard them first",
+                                submodules_unkept(&now.submodules)
+                            )),
+                            &None,
+                        ));
+                    }
                     // A snapshot without a commit couldn't be restored.
                     if now.head.is_none() {
                         return Err(failed(
@@ -364,6 +373,9 @@ impl RemovePlan {
                         changes.push("it was locked".to_owned());
                     }
                     unlock = now.unlocks();
+                    if !now.submodules.is_empty() {
+                        changes.push(submodules_unkept(&now.submodules));
+                    }
                     if now_token.head != kept.head
                         || now.branch != inspection.as_ref().and_then(|i| i.branch.clone())
                     {
@@ -560,6 +572,18 @@ pub fn unlock(tools: &Tools, project: &Project, path: &Path) -> Result<(), Strin
         ["worktree".as_ref(), "unlock".as_ref(), path.as_os_str()],
     )
     .map(drop)
+}
+
+/// Why the `paths` of dirty submodules stop a removal.
+fn submodules_unkept(paths: &[String]) -> String {
+    let (noun, verb) = match paths.len() {
+        1 => ("submodule", "has"),
+        _ => ("submodules", "have"),
+    };
+    format!(
+        "{noun} {} {verb} changes a snapshot can't keep",
+        paths.join(", ")
+    )
 }
 
 fn regex_escape(text: &str) -> String {
