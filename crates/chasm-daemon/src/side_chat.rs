@@ -130,37 +130,58 @@ pub(crate) fn point(
 
 /// The text a side chat's first prompt carries for a parent with `items`
 /// starting at `point`, pasted texts read with `paste`: the conversation
-/// it doesn't continue natively, then the framing and digest.
-pub(crate) fn context(items: &[Item], point: &Point, paste: Paste) -> String {
-    let digest = digest(point.after(items));
+/// it doesn't continue natively, then the framing and digest. At most
+/// `budget` bytes, the digest trimmed to fit and the conversation given
+/// what it leaves; `None` when not even the framing fits.
+pub(crate) fn context(
+    items: &[Item],
+    point: &Point,
+    paste: Paste,
+    budget: usize,
+) -> Option<String> {
+    let digest = digest(point.after(items), budget)?;
     let Point::Afresh { reply } = point else {
-        return digest;
+        return Some(digest);
     };
-    let budget = carry::MAX_BYTES.saturating_sub(digest.len() + 2);
-    match carry::text(&items[..=*reply], budget, Cause::SideChat, paste) {
-        Some(conversation) => format!("{conversation}\n\n{digest}"),
-        None => digest,
-    }
+    let room = budget.saturating_sub(digest.len() + 2);
+    Some(
+        match carry::text(&items[..=*reply], room, Cause::SideChat, paste) {
+            Some(conversation) => format!("{conversation}\n\n{digest}"),
+            None => digest,
+        },
+    )
 }
 
 /// The framing, and a line for each of `items` worth one, oldest first
-/// but the newest kept, within [`MAX_CHARS`]. A line is far shorter than
-/// the cap, so the newest always fits.
-fn digest(items: &[Item]) -> String {
-    let lines: Vec<String> = items.iter().filter_map(line).collect();
-    if lines.is_empty() {
-        return FRAMING.to_owned();
+/// but the newest kept, within [`MAX_CHARS`] and `max_bytes`; `None` when
+/// the framing alone is over `max_bytes`. The newest line is dropped
+/// with the rest when it doesn't fit.
+fn digest(items: &[Item], max_bytes: usize) -> Option<String> {
+    if FRAMING.len() > max_bytes {
+        return None;
     }
+    let lines: Vec<String> = items.iter().filter_map(line).collect();
     let chars = |s: &str| s.chars().count();
-    let mut room = MAX_CHARS - (chars(FRAMING) + 2 + chars(HEADER) + 1 + chars(LEFT_OUT));
+    let fixed = [FRAMING, "\n\n", HEADER, "\n", LEFT_OUT];
+    let fixed_chars: usize = fixed.iter().map(|s| chars(s)).sum();
+    let fixed_bytes: usize = fixed.iter().map(|s| s.len()).sum();
+    let mut room_chars = MAX_CHARS - fixed_chars;
+    let mut room_bytes = max_bytes.saturating_sub(fixed_bytes);
     let mut kept: Vec<String> = Vec::new();
-    for line in lines.iter().rev() {
-        let cost = chars(line) + 1;
-        if cost > room {
-            break;
+    // Over the bytes, no line is kept.
+    if max_bytes >= fixed_bytes {
+        for line in lines.iter().rev() {
+            let (cost_chars, cost_bytes) = (chars(line) + 1, line.len() + 1);
+            if cost_chars > room_chars || cost_bytes > room_bytes {
+                break;
+            }
+            room_chars -= cost_chars;
+            room_bytes -= cost_bytes;
+            kept.push(line.clone());
         }
-        room -= cost;
-        kept.push(line.clone());
+    }
+    if kept.is_empty() {
+        return Some(FRAMING.to_owned());
     }
     let mut out = format!("{FRAMING}\n\n{HEADER}");
     if kept.len() < lines.len() {
@@ -171,7 +192,7 @@ fn digest(items: &[Item]) -> String {
         out.push('\n');
         out.push_str(line);
     }
-    out
+    Some(out)
 }
 
 /// A digest's line for `item`, finished or not.
@@ -287,8 +308,15 @@ pub(crate) struct Context {
     pub text: String,
 }
 
-/// What a side chat of `parent` starts from, as the parent is now.
-pub(crate) fn prepare(shared: &Shared, parent: SessionId) -> Result<Start, Rejection> {
+/// What a side chat of `parent` starts from, as the parent is now, to
+/// be asked `question`. `placeable` is whether the parent belongs to a
+/// worktree to place the side chat in.
+pub(crate) fn prepare(
+    shared: &Shared,
+    parent: SessionId,
+    question: &str,
+    placeable: bool,
+) -> Result<Start, Rejection> {
     let session = parent.to_string();
     let cannot = |reason: String| Rejection::CannotFork { reason };
     let internal = |message: String| Rejection::Internal { message };
@@ -306,6 +334,9 @@ pub(crate) fn prepare(shared: &Shared, parent: SessionId) -> Result<Start, Rejec
     // No side chat of a side chat.
     if nested {
         return Err(Rejection::Unsupported {});
+    }
+    if !placeable {
+        return Err(Rejection::NotPlaceable {});
     }
     if !Path::new(&cwd).is_dir() {
         return Err(cannot(format!("{cwd} is gone")));
@@ -353,7 +384,12 @@ pub(crate) fn prepare(shared: &Shared, parent: SessionId) -> Result<Start, Rejec
     let resume_at = fork_at(&point);
     let provider = resume_at.as_ref().and(provider);
     let paste = |a: &chasm_model::Attachment| crate::attach::pasted(&shared.paths, a);
-    let text = context(&items, &point, &paste);
+    // What the scheduler lets the first prompt carry: more would be left
+    // owed to a later prompt.
+    let budget = crate::scheduler::carry_budget(0, question.len());
+    let text = context(&items, &point, &paste, budget).ok_or_else(|| Rejection::BadAttachment {
+        reason: "the question is too long to start a side chat with".into(),
+    })?;
     let title = crate::command::shown_title(&shared.db(), &session, &live);
     Ok(Start {
         cwd,
@@ -577,6 +613,15 @@ pub(crate) fn parent_of(
     })
 }
 
+/// Whether `session` is a side chat.
+pub(crate) fn is_side_chat(db: &Connection, session: SessionId) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1 AND side_chat_of IS NOT NULL)",
+        [session.to_string()],
+        |r| r.get(0),
+    )
+}
+
 /// Shows side chat `session`, kept and not settled, beside its parent in
 /// `owner`, the parent's worktree, as [`start`] places a new one, or
 /// selects the pane showing it.
@@ -775,14 +820,14 @@ fn fence(
 }
 
 /// Whether `session`'s run has ended, its end recorded, and no stop of it
-/// is still to complete.
+/// is still to complete. A session with no row has nothing left to stop.
 fn stopped(db: &Connection, session: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT NOT EXISTS (SELECT 1 FROM stop_intents i \
            WHERE i.session_id = ?1 AND i.completed_ms IS NULL) \
-         AND EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = ?1 \
-           AND (s.current_run IS NULL OR EXISTS (SELECT 1 FROM runs r \
-             WHERE r.session_id = s.session_id AND r.run_id = s.current_run)))",
+         AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = ?1 \
+           AND s.current_run IS NOT NULL AND NOT EXISTS (SELECT 1 FROM runs r \
+             WHERE r.session_id = s.session_id AND r.run_id = s.current_run))",
         [session],
         |r| r.get(0),
     )
@@ -795,6 +840,11 @@ mod tests {
 
     fn none(_: &Attachment) -> Option<String> {
         None
+    }
+
+    /// [`context`] with all the room the carry allows.
+    fn ctx(items: &[Item], point: &Point) -> String {
+        context(items, point, &none, carry::MAX_BYTES).unwrap()
     }
 
     fn ids() -> (SessionId, SessionId) {
@@ -889,7 +939,7 @@ mod tests {
             at: "a1".into(),
         };
         assert_eq!(at, want);
-        assert!(context(&midway, &at, &none).contains("- Assistant: looking now"));
+        assert!(ctx(&midway, &at).contains("- Assistant: looking now"));
         let items = running_parent();
         for harness in [Harness::Claude, Harness::Codex] {
             let at = point(harness, &items, Some(turn(2)), true, true);
@@ -973,7 +1023,7 @@ mod tests {
     fn the_digest_covers_the_running_turn_with_its_unfinished_items() {
         let items = running_parent();
         let at = point(Harness::Claude, &items, Some(turn(2)), true, true);
-        let text = context(&items, &at, &none);
+        let text = ctx(&items, &at);
         assert_eq!(
             text,
             format!(
@@ -985,9 +1035,9 @@ mod tests {
         assert!(!text.contains("first"), "{text}");
         // Nothing after the fork point: the framing alone.
         let idle = point(Harness::Pi, &items[..4], None, false, true);
-        assert_eq!(context(&items[..4], &idle, &none), FRAMING);
+        assert_eq!(ctx(&items[..4], &idle), FRAMING);
         // No finished reply: all of it.
-        let fresh = context(&items[2..], &Point::None, &none);
+        let fresh = ctx(&items[2..], &Point::None);
         assert!(fresh.contains("- User: second question"), "{fresh}");
     }
 
@@ -999,7 +1049,7 @@ mod tests {
         let items: Vec<Item> = (0..200)
             .map(|n| user(n, 1, &format!("question {n} {}", "pad ".repeat(20))))
             .collect();
-        let text = context(&items, &Point::None, &none);
+        let text = ctx(&items, &Point::None);
         assert!(
             text.chars().count() <= MAX_CHARS,
             "{}",
@@ -1010,6 +1060,41 @@ mod tests {
         assert!(!text.contains("question 0 "), "{text}");
         let first = |n: u32| text.find(&format!("question {n} ")).unwrap();
         assert!(first(150) < first(151) && first(151) < first(199));
+    }
+
+    /// Whatever the scheduler leaves of a write, the text fits it, the
+    /// digest trimmed first; with room for less than the framing there is
+    /// none, which `prepare` rejects the question for, rather than let
+    /// the first prompt go without it.
+    #[test]
+    fn the_context_fits_the_budget_or_is_none() {
+        let items: Vec<Item> = (0..200)
+            .map(|n| user(n, 1, &format!("question {n} {}", "pad ".repeat(20))))
+            .collect();
+        let afresh = Point::Afresh { reply: 0 };
+        let mut items = items;
+        items[0] = reply(0, 1, ItemStatus::Complete, "an answer", None);
+        for point in [&Point::None, &afresh] {
+            assert_eq!(context(&items, point, &none, FRAMING.len() - 1), None);
+            assert_eq!(
+                context(&items, point, &none, FRAMING.len()).as_deref(),
+                Some(FRAMING)
+            );
+            for budget in (FRAMING.len()..4_000).step_by(37) {
+                let text = context(&items, point, &none, budget).unwrap();
+                assert!(text.len() <= budget, "{} > {budget}", text.len());
+                assert!(text.contains(FRAMING));
+            }
+            let text = context(&items, point, &none, 2_000).unwrap();
+            assert!(text.contains("question 199 "), "{text}");
+        }
+        // The scheduler's own budget, for the longest question it allows.
+        let most = chasm_shim_protocol::MAX_WRITE / 2;
+        let room = crate::scheduler::carry_budget(0, most - FRAMING.len());
+        assert_eq!(room, FRAMING.len());
+        assert!(context(&items, &Point::None, &none, room).is_some());
+        let room = crate::scheduler::carry_budget(0, most - FRAMING.len() + 1);
+        assert_eq!(context(&items, &Point::None, &none, room), None);
     }
 
     /// Each kind of item is one short line; a subagent's own items are
@@ -1065,7 +1150,7 @@ mod tests {
     fn a_busy_pi_side_chat_carries_the_whole_conversation() {
         let items = running_parent();
         let at = point(Harness::Pi, &items, Some(turn(2)), true, true);
-        let text = context(&items, &at, &none);
+        let text = ctx(&items, &at);
         let conversation = text.find("User: first question\n\nAssistant: first answer");
         let framing = text.find(FRAMING);
         let digest = text.find("- User: second question");
@@ -1099,7 +1184,7 @@ mod tests {
             provider: Some("native".into()),
             resume_at: "a1".into(),
             seed: seed(parent, Some("Parent".into()), true, &at),
-            text: context(&items, &at, &none),
+            text: ctx(&items, &at),
         };
         let action: ActionId = "01JEB6Q9X1Y2Z3A4B5C6D7E8H5".parse().unwrap();
         record(&db, child, parent, &start, action).unwrap();
@@ -1143,6 +1228,25 @@ mod tests {
         db.execute("UPDATE outbox SET status = 'failed'", [])
             .unwrap();
         assert!(crate::carry::owed(&db, &id).unwrap().is_some());
+    }
+
+    /// A delete that waited while another purged the side chat sees it
+    /// stopped, so it goes on to find nothing left to delete.
+    #[test]
+    fn a_side_chat_with_no_row_is_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        let (child, _) = ids();
+        let id = child.to_string();
+        assert!(stopped(&db, &id).unwrap());
+        // With a run recorded as current but not ended, it is not.
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, harness, current_run, \
+             created_at) VALUES (?1, 'default', '/tmp', 'pi', 'r1', 0)",
+            [&id],
+        )
+        .unwrap();
+        assert!(!stopped(&db, &id).unwrap());
     }
 
     /// A side chat that starts afresh has its seed but forks nothing.

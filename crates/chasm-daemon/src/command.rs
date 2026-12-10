@@ -154,9 +154,25 @@ impl Titles {
     }
 }
 
+/// What a side chat is called, whatever its agent or first prompt says.
+const SIDE_CHAT_TITLE: &str = "Side chat";
+
 /// The title `session`, whose live state is `live`, shows; its own, if
 /// its stored titles can't be read.
 pub(crate) fn shown_title(db: &Connection, session: &str, live: &LiveState) -> Option<String> {
+    let side_chat = db
+        .query_row(
+            "SELECT side_chat_of IS NOT NULL FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()
+        .inspect_err(|e| eprintln!("chasmd: cannot read session {session}: {e}"))
+        .unwrap_or_default()
+        .unwrap_or(false);
+    if side_chat {
+        return Some(SIDE_CHAT_TITLE.to_owned());
+    }
     titles(db, session)
         .inspect_err(|e| eprintln!("chasmd: cannot read session {session}'s titles: {e}"))
         .unwrap_or_default()
@@ -940,10 +956,18 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
             });
         }
         Action::StartSideChat { session, question } => {
+            // Before anything is read, forked or allocated.
+            if question.trim().is_empty() {
+                prepared.kind = Prep::StartSideChat(Box::new(Err(Rejection::CannotFork {
+                    reason: "the question is empty".into(),
+                })));
+                return Ok(prepared);
+            }
+            prepared.owner = crate::layout::owner_of(shared, *session)?;
+            let placeable = prepared.owner.is_some();
             prepared.kind = Prep::StartSideChat(Box::new(
-                match crate::side_chat::prepare(shared, *session) {
+                match crate::side_chat::prepare(shared, *session, question, placeable) {
                     Ok(mut start) => {
-                        prepared.owner = crate::layout::owner_of(shared, *session)?;
                         fits(shared, action_id, start.harness, &start.profile, question)
                             .and_then(|()| allocate(shared, &start.cwd, &start.profile))
                             .and_then(|allocated| {
@@ -1619,6 +1643,15 @@ fn decide(
         config: &config,
         resuming: prepared.resuming,
     };
+    // A side chat has no name of its own, and is settled or set aside only
+    // with its parent, or deleted: on its own it would drop out of sight.
+    if let Action::RenameSession { session, .. }
+    | Action::Settle { session }
+    | Action::Snooze { session, .. } = action
+        && crate::side_chat::is_side_chat(tx, *session)?
+    {
+        return Ok(rejected(Rejection::Unsupported {}));
+    }
     Ok(match action {
         // Never here: [`route`] sends these elsewhere, and [`execute`] only
         // takes what it calls transactional. Listed, not wild-carded, so a
@@ -2399,6 +2432,29 @@ mod tests {
         assert_eq!(busy.queued.len(), 3);
         assert_eq!(busy.resuming, [chasm_model::RunSeq(1)]);
         assert_eq!(busy.resume_blocked.as_deref(), Some("blocked"));
+    }
+
+    /// A side chat is called "Side chat", not "Untitled" or what it was
+    /// first asked.
+    #[test]
+    fn a_side_chat_shows_its_own_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let id = SessionId(ulid::Ulid::generate());
+        insert_session(&db, id, "default", "/", Harness::Claude, false, 1).unwrap();
+        let session = id.to_string();
+        let live = LiveState::default();
+        assert_eq!(shown_title(&db, &session, &live), None);
+        db.execute(
+            "UPDATE sessions SET side_chat_of = 'p', generated_title = 'why?' \
+             WHERE session_id = ?1",
+            [&session],
+        )
+        .unwrap();
+        assert_eq!(
+            shown_title(&db, &session, &live).as_deref(),
+            Some("Side chat")
+        );
     }
 
     /// A fork takes the choices of whichever session of its harness last

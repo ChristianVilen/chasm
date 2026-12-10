@@ -1321,7 +1321,7 @@ fn prepare(
     let mut catch_up = None;
     if let Some(owed) = owed {
         let carried: u64 = attachments.iter().map(|a| a.bytes()).sum();
-        let budget = (MAX_WRITE / 2).saturating_sub(carried as usize * 2 + prompt.text.len());
+        let budget = carry_budget(carried as usize, prompt.text.len());
         if let Some(text) = crate::carry::render(shared, session, owed, budget)? {
             content.insert(0, PromptContent::Text(text));
             catch_up = Some(owed.action);
@@ -1357,6 +1357,12 @@ fn prepare(
         owed: owed.map(|o| o.action),
         notes,
     }))
+}
+
+/// The bytes of owed conversation a prompt of `text_len` bytes with
+/// `attachment_bytes` of attachments can carry ahead of it in one write.
+pub(crate) fn carry_budget(attachment_bytes: usize, text_len: usize) -> usize {
+    (MAX_WRITE / 2).saturating_sub(attachment_bytes * 2 + text_len)
 }
 
 fn next_prompt(db: &Connection, session: &str, steer_only: bool) -> Result<Option<Queued>, String> {

@@ -906,9 +906,60 @@ fn a_deleted_side_chat_is_gone_with_its_own_transcript_only() {
     assert_eq!(search_after(&mut app, "zebra", "marmot"), []);
 }
 
+/// A start that can't go ahead is turned away before it allocates
+/// anything: a blank question, and a parent in no worktree to place a
+/// pane in.
+#[test]
+fn a_blank_question_or_a_loose_parent_starts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = Live::new(&[&parent_script(&dir.path().join("never"))]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let placed = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let loose_dir = tempfile::tempdir().unwrap();
+    let loose = new_session(&live, &mut app, Harness::Claude, loose_dir.path());
+    let sessions = || -> i64 {
+        live.env
+            .db()
+            .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
+            .unwrap()
+    };
+    let dirs = || {
+        fs::read_dir(live.env.paths.data_dir.join("sessions"))
+            .unwrap()
+            .count()
+    };
+    let before = (sessions(), dirs());
+    for question in ["", "  \n\t "] {
+        let result = app.act(Action::StartSideChat {
+            session: placed,
+            question: question.into(),
+        });
+        assert!(
+            matches!(
+                result,
+                ActResult::Rejected {
+                    reason: Rejection::CannotFork { .. }
+                }
+            ),
+            "{result:?}"
+        );
+    }
+    assert_eq!(
+        app.act(Action::StartSideChat {
+            session: loose,
+            question: "why?".into(),
+        }),
+        ActResult::Rejected {
+            reason: Rejection::NotPlaceable {}
+        }
+    );
+    assert_eq!((sessions(), dirs()), before);
+}
+
 /// Settling a parent settles its side chats with it, a busy one stopped,
 /// their panes gone; undoing that settle, or restoring the parent, brings
-/// back the same ones, not one settled on its own.
+/// them back. None takes a settle, snooze or rename of its own.
 #[test]
 fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -934,11 +985,27 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
     wait_until("the busy side chat's turn to run", || {
         running(&live, &busy_id)
     });
-    let (own, _) = start(&live, &mut app, parent, "so?");
-    wait_turn(&live, &own.to_string(), 1);
-    done(app.act(Action::Settle { session: own }));
+    // Settled, set aside or renamed only with its parent, never on its own.
+    for action in [
+        Action::Settle { session: idle },
+        Action::Snooze {
+            session: idle,
+            until: chasm_protocol::SnoozeUntil::UntilNeeded {},
+        },
+        Action::RenameSession {
+            session: idle,
+            title: "named".into(),
+        },
+    ] {
+        assert_eq!(
+            app.act(action),
+            ActResult::Rejected {
+                reason: Rejection::Unsupported {}
+            }
+        );
+    }
     app.wait("the side chats' rows", |app| {
-        [parent, idle, busy, own]
+        [parent, idle, busy]
             .iter()
             .all(|s| app.summary(index, *s).is_some())
     });
@@ -952,9 +1019,9 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
     let settle = chasm_client::new_action_id();
     done(app.act_as(settle, Action::Settle { session: parent }));
     app.wait("the parent and its side chats settled", |app| {
-        [parent, idle, busy, own].iter().all(|s| settled(app, *s))
+        [parent, idle, busy].iter().all(|s| settled(app, *s))
     });
-    for s in [parent, idle, busy, own] {
+    for s in [parent, idle, busy] {
         assert!(layout_of(&app, ws, s).is_none(), "{s}");
     }
     wait_until("the busy side chat to stop", || {
@@ -981,7 +1048,6 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
     app.wait("the set settled with it back", |app| {
         [parent, idle, busy].iter().all(|s| !settled(app, *s))
     });
-    assert!(settled(&app, own));
 
     // Restoring the parent does the same.
     done(app.act(Action::Settle { session: parent }));
@@ -992,5 +1058,4 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
     app.wait("restored with it", |app| {
         [parent, idle, busy].iter().all(|s| !settled(app, *s))
     });
-    assert!(settled(&app, own));
 }
