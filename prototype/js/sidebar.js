@@ -22,7 +22,7 @@ function waitOf(s) {
   if (m.ask || m.form) return 'ask';
   if (s.state !== 'idle') return s.state;
   // no agent process: an unexpected exit needs you only when it lost something (a turn, a command it left running, a
-  // queued prompt); otherwise it reads as idle, in a fainter ring, with the reason on hover
+  // queued prompt); otherwise it reads as not running, in a dashed ring, with the reason on hover
   if (s.off && s.off.why === 'crash' && s.off.lost) return 'failed';
   if (s.off && !s.done && (!s.end || s.end === 'stopped')) return 'off';
   return s.end || (s.bg ? 'bg' : s.done ? 'done' : 'idle');
@@ -33,7 +33,7 @@ const sg = (k, tip, d) => `<svg class="sg g-${k}" viewBox="0 0 16 16" width="14"
 const SOFT = 'fill="currentColor" fill-opacity=".16"';
 const GLYPH = {
   idle: () => sg('idle', 'Idle', RING),
-  off: () => sg('off', 'Idle · process stopped', RING),
+  off: s => sg(s && s.off && s.off.why === 'crash' ? 'off bad' : 'off', s && s.off && s.off.why === 'crash' ? 'Exited · ' + (s.off.sig || 'crashed') : 'Not running', '<circle cx="8" cy="8" r="6" stroke-dasharray="2.1 2.6"/>'),
   running: () => sg('run', 'Working', '<circle cx="8" cy="8" r="6" stroke-opacity=".38"/><path d="M8 2a6 6 0 1 1-6 6"/>'),
   setup: () => sg('run', 'Setting up the worktree', '<circle cx="8" cy="8" r="6" stroke-opacity=".38"/><path d="M8 2a6 6 0 1 1-6 6"/>'),
   done: () => sg('done', 'Done', RING + '<path d="M5.5 8.2 7.2 9.9 10.6 6.3"/>'),

@@ -99,6 +99,7 @@ icons! {
     StatusIdle => "status-idle.svg",
     StatusLimited => "status-limited.svg",
     StatusRunning => "status-running.svg",
+    StatusStopped => "status-stopped.svg",
     Steer => "steer.svg",
     StepPending => "step-pending.svg",
     StepRunning => "step-running.svg",

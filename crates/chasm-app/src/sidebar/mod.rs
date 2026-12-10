@@ -1138,8 +1138,17 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
         SessionStatus::Failed { .. } => (Icon::StatusFailed, style::fail()),
         // A prompt sent to it starts its process again.
         SessionStatus::Ended { starting: true, .. } => (Icon::StatusRunning, style::run()),
-        // A faint ring has no process; a muted one has.
-        SessionStatus::Ended { .. } | SessionStatus::New {} => (Icon::StatusIdle, style::faint()),
+        // A dashed ring has no process, and is red when it died badly; a
+        // solid one has.
+        SessionStatus::Ended {
+            ref outcome,
+            stopped,
+            ..
+        } => match abnormal_exit(outcome, stopped) {
+            Some(_) => (Icon::StatusStopped, style::fail()),
+            None => (Icon::StatusStopped, style::faint()),
+        },
+        SessionStatus::New {} => (Icon::StatusIdle, style::faint()),
         SessionStatus::Idle {} if row.background.is_some() => {
             (Icon::StatusBackground, style::muted())
         }
@@ -1166,6 +1175,29 @@ fn period(secs: u64) -> String {
         (1, "hour") => "an hour".to_owned(),
         (1, unit) => format!("a {unit}"),
         (n, unit) => format!("{n} {unit}s"),
+    }
+}
+
+/// How an agent's process died when that wasn't calm, as a few words: a
+/// non-zero status, a signal or a crashed shim. A process the user stopped,
+/// that Chasm stopped, or that a restart took, died calmly.
+fn abnormal_exit(outcome: &RunOutcome, stopped: bool) -> Option<String> {
+    if stopped {
+        return None;
+    }
+    match outcome {
+        RunOutcome::Exited {
+            signal: Some(signal),
+            ..
+        } => Some(format!("signal {signal}")),
+        RunOutcome::Exited {
+            status: Some(status),
+            ..
+        } if *status != 0 => Some(format!("code {status}")),
+        RunOutcome::Interrupted {
+            reason: InterruptReason::ShimCrash,
+        } => Some("crashed".to_owned()),
+        _ => None,
     }
 }
 
@@ -1329,7 +1361,12 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
         SessionStatus::Working {} => ("Working".into(), style::run()),
         SessionStatus::Blocked {} => ("Waiting".into(), style::soft()),
         SessionStatus::Ended { starting: true, .. } => ("Starting the agent…".into(), style::run()),
-        SessionStatus::Ended { .. } => ("Idle · process stopped".into(), style::soft()),
+        SessionStatus::Ended {
+            outcome, stopped, ..
+        } => match abnormal_exit(outcome, *stopped) {
+            Some(how) => (format!("Exited · {how}"), style::fail()),
+            None => ("Not running".into(), style::faint()),
+        },
         SessionStatus::Failed { .. } => ("Couldn't start the agent".into(), style::fail()),
     };
     if row.settled() {
@@ -1461,6 +1498,7 @@ mod tests {
     use super::menu::tests::row;
     use super::{IdleStop, agent_glyph, process_tip, status_label};
     use crate::icons::Icon;
+    use crate::style;
 
     fn ended(outcome: RunOutcome) -> SessionStatus {
         SessionStatus::Ended {
@@ -1474,14 +1512,18 @@ mod tests {
     }
 
     #[test]
-    fn a_faint_ring_has_no_process_and_says_why() {
+    fn a_dashed_ring_has_no_process_and_says_why() {
         let hour = IdleStop(Some(3600));
         let label = |r: &super::AgentRow| status_label(Some(r), true).2;
         let tip = |r: &super::AgentRow| process_tip(r, 0, hour, None).unwrap();
 
         let off = row(ended(RunOutcome::IdleStopped {}));
-        assert_eq!(agent_glyph(Some(&off)).0, Icon::StatusIdle);
-        assert_eq!(label(&off), "Idle · process stopped");
+        assert_eq!(
+            agent_glyph(Some(&off)),
+            (Icon::StatusStopped, style::faint())
+        );
+        let (_, _, text, color) = status_label(Some(&off), true);
+        assert_eq!((text.as_str(), color), ("Not running", style::faint()));
         assert!(tip(&off).starts_with("Chasm stopped the agent after an hour idle ("));
         assert!(tip(&off).ends_with("with the whole conversation and your permissions."));
 
@@ -1552,6 +1594,75 @@ mod tests {
         assert_eq!(agent_glyph(Some(&starting)).0, Icon::StatusRunning);
         assert_eq!(label(&starting), "Starting the agent…");
         assert_eq!(process_tip(&starting, 0, hour, None), None);
+    }
+
+    #[test]
+    fn a_process_that_died_badly_says_how_in_the_failure_tone() {
+        let exited = |status, signal| {
+            row(ended(RunOutcome::Exited {
+                status: Some(status).filter(|s| *s != -1),
+                signal,
+            }))
+        };
+        let shown = |r: &super::AgentRow| {
+            let (glyph, tone, label, color) = status_label(Some(r), true);
+            assert_eq!((glyph, tone), agent_glyph(Some(r)));
+            (glyph, label, color)
+        };
+        let fail = style::fail();
+
+        assert_eq!(
+            shown(&exited(1, None)),
+            (Icon::StatusStopped, "Exited · code 1".into(), fail)
+        );
+        assert_eq!(agent_glyph(Some(&exited(1, None))).1, fail);
+        assert_eq!(shown(&exited(-1, Some(9))).1, "Exited · signal 9");
+        let crashed = row(ended(RunOutcome::Interrupted {
+            reason: InterruptReason::ShimCrash,
+        }));
+        assert_eq!(shown(&crashed).1, "Exited · crashed");
+
+        // A clean exit, a machine restart, Chasm's own stops and the user's
+        // stop are calm, however the process ended.
+        for calm in [
+            exited(0, None),
+            exited(-1, None),
+            row(ended(RunOutcome::Interrupted {
+                reason: InterruptReason::HostRestart,
+            })),
+            row(ended(RunOutcome::Restarted {})),
+        ] {
+            let (glyph, label, color) = shown(&calm);
+            assert_eq!(
+                (glyph, label.as_str(), color),
+                (Icon::StatusStopped, "Not running", style::faint())
+            );
+        }
+        let user_stopped = row(SessionStatus::Ended {
+            outcome: RunOutcome::Exited {
+                status: None,
+                signal: Some(15),
+            },
+            at_ms: 0,
+            stopped: true,
+            rebooted: false,
+            starting: false,
+            lost: false,
+        });
+        assert_eq!(shown(&user_stopped).1, "Not running");
+
+        // Never ran: idle, not stopped.
+        let new = row(SessionStatus::New {});
+        assert_eq!(agent_glyph(Some(&new)).0, Icon::StatusIdle);
+        assert_eq!(status_label(Some(&new), true).2, "Idle");
+
+        // The tip says what happens next.
+        let hour = IdleStop(Some(3600));
+        let tip = process_tip(&exited(1, None), 0, hour, None).unwrap();
+        assert!(tip.contains("exited unexpectedly") && tip.contains("(exit status 1)"));
+        assert!(tip.ends_with(
+            "Sending a message starts it again with the whole conversation and your permissions."
+        ));
     }
 
     #[test]

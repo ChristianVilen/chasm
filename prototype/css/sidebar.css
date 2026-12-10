@@ -91,7 +91,7 @@
 /* status glyphs: what an agent is waiting for */
 .sg { flex: none; display: block; }
 .sg.g-appr { color: var(--wait); } .sg.g-ask { color: var(--ask); } .sg.g-limited { color: var(--wait); } .sg.g-failed { color: var(--fail); } .sg.g-bg { color: var(--muted); }
-.sg.g-idle { color: var(--muted); } .sg.g-off { color: var(--faint); } .sg.g-stopped { color: var(--faint); } .sg.g-draft { color: var(--faint); } .sg.g-done { color: var(--done); }
+.sg.g-idle { color: var(--muted); } .sg.g-off { color: var(--faint); } .sg.g-off.bad { color: var(--fail); } .sg.g-stopped { color: var(--faint); } .sg.g-draft { color: var(--faint); } .sg.g-done { color: var(--done); }
 .sg.g-run { color: var(--run); animation: spin .9s linear infinite; }
 .stlabel.k-limited { color: var(--wait); } .stlabel.k-failed { color: var(--fail); } .stlabel.k-ask { color: var(--ask); }
 
