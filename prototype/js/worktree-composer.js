@@ -170,13 +170,13 @@ function locChipHtml(s) {
 // C: the chip turns into the branch field itself, so a new worktree takes one line
 function locSmartHtml(s) {
   const l = locOf(s), p = locProj(s), pb = locProblem(s), b = locBranch(s), base = locBase(s);
-  return `<span class="lchip nw smart ${pb ? 'bad' : ''}">${mi(MI.plus, 13)}<span class="lt">${esc(p.name)}<i>›</i></span><input id="lbr" class="mono" autocomplete="off" spellcheck="false" value="${esc(locShown(s))}" placeholder="named on send" size="${Math.max(locShown(s) ? 16 : 12, Math.min(40, locShown(s).length + 2))}">${l.reuse ? '<span class="d">existing branch</span>' : `<button class="lbase" data-lc="base">from <span class="mono">${esc(base)}</span></button>`}<button class="ib" data-lc="toggle" title="Change where it runs (⌥L)">${mi(MI.down, 10)}</button></span>`;
+  return `<span class="lchip nw smart ${pb ? 'bad' : ''}">${mi(MI.plus, 13)}<span class="lt">${esc(p.name)}<i>›</i></span><input id="lbr" class="mono" autocomplete="off" spellcheck="false" value="${esc(locShown(s))}" placeholder="named on send" size="${Math.max(locShown(s) ? 16 : 12, Math.min(40, locShown(s).length + 2))}">${l.reuse ? '<span class="d">existing branch</span>' : `<button class="lbase" data-lc="base" title="Start from another branch (⌥B)">from <span class="mono">${esc(base)}</span></button>`}<button class="ib" data-lc="toggle" title="Change where it runs (⌥L)">${mi(MI.down, 10)}</button></span>`;
 }
 function locStripHtml(s) {
   const l = locOf(s), p = locProj(s); if (!locNew(s) || (LOCV.v === 'c' && l.mode === 'new')) return '';
   if (l.mode === 'pr') return l.pr ? `<div class="lst"><span class="lk">Pull request</span><span class="n">#${l.pr.n}</span><span class="t">${esc(l.pr.t)}</span><span class="d mono">${esc(l.pr.b)}</span>${l.pr.fork ? `<span class="d">fork · ${esc(l.pr.fork)}</span>` : ''}<span class="sp"></span><button class="link" data-lc="chpr">Change</button></div>` : `<div class="lst"><span class="lk">Pull request</span><button class="link" data-lc="chpr">Choose one…</button></div>`;
   const pb = locProblem(s), b = locBranch(s), base = locBase(s);
-  return `<div class="lst ${pb ? 'bad' : ''}"><span class="lk">Branch</span><span class="lbw">${mi(MI.branch, 12)}<input id="lbr" class="mono" autocomplete="off" spellcheck="false" value="${esc(locShown(s))}" placeholder="named on send" size="${Math.max(locShown(s) ? 18 : 12, locShown(s).length + 2)}">${!l.edited && l.auto ? `<span class="nmt">${mi(MI.spark, 11)}from your prompt</span>` : ''}</span>${l.reuse ? '<span class="d">existing branch, checked out as is</span>' : `<span class="lk">from</span><button class="lbase" data-lc="base"><span class="mono">${esc(base)}</span>${mi(MI.down, 10)}</button>${locRemote(p) ? '<span class="d">local branch, no remote to fetch</span>' : ''}`}<span class="sp"></span>${l.edited ? `<button class="link" data-lc="auto" title="Let the model name it when you send">Clear</button>` : ''}</div>`;
+  return `<div class="lst ${pb ? 'bad' : ''}"><span class="lk">Branch</span><span class="lbw">${mi(MI.branch, 12)}<input id="lbr" class="mono" autocomplete="off" spellcheck="false" value="${esc(locShown(s))}" placeholder="named on send" size="${Math.max(locShown(s) ? 18 : 12, locShown(s).length + 2)}">${!l.edited && l.auto ? `<span class="nmt">${mi(MI.spark, 11)}from your prompt</span>` : ''}</span>${l.reuse ? '<span class="d">existing branch, checked out as is</span>' : `<span class="lk">from</span><button class="lbase" data-lc="base" title="Start from another branch (⌥B)"><span class="mono">${esc(base)}</span>${mi(MI.down, 10)}</button>${locRemote(p) ? '<span class="d">local branch, no remote to fetch</span>' : ''}`}<span class="sp"></span>${l.edited ? `<button class="link" data-lc="auto" title="Let the model name it when you send">Clear</button>` : ''}</div>`;
 }
 function locHintHtml(s) {
   const l = locOf(s), w = wtOf(s), p = locProj(s);
@@ -255,6 +255,7 @@ document.addEventListener('keydown', e => {
   const s = current(), mod = e.metaKey || e.ctrlKey;
   if (!locUnsent(s)) return;
   const l = locOf(s), id = e.target.id;
+  if (e.altKey && e.code === 'KeyB' && l.mode === 'new' && !l.reuse) { e.preventDefault(); e.stopPropagation(); return l.baseOpen ? locClose() : (Object.assign(l, { baseOpen: true, open: false, view: 'base', q: '', i: 0 }), locRender()); }
   if (e.altKey && e.code === 'KeyL') { e.preventDefault(); e.stopPropagation(); return l.open ? locClose() : locOpen(); }
   if (id === 'lpq') {
     const sel = LROWS.filter(locSelectable);
