@@ -75,7 +75,6 @@ function locMode(s, mode) {
   if (mode === 'at') s.wt = locMain(p).id;
   if (mode === 'pr') { l.pr = null; l.open = true; l.view = 'pr'; }
   renderList(); locRender();
-  if (mode === 'new' && LOCV.v === 'c') return;
   if (!l.open) $('input').focus();
 }
 // ⌘N, the palette's New worktree and the prefix's `a n`: the composer's location flips, nothing opens over it
@@ -85,7 +84,6 @@ function newWorktreeDraft() {
   const l = locOf(s);
   if (l.mode === 'new' || l.mode === 'pr') return locMode(s, 'at'); // ⌘N again goes back
   locMode(s, 'new');
-  if (LOCV.v === 'c') locOpen('new');
 }
 function locOpen(view) { const s = current(), l = locOf(s); Object.assign(l, { open: true, view: view || 'main', q: '', i: 0, baseOpen: false }); locRender(); const q = $('lpq'); if (q) q.focus(); }
 function locClose(refocus = true) { const s = current(); if (!s || !s.loc || !(s.loc.open || s.loc.baseOpen)) return false; Object.assign(s.loc, { open: false, baseOpen: false, view: 'main', q: '' }); locRender(); if (refocus) $('input').focus(); return true; }
