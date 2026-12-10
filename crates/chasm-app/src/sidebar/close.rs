@@ -168,7 +168,6 @@ impl Closing {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::path::PathBuf;
 
     use chasm_model::{DividerId, RunSeq};
     use chasm_protocol::layout::{Axis, LayoutRev, Side, WorktreeLayout};
@@ -206,6 +205,7 @@ mod tests {
             id: ulid::<SessionId>(n),
             cwd: cwd.into(),
             project: project.map(|p| ProjectId(p.into())),
+            worktree: None,
             title: None,
             status,
             clock: None,
@@ -306,7 +306,7 @@ mod tests {
             terminal(12, "-zsh"),
             terminal(13, "vim"),
         ];
-        let model = SidebarModel::build(&rows, |c: &str| PathBuf::from(c));
+        let model = SidebarModel::build_placed(&rows);
         let agent = |n| Binding::Agent {
             session: ulid::<SessionId>(n),
         };

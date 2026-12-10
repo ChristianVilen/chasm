@@ -28,7 +28,6 @@ mod sidebar_view;
 mod split;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -240,8 +239,6 @@ pub struct Shell {
     showing: Option<Selection>,
     ops: LayoutOps,
     renaming: Option<Renaming>,
-    /// Session cwds resolved as chasmd resolves them.
-    canonical: HashMap<String, PathBuf>,
     /// The conversation of an agent outside every worktree.
     loose_chat: Option<Entity<ChatView>>,
     /// Each terminal's one view, of its current run.
@@ -587,7 +584,6 @@ impl Shell {
             showing: None,
             ops: LayoutOps::default(),
             renaming: None,
-            canonical: HashMap::new(),
             loose_chat: None,
             terminals: HashMap::new(),
             reopening: HashMap::new(),
@@ -690,25 +686,7 @@ impl Shell {
             return;
         };
         let snapshot = hub.snapshots(&self.index);
-        let mut cache = std::mem::take(&mut self.canonical);
-        let mut resolved = HashMap::new();
-        let model = SidebarModel::build(rows.values(), |cwd| {
-            if let Some(path) = resolved.get(cwd) {
-                return PathBuf::clone(path);
-            }
-            let path = match cache.remove(cwd) {
-                Some(path) => path,
-                None => match std::fs::canonicalize(cwd) {
-                    Ok(path) => path,
-                    // Unresolved paths are tried again next time.
-                    Err(_) => return cwd.into(),
-                },
-            };
-            resolved.insert(cwd.to_owned(), path.clone());
-            path
-        });
-        // Only the cwds still in the index stay cached.
-        self.canonical = resolved;
+        let model = SidebarModel::build(rows.values());
         // The model keeps only what the app shows or acts on: a change to
         // nothing else, as a terminal's last output time, draws nothing.
         let seen = (current, snapshot);

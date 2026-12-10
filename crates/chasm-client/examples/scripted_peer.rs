@@ -103,6 +103,7 @@ fn agent() -> Row {
         id: session(),
         cwd: "/w/feature".into(),
         project: Some(ProjectId("p".into())),
+        worktree: None,
         profile: String::new(),
         title: Some("agent".into()),
         status: SessionStatus::Working {},

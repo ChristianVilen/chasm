@@ -743,7 +743,6 @@ impl Render for SearchPalette {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     #[test]
     fn recent_sessions_group_by_day_week_and_month() {
@@ -790,7 +789,7 @@ mod tests {
             worktree("/code/acme", "main", true),
             worktree("/code/acme/.worktrees/login", "feat-login", false),
         ];
-        SidebarModel::build(&rows, |c: &str| PathBuf::from(c))
+        SidebarModel::build_placed(&rows)
     }
 
     fn wt(path: &str) -> WorktreeRef {

@@ -2,8 +2,11 @@
 //! GPUI: projects, their worktrees, and one row per live agent and per
 //! shell in each.
 
+#[cfg(test)]
+use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
 
 use chasm_model::{ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
@@ -301,14 +304,8 @@ pub fn agent_name(row: Option<&AgentRow>) -> String {
 }
 
 impl SidebarModel {
-    /// Builds the model from `Index` rows. `canonical` resolves a session's
-    /// cwd as chasmd does when it assigns projects (symlinks resolved), so
-    /// it can be matched against worktree paths, which git reports
-    /// resolved.
-    pub fn build<'a>(
-        rows: impl IntoIterator<Item = &'a Row>,
-        mut canonical: impl FnMut(&str) -> PathBuf,
-    ) -> Self {
+    /// Builds the model from `Index` rows.
+    pub fn build<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Self {
         let mut projects = BTreeMap::new();
         let mut worktrees: Vec<&WorktreeRow> = Vec::new();
         let mut sessions: Vec<&SessionSummary> = Vec::new();
@@ -386,17 +383,10 @@ impl SidebarModel {
                 continue;
             };
             row.project = Some(project.id.clone());
-            let cwd = canonical(&s.cwd);
-            // The innermost worktree holding the cwd, by whole components;
-            // a folder project's folder holds only itself.
-            let worktree = project
-                .worktrees
-                .iter_mut()
-                .filter(|w| match w.folder {
-                    true => cwd == Path::new(&w.path) || s.cwd == w.path,
-                    false => cwd.starts_with(&w.path) || Path::new(&s.cwd).starts_with(&w.path),
-                })
-                .max_by_key(|w| w.path.len());
+            // The worktree chasmd found the cwd in, if this project lists it.
+            let worktree = (s.worktree.as_ref())
+                .filter(|w| w.project == project.id)
+                .and_then(|w| project.worktrees.iter_mut().find(|t| t.path == w.path));
             row.worktree = worktree.as_ref().map(|w| WorktreeRef {
                 project: project.id.clone(),
                 path: w.path.clone(),
@@ -464,6 +454,45 @@ impl SidebarModel {
             scope: None,
             hidden: Hidden::default(),
         }
+    }
+
+    /// [`Self::build`], after placing each session of a project without a
+    /// worktree as chasmd does: in the deepest of the project's worktrees
+    /// holding its cwd, a folder project's only if it is the folder.
+    #[cfg(test)]
+    pub(crate) fn build_placed<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Self {
+        let mut rows: Vec<Row> = rows.into_iter().cloned().collect();
+        let folders: HashSet<ProjectId> = (rows.iter())
+            .filter_map(|r| match r {
+                Row::Project(p) if p.kind.is_folder() => Some(p.id.clone()),
+                _ => None,
+            })
+            .collect();
+        let worktrees: Vec<WorktreeRef> = (rows.iter())
+            .filter_map(|r| match r {
+                Row::Worktree(w) => Some(WorktreeRef {
+                    project: w.project.clone(),
+                    path: w.path.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        for row in &mut rows {
+            let Row::Session(s) = row else { continue };
+            let Some(project) = s.project.as_ref().filter(|_| s.worktree.is_none()) else {
+                continue;
+            };
+            let folder = folders.contains(project);
+            s.worktree = (worktrees.iter())
+                .filter(|w| w.project == *project)
+                .filter(|w| match folder {
+                    true => s.cwd == w.path,
+                    false => Path::new(&s.cwd).starts_with(&w.path),
+                })
+                .max_by_key(|w| w.path.len())
+                .cloned();
+        }
+        Self::build(&rows)
     }
 
     /// Whether there are profiles to tell apart: the app names none with
@@ -823,6 +852,7 @@ pub(crate) mod tests {
             id: id(n),
             cwd: cwd.into(),
             project: project.map(|p| ProjectId(p.into())),
+            worktree: None,
             title: None,
             status,
             clock: None,
@@ -905,7 +935,7 @@ pub(crate) mod tests {
             terminal(6, "p2", "/b", TerminalKind::Popup),
             terminal(7, "p1", "/a", TerminalKind::Popup),
         ];
-        let all = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        let all = SidebarModel::build_placed(&rows);
         assert!(all.multi());
         assert_eq!(all.counts("work"), (1, 2));
         assert_eq!(all.counts("home"), (0, 2));
@@ -990,7 +1020,7 @@ pub(crate) mod tests {
             terminal(5, "p1", "/a-wt/gone", TerminalKind::Shell),
             terminal(6, "nope", "/x", TerminalKind::Shell),
         ];
-        let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        let model = SidebarModel::build_placed(&rows);
         let alpha = &model.projects[0];
         assert_eq!(shells(&alpha.worktrees[0].shells), [tid(2)]);
         // An agent-free worktree lists its shells, oldest first.
@@ -1039,7 +1069,7 @@ pub(crate) mod tests {
             terminal(4, "p1", "/a", TerminalKind::Popup),
             ended,
         ];
-        let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        let model = SidebarModel::build_placed(&rows);
         let wt = |path: &str| WorktreeRef {
             project: ProjectId("p1".into()),
             path: path.into(),
@@ -1059,14 +1089,6 @@ pub(crate) mod tests {
         // An agent outside every worktree has none.
         assert_eq!(model.selected_worktree(Some(Agent(id(2)))), None);
         assert_eq!(model.selected_worktree(None), None);
-    }
-
-    /// `/tmp` resolves to `/private/tmp`, as on macOS.
-    fn canonical(cwd: &str) -> PathBuf {
-        match cwd.strip_prefix("/tmp/") {
-            Some(rest) => Path::new("/private/tmp").join(rest),
-            None => PathBuf::from(cwd),
-        }
     }
 
     fn titles(agents: &[AgentRow]) -> Vec<SessionId> {
@@ -1090,7 +1112,7 @@ pub(crate) mod tests {
                 crate::sidebar::model::ended_status(),
             ),
         ];
-        let model = SidebarModel::build(rows.iter(), |c| PathBuf::from(c));
+        let model = SidebarModel::build_placed(rows.iter());
         let target = |s| model.new_agent_target_in(s, |_| true).unwrap();
         assert_eq!(target(Some(Agent(id(1)))).cwd, "/a-wt/fix");
         assert_eq!(
@@ -1132,7 +1154,7 @@ pub(crate) mod tests {
             home,
             worktree("h", "/home/me", None, true),
         ];
-        let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        let model = SidebarModel::build_placed(&rows);
         // The first project that is listed, not the first project.
         let t = model.new_agent_target_in(None, |p| p.id.0 == "p2").unwrap();
         assert_eq!(t.cwd, "/b");
@@ -1144,7 +1166,7 @@ pub(crate) mod tests {
             project("p1", "alpha", "/a"),
             worktree("p1", "/a", Some("main"), true),
         ];
-        let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        let model = SidebarModel::build_placed(&rows);
         assert!(model.new_agent_target_in(None, |_| false).is_none());
     }
 
@@ -1158,13 +1180,23 @@ pub(crate) mod tests {
             worktree("p1", "/private/tmp/alpha-wt/auth", Some("Auth"), false),
             worktree("p1", "/private/tmp/alpha/nested", None, false),
             worktree("p2", "/src/zeta", Some("main"), true),
-            // Unresolved cwd, in a subdirectory of a worktree.
-            session(
+            // Where chasmd found an unresolved cwd: by the worktree it
+            // names, not by the cwd.
+            match session(
                 1,
                 "/tmp/alpha-wt/fix/src",
                 Some("p1"),
                 SessionStatus::Working {},
-            ),
+            ) {
+                Row::Session(s) => Row::Session(SessionSummary {
+                    worktree: Some(WorktreeRef {
+                        project: ProjectId("p1".into()),
+                        path: "/private/tmp/alpha-wt/fix".into(),
+                    }),
+                    ..s
+                }),
+                _ => unreachable!(),
+            },
             session(2, "/private/tmp/alpha", Some("p1"), SessionStatus::Idle {}),
             // The innermost worktree wins.
             session(
@@ -1205,7 +1237,7 @@ pub(crate) mod tests {
                 plugin_problem: None,
             }),
         ];
-        let model = SidebarModel::build(&rows, canonical);
+        let model = SidebarModel::build_placed(&rows);
         let names: Vec<_> = model.projects.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Alpha", "zeta"]);
         let alpha = &model.projects[0];
@@ -1229,9 +1261,39 @@ pub(crate) mod tests {
     #[test]
     fn a_session_of_an_unknown_project_is_other() {
         let rows = vec![session(1, "/x", Some("gone"), SessionStatus::Idle {})];
-        let model = SidebarModel::build(&rows, canonical);
+        let model = SidebarModel::build_placed(&rows);
         assert_eq!(titles(&model.other), [id(1)]);
         assert_eq!(model.other[0].title, UNTITLED);
+    }
+
+    #[test]
+    fn an_agent_goes_in_the_worktree_chasmd_names_if_it_is_listed() {
+        let placed =
+            |n, path: Option<&str>| match session(n, "/a/x", Some("p1"), SessionStatus::Idle {}) {
+                Row::Session(s) => Row::Session(SessionSummary {
+                    worktree: path.map(|path| WorktreeRef {
+                        project: ProjectId("p1".into()),
+                        path: path.into(),
+                    }),
+                    ..s
+                }),
+                _ => unreachable!(),
+            };
+        let rows = [
+            project("p1", "alpha", "/a"),
+            worktree("p1", "/a", Some("main"), true),
+            worktree("p1", "/a-wt/fix", Some("fix"), false),
+            // Named by chasmd, whatever its cwd.
+            placed(1, Some("/a-wt/fix")),
+            // In no worktree, or one the project doesn't list: loose.
+            placed(2, None),
+            placed(3, Some("/a-wt/gone")),
+        ];
+        let model = SidebarModel::build(&rows);
+        let alpha = &model.projects[0];
+        assert_eq!(titles(&alpha.worktrees[0].agents), []);
+        assert_eq!(titles(&alpha.worktrees[1].agents), [id(1)]);
+        assert_eq!(titles(&alpha.loose), [id(2), id(3)]);
     }
 
     /// Whether `name` shows any run of `id`'s characters long enough to
@@ -1254,7 +1316,7 @@ pub(crate) mod tests {
                     s.harness = harness;
                     s.title = title.map(Into::into);
                 }
-                let model = SidebarModel::build([&row], canonical);
+                let model = SidebarModel::build_placed([&row]);
                 let agent = model.agent(id(n)).unwrap();
                 assert_eq!(agent.title, UNTITLED);
                 assert!(!agent.titled);

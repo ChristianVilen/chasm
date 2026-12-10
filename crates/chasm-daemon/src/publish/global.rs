@@ -344,6 +344,7 @@ impl Index {
             Row::Session(mut s) => {
                 if s.project.as_ref().is_some_and(|p| !self.project_shown(p)) {
                     s.project = None;
+                    s.worktree = None;
                 }
                 Ok(Row::Session(s))
             }
@@ -1431,15 +1432,18 @@ impl Actor {
         }
     }
 
-    /// The project whose worktree holds `cwd`: the longest worktree path
-    /// it is in, a folder project's only if `cwd` is its folder. Of each
-    /// profile's Home, that of `profile`.
-    fn project_of(&self, cwd: &Path, profile: &str) -> Option<ProjectId> {
+    /// The worktree that holds `cwd`: the longest worktree path it is in,
+    /// a folder project's only if `cwd` is its folder. Of each profile's
+    /// Home, that of `profile`.
+    fn worktree_of(&self, cwd: &Path, profile: &str) -> Option<WorktreeRef> {
         let worktrees = (self.index.worktrees.values())
             .filter_map(|w| Some((w, self.index.projects.get(&w.project)?)))
             .filter(|(_, p)| p.kind != ProjectKind::Home || p.profile.as_deref() == Some(profile))
-            .map(|(w, p)| (p.kind, Path::new(&w.path), &w.project));
-        crate::folder::owner(worktrees, cwd).cloned()
+            .map(|(w, p)| (p.kind, Path::new(&w.path), w));
+        crate::folder::owner(worktrees, cwd).map(|w| WorktreeRef {
+            project: w.project.clone(),
+            path: w.path.clone(),
+        })
     }
 
     /// Has the sessions whose catching up failed, and whose wait is over,
@@ -1519,7 +1523,7 @@ impl Actor {
     fn summarize(&mut self, id: SessionId) -> Option<Op> {
         let now = now_ms();
         let entry = &self.sessions[&id];
-        let project = self.project_of(&entry.real_cwd, &entry.profile);
+        let worktree = self.worktree_of(&entry.real_cwd, &entry.profile);
         let entry = self.sessions.get_mut(&id).expect("tracked");
         self.attention.reconcile(
             id,
@@ -1581,7 +1585,8 @@ impl Actor {
             run_approvals: entry.run_approvals,
             cwd: entry.cwd.clone(),
             parent: entry.parent,
-            project,
+            project: worktree.as_ref().map(|w| w.project.clone()),
+            worktree,
             profile: entry.profile.clone(),
             title: entry.facts.display_title(),
             status: entry.facts.status.clone(),

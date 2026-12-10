@@ -405,6 +405,7 @@ mod tests {
             run_approvals: None,
             cwd: cwd.into(),
             project: Some(ProjectId(project.into())),
+            worktree: None,
             profile: String::new(),
             title: Some(format!("title of {id}")),
             status: SessionStatus::Idle {},

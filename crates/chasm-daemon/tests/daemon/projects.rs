@@ -264,6 +264,7 @@ fn a_folder_project_owns_only_its_folder_and_sessions_never_make_one() {
     for id in [&in_downloads, &in_plain] {
         let s = session(&app, index, id).unwrap();
         assert_eq!(s.project, None, "{}", s.cwd);
+        assert_eq!(s.worktree, None, "{}", s.cwd);
     }
     let projects: Vec<ProjectRow> = (rows(&app, index).into_iter())
         .filter_map(|r| match r {

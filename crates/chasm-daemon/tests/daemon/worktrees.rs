@@ -310,6 +310,13 @@ fn a_new_worktree_runs_its_hooks_and_is_indexed_with_its_session() {
     assert!(indexed(&app, index, &path), "the worktree is indexed");
     let summary = app.summary(index, session).expect("the session is indexed");
     assert_eq!(summary.project, Some(fx.project.clone()));
+    assert_eq!(
+        summary.worktree,
+        Some(WorktreeRef {
+            project: fx.project.clone(),
+            path: path.clone(),
+        })
+    );
     assert_eq!(op_row(&app, index, id), None, "a finished operation goes");
     // Its first prompt makes its harness the project's last, as a send's
     // would.

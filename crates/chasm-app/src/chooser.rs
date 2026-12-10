@@ -30,8 +30,8 @@ use chasm_protocol::{
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, MouseDownEvent, Rgba, ScrollHandle, SharedString, Subscription, Window, actions,
-    div, font, prelude::*, px,
+    MouseButton, MouseDownEvent, Rgba, ScrollHandle, SharedString, Subscription, Task, Window,
+    actions, div, font, prelude::*, px,
 };
 
 use crate::icons::{Icon, icon};
@@ -847,6 +847,8 @@ pub struct Chooser {
     selected: usize,
     scroll: ScrollHandle,
     focus: FocusHandle,
+    /// Reading the directory a ⇥ completes in; replaced by the next ⇥.
+    completing: Option<Task<()>>,
     _edits: Subscription,
 }
 
@@ -891,6 +893,7 @@ impl Chooser {
             selected,
             scroll,
             focus: cx.focus_handle(),
+            completing: None,
             _edits: edits,
         }
     }
@@ -1005,19 +1008,34 @@ impl Chooser {
         cx.notify();
     }
 
-    /// Completes a typed path, as a shell's ⇥ does.
+    /// Completes a typed path, as a shell's ⇥ does. The directory is read
+    /// off the UI thread; typed on meanwhile, or once a project is being
+    /// made, the query keeps what it has.
     fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.is_none() {
+        if self.picker.is_none() || self.making() {
             return;
         }
-        let Some(done) = complete_path(self.query.read(cx).text()) else {
-            return;
-        };
-        self.query.update(cx, |editor, cx| {
-            editor.replace_all(&done, cx);
-            editor.select_range(done.len()..done.len(), cx);
+        let query = self.query.read(cx).text().to_owned();
+        let read = cx.background_spawn({
+            let query = query.clone();
+            async move { complete_path(&query) }
         });
-        window.focus(&self.query.read(cx).focus_handle(cx), cx);
+        self.completing = Some(cx.spawn_in(window, async move |this, cx| {
+            let Some(done) = read.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                if this.picker.is_none() || this.making() || this.query.read(cx).text() != query {
+                    return;
+                }
+                this.query.update(cx, |editor, cx| {
+                    editor.replace_all(&done, cx);
+                    editor.select_range(done.len()..done.len(), cx);
+                });
+                window.focus(&this.query.read(cx).focus_handle(cx), cx);
+            })
+            .ok();
+        }));
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -1615,7 +1633,6 @@ impl Render for Chooser {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use chasm_model::PaneId;
     use chasm_protocol::layout::{Binding, LayoutRev, Node, Window as LayoutWindow, WorktreeLayout};
@@ -1678,7 +1695,7 @@ mod tests {
     }
 
     fn model() -> SidebarModel {
-        SidebarModel::build(&base_rows(), |c: &str| PathBuf::from(c))
+        SidebarModel::build_placed(&base_rows())
     }
 
     fn window(n: u16, name: &str) -> LayoutWindow {
@@ -1869,6 +1886,7 @@ mod tests {
             id: ulid(900),
             cwd: "/a".into(),
             project: Some(ProjectId("p".into())),
+            worktree: None,
             title: None,
             status: chasm_protocol::SessionStatus::Idle {},
             clock: None,
@@ -1884,7 +1902,7 @@ mod tests {
             created_ms: DAY,
             last_activity_ms: DAY,
         }));
-        let busy = SidebarModel::build(&rows, |c: &str| PathBuf::from(c));
+        let busy = SidebarModel::build_placed(&rows);
         let live = project_rows(&busy, Some(&repos), &[], None, "", 10 * DAY);
         assert_eq!(live[0].title, "acme");
         assert_eq!(live[0].tag.as_deref(), Some("1 live"));
@@ -2129,7 +2147,7 @@ mod tests {
         opens: Opens,
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<Chooser>, &mut gpui::VisualTestContext) {
-        let model = Rc::new(SidebarModel::build(&[], |c: &str| PathBuf::from(c)));
+        let model = Rc::new(SidebarModel::build_placed(&[]));
         let (chooser, cx) = cx.add_window_view(|window, cx| {
             let hub = SyncHub::global(cx);
             Chooser::projects(hub, model, None, opens, window, cx)

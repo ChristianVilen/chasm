@@ -52,8 +52,14 @@ pub struct SessionSummary {
     /// run inside it); it may be settled or gone since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionId>,
+    /// The project of [`Self::worktree`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectId>,
+    /// The worktree its cwd is in: the deepest listed one holding it,
+    /// symlinks resolved, a folder project's only if it is the folder
+    /// itself; of the Homes, only its profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<WorktreeRef>,
     /// The profile whose session it is, which its agent runs with; empty
     /// from a peer that doesn't say.
     #[serde(default, skip_serializing_if = "String::is_empty")]

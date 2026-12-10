@@ -1054,6 +1054,7 @@ pub(super) mod tests {
                     id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap(),
                     cwd: path.clone(),
                     project: Some(project.clone()),
+                    worktree: None,
                     title: Some(format!("agent {n}")),
                     status,
                     clock: None,
@@ -1083,7 +1084,7 @@ pub(super) mod tests {
     ) -> (Entity<Shell>, &mut VisualTestContext, usize) {
         let (shell, cx) = mount(cx);
         shell.update(cx, |shell, cx| {
-            let model = SidebarModel::build(rows.iter(), |cwd| std::path::PathBuf::from(cwd));
+            let model = SidebarModel::build_placed(rows.iter());
             shell.model = Rc::new(model);
             shell.loaded = true;
             shell.sidebar_rev += 1;
@@ -1202,7 +1203,7 @@ pub(super) mod tests {
             }));
         }
         shell.update(cx, |shell, cx| {
-            let model = SidebarModel::build(listed.iter(), |cwd| std::path::PathBuf::from(cwd));
+            let model = SidebarModel::build_placed(listed.iter());
             shell.model = Rc::new(model);
             shell.sidebar_rev += 1;
             cx.notify();

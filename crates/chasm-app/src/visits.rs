@@ -272,7 +272,6 @@ mod tests {
     }
 
     mod resume {
-        use std::path::PathBuf;
 
         use chasm_model::{PaneId, RunSeq, SessionId, TerminalId};
         use chasm_protocol::layout::{LayoutRev, Node, Window, WorktreeLayout};
@@ -341,6 +340,7 @@ mod tests {
                 id: sid(n),
                 cwd: cwd.into(),
                 project: Some(p()),
+                worktree: None,
                 title: Some(format!("agent {n}")),
                 status: SessionStatus::Idle {},
                 clock: None,
@@ -392,7 +392,7 @@ mod tests {
                 worktree("/b", false),
             ];
             rows.extend(more);
-            SidebarModel::build(&rows, |c: &str| PathBuf::from(c))
+            SidebarModel::build_placed(&rows)
         }
 
         /// /b with one tab showing terminal 1.

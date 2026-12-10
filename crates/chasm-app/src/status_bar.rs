@@ -584,8 +584,6 @@ fn window_row(w: &PlanWindow, now: chrono::DateTime<chrono::Local>, tick: impl F
 pub(crate) mod tests {
     use std::cell::Cell;
 
-    use std::path::PathBuf;
-
     use chasm_client::{Event, Incompatible};
     use chasm_model::{PlanSpan, PlanUsage};
     use chasm_protocol::{PrState, ProjectId, Refusal, Row, SessionStatus};
@@ -717,7 +715,7 @@ pub(crate) mod tests {
                 crate::sidebar::model::ended_status(),
             ),
         ];
-        let model = SidebarModel::build(&rows, |c| PathBuf::from(c));
+        let model = SidebarModel::build_placed(&rows);
         let sync = SyncState::default();
         let state = |path: Option<&'static str>| {
             let worktree = path.map(|path| WorktreeRef {

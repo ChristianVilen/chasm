@@ -722,7 +722,6 @@ fn shown_quiet<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use chasm_model::{PaneId, RunSeq};
     use chasm_protocol::layout::{Axis, LayoutRev, Node, Ratio};
@@ -801,6 +800,7 @@ mod tests {
             id: sid(n),
             cwd: cwd.into(),
             project: Some(ProjectId("p".into())),
+            worktree: None,
             title: Some(format!("agent {n}")),
             status,
             clock: None,
@@ -914,7 +914,7 @@ mod tests {
     }
 
     fn model(rows: &[Row]) -> SidebarModel {
-        SidebarModel::build(rows, |c: &str| PathBuf::from(c))
+        SidebarModel::build_placed(rows)
     }
 
     /// A line as its kind and ID.

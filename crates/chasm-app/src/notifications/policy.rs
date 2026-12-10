@@ -186,6 +186,7 @@ mod tests {
             id: session,
             cwd: "/w".into(),
             project: Some(ProjectId("p".into())),
+            worktree: None,
             title: Some("fix the thing".into()),
             status: SessionStatus::Blocked {},
             clock: None,

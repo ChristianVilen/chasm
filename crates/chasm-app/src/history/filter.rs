@@ -235,7 +235,6 @@ pub fn arrange(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     use chasm_protocol::{
         HistoryResume, PrState, ProjectRow, PullRequest, Row as IndexRow, WorktreeRow,
@@ -289,7 +288,7 @@ mod tests {
             project("beacon", "/code/beacon"),
             worktree("beacon", "/code/beacon", Some("main"), true, false),
         ];
-        SidebarModel::build(&rows, |c: &str| PathBuf::from(c))
+        SidebarModel::build_placed(&rows)
     }
 
     fn filters(place: Place, kind: Kind) -> Filters {

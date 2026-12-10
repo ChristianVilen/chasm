@@ -440,6 +440,7 @@ mod tests {
                 run_approvals: None,
                 cwd: "/w".into(),
                 project: None,
+                worktree: None,
                 profile: String::new(),
                 title: None,
                 status,

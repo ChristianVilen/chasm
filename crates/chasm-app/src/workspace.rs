@@ -812,7 +812,7 @@ mod tests {
             project("zed", "zed", "/work/zed"),
             worktree("zed", "/work/zed", Some("main"), true),
         ];
-        let model = SidebarModel::build(&rows, |c| std::path::PathBuf::from(c));
+        let model = SidebarModel::build_placed(&rows);
         let at = |project: &str, path: &str| WorktreeRef {
             project: ProjectId(project.into()),
             path: path.into(),
@@ -846,11 +846,11 @@ mod tests {
             in_sidebar(&FocusModel::build(model, None, Presentation::default()), w)
         };
         // Nothing runs: the sidebar lists no project.
-        let model = SidebarModel::build(&rows, |c| std::path::PathBuf::from(c));
+        let model = SidebarModel::build_placed(&rows);
         assert!(!listed_in(&model, &at("p1", "/a")));
         // A shell in p1 lists p1 and not p2.
         rows.push(terminal(1, "p1", "/a", chasm_protocol::TerminalKind::Shell));
-        let model = SidebarModel::build(&rows, |c| std::path::PathBuf::from(c));
+        let model = SidebarModel::build_placed(&rows);
         assert!(listed_in(&model, &at("p1", "/a")));
         assert!(!listed_in(&model, &at("p2", "/b")));
     }
@@ -868,7 +868,7 @@ mod tests {
             worktree("p1", "/a", Some("main"), true),
             terminal(1, "p1", "/a", chasm_protocol::TerminalKind::Shell),
         ];
-        let all = SidebarModel::build(&rows, |c| std::path::PathBuf::from(c));
+        let all = SidebarModel::build_placed(&rows);
         let w = WorktreeRef {
             project: ProjectId("p1".into()),
             path: "/a".into(),
@@ -957,6 +957,7 @@ mod tests {
             id: session(n),
             cwd: "/a".into(),
             project: None,
+            worktree: None,
             title: Some(format!("agent {n}")),
             status,
             clock: None,
@@ -996,7 +997,7 @@ mod tests {
             summary(3, SessionStatus::Working {}, None),
             summary(4, idle.clone(), done()),
         ];
-        let model = SidebarModel::build(rows.iter(), |cwd| cwd.into());
+        let model = SidebarModel::build_placed(rows.iter());
         let mut a = layout(
             "/a",
             1,
@@ -1039,7 +1040,7 @@ mod tests {
                 since_ms: 0,
             });
         }
-        let model = SidebarModel::build([&row], |cwd| cwd.into());
+        let model = SidebarModel::build_placed([&row]);
         let a = layout("/a", 1, &[(1, &[(1, agent(1))])], 1);
         assert_eq!(tabs(&a, &model, |_| Mark::None)[0].attention, None);
     }

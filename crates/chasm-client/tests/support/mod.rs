@@ -516,6 +516,7 @@ impl Publisher {
             id,
             cwd: format!("/tmp/s{n}"),
             project: None,
+            worktree: None,
             profile: String::new(),
             title: Some(format!("session {n}")),
             status,
