@@ -47,6 +47,10 @@ actions!(
         Confirm,
         ToggleBranch,
         OpenTerminal,
+        StopOutside,
+        StopAndRemove,
+        Unlock,
+        CheckAgain,
         SelectPrev,
         SelectNext
     ]
@@ -61,6 +65,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", Confirm, Some(KEY_CONTEXT)),
         KeyBinding::new("b", ToggleBranch, Some(KEY_CONTEXT)),
         KeyBinding::new("t", OpenTerminal, Some(KEY_CONTEXT)),
+        KeyBinding::new("s", StopOutside, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-enter", StopAndRemove, Some(KEY_CONTEXT)),
+        KeyBinding::new("u", Unlock, Some(KEY_CONTEXT)),
+        KeyBinding::new("r", CheckAgain, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(RESTORE_CONTEXT)),
         KeyBinding::new("enter", Confirm, Some(RESTORE_CONTEXT)),
         KeyBinding::new("up", SelectPrev, Some(RESTORE_CONTEXT)),
@@ -115,11 +123,13 @@ pub struct RemoveWorktree {
     /// The titles of agents, which the inspection lists by ID.
     titles: HashMap<SessionId, String>,
     delete_branch: bool,
-    /// Remove it with processes Chasm didn't start still running there.
-    allow_processes: bool,
     /// `StopProcesses` actions not yet answered, with the processes each
     /// stops by pid and start time.
     stopping: Vec<(ActionId, Vec<ProcessStart>)>,
+    /// Processes stopped since the inspection shown, left off its list.
+    stopped: Vec<ProcessStart>,
+    /// Remove it once every stop is answered and none failed.
+    remove_after_stop: bool,
     /// Why processes weren't stopped.
     stop_errors: Vec<String>,
     /// The unlock sent, until it is answered.
@@ -198,8 +208,9 @@ impl RemoveWorktree {
             titles,
             // A merged branch has nothing left to keep.
             delete_branch: merge.is_some(),
-            allow_processes: false,
             stopping: Vec::new(),
+            stopped: Vec::new(),
+            remove_after_stop: false,
             stop_errors: Vec::new(),
             unlocking: None,
             unlock_error: None,
@@ -231,6 +242,7 @@ impl RemoveWorktree {
         if fetched.req != req {
             return;
         }
+        self.stopped.clear();
         self.stage = match &fetched.body {
             Ok(FetchBody::InspectWorktree { inspection }) => Stage::Review {
                 inspection: inspection.clone(),
@@ -260,7 +272,6 @@ impl RemoveWorktree {
             &self.running(inspection, self.delete_branch),
             inspection,
             self.delete_branch,
-            self.allow_processes,
         );
         if clear {
             self.confirm(cx);
@@ -274,10 +285,7 @@ impl RemoveWorktree {
         let Some(token) = inspection.token.clone() else {
             return;
         };
-        if (inspection.locked.is_some() && !inspection.unlocks())
-            || (!inspection.processes.is_empty() && !self.allow_processes)
-            || !self.stopping.is_empty()
-        {
+        if !removable(inspection) || !self.stopping.is_empty() {
             return;
         }
         if !self.hub.read(cx).state().can_act() {
@@ -304,8 +312,10 @@ impl RemoveWorktree {
             worktree: self.worktree.clone(),
             token,
             delete_branch: self.delete_branch,
+            // Those listed were shown to keep running; one that starts
+            // after is a change chasmd refuses the removal over.
             policy: chasm_protocol::RemovalPolicy::Manual {
-                allow_processes: self.allow_processes,
+                allow_processes: !inspection.processes.is_empty(),
             },
         };
         self.stage = Stage::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
@@ -344,7 +354,7 @@ impl RemoveWorktree {
                     || !inspection.processes.is_empty()
                     || chasm_protocol::notable_ignored(&inspection.ignored).is_some()
                     || inspection.token.is_none()
-                    || (inspection.locked.is_some() && !inspection.unlocks())
+                    || is_locked(inspection)
             }
             _ => false,
         }
@@ -372,18 +382,68 @@ impl RemoveWorktree {
             return;
         }
         self.stop_errors.clear();
-        let action = Action::StopProcesses {
-            worktree: self.worktree.clone(),
-            processes: processes.clone(),
-        };
-        let id = self.hub.update(cx, |hub, _| hub.act(action));
-        self.stopping.push((id, processes));
+        // One action each, so each leaves the list as soon as it is over.
+        for p in processes {
+            let action = Action::StopProcesses {
+                worktree: self.worktree.clone(),
+                processes: vec![p],
+            };
+            let id = self.hub.update(cx, |hub, _| hub.act(action));
+            self.stopping.push((id, vec![p]));
+        }
         cx.notify();
+    }
+
+    /// The listed processes Chasm didn't start that can be stopped from
+    /// here and aren't stopping or stopped already.
+    fn stoppable(&self) -> Vec<ProcessStart> {
+        let Stage::Review { inspection, .. } = &self.stage else {
+            return Vec::new();
+        };
+        inspection
+            .processes
+            .iter()
+            .filter(|p| !p.kept)
+            .map(start)
+            .filter(|p| !self.is_stopping(p) && !self.stopped.contains(p))
+            .collect()
+    }
+
+    fn stop_outside(&mut self, cx: &mut Context<Self>) {
+        let targets = self.stoppable();
+        self.stop(targets, cx);
+    }
+
+    /// Stops the processes Chasm didn't start, then removes the worktree as
+    /// shown, unless a stop fails.
+    fn stop_and_remove(&mut self, cx: &mut Context<Self>) {
+        let removable =
+            matches!(&self.stage, Stage::Review { inspection, .. } if removable(inspection));
+        let targets = self.stoppable();
+        if !removable || targets.is_empty() || !self.stopping.is_empty() {
+            return;
+        }
+        self.stop(targets, cx);
+        self.remove_after_stop = !self.stopping.is_empty();
+    }
+
+    /// Inspects it again where the sheet offers that: after a failure, or
+    /// when it can't be removed as it is but isn't locked.
+    fn check_again(&mut self, cx: &mut Context<Self>) {
+        match &self.stage {
+            Stage::Failed(..) | Stage::Unavailable(_) => self.forget_failed(cx),
+            Stage::Review { inspection, .. }
+                if !removable(inspection) && !is_locked(inspection) => {}
+            _ => return,
+        }
+        self.check(cx);
     }
 
     /// Unlocks the worktree, then checks it again.
     fn unlock(&mut self, cx: &mut Context<Self>) {
-        if self.unlocking.is_some() {
+        if self.unlocking.is_some()
+            || !matches!(&self.stage, Stage::Review { inspection, .. } if is_locked(inspection))
+        {
             return;
         }
         if !self.hub.read(cx).state().can_act() {
@@ -417,14 +477,23 @@ impl RemoveWorktree {
             return;
         }
         if let Some(at) = self.stopping.iter().position(|(id, _)| *id == acked.id) {
-            self.stopping.remove(at);
-            if let ActResult::Rejected { reason } = &acked.result {
-                self.stop_errors
-                    .push(format!("Not stopped: {}", describe(reason)));
+            let (_, processes) = self.stopping.remove(at);
+            match &acked.result {
+                ActResult::Rejected { reason } => {
+                    self.remove_after_stop = false;
+                    self.stop_errors
+                        .push(format!("Not stopped: {}", describe(reason)));
+                }
+                _ => self.stopped.extend(processes),
             }
             if self.stopping.is_empty() && matches!(self.stage, Stage::Review { .. }) {
-                self.allow_processes = false;
-                self.check(cx);
+                if std::mem::take(&mut self.remove_after_stop) {
+                    // chasmd still checks the worktree against what was
+                    // shown, past the processes just stopped.
+                    self.confirm(cx);
+                } else {
+                    self.check(cx);
+                }
             }
             cx.notify();
             return;
@@ -467,7 +536,7 @@ impl RemoveWorktree {
                         ..
                     },
             } => {
-                self.allow_processes = false;
+                self.stopped.clear();
                 self.stage = Stage::Review {
                     inspection: inspection.clone(),
                     changed: changes.clone(),
@@ -801,22 +870,19 @@ impl RemoveWorktree {
         .into_any_element()
     }
 
-    /// The processes Chasm didn't start that keep running there, with the
-    /// means to stop them or to remove the worktree regardless.
+    /// The processes Chasm didn't start, which a removal leaves running,
+    /// with the means to stop them.
     fn foreign_processes(
         &self,
         inspection: &WorktreeInspection,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
-        let start = |p: &WorktreeProcess| ProcessStart {
-            pid: p.pid,
-            start_us: p.start_us,
-        };
-        let rows = inspection
+        let rows: Vec<_> = inspection
             .processes
             .iter()
             .enumerate()
+            .filter(|(_, p)| !self.stopped.contains(&start(p)))
             .map(|(ix, p)| {
                 let rel = p
                     .cwd
@@ -840,53 +906,39 @@ impl RemoveWorktree {
                     .children(stop)
             })
             .collect();
-        let targets: Vec<ProcessStart> = inspection
-            .processes
-            .iter()
-            .filter(|p| !p.kept && !self.is_stopping(&start(p)))
-            .map(start)
-            .collect();
-        let all = match (self.stopping.is_empty(), targets.is_empty()) {
-            (false, _) => Some(small_action(("remove-stop-all", 0), "Stopping…").cursor_default()),
-            (true, false) => Some(
-                small_action(
-                    ("remove-stop-all", 0),
-                    if targets.len() == 1 {
-                        "Stop it"
-                    } else {
-                        "Stop these"
-                    },
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.stop(targets.clone(), cx))),
-            ),
-            (true, true) => None,
-        };
-        out.push(
-            block_with(
-                Icon::Warn,
-                "Not started by chasm: these keep running".into(),
-                style::ask(),
-                rows,
-                all.map(IntoElement::into_any_element),
-            )
-            .into_any_element(),
-        );
+        if !rows.is_empty() {
+            let targets = self.stoppable();
+            let all = match (self.stopping.is_empty(), targets.len()) {
+                (false, _) => Some(
+                    small_action(("remove-stop-all", 0), "Stopping…")
+                        .cursor_default()
+                        .into_any_element(),
+                ),
+                (true, 0) => None,
+                (true, n) => Some(
+                    small_action(
+                        ("remove-stop-all", 0),
+                        if n == 1 { "Stop it" } else { "Stop these" },
+                    )
+                    .flex()
+                    .items_center()
+                    .gap(style::r(6.))
+                    .child(kbd("s", Look::Plain))
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_outside(cx)))
+                    .into_any_element(),
+                ),
+            };
+            let heading = match rows.len() {
+                1 => "This keeps running in a deleted directory",
+                _ => "These keep running in a deleted directory",
+            };
+            out.push(
+                block_with(Icon::Warn, heading.into(), style::ask(), rows, all).into_any_element(),
+            );
+        }
         for e in &self.stop_errors {
             out.push(note(e, style::fail()).into_any_element());
         }
-        out.push(
-            checkbox(
-                "remove-allow",
-                "Remove it with these still running",
-                None,
-                self.allow_processes,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.allow_processes = !this.allow_processes;
-                cx.notify();
-            }))
-            .into_any_element(),
-        );
         out
     }
 }
@@ -895,24 +947,41 @@ impl RemoveWorktree {
 /// sheet again: the inspection after the merge (`after`, what it stops
 /// `running`) finds nothing only the worktree has, nothing that keeps it
 /// from going, and nothing running there that the one the user confirmed
-/// (`before`, `was_running`) didn't show.
+/// (`before`, `was_running`) didn't show. Processes Chasm didn't start
+/// that it showed may keep running, as they would on a plain removal.
 fn clear_after_merge(
     was_running: &[(String, String)],
     before: &WorktreeInspection,
     running: &[(String, String)],
     after: &WorktreeInspection,
     delete_branch: bool,
-    allow_processes: bool,
 ) -> bool {
     let shown = |p: &WorktreeProcess| {
         (before.processes.iter()).any(|b| b.pid == p.pid && b.start_us == p.start_us)
     };
-    after.token.is_some()
-        && !(after.locked.is_some() && !after.unlocks())
+    removable(after)
         && !after.impact(delete_branch).risky()
-        && (after.processes.is_empty() || allow_processes)
         && after.processes.iter().all(shown)
         && running.iter().all(|r| was_running.contains(r))
+}
+
+/// A process by what `StopProcesses` stops it by.
+fn start(p: &WorktreeProcess) -> ProcessStart {
+    ProcessStart {
+        pid: p.pid,
+        start_us: p.start_us,
+    }
+}
+
+/// Whether chasmd would remove it as inspected: unlocked, or with a lock
+/// the removal takes off, and with nothing a snapshot can't keep.
+fn removable(inspection: &WorktreeInspection) -> bool {
+    inspection.token.is_some() && !is_locked(inspection)
+}
+
+/// Whether a lock keeps it until it is unlocked.
+fn is_locked(inspection: &WorktreeInspection) -> bool {
+    inspection.locked.is_some() && !inspection.unlocks()
 }
 
 fn column() -> gpui::Div {
@@ -1065,10 +1134,8 @@ impl Render for RemoveWorktree {
         let review = match &self.stage {
             Stage::Review { inspection, .. } => Some((
                 inspection.impact(self.delete_branch).stops(),
-                !inspection.processes.is_empty(),
-                (inspection.locked.is_some() && !inspection.unlocks())
-                    || inspection.token.is_none(),
-                inspection.locked.is_some() && !inspection.unlocks(),
+                !removable(inspection),
+                is_locked(inspection),
             )),
             _ => None,
         };
@@ -1084,7 +1151,7 @@ impl Render for RemoveWorktree {
             .child(kbd("esc", Look::Quiet))
             .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
         );
-        if let Some((running, outside, unremovable, locked)) = review {
+        if let Some((running, unremovable, locked)) = review {
             if self.offers_terminal() {
                 buttons = buttons.child(
                     button("remove-terminal", "", Look::Plain)
@@ -1100,8 +1167,14 @@ impl Render for RemoveWorktree {
                 (None, 0) => "Remove".into(),
                 (None, n) => format!("Stop {n} and remove"),
             };
-            let blocked =
-                unremovable || (outside && !self.allow_processes) || !self.stopping.is_empty();
+            let blocked = unremovable || !self.stopping.is_empty();
+            if !blocked && !self.stoppable().is_empty() {
+                buttons = buttons.child(
+                    button("remove-stop-and-remove", "Stop and remove", Look::Plain)
+                        .child(kbd("⇧↵", Look::Plain))
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_and_remove(cx))),
+                );
+            }
             if locked {
                 let busy = self.unlocking.is_some();
                 buttons = buttons.child(
@@ -1111,13 +1184,15 @@ impl Render for RemoveWorktree {
                         Look::Plain,
                     )
                     .when(!busy, |b| {
-                        b.on_click(cx.listener(|this, _, _, cx| this.unlock(cx)))
+                        b.child(kbd("u", Look::Plain))
+                            .on_click(cx.listener(|this, _, _, cx| this.unlock(cx)))
                     }),
                 );
             } else if unremovable {
                 buttons = buttons.child(
                     button("remove-again", "Check again", Look::Plain)
-                        .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
+                        .child(kbd("r", Look::Plain))
+                        .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
                 );
             }
             buttons = buttons.child(
@@ -1129,12 +1204,11 @@ impl Render for RemoveWorktree {
                     }),
             );
         } else if retry {
-            buttons = buttons.child(button("remove-again", "Check again", Look::Plain).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.forget_failed(cx);
-                    this.check(cx);
-                }),
-            ));
+            buttons = buttons.child(
+                button("remove-again", "Check again", Look::Plain)
+                    .child(kbd("r", Look::Plain))
+                    .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
+            );
         }
         let branch = if self.delete_branch {
             "The branch is deleted too."
@@ -1183,6 +1257,10 @@ impl Render for RemoveWorktree {
         .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
         .on_action(cx.listener(|this, _: &ToggleBranch, _, cx| this.toggle_branch(cx)))
         .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| this.open_terminal(cx)))
+        .on_action(cx.listener(|this, _: &StopOutside, _, cx| this.stop_outside(cx)))
+        .on_action(cx.listener(|this, _: &StopAndRemove, _, cx| this.stop_and_remove(cx)))
+        .on_action(cx.listener(|this, _: &Unlock, _, cx| this.unlock(cx)))
+        .on_action(cx.listener(|this, _: &CheckAgain, _, cx| this.check_again(cx)))
     }
 }
 
@@ -1481,6 +1559,188 @@ fn removed_ago(ms: i64, now_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chasm_protocol::RemovalPolicy;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    /// The sheet reviewing an inspection of a worktree with two processes
+    /// Chasm didn't start, and chasmd ready for actions.
+    fn mount(cx: &mut TestAppContext) -> (Entity<RemoveWorktree>, &mut VisualTestContext) {
+        use chasm_client::{ConnState, Event};
+        use chasm_protocol::{DaemonPhase, ServerMsg, SubId, TopicSnapshot};
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let worktree = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w/a".into(),
+        };
+        let (sheet, cx) = cx.add_window_view(|window, cx| {
+            RemoveWorktree::new(worktree, "a".into(), HashMap::new(), None, window, cx)
+        });
+        let inspection: WorktreeInspection = serde_json::from_value(serde_json::json!({
+            "path": "/w/a",
+            "branch": "a",
+            "unpushed_count": 0,
+            "upstream": {"None": {}},
+            "token": "t1",
+            "processes": [
+                {"pid": 11, "start_us": 1, "name": "sleep", "cwd": "/w/a"},
+                {"pid": 12, "start_us": 2, "name": "vite", "cwd": "/w/a/web", "children": 3},
+            ],
+        }))
+        .unwrap();
+        sheet.update(cx, |sheet, cx| {
+            sheet.stage = Stage::Review {
+                inspection: Box::new(inspection),
+                changed: Vec::new(),
+                error: None,
+            };
+            cx.notify();
+        });
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let sub = SubId(1);
+        let events = vec![
+            Event::State(ConnState::Connecting),
+            Event::State(ConnState::Negotiating),
+            Event::Welcome {
+                instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                build_id: "b".into(),
+                build_seq: 1,
+                projection_epoch: 1,
+                phase: DaemonPhase::Ready {},
+            },
+            Event::State(ConnState::Synchronizing),
+            Event::Resubscribed { handle, sub },
+            Event::Topic {
+                handle,
+                msg: ServerMsg::Snapshot {
+                    sub,
+                    seq: 0,
+                    body: TopicSnapshot::Index { rows: Vec::new() },
+                },
+            },
+            Event::State(ConnState::Ready),
+        ];
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+        (sheet, cx)
+    }
+
+    fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
+        cx.update(|_, cx| SyncHub::global(cx).read(cx).acted().to_vec())
+    }
+
+    fn ack(id: ActionId, result: ActResult, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            SyncHub::global(cx).update(cx, |hub, cx| {
+                hub.apply_events(
+                    vec![chasm_client::Event::Ack {
+                        action_id: id,
+                        result,
+                    }],
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn done() -> ActResult {
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        }
+    }
+
+    /// The pids each `StopProcesses` sent stops.
+    fn stops(acted: &[(ActionId, Action)]) -> Vec<(ActionId, Vec<i32>)> {
+        acted
+            .iter()
+            .filter_map(|(id, a)| match a {
+                Action::StopProcesses { processes, .. } => {
+                    Some((*id, processes.iter().map(|p| p.pid).collect()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn removal(acted: &[(ActionId, Action)]) -> Option<(String, RemovalPolicy)> {
+        acted.iter().find_map(|(_, a)| match a {
+            Action::RemoveWorktree { token, policy, .. } => Some((token.clone(), *policy)),
+            _ => None,
+        })
+    }
+
+    #[gpui::test]
+    fn enter_removes_with_outside_processes_left_running(cx: &mut TestAppContext) {
+        let (_, cx) = mount(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            removal(&acted(cx)),
+            Some((
+                "t1".into(),
+                RemovalPolicy::Manual {
+                    allow_processes: true
+                }
+            ))
+        );
+    }
+
+    #[gpui::test]
+    fn s_stops_each_listed_process_and_drops_it_once_stopped(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount(cx);
+        cx.simulate_keystrokes("s");
+        let sent = stops(&acted(cx));
+        assert_eq!(
+            sent.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>(),
+            [vec![11], vec![12]]
+        );
+        // ↵ waits for the stops.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(removal(&acted(cx)), None);
+        ack(sent[0].0, done(), cx);
+        let stopped = sheet.read_with(cx, |s, _| {
+            s.stopped.iter().map(|p| p.pid).collect::<Vec<_>>()
+        });
+        assert_eq!(stopped, [11]);
+        assert!(sheet.read_with(cx, |s, _| matches!(s.stage, Stage::Review { .. })));
+        // The last one over, the worktree is inspected again.
+        ack(sent[1].0, done(), cx);
+        assert!(sheet.read_with(cx, |s, _| matches!(s.stage, Stage::Checking(_))));
+        assert_eq!(removal(&acted(cx)), None);
+    }
+
+    #[gpui::test]
+    fn shift_enter_stops_then_removes_as_shown(cx: &mut TestAppContext) {
+        let (_, cx) = mount(cx);
+        cx.simulate_keystrokes("shift-enter");
+        let sent = stops(&acted(cx));
+        assert_eq!(sent.len(), 2);
+        ack(sent[0].0, done(), cx);
+        assert_eq!(removal(&acted(cx)), None);
+        ack(sent[1].0, done(), cx);
+        assert_eq!(
+            removal(&acted(cx)).map(|(token, _)| token),
+            Some("t1".into())
+        );
+    }
+
+    #[gpui::test]
+    fn a_failed_stop_keeps_the_worktree(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount(cx);
+        cx.simulate_keystrokes("shift-enter");
+        let sent = stops(&acted(cx));
+        let refused = ActResult::Rejected {
+            reason: Rejection::Unsupported {},
+        };
+        ack(sent[0].0, refused, cx);
+        ack(sent[1].0, done(), cx);
+        assert_eq!(removal(&acted(cx)), None);
+        assert_eq!(sheet.read_with(cx, |s, _| s.stop_errors.len()), 1);
+    }
 
     #[test]
     fn the_ignored_clause_names_one_example() {
@@ -1520,7 +1780,7 @@ mod tests {
             was: &[(String, String)],
             now: &[(String, String)],
         ) -> bool {
-            clear_after_merge(was, before, now, after, true, false)
+            clear_after_merge(was, before, now, after, true)
         }
         assert!(clear(&clean, &clean, &[], &[]));
         // What the user was shown running may still run, not anything new.
@@ -1534,15 +1794,15 @@ mod tests {
         // Conflicts or dirty submodules: no token to remove it with.
         let untokened = inspection(serde_json::json!({"token": null}));
         assert!(!clear(&clean, &untokened, &[], &[]));
-        // Processes Chasm didn't start: only those shown, and only if
-        // allowed to keep running.
+        // Processes Chasm didn't start: those shown keep running, not any
+        // new one.
         let process =
             |pid: u32| serde_json::json!({"pid": pid, "start_us": 1, "name": "vite", "cwd": "/w"});
         let one = inspection(serde_json::json!({"processes": [process(7)]}));
         let other = inspection(serde_json::json!({"processes": [process(8)]}));
-        assert!(!clear(&one, &one, &[], &[]));
-        assert!(clear_after_merge(&[], &one, &[], &one, true, true));
-        assert!(!clear_after_merge(&[], &one, &[], &other, true, true));
+        assert!(clear(&one, &one, &[], &[]));
+        assert!(!clear(&one, &other, &[], &[]));
+        assert!(!clear(&clean, &one, &[], &[]));
     }
 
     #[test]
