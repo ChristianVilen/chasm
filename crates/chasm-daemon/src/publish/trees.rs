@@ -1,15 +1,20 @@
 //! Notices worktrees added or removed outside chasmd (`git worktree add`,
-//! `workmux remove`, `rm -rf` of a checkout) and has the project's
-//! worktrees read again.
+//! `workmux remove`, `rm -rf` of a checkout), and HEADs moved outside it
+//! (`git checkout`, `switch`, `commit`, `pull`, `rebase`), and has the
+//! project's worktrees read again.
 //!
 //! One watcher serves every project. Per project it watches, without
 //! recursing, the repository's common git dir and its `worktrees`
 //! directory, where git creates and deletes each linked worktree's entry,
 //! and the directory holding each linked worktree, where a checkout
-//! deleted without git disappears. Only changes to those entries count:
-//! the repository's other churn (index, refs, locks) and edits inside the
-//! checkouts are ignored. A burst of changes is read once, after it
-//! settles.
+//! deleted without git disappears. Each checkout's own git dir (the common
+//! one for the main checkout, its entry in `worktrees` for a linked one)
+//! and its `logs` directory are watched too: git rewrites `HEAD` when the
+//! checkout switches branches or detaches, and appends to `logs/HEAD`
+//! whenever HEAD moves, a commit on its branch included. Only changes to
+//! those entries and files count: the repository's other churn (index,
+//! refs, locks) and edits inside the checkouts are ignored. A burst of
+//! changes is read once, after it settles.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -35,6 +40,8 @@ struct Project {
     /// Whether its git dir has a `worktrees` directory to watch.
     entries: bool,
     linked: BTreeSet<PathBuf>,
+    /// Its checkouts' own git dirs, whose `HEAD` it watches.
+    heads: BTreeSet<PathBuf>,
 }
 
 /// Which project's root a changed path belongs to, for the watcher's
@@ -45,9 +52,24 @@ struct Owners {
     git_dirs: HashMap<PathBuf, PathBuf>,
     /// Project roots by linked worktree.
     linked: HashMap<PathBuf, PathBuf>,
+    /// Project roots by a checkout's own git dir.
+    heads: HashMap<PathBuf, PathBuf>,
 }
 
 impl Owners {
+    /// The root of the project whose checkout's `HEAD` or its log `path`
+    /// is, if any.
+    fn head_owner(&self, path: &Path) -> Option<&PathBuf> {
+        if path.file_name()? != "HEAD" {
+            return None;
+        }
+        let dir = path.parent()?;
+        (self.heads.get(dir)).or_else(|| {
+            let logs = dir.file_name()? == "logs";
+            logs.then(|| self.heads.get(dir.parent()?)).flatten()
+        })
+    }
+
     /// The root of the project whose worktree entries or checkouts
     /// `path` is one of, if any.
     fn owner(&self, path: &Path) -> Option<&PathBuf> {
@@ -88,8 +110,15 @@ impl Trees {
                     // Events were lost: any project may have changed.
                     Err(_) => owners.git_dirs.values().collect(),
                     Ok(event) if event.need_rescan() => owners.git_dirs.values().collect(),
-                    Ok(event) if !moves(event.kind) => Vec::new(),
-                    Ok(event) => event.paths.iter().filter_map(|p| owners.owner(p)).collect(),
+                    Ok(event) if matches!(event.kind, EventKind::Access(_)) => Vec::new(),
+                    // A HEAD written or its log appended to, or a worktree
+                    // entry added or removed.
+                    Ok(event) => (event.paths.iter())
+                        .filter_map(|p| {
+                            (owners.head_owner(p))
+                                .or_else(|| moves(event.kind).then(|| owners.owner(p)).flatten())
+                        })
+                        .collect(),
                 };
                 for root in roots {
                     let _ = changed.send(root.clone());
@@ -119,10 +148,21 @@ impl Trees {
         registered: usize,
     ) {
         let entries = git_dir.join("worktrees");
+        // Every entry, the unchecked-out ones' too: cheap, and one checked
+        // out again is read when its HEAD moves.
+        let mut heads: BTreeSet<PathBuf> = std::fs::read_dir(&entries)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        heads.insert(git_dir.to_path_buf());
         let project = Project {
             root: root.to_path_buf(),
             entries: entries.is_dir(),
             linked,
+            heads,
         };
         if self.projects.get(git_dir) == Some(&project) {
             return;
@@ -133,9 +173,15 @@ impl Trees {
                 for path in &old.linked {
                     owners.linked.remove(path);
                 }
+                for path in &old.heads {
+                    owners.heads.remove(path);
+                }
             }
             for path in &project.linked {
                 owners.linked.insert(path.clone(), project.root.clone());
+            }
+            for path in &project.heads {
+                owners.heads.insert(path.clone(), project.root.clone());
             }
             owners
                 .git_dirs
@@ -167,6 +213,15 @@ impl Trees {
             }
             let parents = project.linked.iter().filter_map(|w| w.parent());
             dirs.extend(parents.map(Path::to_path_buf));
+            for head in &project.heads {
+                dirs.insert(head.clone());
+                // Absent until HEAD first moves, or with reflogs off; HEAD
+                // itself still tells a switch.
+                let logs = head.join("logs");
+                if logs.is_dir() {
+                    dirs.insert(logs);
+                }
+            }
         }
         if dirs == self.dirs {
             return;
@@ -243,6 +298,7 @@ mod tests {
         let owners = Owners {
             git_dirs: HashMap::from([(PathBuf::from("/r/.git"), root.clone())]),
             linked: HashMap::from([(PathBuf::from("/w/a"), root.clone())]),
+            heads: HashMap::new(),
         };
         let owner = |p: &str| owners.owner(Path::new(p)).cloned();
         assert_eq!(owner("/r/.git/worktrees"), Some(root.clone()));
@@ -253,5 +309,29 @@ mod tests {
         assert_eq!(owner("/w/b"), None);
         assert_eq!(owner("/w/a/file"), None);
         assert_eq!(owner("/elsewhere/worktrees"), None);
+    }
+
+    #[test]
+    fn owns_checkout_heads_and_their_logs_only() {
+        let root = PathBuf::from("/r");
+        let owners = Owners {
+            heads: HashMap::from([
+                (PathBuf::from("/r/.git"), root.clone()),
+                (PathBuf::from("/r/.git/worktrees/b"), root.clone()),
+            ]),
+            ..Owners::default()
+        };
+        let owner = |p: &str| owners.head_owner(Path::new(p)).cloned();
+        assert_eq!(owner("/r/.git/HEAD"), Some(root.clone()));
+        assert_eq!(owner("/r/.git/logs/HEAD"), Some(root.clone()));
+        assert_eq!(owner("/r/.git/worktrees/b/HEAD"), Some(root.clone()));
+        assert_eq!(owner("/r/.git/worktrees/b/logs/HEAD"), Some(root));
+        assert_eq!(owner("/r/.git/HEAD.lock"), None);
+        assert_eq!(owner("/r/.git/ORIG_HEAD"), None);
+        assert_eq!(owner("/r/.git/FETCH_HEAD"), None);
+        assert_eq!(owner("/r/.git/index"), None);
+        assert_eq!(owner("/r/.git/worktrees/b/index"), None);
+        assert_eq!(owner("/r/.git/logs/refs/heads/HEAD"), None);
+        assert_eq!(owner("/r/.git/worktrees/c/HEAD"), None);
     }
 }

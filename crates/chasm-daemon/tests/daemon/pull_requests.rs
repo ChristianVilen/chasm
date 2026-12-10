@@ -86,11 +86,16 @@ impl Index {
 
     /// Waits until the linked worktree's row satisfies `cond`.
     fn wait(&mut self, what: &str, cond: impl Fn(&WorktreeRow) -> bool) -> WorktreeRow {
+        self.wait_any(what, |w| !w.main && cond(w))
+    }
+
+    /// Waits until some worktree's row satisfies `cond`.
+    fn wait_any(&mut self, what: &str, cond: impl Fn(&WorktreeRow) -> bool) -> WorktreeRow {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             if let Some(View::Index(rows)) = self.store.get(self.handle).map(|s| &s.view)
                 && let Some(w) = rows.iter().find_map(|(_, r)| match r {
-                    Row::Worktree(w) if !w.main && cond(w) => Some(w.clone()),
+                    Row::Worktree(w) if cond(w) => Some(w.clone()),
                     _ => None,
                 })
             {
@@ -188,6 +193,102 @@ fn a_worktrees_pull_request_follows_pushes_and_survives_a_restart() {
     // Pending checks are read again within 30 (scaled) seconds, signed out.
     fs::write(stub.path().join("signed-out"), "").unwrap();
     index.wait("no pull request when signed out", |w| w.pr.is_none());
+}
+
+/// HEADs moved outside chasm, in the main checkout and in a linked
+/// worktree, show within a second or so without a refresh: a switched
+/// branch with its own pull request, a detached HEAD with none, and a
+/// commit's new HEAD.
+#[test]
+fn heads_moved_outside_chasm_follow_with_their_pull_requests() {
+    let stub = tempfile::tempdir().unwrap();
+    let gh = stub.path().join("gh");
+    link_script(
+        &gh,
+        &format!("#!/bin/sh\nDIR=\"$(dirname \"$0\")\"\n{STUB}"),
+    );
+    answer(stub.path(), 7, "OPEN", false, "SUCCESS");
+    let gh: &'static str = Box::leak(gh.to_str().unwrap().to_owned().into_boxed_str());
+    let live = Live::with_vars(&[], &[(GH_BIN_ENV, gh), PR_UNIT]);
+
+    let repo = live.env.home.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", "git@github.com:Acme/widget.git"],
+    );
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    for branch in ["feature", "other"] {
+        git(&repo, &["branch", branch]);
+        let tracking = format!("refs/remotes/origin/{branch}");
+        git(&repo, &["update-ref", &tracking, &head]);
+    }
+    git(&repo, &["checkout", "-q", "feature"]);
+    git(&repo, &["worktree", "add", "-q", "../repo-wt", "-b", "two"]);
+    let linked = live.env.home.path().join("repo-wt");
+
+    let mut index = Index::new(&live);
+    let Response::ProjectAdded { .. } = live.ctl(Ctl::ProjectAdd { path: repo.clone() }) else {
+        panic!("not added");
+    };
+    index.wait_any("the main checkout's pull request", |w| {
+        w.main
+            && w.branch.as_deref() == Some("feature")
+            && w.pr.as_ref().is_some_and(|p| p.number == 7)
+    });
+    index.wait("the linked worktree's row", |w| {
+        w.branch.as_deref() == Some("two")
+    });
+
+    let outside =
+        |index: &mut Index, what: &str, change: &dyn Fn(), cond: &dyn Fn(&WorktreeRow) -> bool| {
+            let at = Instant::now();
+            change();
+            let row = index.wait_any(what, cond);
+            let took = at.elapsed();
+            assert!(took < Duration::from_secs(3), "{what} took {took:?}");
+            row
+        };
+    // The switched branch shows at once, and the old pull request goes
+    // with the old branch; the new one's lookup follows.
+    answer(stub.path(), 8, "OPEN", false, "SUCCESS");
+    let row = outside(
+        &mut index,
+        "the main checkout's switched branch",
+        &|| drop(git(&repo, &["checkout", "-q", "other"])),
+        &|w| w.main && w.branch.as_deref() == Some("other"),
+    );
+    assert!(row.pr.as_ref().is_none_or(|p| p.number == 8), "{row:?}");
+    index.wait_any("the switched branch's pull request", |w| {
+        w.main
+            && w.branch.as_deref() == Some("other")
+            && w.pr.as_ref().is_some_and(|p| p.number == 8)
+    });
+    outside(
+        &mut index,
+        "the main checkout's detached HEAD",
+        &|| drop(git(&repo, &["checkout", "-q", "--detach"])),
+        &|w| w.main && w.branch.is_none() && w.pr.is_none(),
+    );
+
+    // A linked worktree's commit moves its HEAD, and a switch its branch.
+    let row = outside(
+        &mut index,
+        "the linked worktree's commit",
+        &|| drop(git(&linked, &["commit", "-q", "--allow-empty", "-m", "y"])),
+        &|w| !w.main && w.head.as_deref() != Some(head.as_str()),
+    );
+    assert_eq!(row.head, Some(git(&linked, &["rev-parse", "HEAD"])));
+    outside(
+        &mut index,
+        "the linked worktree's switched branch",
+        &|| drop(git(&linked, &["switch", "-q", "-c", "three"])),
+        &|w| !w.main && w.branch.as_deref() == Some("three"),
+    );
 }
 
 /// A merged pull request whose head is HEAD shows the branch's commits as
