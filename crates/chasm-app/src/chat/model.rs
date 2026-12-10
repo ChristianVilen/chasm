@@ -1,8 +1,8 @@
 //! The chat pane's rows, without GPUI.
 //!
 //! [`ChatModel::project`] turns the shown timeline scopes into a flat list
-//! of keyed [`Row`]s: one per item, consecutive tool calls and the
-//! thoughts between them under one run row, and an expanded subagent's
+//! of keyed [`Row`]s: one per item, consecutive tool calls and thoughts
+//! under one run row, and an expanded subagent's
 //! transcript right below its row. While its turn runs, a run that ends
 //! the transcript shows its latest call on a live row of its own. A
 //! skill's instructions take no row: they are a member of the row of the
@@ -36,7 +36,7 @@ pub enum RowKey {
     /// Part `n` (from 1) of an item's text, which shows in a row per
     /// block so a growing text lays out only its last.
     Part(ScopeId, ItemId, usize),
-    /// Consecutive tool calls, named by the first one.
+    /// Consecutive tool calls and thoughts, named by the first one.
     Run(ScopeId, ItemId),
     /// The line under a prompt that typed a skill, which opens on its
     /// own: never a row, as the prompt's row draws it.
@@ -67,8 +67,9 @@ impl RowKey {
 pub struct Row {
     pub key: RowKey,
     /// The tool calls and thoughts of a run row, oldest first; the call
-    /// and thought of a live row; the edits of a files row; or the skill
-    /// instructions of an item row.
+    /// and thought of a live row; the edits of a files row; the thoughts
+    /// that follow a thought's item row in an open run, which it shows as
+    /// one; or the skill instructions of an item row.
     pub members: Vec<ItemId>,
     /// A run row with a live row below it: its header sums up its members
     /// even when there is only one.
@@ -403,21 +404,18 @@ impl ChatModel {
                         .next()
                         .is_none()
             });
-            if let ItemBody::ToolCall { .. } = item.item.body
-                && !wake_up
-                && !skill
-            {
+            // Thoughts are members of a run as calls are, so thinking
+            // between calls doesn't split them, and thoughts in a row
+            // share one row.
+            let member = match item.item.body {
+                ItemBody::ToolCall { .. } => !wake_up && !skill,
+                ItemBody::Reasoning { .. } => true,
+                _ => false,
+            };
+            if member {
                 if !joins {
                     self.flush_run(scope, depth, &mut run, false, out);
                 }
-                run.push(item);
-                continue;
-            }
-            // A thought after a call joins its run, so thinking between
-            // calls doesn't split them.
-            if let ItemBody::Reasoning { .. } = item.item.body
-                && joins
-            {
                 run.push(item);
                 continue;
             }
@@ -501,9 +499,7 @@ impl ChatModel {
     ) {
         let Some(first) = run.first() else { return };
         let first = first.item.id.clone();
-        let latest = run
-            .iter()
-            .rposition(|m| matches!(m.item.body, ItemBody::ToolCall { .. }));
+        let latest = run.iter().rposition(is_call);
         let (head, tail) = match latest {
             Some(at) if live => run.split_at(at),
             _ => (run.as_slice(), &[][..]),
@@ -522,12 +518,21 @@ impl ChatModel {
             header.members = head.iter().map(|m| m.item.id.clone()).collect();
             header.held = held;
             out.push((header, Kind::Step));
-            // A lone call shows its own output; a longer run lists its calls.
-            if open && (head.len() > 1 || held) {
-                for member in head {
-                    let key = RowKey::Item(scope.clone(), member.item.id.clone());
-                    let open = self.is_open(&key);
-                    out.push((row(key, depth, rev_ver(member, open)), Kind::Step));
+            // Open, a run of thoughts shows their text and a lone call its
+            // card on the run's own row; a longer run lists its calls, and
+            // its thoughts between them, thoughts in a row as one.
+            let calls = head.iter().filter(|m| is_call(m)).count();
+            if open && calls > 0 && (head.len() > 1 || held) {
+                for group in head.chunk_by(|a, b| !is_call(a) && !is_call(b)) {
+                    let [lead, rest @ ..] = group else { continue };
+                    let key = RowKey::Item(scope.clone(), lead.item.id.clone());
+                    let mut ver = rev_ver(lead, self.is_open(&key));
+                    for member in rest {
+                        ver = rehash(ver, (&member.item.id, member.rev));
+                    }
+                    let mut member = row(key, depth, ver);
+                    member.members = rest.iter().map(|m| m.item.id.clone()).collect();
+                    out.push((member, Kind::Step));
                 }
             }
         }
@@ -550,6 +555,10 @@ impl ChatModel {
         }
         run.clear();
     }
+}
+
+fn is_call(row: &&TimelineRow) -> bool {
+    matches!(row.item.body, ItemBody::ToolCall { .. })
 }
 
 /// Whether `row` has nothing to show: a thought with no text yet, finished
@@ -1267,6 +1276,89 @@ mod tests {
         assert_eq!(rows[0].members, vec![key("i0"), key("i5"), key("i6")]);
     }
 
+    /// Thoughts are run members wherever they fall: before a run's first
+    /// call, between calls, or with no call at all. Only text splits runs.
+    /// Open, a run lists thoughts in a row as one row.
+    #[test]
+    fn thoughts_join_runs_and_share_rows() {
+        let thought = |pos| {
+            item(
+                pos,
+                ItemBody::Reasoning {
+                    text: format!("thought {pos}"),
+                },
+            )
+        };
+        // A model call's thinking, then a call; two thoughts and a call;
+        // a note and a call; two thoughts and a reply.
+        let feed = Feed::new(
+            vec![
+                thought(0),
+                tool(1),
+                thought(2),
+                thought(3),
+                tool(4),
+                text(5),
+                tool(6),
+                text(7),
+                thought(8),
+                thought(9),
+                text(10),
+            ],
+            11,
+            None,
+        );
+        let key = |n: &str| ItemId::user(n);
+        let main = || ScopeId::Main {};
+        let mut model = ChatModel::default();
+        let rows = feed.project(&mut model);
+        assert_eq!(
+            keys(&rows),
+            vec![
+                RowKey::Run(main(), key("i0")),
+                RowKey::Item(main(), key("i5")),
+                RowKey::Run(main(), key("i6")),
+                RowKey::Item(main(), key("i7")),
+                RowKey::Run(main(), key("i8")),
+                RowKey::Item(main(), key("i10")),
+            ]
+        );
+        assert_eq!(
+            rows[0].members,
+            ["i0", "i1", "i2", "i3", "i4"].map(key).to_vec()
+        );
+        assert_eq!(rows[4].members, vec![key("i8"), key("i9")]);
+
+        // Open, the first run lists its thoughts between its calls, the
+        // two in a row as one; the lone call and the thoughts alone show
+        // on their own rows.
+        for n in ["i0", "i6", "i8"] {
+            model.toggle(RowKey::Run(main(), key(n)));
+        }
+        let rows = feed.project(&mut model);
+        assert_eq!(
+            keys(&rows)[..5],
+            [
+                RowKey::Run(main(), key("i0")),
+                RowKey::Item(main(), key("i0")),
+                RowKey::Item(main(), key("i1")),
+                RowKey::Item(main(), key("i2")),
+                RowKey::Item(main(), key("i4")),
+            ]
+        );
+        assert_eq!(rows[3].members, vec![key("i3")]);
+        assert_eq!(
+            keys(&rows)[5..],
+            [
+                RowKey::Item(main(), key("i5")),
+                RowKey::Run(main(), key("i6")),
+                RowKey::Item(main(), key("i7")),
+                RowKey::Run(main(), key("i8")),
+                RowKey::Item(main(), key("i10")),
+            ]
+        );
+    }
+
     /// While its turn runs, the transcript's last run shows its latest call
     /// on a live row that keeps its key as calls come; the run row above
     /// holds the calls and thoughts before it.
@@ -1288,7 +1380,7 @@ mod tests {
 
         // One call: only the live row.
         let one = feed.project(&mut model);
-        assert_eq!(keys(&one)[1..], [live.clone()]);
+        assert_eq!(keys(&one)[1..], *std::slice::from_ref(&live));
         assert_eq!(one[1].members, vec![main("i1")]);
 
         // A thought without text yet shows nowhere and splits nothing.

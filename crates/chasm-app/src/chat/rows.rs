@@ -140,21 +140,55 @@ impl ChatView {
                 {
                     return frame(&row, self.text_part(item, text, 0, ix, &me));
                 }
-                let items: Vec<TimelineRow> = match &row.key {
-                    RowKey::Run(..) | RowKey::Live(..) => row
-                        .members
-                        .iter()
-                        .filter_map(|m| view.get(m))
+                let members = || -> Vec<TimelineRow> {
+                    (row.members.iter().filter_map(|m| view.get(m)))
                         .cloned()
-                        .collect(),
-                    _ => view.get(id).cloned().into_iter().collect(),
+                        .collect()
                 };
+                let items: Vec<TimelineRow> = match &row.key {
+                    RowKey::Run(..) | RowKey::Live(..) => members(),
+                    // A thought's row in an open run shows the thoughts
+                    // after it too.
+                    _ => match view.get(id) {
+                        Some(
+                            one @ TimelineRow {
+                                item:
+                                    Item {
+                                        body: ItemBody::Reasoning { .. },
+                                        ..
+                                    },
+                                ..
+                            },
+                        ) => std::iter::once(one.clone()).chain(members()).collect(),
+                        one => one.cloned().into_iter().collect(),
+                    },
+                };
+                let calls = items.iter().filter(|m| is_call(m)).count();
                 match (&row.key, items.as_slice()) {
                     (_, []) => div().into_any_element(),
                     (RowKey::Live(scope, _), [call, thought @ ..]) => {
                         self.live(scope, call, thought.first(), ix, cx)
                     }
-                    (RowKey::Run(..), [one]) if !row.held => self.tool(&row.key, one, ix, cx),
+                    (_, thoughts) if calls == 0 && is_thought(&thoughts[0]) => {
+                        let refs: Vec<&TimelineRow> = thoughts.iter().collect();
+                        self.thoughts(&row.key, &refs, ix, cx)
+                    }
+                    // A lone call reads as a run of one; open, its card
+                    // follows, open.
+                    (RowKey::Run(..), [one]) if !row.held => {
+                        let header = self.run(&row.key, &[one], cx);
+                        if self.model.is_open(&row.key) {
+                            let card = self.tool(&row.key, one, ix, cx);
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(header)
+                                .child(card)
+                                .into_any_element()
+                        } else {
+                            header
+                        }
+                    }
                     (RowKey::Run(..), members) => {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
                         self.run(&row.key, &refs, cx)
@@ -204,7 +238,7 @@ impl ChatView {
                 let me = cx.entity().downgrade();
                 self.text_part(item, text, 0, ix, &me)
             }
-            ItemBody::Reasoning { text } => self.render_reasoning(key, item, text, open, ix, cx),
+            ItemBody::Reasoning { .. } => self.thoughts(key, &[row], ix, cx),
             ItemBody::ToolCall {
                 tool: ToolKind::Skill,
                 ..
@@ -310,18 +344,25 @@ impl ChatView {
         )
     }
 
-    /// A thought, folded unless opened.
-    fn render_reasoning(
+    /// Thoughts in a row as one, folded unless opened.
+    fn thoughts(
         &self,
         key: &RowKey,
-        item: &Item,
-        text: &str,
-        open: bool,
+        thoughts: &[&TimelineRow],
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let streaming = item.status == ItemStatus::Streaming;
-        let text = text.trim();
+        let open = self.model.is_open(key);
+        let streaming = (thoughts.last()).is_some_and(|t| t.item.status == ItemStatus::Streaming);
+        let text = (thoughts.iter())
+            .filter_map(|t| match &t.item.body {
+                ItemBody::Reasoning { text } => Some(text.trim()),
+                _ => None,
+            })
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let text = text.as_str();
         // A thought still being had shows a shimmering label by its
         // icon in place of the chevron; a click folds it once it has
         // text to show.
@@ -1802,10 +1843,14 @@ impl ChatView {
             }))
         };
         let Some(first) = running.first() else {
-            return counts(
-                fold_header(open, cx.listener(toggle(key))).child(ellipsis(run_sentence(members))),
-            )
-            .into_any_element();
+            // One call names what it did, as a run's sentence would only
+            // count it.
+            let what = match members {
+                [one] => what_call_did(one),
+                _ => ellipsis(run_sentence(members)),
+            };
+            return counts(fold_header(open, cx.listener(toggle(key))).child(what))
+                .into_any_element();
         };
         let done = count(ToolState::Done);
         let since_ms = running.iter().map(|i| i.at_ms).min().unwrap_or(first.at_ms);
@@ -1915,6 +1960,14 @@ impl ChatView {
     }
 }
 
+fn is_call(row: &TimelineRow) -> bool {
+    matches!(row.item.body, ItemBody::ToolCall { .. })
+}
+
+fn is_thought(row: &TimelineRow) -> bool {
+    matches!(row.item.body, ItemBody::Reasoning { .. })
+}
+
 /// What separates a call's status from its time.
 const DOT: &str = " · ";
 
@@ -1937,6 +1990,51 @@ fn ticking(id: ElementId, since_ms: i64, label: impl Fn(i64) -> String + 'static
             move |el, _| el.child(label(crate::sidebar::now_ms() - since_ms)),
         ),
     )
+}
+
+/// What a finished call did, as a run of it alone names it: a verb, then
+/// its argument in code.
+fn what_call_did(row: &TimelineRow) -> Div {
+    let ItemBody::ToolCall {
+        tool,
+        name,
+        input,
+        result,
+        ..
+    } = &row.item.body
+    else {
+        return div();
+    };
+    let failed = row.item.status == ItemStatus::Interrupted
+        || result
+            .as_ref()
+            .is_some_and(|r| r.outcome != ToolOutcome::Success);
+    let verb = match tool {
+        ToolKind::Other if name == TOOL_SEARCH => "Looked up",
+        ToolKind::Bash => "Ran",
+        ToolKind::Read => "Read",
+        ToolKind::Edit | ToolKind::Write if failed => "Tried to edit",
+        ToolKind::Edit | ToolKind::Write => "Edited",
+        ToolKind::Glob | ToolKind::Grep | ToolKind::WebSearch => "Searched",
+        ToolKind::WebFetch => "Fetched",
+        ToolKind::Skill => "Used",
+        ToolKind::Mcp | ToolKind::Other => "Called",
+    };
+    let arg = match tool {
+        ToolKind::Mcp | ToolKind::Other if name != TOOL_SEARCH => name.clone(),
+        _ => tool_arg(*tool, input),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(style::space::S5)
+        .min_w_0()
+        .child(div().flex_none().child(verb))
+        .child(
+            ellipsis(arg)
+                .ty(style::ty::CAPTION.mono())
+                .text_color(style::soft()),
+        )
 }
 
 /// What a running call of `tool` is doing, as a folded run names it.
