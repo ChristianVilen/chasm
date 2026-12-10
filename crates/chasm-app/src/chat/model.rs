@@ -368,11 +368,26 @@ impl ChatModel {
             .as_ref()
             .and_then(|_| view.rows.values().next()?.item.turn);
         let mut turn: (Option<TurnId>, Vec<&TimelineRow>) = (None, Vec::new());
-        for item in view.rows.values() {
+        // A turn a refused steer interrupted comes back after the steer's:
+        // its edits make one files row, after its last rows.
+        let last: HashMap<Option<TurnId>, usize> = view
+            .rows
+            .values()
+            .enumerate()
+            .map(|(at, item)| (item.item.turn, at))
+            .collect();
+        let mut resting: HashMap<TurnId, Vec<&TimelineRow>> = HashMap::new();
+        for (at, item) in view.rows.values().enumerate() {
             if main && item.item.turn != turn.0 {
                 self.flush_run(scope, depth, &mut run, false, out);
-                self.files(&turn, cut, out);
-                turn = (item.item.turn, Vec::new());
+                match turn.0 {
+                    Some(t) if last[&turn.0] > at => {
+                        resting.insert(t, std::mem::take(&mut turn.1));
+                    }
+                    _ => self.files(&turn, cut, out),
+                }
+                let back = item.item.turn.and_then(|t| resting.remove(&t));
+                turn = (item.item.turn, back.unwrap_or_default());
             }
             if main && is_edit(item) {
                 turn.1.push(item);
@@ -1671,6 +1686,31 @@ mod tests {
                 live_tail: None,
             },
         )
+    }
+
+    #[test]
+    fn a_turn_a_refused_steer_split_lists_its_files_once() {
+        let ok = Some(ToolOutcome::Success);
+        let rows = vec![
+            in_turn(1, text(1)),
+            in_turn(1, edit(2, "/w/a.rs", ok)),
+            in_turn(2, text(3)),
+            in_turn(1, edit(4, "/w/b.rs", ok)),
+            in_turn(1, text(5)),
+        ];
+        let feed = Feed::new(rows.clone(), 5, None);
+        let mut model = ChatModel::default();
+        let projected = feed.project(&mut model);
+        let files: Vec<_> = projected
+            .iter()
+            .filter(|r| matches!(r.key, RowKey::Files(_)))
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            files[0].members,
+            [rows[1].item.id.clone(), rows[3].item.id.clone()]
+        );
+        assert_eq!(projected.last().unwrap().key, files[0].key);
     }
 
     #[test]

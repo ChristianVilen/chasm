@@ -28,7 +28,7 @@ pub const CACHE_FILE: &str = "cache.sqlite";
 /// The projection's version. Raise it whenever the mapper, the reducer or
 /// the session engine would make other items or state from the same
 /// evidence: the cache of an older version is dropped and rebuilt.
-pub const PROJECTION_VERSION: u32 = 24;
+pub const PROJECTION_VERSION: u32 = 25;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
