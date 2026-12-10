@@ -17,6 +17,7 @@ mod keys;
 mod marks;
 pub(crate) mod merge;
 mod open_close;
+mod overview;
 mod popup;
 mod prefix_mode;
 mod processes;
@@ -404,7 +405,7 @@ pub struct Shell {
     visiting: Option<ProjectId>,
     /// A project's overview page, shown in the main area over what's
     /// selected.
-    overview: Option<projects::Overview>,
+    overview: Option<overview::Overview>,
     /// Where the project being dragged in the sidebar would land.
     project_drop: Option<sidebar::folds::DropAt>,
     /// Folds or a visit changed since last stored.
@@ -3288,7 +3289,7 @@ struct PaneStamp {
     changes: Option<EntityId>,
     renaming: Option<EntityId>,
     /// The overview shown, and what it lists.
-    overview: Option<(ProjectId, usize, u64)>,
+    overview: Option<overview::OverviewStamp>,
 }
 
 impl Shell {
