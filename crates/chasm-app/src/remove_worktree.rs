@@ -1,6 +1,13 @@
 //! The sheet that removes a worktree: it shows what exists only there and
 //! what runs there, chasmd's inspection, before the user confirms, and the
 //! sheet listing a project's removed worktrees to restore one.
+//!
+//! Opened to merge first, it merges the worktree's branch into its base
+//! when confirmed, as `merge-worktree` does, then inspects it again and
+//! removes it with that inspection, deleting the branch by default. A
+//! merge that fails removes nothing. The removal goes ahead on its own only
+//! if nothing is left that only the worktree has and nothing runs there
+//! that the user wasn't shown; otherwise the sheet shows what is there now.
 
 use chasm_ui::fade::Hover;
 use std::collections::HashMap;
@@ -65,10 +72,18 @@ pub fn init(cx: &mut App) {
 pub enum RemoveEvent {
     Dismissed,
     /// The worktree was removed.
-    /// `kept` says why what was asked to go along with it stayed.
+    /// `kept` says why what was asked to go along with it stayed, and
+    /// `merged` what the merge before it did.
     Removed {
         name: String,
         kept: Option<String>,
+        merged: Option<String>,
+    },
+    /// The sheet closed after its merge, with the worktree still there:
+    /// `text` says what the merge did.
+    Merged {
+        worktree: WorktreeRef,
+        text: String,
     },
     /// Open a shell in the worktree, to deal with what is there first.
     OpenTerminal(WorktreeRef),
@@ -84,6 +99,7 @@ enum Stage {
         changed: Vec<String>,
         error: Option<String>,
     },
+    Merging(ActionId),
     Removing(ActionId),
     Failed(ActionId, WorktreeFailure),
     /// It couldn't be inspected.
@@ -111,7 +127,35 @@ pub struct RemoveWorktree {
     /// Why the last unlock failed.
     unlock_error: Option<String>,
     stage: Stage,
+    /// Set when the sheet merges the worktree before removing it.
+    merge: Option<MergeFirst>,
     focus: FocusHandle,
+}
+
+/// The merge a sheet opened to merge first runs before the removal.
+pub struct MergeFirst {
+    /// The branch it merges into, as the sidebar names the worktree's
+    /// base; `None` if it doesn't know it.
+    pub into: Option<String>,
+    /// What the merge did, once it has.
+    done: Option<String>,
+    /// The inspection the user confirmed the merge on, until the one after
+    /// the merge decides whether the removal goes ahead without them.
+    confirmed: Option<Box<WorktreeInspection>>,
+}
+
+impl MergeFirst {
+    pub fn into(into: Option<String>) -> Self {
+        Self {
+            into,
+            done: None,
+            confirmed: None,
+        }
+    }
+
+    fn target(&self) -> &str {
+        self.into.as_deref().unwrap_or("its base")
+    }
 }
 
 impl EventEmitter<RemoveEvent> for RemoveWorktree {}
@@ -132,6 +176,7 @@ impl RemoveWorktree {
         worktree: WorktreeRef,
         name: String,
         titles: HashMap<SessionId, String>,
+        merge: Option<MergeFirst>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -151,13 +196,15 @@ impl RemoveWorktree {
             worktree,
             name,
             titles,
-            delete_branch: false,
+            // A merged branch has nothing left to keep.
+            delete_branch: merge.is_some(),
             allow_processes: false,
             stopping: Vec::new(),
             stop_errors: Vec::new(),
             unlocking: None,
             unlock_error: None,
             stage: Stage::Unavailable(String::new()),
+            merge,
             focus,
         };
         this.check(cx);
@@ -193,7 +240,31 @@ impl RemoveWorktree {
             Ok(_) => Stage::Unavailable("chasmd answered something else.".into()),
             Err(e) => Stage::Unavailable(format!("It can't be inspected: {}", fetch_error(e))),
         };
+        self.after_merge(cx);
         cx.notify();
+    }
+
+    /// Once the merge is done and the worktree inspected again, removes it
+    /// if that needs no new look from the user; else leaves the sheet
+    /// showing what is there now.
+    fn after_merge(&mut self, cx: &mut Context<Self>) {
+        let Some(confirmed) = self.merge.as_mut().and_then(|m| m.confirmed.take()) else {
+            return;
+        };
+        let Stage::Review { inspection, .. } = &self.stage else {
+            return;
+        };
+        let clear = clear_after_merge(
+            &self.running(&confirmed, self.delete_branch),
+            &confirmed,
+            &self.running(inspection, self.delete_branch),
+            inspection,
+            self.delete_branch,
+            self.allow_processes,
+        );
+        if clear {
+            self.confirm(cx);
+        }
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -213,6 +284,19 @@ impl RemoveWorktree {
             if let Stage::Review { error, .. } = &mut self.stage {
                 *error = Some("chasmd isn't connected.".into());
             }
+            cx.notify();
+            return;
+        }
+        if let Some(merge) = self.merge.as_mut().filter(|m| m.done.is_none()) {
+            merge.confirmed = Some(inspection.clone());
+            let action = Action::MergeWorktree {
+                worktree: self.worktree.clone(),
+                into: None,
+                rebase: Some(true),
+                no_verify: false,
+                from: None,
+            };
+            self.stage = Stage::Merging(self.hub.update(cx, |hub, _| hub.act(action)));
             cx.notify();
             return;
         }
@@ -238,12 +322,25 @@ impl RemoveWorktree {
         }
     }
 
+    /// The branch the merge still to run puts its commits into.
+    fn merging(&self) -> Option<&str> {
+        (self.merge.as_ref())
+            .filter(|m| m.done.is_none())
+            .map(MergeFirst::target)
+    }
+
+    /// Whether the removal deletes the branch with commits only it has:
+    /// before the merge, they go into the base instead.
+    fn loses_branch(&self) -> bool {
+        self.delete_branch && self.merging().is_none()
+    }
+
     /// Whether the sheet offers a terminal there: something in it needs
     /// dealing with first, or may be wanted from it.
     fn offers_terminal(&self) -> bool {
         match &self.stage {
             Stage::Review { inspection, .. } => {
-                inspection.impact(self.delete_branch).risky()
+                inspection.impact(self.loses_branch()).risky()
                     || !inspection.processes.is_empty()
                     || chasm_protocol::notable_ignored(&inspection.ignored).is_some()
                     || inspection.token.is_none()
@@ -332,6 +429,12 @@ impl RemoveWorktree {
             cx.notify();
             return;
         }
+        if let Stage::Merging(id) = self.stage {
+            if acked.id == id {
+                self.merged(&acked.result, cx);
+            }
+            return;
+        }
         let Stage::Removing(id) = self.stage else {
             return;
         };
@@ -350,6 +453,7 @@ impl RemoveWorktree {
                 cx.emit(RemoveEvent::Removed {
                     name: self.name.clone(),
                     kept,
+                    merged: self.merge.as_mut().and_then(|m| m.done.take()),
                 });
                 return;
             }
@@ -383,6 +487,57 @@ impl RemoveWorktree {
         cx.notify();
     }
 
+    /// chasmd answered the merge: done, the worktree is inspected again for
+    /// the removal; refused, the sheet says why, and nothing was removed.
+    fn merged(&mut self, result: &ActResult, cx: &mut Context<Self>) {
+        let Some(merge) = self.merge.as_mut() else {
+            return;
+        };
+        let confirmed = merge.confirmed.clone();
+        let refused = match result {
+            ActResult::Done { created, .. } => {
+                merge.done = Some(match created {
+                    Some(Created::Merged {
+                        branch,
+                        into,
+                        moved: false,
+                        ..
+                    }) => format!("{into} has every commit of {branch} already."),
+                    Some(Created::Merged {
+                        branch,
+                        into,
+                        commits,
+                        rebased,
+                        ..
+                    }) => crate::shell::merge::merged(branch, into, *commits, *rebased),
+                    _ => "Merged.".to_owned(),
+                });
+                self.check(cx);
+                return;
+            }
+            ActResult::Rejected {
+                reason: Rejection::MergeConflict { into, conflicts },
+            } => crate::shell::merge::conflicted(&self.name, into, conflicts),
+            ActResult::Rejected { reason } => format!(
+                "Couldn't merge {}: {}. Nothing was removed.",
+                self.name,
+                describe(reason)
+            ),
+        };
+        merge.confirmed = None;
+        match confirmed {
+            Some(inspection) => {
+                self.stage = Stage::Review {
+                    inspection,
+                    changed: Vec::new(),
+                    error: Some(refused),
+                }
+            }
+            None => self.stage = Stage::Unavailable(refused),
+        }
+        cx.notify();
+    }
+
     /// Forgets a failed removal the sheet showed. What was settled and
     /// closed stays so; the worktree stays as it is.
     fn forget_failed(&mut self, cx: &mut Context<Self>) {
@@ -401,7 +556,13 @@ impl RemoveWorktree {
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.forget_failed(cx);
-        cx.emit(RemoveEvent::Dismissed);
+        match self.merge.as_mut().and_then(|m| m.done.take()) {
+            Some(text) => cx.emit(RemoveEvent::Merged {
+                worktree: self.worktree.clone(),
+                text,
+            }),
+            None => cx.emit(RemoveEvent::Dismissed),
+        }
     }
 
     fn op_row(&self, id: ActionId, cx: &App) -> Option<WorktreeOpRow> {
@@ -454,6 +615,10 @@ impl RemoveWorktree {
     fn body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         match &self.stage {
             Stage::Checking(_) => checking("Checking for work that exists only here…", cx),
+            Stage::Merging(_) => {
+                let into = self.merge.as_ref().map_or("its base", MergeFirst::target);
+                checking(&format!("Merging into {into}…"), cx)
+            }
             Stage::Removing(id) => checking(&self.removing_step(*id, cx), cx),
             Stage::Unavailable(message) => note(message, style::fail()).into_any_element(),
             Stage::Failed(_, failure) => failure_view(failure),
@@ -566,8 +731,17 @@ impl RemoveWorktree {
         // "Nothing to lose" isn't said of a checkout with what a snapshot
         // can't keep.
         let unkept = !inspection.conflicted.is_empty() || !inspection.submodules.is_empty();
-        if !unkept || inspection.impact(self.delete_branch).risky() {
-            c = c.child(loss(inspection, self.delete_branch));
+        let merging = self.merging();
+        let delete_branch = self.loses_branch();
+        if !unkept || inspection.impact(delete_branch).risky() {
+            c = c.child(loss(inspection, delete_branch, merging));
+        }
+        // The merge refuses uncommitted changes.
+        if merging.is_some() && !inspection.changed.is_empty() {
+            c = c.child(note(
+                "Merging needs its changes committed: commit or discard them first.",
+                style::fail(),
+            ));
         }
         if !running.is_empty() {
             c = c.child(block(
@@ -717,6 +891,30 @@ impl RemoveWorktree {
     }
 }
 
+/// Whether the removal after a merge can go ahead without showing the
+/// sheet again: the inspection after the merge (`after`, what it stops
+/// `running`) finds nothing only the worktree has, nothing that keeps it
+/// from going, and nothing running there that the one the user confirmed
+/// (`before`, `was_running`) didn't show.
+fn clear_after_merge(
+    was_running: &[(String, String)],
+    before: &WorktreeInspection,
+    running: &[(String, String)],
+    after: &WorktreeInspection,
+    delete_branch: bool,
+    allow_processes: bool,
+) -> bool {
+    let shown = |p: &WorktreeProcess| {
+        (before.processes.iter()).any(|b| b.pid == p.pid && b.start_us == p.start_us)
+    };
+    after.token.is_some()
+        && !(after.locked.is_some() && !after.unlocks())
+        && !after.impact(delete_branch).risky()
+        && (after.processes.is_empty() || allow_processes)
+        && after.processes.iter().all(shown)
+        && running.iter().all(|r| was_running.contains(r))
+}
+
 fn column() -> gpui::Div {
     div().flex().flex_col().gap(style::r(10.))
 }
@@ -786,8 +984,9 @@ fn ignored_clause(ignored: &[String]) -> String {
     }
 }
 
-/// What exists only in the worktree, or that nothing does.
-fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
+/// What exists only in the worktree, or that nothing does; `merging` is
+/// the branch a merge first puts its commits into.
+fn loss(i: &WorktreeInspection, delete_branch: bool, merging: Option<&str>) -> gpui::AnyElement {
     let commits = i.commits_lost(delete_branch);
     if !i.impact(delete_branch).risky() {
         // The sheet's opening note names the ignored files it would lose.
@@ -795,9 +994,13 @@ fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
             Some(_) => "No local changes",
             None => "Nothing to lose: no local changes",
         };
+        let kept = match merging {
+            Some(into) if i.unpushed_count > 0 => format!("its commits go into {into}"),
+            _ => i.commits_kept(),
+        };
         return block(
             Icon::Check,
-            format!("{lead}, and {}.", i.commits_kept()),
+            format!("{lead}, and {kept}."),
             style::text2(),
             Vec::new(),
         );
@@ -869,7 +1072,8 @@ impl Render for RemoveWorktree {
             )),
             _ => None,
         };
-        let removing = matches!(self.stage, Stage::Removing(_));
+        let removing = matches!(self.stage, Stage::Removing(_) | Stage::Merging(_));
+        let merging = self.merging().map(str::to_owned);
         let retry = matches!(self.stage, Stage::Failed(..) | Stage::Unavailable(_));
         let mut buttons = div().flex().gap(style::r(8.)).justify_end().child(
             button(
@@ -890,10 +1094,11 @@ impl Render for RemoveWorktree {
                         .on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))),
                 );
             }
-            let label = if running > 0 {
-                format!("Stop {running} and remove")
-            } else {
-                "Remove".into()
+            let label = match (&merging, running) {
+                (Some(_), 0) => "Merge and remove".to_owned(),
+                (Some(_), n) => format!("Merge, stop {n} and remove"),
+                (None, 0) => "Remove".into(),
+                (None, n) => format!("Stop {n} and remove"),
             };
             let blocked =
                 unremovable || (outside && !self.allow_processes) || !self.stopping.is_empty();
@@ -941,6 +1146,19 @@ impl Render for RemoveWorktree {
             _ => String::new(),
         };
         let body = self.body(cx);
+        let (heading, lead) = match merging {
+            Some(into) => (
+                "Merge and remove worktree",
+                format!(
+                    "Its branch is merged into {into}, then the worktree directory is deleted."
+                ),
+            ),
+            None => (
+                "Remove worktree",
+                "The worktree directory is deleted.".to_owned(),
+            ),
+        };
+        let done = self.merge.as_ref().and_then(|m| m.done.clone());
         sheet(
             KEY_CONTEXT,
             &self.focus,
@@ -949,14 +1167,15 @@ impl Render for RemoveWorktree {
                 .flex()
                 .flex_col()
                 .gap(style::r(12.))
-                .child(title("Remove worktree", &self.name))
+                .child(title(heading, &self.name))
                 .child(note(
                     &format!(
-                        "The worktree directory is deleted. {branch} Its changes and \
-                         commits are kept for 30 days in Recently removed{ignored}."
+                        "{lead} {branch} Its changes and commits are kept for 30 days in \
+                         Recently removed{ignored}."
                     ),
                     style::muted(),
                 ))
+                .when_some(done, |d, done| d.child(note(&done, style::merged())))
                 .child(body)
                 .child(buttons),
         )
@@ -1275,6 +1494,55 @@ mod tests {
             "; ignored files like .env.local aren't"
         );
         assert_eq!(ignored_clause(&paths(&["target/"])), "");
+    }
+
+    fn inspection(extra: serde_json::Value) -> WorktreeInspection {
+        let mut v = serde_json::json!({
+            "path": "/w",
+            "branch": "fix/x",
+            "unpushed_count": 0,
+            "upstream": {"None": {}},
+            "token": "t",
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_removal_after_a_merge_goes_ahead_only_with_nothing_new_to_show() {
+        let clean = inspection(serde_json::json!({}));
+        let row = |what: &str| (what.to_owned(), "in a shell".to_owned());
+        fn clear(
+            before: &WorktreeInspection,
+            after: &WorktreeInspection,
+            was: &[(String, String)],
+            now: &[(String, String)],
+        ) -> bool {
+            clear_after_merge(was, before, now, after, true, false)
+        }
+        assert!(clear(&clean, &clean, &[], &[]));
+        // What the user was shown running may still run, not anything new.
+        assert!(clear(&clean, &clean, &[row("npm")], &[row("npm")]));
+        assert!(!clear(&clean, &clean, &[row("npm")], &[row("cargo")]));
+        // Work only here: untracked files, or commits the merge didn't take.
+        let untracked = inspection(serde_json::json!({"untracked": ["notes.txt"]}));
+        assert!(!clear(&clean, &untracked, &[], &[]));
+        let unmerged = inspection(serde_json::json!({"unpushed_count": 2}));
+        assert!(!clear(&clean, &unmerged, &[], &[]));
+        // Conflicts or dirty submodules: no token to remove it with.
+        let untokened = inspection(serde_json::json!({"token": null}));
+        assert!(!clear(&clean, &untokened, &[], &[]));
+        // Processes Chasm didn't start: only those shown, and only if
+        // allowed to keep running.
+        let process =
+            |pid: u32| serde_json::json!({"pid": pid, "start_us": 1, "name": "vite", "cwd": "/w"});
+        let one = inspection(serde_json::json!({"processes": [process(7)]}));
+        let other = inspection(serde_json::json!({"processes": [process(8)]}));
+        assert!(!clear(&one, &one, &[], &[]));
+        assert!(clear_after_merge(&[], &one, &[], &one, true, true));
+        assert!(!clear_after_merge(&[], &one, &[], &other, true, true));
     }
 
     #[test]

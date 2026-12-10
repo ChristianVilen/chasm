@@ -122,6 +122,9 @@ pub enum Cmd {
     /// Merges the selected worktree's branch into its base, as `chasm
     /// worktree merge --rebase` does, then offers to remove the worktree.
     MergeWorktree,
+    /// Asks to merge the selected worktree into its base and then remove
+    /// it, in the remove sheet.
+    MergeAndRemoveWorktree,
     /// Copies the selected worktree's branch name.
     CopyBranchName,
     /// Edits the shown session's name in its pane's header, as its menu's
@@ -1915,6 +1918,10 @@ mod tests {
         assert_eq!(
             keymap.step(None, &ks("ctrl-w")),
             Step::Run(CleanUpWorktrees)
+        );
+        assert_eq!(
+            keymap.step(None, &ks("ctrl-m")),
+            Step::Run(MergeAndRemoveWorktree)
         );
     }
 

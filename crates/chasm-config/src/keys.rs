@@ -248,6 +248,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "set-up-git",
     "rebase-worktree",
     "merge-worktree",
+    "merge-and-remove-worktree",
     "copy-branch-name",
     "rename-session",
     "copy-debug-info",
@@ -382,6 +383,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("ctrl-e", "maximise-changes"),
     ("ctrl-x", "remove-worktree"),
     ("ctrl-w", "clean-up-worktrees"),
+    ("ctrl-m", "merge-and-remove-worktree"),
     (":", "command-palette"),
 ];
 

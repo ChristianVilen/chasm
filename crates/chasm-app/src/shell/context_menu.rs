@@ -122,7 +122,8 @@ impl Shell {
                     _ => menu::WorktreeKind::Linked,
                 };
                 let branch = group.filter(|w| !w.detached).map(|w| w.label.as_str());
-                Some(menu::worktree_menu(worktree, kind, branch))
+                let base = group.and_then(|w| w.base.as_deref());
+                Some(menu::worktree_menu(worktree, kind, branch, base))
             }
         }
     }
@@ -157,7 +158,18 @@ impl Shell {
                         }
                         menu::Pick::RemoveWorktree => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
-                                this.pending_sheet = Some(PendingSheet::Remove(worktree));
+                                this.pending_sheet = Some(PendingSheet::Remove {
+                                    worktree,
+                                    merge: false,
+                                });
+                            }
+                        }
+                        menu::Pick::MergeAndRemove => {
+                            if let Some(MenuTarget::Worktree(worktree)) = target {
+                                this.pending_sheet = Some(PendingSheet::Remove {
+                                    worktree,
+                                    merge: true,
+                                });
                             }
                         }
                         menu::Pick::RecentlyRemoved(project) => {

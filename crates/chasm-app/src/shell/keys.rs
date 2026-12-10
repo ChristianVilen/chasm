@@ -95,6 +95,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::SetUpGit
         | Cmd::RebaseWorktree
         | Cmd::MergeWorktree
+        | Cmd::MergeAndRemoveWorktree
         | Cmd::CopyBranchName
         | Cmd::NewShellIn
         | Cmd::NewAgentIn
@@ -265,7 +266,10 @@ impl Shell {
             }
             Cmd::RemoveWorktree => {
                 if let Some(worktree) = self.selected_worktree() {
-                    self.pending_sheet = Some(PendingSheet::Remove(worktree));
+                    self.pending_sheet = Some(PendingSheet::Remove {
+                        worktree,
+                        merge: false,
+                    });
                     cx.notify();
                 }
             }
@@ -280,6 +284,15 @@ impl Shell {
             }
             Cmd::RebaseWorktree => self.rebase_worktree(cx),
             Cmd::MergeWorktree => self.merge_worktree(cx),
+            Cmd::MergeAndRemoveWorktree => {
+                if let Some(worktree) = self.selected_worktree() {
+                    self.pending_sheet = Some(PendingSheet::Remove {
+                        worktree,
+                        merge: true,
+                    });
+                    cx.notify();
+                }
+            }
             Cmd::NewShellIn => self.open_chooser(chooser::Mode::Projects(Opens::Shell), window, cx),
             Cmd::NewAgentIn => self.open_chooser(chooser::Mode::Projects(Opens::Agent), window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),

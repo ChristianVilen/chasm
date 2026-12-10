@@ -15,7 +15,7 @@ mod crash_banner;
 mod debug_info;
 mod keys;
 mod marks;
-mod merge;
+pub(crate) mod merge;
 mod open_close;
 mod popup;
 mod prefix_mode;
@@ -63,7 +63,7 @@ use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
 use crate::new_worktree::{NewWorktree, SheetEvent};
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
-use crate::remove_worktree::{RecentlyRemoved, RemoveEvent, RemoveWorktree};
+use crate::remove_worktree::{MergeFirst, RecentlyRemoved, RemoveEvent, RemoveWorktree};
 use crate::rewind::{Rewind, RewindEvent};
 use crate::sidebar::close::Closing;
 use crate::sidebar::folds::Folds;
@@ -181,7 +181,12 @@ struct Ensuring {
 
 /// A sheet a menu asked for.
 enum PendingSheet {
-    Remove(WorktreeRef),
+    /// The remove sheet, merging the worktree into its base first if
+    /// `merge`.
+    Remove {
+        worktree: WorktreeRef,
+        merge: bool,
+    },
     RecentlyRemoved(ProjectId),
     /// Cleanup of the project's worktrees, else of every project's.
     Cleanup(Option<ProjectId>),
@@ -1976,7 +1981,10 @@ impl Shell {
             }
             CleanupEvent::Dismissed => {}
             CleanupEvent::Review(worktree) => {
-                self.pending_sheet = Some(PendingSheet::Remove(worktree.clone()))
+                self.pending_sheet = Some(PendingSheet::Remove {
+                    worktree: worktree.clone(),
+                    merge: false,
+                })
             }
             CleanupEvent::Restore(project) => {
                 self.pending_sheet = Some(PendingSheet::RecentlyRemoved(project.clone()))
@@ -2004,17 +2012,27 @@ impl Shell {
         let on_event = |this: &mut Self, event: &RemoveEvent, cx: &mut Context<Self>| {
             match event {
                 RemoveEvent::Dismissed => {}
-                RemoveEvent::Removed { name, kept } => {
+                RemoveEvent::Removed { name, kept, merged } => {
+                    let merged = merged
+                        .as_ref()
+                        .map_or_else(String::new, |m| format!("{m} "));
                     let notice = match kept {
                         Some(kept) => format!(
-                            "Removed {name}, but {kept}. Restore it from Recently removed in its \
-                             project's menu."
+                            "{merged}Removed {name}, but {kept}. Restore it from Recently removed \
+                             in its project's menu."
                         ),
                         None => format!(
-                            "Removed {name}. Restore it from Recently removed in its project's menu."
+                            "{merged}Removed {name}. Restore it from Recently removed in its \
+                             project's menu."
                         ),
                     };
                     this.notice = Some(Notice::Calm(notice));
+                }
+                RemoveEvent::Merged { worktree, text } => {
+                    this.notice = Some(Notice::Merged {
+                        text: text.clone(),
+                        worktree: worktree.clone(),
+                    });
                 }
                 RemoveEvent::OpenTerminal(worktree) => this.new_shell(worktree.clone(), cx),
                 RemoveEvent::Restored(worktree) => this.select_worktree(worktree.clone(), cx),
@@ -2024,7 +2042,7 @@ impl Shell {
             cx.notify();
         };
         let sheet: (gpui::AnyView, Subscription) = match pending {
-            PendingSheet::Remove(worktree) => {
+            PendingSheet::Remove { worktree, merge } => {
                 let group = self
                     .model
                     .projects
@@ -2043,7 +2061,9 @@ impl Shell {
                     .agents()
                     .map(|a| (a.id, a.title.clone()))
                     .collect();
-                let view = cx.new(|cx| RemoveWorktree::new(worktree, name, titles, window, cx));
+                let merge = merge.then(|| MergeFirst::into(group.and_then(|w| w.base.clone())));
+                let view =
+                    cx.new(|cx| RemoveWorktree::new(worktree, name, titles, merge, window, cx));
                 let sub = cx.subscribe_in(&view, window, move |this, _, e, _, cx| {
                     on_event(this, e, cx)
                 });
@@ -2690,7 +2710,10 @@ impl Shell {
                         button("remove-merged", "Remove worktree…").on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| {
                                 this.notice = None;
-                                this.pending_sheet = Some(PendingSheet::Remove(worktree.clone()));
+                                this.pending_sheet = Some(PendingSheet::Remove {
+                                    worktree: worktree.clone(),
+                                    merge: false,
+                                });
                                 cx.notify();
                             },
                         )),

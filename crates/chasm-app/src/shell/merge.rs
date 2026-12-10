@@ -2,7 +2,8 @@
 //! --rebase` does: chasmd runs it, and the banner says how it went. A merge
 //! that would conflict changes nothing. A merged worktree stays; the banner
 //! offers the Remove worktree sheet, which asks before stopping anything
-//! running in it.
+//! running in it. `merge-and-remove-worktree` runs the merge from that
+//! sheet instead, which removes the worktree after it.
 
 use super::*;
 
@@ -114,7 +115,7 @@ pub(super) struct Merging {
 }
 
 /// What a finished merge says.
-fn merged(branch: &str, into: &str, commits: Option<u64>, rebased: bool) -> String {
+pub(crate) fn merged(branch: &str, into: &str, commits: Option<u64>, rebased: bool) -> String {
     let commits = match commits {
         Some(1) => ", 1 commit".to_owned(),
         Some(n) => format!(", {n} commits"),
@@ -129,7 +130,7 @@ fn merged(branch: &str, into: &str, commits: Option<u64>, rebased: bool) -> Stri
 }
 
 /// What a merge refused for a conflicting rebase says.
-fn conflicted(label: &str, into: &str, conflicts: &[String]) -> String {
+pub(crate) fn conflicted(label: &str, into: &str, conflicts: &[String]) -> String {
     let files = match conflicts.len() {
         0 => String::new(),
         n if n <= NAMED => format!(" in {}", conflicts.join(", ")),

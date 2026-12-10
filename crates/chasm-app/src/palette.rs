@@ -518,6 +518,12 @@ const SPECS: &[Spec] = &[
         "branch land finish integrate main",
     ),
     spec(
+        "merge-and-remove-worktree",
+        "Merge into its base and remove…",
+        Group::Worktrees,
+        "branch land finish integrate main delete done",
+    ),
+    spec(
         "copy-branch-name",
         "Copy branch name",
         Group::Worktrees,
@@ -698,6 +704,9 @@ pub fn items(
             (Some(title), _) if on => title.to_owned(),
             (_, Some(base)) if spec.name == "rebase-worktree" => format!("Rebase onto {base}"),
             (_, Some(base)) if spec.name == "merge-worktree" => format!("Merge into {base}"),
+            (_, Some(base)) if spec.name == "merge-and-remove-worktree" => {
+                format!("Merge into {base} and remove…")
+            }
             _ => spec.title.to_owned(),
         };
         Some(Item {
@@ -1842,6 +1851,14 @@ mod tests {
         assert_eq!(title(&on, "rebase-worktree"), "Rebase onto dev");
         assert_eq!(title(&off, "merge-worktree"), "Merge into its base");
         assert_eq!(title(&on, "merge-worktree"), "Merge into dev");
+        assert_eq!(
+            title(&off, "merge-and-remove-worktree"),
+            "Merge into its base and remove…"
+        );
+        assert_eq!(
+            title(&on, "merge-and-remove-worktree"),
+            "Merge into dev and remove…"
+        );
         // A folder project's folder opens as a folder.
         assert_eq!(title(&off, "open-in-editor"), "Open worktree in editor");
         assert_eq!(title(&on, "open-in-editor"), "Open folder in editor");

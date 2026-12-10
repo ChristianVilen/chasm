@@ -41,6 +41,8 @@ pub enum Pick {
     OpenIn(OpenIn),
     /// Asks to remove the menu's worktree.
     RemoveWorktree,
+    /// Asks to merge the menu's worktree into its base, then remove it.
+    MergeAndRemove,
     /// Lists the project's removed worktrees.
     RecentlyRemoved(ProjectId),
     /// Opens cleanup for the project's worktrees.
@@ -493,12 +495,14 @@ pub enum WorktreeKind {
 
 /// A worktree's menu: open it in the editor or reveal it in Finder, both
 /// the app's own, so they don't wait for chasmd; copy its branch's name,
-/// `branch`, which a detached HEAD lacks; its processes; remove it. A
-/// folder project's folder has only the first three.
+/// `branch`, which a detached HEAD lacks; its processes; merge it into its
+/// `base` and remove it; remove it. A folder project's folder has only the
+/// first three.
 pub fn worktree_menu(
     worktree: &WorktreeRef,
     kind: WorktreeKind,
     branch: Option<&str>,
+    base: Option<&str>,
 ) -> Vec<MenuItem<Pick>> {
     let processes = item(
         "Processes…",
@@ -532,6 +536,7 @@ pub fn worktree_menu(
         copy,
         processes,
         separator(),
+        merge_and_remove(kind, branch, base),
         if kind == WorktreeKind::Main {
             disabled(
                 "Remove worktree…",
@@ -542,6 +547,21 @@ pub fn worktree_menu(
             item("Remove worktree…", None, Some(Pick::RemoveWorktree))
         },
     ]
+}
+
+/// "Merge into `base` and remove…", which the main worktree and a
+/// detached HEAD can't.
+fn merge_and_remove(
+    kind: WorktreeKind,
+    branch: Option<&str>,
+    base: Option<&str>,
+) -> MenuItem<Pick> {
+    let label = format!("Merge into {} and remove…", base.unwrap_or("its base"));
+    match (kind, branch) {
+        (WorktreeKind::Main, _) => disabled(label, Some("main".into()), Pick::MergeAndRemove),
+        (_, None) => disabled(label, Some("detached".into()), Pick::MergeAndRemove),
+        _ => item(label, None, Some(Pick::MergeAndRemove)),
+    }
 }
 
 /// The harnesses an agent's conversation can continue in, but its own:
@@ -1253,7 +1273,7 @@ pub(crate) mod tests {
             path: notes.to_string_lossy().into_owned(),
         };
         assert_eq!(
-            shown(&worktree_menu(&folder, WorktreeKind::Folder, None)),
+            shown(&worktree_menu(&folder, WorktreeKind::Folder, None, None)),
             ["Open in editor", "Reveal in Finder", "Processes…"]
         );
     }
@@ -1342,12 +1362,14 @@ pub(crate) mod tests {
                 },
                 WorktreeKind::Linked,
                 Some("fix/x"),
+                Some("main"),
             )),
             [
                 "Open in editor",
                 "Reveal in Finder",
                 "Copy branch name",
                 "Processes…",
+                "Merge into main and remove…",
                 "Remove worktree…"
             ]
         );
@@ -1357,7 +1379,7 @@ pub(crate) mod tests {
             path: "/src/acme__worktrees/fix".into(),
         };
         let copy = |branch| {
-            worktree_menu(&fix, WorktreeKind::Linked, branch)
+            worktree_menu(&fix, WorktreeKind::Linked, branch, None)
                 .into_iter()
                 .find(|i| i.label == "Copy branch name")
                 .unwrap()
@@ -1366,6 +1388,20 @@ pub(crate) mod tests {
         let detached = copy(None);
         assert!(!detached.enabled);
         assert_eq!(detached.detail.as_deref(), Some("detached"));
+        // Nor a branch to merge.
+        let merge = |kind, branch| {
+            worktree_menu(&fix, kind, branch, None)
+                .into_iter()
+                .find(|i| i.label == "Merge into its base and remove…")
+                .unwrap()
+        };
+        let linked = merge(WorktreeKind::Linked, Some("fix/x"));
+        assert_eq!(
+            (linked.enabled, linked.action),
+            (true, Some(Pick::MergeAndRemove))
+        );
+        assert!(!merge(WorktreeKind::Linked, None).enabled);
+        assert!(!merge(WorktreeKind::Main, Some("main")).enabled);
     }
 
     #[test]

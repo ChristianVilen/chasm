@@ -136,7 +136,7 @@ impl Shell {
             Cmd::LastProject => (self.last_project(cx).is_none())
                 .then(|| "No other project listed has been visited.".into()),
             Cmd::RebaseWorktree => self.rebase_blocked().and_then(why),
-            Cmd::MergeWorktree => self.merge_blocked().and_then(why),
+            Cmd::MergeWorktree | Cmd::MergeAndRemoveWorktree => self.merge_blocked().and_then(why),
             Cmd::SetUpGit => {
                 let in_view = self
                     .selected_worktree()

@@ -155,8 +155,16 @@ recent agent or shell, else its main worktree; it never starts one.
 `last-project` (`⌃F ⌃L`) goes straight back to the project visited before
 this one.
 
-After the prefix, `⌃X` runs `remove-worktree`, `⌃W` runs
-`clean-up-worktrees` and `⌃E` runs `maximise-changes`.
+After the prefix, `⌃X` runs `remove-worktree`, `⌃M` runs
+`merge-and-remove-worktree`, `⌃W` runs `clean-up-worktrees` and `⌃E` runs
+`maximise-changes`.
+
+`merge-worktree` merges the selected worktree's branch into its base and keeps
+the worktree. `merge-and-remove-worktree` opens the Remove worktree sheet
+instead: `↵` merges the branch, then removes the worktree and deletes the
+branch (`b` keeps it). It removes the worktree only after a successful merge.
+If the merge left work only in the worktree, or something new runs there, the
+sheet shows it and waits for you.
 
 | Key | Command |
 |---|---|
