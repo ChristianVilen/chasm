@@ -62,12 +62,13 @@ fn calls(dir: &Path) -> usize {
 }
 
 /// A chasmd whose claude records its environment as `KEY=value` lines in
-/// `env` of the fake directory, then plays the init exchange.
+/// `env` of the fake directory, then plays the init exchange. The file
+/// appears whole, so a reader that waits for it never sees it empty.
 fn live(config: &str, path: &'static str) -> Live {
     let live = Live::with_config(&[&script()], &[("PATH", path)], config);
     let fake = live.fake.path().display();
     live.replace_claude(&format!(
-        "#!/bin/sh\nenv | sort > '{fake}/env'\nFAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
+        "#!/bin/sh\nenv | sort > '{fake}/env.part' && mv '{fake}/env.part' '{fake}/env'\nFAKE_CLAUDE_DIR='{fake}' exec '{}' \"$@\"\n",
         claude::fake_claude().display()
     ));
     live
