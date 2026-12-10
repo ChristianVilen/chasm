@@ -324,11 +324,14 @@ const GROUPS: &[(&str, &[Row])] = &[
         &[
             row(&["next-attention"], &["Space"], "next agent that needs you"),
             row(&["toggle-changes"], &["d"], "show changes"),
+            row(&["maximise-changes"], &["⌃E"], "maximise changes"),
             row(&["open-in-editor"], &["e"], "open in editor"),
             row(&["switch-project"], &["⌃J"], "switch project…"),
             row(&["last-project"], &["⌃L"], "last project"),
             row(&["switch-profile"], &["⌃P"], "switch profile"),
             row(&["toggle-focus"], &["⌃O"], "focus on this project"),
+            row(&["remove-worktree"], &["⌃X"], "remove worktree…").closing(),
+            row(&["clean-up-worktrees"], &["⌃W"], "clean up worktrees…"),
         ],
     ),
 ];
@@ -425,6 +428,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             ),
             row(&["next-attention"], &["⇧⌘A"], "next agent that needs you"),
             row(&["toggle-changes"], &["⌘B"], "show changes"),
+            row(&["maximise-changes"], &["⇧⌘B"], "maximise changes"),
             row(&["toggle-popup"], &["⌘J"], "popup shell"),
             row(&["open-in-editor"], &["⌘O"], "open in editor"),
             row(&["switch-project"], &["⇧⌘J"], "switch project…"),
@@ -1672,6 +1676,12 @@ mod tests {
         assert!(matches!(keymap.command(&ks("f")), Some(Reserved(_))));
         assert_eq!(keymap.step(None, &ks("ctrl-p")), Step::Run(SwitchProfile));
         assert_eq!(keymap.step(None, &ks("ctrl-o")), Step::Run(ToggleFocus));
+        assert_eq!(keymap.step(None, &ks("ctrl-e")), Step::Run(MaximiseChanges));
+        assert_eq!(keymap.step(None, &ks("ctrl-x")), Step::Run(RemoveWorktree));
+        assert_eq!(
+            keymap.step(None, &ks("ctrl-w")),
+            Step::Run(CleanUpWorktrees)
+        );
     }
 
     #[test]

@@ -1814,8 +1814,8 @@ mod tests {
         assert_eq!(item.run, Run::Cmd(Cmd::RemoveWorktree));
         assert_eq!(item.title, "Remove worktree…");
         assert_eq!(item.group, Group::Worktrees);
-        // It is in the palette only.
-        assert!(item.keys.is_empty());
+        let keys: Vec<_> = item.keys.iter().map(|k| (&*k.key, k.direct)).collect();
+        assert_eq!(keys, [("ctrl-x", false)]);
     }
 
     #[test]

@@ -361,6 +361,9 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("space", "next-attention"),
     ("e", "open-in-editor"),
     ("d", "toggle-changes"),
+    ("ctrl-e", "maximise-changes"),
+    ("ctrl-x", "remove-worktree"),
+    ("ctrl-w", "clean-up-worktrees"),
     (":", "command-palette"),
 ];
 
@@ -412,6 +415,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-p", "choose-window"),
     ("cmd-j", "toggle-popup"),
     ("cmd-b", "toggle-changes"),
+    ("shift-cmd-b", "maximise-changes"),
     ("shift-cmd-a", "next-attention"),
     ("alt-cmd-p", "switch-profile"),
     ("shift-cmd-j", "switch-project"),

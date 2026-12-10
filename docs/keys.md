@@ -40,9 +40,8 @@ keys:
 - `channels.<channel>` can set any of these for one channel.
 
 Every command that has a name can be bound, including those without a key by
-default: `last-tab`, `rotate-panes`, `close-terminal`, `remove-worktree`,
-`clean-up-worktrees`, `set-up-git`, `rebase-worktree`, `merge-worktree`,
-`copy-branch-name`, `rename-session`, `copy-debug-info`, `maximise-changes`,
+default: `rotate-panes`, `close-terminal`, `set-up-git`, `rebase-worktree`,
+`merge-worktree`, `copy-branch-name`, `rename-session`, `copy-debug-info`,
 `show-processes`, `open-port` and `stop-process`.
 
 ## The composer's keys
@@ -147,6 +146,9 @@ recent agent or shell, else its main worktree; it never starts one.
 `last-project` (`⌃F ⌃L`) goes straight back to the project visited before
 this one.
 
+After the prefix, `⌃X` runs `remove-worktree`, `⌃W` runs
+`clean-up-worktrees` and `⌃E` runs `maximise-changes`.
+
 | Key | Command |
 |---|---|
 | ⌘N | `new-worktree` |
@@ -154,6 +156,7 @@ this one.
 | ⌥⌘K | `prev-line` |
 | ⇧⌘A | `next-attention` |
 | ⌘B | `toggle-changes` |
+| ⇧⌘B | `maximise-changes` |
 | ⌘J | `toggle-popup` |
 | ⌘O | `open-in-editor` |
 | ⇧⌘J | `switch-project` |
