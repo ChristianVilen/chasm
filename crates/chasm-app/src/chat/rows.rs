@@ -109,17 +109,12 @@ impl ChatView {
                         .cloned()
                 {
                     let open = self.model.is_open(&row.key);
-                    let rewind = if self.harness().caps().rewind {
-                        Rewind::Room
-                    } else {
-                        Rewind::None
-                    };
                     let user = self.user(
                         &row.key,
                         &p.text,
                         &p.attachments,
                         None,
-                        rewind,
+                        Rewind::Room,
                         open,
                         None,
                         ix,
@@ -316,13 +311,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // A prompt Chasm sent to the main conversation can be
-        // rewound to, by a harness that rewinds, from the chat that
-        // takes input. Elsewhere it keeps the action's room, so a
+        // rewound to from the chat that takes input. Elsewhere it keeps the action's room, so a
         // chat's rows are as tall whichever pane has focus.
-        let rewindable = has_action
-            && self.harness().caps().rewind
-            && item.status == ItemStatus::Complete
-            && item.scope == (ScopeId::Main {});
+        let rewindable =
+            has_action && item.status == ItemStatus::Complete && item.scope == (ScopeId::Main {});
         let rewind = match (rewindable, self.mode) {
             (false, _) => Rewind::None,
             (true, super::Mode::Active) => Rewind::To(item.id.clone()),

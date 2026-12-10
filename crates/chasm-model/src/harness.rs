@@ -52,7 +52,6 @@ impl Harness {
                 stop_task: true,
                 subagent_items: true,
                 context_split: true,
-                rewind: true,
                 reported_models: false,
                 approvals_mode: false,
                 asides: true,
@@ -62,7 +61,6 @@ impl Harness {
                 stop_task: false,
                 subagent_items: false,
                 context_split: false,
-                rewind: true,
                 reported_models: true,
                 approvals_mode: true,
                 asides: false,
@@ -72,7 +70,6 @@ impl Harness {
                 stop_task: false,
                 subagent_items: false,
                 context_split: false,
-                rewind: true,
                 reported_models: true,
                 approvals_mode: false,
                 asides: true,
@@ -82,7 +79,6 @@ impl Harness {
                 stop_task: false,
                 subagent_items: false,
                 context_split: false,
-                rewind: true,
                 reported_models: true,
                 approvals_mode: true,
                 asides: false,
@@ -113,7 +109,8 @@ pub enum ContextCommand {
 
 /// What a harness supports beyond what every one does: sending prompts,
 /// steering a running turn with one, answering approvals, interrupting,
-/// resuming an ended session and choosing its model ([`Harness::caps`]).
+/// resuming an ended session, rewinding it to before one of its prompts
+/// and choosing its model ([`Harness::caps`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessCaps {
     /// An interrupt stops only the turn it names; without, it stops
@@ -125,8 +122,6 @@ pub struct HarnessCaps {
     pub subagent_items: bool,
     /// The context's split into system and conversation is reported.
     pub context_split: bool,
-    /// The session can go back to before one of its prompts.
-    pub rewind: bool,
     /// The agent lists the models a session can switch to and their
     /// efforts ([`LiveState::models`](crate::LiveState::models)), which
     /// chasm doesn't know beforehand: a choice is one of those it listed.
