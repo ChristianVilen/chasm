@@ -1100,19 +1100,19 @@ fn stop_failed(shared: &Arc<Shared>, session: &str, run: &str, seq: RunSeq) -> R
 }
 
 /// The queued prompts asking to resume `session` from `run`, if `run`
-/// has ended, nothing it left is still being killed, and there are any.
+/// has ended, its stop if it has one has completed, and there are any.
 fn resume_wanted(
     db: &Connection,
     session: &str,
     run: &str,
 ) -> rusqlite::Result<Option<Vec<String>>> {
     let marked = marked(db, session, run)?;
-    // Recorded before the session hears of the end, which pokes again; the
-    // cleanup of what a crashed run left pokes once it completes.
+    // Recorded before the session hears of the end, which pokes again; a
+    // stop of the run pokes once it completes.
     Ok(
         if !marked.is_empty()
             && crate::seal::ended(db, session, run)?.is_some()
-            && !crate::stop::cleaning(db, session, run)?
+            && !crate::stop::unfinished(db, session, run)?
         {
             Some(marked)
         } else {

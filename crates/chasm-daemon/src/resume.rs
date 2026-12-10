@@ -284,11 +284,10 @@ fn resume_from(
         if moved == 0 {
             return Err(format!("session {session} moved on from run {from_run}"));
         }
-        // Processes a crashed run left may still be working in its
-        // worktree.
-        if crate::stop::cleaning(tx, session, &from_run).map_err(|e| e.to_string())? {
+        // Processes of the run may still be working in its worktree.
+        if crate::stop::unfinished(tx, session, &from_run).map_err(|e| e.to_string())? {
             return Err(format!(
-                "what run {from_run} of session {session} left is still being killed"
+                "run {from_run} of session {session} is still being stopped"
             ));
         }
         match trigger {

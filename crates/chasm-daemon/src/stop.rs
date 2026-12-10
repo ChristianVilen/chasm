@@ -27,7 +27,7 @@
 //! What a crashed run left is stopped the same way ([`request_cleanup`]):
 //! recovery records the run's end and sends its processes SIGTERM, and the
 //! worker kills what is still left once [`GRACE`] has passed. A resume from
-//! the run waits until nothing is ([`cleaning`]).
+//! a run waits until its stop has completed ([`unfinished`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -119,16 +119,19 @@ fn request_as(
     now: i64,
 ) -> Result<Requested, String> {
     let sql = |e: rusqlite::Error| e.to_string();
-    let completed: Option<Option<i64>> = tx
+    let row: Option<(Option<i64>, bool)> = tx
         .query_row(
-            "SELECT completed_ms FROM stop_intents WHERE session_id = ?1 AND run_id = ?2 \
-             AND cleanup = 0",
+            "SELECT completed_ms, cleanup FROM stop_intents WHERE session_id = ?1 AND run_id = ?2",
             [session, run],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(sql)?;
-    if let Some(completed) = completed {
+    // A cleanup is recorded only for a run whose end is being recorded.
+    if let Some((_, true)) = row {
+        return Ok(Requested::Ended);
+    }
+    if let Some((completed, _)) = row {
         if why == Why::User {
             tx.execute(
                 "UPDATE stop_intents SET restart = 0, idle = 0 \
@@ -190,12 +193,13 @@ pub fn request_cleanup(
     .map(drop)
 }
 
-/// Whether what is left of crashed run `run` of `session` is still being
-/// killed ([`request_cleanup`]).
-pub fn cleaning(db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
+/// Whether a stop of run `run` of `session`, or the cleanup of what it
+/// left ([`request_cleanup`]), hasn't completed: processes of the run may
+/// still be working in its worktree.
+pub fn unfinished(db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS (SELECT 1 FROM stop_intents WHERE session_id = ?1 AND run_id = ?2 \
-         AND cleanup = 1 AND completed_ms IS NULL)",
+         AND completed_ms IS NULL)",
         [session, run],
         |r| r.get(0),
     )
@@ -474,13 +478,18 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
         .or_insert_with(Instant::now);
     let ended = seal::ended(&shared.db(), session, run);
     let detail = match ended {
-        // What a crashed run left was sent SIGTERM by recovery.
+        // What a crashed run left was sent SIGTERM by recovery: it gets
+        // the grace, unless nothing is left.
         Ok(Some(_))
             if row.cleanup
-                && let Some(left) = row.term_ms.map(|t| grace_left(now, t))
+                && let Some(left) = row.term_ms.map(|t| schedule.grace_left(&row.key, now, t))
                 && !left.is_zero() =>
         {
-            schedule.at(&row.key, left);
+            match left_after(shared, session, run, 0) {
+                Ok(true) => return complete(shared, schedule, row),
+                Ok(false) => schedule.at(&row.key, left.min(RETRY)),
+                Err(_) => schedule.at(&row.key, left),
+            }
             format!("processes of run {run} are left after SIGTERM")
         }
         Ok(Some(_)) => match leftovers(shared, session, run) {
@@ -559,26 +568,32 @@ fn running(shared: &Shared, key: &RunKey, sent: &str) -> String {
 /// process group while its leader lives, and processes carrying its run
 /// token. Whether nothing was.
 pub(crate) fn leftovers(shared: &Shared, session: &str, run: &str) -> Result<bool, String> {
+    left_after(shared, session, run, libc::SIGKILL)
+}
+
+/// [`leftovers`] with signal `sig`; signal 0 signals nothing and tells
+/// whether nothing is left.
+fn left_after(shared: &Shared, session: &str, run: &str, sig: i32) -> Result<bool, String> {
     let dir = run_dir(&shared.paths, session, run);
     let child: Option<ChildInfo> = session_dir::read_json(&dir, CHILD)
         .map_err(|e| format!("cannot read {CHILD} of run {run}: {e}"))?;
     // The shim died before recording its child, if it started one: what
     // carries the run's token is killed.
     let Some(child) = child else {
-        return Ok(crate::recovery::signal_unrecorded(&dir, libc::SIGKILL).is_empty());
+        return Ok(crate::recovery::signal_unrecorded(&dir, sig).is_empty());
     };
     let boot = procs::boot_session_uuid().map_err(|e| format!("cannot read the boot UUID: {e}"))?;
     if child.boot_uuid != boot {
         return Ok(true);
     }
-    let group = procs::signal_group_with(&child, libc::SIGKILL);
+    let group = procs::signal_group_with(&child, sig);
     let left = if child.run_token.is_empty() {
         Vec::new()
     } else {
-        procs::signal_leftovers(&child.run_token, None, child.start_us, &boot, libc::SIGKILL)
+        procs::signal_leftovers(&child.run_token, None, child.start_us, &boot, sig)
             .map_err(|e| format!("cannot look for processes of run {run}: {e}"))?
     };
-    if group || !left.is_empty() {
+    if sig != 0 && (group || !left.is_empty()) {
         eprintln!("chasmd: killed what was left of stopped run {run} of session {session}");
     }
     Ok(!group && left.is_empty())
@@ -628,7 +643,10 @@ fn fail(shared: &Shared, key: &RunKey, detail: &str) {
     );
     match failed {
         Ok(_) => publish(shared, &key.0),
-        Err(e) => eprintln!("chasmd: cannot record the failed stop of run {}: {e}", key.1),
+        Err(e) => eprintln!(
+            "chasmd: cannot record the failed stop of run {}: {e}",
+            key.1
+        ),
     }
 }
 
@@ -822,7 +840,7 @@ mod tests {
             5,
         )
         .unwrap();
-        assert!(cleaning(&db, "s", "2").unwrap());
+        assert!(unfinished(&db, "s", "2").unwrap());
         assert!(!is_stopped(&db, "s", RunSeq(2)).unwrap());
         assert!(stopped_runs(&db, "s").unwrap().is_empty());
         assert_eq!(restart_of(&db, "s", "2").unwrap(), None);
@@ -833,6 +851,6 @@ mod tests {
         assert!(pending(&db, "s").unwrap().is_some(), "a failure shows");
         db.execute("UPDATE stop_intents SET completed_ms = 30", [])
             .unwrap();
-        assert!(!cleaning(&db, "s", "2").unwrap());
+        assert!(!unfinished(&db, "s", "2").unwrap());
     }
 }

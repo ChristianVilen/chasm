@@ -823,7 +823,6 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
                     chasm_core::clock::system_ms(),
                 )
                 .map_err(|e| format!("cannot record the run's cleanup: {e}"))?;
-                shared.wake_stop(crate::stop::Wake::Run(key.clone()));
             }
             match end {
                 End::SpawnFailed => {
@@ -840,6 +839,9 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
                 ),
             }
             .map_err(|e| format!("cannot record the run's end: {e}"))?;
+            if !signaled.is_empty() {
+                shared.wake_stop(crate::stop::Wake::Run(key.clone()));
+            }
         }
         // The engine reads the end recorded.
         live::finish(shared, &key, dir, None)?;
