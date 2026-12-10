@@ -168,10 +168,7 @@ pub fn list_open(
     let vars = [
         ("o".to_owned(), repo.owner.clone()),
         ("n".to_owned(), repo.name.clone()),
-        (
-            "q".to_owned(),
-            format!("repo:{repo} is:pr is:open review-requested:@me"),
-        ),
+        ("q".to_owned(), review_requested_query(repo)),
     ];
     let out = github::graphql(tools, gh, &repo.host, &query, &vars, timeout)?;
     // An error in the search, or in a pull request's checks, leaves the
@@ -180,6 +177,15 @@ pub fn list_open(
         Err(_) if !out.status.success() => Err(out.error()),
         listed => listed,
     }
+}
+
+/// The search for `repo`'s pull requests awaiting the user's review. Its
+/// `repo:` takes only `owner/name`: the host is the one gh is asked.
+fn review_requested_query(repo: &Repo) -> String {
+    format!(
+        "repo:{}/{} is:pr is:open review-requested:@me",
+        repo.owner, repo.name
+    )
 }
 
 fn parse_list(stdout: &[u8]) -> Result<Vec<OpenPull>, GhError> {
@@ -332,6 +338,17 @@ mod tests {
 
     fn repo(owner: &str, name: &str) -> Repo {
         Repo::github(owner, name)
+    }
+
+    #[test]
+    fn the_review_search_names_the_repository_without_its_host() {
+        for host in [crate::github::GITHUB_COM, "ghe.acme.test"] {
+            assert_eq!(
+                review_requested_query(&Repo::on(host, "acme", "widget")),
+                "repo:acme/widget is:pr is:open review-requested:@me",
+                "{host}"
+            );
+        }
     }
 
     #[test]
