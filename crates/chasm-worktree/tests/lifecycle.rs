@@ -1723,3 +1723,22 @@ fn a_target_checked_out_nowhere_advances_without_touching_the_main_worktree() {
     assert_eq!(sb.git(&sb.root, &["rev-parse", "dev"]), tip);
     assert!(!sb.root.join("f").exists());
 }
+
+#[test]
+fn merging_into_the_base_never_overwrites_an_ignored_file_there() {
+    let sb = Sandbox::new("");
+    let path = sb.created("feat");
+    fs::write(path.join(".env"), "FROM_BRANCH=1\n").unwrap();
+    sb.git(&path, &["add", "-f", ".env"]);
+    sb.git(&path, &["commit", "-q", "-m", "track .env"]);
+    fs::write(sb.root.join(".env"), "LOCAL=1\n").unwrap();
+    let main = sb.git(&sb.root, &["rev-parse", "HEAD"]);
+
+    let msg = refused(sb.merge_into_base(&path));
+    assert!(msg.contains(".env"), "{msg}");
+    assert_eq!(
+        fs::read_to_string(sb.root.join(".env")).unwrap(),
+        "LOCAL=1\n"
+    );
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "HEAD"]), main);
+}

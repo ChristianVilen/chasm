@@ -536,10 +536,18 @@ fn advance(
     branch: &str,
 ) -> Result<(), String> {
     match target_dir {
+        // An ignored file the branch starts tracking stops the merge
+        // rather than being replaced: it may be the user's local config.
         Some(dir) => git::run_leased(
             tools,
             dir,
-            ["merge", "--ff-only", "--end-of-options", after],
+            [
+                "merge",
+                "--ff-only",
+                "--no-overwrite-ignore",
+                "--end-of-options",
+                after,
+            ],
         ),
         None => {
             let reference = format!("refs/heads/{target}");
