@@ -178,7 +178,7 @@ impl ChatView {
                     (RowKey::Run(..), [one]) if !row.held => {
                         let header = self.run(&row.key, &[one], cx);
                         if self.model.is_open(&row.key) {
-                            let card = self.tool(&row.key, one, ix, cx);
+                            let card = self.tool(&row.key, one, ix, true, cx);
                             div()
                                 .flex()
                                 .flex_col()
@@ -254,7 +254,7 @@ impl ChatView {
                     .and_then(|id| self.wake_up_row(id, cx))
                 {
                     Some(row) => row,
-                    None => self.tool(key, row, ix, cx),
+                    None => self.tool(key, row, ix, false, cx),
                 }
             }
             ItemBody::Subagent {
@@ -1572,6 +1572,7 @@ impl ChatView {
         key: &RowKey,
         row: &TimelineRow,
         ix: usize,
+        under_run: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let item = &row.item;
@@ -1595,6 +1596,9 @@ impl ChatView {
                 .as_ref()
                 .is_some_and(|r| r.full.is_none() && r.preview.trim().is_empty());
         let open = self.model.is_open(key) && !still;
+        // Opened under its own run's row, a command's header leaves its
+        // text to that row and the well.
+        let hides_command = under_run && open && *tool == ToolKind::Bash;
         let edit = Edit {
             id: &item.id,
             rev: row.rev,
@@ -1722,7 +1726,11 @@ impl ChatView {
             })
             .child(slot)
             .child(tool_name(name))
-            .child(if open {
+            .child(if hides_command {
+                // The run's own row names the call, and the well below has
+                // the whole command.
+                div().flex_1()
+            } else if open {
                 selectable_tool_summary(*tool, input, &dirs, self.select_at(ix, 0))
             } else {
                 tool_summary(*tool, input, &dirs)
@@ -1761,7 +1769,7 @@ impl ChatView {
     ) -> AnyElement {
         // The card opens as the call does wherever else it shows.
         let key = RowKey::Item(scope.clone(), call.item.id.clone());
-        let card = self.tool(&key, call, ix, cx);
+        let card = self.tool(&key, call, ix, false, cx);
         let Some(Item {
             body: ItemBody::Reasoning { text },
             status,
