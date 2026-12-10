@@ -616,6 +616,25 @@ pub fn with_shortcut(text: &str, cmd: Cmd, cx: &App) -> String {
     }
 }
 
+/// The key that restarts an app a newer chasmd refused, where the keymap
+/// leaves it free.
+pub const RESTART_KEY: &str = "cmd-r";
+
+/// How [`RESTART_KEY`] is shown, unless the keymap in force gives it to a
+/// command, whose binding then wins.
+pub fn restart_shortcut(cx: &App) -> Option<String> {
+    let stroke = Keystroke::parse_with_os(RESTART_KEY, OperatingSystem::Mac).ok()?;
+    let taken = |keymap: &Keymap| {
+        keymap.direct_command(&stroke).is_some()
+            || (keymap.composer.iter()).any(|(key, cmd)| cmd.is_some() && key == RESTART_KEY)
+    };
+    let free = match cx.try_global::<Current>() {
+        Some(current) => !taken(&current.0),
+        None => !taken(&Keymap::default()),
+    };
+    free.then(|| display_key(RESTART_KEY))
+}
+
 /// The composer command `name` of `keys.composer`, as its `'static` name.
 fn composer_command(name: &str) -> Option<&'static str> {
     chasm_config::COMPOSER_COMMAND_NAMES

@@ -76,6 +76,7 @@ use crate::sidebar::{self, Mark, SidebarEvent, SidebarModel};
 use crate::status_bar::{self, StatusBar};
 use crate::style;
 use crate::style::Typed as _;
+use crate::sync::state::{refusal_text, superseded};
 use crate::sync::{Acked, AttentionEdge, AttentionEdges, Lease, SyncHub};
 use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TerminalSize, TextSize};
@@ -86,12 +87,20 @@ use marks::Seen;
 use rename::{RenameTarget, Renaming};
 use sidebar_view::{ActionsShown, Peekable, SidebarView};
 
-actions!(shell, [Quit, TextLarger, TextSmaller, TextReset]);
+actions!(
+    shell,
+    [Quit, RestartApp, TextLarger, TextSmaller, TextReset]
+);
 
-/// Binds the window's keys the config doesn't set: quitting here, and
-/// the keys the armed prefix leaves to itself.
+/// Binds the window's keys the config doesn't set: quitting and
+/// restarting here, and the keys the armed prefix leaves to itself. A
+/// config key on [`crate::keymap::RESTART_KEY`] binds in a context, so it
+/// wins.
 pub fn bind_static(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new(crate::keymap::RESTART_KEY, RestartApp, None),
+    ]);
     // The editor's undo and redo are bound outside every context too.
     prefix::bind_keys(&["cmd-q", "cmd-z", "cmd-shift-z"], cx);
 }
@@ -310,6 +319,8 @@ pub struct Shell {
     setting_up: Option<ProjectId>,
     /// What the banner says of the last thing done or refused.
     notice: Option<Notice>,
+    /// Whether the new process of a restart is being started.
+    restarting: bool,
     /// The stale selection already moved off, if any.
     left_stale: Option<WorktreeRef>,
     /// The rebases chasmd is running, by action.
@@ -624,6 +635,7 @@ impl Shell {
             opening: None,
             setting_up: None,
             notice: None,
+            restarting: false,
             left_stale: None,
             rebasing: HashMap::new(),
             merging: HashMap::new(),
@@ -2597,6 +2609,53 @@ impl Shell {
             || self.switcher.is_some()
     }
 
+    /// Starts the app again, for a newer chasmd that refused this one, once
+    /// the drafts allow ([`Actions::may_restart`]), and quits once the new
+    /// process runs.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        if self.restarting || !Actions::global(cx).update(cx, |a, cx| a.may_restart(cx)) {
+            return;
+        }
+        self.restarting = true;
+        cx.notify();
+        let started = cx.background_spawn(async { crate::relaunch::spawn() });
+        cx.spawn(async move |this, cx| {
+            let started = started.await;
+            this.update(cx, |this, cx| match started {
+                Ok(()) => cx.quit(),
+                Err(err) => {
+                    this.restarting = false;
+                    this.notice = Some(Notice::Failed(format!(
+                        "Couldn't restart Chasm ({err:#}). Quit it and open it again."
+                    )));
+                    cx.notify();
+                }
+            })
+        })
+        .detach();
+    }
+
+    /// The banner's Restart Chasm button, with its key when the keymap
+    /// leaves it free.
+    fn restart_button(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let label = if self.restarting {
+            "Restarting…"
+        } else {
+            "Restart Chasm"
+        };
+        button("restart", label)
+            .debug_selector(|| "restart-app".to_owned())
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .border_color(style::accent())
+            .children(
+                crate::keymap::restart_shortcut(cx)
+                    .map(|key| chat::ui::kbd(key, chat::ui::Cap::Outline)),
+            )
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.restart(cx)))
+    }
+
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let held = self.actions_shown.close_held.clone();
         let notice = (self.notice.clone())
@@ -2698,16 +2757,18 @@ impl Shell {
                     false,
                 )
             }
-            ConnState::Incompatible(Incompatible::Refused(Refusal::UiLocked {})) => (
-                style::wait(),
-                "Another Chasm window is connected to this channel.".to_owned(),
-                true,
-            ),
-            ConnState::Incompatible(reason) => (
-                style::fail(),
-                format!("chasmd refused this app: {reason:?}"),
-                true,
-            ),
+            ConnState::Incompatible(reason @ Incompatible::Refused(Refusal::UiLocked {})) => {
+                (style::wait(), refusal_text(reason), true)
+            }
+            ConnState::Incompatible(reason) if superseded(reason) => {
+                let message = held.unwrap_or_else(|| refusal_text(reason));
+                return Some(
+                    strip(style::accent(), message, None, cx)
+                        .child(self.restart_button(cx))
+                        .into_any_element(),
+                );
+            }
+            ConnState::Incompatible(reason) => (style::fail(), refusal_text(reason), true),
             ConnState::Synchronizing => (style::muted(), "Syncing with chasmd…".to_owned(), false),
             _ if !state.welcomed() && state.error().is_none() => {
                 (style::muted(), "Connecting to chasmd…".to_owned(), false)
@@ -3278,6 +3339,13 @@ impl Shell {
                 cx.listener(|this, _: &TextSmaller, w, cx| this.step_size(Some(false), w, cx)),
             )
             .on_action(cx.listener(|this, _: &TextReset, w, cx| this.step_size(None, w, cx)))
+            .on_action(cx.listener(|this, _: &RestartApp, _, cx| {
+                if this.hub.read(cx).state().superseded() {
+                    this.restart(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(
                 cx.listener(|this, open: &crate::chat::OpenMentioned, _, cx| {
                     this.open_mentioned(&open.0, cx);

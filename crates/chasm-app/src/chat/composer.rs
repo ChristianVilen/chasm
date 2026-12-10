@@ -1543,6 +1543,8 @@ impl ChatView {
                 "Deny the request or interrupt to go on",
                 style::wait(),
             ))
+        } else if !can_act && self.hub.read(cx).state().superseded() {
+            Some(hint_text("Restart Chasm to send", style::accent()))
         } else if !can_act {
             Some(hint_text(
                 "Offline: the draft is saved once chasmd is back",

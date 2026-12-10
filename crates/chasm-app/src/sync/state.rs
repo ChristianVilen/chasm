@@ -5,9 +5,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use chasm_client::{Applied, ConnState, Desync, Event, Store, TopicHandle, View};
+use chasm_client::{Applied, ConnState, Desync, Event, Incompatible, Store, TopicHandle, View};
 use chasm_model::{ActionId, SessionId, TerminalId};
-use chasm_protocol::{ActResult, DaemonPhase, FetchBody, FetchError, FetchId, ServerMsg, Topic};
+use chasm_protocol::{
+    ActResult, DaemonPhase, FetchBody, FetchError, FetchId, Refusal, ServerMsg, Topic,
+};
 
 #[derive(Debug)]
 pub struct SyncState {
@@ -152,6 +154,12 @@ impl SyncState {
     /// welcome, so a reconnect shows even where the status looks the same.
     pub fn connection(&self) -> u64 {
         self.connection
+    }
+
+    /// Whether chasmd refused this app as older than itself: a newer chasm
+    /// was installed, and only starting the app again reconnects.
+    pub fn superseded(&self) -> bool {
+        matches!(&self.conn, ConnState::Incompatible(reason) if superseded(reason))
     }
 
     /// Forgets the last connect failure, as when the user retries.
@@ -337,6 +345,47 @@ fn is_snapshot(event: &Event) -> bool {
     )
 }
 
+/// Whether `reason` refuses this app for a build older than chasmd's: chasmd
+/// speaks only later protocols, or its build is later.
+pub fn superseded(reason: &Incompatible) -> bool {
+    match reason {
+        Incompatible::Refused(Refusal::Protocol { min, build_seq, .. }) => {
+            *min > chasm_protocol::PROTOCOL || *build_seq > chasm_build::BUILD_SEQ
+        }
+        Incompatible::Refused(Refusal::OlderBuild { .. }) => true,
+        _ => false,
+    }
+}
+
+/// Why chasmd refused this app, in words.
+pub fn refusal_text(reason: &Incompatible) -> String {
+    let ours = chasm_protocol::PROTOCOL;
+    match reason {
+        _ if superseded(reason) => "Chasm was updated. Restart to reconnect.".to_owned(),
+        Incompatible::Refused(Refusal::Protocol { min, max, .. }) => {
+            let theirs = if min == max {
+                format!("version {min}")
+            } else {
+                format!("versions {min} to {max}")
+            };
+            format!(
+                "chasmd is older than this app: it speaks protocol {theirs}, this app {ours}, \
+                 and the app couldn't replace it. Restart chasmd with `chasm ctl restart`, \
+                 then retry."
+            )
+        }
+        Incompatible::Refused(Refusal::WrongChannel { channel }) => {
+            format!("The chasmd that answered serves channel {channel}, not this app's.")
+        }
+        Incompatible::Refused(Refusal::UiLocked {}) => {
+            "Another Chasm window is connected to this channel.".to_owned()
+        }
+        Incompatible::Refused(Refusal::OlderBuild { .. }) | Incompatible::Protocol(_) => {
+            format!("chasmd answered in a protocol this app doesn't speak ({ours}).")
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::Cell;
@@ -440,6 +489,41 @@ pub(crate) mod tests {
                 fetches: Vec::new(),
                 edges: Vec::new(),
             }
+        );
+    }
+
+    #[test]
+    fn only_a_newer_chasmd_supersedes_the_app() {
+        let protocol = |min, build_seq| {
+            Incompatible::Refused(Refusal::Protocol {
+                min,
+                max: min,
+                build_id: "x".into(),
+                build_seq,
+            })
+        };
+        let (ours, seq) = (chasm_protocol::PROTOCOL, chasm_build::BUILD_SEQ);
+        assert!(superseded(&protocol(ours + 1, seq)));
+        assert!(superseded(&protocol(ours - 1, seq + 1)));
+        assert!(superseded(&Incompatible::Refused(Refusal::OlderBuild {
+            build_seq: seq + 1
+        })));
+        // An older chasmd is the app's to replace.
+        let older = protocol(ours - 1, seq.saturating_sub(1));
+        assert!(!superseded(&older));
+        assert!(refusal_text(&older).contains("older than this app"));
+        assert!(!superseded(&Incompatible::Refused(Refusal::UiLocked {})));
+
+        let mut state = connected();
+        assert!(!state.superseded());
+        state.apply(Event::State(ConnState::Incompatible(protocol(
+            ours + 1,
+            seq + 1,
+        ))));
+        assert!(state.superseded());
+        assert_eq!(
+            refusal_text(&protocol(ours + 1, seq + 1)),
+            "Chasm was updated. Restart to reconnect."
         );
     }
 

@@ -833,6 +833,27 @@ impl Actions {
         false
     }
 
+    /// Whether the app may restart for a newer chasmd that refused it. Drafts
+    /// are saved only through chasmd, and the app keeps none of its own, so
+    /// edits made since chasmd last saved them are lost: they hold the
+    /// restart once, with a notice; restarting again discards them.
+    pub fn may_restart(&mut self, cx: &mut Context<Self>) -> bool {
+        let unsaved = self.unsaved();
+        if unsaved == 0 || self.close_held.is_some() {
+            return true;
+        }
+        let drafts = match unsaved {
+            1 => "A draft has edits".to_owned(),
+            n => format!("{n} drafts have edits"),
+        };
+        self.close_held = Some(format!(
+            "{drafts} that can't be saved until Chasm restarts. Copy what you need, then \
+             restart again to discard them."
+        ));
+        cx.notify();
+        false
+    }
+
     /// Where closing the window stands; whether it is done waiting. Once
     /// the drafts are saved, chasmd discards the blank tabs they don't keep
     /// (`DiscardUntouched`), as closing each would; the window goes once

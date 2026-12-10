@@ -17,6 +17,7 @@ mod open_in;
 mod palette;
 mod paths;
 mod prefix;
+mod relaunch;
 mod remove_worktree;
 mod resources;
 mod rewind;

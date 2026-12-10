@@ -59,6 +59,8 @@ pub enum Conn {
     Reconnecting,
     /// Refused, or never reached.
     Unavailable,
+    /// Refused by a newer chasmd: restarting the app reconnects.
+    Superseded,
 }
 
 impl Conn {
@@ -70,6 +72,7 @@ impl Conn {
             ConnState::Ready if state.daemon_ready() => Self::Connected,
             ConnState::Ready => Self::Recovering,
             ConnState::Synchronizing => Self::Syncing,
+            ConnState::Incompatible(_) if state.superseded() => Self::Superseded,
             ConnState::Incompatible(_) => Self::Unavailable,
             // Welcomed, before the state that says so.
             ConnState::Negotiating if state.welcomed() => Self::Syncing,
@@ -88,12 +91,14 @@ impl Conn {
             Self::Failed => "Daemon failed · restart it",
             Self::Reconnecting => "Daemon disconnected · reconnecting… · read-only",
             Self::Unavailable => "Daemon unavailable · read-only",
+            Self::Superseded => "Update installed · restart",
         }
     }
 
     fn tone(self) -> Rgba {
         match self {
             Self::Connected => style::run(),
+            Self::Superseded => style::accent(),
             Self::Connecting => style::faint(),
             Self::Syncing | Self::Recovering | Self::Reconnecting => style::wait(),
             Self::Failed | Self::Unavailable => style::fail(),
