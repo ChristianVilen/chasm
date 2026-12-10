@@ -111,7 +111,8 @@ a name, `rebase`, `set-base` and `remove` act on the worktree you are in.
 stops and stays in the worktree for you to resolve. `chasm worktree merge`
 lands a branch (see `chasm skill merge`); with `merge_strategy: rebase` in
 the workmux config it rebases first, and `--no-rebase` lands by
-fast-forward only.
+fast-forward only. A merge whose rebase conflicts changes nothing: rebase
+with `chasm worktree rebase`, resolve, then merge.
 
 ## Come back later
 

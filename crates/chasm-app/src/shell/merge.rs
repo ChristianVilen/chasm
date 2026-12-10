@@ -33,6 +33,10 @@ impl Shell {
         self.notice = None;
         let action = Action::MergeWorktree {
             worktree: worktree.clone(),
+            into: None,
+            rebase: Some(true),
+            no_verify: false,
+            from: None,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.merging.insert(
@@ -60,8 +64,24 @@ impl Shell {
                     Some(Created::Merged {
                         branch,
                         into,
+                        moved: false,
+                        ..
+                    }),
+                ..
+            } => {
+                self.notice = Some(Notice::Failed(format!(
+                    "Couldn't merge {}: nothing to merge: {into} has every commit of {branch}.",
+                    merging.label
+                )));
+            }
+            ActResult::Done {
+                created:
+                    Some(Created::Merged {
+                        branch,
+                        into,
                         commits,
                         rebased,
+                        ..
                     }),
                 ..
             } => {

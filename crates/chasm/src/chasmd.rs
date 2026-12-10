@@ -1,6 +1,6 @@
-//! One client connection for a `chasm agent` or `chasm history` command:
-//! fetches, snapshots, actions and followed topics share it, and every
-//! event it hears updates the followed topics' views.
+//! The client connection a `chasm` command talks to chasmd on: fetches,
+//! snapshots, actions and followed topics share it, and every event it
+//! hears updates the followed topics' views.
 
 use std::time::{Duration, Instant};
 
@@ -15,11 +15,27 @@ use chasm_protocol::{
 
 /// How long to wait for an answer that should come at once.
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// How often a connection that failed checks whether a chasmd is starting.
-const LOCK_POLL: Duration = Duration::from_millis(250);
+/// How long to wait for a fetch's answer: some read a whole worktree.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long to wait for a worktree operation's result: each hook may take
 /// minutes, and chasmd stops one after ten.
 const WORKTREE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// How often a connection that failed checks whether a chasmd is starting.
+const LOCK_POLL: Duration = Duration::from_millis(250);
+
+/// How long to wait for `action`'s result.
+fn act_timeout(action: &Action) -> Duration {
+    match action {
+        Action::CreateWorktree { .. }
+        | Action::RestoreWorktree { .. }
+        | Action::RemoveWorktree { .. }
+        | Action::RetryWorktreeOp { .. }
+        | Action::ContinueWorktreeOp { .. }
+        | Action::RebaseWorktree { .. }
+        | Action::MergeWorktree { .. } => WORKTREE_TIMEOUT,
+        _ => TIMEOUT,
+    }
+}
 
 pub struct Chasmd<'a> {
     paths: &'a ChannelPaths,
@@ -72,7 +88,7 @@ impl<'a> Chasmd<'a> {
     pub fn fetch(&mut self, what: FetchReq) -> Result<std::result::Result<FetchBody, FetchError>> {
         let req = self.client.fetch(what);
         self.until(
-            Some(Instant::now() + TIMEOUT),
+            Some(Instant::now() + FETCH_TIMEOUT),
             "fetch result",
             |e| match e {
                 Event::Fetched { req: r, body } if *r == req => Some(body.clone()),
@@ -117,10 +133,7 @@ impl<'a> Chasmd<'a> {
 
     /// Sends `action` under `id` and returns its result.
     pub fn act_with_id(&mut self, id: ActionId, action: Action) -> Result<ActResult> {
-        let timeout = match action {
-            Action::CreateWorktree { .. } | Action::RemoveWorktree { .. } => WORKTREE_TIMEOUT,
-            _ => TIMEOUT,
-        };
+        let timeout = act_timeout(&action);
         self.client.act_with_id(id, action);
         self.until(
             Some(Instant::now() + timeout),
@@ -130,6 +143,23 @@ impl<'a> Chasmd<'a> {
                 _ => None,
             },
         )
+    }
+
+    /// Sends `action` under `id` and prints its result as a JSON line,
+    /// `{"action_id": …, "result": …}`; `false` if it was rejected.
+    pub fn send(&mut self, id: ActionId, action: Action) -> Result<bool> {
+        let result = self.act_with_id(id, action)?;
+        let rejected = matches!(result, ActResult::Rejected { .. });
+        println!(
+            "{}",
+            serde_json::json!({ "action_id": id, "result": result })
+        );
+        Ok(!rejected)
+    }
+
+    /// Forgets action `id`, unanswered: it isn't sent again on reconnect.
+    pub fn discard(&mut self, id: ActionId) {
+        self.client.discard(id);
     }
 
     /// Follows `topic`: [`Self::view`] shows its state as events arrive.

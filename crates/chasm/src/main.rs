@@ -16,6 +16,7 @@ mod act;
 mod agent;
 mod closed_stdout;
 mod config;
+mod chasmd;
 mod history;
 mod launch_agent;
 mod layout;

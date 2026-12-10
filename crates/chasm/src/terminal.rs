@@ -28,8 +28,8 @@ use chasm_protocol::{
 };
 
 use crate::act;
-use crate::agent::chasmd::Chasmd;
 use crate::agent::parse_duration;
+use crate::chasmd::Chasmd;
 use crate::layout::first_snapshot;
 
 /// The environment variable naming the worktree an agent's terminals go

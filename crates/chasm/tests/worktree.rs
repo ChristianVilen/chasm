@@ -24,6 +24,12 @@ impl Chasm {
         let repo = std::fs::canonicalize(home.path()).unwrap().join("proj");
         std::fs::create_dir(&repo).unwrap();
         std::fs::create_dir(home.path().join("xdg")).unwrap();
+        // chasmd's git commits a rebase with the user's identity.
+        std::fs::write(
+            home.path().join(".gitconfig"),
+            "[user]\n\tname = t\n\temail = t@t\n",
+        )
+        .unwrap();
         let channel = format!("test-worktree-{name}-{}", std::process::id());
         let uid = std::os::unix::fs::MetadataExt::uid(&home.path().metadata().unwrap());
         let paths = chasm_core::channel::ChannelPaths::new(
@@ -436,4 +442,17 @@ fn remove_refuses_a_dirty_submodule_even_with_yes() {
         std::fs::read_to_string(path.join("lib/lib.txt")).unwrap(),
         "mine\n"
     );
+}
+
+#[test]
+fn a_failing_pre_merge_hook_shows_its_output_and_merges_nothing() {
+    let chasm = Chasm::start("hook");
+    chasm.global_config("pre_merge:\n  - echo lint says no; exit 3\n");
+    let path = chasm.worktree("feat");
+    let main = chasm.rev("main");
+    let out = chasm.run(&["worktree", "merge", "feat"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(stderr(&out).contains("lint says no"), "{}", text(&out));
+    assert_eq!(chasm.rev("main"), main);
+    assert!(path.exists());
 }

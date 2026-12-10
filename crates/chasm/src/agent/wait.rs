@@ -19,7 +19,7 @@ use chasm_protocol::{AttentionReason, LiveSnapshot, OutboxStatus, Row, SessionSt
 use super::Ctx;
 use super::address::{Agent, Agents};
 use super::digest::State;
-use super::chasmd::Chasmd;
+use crate::chasmd::Chasmd;
 use chasm_core::clock::now_ms;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

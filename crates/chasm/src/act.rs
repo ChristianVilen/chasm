@@ -3,24 +3,17 @@
 //! action exits with failure. Sending the same `--action-id` again returns
 //! the stored result.
 
-use std::time::{Duration, Instant};
-
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
-use chasm_client::{ChannelConnector, Client, Event, Events};
 use chasm_core::channel::ChannelPaths;
 use chasm_daemon::ctl::{self, Response};
 use chasm_model::{ActionId, RequestId, RunSeq, SessionId, TaskId, TerminalId, TurnId};
 use chasm_protocol::{
-    ActResult, Action, DraftRev, FetchBody, FetchError, FetchReq, ProjectId, QuestionAnswer,
-    QueuePlace, SendMode, ServerMsg, SnoozeUntil, Topic, TopicSnapshot, WorktreeRef,
+    ActResult, Action, DraftRev, FetchBody, FetchReq, ProjectId, QuestionAnswer, QueuePlace,
+    SendMode, SnoozeUntil, WorktreeRef,
 };
 
-/// How long to wait for the action's result.
-const ACK_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long to wait for a worktree operation's: each hook may take minutes,
-/// and chasmd stops one after ten.
-const WORKTREE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+use crate::chasmd::Chasmd;
 
 #[derive(Args)]
 pub struct Act {
@@ -621,9 +614,15 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::RebaseWorktree(args) => Action::RebaseWorktree {
             worktree: worktree(paths, args)?,
+            onto: None,
+            from: None,
         },
         Command::MergeWorktree(args) => Action::MergeWorktree {
             worktree: worktree(paths, args)?,
+            into: None,
+            rebase: Some(true),
+            no_verify: false,
+            from: None,
         },
         Command::CloseTerminal { terminal } => Action::CloseTerminal { terminal },
         Command::DismissRunaway { pid, start_us } => Action::DismissRunaway { pid, start_us },
@@ -725,22 +724,13 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
 pub fn run(paths: &ChannelPaths, act: Act) -> Result<bool> {
     let action = action(paths, act.action)?;
     let id = act.action_id.unwrap_or_else(chasm_client::new_action_id);
-    send(paths, id, action)
+    Chasmd::connect(paths)?.send(id, action)
 }
-
-/// Sends `action` under `id` and prints its result; `false` if it was
-/// rejected.
-pub fn send(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<bool> {
-    print_result(id, ack(paths, id, action)?)
-}
-
-/// How long `chasm ctl fetch` waits for its answer.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Fetches `what` and prints its body as JSON, or `{"error": …}`; `false`
 /// if it failed.
 pub fn fetch(paths: &ChannelPaths, what: FetchReq) -> Result<bool> {
-    let answer = Conn::start(paths).first_fetch(what, FETCH_TIMEOUT)?;
+    let answer = Chasmd::connect(paths)?.fetch(what)?;
     let ok = answer.is_ok();
     let line = match answer {
         Ok(body) => serde_json::to_value(body)?,
@@ -753,8 +743,7 @@ pub fn fetch(paths: &ChannelPaths, what: FetchReq) -> Result<bool> {
 /// Prints `session`'s debug info, as lines or as JSON; `false` if chasmd
 /// couldn't answer.
 pub fn session_info(paths: &ChannelPaths, session: SessionId, json: bool) -> Result<bool> {
-    let answer =
-        Conn::start(paths).first_fetch(FetchReq::SessionInfo { session }, FETCH_TIMEOUT)?;
+    let answer = Chasmd::connect(paths)?.fetch(FetchReq::SessionInfo { session })?;
     match answer {
         Ok(FetchBody::SessionInfo { info }) if json => {
             println!("{}", serde_json::to_string_pretty(&info)?)
@@ -773,140 +762,7 @@ pub fn session_info(paths: &ChannelPaths, session: SessionId, json: bool) -> Res
     Ok(true)
 }
 
-/// Prints an action's result; `false` if it was rejected.
-fn print_result(id: ActionId, result: ActResult) -> Result<bool> {
-    let rejected = matches!(result, ActResult::Rejected { .. });
-    println!(
-        "{}",
-        serde_json::json!({ "action_id": id, "result": result })
-    );
-    Ok(!rejected)
-}
-
 /// Sends `action` under `id` and returns its result.
 pub fn ack(paths: &ChannelPaths, id: ActionId, action: Action) -> Result<ActResult> {
-    Conn::start(paths).ack(id, action)
-}
-
-/// A client connection for a command's actions and snapshots, so a command
-/// that needs several makes one connection.
-pub struct Conn<'a> {
-    paths: &'a ChannelPaths,
-    client: Client,
-    events: Events,
-}
-
-impl<'a> Conn<'a> {
-    /// Starts connecting in the background.
-    pub fn start(paths: &'a ChannelPaths) -> Self {
-        let config = crate::config(paths);
-        let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
-        Self {
-            paths,
-            client,
-            events,
-        }
-    }
-
-    /// Sends `action` under `id` and returns its result.
-    pub fn ack(&self, id: ActionId, action: Action) -> Result<ActResult> {
-        let timeout = match action {
-            Action::CreateWorktree { .. }
-            | Action::RestoreWorktree { .. }
-            | Action::RemoveWorktree { .. }
-            | Action::RetryWorktreeOp { .. }
-            | Action::ContinueWorktreeOp { .. } => WORKTREE_TIMEOUT,
-            _ => ACK_TIMEOUT,
-        };
-        self.client.act_with_id(id, action);
-        self.wait(
-            timeout,
-            &format!("result for action {id}"),
-            |event| match event {
-                Event::Ack { action_id, result } if action_id == id => Some(result),
-                _ => None,
-            },
-        )
-    }
-
-    /// Sends `action` under `id` and prints its result; `false` if it was
-    /// rejected.
-    pub fn send(&self, id: ActionId, action: Action) -> Result<bool> {
-        print_result(id, self.ack(id, action)?)
-    }
-
-    /// Fetches `what` and returns its answer. A fetch fails unless
-    /// connected, so this waits for the connection: call it before
-    /// anything else on the connection.
-    pub fn first_fetch(
-        &self,
-        what: FetchReq,
-        timeout: Duration,
-    ) -> Result<std::result::Result<FetchBody, FetchError>> {
-        self.wait(timeout, "connection", |event| {
-            matches!(event, Event::Welcome { .. }).then_some(())
-        })?;
-        let req = self.client.fetch(what);
-        self.wait(timeout, "fetch result", |event| match event {
-            Event::Fetched { req: r, body } if r == req => Some(body),
-            _ => None,
-        })
-    }
-
-    /// Forgets action `id`, unanswered: it isn't sent again on reconnect.
-    pub fn discard(&self, id: ActionId) {
-        self.client.discard(id);
-    }
-
-    /// Fetches `what` on a connection a fetch was answered on.
-    pub fn fetch(
-        &self,
-        what: FetchReq,
-        timeout: Duration,
-    ) -> Result<std::result::Result<FetchBody, FetchError>> {
-        let req = self.client.fetch(what);
-        self.wait(timeout, "fetch result", |event| match event {
-            Event::Fetched { req: r, body } if r == req => Some(body),
-            _ => None,
-        })
-    }
-
-    /// The first full snapshot of `topic`.
-    pub fn first_snapshot(&self, topic: Topic, timeout: Duration) -> Result<TopicSnapshot> {
-        let handle = self.client.subscribe(topic.clone());
-        let snapshot = self.wait(
-            timeout,
-            &format!("{topic:?} snapshot"),
-            |event| match event {
-                Event::Topic {
-                    handle: h,
-                    msg: ServerMsg::Snapshot { body, .. },
-                } if h == handle && !matches!(body, TopicSnapshot::Building { .. }) => Some(body),
-                _ => None,
-            },
-        );
-        self.client.unsubscribe(handle);
-        snapshot
-    }
-
-    /// Takes events until `want` picks one, reporting connection failures,
-    /// for up to `timeout`.
-    fn wait<T>(
-        &self,
-        timeout: Duration,
-        what: &str,
-        mut want: impl FnMut(Event) -> Option<T>,
-    ) -> Result<T> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(event) = self.events.recv_timeout(left) else {
-                bail!("no {what} from chasmd on channel {}", self.paths.channel);
-            };
-            crate::connection_event(&event)?;
-            if let Some(found) = want(event) {
-                return Ok(found);
-            }
-        }
-    }
+    Chasmd::connect(paths)?.act_with_id(id, action)
 }

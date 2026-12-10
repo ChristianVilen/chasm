@@ -186,6 +186,12 @@ impl Sandbox {
 
     /// Merges the worktree at `path` into its base as the app does.
     fn merge_into_base(&self, path: &Path) -> Result<land::Merged, land::MergeRefused> {
+        self.merge(path, None)
+    }
+
+    /// Merges the worktree at `path` into `into`, else its base, rebasing
+    /// it first if it has to be.
+    fn merge(&self, path: &Path, into: Option<&str>) -> Result<land::Merged, land::MergeRefused> {
         let project = self.project();
         let worktrees = chasm_catalog::list_worktrees(&self.tools, &project).unwrap();
         let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
@@ -197,7 +203,12 @@ impl Sandbox {
             on_line: &mut |_| {},
             on_spawn: &mut |_| {},
         };
-        land::merge_into_base(&project, worktree, &mut ctx)
+        let options = land::MergeOptions {
+            into,
+            rebase: Some(true),
+            no_verify: false,
+        };
+        land::merge(&project, worktree, &options, &mut ctx)
     }
 
     /// The base of the worktree at `path`.
@@ -1595,8 +1606,7 @@ fn refused(result: Result<land::Merged, land::MergeRefused>) -> String {
 fn merging_into_the_base_rebases_and_fast_forwards_it() {
     let sb = Sandbox::new("");
     let path = sb.created("feat");
-    let msg = refused(sb.merge_into_base(&path));
-    assert!(msg.contains("nothing to merge"), "{msg}");
+    assert!(!sb.merge_into_base(&path).unwrap().moved);
 
     for n in ["a", "b"] {
         fs::write(path.join(n), n).unwrap();
@@ -1613,6 +1623,7 @@ fn merging_into_the_base_rebases_and_fast_forwards_it() {
         land::Merged {
             branch: "feat".into(),
             into: "main".into(),
+            moved: true,
             commits: Some(2),
             rebased: true,
         }
@@ -1623,8 +1634,9 @@ fn merging_into_the_base_rebases_and_fast_forwards_it() {
     );
     assert!(sb.root.join("a").exists(), "main's checkout is updated");
     assert!(path.exists(), "the worktree stays");
-    let msg = refused(sb.merge_into_base(&path));
-    assert!(msg.contains("nothing to merge"), "{msg}");
+    // Merging again changes nothing.
+    let again = sb.merge_into_base(&path).unwrap();
+    assert!(!again.moved, "{again:?}");
 }
 
 #[test]
@@ -1676,6 +1688,13 @@ fn merging_into_the_base_refuses_changes_and_a_base_checked_out_nowhere() {
     assert!(
         msg.contains("main isn't checked out: the main checkout is on other"),
         "{msg}"
+    );
+    // Named, it moves without a checkout.
+    let merged = sb.merge(&path, Some("main")).unwrap();
+    assert!(merged.moved, "{merged:?}");
+    assert_eq!(
+        sb.git(&sb.root, &["rev-parse", "main"]),
+        sb.git(&path, &["rev-parse", "HEAD"])
     );
 }
 

@@ -5,19 +5,18 @@
 //! and cleans up the worktrees that could go, for people.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::Subcommand;
 use chasm_core::channel::ChannelPaths;
+use chasm_model::SessionId;
 use chasm_protocol::{
-    ActResult, Action, CleanupCandidate, CleanupReason, Created, FetchBody, FetchError, FetchReq,
-    Hold, Rejection, RemovedBranch, WorktreeInspection, WorktreeSize,
+    ActResult, Action, BusyReason, CleanupCandidate, CleanupReason, Created, FetchBody, FetchError,
+    FetchReq, Hold, Rejection, RemovedBranch, WorktreeInspection, WorktreeRef, WorktreeSize,
 };
 
-use crate::act::{self, Conn, WorktreeArgs};
-
-const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+use crate::act::{self, WorktreeArgs};
+use crate::chasmd::Chasmd;
 
 #[derive(Subcommand)]
 pub enum Worktree {
@@ -82,7 +81,8 @@ pub enum UserWorktree {
         #[arg(long)]
         into: Option<String>,
         /// Rebase the branch onto the target first, as a diverged branch
-        /// needs; the default with `merge_strategy: rebase`
+        /// needs; the default with `merge_strategy: rebase`. A conflict
+        /// leaves everything as it was
         #[arg(long)]
         rebase: bool,
         /// Merge by fast-forward only, even with `merge_strategy: rebase`
@@ -200,8 +200,8 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
     match command {
         UserWorktree::Removed { project } => {
             let project = act::project_id(paths, &project)?;
-            let conn = Conn::start(paths);
-            let snapshots = match fetch(&conn, FetchReq::RemovedWorktrees { project })? {
+            let mut chasmd = Chasmd::connect(paths)?;
+            let snapshots = match fetch(&mut chasmd, FetchReq::RemovedWorktrees { project })? {
                 Some(FetchBody::RemovedWorktrees { snapshots }) => snapshots,
                 Some(other) => bail!(crate::unexpected("fetch result", other)),
                 None => return Ok(false),
@@ -266,7 +266,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             worktree,
             onto,
             project,
-        } => return rebase(worktree, onto, &project),
+        } => return rebase(paths, worktree, onto, &project),
         UserWorktree::SetBase {
             rev,
             worktree,
@@ -277,16 +277,9 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             opts,
             project,
         } => {
-            let (catalog, worktree) = locate(worktree.as_deref(), &project, false)?;
-            let project = act::project_id(paths, &catalog.project.root)?;
-            let path = worktree
-                .path
-                .to_str()
-                .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?
-                .to_owned();
+            let (catalog, worktree) = worktree_ref(paths, worktree.as_deref(), &project)?;
             // This process would otherwise be found working in the worktree.
             std::env::set_current_dir(&catalog.project.root)?;
-            let worktree = chasm_protocol::WorktreeRef { project, path };
             return crate::agent::remove_worktree(paths, worktree, opts);
         }
         UserWorktree::List { project, json } => return list(&project, json),
@@ -296,9 +289,8 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
         }
         UserWorktree::Restore { snapshot, project } => {
             let project = act::project_id(paths, &project)?;
-            let conn = Conn::start(paths);
             let action = Action::RestoreWorktree { project, snapshot };
-            match conn.ack(chasm_client::new_action_id(), action)? {
+            match Chasmd::connect(paths)?.act(action)? {
                 ActResult::Done {
                     created: Some(Created::Worktree { path, .. }),
                     ..
@@ -382,36 +374,85 @@ fn locate(
     Ok((catalog, worktree))
 }
 
+/// The worktree `name` names in `project`, as chasmd knows it.
+fn worktree_ref(
+    paths: &ChannelPaths,
+    name: Option<&str>,
+    project: &std::path::Path,
+) -> Result<(chasm_catalog::Catalog, WorktreeRef)> {
+    let (catalog, worktree) = locate(name, project, false)?;
+    let project = act::project_id(paths, &catalog.project.root)?;
+    let path = worktree
+        .path
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?
+        .to_owned();
+    Ok((catalog, WorktreeRef { project, path }))
+}
+
+/// The agent session this command runs in, if any: its own turn doesn't
+/// keep chasmd from rewriting its worktree.
+fn caller() -> Option<SessionId> {
+    std::env::var(crate::agent::SESSION_ENV).ok()?.parse().ok()
+}
+
+/// Why chasmd refused a rebase or merge.
+fn refusal(reason: &Rejection) -> String {
+    match reason {
+        Rejection::Busy {
+            reason: BusyReason::Turn {},
+        } => "an agent there is working; try again once its turn ends".to_owned(),
+        Rejection::RebaseStopped { onto, conflicts } => format!(
+            "the rebase onto {onto} stopped on conflicts in {}; resolve them and run \
+             `git rebase --continue`, or `git rebase --abort`",
+            conflicts.join(", ")
+        ),
+        Rejection::MergeConflict { into, conflicts } => format!(
+            "rebasing onto {into} conflicts in {}, so nothing changed; `chasm worktree rebase` \
+             it and resolve them, then merge again",
+            conflicts.join(", ")
+        ),
+        other => crate::agent::rejection(other),
+    }
+}
+
 /// `chasm worktree rebase`.
-fn rebase(name: Option<String>, onto: Option<String>, project: &std::path::Path) -> Result<bool> {
-    let tools = chasm_catalog::Tools::inherit();
-    let (catalog, worktree) = locate(name.as_deref(), project, false)?;
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut on_line = |line: &str| eprintln!("{line}");
-    let mut ctx = chasm_worktree::StepCtx {
-        tools: &tools,
-        timeout: Duration::from_secs(600),
-        stop: &stop,
-        on_line: &mut on_line,
-        on_spawn: &mut |_| {},
+fn rebase(
+    paths: &ChannelPaths,
+    name: Option<String>,
+    onto: Option<String>,
+    project: &std::path::Path,
+) -> Result<bool> {
+    let (_, worktree) = worktree_ref(paths, name.as_deref(), project)?;
+    let action = Action::RebaseWorktree {
+        worktree,
+        onto,
+        from: caller(),
     };
-    match chasm_worktree::land::rebase(&catalog.project, &worktree, onto.as_deref(), &mut ctx) {
-        Ok(done) if done.before == done.after => {
-            println!("already on {}", done.onto);
+    match Chasmd::connect(paths)?.act(action)? {
+        ActResult::Done {
+            created:
+                Some(Created::Rebased {
+                    branch,
+                    onto,
+                    moved,
+                    commits,
+                }),
+            ..
+        } => {
+            let branch = if branch.is_empty() { "HEAD" } else { &branch };
+            match (moved, commits) {
+                (false, _) => println!("already on {onto}"),
+                (true, Some(n)) => {
+                    println!("rebased {branch} onto {onto}: {} on top", commits_text(n))
+                }
+                (true, None) => println!("rebased {branch} onto {onto}"),
+            }
             Ok(true)
         }
-        Ok(done) => {
-            println!(
-                "rebased {} onto {}: {} to {}",
-                done.branch.as_deref().unwrap_or("HEAD"),
-                done.onto,
-                short(&done.before),
-                short(&done.after)
-            );
-            Ok(true)
-        }
-        Err(e) => {
-            eprintln!("chasm: not rebased: {e}");
+        ActResult::Done { .. } => Ok(true),
+        ActResult::Rejected { reason } => {
+            eprintln!("chasm: not rebased: {}", refusal(&reason));
             Ok(false)
         }
     }
@@ -476,82 +517,65 @@ fn list(project: &std::path::Path, json: bool) -> Result<bool> {
 /// whether to allow processes, if the worktree goes. `false` if it
 /// stopped.
 fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) -> Result<bool> {
-    let tools = chasm_catalog::Tools::inherit();
-    let (catalog, worktree) = locate(args.worktree.as_deref(), &args.project, false)?;
-    let path = worktree
-        .path
-        .to_str()
-        .ok_or_else(|| anyhow::anyhow!("the path is not UTF-8"))?
-        .to_owned();
-    // Found before anything merges, so a chasmd that isn't running stops it
-    // while nothing has changed.
-    let removal_project = remove
-        .map(|_| act::project_id(paths, &catalog.project.root))
-        .transpose()?;
-
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let mut on_line = |line: &str| eprintln!("{line}");
-    let mut ctx = chasm_worktree::StepCtx {
-        tools: &tools,
-        timeout: Duration::from_secs(600),
-        stop: &stop,
-        on_line: &mut on_line,
-        on_spawn: &mut |_| {},
+    let (catalog, worktree) = worktree_ref(paths, args.worktree.as_deref(), &args.project)?;
+    let mut chasmd = Chasmd::connect(paths)?;
+    let action = Action::MergeWorktree {
+        worktree: worktree.clone(),
+        into: args.into,
+        rebase: args.rebase,
+        no_verify: args.no_verify,
+        from: caller(),
     };
-    let landed = chasm_worktree::land::land(
-        &catalog.project,
-        &chasm_worktree::land::LandRequest {
-            worktree: &worktree,
-            into: args.into.as_deref(),
-            rebase: args.rebase,
-            no_verify: args.no_verify,
-        },
-        &mut ctx,
-    );
-    let landed = match landed {
-        Ok(landed) => landed,
-        Err(e) => {
-            eprintln!("chasm: not merged: {e}");
+    match chasmd.act(action)? {
+        ActResult::Done {
+            created:
+                Some(Created::Merged {
+                    branch,
+                    into,
+                    moved,
+                    commits,
+                    rebased,
+                }),
+            ..
+        } => {
+            let rebased = if rebased {
+                ", rebased onto it first"
+            } else {
+                ""
+            };
+            match (moved, commits) {
+                (false, _) => println!("{branch} is in {into} already"),
+                (true, Some(n)) => {
+                    println!("merged {branch} into {into}: {}{rebased}", commits_text(n))
+                }
+                (true, None) => println!("merged {branch} into {into}{rebased}"),
+            }
+        }
+        ActResult::Done { .. } => {}
+        ActResult::Rejected { reason } => {
+            eprintln!("chasm: not merged: {}", refusal(&reason));
             return Ok(false);
         }
-    };
-    if landed.before == landed.after {
-        println!("{} is in {} already", landed.branch, landed.target);
-    } else {
-        println!(
-            "merged {} into {}: {} to {}",
-            landed.branch,
-            landed.target,
-            short(&landed.before),
-            short(&landed.after)
-        );
     }
-    let (Some(project), Some((delete_branch, allow_processes))) = (removal_project, remove) else {
+    let Some((delete_branch, allow_processes)) = remove else {
         return Ok(true);
     };
     // This process would otherwise be found working in the worktree.
     std::env::set_current_dir(&catalog.project.root)?;
-    let worktree = chasm_protocol::WorktreeRef { project, path };
-    let ok = remove_merged(paths, worktree, delete_branch, allow_processes)?;
-    Ok(ok)
-}
-
-fn short(commit: &str) -> &str {
-    commit.get(..9).unwrap_or(commit)
+    remove_merged(&mut chasmd, worktree, delete_branch, allow_processes)
 }
 
 /// Removes the merged `worktree` as `chasm worktree remove --yes` does; the
 /// merge it follows has happened, so a failure here is reported as one of
 /// the removal.
 fn remove_merged(
-    paths: &ChannelPaths,
-    worktree: chasm_protocol::WorktreeRef,
+    chasmd: &mut Chasmd<'_>,
+    worktree: WorktreeRef,
     delete_branch: bool,
     allow_processes: bool,
 ) -> Result<bool> {
-    let conn = Conn::start(paths);
     let inspection = match fetch(
-        &conn,
+        chasmd,
         FetchReq::InspectWorktree {
             worktree: worktree.clone(),
         },
@@ -578,7 +602,7 @@ fn remove_merged(
     // From inside the worktree, the removal stops this process's agent
     // before it can print how it went; chasmd finishes it regardless.
     println!("removing the worktree, which stops its agents and closes its terminals");
-    match conn.ack(chasm_client::new_action_id(), action)? {
+    match chasmd.act(action)? {
         ActResult::Done {
             created: Some(Created::Removed {
                 snapshot, branch, ..
@@ -683,8 +707,8 @@ fn clean(
     yes: bool,
     keep_branches: bool,
 ) -> Result<bool> {
-    let conn = Conn::start(paths);
-    let (rows, failed) = match fetch(&conn, FetchReq::CleanupCandidates { project })? {
+    let mut chasmd = Chasmd::connect(paths)?;
+    let (rows, failed) = match fetch(&mut chasmd, FetchReq::CleanupCandidates { project })? {
         Some(FetchBody::CleanupCandidates { rows, failed }) => (rows, failed),
         Some(other) => bail!(crate::unexpected("fetch result", other)),
         None => return Ok(false),
@@ -704,20 +728,17 @@ fn clean(
         // Each request has its own deadline: one slow worktree doesn't
         // stop the rest.
         let worktree = candidate.worktree.clone();
-        let inspection = match conn.fetch(FetchReq::InspectWorktree { worktree }, FETCH_TIMEOUT) {
+        let inspection = match chasmd.fetch(FetchReq::InspectWorktree { worktree }) {
             Ok(Ok(FetchBody::InspectWorktree { inspection })) => Ok(inspection),
             Ok(Ok(other)) => Err(format!("unexpected fetch result {other:?}")),
             Ok(Err(e)) => Err(format!("{e:?}")),
             Err(e) => Err(e.to_string()),
         };
         let worktree = candidate.worktree.clone();
-        let size = match conn.fetch(
-            FetchReq::WorktreeSize {
-                worktree,
-                fresh: false,
-            },
-            FETCH_TIMEOUT,
-        ) {
+        let size = match chasmd.fetch(FetchReq::WorktreeSize {
+            worktree,
+            fresh: false,
+        }) {
             Ok(Ok(FetchBody::WorktreeSize { size })) => Some(size),
             _ => None,
         };
@@ -729,7 +750,7 @@ fn clean(
         };
         let held = row.held();
         if yes && held.is_none() {
-            let removed = remove(&conn, &row, keep_branches);
+            let removed = remove(&mut chasmd, &row, keep_branches);
             ok &= removed.is_ok();
             row.removed = Some(removed);
         }
@@ -745,7 +766,7 @@ fn clean(
 /// Removes `row`'s worktree with the cleanup policy, its branch too if
 /// merged unless `keep_branches`; what it did, or why it didn't.
 fn remove(
-    conn: &Conn<'_>,
+    chasmd: &mut Chasmd<'_>,
     row: &Cleaned,
     keep_branches: bool,
 ) -> std::result::Result<String, String> {
@@ -764,10 +785,10 @@ fn remove(
         policy: chasm_protocol::RemovalPolicy::Cleanup {},
     };
     let id = chasm_client::new_action_id();
-    let result = match conn.ack(id, action) {
+    let result = match chasmd.act_with_id(id, action) {
         Ok(result) => result,
         Err(e) => {
-            conn.discard(id);
+            chasmd.discard(id);
             return Err(format!("not known to be removed: {e}"));
         }
     };
@@ -847,16 +868,16 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
     match command {
         Worktree::Inspect(args) => {
             let worktree = act::worktree(paths, args)?;
-            let conn = Conn::start(paths);
-            let Some(body) = fetch(&conn, FetchReq::InspectWorktree { worktree })? else {
+            let mut chasmd = Chasmd::connect(paths)?;
+            let Some(body) = fetch(&mut chasmd, FetchReq::InspectWorktree { worktree })? else {
                 return Ok(false);
             };
             println!("{}", serde_json::to_string_pretty(&body)?);
         }
         Worktree::Removed { project } => {
             let project = act::project_id(paths, &project)?;
-            let conn = Conn::start(paths);
-            match fetch(&conn, FetchReq::RemovedWorktrees { project })? {
+            let mut chasmd = Chasmd::connect(paths)?;
+            match fetch(&mut chasmd, FetchReq::RemovedWorktrees { project })? {
                 Some(FetchBody::RemovedWorktrees { snapshots }) => {
                     for snapshot in snapshots {
                         println!("{}", serde_json::to_string(&snapshot)?);
@@ -873,9 +894,9 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
             allow_processes,
         } => {
             let worktree = act::worktree(paths, worktree)?;
-            let conn = Conn::start(paths);
+            let mut chasmd = Chasmd::connect(paths)?;
             let inspection = match fetch(
-                &conn,
+                &mut chasmd,
                 FetchReq::InspectWorktree {
                     worktree: worktree.clone(),
                 },
@@ -904,7 +925,7 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
                 delete_branch,
                 policy: chasm_protocol::RemovalPolicy::Manual { allow_processes },
             };
-            return conn.send(chasm_client::new_action_id(), action);
+            return chasmd.send(chasm_client::new_action_id(), action);
         }
     }
     Ok(true)
@@ -912,8 +933,8 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
 
 /// The fetch's answer; `None`, reported, if there is no such worktree or
 /// project.
-fn fetch(conn: &Conn<'_>, what: FetchReq) -> Result<Option<FetchBody>> {
-    match conn.first_fetch(what, FETCH_TIMEOUT)? {
+fn fetch(chasmd: &mut Chasmd<'_>, what: FetchReq) -> Result<Option<FetchBody>> {
+    match chasmd.fetch(what)? {
         Ok(body) => Ok(Some(body)),
         Err(FetchError::NotFound {}) => {
             eprintln!("chasm: no such project");
@@ -924,5 +945,13 @@ fn fetch(conn: &Conn<'_>, what: FetchReq) -> Result<Option<FetchBody>> {
             Ok(None)
         }
         Err(FetchError::Superseded {}) => bail!("the fetch was superseded"),
+    }
+}
+
+/// `n` commits, as a count.
+fn commits_text(n: u64) -> String {
+    match n {
+        1 => "1 commit".to_owned(),
+        n => format!("{n} commits"),
     }
 }

@@ -2149,9 +2149,7 @@ fn a_merge_runs_once_and_holds_both_checkouts() {
     fs::write(wt.join("new"), "new\n").unwrap();
     git(&wt, &["add", "new"]);
     git(&wt, &["commit", "-q", "-m", "new"]);
-    let merge = Action::MergeWorktree {
-        worktree: fx.worktree("held"),
-    };
+    let merge = merge_into_base(fx.worktree("held"));
     let id = chasm_client::new_action_id();
     app.client.act_with_id(id, merge.clone());
     wait_for_pid("the pre_merge hook to start", &fx.dir.join("merge.pid"));
@@ -2162,26 +2160,14 @@ fn a_merge_runs_once_and_holds_both_checkouts() {
     let busy = ActResult::Rejected {
         reason: Rejection::WorktreeBusy {},
     };
-    assert_eq!(
-        other.act(Action::RebaseWorktree {
-            worktree: fx.worktree("held"),
-        }),
-        busy
-    );
+    assert_eq!(other.act(rebase(fx.worktree("held"))), busy);
     let main = WorktreeRef {
         project: fx.project.clone(),
         path: fx.root.to_string_lossy().into_owned(),
     };
+    assert_eq!(other.act(rebase(main.clone())), busy);
     assert_eq!(
-        other.act(Action::RebaseWorktree {
-            worktree: main.clone()
-        }),
-        busy
-    );
-    assert_eq!(
-        other.act(Action::MergeWorktree {
-            worktree: fx.worktree("other"),
-        }),
+        other.act(merge_into_base(fx.worktree("other"))),
         busy,
         "its base is held"
     );
@@ -2210,20 +2196,45 @@ fn a_merge_runs_once_and_holds_both_checkouts() {
     assert_eq!(merges, 1);
 }
 
+/// A rebase onto the worktree's base, as the app asks for one.
+fn rebase(worktree: WorktreeRef) -> Action {
+    Action::RebaseWorktree {
+        worktree,
+        onto: None,
+        from: None,
+    }
+}
+
+/// A merge into the worktree's base, as the app asks for one.
+fn merge_into_base(worktree: WorktreeRef) -> Action {
+    Action::MergeWorktree {
+        worktree,
+        into: None,
+        rebase: Some(true),
+        no_verify: false,
+        from: None,
+    }
+}
+
 /// A merge into the base fast-forwards main's checkout and keeps the
 /// worktree; one that conflicts is aborted and moves nothing; with nothing
-/// left to merge it is refused.
+/// left to merge it moves nothing.
 #[test]
 fn a_worktree_merges_into_its_base_and_stays() {
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);
     created(&app.act(fx.create("land", false)));
     let wt = fx.path("land");
-    let merge = || Action::MergeWorktree {
-        worktree: fx.worktree("land"),
-    };
-    let failed = failure(app.act(merge()));
-    assert!(failed.message.contains("nothing to merge"), "{failed:?}");
+    let merge = || merge_into_base(fx.worktree("land"));
+    let main = git(&fx.root, &["rev-parse", "HEAD"]);
+    match app.act(merge()) {
+        ActResult::Done {
+            created: Some(Created::Merged { moved: false, .. }),
+            ..
+        } => {}
+        other => panic!("not merged without moving: {other:?}"),
+    }
+    assert_eq!(git(&fx.root, &["rev-parse", "HEAD"]), main);
 
     fs::write(wt.join("README"), "theirs\n").unwrap();
     git(&wt, &["commit", "-q", "-am", "theirs"]);
@@ -2253,6 +2264,7 @@ fn a_worktree_merges_into_its_base_and_stays() {
                 Some(Created::Merged {
                     branch,
                     into,
+                    moved: true,
                     commits,
                     rebased,
                 }),
@@ -2269,4 +2281,51 @@ fn a_worktree_merges_into_its_base_and_stays() {
     );
     assert!(fx.root.join("new").exists());
     assert!(wt.exists(), "the worktree stays");
+}
+
+/// An agent's turn makes its worktree too busy to rebase, but for the
+/// agent itself, which asks from that turn.
+#[test]
+fn an_agent_mid_turn_may_rebase_its_own_worktree() {
+    let script = mid_turn();
+    let fx = Fixture::with_scripts(30_000, &[&script]);
+    let mut app = App::new(&fx.live);
+    let mut create = fx.create("own", true);
+    if let Action::CreateWorktree { prompt, .. } = &mut create {
+        *prompt = Some("one".into());
+    }
+    let (_, session) = created(&app.act(create));
+    let session = session.expect("an agent");
+    let worktree = fx.worktree("own");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !matches!(
+        inspect(&mut app, worktree.clone())
+            .agents
+            .first()
+            .map(|a| a.state),
+        Some(WorktreeAgentState::Working {})
+    ) {
+        assert!(Instant::now() < deadline, "the agent never worked");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        app.act(rebase(worktree.clone())),
+        ActResult::Rejected {
+            reason: Rejection::Busy {
+                reason: chasm_protocol::BusyReason::Turn {}
+            }
+        }
+    );
+    let own = Action::RebaseWorktree {
+        worktree,
+        onto: None,
+        from: Some(session),
+    };
+    match app.act(own) {
+        ActResult::Done {
+            created: Some(Created::Rebased { moved: false, .. }),
+            ..
+        } => {}
+        other => panic!("not rebased: {other:?}"),
+    }
 }

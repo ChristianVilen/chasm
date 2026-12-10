@@ -23,7 +23,6 @@ use chasm_protocol::{
 
 pub mod address;
 pub mod digest;
-pub mod chasmd;
 mod heartbeat;
 mod list;
 mod remove;
@@ -32,8 +31,8 @@ mod wait;
 
 pub use remove::RemoveOpts;
 
+use crate::chasmd::Chasmd;
 use address::{Agent, Agents};
-use chasmd::Chasmd;
 use wait::Outcome;
 
 /// Names, in an agent run's environment, the session it belongs to.

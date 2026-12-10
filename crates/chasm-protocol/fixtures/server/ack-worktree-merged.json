@@ -7,6 +7,7 @@
           "Merged": {
             "branch": "fix-sidebar",
             "into": "main",
+            "moved": true,
             "commits": 3,
             "rebased": true
           }

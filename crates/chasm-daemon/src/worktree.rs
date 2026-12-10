@@ -2614,8 +2614,8 @@ pub(crate) fn land(
     action: &Action,
 ) -> Result<Option<Created>, Rejection> {
     let (Action::UnlockWorktree { worktree }
-    | Action::RebaseWorktree { worktree }
-    | Action::MergeWorktree { worktree }) = action
+    | Action::RebaseWorktree { worktree, .. }
+    | Action::MergeWorktree { worktree, .. }) = action
     else {
         unreachable!("routed by its kind")
     };
@@ -2626,8 +2626,24 @@ pub(crate) fn land(
     hold.add(Path::new(&worktree.path))?;
     let result = match action {
         Action::UnlockWorktree { .. } => unlock(shared, worktree),
-        Action::RebaseWorktree { .. } => rebase(shared, worktree),
-        _ => merge_into_base(shared, &mut hold, worktree),
+        Action::RebaseWorktree { onto, from, .. } => {
+            rebase(shared, worktree, onto.as_deref(), *from)
+        }
+        Action::MergeWorktree {
+            into,
+            rebase,
+            no_verify,
+            from,
+            ..
+        } => {
+            let options = chasm_worktree::land::MergeOptions {
+                into: into.as_deref(),
+                rebase: *rebase,
+                no_verify: *no_verify,
+            };
+            merge(shared, &mut hold, worktree, &options, *from)
+        }
+        _ => unreachable!("routed by its kind"),
     };
     match result {
         ActResult::Done { created, .. } => Ok(created),
@@ -2702,12 +2718,13 @@ fn check_failed(message: String, exit_code: Option<i32>) -> ActResult {
     )))
 }
 
-/// `Busy` if an agent in `path` runs a turn or waits on a request.
-fn agents_busy(shared: &Shared, path: &Path) -> Result<(), ActResult> {
+/// `Busy` if an agent in `path` but `from` runs a turn or waits on a
+/// request.
+fn agents_busy(shared: &Shared, path: &Path, from: Option<SessionId>) -> Result<(), ActResult> {
     let agents = crate::removal::chasm_in(shared, path)
         .map_err(|e| check_failed(e, None))?
         .agents;
-    for agent in agents {
+    for agent in agents.into_iter().filter(|a| Some(a.session) != from) {
         let reason = match agent.state {
             WorktreeAgentState::Working {} => BusyReason::Turn {},
             WorktreeAgentState::Waiting {} => BusyReason::Request {},
@@ -2719,13 +2736,14 @@ fn agents_busy(shared: &Shared, path: &Path) -> Result<(), ActResult> {
 }
 
 /// The project of `worktree`, the worktree as git lists it, and the tools
-/// to run git with, unless an agent in it is busy.
+/// to run git with, unless an agent in it but `from` is busy.
 fn rewritable(
     shared: &Shared,
     worktree: &chasm_protocol::WorktreeRef,
+    from: Option<SessionId>,
 ) -> Result<(Catalog, chasm_catalog::Worktree, Tools), ActResult> {
     let path = Path::new(&worktree.path);
-    agents_busy(shared, path)?;
+    agents_busy(shared, path, from)?;
     let catalog = match catalog_of(shared, &worktree.project, None) {
         Ok(Some(catalog)) => catalog,
         Ok(None) => return Err(rejected(Rejection::NotFound {})),
@@ -2743,24 +2761,59 @@ fn rewritable(
     Ok((catalog, found, tools))
 }
 
-/// Rebases `worktree` onto its base as `chasm worktree rebase` does, unless
-/// an agent in it is busy.
-fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult {
-    let (catalog, found, tools) = match rewritable(shared, worktree) {
+/// The latest lines of a rebase's or merge's output, bounded as an
+/// operation's log is.
+#[derive(Default)]
+struct Tail {
+    lines: VecDeque<String>,
+    bytes: usize,
+    truncated: bool,
+}
+
+impl Tail {
+    fn push(&mut self, line: &str) {
+        self.bytes += line.len();
+        self.lines.push_back(line.to_owned());
+        while self.lines.len() > LOG_LINES || (self.bytes > LOG_BYTES && self.lines.len() > 1) {
+            let dropped = self.lines.pop_front().expect("more than one line");
+            self.bytes -= dropped.len();
+            self.truncated = true;
+        }
+    }
+
+    /// `e` as a rejection, with this output.
+    fn failed(self, e: StepError) -> ActResult {
+        let mut failure = step_failure(WorktreeStage::Check, e);
+        failure.output = Vec::from(self.lines).join("\n");
+        failure.truncated = self.truncated;
+        rejected(Rejection::WorktreeFailed(failure))
+    }
+}
+
+/// Rebases `worktree` onto `onto`, else its base, as `chasm worktree
+/// rebase` does, unless an agent in it but `from` is busy.
+fn rebase(
+    shared: &Shared,
+    worktree: &chasm_protocol::WorktreeRef,
+    onto: Option<&str>,
+    from: Option<SessionId>,
+) -> ActResult {
+    let (catalog, found, tools) = match rewritable(shared, worktree, from) {
         Ok(found) => found,
         Err(result) => return result,
     };
     let path = Path::new(&worktree.path);
     let stopped_before = chasm_worktree::land::stopped_rebase(&tools, path).is_some();
     let stop = AtomicBool::new(false);
+    let mut tail = Tail::default();
     let mut ctx = StepCtx {
         tools: &tools,
         timeout: REBASE_TIMEOUT,
         stop: &stop,
-        on_line: &mut |_| {},
+        on_line: &mut |line| tail.push(line),
         on_spawn: &mut |_| {},
     };
-    let rebased = chasm_worktree::land::rebase(&catalog.project, &found, None, &mut ctx);
+    let rebased = chasm_worktree::land::rebase(&catalog.project, &found, onto, &mut ctx);
     refresh(shared, &catalog.project.root);
     match rebased {
         Ok(done) => ActResult::Done {
@@ -2773,30 +2826,37 @@ fn rebase(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult 
             draft_rev: None,
         },
         Err(e) => match chasm_worktree::land::stopped_rebase(&tools, path) {
-            Some(conflicts) if !stopped_before => rejected(Rejection::RebaseStopped {
-                onto: chasm_worktree::land::base(&tools, &catalog.project, &found)
-                    .unwrap_or_default(),
-                conflicts,
-            }),
-            _ => check_failed(e.message, e.exit_code),
+            Some(conflicts) if !stopped_before && !conflicts.is_empty() => {
+                rejected(Rejection::RebaseStopped {
+                    onto: match onto {
+                        Some(onto) => onto.to_owned(),
+                        None => chasm_worktree::land::base(&tools, &catalog.project, &found)
+                            .unwrap_or_default(),
+                    },
+                    conflicts,
+                })
+            }
+            _ => tail.failed(e),
         },
     }
 }
 
-/// Merges `worktree` into its base as `chasm worktree merge --rebase` does,
-/// unless an agent in it or in the base's checkout is busy, or `hold`
-/// can't take the base's checkout too. The worktree stays.
-fn merge_into_base(
+/// Merges `worktree` as `options` ask, unless an agent but `from` in it or
+/// in the target's checkout is busy, or `hold` can't take the target's
+/// checkout too. The worktree stays.
+fn merge(
     shared: &Shared,
     hold: &mut Hold<'_>,
     worktree: &chasm_protocol::WorktreeRef,
+    options: &chasm_worktree::land::MergeOptions<'_>,
+    from: Option<SessionId>,
 ) -> ActResult {
-    let (catalog, found, tools) = match rewritable(shared, worktree) {
+    let (catalog, found, tools) = match rewritable(shared, worktree, from) {
         Ok(found) => found,
         Err(result) => return result,
     };
-    // The fast-forward changes the base's checkout under its agents too.
-    let base = chasm_worktree::land::base(&tools, &catalog.project, &found);
+    // The fast-forward changes the target's checkout under its agents too.
+    let base = chasm_worktree::land::target(&tools, &catalog.project, &found, options.into);
     let base_dir = (catalog.worktrees.iter())
         .find(|w| base.is_some() && w.branch_name() == base.as_deref())
         .map(|w| w.path.clone());
@@ -2805,25 +2865,27 @@ fn merge_into_base(
         if let Err(reason) = hold.add(&dir) {
             return rejected(reason);
         }
-        if let Err(result) = agents_busy(shared, &dir) {
+        if let Err(result) = agents_busy(shared, &dir, from) {
             return result;
         }
     }
     let stop = AtomicBool::new(false);
+    let mut tail = Tail::default();
     let mut ctx = StepCtx {
         tools: &tools,
         timeout: REBASE_TIMEOUT,
         stop: &stop,
-        on_line: &mut |_| {},
+        on_line: &mut |line| tail.push(line),
         on_spawn: &mut |_| {},
     };
-    let merged = chasm_worktree::land::merge_into_base(&catalog.project, &found, &mut ctx);
+    let merged = chasm_worktree::land::merge(&catalog.project, &found, options, &mut ctx);
     refresh(shared, &catalog.project.root);
     match merged {
         Ok(merged) => ActResult::Done {
             created: Some(Created::Merged {
                 branch: merged.branch,
                 into: merged.into,
+                moved: merged.moved,
                 commits: merged.commits,
                 rebased: merged.rebased,
             }),
@@ -2832,7 +2894,7 @@ fn merge_into_base(
         Err(MergeRefused::Conflict { into, conflicts }) => {
             rejected(Rejection::MergeConflict { into, conflicts })
         }
-        Err(MergeRefused::Failed(e)) => check_failed(e.message, e.exit_code),
+        Err(MergeRefused::Failed(e)) => tail.failed(e),
     }
 }
 

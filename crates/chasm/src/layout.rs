@@ -8,21 +8,17 @@
 //! retry under the same `--action-id` can't reproduce, so the two don't go
 //! together.
 
-use std::time::Duration;
-
 use anyhow::{Result, bail};
-use clap::{Args, Subcommand};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{ActionId, DividerId, PaneId, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{
     Axis, Binding, LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placement, Ratio, Side,
 };
 use chasm_protocol::{Action, Row, Topic, TopicSnapshot, WorktreeRef};
+use clap::{Args, Subcommand};
 
 use crate::act::{self, WorktreeArgs};
-
-/// How long to wait for the `Workspace` snapshot.
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::chasmd::Chasmd;
 
 #[derive(Args)]
 pub struct Layout {
@@ -219,7 +215,7 @@ pub fn run(paths: &ChannelPaths, layout: Layout) -> Result<bool> {
     let (edit, make): (Edit, Box<dyn FnOnce(LayoutTarget) -> Result<LayoutAction>>) =
         match layout.command {
             Command::Show => {
-                let (ui_state, rows) = snapshot(&act::Conn::start(paths))?;
+                let (ui_state, rows) = snapshot(&mut Chasmd::connect(paths)?)?;
                 let json = serde_json::json!({ "ui_state": ui_state, "rows": rows });
                 println!("{}", serde_json::to_string_pretty(&json)?);
                 return Ok(true);
@@ -378,23 +374,23 @@ pub fn run(paths: &ChannelPaths, layout: Layout) -> Result<bool> {
         (None, None) => None,
     };
     // One connection for the current revision and the action.
-    let conn = act::Conn::start(paths);
+    let mut chasmd = Chasmd::connect(paths)?;
     let base_rev = match given {
         Some(rev) => rev,
-        None => current_rev(&conn, &worktree, selects_worktree)?,
+        None => current_rev(&mut chasmd, &worktree, selects_worktree)?,
     };
     let action = make(LayoutTarget { worktree, base_rev })?;
     let id = edit.action_id.unwrap_or_else(chasm_client::new_action_id);
-    conn.send(id, Action::Layout(action))
+    chasmd.send(id, Action::Layout(action))
 }
 
 /// The current revision of `worktree`'s layout, or of the selection.
 fn current_rev(
-    conn: &act::Conn,
+    chasmd: &mut Chasmd<'_>,
     worktree: &WorktreeRef,
     selection: bool,
 ) -> Result<Option<LayoutRev>> {
-    let (_, rows) = snapshot(conn)?;
+    let (_, rows) = snapshot(chasmd)?;
     Ok(rows.into_iter().find_map(|row| match row {
         Row::WorkspaceSelection(s) if selection => Some(s.rev),
         Row::WorktreeLayout(l) if !selection && l.worktree == *worktree => Some(l.rev),
@@ -403,8 +399,8 @@ fn current_rev(
 }
 
 /// The `Workspace` topic's first full snapshot.
-fn snapshot(conn: &act::Conn) -> Result<(Option<String>, Vec<Row>)> {
-    match conn.first_snapshot(Topic::Workspace {}, SNAPSHOT_TIMEOUT)? {
+fn snapshot(chasmd: &mut Chasmd<'_>) -> Result<(Option<String>, Vec<Row>)> {
+    match chasmd.snapshot(Topic::Workspace {})? {
         TopicSnapshot::Workspace { ui_state, rows, .. } => Ok((ui_state, rows)),
         other => bail!(crate::unexpected("Workspace snapshot", other)),
     }
@@ -412,5 +408,5 @@ fn snapshot(conn: &act::Conn) -> Result<(Option<String>, Vec<Row>)> {
 
 /// The first full snapshot of `topic`.
 pub(crate) fn first_snapshot(paths: &ChannelPaths, topic: Topic) -> Result<TopicSnapshot> {
-    act::Conn::start(paths).first_snapshot(topic, SNAPSHOT_TIMEOUT)
+    Chasmd::connect(paths)?.snapshot(topic)
 }

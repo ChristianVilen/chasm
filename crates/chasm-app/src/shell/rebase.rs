@@ -79,6 +79,8 @@ impl Shell {
         self.notice = None;
         let action = Action::RebaseWorktree {
             worktree: worktree.clone(),
+            onto: None,
+            from: None,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.rebasing.insert(
