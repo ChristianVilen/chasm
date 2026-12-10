@@ -827,8 +827,14 @@ fn handle(
             req,
             what: FetchReq::Heartbeats { session },
         } => {
-            let body = if shared.engine().exists(&session.to_string()) {
+            // Off the connection's thread: asking the actor can start it and
+            // replay its log.
+            let shared = shared.clone();
+            spawn_fetch("chasmd-heartbeats", conn, req, move || {
                 let id = session.to_string();
+                if !shared.engine().exists(&id) {
+                    return Err(FetchError::NotFound {});
+                }
                 // The session's actor answers before the database is held.
                 let live = shared.engine().live(&id).ok();
                 let db = shared.db();
@@ -843,10 +849,7 @@ fn handle(
                     .map_err(|e| FetchError::Internal {
                         message: e.to_string(),
                     })
-            } else {
-                Err(FetchError::NotFound {})
-            };
-            conn.push_global(ServerMsg::FetchResult { req, body });
+            });
         }
         ClientMsg::Fetch {
             req,
