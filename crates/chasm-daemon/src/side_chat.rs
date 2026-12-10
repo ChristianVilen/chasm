@@ -17,18 +17,22 @@
 //! question. Above the timeline is one [`Notice::SideChat`] ([`seed`]),
 //! not the parent's conversation.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chasm_model::{
-    ActionId, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, ScopeId, SessionId, TurnId,
-    TurnState,
+    ActionId, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, PaneId, ScopeId, SessionId,
+    TurnId, TurnState, WindowId,
 };
-use chasm_protocol::Rejection;
+use chasm_protocol::{Action, Created, Rejection, WorktreeRef};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Shared;
 use crate::carry::{self, Cause, Paste};
 use crate::harness::ForkAt;
+use crate::publish::global::GlobalMsg;
+use crate::stop::Requested;
 
 /// The longest framing and digest, in characters.
 pub(crate) const MAX_CHARS: usize = 8_000;
@@ -259,7 +263,6 @@ pub(crate) fn seed(from: SessionId, title: Option<String>, mid_turn: bool, point
 }
 
 /// What a side chat starts from, found before its transaction.
-#[expect(dead_code, reason = "StartSideChat's action calls it")]
 pub(crate) struct Start {
     /// The parent's directory, which the side chat shares.
     pub cwd: String,
@@ -285,21 +288,25 @@ pub(crate) struct Context {
 }
 
 /// What a side chat of `parent` starts from, as the parent is now.
-#[expect(dead_code, reason = "StartSideChat's action calls it")]
 pub(crate) fn prepare(shared: &Shared, parent: SessionId) -> Result<Start, Rejection> {
     let session = parent.to_string();
     let cannot = |reason: String| Rejection::CannotFork { reason };
     let internal = |message: String| Rejection::Internal { message };
-    let row: Option<(String, bool)> = shared
+    let row: Option<(String, bool, bool)> = shared
         .db()
         .query_row(
-            "SELECT cwd, ask_approvals FROM sessions WHERE session_id = ?1",
+            "SELECT cwd, ask_approvals, side_chat_of IS NOT NULL FROM sessions \
+             WHERE session_id = ?1",
             [&session],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(|e| internal(e.to_string()))?;
-    let (cwd, ask_approvals) = row.ok_or(Rejection::NotFound {})?;
+    let (cwd, ask_approvals, nested) = row.ok_or(Rejection::NotFound {})?;
+    // No side chat of a side chat.
+    if nested {
+        return Err(Rejection::Unsupported {});
+    }
     if !Path::new(&cwd).is_dir() {
         return Err(cannot(format!("{cwd} is gone")));
     }
@@ -365,10 +372,6 @@ pub(crate) fn prepare(shared: &Shared, parent: SessionId) -> Result<Start, Rejec
 /// Records `start` as side chat `session`'s of `parent`, made by `action`
 /// in `tx`: the parent's choices, the agent session its first run forks,
 /// its seed, and the text its first prompt carries.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "StartSideChat's action calls it")
-)]
 pub(crate) fn record(
     tx: &Connection,
     session: SessionId,
@@ -429,6 +432,360 @@ pub(crate) fn owed_text(
     )
     .optional()
     .map(Option::flatten)
+}
+
+/// The file an idle Pi side chat `session` forks: a copy of its parent's
+/// session file, in the side chat's own directory.
+pub(crate) fn snapshot_path(
+    paths: &chasm_core::channel::ChannelPaths,
+    session: SessionId,
+) -> PathBuf {
+    (paths.data_dir.join(chasm_run::SESSIONS_DIR))
+        .join(session.to_string())
+        .join("fork.jsonl")
+}
+
+/// Has side chat `session`, starting as `start`, fork a copy of its
+/// parent's Pi session file taken now, if it forks all of it: Pi forks a
+/// file at the side chat's first launch, and the parent's own may hold a
+/// turn it started since.
+pub(crate) fn snapshot(
+    shared: &Shared,
+    session: SessionId,
+    start: &mut Start,
+) -> Result<(), Rejection> {
+    let whole = ForkAt::stored(&start.context.resume_at) == ForkAt::Whole;
+    let (Harness::Pi, Some(native), true) = (start.harness, &start.context.provider, whole) else {
+        return Ok(());
+    };
+    let file = crate::harness::pi::session_file(&start.profile.harness_env(), native).ok_or_else(
+        || Rejection::CannotFork {
+            reason: format!("Pi has no file of session {native}"),
+        },
+    )?;
+    let copy = snapshot_path(&shared.paths, session);
+    std::fs::copy(&file, &copy).map_err(|e| Rejection::Internal {
+        message: format!("cannot copy {} to {}: {e}", file.display(), copy.display()),
+    })?;
+    let copy = copy
+        .into_os_string()
+        .into_string()
+        .map_err(|c| Rejection::Internal {
+            message: format!("{} is not UTF-8", Path::new(&c).display()),
+        })?;
+    start.context.provider = Some(copy);
+    Ok(())
+}
+
+/// Where a side chat's pane is: its window and pane.
+pub(crate) type Shown = (WindowId, PaneId);
+
+/// Starts side chat `session` of `parent`, allocated in `cwd` and
+/// `profile` and starting as `start`, by `action` in `tx`: its row, with
+/// the parent's choices, what it starts from, `question` queued as its
+/// first prompt, and its pane beside the parent's in `owner`, the
+/// parent's worktree. A rejection may leave rows written: the caller
+/// rolls them back.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start(
+    tx: &Connection,
+    parent: SessionId,
+    question: &str,
+    (session, cwd, profile): crate::command::Allocated,
+    start: &Start,
+    owner: Option<&WorktreeRef>,
+    action: ActionId,
+    now: i64,
+) -> rusqlite::Result<Result<Shown, Rejection>> {
+    let id = parent.to_string();
+    let of: Option<Option<String>> = tx
+        .query_row(
+            "SELECT side_chat_of FROM sessions WHERE session_id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let reason = match of {
+        None => Some(Rejection::NotFound {}),
+        // No side chat of a side chat.
+        Some(Some(_)) => Some(Rejection::Unsupported {}),
+        Some(None) if crate::disposition::is_settled(tx, &id)? => Some(Rejection::Settled {}),
+        // Putting files back for a rewind not recorded yet: what it
+        // would continue is about to go.
+        Some(None) if crate::rewind::stepping(tx, &id)? => Some(Rejection::WorktreeBusy {}),
+        // A removal that ended since it was prepared took its directory;
+        // one still running is fenced before.
+        Some(None) if !Path::new(&cwd).is_dir() => Some(Rejection::CannotFork {
+            reason: format!("{cwd} is gone"),
+        }),
+        Some(None) if owner.is_none() => Some(Rejection::NotPlaceable {}),
+        Some(None) => None,
+    };
+    if let Some(reason) = reason {
+        return Ok(Err(reason));
+    }
+    crate::command::insert_session(
+        tx,
+        session,
+        &profile,
+        &cwd,
+        start.harness,
+        start.ask_approvals,
+        now,
+    )?;
+    // Always "Side chat": no title is generated for it.
+    tx.execute(
+        "UPDATE sessions SET side_chat_of = ?1, title_claimed = 1 WHERE session_id = ?2",
+        params![id, session.to_string()],
+    )?;
+    record(tx, session, parent, &start.context, action)?;
+    crate::command::queue(
+        tx,
+        now,
+        crate::command::Prompt {
+            action_id: action,
+            session: &session.to_string(),
+            text: question,
+            attachments: &[],
+            mode: chasm_protocol::SendMode::Queue,
+            from: None,
+        },
+    )?;
+    let owner = owner.expect("checked above");
+    crate::layout::place_side_chat(tx, owner, parent, session)
+}
+
+/// The parent of side chat `session`; `NotFound` for no session,
+/// `Unsupported` for one that isn't a side chat.
+pub(crate) fn parent_of(
+    db: &Connection,
+    session: SessionId,
+) -> rusqlite::Result<Result<SessionId, Rejection>> {
+    let of: Option<Option<String>> = db
+        .query_row(
+            "SELECT side_chat_of FROM sessions WHERE session_id = ?1",
+            [session.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match of {
+        None => Err(Rejection::NotFound {}),
+        Some(None) => Err(Rejection::Unsupported {}),
+        Some(Some(parent)) => parent.parse().map_err(|_| Rejection::Internal {
+            message: format!("bad parent {parent:?} of {session}"),
+        }),
+    })
+}
+
+/// Shows side chat `session`, kept and not settled, beside its parent in
+/// `owner`, the parent's worktree, as [`start`] places a new one, or
+/// selects the pane showing it.
+pub(crate) fn reopen(
+    tx: &Connection,
+    session: SessionId,
+    owner: Option<&WorktreeRef>,
+) -> rusqlite::Result<Result<Shown, Rejection>> {
+    let parent = match parent_of(tx, session)? {
+        Ok(parent) => parent,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    if crate::disposition::is_settled(tx, &session.to_string())? {
+        return Ok(Err(Rejection::Settled {}));
+    }
+    match owner {
+        Some(owner) => crate::layout::place_side_chat(tx, owner, parent, session),
+        None => Ok(Err(Rejection::NotPlaceable {})),
+    }
+}
+
+/// What settling side chats did, for the caller to act on once its
+/// transaction commits.
+#[derive(Default)]
+pub(crate) struct Settled {
+    /// The side chats settled.
+    pub settled: Vec<SessionId>,
+    /// The runs whose stop was recorded and hasn't completed.
+    pub stops: Vec<(String, String)>,
+    /// Side chats never used, deleted instead ([`crate::discard`]).
+    pub discarded: Vec<SessionId>,
+}
+
+/// Settles `parent`'s side chats not settled yet with it, by its `Settle`
+/// action `action`, so an undo of that brings back the same ones: their
+/// panes go, and a run of one is stopped, busy or not. One never used is
+/// deleted instead.
+pub(crate) fn settle_with(
+    tx: &Connection,
+    parent: SessionId,
+    action: ActionId,
+    now: i64,
+) -> rusqlite::Result<Settled> {
+    let mut out = Settled::default();
+    let sides: Vec<String> = tx
+        .prepare_cached(
+            "SELECT session_id FROM sessions s WHERE side_chat_of = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM dispositions d \
+               WHERE d.session_id = s.session_id AND d.kind = 'settled')",
+        )?
+        .query_map([parent.to_string()], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in sides {
+        let side: SessionId = id
+            .parse()
+            .map_err(|_| rusqlite::Error::InvalidColumnName(format!("session_id {id:?}")))?;
+        crate::layout::unbind_agent(tx, side)?;
+        if crate::discard::discard(tx, side)? {
+            out.discarded.push(side);
+            continue;
+        }
+        crate::disposition::settle(tx, &id, action, now)?;
+        out.stops.extend(stop_run(tx, &id, now)?);
+        out.settled.push(side);
+    }
+    Ok(out)
+}
+
+/// Stops `session`'s current run, if it hasn't ended; else keeps a restart
+/// it ended for from happening. The run whose stop is recorded and hasn't
+/// completed, if any.
+fn stop_run(
+    tx: &Connection,
+    session: &str,
+    now: i64,
+) -> rusqlite::Result<Option<(String, String)>> {
+    let current: Option<String> = tx
+        .query_row(
+            "SELECT current_run FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(run) = current else {
+        return Ok(None);
+    };
+    if crate::seal::ended(tx, session, &run)?.is_some() {
+        crate::stop::take_restart(tx, session, &run)?;
+        return Ok(None);
+    }
+    match crate::stop::request(tx, session, &run, now) {
+        Ok(Requested::Accepted | Requested::Again { completed: false }) => {
+            Ok(Some((session.to_owned(), run)))
+        }
+        Ok(Requested::Again { completed: true } | Requested::Ended) => Ok(None),
+        Err(e) => Err(rusqlite::Error::InvalidColumnName(e)),
+    }
+}
+
+/// The side chats of `parent` that the `Settle` which settled it settled
+/// with it.
+pub(crate) fn settled_with(tx: &Connection, parent: &str) -> rusqlite::Result<Vec<String>> {
+    tx.prepare_cached(
+        "SELECT s.session_id FROM sessions s \
+         JOIN dispositions d ON d.session_id = s.session_id AND d.kind = 'settled' \
+         JOIN dispositions p ON p.session_id = ?1 AND p.kind = 'settled' \
+         WHERE s.side_chat_of = ?1 AND d.action_id = p.action_id",
+    )?
+    .query_map([parent], |r| r.get(0))?
+    .collect()
+}
+
+/// How long [`delete`] waits for a side chat's run to stop before it is
+/// answered `StopPending`, to be sent again.
+const STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// `DeleteSideChat`: deletes side chat `session` for good. Settled by the
+/// action, it takes no prompt and no run of it starts; its pane goes and
+/// its run is stopped. Once that run's end is recorded, the transcripts
+/// of the agent sessions it ran that no other chasm session ran or is to
+/// resume, never its parent's, go to the Trash and leave the history
+/// index, and its rows and directory go
+/// ([`crate::history_delete::purge_side_chat`]). Sent again, it goes on
+/// from where it is.
+pub(crate) fn delete(
+    shared: &Arc<Shared>,
+    action_id: ActionId,
+    action: &Action,
+) -> Result<Option<Created>, Rejection> {
+    let Action::DeleteSideChat { session } = action else {
+        unreachable!("routed by its kind")
+    };
+    let id = session.to_string();
+    let internal = |e: rusqlite::Error| Rejection::Internal {
+        message: e.to_string(),
+    };
+    let stopping = fence(shared, *session, action_id).map_err(internal)??;
+    shared.publish(GlobalMsg::Disposition(*session));
+    shared.publish(GlobalMsg::Workspace);
+    shared.engine().control_changed(&id);
+    if let Some(key) = stopping {
+        shared.wake_stop(crate::stop::Wake::Run(key));
+    }
+    let deadline = Instant::now() + STOP_WAIT;
+    while shared.resuming(&id) || !shared.with_db(|db| stopped(db, &id)).map_err(internal)? {
+        if Instant::now() >= deadline {
+            return Err(Rejection::StopPending {});
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Its actor has read all its run wrote, the agent sessions it ran
+    // among it, before they are looked up.
+    shared
+        .engine()
+        .live(&id)
+        .map_err(|message| Rejection::Internal { message })?;
+    let on_index = shared.clone();
+    let purged = shared
+        .history
+        .between_syncs(move |index| crate::history_delete::purge_side_chat(&on_index, index, &id))
+        .map_err(|reason| Rejection::CannotDelete { reason })??;
+    if purged {
+        crate::discard::forget(shared, &[*session], false);
+        crate::rewind::delete_dropped(shared);
+        shared.publish(GlobalMsg::Workspace);
+    }
+    Ok(None)
+}
+
+/// Settles side chat `session` by `action`, so that undoing a settle of
+/// its parent doesn't bring it back, removes its pane and has its run
+/// stopped: the run to wake the stop of.
+fn fence(
+    shared: &Shared,
+    session: SessionId,
+    action: ActionId,
+) -> rusqlite::Result<Result<Option<(String, String)>, Rejection>> {
+    let id = session.to_string();
+    let now = crate::now_ms();
+    let mut db = shared.db();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Err(reason) = parent_of(&tx, session)? {
+        return Ok(Err(reason));
+    }
+    if !crate::disposition::settled_by(&tx, &id, action)? {
+        crate::disposition::settle(&tx, &id, action, now)?;
+    }
+    crate::layout::unbind_agent(&tx, session)?;
+    let stopping = stop_run(&tx, &id, now)?;
+    // Committed with the state lock held, as an action's writes are.
+    let st = shared.state();
+    tx.commit()?;
+    drop(st);
+    Ok(Ok(stopping))
+}
+
+/// Whether `session`'s run has ended, its end recorded, and no stop of it
+/// is still to complete.
+fn stopped(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM stop_intents i \
+           WHERE i.session_id = ?1 AND i.completed_ms IS NULL) \
+         AND EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = ?1 \
+           AND (s.current_run IS NULL OR EXISTS (SELECT 1 FROM runs r \
+             WHERE r.session_id = s.session_id AND r.run_id = s.current_run)))",
+        [session],
+        |r| r.get(0),
+    )
 }
 
 #[cfg(test)]

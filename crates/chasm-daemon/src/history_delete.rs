@@ -255,8 +255,10 @@ const ROWS: &[&str] = &[
 /// Deletes settled, stopped `session` and every row of it, queueing its
 /// checkpoint refs for deletion; whether it did. One restored or running
 /// again since it was planned is kept.
-fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
-    let gone: bool = tx.query_row(
+/// Whether `session` is settled, its stops have completed and its run's
+/// end is recorded: whether [`purge`] deletes it.
+fn purgeable(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
+    tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM dispositions d \
            WHERE d.session_id = ?1 AND d.kind = 'settled') \
          AND NOT EXISTS (SELECT 1 FROM stop_intents i \
@@ -266,8 +268,11 @@ fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
              WHERE r.session_id = s.session_id AND r.run_id = s.current_run)))",
         [session],
         |r| r.get(0),
-    )?;
-    if !gone {
+    )
+}
+
+fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
+    if !purgeable(tx, session)? {
         return Ok(false);
     }
     tx.execute(
@@ -295,6 +300,90 @@ fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     }
     tx.execute("DELETE FROM sessions WHERE session_id = ?1", [session])?;
     Ok(true)
+}
+
+/// Deletes side chat `session`, settled and stopped, for good, on the
+/// indexer thread between syncs: what its harness keeps of each agent
+/// session it ran that no other chasm session ran, is to resume or can
+/// undo a rewind back to, never its parent's, goes to the Trash and
+/// leaves the index, and its rows go. Whether there was one to delete;
+/// `CannotDelete` once it runs again or is restored, with nothing gone.
+pub(crate) fn purge_side_chat(
+    shared: &Shared,
+    index: &mut Index,
+    session: &str,
+) -> Result<bool, Rejection> {
+    let internal = |message: String| Rejection::Internal { message };
+    // What its last run wrote, indexed, is found to go.
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let synced = index.sync(chasm_history::index::SyncOptions {
+        readers: 1,
+        stop: &stop,
+        progress: &mut |_, _| {},
+    });
+    if let Err(e) = synced {
+        return Err(Rejection::CannotDelete {
+            reason: format!("cannot read the history: {e}"),
+        });
+    }
+    let searcher = Searcher::open(&shared.paths.data_dir.join(INDEX_FILE))
+        .map_err(|e| internal(format!("cannot open the history index: {e}")))?;
+    let mut db = shared.db();
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| internal(e.to_string()))?;
+    let natives = |tx: &Connection| -> rusqlite::Result<(Harness, Vec<String>)> {
+        let harness = crate::harness::session_harness(tx, session)?;
+        let natives = tx
+            .prepare(
+                "SELECT provider_session_id FROM provider_sessions WHERE session_id = ?1 \
+                 UNION SELECT provider_session_id FROM run_jsonl \
+                 WHERE session_id = ?1 AND provider_session_id IS NOT NULL",
+            )?
+            .query_map([session], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok((harness, natives))
+    };
+    let exists = |tx: &Connection| -> rusqlite::Result<bool> {
+        tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)",
+            [session],
+            |r| r.get(0),
+        )
+    };
+    if !exists(&tx).map_err(|e| internal(e.to_string()))? {
+        return Ok(false);
+    }
+    // Checked before anything goes: it may have been restored, or a run of
+    // it started, since it stopped.
+    if shared.resuming(session) || !purgeable(&tx, session).map_err(|e| internal(e.to_string()))? {
+        return Err(Rejection::CannotDelete {
+            reason: "the side chat was restored or is running again".into(),
+        });
+    }
+    let (harness, natives) = natives(&tx).map_err(|e| internal(e.to_string()))?;
+    for native in natives {
+        let owners = owners(&tx, harness, &native).map_err(|e| internal(e.to_string()))?;
+        if owners.iter().any(|o| o.id != session) {
+            continue;
+        }
+        let transcripts = (searcher.files(harness, &native))
+            .map_err(|e| internal(format!("cannot read the history: {e}")))?;
+        let mut targets = match index.adapters().iter().find(|a| a.harness() == harness) {
+            Some(adapter) => adapter.deleted(&native, &transcripts),
+            None => transcripts,
+        };
+        targets.retain(|t| t.symlink_metadata().is_ok());
+        for target in &targets {
+            trash(target).map_err(|reason| Rejection::CannotDelete { reason })?;
+        }
+        index
+            .forget(harness, &native)
+            .map_err(|e| internal(format!("cannot update the history index: {e}")))?;
+    }
+    let purged = purge(&tx, session).map_err(|e| internal(e.to_string()))?;
+    tx.commit().map_err(|e| internal(e.to_string()))?;
+    Ok(purged)
 }
 
 /// Carries out a `DeleteHistory` and queues its `Ack`.

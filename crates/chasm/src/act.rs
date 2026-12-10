@@ -177,6 +177,18 @@ enum Command {
     CloseAside { session: SessionId },
     /// Bring back the side question just closed
     UndoAside { session: SessionId },
+    /// Start a side chat of the session and ask it QUESTION: a session
+    /// beside it that continues its conversation up to its last finished
+    /// reply, placed beside its pane and selected
+    StartSideChat {
+        session: SessionId,
+        question: String,
+    },
+    /// Delete a side chat for good: its pane, run, rows and its own
+    /// transcripts (to the Trash)
+    DeleteSideChat { session: SessionId },
+    /// Show a side chat whose pane was closed beside its parent again
+    ReopenSideChat { session: SessionId },
     /// Send an uncertain or failed prompt again
     Resend { session: SessionId, intent: String },
     /// Drop an uncertain or failed prompt
@@ -563,6 +575,9 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         Command::AskAside { session, question } => Action::AskAside { session, question },
         Command::CloseAside { session } => Action::CloseAside { session },
         Command::UndoAside { session } => Action::UndoAside { session },
+        Command::StartSideChat { session, question } => Action::StartSideChat { session, question },
+        Command::DeleteSideChat { session } => Action::DeleteSideChat { session },
+        Command::ReopenSideChat { session } => Action::ReopenSideChat { session },
         Command::Resend { session, intent } => Action::Resend {
             session,
             intent_id: intent,

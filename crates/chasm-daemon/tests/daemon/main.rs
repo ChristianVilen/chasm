@@ -21,6 +21,7 @@ mod pull_requests;
 mod recovery;
 mod retention;
 mod settle;
+mod side_chat;
 mod slash;
 mod snooze;
 mod stop;

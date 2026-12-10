@@ -111,9 +111,10 @@ pub(crate) fn starts_in(
         .map(|cwd| cwd.map(PathBuf::from))
     };
     Ok(match action {
-        Action::NewSession { .. } | Action::ForkSession { .. } | Action::HandOver { .. } => {
-            allocated.map(PathBuf::from).into_iter().collect()
-        }
+        Action::NewSession { .. }
+        | Action::ForkSession { .. }
+        | Action::StartSideChat { .. }
+        | Action::HandOver { .. } => allocated.map(PathBuf::from).into_iter().collect(),
         Action::Send { session, .. }
         | Action::Resend { session, .. }
         | Action::SendQueuedNow { session, .. }

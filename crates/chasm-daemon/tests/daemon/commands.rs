@@ -5609,24 +5609,3 @@ fn history_leaves_out_what_side_chats_ran() {
         assert_eq!(found(&browsed), parents, "hidden: {hidden}");
     }
 }
-
-#[test]
-fn side_chat_actions_are_rejected_as_unsupported() {
-    let live = Live::new(&[]);
-    let mut app = App::new(&live);
-    let session = new_session(&live, &mut app);
-    for action in [
-        Action::StartSideChat {
-            session,
-            question: "why?".into(),
-        },
-        Action::DeleteSideChat { session },
-        Action::ReopenSideChat { session },
-    ] {
-        assert_eq!(
-            app.act(action.clone()),
-            rejected(Rejection::Unsupported {}),
-            "{action:?}"
-        );
-    }
-}

@@ -603,8 +603,12 @@ struct Effects {
     poke: bool,
     /// Terminal runs to start or end.
     terminals: Vec<terminal::Effect>,
-    /// A run whose stop was recorded and hasn't completed.
-    stop: Option<(String, String)>,
+    /// Runs whose stop was recorded and hasn't completed.
+    stops: Vec<(String, String)>,
+    /// A side chat whose first prompt was queued: the scheduler looks at it.
+    side_chat: Option<SessionId>,
+    /// Side chats whose disposition changed with the action's session's.
+    dispositions: Vec<SessionId>,
     /// A project's last harness changed.
     projects: bool,
     /// A heartbeat was added or removed: the deadline thread looks again.
@@ -678,13 +682,20 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
             } if *s == session
         );
         if !recorded {
-            let run = chasm_run::run_dir(&shared.paths, &session.to_string(), "1");
-            for dir in run.ancestors().skip(1).take(2) {
-                let _ = fs::remove_dir(dir);
-            }
+            unallocate(shared, session);
         }
     }
     (result, fx)
+}
+
+/// Removes what [`allocate`] made for `session`, and a side chat's
+/// snapshot ([`crate::side_chat::snapshot`]), once no row records it.
+fn unallocate(shared: &Shared, session: SessionId) {
+    let _ = fs::remove_file(crate::side_chat::snapshot_path(&shared.paths, session));
+    let run = chasm_run::run_dir(&shared.paths, &session.to_string(), "1");
+    for dir in run.ancestors().skip(1).take(2) {
+        let _ = fs::remove_dir(dir);
+    }
 }
 
 /// What an action needs looked up or made before its transaction.
@@ -721,6 +732,8 @@ enum Prep {
     NewSession(Spawn<Option<crate::fork::Past>>),
     /// A `ForkSession`'s session, and what it copies.
     ForkSession(Spawn<crate::fork::Fork>),
+    /// A `StartSideChat`'s session, and what it starts from.
+    StartSideChat(Box<Spawn<crate::side_chat::Start>>),
     /// A `HandOver`'s session, and what it carries on.
     HandOver(Spawn<crate::handover::HandOver>),
     /// What a `Send` gives the agent, its attachments read from the store.
@@ -756,6 +769,11 @@ macro_rules! taken {
 impl Prep {
     taken!(new_session, NewSession, Spawn<Option<crate::fork::Past>>);
     taken!(fork_session, ForkSession, Spawn<crate::fork::Fork>);
+    taken!(
+        start_side_chat,
+        StartSideChat,
+        Box<Spawn<crate::side_chat::Start>>
+    );
     taken!(hand_over, HandOver, Spawn<crate::handover::HandOver>);
     taken!(send, Send, Result<Vec<PromptContent>, Rejection>);
     taken!(
@@ -797,6 +815,7 @@ impl Prepared {
             Prep::NewSession(Ok((allocated, _)))
             | Prep::ForkSession(Ok((allocated, _)))
             | Prep::HandOver(Ok((allocated, _))) => Some(allocated),
+            Prep::StartSideChat(start) => start.as_ref().as_ref().ok().map(|(a, _)| a),
             _ => None,
         }
     }
@@ -922,6 +941,31 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                 }
                 Err(reason) => Err(reason),
             });
+        }
+        Action::StartSideChat { session, question } => {
+            prepared.kind = Prep::StartSideChat(Box::new(
+                match crate::side_chat::prepare(shared, *session) {
+                    Ok(mut start) => {
+                        prepared.owner = crate::layout::owner_of(shared, *session)?;
+                        fits(shared, action_id, start.harness, &start.profile, question)
+                            .and_then(|()| allocate(shared, &start.cwd, &start.profile))
+                            .and_then(|allocated| {
+                                match crate::side_chat::snapshot(shared, allocated.0, &mut start) {
+                                    Ok(()) => Ok((allocated, start)),
+                                    Err(reason) => {
+                                        unallocate(shared, allocated.0);
+                                        Err(reason)
+                                    }
+                                }
+                            })
+                    }
+                    Err(reason) => Err(reason),
+                },
+            ));
+        }
+        // Its own directory and profile are its parent's.
+        Action::ReopenSideChat { session } => {
+            prepared.owner = crate::layout::owner_of(shared, *session)?;
         }
         Action::HandOver { session, to } => {
             prepared.kind = Prep::HandOver(match crate::handover::prepare(shared, *session, *to) {
@@ -1442,6 +1486,31 @@ pub(crate) fn allocate(
     Ok((session, cwd, profile.id.clone()))
 }
 
+/// Whether `text`, sent as a prompt with no attachments by `action_id`,
+/// fits in one write to an agent of `harness` in `profile`.
+fn fits(
+    shared: &Shared,
+    action_id: ActionId,
+    harness: Harness,
+    profile: &Profile,
+    text: &str,
+) -> Result<(), Rejection> {
+    let driver = crate::harness::driver(harness);
+    let content = attach::content(&shared.paths, text, &[]);
+    match crate::harness::prompt_fits(
+        driver,
+        action_id,
+        &content,
+        MAX_WRITE,
+        &profile.harness_env(),
+    ) {
+        true => Ok(()),
+        false => Err(Rejection::BadAttachment {
+            reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
+        }),
+    }
+}
+
 /// Whether a run can be written to.
 pub(crate) enum Writable {
     Yes(String),
@@ -1560,6 +1629,7 @@ fn decide(
         Action::AskAside { .. }
         | Action::CloseAside { .. }
         | Action::UndoAside { .. }
+        | Action::DeleteSideChat { .. }
         | Action::DeleteHistory { .. }
         | Action::CreateWorktree { .. }
         | Action::RestoreWorktree { .. }
@@ -1650,6 +1720,8 @@ fn decide(
         }
         Action::NewSession { .. }
         | Action::ForkSession { .. }
+        | Action::StartSideChat { .. }
+        | Action::ReopenSideChat { .. }
         | Action::HandOver { .. }
         | Action::Settle { .. }
         | Action::StopAgent { .. }
@@ -1664,12 +1736,6 @@ fn decide(
         | Action::SetModel { .. }
         | Action::SetMode { .. }
         | Action::SetEffort { .. } => session::decide(env, fx, prepared, action)?,
-        // Starting or reopening a side chat places it beside its parent's
-        // pane, as a fork and a layout action place theirs; deleting one
-        // stops and removes that side chat's own session.
-        Action::StartSideChat { .. }
-        | Action::DeleteSideChat { .. }
-        | Action::ReopenSideChat { .. } => rejected(Rejection::Unsupported {}),
         Action::SetDraft { .. }
         | Action::StashDraft { .. }
         | Action::RestoreStashed { .. }
@@ -1776,6 +1842,7 @@ fn route(action: &Action) -> Route<'_> {
             Route::Aside
         }
         Action::DeleteHistory { .. } => Route::DeleteHistory,
+        Action::DeleteSideChat { .. } => Route::Detached(crate::side_chat::delete),
         Action::OpenProject { path } => Route::OpenProject(path),
         Action::CreateProject { .. } => Route::Detached(create_project),
         Action::DismissRunaway { pid, start_us } => Route::DismissRunaway {
@@ -1838,7 +1905,6 @@ fn route(action: &Action) -> Route<'_> {
         | Action::NewSession { .. }
         | Action::ForkSession { .. }
         | Action::StartSideChat { .. }
-        | Action::DeleteSideChat { .. }
         | Action::ReopenSideChat { .. }
         | Action::HandOver { .. }
         | Action::SetUiState { .. }
@@ -1903,9 +1969,17 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     }
     // The row shows the stop with the disposition, once the `Ack` reaches
     // the global actor.
-    if let Some((session, run)) = fx.stop {
+    // Ahead of the `Ack`, which reads the action's session's again.
+    for session in &fx.dispositions {
+        shared.engine().control_changed(&session.to_string());
+        shared.publish(GlobalMsg::Disposition(*session));
+    }
+    for (session, run) in fx.stops {
         shared.engine().control_changed(&session);
         shared.wake_stop(stop::Wake::Run((session, run)));
+    }
+    if let Some(side_chat) = fx.side_chat {
+        shared.poke(&side_chat.to_string());
     }
     let session = target(action).map(|s| s.to_string());
     if let (Some((rewind, files)), Some(session)) = (fx.rewound, &session) {
@@ -1985,6 +2059,8 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::CloseTerminal { .. }
             | Action::NewSession { .. }
             | Action::ForkSession { .. }
+            | Action::StartSideChat { .. }
+            | Action::ReopenSideChat { .. }
             | Action::HandOver { .. }
             | Action::CreateShell { .. }
             | Action::Settle { .. }

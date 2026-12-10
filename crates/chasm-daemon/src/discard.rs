@@ -46,7 +46,8 @@ pub(crate) fn mark(tx: &Connection, session: SessionId) -> rusqlite::Result<()> 
 
 /// Whether `session` is discardable and untouched. A side chat is
 /// discardable, and its fork seed and the parent's conversation it
-/// resumes from are where it starts, not a conversation of its own.
+/// resumes from are where it starts, not a conversation of its own. A
+/// session with a side chat is used.
 pub(crate) fn untouched(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     let blank: Option<bool> = tx
         .query_row(
@@ -61,6 +62,7 @@ pub(crate) fn untouched(tx: &Connection, session: &str) -> rusqlite::Result<bool
              AND NOT EXISTS (SELECT 1 FROM provider_sessions WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM session_handovers WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM worktree_ops WHERE session_id = ?1) \
+             AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.side_chat_of = ?1) \
              FROM sessions s WHERE s.session_id = ?1",
             [session],
             |r| r.get(0),

@@ -132,6 +132,33 @@ pub(super) fn decide(
             }
             Err(reason) => rejected(reason),
         },
+        Action::StartSideChat {
+            session: parent,
+            question,
+        } => match *kind.start_side_chat() {
+            Ok((allocated, start)) => {
+                let session = allocated.0;
+                let shown = crate::side_chat::start(
+                    tx,
+                    *parent,
+                    question,
+                    allocated,
+                    &start,
+                    owner.as_ref(),
+                    action_id,
+                    now,
+                )?;
+                if shown.is_ok() {
+                    fx.side_chat = Some(session);
+                }
+                placed(shown, session)
+            }
+            Err(reason) => rejected(reason),
+        },
+        Action::ReopenSideChat { session } => placed(
+            crate::side_chat::reopen(tx, *session, owner.as_ref())?,
+            *session,
+        ),
         Action::HandOver {
             session: source,
             to,
@@ -222,14 +249,14 @@ pub(super) fn decide(
             if !disposition::settled_by(tx, &session, *settle)? {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
-            restore(tx, &session)?
+            restore(tx, fx, &session)?
         }
         Action::Restore { session } => {
             let session = session.to_string();
             if !disposition::is_settled(tx, &session)? {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
-            restore(tx, &session)?
+            restore(tx, fx, &session)?
         }
         Action::SetHarness { session, harness } => {
             let id = session.to_string();
@@ -540,7 +567,7 @@ pub(super) fn stop_agent(
     // No stop is recorded for the run, so the request is either accepted or
     // finds the run already ended.
     match stop::request(tx, &session, &run, now) {
-        Ok(stop::Requested::Accepted) => fx.stop = Some((session, run)),
+        Ok(stop::Requested::Accepted) => fx.stops.push((session, run)),
         Ok(stop::Requested::Again { .. } | stop::Requested::Ended) => {
             return Ok(rejected(Rejection::AlreadyResolved {}));
         }
@@ -621,7 +648,7 @@ pub(super) fn rewind(
     if running {
         match stop::request(tx, &session, &current, now) {
             Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
-                fx.stop = Some((session.clone(), current.clone()));
+                fx.stops.push((session.clone(), current.clone()));
             }
             Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {}
             Err(e) => return Ok(internal(e)),
@@ -661,10 +688,15 @@ pub(super) fn settle(env: Env<'_>, fx: &mut Effects, id: SessionId) -> rusqlite:
     disposition::settle(tx, &session, action_id, now)?;
     fx.schedule = true;
     crate::layout::unbind_agent(tx, id)?;
+    // Its side chats go with it, busy or not.
+    let sides = crate::side_chat::settle_with(tx, id, action_id, now)?;
+    fx.dispositions.extend(sides.settled);
+    fx.stops.extend(sides.stops);
+    fx.discarded.extend(sides.discarded);
     if let Some(run) = running {
         match stop::request(tx, &session, run, now) {
             Ok(stop::Requested::Accepted | stop::Requested::Again { completed: false }) => {
-                fx.stop = Some((session, run.to_owned()));
+                fx.stops.push((session, run.to_owned()));
             }
             Ok(stop::Requested::Again { completed: true } | stop::Requested::Ended) => {}
             Err(e) => return Ok(internal(e)),
@@ -677,11 +709,38 @@ pub(super) fn settle(env: Env<'_>, fx: &mut Effects, id: SessionId) -> rusqlite:
     Ok(done())
 }
 
-/// Restores settled `session` once its stop has completed.
-pub(super) fn restore(tx: &Connection, session: &str) -> rusqlite::Result<ActResult> {
-    if stop::pending(tx, session)?.is_some() {
-        return Ok(rejected(Rejection::StopPending {}));
+/// Restores settled `session`, and the side chats settled with it, once
+/// their stops have completed.
+pub(super) fn restore(
+    tx: &Connection,
+    fx: &mut Effects,
+    session: &str,
+) -> rusqlite::Result<ActResult> {
+    let sides = crate::side_chat::settled_with(tx, session)?;
+    for s in sides.iter().map(String::as_str).chain([session]) {
+        if stop::pending(tx, s)?.is_some() {
+            return Ok(rejected(Rejection::StopPending {}));
+        }
     }
     disposition::restore(tx, session)?;
+    for side in sides {
+        disposition::restore(tx, &side)?;
+        fx.dispositions.extend(side.parse::<SessionId>().ok());
+    }
     Ok(done())
+}
+
+/// The result of showing side chat `session` where `shown` says.
+fn placed(shown: Result<crate::side_chat::Shown, Rejection>, session: SessionId) -> ActResult {
+    match shown {
+        Ok((window, pane)) => ActResult::Done {
+            created: Some(Created::Placed {
+                window,
+                pane,
+                resource: Placed::Agent { session },
+            }),
+            draft_rev: None,
+        },
+        Err(reason) => rejected(reason),
+    }
 }

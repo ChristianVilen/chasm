@@ -1113,6 +1113,102 @@ pub(crate) fn place_new_session(
     }
 }
 
+/// Shows side chat `side` of `parent` beside the parent's pane in `owner`,
+/// the parent's worktree, and selects it: the first splits the parent's
+/// pane right, so the parent keeps its height; a later one splits the
+/// parent's newest side chat open in that tab down, so the parent keeps
+/// its width; with no pane showing the parent, or no room left in its
+/// tab, it opens in a new active tab. One a pane shows already is selected there. Returns where it is,
+/// or why it can't be shown, having written nothing then.
+pub(crate) fn place_side_chat(
+    tx: &Connection,
+    owner: &WorktreeRef,
+    parent: SessionId,
+    side: SessionId,
+) -> rusqlite::Result<Result<(WindowId, PaneId), Rejection>> {
+    use chasm_protocol::layout::{Axis, Side};
+    let binding = Binding::Agent { session: side };
+    // Newest first.
+    let siblings: Vec<SessionId> = tx
+        .prepare_cached(
+            "SELECT session_id FROM sessions WHERE side_chat_of = ?1 AND session_id != ?2 \
+             ORDER BY created_at DESC, session_id DESC",
+        )?
+        .query_map([parent.to_string(), side.to_string()], |r| {
+            r.get::<_, String>(0)
+        })?
+        .filter_map(|id| id.map(|id| id.parse().ok()).transpose())
+        .collect::<rusqlite::Result<_>>()?;
+    let target = LayoutTarget {
+        worktree: owner.clone(),
+        base_rev: stored(tx, owner)?.layout.map(|l| l.rev),
+    };
+    let mut at = None;
+    let result = edit(tx, &target, |layout| {
+        let shown = match layout.find(&binding) {
+            Some((window, pane)) => layout.select_pane(window, pane).map(|()| (window, pane)),
+            None if placed_anywhere(tx, layout, &binding)? => {
+                return Ok(Err(rejected(Rejection::AlreadyPlaced {})));
+            }
+            None => {
+                let pane = PaneId(ulid::Ulid::generate());
+                match layout.find(&Binding::Agent { session: parent }) {
+                    Some((window, of_parent)) => {
+                        let newest = siblings.iter().find_map(|s| {
+                            layout
+                                .find(&Binding::Agent { session: *s })
+                                .filter(|(w, _)| *w == window)
+                        });
+                        let (beside, axis) = match newest {
+                            Some((_, of_side)) => (of_side, Axis::TopBottom),
+                            None => (of_parent, Axis::LeftRight),
+                        };
+                        let divider = DividerId(ulid::Ulid::generate());
+                        let split = layout.split(
+                            window,
+                            beside,
+                            pane,
+                            divider,
+                            binding.clone(),
+                            axis,
+                            Side::After,
+                        );
+                        match split {
+                            // With no room left in the tab, a tab of its own.
+                            Err(LayoutError::Limit) => {
+                                let window = WindowId(ulid::Ulid::generate());
+                                layout
+                                    .open_window(window, pane, binding, None, true)
+                                    .map(|()| (window, pane))
+                            }
+                            split => split
+                                .and_then(|()| layout.select_pane(window, pane))
+                                .map(|()| (window, pane)),
+                        }
+                    }
+                    None => {
+                        let window = WindowId(ulid::Ulid::generate());
+                        layout
+                            .open_window(window, pane, binding, None, true)
+                            .map(|()| (window, pane))
+                    }
+                }
+            }
+        };
+        Ok(match shown {
+            Ok(placed) => {
+                at = Some(placed);
+                Ok(None)
+            }
+            Err(e) => Err(layout_rejection(e)),
+        })
+    })?;
+    Ok(match result {
+        ActResult::Done { .. } => Ok(at.expect("placed when done")),
+        ActResult::Rejected { reason } => Err(reason),
+    })
+}
+
 /// Lays out a new worktree's tab as its config's `panes` say, once its
 /// setup ended: the agent pane is `session`, whose own lone tab it
 /// replaces, the others new terminals in `cwd`, made in `tx`. Without an

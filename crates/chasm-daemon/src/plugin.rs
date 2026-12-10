@@ -115,6 +115,11 @@ impl Plugins {
         }
     }
 
+    /// The channel's data directory, which the bundles are kept in.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
     /// Why the last agents that asked for their bundles started without
     /// them, if any did.
     pub fn problem(&self) -> Option<String> {
