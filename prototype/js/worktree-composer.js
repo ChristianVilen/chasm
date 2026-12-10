@@ -24,7 +24,8 @@ const LOCDATA = {
 };
 const locProj = s => projOf(wtOf(s));
 const locRemote = p => p.id === 'blog' ? 'the project has no GitHub remote' : '';
-const locBases = p => LOCDATA.bases[p.id] || ['main'];
+// every branch can be a base: the project's usual ones first, then the branches of its worktrees and loose branches
+const locBases = p => [...new Set([...(LOCDATA.bases[p.id] || ['main']), ...WORKTREES.filter(w => w.project === p.id && !w.main).map(w => w.name), ...(LOCDATA.loose[p.id] || [])])];
 const locPrs = p => LOCDATA.prs[p.id] || LOCDATA.anyPrs;
 const locPrWt = (p, n) => WORKTREES.find(w => w.project === p.id && !w.deleted && w.pr && w.pr.n === n);
 const locMain = p => WORKTREES.find(w => w.project === p.id && w.main);
@@ -147,7 +148,7 @@ function locPopHtml(s) {
   LROWS = locRows(s); LROWS.forEach((r, k) => r.k = k);
   const sel = LROWS.filter(locSelectable); l.i = Math.max(0, Math.min(l.i, sel.length - 1));
   const ph = l.view === 'pr' ? 'Filter, or paste a number or URL' : l.view === 'base' ? 'Filter branches' : LOCV.v === 'c' ? 'Find a worktree, or type a branch name, #123 or a PR link' : 'Filter worktrees';
-  const title = l.view === 'pr' ? `<div class="lpt"><button class="ib" data-lc="back" title="Back">${mi(MI.chev, 11, 'bk')}</button>Pull requests in <b>${esc(p.name)}</b></div>` : l.view === 'base' ? `<div class="lpt"><button class="ib" data-lc="back" title="Back">${mi(MI.chev, 11, 'bk')}</button>Start from</div>` : '';
+  const title = l.view === 'pr' ? `<div class="lpt"><button class="ib" data-lc="back" title="Back">${mi(MI.chev, 11, 'bk')}</button>Pull requests in <b>${esc(p.name)}</b></div>` : l.view === 'base' ? '<div class="lpt">Start from</div>' : '';
   const foot = l.view === 'main' ? `<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span><span class="kh"><kbd>↵</kbd>use</span><span class="kh"><kbd>⌘N</kbd>new worktree</span><span class="kh end"><kbd>esc</kbd>close</span>` : `<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span><span class="kh"><kbd>↵</kbd>use</span><span class="kh end"><kbd>esc</kbd>back</span>`;
   return `<div class="lpop ${LOCV.v === 'b' && l.view === 'main' ? 'bw' : ''}">${title}<div class="lpi">${mi(MI.search, 13)}<input id="lpq" autocomplete="off" spellcheck="false" placeholder="${ph}" value="${esc(l.q)}"></div>
     <div class="lpl">${LROWS.map(r => locRowHtml(r, locSelectable(r) && sel.indexOf(r) === l.i)).join('')}</div><div class="lpf">${foot}</div></div>`;
