@@ -368,6 +368,7 @@ impl MarkupStyle {
                     pad_top: px(14. * 0.85 * 0.2),
                     pad_bottom: px(14. * 0.85 * 0.2),
                     icon: None,
+                    joins_next: false,
                 },
             },
             emoji_scale: 1.,

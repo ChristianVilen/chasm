@@ -3273,6 +3273,11 @@ impl Shell {
                 cx.listener(|this, _: &TextSmaller, w, cx| this.step_size(Some(false), w, cx)),
             )
             .on_action(cx.listener(|this, _: &TextReset, w, cx| this.step_size(None, w, cx)))
+            .on_action(
+                cx.listener(|this, open: &crate::chat::OpenMentioned, _, cx| {
+                    this.open_mentioned(&open.0, cx);
+                }),
+            )
             // A divider is let go wherever the mouse is, over what lets
             // the window see it or not.
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {

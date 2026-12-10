@@ -164,6 +164,10 @@ pub struct Chip {
     pub pad_bottom: Pixels,
     /// An icon before the text.
     pub icon: Option<Icon>,
+    /// The box goes on around the next segment, which also has a chip:
+    /// one box holds text in two looks. The next segment's chip gives
+    /// only its background and border, and its icon is left out.
+    pub joins_next: bool,
 }
 
 impl Chip {
@@ -349,6 +353,10 @@ struct Piece {
     /// Width a chip adds before and after the text: border, padding, icon.
     lead: Pixels,
     trail: Pixels,
+    /// Whether the piece's chip box opens before it and closes after it,
+    /// rather than going on from the previous segment or into the next.
+    opens: bool,
+    closes: bool,
 }
 
 struct Laid {
@@ -803,8 +811,8 @@ fn paint_chip(
     cx: &mut App,
 ) {
     let border = chip.border_width();
-    let opens = frag.range.start == 0;
-    let closes = frag.range.end == piece.line.len();
+    let opens = frag.range.start == 0 && piece.opens;
+    let closes = frag.range.end == piece.line.len() && piece.closes;
     let (lead, trail) = frag.edges(piece);
     let left = x - lead;
     let right = x + part.width + trail;
@@ -888,11 +896,16 @@ fn shape(
             let icon = chip.icon.as_ref().map_or(px(0.), |i| i.size);
             reach = reach.max(chip.border_width() + chip.pad_top.max(chip.pad_bottom) + icon);
         }
+        let opens = !(ix > 0 && segments[ix - 1].chip.as_ref().is_some_and(|c| c.joins_next));
+        let closes = !segment.chip.as_ref().is_some_and(|c| c.joins_next);
         let (lead, trail) = match &segment.chip {
             Some(chip) => {
                 let edge = chip.border_width() + chip.pad_x;
                 let icon = chip.icon.as_ref().map_or(px(0.), |i| i.size + i.gap);
-                (edge + icon, edge)
+                (
+                    if opens { edge + icon } else { px(0.) },
+                    if closes { edge } else { px(0.) },
+                )
             }
             None => (px(0.), px(0.)),
         };
@@ -937,6 +950,8 @@ fn shape(
                 breaks: std::mem::take(&mut breaks),
                 lead,
                 trail,
+                opens,
+                closes,
             });
         }
     }
@@ -1455,6 +1470,7 @@ mod tests {
                 pad_top: px(0.),
                 pad_bottom: px(48.),
                 icon: None,
+                joins_next: false,
             };
             vec![
                 Segment {

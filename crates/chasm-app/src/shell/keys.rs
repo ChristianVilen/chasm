@@ -1007,6 +1007,19 @@ impl Shell {
         }
     }
 
+    /// Opens a path a prompt mentions: a folder in Finder, a file in the
+    /// editor, saying so if it doesn't exist.
+    pub(super) fn open_mentioned(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        match std::fs::metadata(path) {
+            Err(_) => {
+                let shown = crate::paths::tilde(&path.display().to_string());
+                self.hint(format!("{shown} doesn't exist"), cx);
+            }
+            Ok(m) if m.is_dir() => cx.reveal_path(path),
+            Ok(_) => self.edit(path.to_owned(), None, cx),
+        }
+    }
+
     /// Opens the config file in the editor, at `line` if the editor takes
     /// one.
     pub(super) fn open_config(&mut self, line: Option<u32>, cx: &mut Context<Self>) {

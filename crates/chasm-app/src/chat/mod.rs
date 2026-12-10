@@ -24,6 +24,7 @@ pub(crate) mod diff;
 mod dock;
 mod facts;
 mod file_links;
+pub mod file_mention;
 pub mod find;
 mod foot;
 mod heartbeats;
@@ -258,6 +259,7 @@ pub struct FocusRequested;
 impl EventEmitter<FocusRequested> for ChatView {}
 
 pub use file_links::OpenFile;
+pub use file_mention::OpenMentioned;
 
 /// The chat asks its host to open a terminal in `worktree` running
 /// `command` in `cwd`, or a shell without one.
@@ -356,6 +358,9 @@ impl ChatView {
             this.aside_acked(acked, cx);
         })
         .detach();
+        // Mentioned paths' chips show what the paths are once known.
+        cx.observe_global::<file_mention::Kinds>(|_, cx| cx.notify())
+            .detach();
         let files = crate::files::FileIndex::global(cx);
         cx.observe(&files, |this, _, cx| {
             this.choices_changed(completion::Kind::File, cx)
@@ -1277,6 +1282,10 @@ impl Render for ChatView {
         #[cfg(test)]
         tests::RENDERS.with_borrow_mut(|r| *r.entry(cx.entity_id()).or_default() += 1);
         self.room = chasm_ui::menu::room(window);
+        // A mentioned path found to exist or not since its chip was made.
+        if self.completing.kinds_epoch != file_mention::kinds_epoch(cx) {
+            self.paint_mentions(cx);
+        }
         // Prompts the transcript took over leave before the rows are
         // projected, in the same frame.
         let gate = self.gate();
@@ -3612,6 +3621,89 @@ pub(crate) mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("backspace");
         assert_eq!(text(&chat, cx), "see @src/ @nop");
+    }
+
+    fn editor_chips(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<chasm_editor::Chip> {
+        chat.read_with(cx, |chat, cx| chat.editor.read(cx).chips().to_vec())
+    }
+
+    fn caret_range(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> std::ops::Range<usize> {
+        chat.read_with(cx, |chat, cx| chat.editor.read(cx).selected_range())
+    }
+
+    #[gpui::test]
+    fn a_mention_is_a_chip_the_caret_and_backspace_take_whole(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        let note = "Mobile Documents/Notes/Some note title.md";
+        let dir = in_files(&chat, &[note], cx);
+        let mention = format!("@\"{}\"", dir.path().join(note).display());
+        let draft = format!("{mention} hi");
+        chat.update_in(cx, |chat, window, cx| {
+            chat.editor
+                .update(cx, |e, cx| e.paste_text(&draft, window, cx))
+        });
+        cx.run_until_parked();
+        let shown = editor_chips(&chat, cx);
+        assert_eq!(shown.len(), 1);
+        let chip = &shown[0];
+        assert_eq!(chip.range, 0..mention.len());
+        let label: Vec<&str> = chip.label.iter().map(|(t, _)| t.as_ref()).collect();
+        assert_eq!(label, ["Some note title.md", " Notes"]);
+        assert_eq!(chip.icon.as_deref(), Some(crate::icons::Icon::File.path()));
+        // The text sent stays as typed.
+        assert_eq!(text(&chat, cx), draft);
+
+        // The caret steps over the chip in one go, both ways.
+        cx.simulate_keystrokes("left left left");
+        assert_eq!(caret_range(&chat, cx), mention.len()..mention.len());
+        cx.simulate_keystrokes("left");
+        assert_eq!(caret_range(&chat, cx), 0..0);
+        cx.simulate_keystrokes("right");
+        assert_eq!(caret_range(&chat, cx), mention.len()..mention.len());
+        // A selection takes it whole, and copying copies its text.
+        cx.simulate_keystrokes("shift-left");
+        assert_eq!(caret_range(&chat, cx), 0..mention.len());
+        cx.simulate_keystrokes(chasm_editor::secondary!("c"));
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_deref(), Some(mention.as_str()));
+        // Backspace after it deletes it whole, and undo brings it back.
+        cx.simulate_keystrokes("right backspace");
+        assert_eq!(text(&chat, cx), " hi");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), draft);
+        cx.run_until_parked();
+        assert_eq!(editor_chips(&chat, cx).len(), 1);
+        // Delete before it does too.
+        cx.simulate_keystrokes(chasm_editor::by_platform!("cmd-up", "ctrl-home"));
+        cx.simulate_keystrokes("delete");
+        assert_eq!(text(&chat, cx), " hi");
+    }
+
+    #[gpui::test]
+    fn a_mention_of_a_missing_path_is_a_muted_chip(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        let dir = in_files(&chat, &["here.md"], cx);
+        cx.simulate_input("see @here.md and @gone.md ok");
+        cx.run_until_parked();
+        let shown = editor_chips(&chat, cx);
+        let tips: Vec<String> = shown
+            .iter()
+            .map(|c| c.tooltip.as_deref().unwrap_or_default().to_owned())
+            .collect();
+        let at = |name: &str| crate::paths::tilde(&dir.path().join(name).display().to_string());
+        assert_eq!(
+            tips,
+            [at("here.md"), format!("{} — not found", at("gone.md"))]
+        );
+        assert_eq!(
+            shown[0].icon.as_deref(),
+            Some(crate::icons::Icon::File.path())
+        );
+        assert_eq!(
+            shown[1].icon.as_deref(),
+            Some(crate::icons::Icon::Warn.path())
+        );
+        assert_ne!(shown[0].background, shown[1].background);
     }
 
     #[gpui::test]

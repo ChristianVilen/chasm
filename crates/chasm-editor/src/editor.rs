@@ -38,6 +38,7 @@ pub fn take_clipboard(cx: &mut App) -> Option<ClipboardItem> {
         .or_else(|| cx.read_from_clipboard())
 }
 use crate::buffer::{Affinity, Buffer, Selection, offset_from_utf16, offset_to_utf16};
+use crate::chips::{self, Chip};
 use crate::element::{EditorElement, Layout};
 use crate::movement::RowGeometry;
 use crate::movement::{Granularity, drag_selection, is_word};
@@ -346,8 +347,27 @@ pub struct Editor {
     paste_handler: Option<PasteHandler>,
     menu_renderer: Option<ContextMenuRenderer>,
     pub(crate) decorations: Option<Decorations>,
+    chips: Option<Chips>,
+    /// Counts [`Editor::set_chips`] calls, which tells chip sets apart.
+    chips_epoch: u64,
+    /// Builds a chip's tooltip from its text.
+    chip_tip: Option<ChipTip>,
+    /// Where the caret was when changes were last reported.
+    reported_head: usize,
     /// Text the next layout scrolls into view.
     pub(crate) reveal: Option<Range<usize>>,
+}
+
+/// Builds the view of a chip's tooltip from its text and the chip's
+/// bounds on the row the pointer is on, in window coordinates.
+pub type ChipTip = Rc<dyn Fn(SharedString, Bounds<Pixels>, &mut Window, &mut App) -> gpui::AnyView>;
+
+/// Ranges of the text shown as chips; see [`Editor::set_chips`].
+pub(crate) struct Chips {
+    pub(crate) list: Vec<Chip>,
+    /// The buffer revision the chips are for; they show only on it.
+    revision: u64,
+    pub(crate) epoch: u64,
 }
 
 /// Pills behind ranges of the text; see [`Editor::set_decorations`].
@@ -397,6 +417,10 @@ impl Editor {
             blinking: false,
             blink_epoch: 0,
             decorations: None,
+            chips: None,
+            chips_epoch: 0,
+            chip_tip: None,
+            reported_head: 0,
             reveal: None,
         }
     }
@@ -569,6 +593,89 @@ impl Editor {
         cx.notify();
     }
 
+    /// Shows each of `chips` in place of its range of the current text:
+    /// a label in a box, which the caret steps over, a selection takes in
+    /// whole and Backspace or Delete next to it deletes whole. The text
+    /// stays as it is, and copying copies it. Like decorations, chips show
+    /// only while the text is unchanged: set them again after an edit.
+    pub fn set_chips(&mut self, chips: Vec<Chip>, cx: &mut Context<Self>) {
+        let revision = self.buffer.revision();
+        let chips = chips::valid(self.buffer.text(), chips);
+        let same = self
+            .chips
+            .as_ref()
+            .is_some_and(|c| c.revision == revision && c.list == chips);
+        if same || (chips.is_empty() && self.chips.is_none()) {
+            return;
+        }
+        self.chips_epoch += 1;
+        self.chips = (!chips.is_empty()).then_some(Chips {
+            list: chips,
+            revision,
+            epoch: self.chips_epoch,
+        });
+        // A caret placed before the chips came may be inside one.
+        let selection = self.buffer.selection();
+        let ranges = self.chip_ranges();
+        let snapped = chips::snap(&ranges, selection, selection.head);
+        if snapped != selection {
+            self.buffer.set_selection(snapped);
+            self.after_change(None, false, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows a tooltip built by `tip` from a chip's [`Chip::tooltip`]
+    /// and its bounds while the pointer rests on it.
+    pub fn set_chip_tooltip(
+        &mut self,
+        tip: impl Fn(SharedString, Bounds<Pixels>, &mut Window, &mut App) -> gpui::AnyView + 'static,
+    ) {
+        self.chip_tip = Some(Rc::new(tip));
+    }
+
+    /// The chips shown: none until set again after an edit.
+    pub fn chips(&self) -> &[Chip] {
+        self.current_chips().map_or(&[], |c| &c.list)
+    }
+
+    /// The chips, if they are for the current text.
+    pub(crate) fn current_chips(&self) -> Option<&Chips> {
+        self.chips
+            .as_ref()
+            .filter(|c| c.revision == self.buffer.revision())
+    }
+
+    /// The ranges of the current chips, in order.
+    fn chip_ranges(&self) -> Vec<Range<usize>> {
+        self.current_chips()
+            .map(|c| c.list.iter().map(|c| c.range.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Selects the chip a deletion from the caret would cut into, so the
+    /// deletion takes it whole: the one ending at the caret going back,
+    /// starting there going forward. With a selection, widens it over
+    /// the chips it reaches into.
+    fn select_deleted_chip(&mut self, forward: bool) {
+        let ranges = self.chip_ranges();
+        if ranges.is_empty() {
+            return;
+        }
+        let selection = self.buffer.selection();
+        if selection.is_empty() {
+            if let Some(range) = chips::deleted(&ranges, selection.head, forward) {
+                self.buffer.select_range(range, !forward);
+            }
+        } else {
+            let range = selection.range();
+            let wide = chips::widen(&ranges, range.clone());
+            if wide != range {
+                self.buffer.select_range(wide, selection.reversed());
+            }
+        }
+    }
+
     /// Scrolls `range` into view on the next layout, leaving the selection
     /// where it is.
     pub fn reveal(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
@@ -631,6 +738,15 @@ impl Editor {
     ) {
         let revision = self.buffer.revision();
         let edited = revision != self.reported_revision;
+        // No end of the selection rests inside a chip.
+        if !edited && self.current_chips().is_some() {
+            let selection = self.buffer.selection();
+            let snapped = chips::snap(&self.chip_ranges(), selection, self.reported_head);
+            if snapped != selection {
+                self.buffer.set_selection(snapped);
+            }
+        }
+        self.reported_head = self.buffer.selection().head;
         if edited {
             self.extra_selections.clear();
         }
@@ -705,6 +821,28 @@ impl Editor {
         }
         f(&mut self.buffer);
         self.after_change(Some(window), true, cx);
+    }
+
+    /// Runs deletion `f` back from the caret, or `forward`, taking a chip
+    /// it would cut into whole.
+    fn delete_by(
+        &mut self,
+        forward: bool,
+        f: impl FnOnce(&mut Buffer),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only {
+            return;
+        }
+        let before = self.buffer.selection();
+        self.select_deleted_chip(forward);
+        if self.buffer.selection() != before {
+            // The chip is selected: delete just it.
+            self.user_edit(window, cx, Buffer::backspace);
+        } else {
+            self.user_edit(window, cx, f);
+        }
     }
 
     /// Undoes (`undo`) or redoes one step unless read-only, reporting a
@@ -848,6 +986,9 @@ impl Editor {
             return;
         };
         let granularity = Granularity::from_click_count(event.click_count);
+        let chip = (self.current_chips().is_some())
+            .then(|| self.layout.as_ref()?.chip_at(event.position))
+            .flatten();
         // The secondary modifier keeps the selection and adds a new one;
         // a plain press drops the extra ones. Shift extends the selection
         // and leaves them.
@@ -872,7 +1013,10 @@ impl Editor {
             });
             self.drag = (granularity, anchor..anchor);
         } else {
-            let unit = granularity.unit(self.buffer.text(), offset);
+            let unit = match (granularity, chip) {
+                (Granularity::Word, Some(chip)) => chip,
+                _ => granularity.unit(self.buffer.text(), offset),
+            };
             self.buffer.select_range(unit.clone(), false);
             self.drag = (granularity, unit);
         }
@@ -1089,6 +1233,39 @@ impl Editor {
         cx.notify();
     }
 
+    /// A box over each row of each chip with a tooltip, which shows it on
+    /// hover, where the chips were last laid out.
+    fn chip_tips(&self) -> Vec<AnyElement> {
+        let (Some(tip), Some(layout)) = (&self.chip_tip, &self.layout) else {
+            return Vec::new();
+        };
+        if layout.revision != self.buffer.revision() || self.current_chips().is_none() {
+            return Vec::new();
+        }
+        let origin = layout.bounds.origin;
+        let mut out = Vec::new();
+        for (ix, (chip, rects)) in layout.chip_rects().into_iter().enumerate() {
+            let Some(text) = chip.tooltip.clone() else {
+                continue;
+            };
+            for (row, rect) in rects.into_iter().enumerate() {
+                let (tip, text) = (tip.clone(), text.clone());
+                out.push(
+                    div()
+                        .id(("chip-tip", ix * 64 + row))
+                        .absolute()
+                        .left(rect.left() - origin.x)
+                        .top(rect.top() - origin.y)
+                        .w(rect.size.width)
+                        .h(rect.size.height)
+                        .tooltip(move |window, cx| tip(text.clone(), rect, window, cx))
+                        .into_any_element(),
+                );
+            }
+        }
+        out
+    }
+
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
         let text = self.buffer.text();
         offset_from_utf16(text, range.start)..offset_from_utf16(text, range.end)
@@ -1237,23 +1414,25 @@ impl EntityInputHandler for Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let context_menu = self.render_context_menu(window, cx);
+        let chip_tips = self.chip_tips();
         div()
             .id("editor")
+            .relative()
             .size_full()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(|this, _: &Backspace, window, cx| {
-                this.user_edit(window, cx, Buffer::backspace);
+                this.delete_by(false, Buffer::backspace, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Delete, window, cx| {
-                this.user_edit(window, cx, Buffer::delete_forward);
+                this.delete_by(true, Buffer::delete_forward, window, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteWordLeft, window, cx| {
-                this.user_edit(window, cx, Buffer::delete_word_left);
+                this.delete_by(false, Buffer::delete_word_left, window, cx);
             }))
             .on_action(cx.listener(|this, _: &DeleteWordRight, window, cx| {
-                this.user_edit(window, cx, Buffer::delete_word_right);
+                this.delete_by(true, Buffer::delete_word_right, window, cx);
             }))
             .on_action(cx.listener(|this, _: &Newline, window, cx| {
                 this.user_edit(window, cx, |b| b.insert("\n"));
@@ -1373,6 +1552,7 @@ impl Render for Editor {
             .child(EditorElement {
                 editor: cx.entity(),
             })
+            .children(chip_tips)
             .children(context_menu)
     }
 }

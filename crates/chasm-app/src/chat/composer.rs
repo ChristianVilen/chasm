@@ -39,6 +39,7 @@ use gpui::{
 
 use super::aside;
 use super::completion::{self, Choice, Entry, Kind, Trigger};
+use super::file_mention;
 use super::foot::{self, Squeeze};
 use super::mentions;
 use super::recall;
@@ -66,7 +67,6 @@ actions!(
         MenuChoose,
         MenuOpen,
         MenuClose,
-        DeleteMention,
         StashDraft
     ]
 );
@@ -128,8 +128,6 @@ pub fn bind_fixed(cx: &mut App) {
         // Over the editor's, when the caret is on the edge row.
         KeyBinding::new("up", RecallBack, ctx),
         KeyBinding::new("down", RecallForward, ctx),
-        // Over the editor's; it passes on what isn't a mention.
-        KeyBinding::new("backspace", DeleteMention, ctx),
     ]);
 }
 
@@ -172,6 +170,14 @@ pub(super) struct Completing {
     search: u64,
     /// The latest file search off the main thread, and its query.
     searching: Option<(String, Task<()>)>,
+    /// The start of the mention being typed, which shows as text, not a
+    /// chip, until the caret leaves it.
+    typing: Option<usize>,
+    /// The draft's length when `typing` was last followed.
+    typed_len: usize,
+    /// What mentioned paths were known to be when the chips were made;
+    /// see [`file_mention::kinds_epoch`].
+    pub(super) kinds_epoch: u64,
 }
 
 /// The editor's key that pastes a long text as text, not as a chip.
@@ -277,6 +283,10 @@ impl ChatView {
         let editor = cx.new(|cx| {
             let mut editor = chasm_ui::theme::editor(&text, |_| editor_style(), cx);
             editor.set_read_only(mode != Mode::Active, cx);
+            editor.set_chip_tooltip(|text, bounds, _, cx| {
+                let tip = crate::tabs::tip(text, cx);
+                chasm_ui::tip::beside(tip, Some(bounds), cx)
+            });
             let end = text.len();
             editor.select_range(end..end, cx);
             editor
@@ -319,6 +329,13 @@ impl ChatView {
                     }
                 }
             }
+            let typing = this.completing.typing;
+            if matches!(
+                event,
+                EditorEvent::Edited | EditorEvent::SelectionChanged(_)
+            ) {
+                this.follow_typing(*event == EditorEvent::Edited, cx);
+            }
             if matches!(
                 event,
                 EditorEvent::Edited
@@ -327,7 +344,7 @@ impl ChatView {
             ) {
                 this.complete(false, cx);
             }
-            if *event == EditorEvent::Edited {
+            if *event == EditorEvent::Edited || this.completing.typing != typing {
                 this.paint_mentions(cx);
             }
         })
@@ -410,7 +427,10 @@ impl ChatView {
             self.close_menu(cx);
             return;
         };
-        if menu.dismissed == Some((found.kind, found.range.start)) {
+        // A mention that is a chip, the caret at its edge, isn't being
+        // completed.
+        let chipped = found.kind == Kind::File && menu.typing != Some(found.range.start);
+        if chipped || menu.dismissed == Some((found.kind, found.range.start)) {
             self.close_menu(cx);
             return;
         }
@@ -545,81 +565,70 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The draft's mentions of files that exist, and its command if the
-    /// agent has it, as pills behind them.
+    /// Notes the mention the caret is typing: one that typing (`edited`
+    /// to longer text) put the caret in, until the caret leaves it. A
+    /// deletion up to a mention's end leaves it a chip.
+    fn follow_typing(&mut self, edited: bool, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let len = editor.text().len();
+        let at = completion::trigger(editor.text(), editor.selected_range())
+            .filter(|t| t.kind == Kind::File)
+            .map(|t| t.range.start);
+        let menu = &mut self.completing;
+        let typed = edited && len > menu.typed_len;
+        menu.typed_len = len;
+        menu.typing = match menu.typing {
+            Some(start) if at == Some(start) => Some(start),
+            _ if typed => at,
+            _ => None,
+        };
+    }
+
+    /// The draft's mentions of files and folders as chips, but for the
+    /// one being typed, and its command and agents, if the agent has
+    /// them, as pills behind them.
     pub(super) fn paint_mentions(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).text().to_owned();
-        let listing = if text.contains('@') {
-            self.files_root().and_then(|(root, inside)| {
-                let index = FileIndex::global(cx);
-                Some((index.update(cx, |i, cx| i.paths(&root, cx))?, inside))
-            })
-        } else {
-            None
-        };
         let harness = self.harness();
-        let commands = self.live_ref(cx).map_or(&[][..], |l| l.commands());
-        let mut pills = Vec::new();
+        let cwd = self.facts.as_ref().map(|f| PathBuf::from(&f.cwd));
+        let home = crate::paths::home_dir();
+        let commands = self.live_ref(cx).map_or(&[][..], |l| l.commands()).to_vec();
         // An answer names no commands.
         let commands = if self.answering.is_some() {
             &[][..]
         } else {
-            commands
+            &commands[..]
         };
+        let mut pills = Vec::new();
+        let mut chips = Vec::new();
         for token in mentions::tokens(&text) {
-            if known_mention(&token.kind, harness, commands, listing.as_ref()) {
-                let color = match token.kind {
-                    mentions::Token::Command(_) => style::ask(),
-                    _ => style::accent(),
-                };
-                let alpha = if matches!(token.kind, mentions::Token::Command(_)) {
-                    0.18
-                } else {
-                    0.2
-                };
-                pills.push((token.range, Hsla::from(style::alpha(color, alpha))));
+            match &token.kind {
+                mentions::Token::Path(path) => {
+                    if self.completing.typing == Some(token.range.start) {
+                        continue;
+                    }
+                    let Some(cwd) = &cwd else { continue };
+                    let Some(m) = file_mention::resolve(path, cwd, home.as_deref()) else {
+                        continue;
+                    };
+                    let kind = file_mention::kind(&m.path, cx);
+                    chips.push(file_mention::editor_chip(token.range, &m, kind));
+                }
+                kind if known_command(kind, harness, commands) => {
+                    let color = match kind {
+                        mentions::Token::Command(_) => style::alpha(style::ask(), 0.18),
+                        _ => style::alpha(style::accent(), 0.2),
+                    };
+                    pills.push((token.range, Hsla::from(color)));
+                }
+                _ => {}
             }
         }
-        self.editor.update(cx, |e, cx| e.set_decorations(pills, cx));
-    }
-
-    /// Deletes the mention of a known file just before the caret whole,
-    /// as a chip; anything else goes to the editor's Backspace.
-    fn delete_mention(&mut self, cx: &mut Context<Self>) -> bool {
-        // While the menu is open the word is a query being edited.
-        if self.completing.showing() {
-            return false;
-        }
-        let editor = self.editor.read(cx);
-        let range = editor.selected_range();
-        if !range.is_empty() || !editor.extra_selections().is_empty() {
-            return false;
-        }
-        let text = editor.text();
-        let Some(token) = mentions::tokens(text)
-            .into_iter()
-            .find(|t| t.range.end == range.end)
-        else {
-            return false;
-        };
-        let mentions::Token::Path(path) = &token.kind else {
-            return false;
-        };
-        let Some((root, inside)) = self.files_root() else {
-            return false;
-        };
-        let index = FileIndex::global(cx);
-        let known = index
-            .update(cx, |i, cx| i.paths(&root, cx))
-            .is_some_and(|l| l.contains(&completion::mentioned(path, &inside)));
-        if !known {
-            return false;
-        }
-        self.editor.update(cx, |editor, cx| {
-            editor.replace_range(token.range.clone(), "", cx);
-            editor.select_range(token.range.start..token.range.start, cx);
+        self.completing.kinds_epoch = file_mention::kinds_epoch(cx);
+        self.editor.update(cx, |e, cx| {
+            e.set_decorations(pills, cx);
+            e.set_chips(chips, cx);
         });
-        true
     }
 
     /// The worktree whose files `@` completes, and the session's directory
@@ -1681,11 +1690,6 @@ impl ChatView {
                 let ix = this.completing.selected;
                 this.choose(ix, true, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &DeleteMention, _, cx| {
-                if !this.delete_mention(cx) {
-                    cx.propagate();
-                }
-            }))
             .on_action(cx.listener(|this, _: &MenuClose, _, cx| {
                 if this.close_stash(cx) {
                     return;
@@ -2643,20 +2647,15 @@ fn since(at: std::time::SystemTime) -> String {
     }
 }
 
-/// Whether `token` names something there is: a command or agent the
-/// agent has, or a file or directory of `listing`, the worktree's paths
-/// and the session's directory in it.
-pub(super) fn known_mention(
+/// Whether `token` names a command or agent the agent has.
+fn known_command(
     token: &mentions::Token,
     harness: Harness,
     commands: &[chasm_model::AgentCommand],
-    listing: Option<&(crate::files::Paths, String)>,
 ) -> bool {
     match token {
         mentions::Token::Command(typed) => mentions::has_command(commands, typed, harness),
         mentions::Token::Agent(name) => mentions::has_agent(commands, name),
-        mentions::Token::Path(path) => {
-            listing.is_some_and(|(l, inside)| l.contains(&completion::mentioned(path, inside)))
-        }
+        mentions::Token::Path(_) => false,
     }
 }

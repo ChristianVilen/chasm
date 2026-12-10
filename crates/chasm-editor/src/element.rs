@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use crate::buffer::Affinity;
+use crate::chips::{Chip, DisplayMap, Span, display_parts};
 use crate::editor::{Editor, EditorStyle};
 use crate::movement::RowGeometry;
 
@@ -23,6 +24,8 @@ struct LayoutKey {
     style: EditorStyle,
     marked: Option<Range<usize>>,
     read_only: bool,
+    /// Which chips show, by [`Editor::set_chips`] call; 0 for none.
+    chips: u64,
 }
 
 impl LayoutKey {
@@ -33,6 +36,7 @@ impl LayoutKey {
             style: editor.style.clone(),
             marked: editor.buffer.marked(),
             read_only: editor.read_only,
+            chips: editor.current_chips().map_or(0, |c| c.epoch),
         }
     }
 }
@@ -51,7 +55,22 @@ pub(crate) struct Layout {
     /// Height of the text plus padding, before scrolling.
     pub content_height: Pixels,
     lines: Rc<Vec<Line>>,
+    /// Rows' and lines' offsets are in the laid-out text, which shows
+    /// chips' labels in place of their text; the map converts.
     rows: Rc<Vec<Row>>,
+    map: Rc<DisplayMap>,
+    pub chips: Rc<Vec<ChipPaint>>,
+}
+
+/// How a chip is drawn: where its label is in the laid-out text, and
+/// its icon's place.
+pub(crate) struct ChipPaint {
+    pub buffer: Range<usize>,
+    pub display: Range<usize>,
+    pub icon: Option<(Range<usize>, SharedString, Hsla)>,
+    pub background: Hsla,
+    pub border: Option<Hsla>,
+    pub tooltip: Option<SharedString>,
 }
 
 struct Line {
@@ -69,11 +88,17 @@ struct Row {
 }
 
 impl Layout {
+    /// The laid-out text's length.
     fn len(&self) -> usize {
         self.rows.last().map_or(0, |row| row.range.end)
     }
 
-    /// x of `offset` on `row`, relative to `origin`.
+    /// The laid-out offset of buffer `offset`, within the text.
+    fn shown(&self, offset: usize, end: bool) -> usize {
+        self.map.to_display(offset, end).min(self.len())
+    }
+
+    /// x of laid-out `offset` on `row`, relative to `origin`.
     fn x_on_row(&self, row: &Row, offset: usize) -> Pixels {
         let line = &self.lines[row.line];
         let layout = &line.shaped.unwrapped_layout;
@@ -92,16 +117,15 @@ impl Layout {
             return (0, Affinity::Downstream);
         }
         if local.y >= self.rows[row].y + self.line_height && row == self.rows.len() - 1 {
-            return (self.len(), Affinity::Downstream);
+            return (self.map.to_buffer(self.len()), Affinity::Downstream);
         }
         let offset = self.offset_at(row, local.x.as_f32());
         (offset, self.affinity_on_row(row, offset))
     }
 
     pub fn caret_bounds(&self, offset: usize, affinity: Affinity) -> Bounds<Pixels> {
-        let offset = offset.min(self.len());
         let row = &self.rows[self.row_for(offset, affinity)];
-        let x = self.x_on_row(row, offset);
+        let x = self.x_on_row(row, self.shown(offset, false));
         Bounds::new(
             self.origin + point(x, row.y),
             size(px(0.), self.line_height),
@@ -111,6 +135,14 @@ impl Layout {
     /// One rectangle per visual row covered by `range`. With `to_edge`, rows
     /// the range continues past extend to the wrap width, as selections do.
     pub fn range_rects(&self, range: Range<usize>, to_edge: bool) -> Vec<Bounds<Pixels>> {
+        self.shown_rects(
+            self.shown(range.start, false)..self.shown(range.end, true),
+            to_edge,
+        )
+    }
+
+    /// [`Layout::range_rects`] of a range of the laid-out text.
+    fn shown_rects(&self, range: Range<usize>, to_edge: bool) -> Vec<Bounds<Pixels>> {
         let range = range.start.min(self.len())..range.end.min(self.len());
         let mut rects = Vec::new();
         for row in self.rows.iter() {
@@ -137,6 +169,23 @@ impl Layout {
         }
         rects
     }
+
+    /// The text range of the chip at a window position.
+    pub fn chip_at(&self, position: Point<Pixels>) -> Option<Range<usize>> {
+        self.chips.iter().find_map(|chip| {
+            self.shown_rects(chip.display.clone(), false)
+                .iter()
+                .any(|r| r.contains(&position))
+                .then(|| chip.buffer.clone())
+        })
+    }
+
+    /// Each chip's boxes, one per row it is on, in window coordinates.
+    pub fn chip_rects(&self) -> Vec<(&ChipPaint, Vec<Bounds<Pixels>>)> {
+        (self.chips.iter())
+            .map(|chip| (chip, self.shown_rects(chip.display.clone(), false)))
+            .collect()
+    }
 }
 
 impl RowGeometry for Layout {
@@ -145,13 +194,13 @@ impl RowGeometry for Layout {
     }
 
     fn row_range(&self, row: usize) -> Range<usize> {
-        self.rows[row].range.clone()
+        let range = &self.rows[row].range;
+        self.map.to_buffer(range.start)..self.map.to_buffer(range.end)
     }
 
     fn position(&self, offset: usize, affinity: Affinity) -> (usize, f32) {
-        let offset = offset.min(self.len());
         let ix = self.row_for(offset, affinity);
-        let x = self.x_on_row(&self.rows[ix], offset);
+        let x = self.x_on_row(&self.rows[ix], self.shown(offset, false));
         (ix, x.as_f32())
     }
 
@@ -163,7 +212,8 @@ impl RowGeometry for Layout {
             .shaped
             .closest_index_for_position(point(px(x), y), self.line_height)
             .unwrap_or_else(|ix| ix);
-        (line.start + index).clamp(row.range.start, row.range.end)
+        let shown = (line.start + index).clamp(row.range.start, row.range.end);
+        self.map.to_buffer(shown)
     }
 }
 
@@ -349,6 +399,9 @@ impl Element for EditorElement {
                     window.paint_quad(fill(rect, color).corner_radii(px(4.)));
                 }
             }
+            for (chip, rects) in layout.chip_rects() {
+                paint_chip(chip, &rects, layout, &style, bounds, window, cx);
+            }
             let color = if focused {
                 style.selection
             } else {
@@ -406,14 +459,87 @@ impl Element for EditorElement {
     }
 }
 
+/// Paints `chip`'s box on each of `rects`, its rows, and its icon.
+fn paint_chip(
+    chip: &ChipPaint,
+    rects: &[Bounds<Pixels>],
+    layout: &Layout,
+    style: &EditorStyle,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // The box is a little shorter than the row, centered on the text.
+    let inset = ((style.line_height - style.font_size * 1.3) / 2.).max(px(0.));
+    let last = rects.len().saturating_sub(1);
+    for (ix, rect) in rects.iter().enumerate() {
+        if rect.bottom() < bounds.top() || rect.top() > bounds.bottom() {
+            continue;
+        }
+        let rect = Bounds::from_corners(
+            rect.origin + point(px(0.), inset),
+            rect.bottom_right() - point(px(0.), inset),
+        );
+        let radius = px(5.);
+        let (opens, closes) = (ix == 0, ix == last);
+        let corner = |on: bool| if on { radius } else { px(0.) };
+        let border = if chip.border.is_some() {
+            px(1.)
+        } else {
+            px(0.)
+        };
+        let edge = |on: bool| if on { border } else { px(0.) };
+        window.paint_quad(gpui::quad(
+            rect,
+            gpui::Corners {
+                top_left: corner(opens),
+                bottom_left: corner(opens),
+                top_right: corner(closes),
+                bottom_right: corner(closes),
+            },
+            chip.background,
+            gpui::Edges {
+                top: border,
+                bottom: border,
+                left: edge(opens),
+                right: edge(closes),
+            },
+            chip.border.unwrap_or_default(),
+            gpui::BorderStyle::Solid,
+        ));
+    }
+    if let Some((range, path, color)) = &chip.icon
+        && let Some(place) = layout.shown_rects(range.clone(), false).first()
+    {
+        let size_px = (style.font_size * 0.9).min(place.size.width);
+        let origin = point(
+            place.left() + (place.size.width - size_px) / 2. - px(1.),
+            place.top() + (place.size.height - size_px) / 2.,
+        );
+        window
+            .paint_svg(
+                Bounds::new(origin, size(size_px, size_px)),
+                path.clone(),
+                None,
+                gpui::TransformationMatrix::unit(),
+                *color,
+                cx,
+            )
+            .ok();
+    }
+}
+
 /// Shapes `editor`'s text into lines and rows.
 fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut Window) -> Layout {
     let style = &key.style.clone();
     let wrap_width = key.wrap_width;
     let revision = key.revision;
-    let buffer = editor.buffer.text();
-    let runs = text_runs(buffer, editor.buffer.marked(), editor.read_only, style);
-    let text = SharedString::from(buffer.to_string());
+    let Shown {
+        text,
+        runs,
+        map,
+        chips,
+    } = shown(editor, editor.buffer.marked(), style);
     let shaped = window
         .text_system()
         .shape_text(text, style.font_size, &runs, Some(wrap_width), None)
@@ -459,6 +585,98 @@ fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut W
         content_height,
         lines: Rc::new(lines),
         rows: Rc::new(rows),
+        map: Rc::new(map),
+        chips: Rc::new(chips),
+    }
+}
+
+/// The text as laid out, chips' labels in place of their text.
+struct Shown {
+    text: SharedString,
+    runs: Vec<TextRun>,
+    map: DisplayMap,
+    chips: Vec<ChipPaint>,
+}
+
+/// `editor`'s text as laid out, with the IME composition `marked`.
+fn shown(editor: &Editor, marked: Option<Range<usize>>, style: &EditorStyle) -> Shown {
+    let buffer = editor.buffer.text();
+    let base = text_color(editor.read_only, style);
+    let chips: &[Chip] = editor.current_chips().map_or(&[], |c| &c.list);
+    let mut text = String::with_capacity(buffer.len());
+    // The laid-out text's parts and their colors, in order.
+    let mut parts: Vec<(Range<usize>, Hsla)> = Vec::new();
+    let mut push = |text: &mut String, part: &str, color: Hsla| {
+        let start = text.len();
+        text.push_str(part);
+        if !part.is_empty() {
+            parts.push((start..text.len(), color));
+        }
+    };
+    let mut map = DisplayMap::default();
+    let mut paints = Vec::new();
+    let mut at = 0;
+    for chip in chips {
+        push(&mut text, &buffer[at..chip.range.start], base);
+        let start = text.len();
+        let mut icon = None;
+        for (ix, (part, color)) in display_parts(chip).into_iter().enumerate() {
+            let from = text.len();
+            push(&mut text, &part, color.unwrap_or(base));
+            if ix == 1
+                && let Some(path) = &chip.icon
+            {
+                icon = Some((from..text.len(), path.clone(), chip.icon_color));
+            }
+        }
+        map.spans.push(Span {
+            buffer: chip.range.clone(),
+            display: start..text.len(),
+        });
+        paints.push(ChipPaint {
+            buffer: chip.range.clone(),
+            display: start..text.len(),
+            icon,
+            background: chip.background,
+            border: chip.border,
+            tooltip: chip.tooltip.clone(),
+        });
+        at = chip.range.end;
+    }
+    push(&mut text, &buffer[at..], base);
+    let marked = marked.map(|m| map.to_display(m.start, false)..map.to_display(m.end, true));
+    let mut runs = Vec::new();
+    for (range, color) in parts {
+        let mut cuts = vec![range.start, range.end];
+        if let Some(m) = &marked {
+            cuts.extend([m.start, m.end].into_iter().filter(|c| range.contains(c)));
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let underline = marked
+                .as_ref()
+                .filter(|m| m.start <= w[0] && w[1] <= m.end)
+                .map(|_| UnderlineStyle {
+                    color: None,
+                    thickness: px(1.),
+                    wavy: false,
+                });
+            runs.push(TextRun {
+                len: w[1] - w[0],
+                font: style.font.clone(),
+                color,
+                background_color: None,
+                underline,
+                strikethrough: None,
+            });
+        }
+    }
+    Shown {
+        text: text.into(),
+        runs,
+        map,
+        chips: paints,
     }
 }
 
@@ -466,8 +684,7 @@ fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut W
 /// up to `max_width`, and as tall as its lines wrapped to that width.
 fn fit_size(editor: &Editor, max_width: Option<Pixels>, window: &mut Window) -> gpui::Size<Pixels> {
     let style = &editor.style;
-    let text = SharedString::from(editor.buffer.text().to_string());
-    let runs = text_runs(&text, None, editor.read_only, style);
+    let Shown { text, runs, .. } = shown(editor, None, style);
     let pad_x = style.padding_x * 2.;
     let shape = |wrap: Option<Pixels>, window: &mut Window| {
         window
@@ -494,8 +711,7 @@ fn fit_size(editor: &Editor, max_width: Option<Pixels>, window: &mut Window) -> 
 /// How many rows `editor`'s text takes wrapped to `wrap_width`.
 fn wrapped_rows(editor: &Editor, wrap_width: Pixels, window: &mut Window) -> usize {
     let style = &editor.style;
-    let text = SharedString::from(editor.buffer.text().to_string());
-    let runs = text_runs(&text, None, editor.read_only, style);
+    let Shown { text, runs, .. } = shown(editor, None, style);
     window
         .text_system()
         .shape_text(
@@ -509,42 +725,6 @@ fn wrapped_rows(editor: &Editor, wrap_width: Pixels, window: &mut Window) -> usi
         .iter()
         .map(|line| line.wrap_boundaries().len() + 1)
         .sum()
-}
-
-/// Text runs covering all of `text`, with the IME composition underlined.
-fn text_runs(
-    text: &str,
-    marked: Option<Range<usize>>,
-    read_only: bool,
-    style: &EditorStyle,
-) -> Vec<TextRun> {
-    let mut cuts = vec![0, text.len()];
-    if let Some(marked) = &marked {
-        cuts.extend([marked.start, marked.end]);
-    }
-    cuts.sort_unstable();
-    cuts.dedup();
-    cuts.windows(2)
-        .map(|w| {
-            let (start, end) = (w[0], w[1]);
-            let underline = marked
-                .as_ref()
-                .filter(|m| m.start <= start && end <= m.end)
-                .map(|_| UnderlineStyle {
-                    color: None,
-                    thickness: px(1.),
-                    wavy: false,
-                });
-            TextRun {
-                len: end - start,
-                font: style.font.clone(),
-                color: text_color(read_only, style),
-                background_color: None,
-                underline,
-                strikethrough: None,
-            }
-        })
-        .collect()
 }
 
 /// How opaque text is while read-only, when the style has no color for it.
@@ -569,17 +749,19 @@ mod tests {
             style: EditorStyle::default(),
             marked: None,
             read_only: false,
+            chips: 0,
         }
     }
 
     #[test]
     fn invalidates_geometry_for_every_shaping_input() {
         let original = key();
-        let changes: [fn(&mut LayoutKey); 8] = [
+        let changes: [fn(&mut LayoutKey); 9] = [
             |key| key.revision += 1,
             |key| key.wrap_width += px(1.),
             |key| key.marked = Some(0..1),
             |key| key.read_only = true,
+            |key| key.chips += 1,
             |key| key.style.font_size += px(1.),
             |key| key.style.line_height += px(1.),
             |key| key.style.padding_top += px(1.),
@@ -605,6 +787,8 @@ mod tests {
             content_height: px(100.),
             lines: Rc::new(Vec::new()),
             rows: Rc::new(Vec::new()),
+            map: Rc::default(),
+            chips: Rc::default(),
         };
         let mut moved = layout.clone();
         moved.bounds.origin = point(px(100.), px(200.));

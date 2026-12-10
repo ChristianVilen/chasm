@@ -1235,8 +1235,9 @@ impl ChatView {
         out
     }
 
-    /// A sent prompt's text: a mention of a file or folder that exists as
-    /// a chip naming it, and a command the agent has in its color.
+    /// A sent prompt's text: a mention of a file or folder as a chip
+    /// naming it, which opens it, and a command the agent has in its
+    /// color.
     /// Without `command`, the text isn't the prompt's start, where a
     /// command would be.
     fn prompt_segments(&self, text: &str, command: bool, cx: &mut Context<Self>) -> Vec<Segment> {
@@ -1254,7 +1255,8 @@ impl ChatView {
             Some((index.update(cx, |i, cx| i.paths(&root, cx))?, inside))
         });
         let harness = self.harness();
-        let commands = self.live_ref(cx).map_or(&[][..], |l| l.commands());
+        let commands = self.live_ref(cx).map_or(&[][..], |l| l.commands()).to_vec();
+        let commands = &commands[..];
         let plain = |s: &str| Segment {
             text: SharedString::from(s.to_owned()),
             ..Segment::default()
@@ -1266,31 +1268,67 @@ impl ChatView {
                 Token::Command(typed)
                     if let Some(command) = mentions::command(commands, typed, harness) =>
                 {
-                    command_chip(
+                    vec![command_chip(
                         &text[token.range.clone()],
                         command.kind == chasm_model::CommandKind::Skill,
                         self.zoom,
-                    )
+                    )]
                 }
-                Token::Path(path)
-                    if super::composer::known_mention(
-                        &token.kind,
-                        harness,
-                        commands,
-                        listing.as_ref(),
-                    ) =>
-                {
-                    mention_chip(path, self.zoom)
+                Token::Path(path) => {
+                    let Some(segments) = self.mention_segments(path, listing.as_ref(), cx) else {
+                        continue;
+                    };
+                    segments
                 }
                 _ => continue,
             };
             out.push(plain(&text[at..token.range.start]));
-            out.push(segment);
+            out.extend(segment);
             at = token.range.end;
         }
         out.push(plain(&text[at..]));
         out.retain(|s| !s.text.is_empty());
         out
+    }
+
+    /// Mention `path`'s chip in a sent prompt. A click shows a file of
+    /// the worktree's `listing` in the changes panel, and opens anything
+    /// else in the editor or Finder.
+    fn mention_segments(
+        &self,
+        path: &str,
+        listing: Option<&(crate::files::Paths, String)>,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<Segment>> {
+        use super::file_mention;
+        let facts = self.facts.as_ref()?;
+        let home = crate::paths::home_dir();
+        let m = file_mention::resolve(path, std::path::Path::new(&facts.cwd), home.as_deref())?;
+        let kind = file_mention::kind(&m.path, cx);
+        let in_worktree = facts
+            .worktree
+            .as_ref()
+            .zip(listing)
+            .and_then(|((w, _), (l, inside))| {
+                let rel = super::completion::mentioned(path, inside);
+                (!rel.ends_with('/') && l.contains(&rel)).then(|| (w.clone(), rel))
+            });
+        let me = cx.weak_entity();
+        let target = m.path.clone();
+        let open: chasm_ui::inline_text::OpenLink = Box::new(move |window, cx| match &in_worktree {
+            Some((worktree, rel)) => {
+                let open = super::OpenFile {
+                    worktree: worktree.clone(),
+                    path: rel.clone(),
+                    line: None,
+                };
+                me.update(cx, |_, cx| cx.emit(open)).ok();
+            }
+            None => {
+                window.dispatch_action(Box::new(file_mention::OpenMentioned(target.clone())), cx)
+            }
+        });
+        Some(file_mention::segments(&m, kind, self.zoom, open))
     }
 
     /// The directories this session runs in, its cwd and its worktree's
@@ -3636,37 +3674,7 @@ fn command_chip(typed: &str, skill: bool, zoom: f32) -> Segment {
                     gap: px(4.),
                     color: Some(style::ask().into()),
                 }),
-            }
-            .zoomed(zoom),
-        ),
-        ..Segment::default()
-    }
-}
-
-fn mention_chip(path: &str, zoom: f32) -> Segment {
-    let folder = path.ends_with('/');
-    Segment {
-        text: SharedString::from(path.to_owned()),
-        family: Some(style::mono()),
-        features: Some(chasm_ui::tokens::font::code()),
-        scale: Some(style::ty::CODE.size.0 / style::ty::BODY.size.0),
-        color: Some(style::text2().into()),
-        chip: Some(
-            chasm_ui::inline_text::Chip {
-                background: style::mix(style::accent(), 0.11, style::panel2()).into(),
-                border: Some(style::mix(style::accent(), 0.26, style::border()).into()),
-                radius: style::radius::R4,
-                pad_x: px(4.5),
-                pad_top: px(1.),
-                pad_bottom: px(1.),
-                icon: Some(chasm_ui::inline_text::Icon {
-                    path: (if folder { Icon::Folder } else { Icon::File })
-                        .path()
-                        .into(),
-                    size: px(11.),
-                    gap: px(4.),
-                    color: Some(style::accent().into()),
-                }),
+                joins_next: false,
             }
             .zoomed(zoom),
         ),

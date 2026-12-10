@@ -350,6 +350,9 @@ impl HistoryBrowser {
         let activation = cx.observe_window_activation(window, |this: &mut Self, _, _| {
             this.escape_down = false;
         });
+        // Mentioned paths' chips show what the paths are once known.
+        cx.observe_global::<crate::chat::file_mention::Kinds>(|_, cx| cx.notify())
+            .detach();
         let zoom = chasm_ui::theme::zoom(cx);
         let mut this = Self {
             fetch,
@@ -1762,6 +1765,7 @@ impl HistoryBrowser {
         let markup = self.markup.clone();
         let prompt_markup = self.prompt_markup.clone();
         let dirs = self.dirs();
+        let zoom = self.zoom;
         let Some(preview) = &mut self.preview else {
             return div().into_any_element();
         };
@@ -1894,6 +1898,8 @@ impl HistoryBrowser {
                 None => m.text.clone(),
             };
             let doc = preview.prompt_docs.get(&shown);
+            let cwd = dirs.first().map(std::path::Path::new);
+            let chips = crate::chat::file_mention::prompt_chips(&doc, cwd, zoom, cx);
             let text = chasm_markup_view::render_decorated(
                 &doc,
                 &prompt_markup,
@@ -1904,7 +1910,7 @@ impl HistoryBrowser {
                     color,
                     registry: None,
                 }),
-                &|_| None,
+                &|text: &str| chips.get(&text.as_ptr()).cloned(),
             );
             div()
                 .w_full()
