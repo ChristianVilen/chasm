@@ -50,7 +50,7 @@ actions!(
 );
 
 /// The minimap list's key context.
-const LIST_CONTEXT: &str = "ChatRail";
+pub(super) const LIST_CONTEXT: &str = "ChatRail";
 
 /// Binds the minimap list's keys, over its filter's own: call after
 /// [`chasm_editor::init`].

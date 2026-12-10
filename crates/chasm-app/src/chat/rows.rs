@@ -726,7 +726,9 @@ impl ChatView {
         cx: &App,
     ) -> Option<(String, Vec<chasm_model::Attachment>)> {
         let actions = self.actions.read(cx);
-        if actions.draft(self.session).is_some_and(|d| !d.is_blank()) {
+        // A retry goes out through the follow-up, set aside while
+        // answering.
+        if self.answering.is_some() || actions.draft(self.session).is_some_and(|d| !d.is_blank()) {
             return None;
         }
         let hub = self.hub.read(cx);

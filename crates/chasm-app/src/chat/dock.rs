@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use chasm_model::{ItemBody, ScopeId};
 use gpui::{
-    AnimationExt as _, AnyElement, ClickEvent, Context, Div, ElementId, Focusable, FontWeight,
+    AnimationExt as _, AnyElement, App, ClickEvent, Context, Div, ElementId, Focusable, FontWeight,
     KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 
@@ -37,8 +37,58 @@ pub(super) type Picks = Vec<Vec<String>>;
 pub(super) struct Form {
     /// The question the user opened, over the first unanswered one.
     pub open: Option<usize>,
-    /// Each question's answer in the user's own words, from the composer.
-    pub own: Vec<Option<String>>,
+    /// Each question's answer in the user's own words: what the composer
+    /// holds while it answers that question.
+    pub own: Vec<OwnAnswer>,
+}
+
+/// A form question's answer in the user's own words, as typed and
+/// attached in the composer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct OwnAnswer {
+    pub text: String,
+    pub attachments: Vec<chasm_model::Attachment>,
+    /// Files on their way to `attachments`. The question waits on them
+    /// for its answer.
+    pub importing: usize,
+}
+
+impl OwnAnswer {
+    pub(super) fn is_blank(&self) -> bool {
+        self.text.trim().is_empty() && self.attachments.is_empty()
+    }
+
+    /// The answer on one line, as the card shows it.
+    fn summary(&self) -> String {
+        let text = self.text.trim();
+        let first = text.lines().next().unwrap_or("");
+        let more = text.lines().count().saturating_sub(1);
+        let first = match more {
+            0 => first.to_owned(),
+            n => format!("{first} (+{n} line{})", if n == 1 { "" } else { "s" }),
+        };
+        attachments::with_summary(&first, &self.attachments)
+    }
+
+    /// The answer as the agent takes it, text alone: the typed text, then
+    /// each attachment as the path of its file in the store.
+    fn sent(&self, paths: Option<&chasm_core::channel::ChannelPaths>) -> Option<String> {
+        if self.is_blank() {
+            return None;
+        }
+        let files = self.attachments.iter().map(|a| match paths {
+            Some(p) => chasm_core::attachments::path(p, a.blob().as_str())
+                .display()
+                .to_string(),
+            None => a.label(),
+        });
+        let parts: Vec<String> = (!self.text.trim().is_empty())
+            .then(|| self.text.trim().to_owned())
+            .into_iter()
+            .chain(files)
+            .collect();
+        Some(parts.join("\n"))
+    }
 }
 
 /// Whether `questions` are answered as a form rather than by one pick.
@@ -51,7 +101,7 @@ impl ChatView {
             && (questions.len() > 1 || questions.first().is_some_and(|q| q.multi_select))
     }
 
-    pub(super) fn dock(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn dock(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let live = self.live_ref(cx)?;
         let can_act = self.hub.read(cx).state().can_act();
         let actions = self.actions.read(cx);
@@ -61,10 +111,11 @@ impl ChatView {
             .iter()
             .any(|r| matches!(r.req, Request::Unsupported { .. }));
         let running = matches!(state.turn, chasm_model::TurnState::Running { .. });
+        let typing = typing(window);
         let cards: Vec<AnyElement> = state
             .open_requests
             .iter()
-            .map(|open| self.request_card(open, can_act, unsupported, running, actions, cx))
+            .map(|open| self.request_card(open, can_act, unsupported, running, typing, actions, cx))
             .collect();
         let tasks = self.running_tasks(state, can_act && !unsupported, actions, cx);
         let prompts = self.prompts(live, can_act, actions, cx);
@@ -268,12 +319,14 @@ impl ChatView {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn request_card(
         &self,
         open: &OpenRequest,
         can_act: bool,
         unsupported: bool,
         running: bool,
+        typing: bool,
         actions: &Actions,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -404,6 +457,7 @@ impl ChatView {
                 card,
                 enabled && !unsupported,
                 busy,
+                typing,
                 deny,
                 cx,
             ),
@@ -440,7 +494,7 @@ impl ChatView {
                         self.question(open, qi, q, enabled && !unsupported, busy, cx)
                     }),
                 )
-                .children(keys.then(|| key_hint(options)))
+                .children(keys.then(|| key_hint(options, typing)))
                 .child(buttons().children(submit).child(div().flex_1()).child(deny))
                 .into_any_element()
             }
@@ -508,6 +562,7 @@ impl ChatView {
         card: Div,
         enabled: bool,
         busy: bool,
+        typing: bool,
         deny: Stateful<Div>,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -552,7 +607,7 @@ impl ChatView {
             card_heading(style::ask()).child(div().min_w_0().child(SharedString::from(heading))),
         )
         .child(div().flex().flex_col().gap(style::space::S2).children(rows))
-        .children(keys.then(|| form_keys(options)))
+        .children(keys.then(|| form_keys(options, typing)))
         .child(
             buttons()
                 .child(submit)
@@ -586,7 +641,9 @@ impl ChatView {
         let own = self
             .forms
             .get(&open.id)
-            .and_then(|f| f.own.get(qi).cloned().flatten());
+            .and_then(|f| f.own.get(qi))
+            .filter(|o| !o.is_blank())
+            .map(OwnAnswer::summary);
         let lit = style::mix(style::ask(), 0.06, style::bg());
         let lit_edge = style::mix(style::ask(), 0.55, style::border());
         let option_row = |id: String, number: usize, on: bool| {
@@ -677,9 +734,9 @@ impl ChatView {
                         .ty(style::ty::LABEL)
                         .text_color(style::faint())
                         .child(if typed {
-                            "your own answer"
+                            "your answer, in the composer below"
                         } else {
-                            "type it in the composer"
+                            "write it in the composer below"
                         }),
                 ),
         )
@@ -746,7 +803,9 @@ impl ChatView {
         let own = self
             .forms
             .get(&open.id)
-            .and_then(|f| f.own.get(qi).cloned().flatten());
+            .and_then(|f| f.own.get(qi))
+            .filter(|o| !o.is_blank())
+            .map(OwnAnswer::summary);
         let answer: Vec<String> = picks.into_iter().chain(own).collect();
         let request = open.id.clone();
         let line = div()
@@ -963,7 +1022,7 @@ impl ChatView {
             } else {
                 // A pick replaces the question's own answer, and moves on.
                 if let Some(own) = form.own.get_mut(qi) {
-                    *own = None;
+                    *own = OwnAnswer::default();
                 }
                 form.open = None;
             }
@@ -984,22 +1043,21 @@ impl ChatView {
     }
 
     /// A digit key picks that option of the first open question's
-    /// [`pick_target`], unless the composer has focus and text or a
-    /// modifier is held. Its repeats while held do nothing more. Keys
-    /// typed into the find bar are its own.
+    /// [`pick_target`], and Enter moves a form on, unless a text field
+    /// has focus or a modifier is held: keys typed into a field are its
+    /// own. A digit's repeats while held do nothing more.
     pub(super) fn pick_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.find_focused(window, cx) {
+        if keys_taken(window) {
             return;
         }
         let key = &event.keystroke;
         if key.key == "enter" && !key.modifiers.modified() && !event.is_held {
-            let composing = self.editor.read(cx).focus_handle(cx).is_focused(window);
-            if !composing && let Some((request, questions)) = self.form_target(cx) {
+            if let Some((request, questions)) = self.form_target(cx) {
                 cx.stop_propagation();
                 self.advance(&request, &questions, cx);
             }
@@ -1013,10 +1071,6 @@ impl ChatView {
             return;
         };
         if key.modifiers.modified() {
-            return;
-        }
-        let editor = self.editor.read(cx);
-        if editor.focus_handle(cx).is_focused(window) && !editor.text().is_empty() {
             return;
         }
         let Some(request) = self
@@ -1033,7 +1087,7 @@ impl ChatView {
             self.picks.get(&request),
             self.forms.get(&request),
         );
-        // Past a form's options, its own answer: typed in the composer.
+        // Past a form's options, its own answer: written in the composer.
         if self.is_form(&questions) && questions.get(qi).is_some_and(|q| n == q.options.len() + 1) {
             cx.stop_propagation();
             if !event.is_held {
@@ -1055,7 +1109,7 @@ impl ChatView {
     }
 
     /// The questions of `request` if it is open and can be answered now.
-    fn can_pick(&self, request: &RequestId, cx: &Context<Self>) -> Option<Vec<Question>> {
+    pub(super) fn can_pick(&self, request: &RequestId, cx: &App) -> Option<Vec<Question>> {
         if !self.hub.read(cx).state().can_act()
             || self.actions.read(cx).request_busy(self.session, request)
         {
@@ -1094,7 +1148,9 @@ impl ChatView {
             .map(|(qi, (q, labels))| QuestionAnswer {
                 question: q.question.clone(),
                 labels,
-                text: own.get(qi).cloned().flatten(),
+                text: own
+                    .get(qi)
+                    .and_then(|o| o.sent(attachments::paths(cx).as_ref())),
             })
             .collect();
         let action = Action::Answer {
@@ -1193,6 +1249,8 @@ impl ChatView {
             // A harness that can't steer takes a prompt only between turns.
             let sends_now = !running || self.harness().caps().steer;
             let held = self.setup_row().is_some();
+            // The follow-up a queued prompt is edited in is set aside.
+            let answering = self.answering.is_some();
             let n = waiting.len();
             strip()
                 .child(
@@ -1231,6 +1289,7 @@ impl ChatView {
                     let enabled = can_act && !actions.is_busy(&Busy::Queued(session, prompt));
                     let act =
                         |name: &str, label, action: fn(SessionId, ActionId) -> Option<Action>| {
+                            let enabled = enabled && !(answering && name == "edit");
                             text_button(format!("q{name}-{prompt}"), label, enabled).when(
                                 enabled,
                                 |b| {
@@ -1370,7 +1429,7 @@ impl ChatView {
         self.forms.retain(|id, _| open.iter().any(|r| r.id == *id));
     }
 
-    /// The form keys and the composer answer now, and its questions.
+    /// The form keys answer now, and its questions.
     fn form_target(&self, cx: &Context<Self>) -> Option<(RequestId, Vec<Question>)> {
         let request = self
             .live_ref(cx)
@@ -1381,20 +1440,167 @@ impl ChatView {
         Some((request, questions))
     }
 
-    /// The number of the form question the composer answers, from 1.
-    pub(super) fn own_answer_to(&self, cx: &Context<Self>) -> Option<usize> {
-        let (request, questions) = self.form_target(cx)?;
-        Some(
-            pick_target(
-                &questions,
-                self.picks.get(&request),
-                self.forms.get(&request),
-            ) + 1,
-        )
+    /// Whether the agent asks the user a question now.
+    pub(super) fn asking(&self, cx: &App) -> bool {
+        self.live_ref(cx)
+            .is_some_and(|l| key_target(&l.state.open_requests).is_some())
+    }
+
+    /// The form question the composer answers: that of the first open
+    /// question request, if it is a form, whether or not it can be
+    /// answered this moment.
+    pub(super) fn answer_target(&self, cx: &App) -> Option<(RequestId, usize)> {
+        let open = key_target(&self.live_ref(cx)?.state.open_requests)?;
+        let Request::Question { questions } = &open.req else {
+            return None;
+        };
+        if !self.is_form(questions) {
+            return None;
+        }
+        let qi = pick_target(
+            questions,
+            self.picks.get(&open.id),
+            self.forms.get(&open.id),
+        );
+        Some((open.id.clone(), qi))
+    }
+
+    /// The question of `request` numbered `qi`, while it is open.
+    pub(super) fn open_question(
+        &self,
+        request: &RequestId,
+        qi: usize,
+        cx: &App,
+    ) -> Option<(Question, usize)> {
+        self.live_ref(cx)?
+            .state
+            .open_requests
+            .iter()
+            .find_map(|r| match &r.req {
+                Request::Question { questions } if r.id == *request => {
+                    Some((questions.get(qi)?.clone(), questions.len()))
+                }
+                _ => None,
+            })
+    }
+
+    /// The own answer to question `qi` of `request`, made if missing.
+    pub(super) fn own_mut(&mut self, request: &RequestId, qi: usize) -> &mut OwnAnswer {
+        let form = self.forms.entry(request.clone()).or_default();
+        if form.own.len() <= qi {
+            form.own.resize(qi + 1, OwnAnswer::default());
+        }
+        &mut form.own[qi]
+    }
+
+    /// The composer's text, typed as the own answer to question `qi`. On
+    /// a question taking one answer, an own answer replaces the pick.
+    pub(super) fn own_edited(
+        &mut self,
+        request: &RequestId,
+        qi: usize,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let own = self.own_mut(request, qi);
+        if own.text == text {
+            return;
+        }
+        own.text = text.to_owned();
+        self.own_replaces_pick(request, qi, cx);
+        cx.notify();
+    }
+
+    /// Clears the pick of single-choice question `qi` once it has an own
+    /// answer.
+    fn own_replaces_pick(&mut self, request: &RequestId, qi: usize, cx: &App) {
+        let single = self
+            .open_question(request, qi, cx)
+            .is_some_and(|(q, _)| !q.multi_select);
+        let blank = self
+            .forms
+            .get(request)
+            .and_then(|f| f.own.get(qi))
+            .is_none_or(OwnAnswer::is_blank);
+        if single
+            && !blank
+            && let Some(p) = self.picks.get_mut(request).and_then(|p| p.get_mut(qi))
+        {
+            p.clear();
+        }
+    }
+
+    /// Reads `files` into the attachment store off the main thread, then
+    /// attaches them to the own answer to question `qi` of `request`, if
+    /// it is still open.
+    pub(super) fn attach_to_own(
+        &mut self,
+        request: RequestId,
+        qi: usize,
+        files: Vec<attachments::Pending>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(paths) = attachments::paths(cx) else {
+            return;
+        };
+        self.own_mut(&request, qi).importing += 1;
+        cx.notify();
+        let made = cx.background_spawn(async move {
+            files
+                .into_iter()
+                .map(|f| attachments::import(&paths, f))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            this.update(cx, |this, cx| {
+                if this.open_question(&request, qi, cx).is_none() {
+                    return;
+                }
+                let mut failed = Vec::new();
+                let own = this.own_mut(&request, qi);
+                // A pick since replaced the answer the files were for.
+                if own.importing == 0 {
+                    return;
+                }
+                own.importing -= 1;
+                for result in made {
+                    match result {
+                        Ok(a) => own.attachments.push(a),
+                        Err(e) => failed.push(e),
+                    }
+                }
+                this.own_replaces_pick(&request, qi, cx);
+                if !failed.is_empty() {
+                    let session = this.session;
+                    let message = format!("Couldn't attach that: {}", failed.join("; "));
+                    this.actions
+                        .update(cx, |a, cx| a.set_notice(session, message, cx));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The composer's Answer: moves on from the question it answers to the
+    /// next one without an answer, or submits the form once each has one.
+    /// Nothing while the question has no answer.
+    pub(super) fn answer_own(&mut self, cx: &mut Context<Self>) {
+        let Some((request, qi)) = self.answering.clone() else {
+            return;
+        };
+        let Some(questions) = self.can_pick(&request, cx) else {
+            return;
+        };
+        if self.answered(&request, qi) {
+            self.advance(&request, &questions, cx);
+        }
     }
 
     /// Whether question `qi` has an answer: a pick or the user's own.
-    fn answered(&self, request: &RequestId, qi: usize) -> bool {
+    pub(super) fn answered(&self, request: &RequestId, qi: usize) -> bool {
         answered(self.picks.get(request), self.forms.get(request), qi)
     }
 
@@ -1420,37 +1626,6 @@ impl ChatView {
         let mut picks = self.picks.get(request).cloned().unwrap_or_default();
         picks.resize(questions.len(), Vec::new());
         self.answer(request, questions, picks, cx);
-    }
-
-    /// Takes the composer's text as the open form question's own answer,
-    /// if a form is open; whether it did. Empty text moves on instead.
-    pub(super) fn own_answer(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        let Some((request, questions)) = self.form_target(cx) else {
-            return false;
-        };
-        let text = text.trim();
-        if text.is_empty() {
-            self.advance(&request, &questions, cx);
-            return true;
-        }
-        let qi = pick_target(
-            &questions,
-            self.picks.get(&request),
-            self.forms.get(&request),
-        );
-        if !questions[qi].multi_select
-            && let Some(picks) = self.picks.get_mut(&request)
-            && let Some(p) = picks.get_mut(qi)
-        {
-            p.clear();
-        }
-        let form = self.forms.entry(request.clone()).or_default();
-        form.own.resize(questions.len(), None);
-        form.own[qi] = Some(text.to_owned());
-        form.open = None;
-        self.editor.update(cx, |editor, cx| editor.set_text("", cx));
-        cx.notify();
-        true
     }
 }
 
@@ -1780,8 +1955,25 @@ fn pick_target(questions: &[Question], picks: Option<&Picks>, form: Option<&Form
 }
 
 fn answered(picks: Option<&Picks>, form: Option<&Form>, qi: usize) -> bool {
-    picks.is_some_and(|p| p.get(qi).is_some_and(|p| !p.is_empty()))
-        || form.is_some_and(|f| f.own.get(qi).is_some_and(Option::is_some))
+    let own = form.and_then(|f| f.own.get(qi));
+    own.is_none_or(|o| o.importing == 0)
+        && (picks.is_some_and(|p| p.get(qi).is_some_and(|p| !p.is_empty()))
+            || own.is_some_and(|o| !o.is_blank()))
+}
+
+/// Whether a text field has focus, whose keys are its own.
+pub(super) fn typing(window: &Window) -> bool {
+    window.context_stack().iter().any(|c| c.contains("Editor"))
+}
+
+/// Whether what has focus takes digits and Enter itself: a text field,
+/// a menu, or the prompt rail's list.
+fn keys_taken(window: &Window) -> bool {
+    typing(window)
+        || window
+            .context_stack()
+            .iter()
+            .any(|c| c.contains("Menu") || c.contains(super::minimap::LIST_CONTEXT))
 }
 
 /// A form question's number, in its own column.
@@ -1814,8 +2006,12 @@ fn checkbox(on: bool) -> Div {
         })
 }
 
-/// What a form's keys do (`.qf .alt`).
-fn form_keys(n: usize) -> Div {
+/// What a form's keys do (`.qf .alt`), or how to have them back from a
+/// text field.
+fn form_keys(n: usize, typing: bool) -> Div {
+    if typing {
+        return keys_off();
+    }
     div()
         .flex()
         .flex_wrap()
@@ -1832,11 +2028,30 @@ fn form_keys(n: usize) -> Div {
         })
         .child("to pick (or toggle),")
         .child(kbd("↵", Cap::Outline))
-        .child("for the next question (or to submit), or type your own answer below")
+        .child("for the next question (or to submit)")
 }
 
-/// "Press 1–N to pick" for the question keys pick for (`.alt`).
-fn key_hint(n: usize) -> Div {
+/// What a question card's keys say while a text field has them.
+fn keys_off() -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(style::space::S5)
+        .pl(style::r(3.))
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .child("Typing in a text field. Press")
+        .child(kbd("esc", Cap::Outline))
+        .child("to pick with keys")
+}
+
+/// "Press 1–N to pick" for the question keys pick for (`.alt`), or how
+/// to have the keys back from a text field.
+fn key_hint(n: usize, typing: bool) -> Div {
+    if typing {
+        return keys_off();
+    }
     div()
         .flex()
         .items_center()

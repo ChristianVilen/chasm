@@ -34,6 +34,11 @@ impl Recall {
         self.at.is_some()
     }
 
+    /// The draft a walk started from, while a prompt shows in its place.
+    pub(super) fn draft(&self) -> Option<&str> {
+        self.walking().then_some(self.draft.as_str())
+    }
+
     /// Whether the walk's prompts are listed.
     pub(super) fn listed(&self) -> bool {
         self.prompts.is_some()
@@ -48,6 +53,14 @@ impl Recall {
     /// Forgets the walk: the next starts from a fresh list.
     pub(super) fn end(&mut self) {
         *self = Self::default();
+    }
+
+    /// Forgets the walk, giving back the draft it started from if a
+    /// prompt shows in its place.
+    pub(super) fn abandon(&mut self) -> Option<String> {
+        let draft = self.walking().then(|| std::mem::take(&mut self.draft));
+        self.end();
+        draft
     }
 
     /// The text to show for a step back (`back`) or forward from `text`,
@@ -135,6 +148,16 @@ mod tests {
         let mut r = listed(&["same", "other"]);
         assert_eq!(r.step(true, "same").as_deref(), Some("other"));
         assert_eq!(r.step(false, "other").as_deref(), Some("same"));
+        assert!(!r.walking());
+    }
+
+    #[test]
+    fn an_abandoned_walk_gives_back_its_draft() {
+        let mut r = listed(&["one", "two"]);
+        assert_eq!(r.abandon(), None);
+        let mut r = listed(&["one", "two"]);
+        assert_eq!(r.step(true, "mine").as_deref(), Some("one"));
+        assert_eq!(r.abandon().as_deref(), Some("mine"));
         assert!(!r.walking());
     }
 

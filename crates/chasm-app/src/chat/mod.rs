@@ -105,6 +105,15 @@ pub struct ChatView {
     picks: HashMap<RequestId, dock::Picks>,
     /// Forms' open questions and own answers, until answered.
     forms: HashMap<RequestId, dock::Form>,
+    /// The form question the composer answers, while it answers one: the
+    /// editor shows its own answer, and the follow-up draft waits in
+    /// [`Actions`] until the form closes.
+    answering: Option<(RequestId, usize)>,
+    /// Where the follow-up's caret was as the composer took up answering.
+    follow_up_caret: Option<std::ops::Range<usize>>,
+    /// Counts the follow-ups put back as forms closed, each flashing as
+    /// it returns.
+    restored: usize,
     /// The model menu is open.
     model_menu: bool,
     /// The popover of the header's heartbeat marks is open.
@@ -397,6 +406,9 @@ impl ChatView {
             editor,
             picks: HashMap::new(),
             forms: HashMap::new(),
+            answering: None,
+            follow_up_caret: None,
+            restored: 0,
             model_menu: false,
             heartbeat_menu: false,
             room: gpui::Pixels::MAX,
@@ -1182,6 +1194,7 @@ impl Render for ChatView {
             self.dirty = true;
         }
         self.reconcile(window, cx);
+        self.sync_answering(cx);
         self.sync_aside(window, cx);
         let now = Instant::now();
         let tick = self.reveals.tick(now, now - self.frame_at);
@@ -1279,7 +1292,7 @@ impl Render for ChatView {
             Mode::Active => pane
                 .capture_key_down(cx.listener(Self::pick_key))
                 .capture_key_down(cx.listener(Self::quote_key))
-                .children(self.dock(cx))
+                .children(self.dock(window, cx))
                 .children(self.aside_panel(window, cx))
                 .child(edge)
                 .child(self.composer(window, cx)),
@@ -1290,7 +1303,7 @@ impl Render for ChatView {
                     .flex()
                     .flex_col()
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .children(self.dock(cx))
+                    .children(self.dock(window, cx))
                     .children(self.aside_panel(window, cx))
                     .child(edge)
                     .child(self.composer(window, cx)),
@@ -2447,6 +2460,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn a_digit_picks_a_lone_question_s_option_then_answers(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, asking(&[(3, false)]));
+        cx.simulate_keystrokes("escape");
         // With a modifier, it picks nothing.
         cx.simulate_keystrokes("cmd-2");
         assert!(picks(&chat, cx).is_empty());
@@ -2463,7 +2477,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn digits_pick_through_several_questions(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, asking(&[(2, false), (3, true)]));
-        cx.simulate_keystrokes("2 1 3");
+        cx.simulate_keystrokes("escape 2 1 3");
         assert_eq!(
             picks(&chat, cx),
             [
@@ -2480,17 +2494,25 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn a_digit_past_the_options_or_after_text_is_typed(cx: &mut TestAppContext) {
+    fn digits_type_while_a_text_field_has_focus_and_pick_after_esc(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, asking(&[(3, false)]));
-        cx.simulate_keystrokes("4 1");
+        // An empty composer takes a digit as text.
+        cx.simulate_keystrokes("1");
         assert!(picks(&chat, cx).is_empty());
-        chat.read_with(cx, |chat, cx| assert_eq!(chat.editor.read(cx).text(), "41"));
+        assert_eq!(text(&chat, cx), "1");
+        // Esc leaves the composer, its text kept, rather than stopping
+        // the turn; a digit past the options picks nothing.
+        cx.simulate_keystrokes("escape 4");
+        assert!(picks(&chat, cx).is_empty());
+        assert_eq!(text(&chat, cx), "1");
+        cx.simulate_keystrokes("2");
+        assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
     }
 
     #[gpui::test]
     fn a_held_digit_picks_once(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, asking(&[(3, true)]));
-        cx.simulate_keystrokes("2");
+        cx.simulate_keystrokes("escape 2");
         for _ in 0..3 {
             cx.simulate_event(gpui::KeyDownEvent {
                 keystroke: gpui::Keystroke::parse("2").unwrap(),
@@ -2509,7 +2531,7 @@ pub(crate) mod tests {
         second.id.provider = "ask-2".into();
         live.state.open_requests.push(second.clone());
         let (chat, cx) = asked(cx, live);
-        cx.simulate_keystrokes("1");
+        cx.simulate_keystrokes("escape 1");
         assert_eq!(picks(&chat, cx), [vec!["o0".to_owned()]]);
         chat.read_with(cx, |chat, _| assert!(!chat.picks.contains_key(&second.id)));
     }
@@ -2797,11 +2819,11 @@ pub(crate) mod tests {
         cx: &mut VisualTestContext,
     ) -> usize {
         cx.run_until_parked();
-        chat.update(cx, |chat, cx| {
+        chat.update_in(cx, |chat, window, cx| {
             let key = RowKey::Item(ScopeId::Main {}, ItemId::for_action(id));
             let rows: Vec<&RowKey> = chat.rows.iter().map(|r| &r.key).collect();
             assert_eq!(rows.last(), Some(&&RowKey::Status), "{rows:?}");
-            assert!(chat.dock(cx).is_none(), "the dock showed");
+            assert!(chat.dock(window, cx).is_none(), "the dock showed");
             chat.rows
                 .iter()
                 .position(|r| r.key == key)
@@ -3006,6 +3028,9 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("up");
         list_prompts(&chat, &["newest", "older\nsecond line", "oldest"], cx);
         assert_eq!(text(&chat, cx), "newest");
+        // The recalled prompt previews: the draft saved is still the one
+        // typed.
+        assert_eq!(follow_up(cx), "my draft");
         cx.simulate_keystrokes("up");
         // A multi-line prompt shows with the caret at its start, so ↑
         // goes on walking back.
@@ -3028,6 +3053,47 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("down");
         assert_eq!(text(&chat, cx), "my draft");
         assert!(!asked_prompts(&chat, cx));
+    }
+
+    #[gpui::test]
+    fn a_recalled_prompt_is_the_draft_once_edited_or_sent(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("my draft");
+        cx.simulate_keystrokes("up");
+        list_prompts(&chat, &["newest", "older"], cx);
+        // Undo takes the walk back to the draft.
+        chat.update(cx, |chat, cx| {
+            chat.editor.update(cx, |e, cx| assert!(e.undo(cx)))
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&chat, cx), "my draft");
+        chat.read_with(cx, |chat, _| assert!(!chat.recall.walking()));
+        // An edit makes the recalled prompt the draft.
+        cx.simulate_keystrokes("up");
+        list_prompts(&chat, &["newest", "older"], cx);
+        cx.simulate_keystrokes("end");
+        cx.simulate_input("!");
+        assert_eq!(follow_up(cx), "newest!");
+        // Sending one unedited sends it, in place of the draft.
+        chat.update(cx, |chat, cx| {
+            chat.editor.update(cx, |e, cx| e.replace_all("", cx))
+        });
+        cx.simulate_input("other draft");
+        cx.simulate_keystrokes("up");
+        list_prompts(&chat, &["newest", "older"], cx);
+        cx.simulate_keystrokes("up");
+        assert_eq!(text(&chat, cx), "older");
+        assert_eq!(follow_up(cx), "other draft");
+        cx.simulate_keystrokes("enter");
+        let sent: Vec<String> = cx.update(|_, cx| {
+            let actions = Actions::global(cx).read(cx);
+            actions
+                .prompts
+                .all(session(1))
+                .map(|p| p.text.clone())
+                .collect()
+        });
+        assert_eq!(sent, ["older"]);
     }
 
     #[gpui::test]
@@ -3134,26 +3200,7 @@ pub(crate) mod tests {
         }
         let cwd = dir.path().to_str().unwrap().to_owned();
         chat.update(cx, |chat, _| {
-            chat.facts = Some(Facts {
-                harness: chasm_model::Harness::Claude,
-                approvals: chasm_model::ApprovalMode::default(),
-                run_approvals: None,
-                model: None,
-                mode: None,
-                effort: None,
-                defaults: Default::default(),
-                recall: Vec::new(),
-                blank: false,
-                harnesses: Vec::new(),
-                other_account: None,
-                last_harness: None,
-                project: None,
-                project_name: None,
-                worktree: None,
-                place: None,
-                cwd,
-                setup: None,
-            });
+            chat.facts = Some(facts(chasm_model::Harness::Claude, cwd));
         });
         dir
     }
@@ -3200,9 +3247,168 @@ pub(crate) mod tests {
         let mut live = asking(&[(3, false)]);
         live.state.commands = commanding().state.commands;
         let (chat, cx) = asked(cx, live);
-        cx.simulate_keystrokes("2");
+        cx.simulate_keystrokes("escape 2");
         assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
         assert_eq!(text(&chat, cx), "");
+    }
+
+    /// `chat` as a session of `harness`, working in `cwd`.
+    fn facts(harness: chasm_model::Harness, cwd: String) -> Facts {
+        Facts {
+            harness,
+            approvals: chasm_model::ApprovalMode::default(),
+            run_approvals: None,
+            model: None,
+            mode: None,
+            effort: None,
+            defaults: Default::default(),
+            recall: Vec::new(),
+            blank: false,
+            harnesses: Vec::new(),
+            other_account: None,
+            last_harness: None,
+            project: None,
+            project_name: None,
+            worktree: None,
+            place: None,
+            cwd,
+            setup: None,
+        }
+    }
+
+    /// The follow-up draft as `Actions` holds it.
+    fn follow_up(cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| {
+            (Actions::global(cx).read(cx).draft(session(1)))
+                .map(|d| d.text().to_owned())
+                .unwrap_or_default()
+        })
+    }
+
+    /// `session(1)` asking a form, its follow-up draft `draft`.
+    fn asking_form(draft: &str) -> chasm_protocol::LiveSnapshot {
+        let mut live = asking(&[(2, false), (2, true)]);
+        live.draft.text = draft.into();
+        live
+    }
+
+    /// A Codex session with `draft` as its follow-up, the caret after its
+    /// fourth byte, then asking a form.
+    fn form_over<'a>(
+        cx: &'a mut TestAppContext,
+        draft: &str,
+    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+        let (chat, cx) = asked(cx, live(1, draft));
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(facts(chasm_model::Harness::Codex, String::new()));
+            chat.editor.update(cx, |e, cx| e.select_range(4..4, cx));
+        });
+        serve_live(cx, vec![(1, asking_form(draft))], 1);
+        (chat, cx)
+    }
+
+    fn own(chat: &Entity<ChatView>, qi: usize, cx: &mut VisualTestContext) -> String {
+        chat.read_with(cx, |chat, _| {
+            (chat.forms.get(&ask_id()))
+                .and_then(|f| f.own.get(qi))
+                .map(|o| o.text.clone())
+                .unwrap_or_default()
+        })
+    }
+
+    #[gpui::test]
+    fn a_form_is_answered_in_its_own_drafts_and_gives_the_follow_up_back(cx: &mut TestAppContext) {
+        let (chat, cx) = form_over(cx, "half-written follow-up");
+        // The follow-up is set aside, not taken as the answer.
+        assert_eq!(text(&chat, cx), "");
+        cx.simulate_input("mine");
+        // Enter is a new line: it neither sends nor moves the form on.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("two");
+        assert_eq!(own(&chat, 0, cx), "mine\ntwo");
+        assert_eq!(follow_up(cx), "half-written follow-up");
+        assert_eq!(sent(cx), 0);
+        // ⌘↵ answers: on to the next question, with its own draft.
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(text(&chat, cx), "");
+        cx.simulate_input("other");
+        assert_eq!(own(&chat, 1, cx), "other");
+        // Back on the first, its draft shows again.
+        chat.update(cx, |chat, cx| {
+            chat.forms.get_mut(&ask_id()).unwrap().open = Some(0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&chat, cx), "mine\ntwo");
+        // Picking an option of a single-choice question clears its own
+        // answer; typing again clears the pick.
+        cx.simulate_keystrokes("escape 1");
+        assert_eq!(picks(&chat, cx)[0], ["o0"]);
+        assert_eq!(own(&chat, 0, cx), "");
+        assert!(!answering(cx));
+        // The form closes: the follow-up is back, caret and all.
+        serve_live(cx, vec![(1, live(1, "half-written follow-up"))], 2);
+        assert_eq!(text(&chat, cx), "half-written follow-up");
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.editor.read(cx).selected_range(), 4..4);
+            assert!(chat.answering.is_none());
+            assert_eq!(chat.restored, 1);
+        });
+        assert_eq!(sent(cx), 0);
+    }
+
+    #[gpui::test]
+    fn answer_does_nothing_until_the_question_has_an_answer(cx: &mut TestAppContext) {
+        let (chat, cx) = form_over(cx, "follow-up");
+        cx.simulate_keystrokes("cmd-enter");
+        chat.read_with(cx, |chat, _| {
+            assert_eq!(chat.answering, Some((ask_id(), 0)));
+        });
+        // Typed text replaces the question's pick.
+        cx.simulate_keystrokes("escape 2");
+        chat.update_in(cx, |chat, window, cx| {
+            let focus = chat.editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        assert_eq!(picks(&chat, cx)[0], ["o1"]);
+        chat.read_with(cx, |chat, _| {
+            assert_eq!(chat.answering, Some((ask_id(), 1)));
+            assert_eq!(chat.forms[&ask_id()].open, Some(1));
+        });
+        // The second question takes several: text joins the picks, and
+        // the last answer submits the form.
+        cx.simulate_input("also this");
+        cx.simulate_keystrokes("cmd-enter");
+        cx.run_until_parked();
+        assert!(answering(cx));
+        assert_eq!(follow_up(cx), "follow-up");
+    }
+
+    #[gpui::test]
+    fn an_answer_waits_on_the_files_it_attaches(cx: &mut TestAppContext) {
+        let (chat, cx) = form_over(cx, "follow-up");
+        cx.simulate_input("see this");
+        chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 0).importing = 1);
+        cx.simulate_keystrokes("cmd-enter");
+        chat.read_with(cx, |chat, _| {
+            assert!(!chat.answered(&ask_id(), 0));
+            assert_eq!(chat.answering, Some((ask_id(), 0)));
+        });
+        chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 0).importing = 0);
+        cx.simulate_keystrokes("cmd-enter");
+        chat.read_with(cx, |chat, _| {
+            assert_eq!(chat.answering, Some((ask_id(), 1)))
+        });
+    }
+
+    #[gpui::test]
+    fn up_in_an_answer_recalls_no_prompt(cx: &mut TestAppContext) {
+        let (chat, cx) = form_over(cx, "follow-up");
+        cx.simulate_input("answer");
+        cx.simulate_keystrokes("up");
+        assert_eq!(text(&chat, cx), "answer");
+        chat.read_with(cx, |chat, _| assert!(chat.recall.asked.is_none()));
+        assert_eq!(follow_up(cx), "follow-up");
     }
 
     /// Longer than a key's pick shows before it answers.

@@ -215,6 +215,12 @@ impl ChatView {
                     let session = self.session;
                     self.actions
                         .update(cx, |a, cx| a.edited(session, &asked.text, cx));
+                    // An answer showing keeps the editor; the question
+                    // comes back with the follow-up.
+                    if self.answering.is_some() {
+                        cx.notify();
+                        return;
+                    }
                     self.editor.update(cx, |e, cx| {
                         e.set_text(&asked.text, cx);
                         e.select_range(asked.text.len()..asked.text.len(), cx);

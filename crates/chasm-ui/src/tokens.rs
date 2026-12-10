@@ -624,6 +624,9 @@ pub mod motion {
     pub const TERMINAL_BLINK: Duration = Duration::from_millis(1100);
     /// One pass of the shimmer over text being written (`shim 1.6s linear`).
     pub const SHIMMER: Duration = Duration::from_millis(1600);
+    /// A follow-up draft flashing as it comes back into the composer
+    /// (`restored 1.6s ease-out`).
+    pub const RESTORED: Duration = Duration::from_millis(1600);
     /// A disclosure chevron turning (`transform .15s`).
     pub const CHEVRON: Duration = Duration::from_millis(150);
 }

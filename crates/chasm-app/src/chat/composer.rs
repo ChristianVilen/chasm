@@ -1,6 +1,7 @@
 //! The composer under the dock: the session's draft in an editor, and what
 //! sending it does now. Enter sends, or queues while a turn runs; ⌘Enter
-//! steers the running turn; Esc in an empty composer interrupts it.
+//! steers the running turn; Esc in an empty composer interrupts it, or
+//! while the agent asks a question leaves the composer, so digits pick.
 //!
 //! A `/` starting the prompt, or an `@` starting a word, opens a menu of
 //! the agent's commands or the worktree's files ([`completion`]). While it
@@ -14,6 +15,11 @@
 //! ([`recall`]): the session's own, then its project's. ↓ on the last row
 //! steps forward again, and past the newest back to the draft.
 //!
+//! While a form of questions is open the composer answers it instead: it
+//! edits an own answer for each question, Enter starts a new line and ⌘↵
+//! answers. The follow-up draft waits meanwhile, and comes back as the
+//! form closes.
+//!
 //! The foot shows the model, and for a harness that has them the mode and
 //! reasoning effort ([`settings`]). ⇧⇥ cycles a never-run session's agent,
 //! and any other session's mode.
@@ -26,9 +32,9 @@ use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
 use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FontWeight, HighlightStyle,
-    Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, StyledText, Task, Window, actions,
-    anchored, deferred, div, font, prelude::*, px,
+    AnimationExt as _, AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FontWeight,
+    HighlightStyle, Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, StyledText, Task,
+    Window, actions, anchored, deferred, div, font, prelude::*, px,
 };
 
 use super::aside;
@@ -282,13 +288,18 @@ impl ChatView {
         cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
             if *event == EditorEvent::Edited {
                 let text = editor.read(cx).text().to_owned();
-                if !this.recall.showing(&text) {
+                if let Some((request, qi)) = this.answering.clone() {
+                    this.own_edited(&request, qi, &text, cx);
+                } else if this.recall.showing(&text) {
+                    // A recalled prompt previews over the draft, which
+                    // stays as typed until the prompt is edited or sent.
+                } else {
                     this.recall.end();
-                }
-                if this.draft_text(cx) != text {
-                    let session = this.session;
-                    this.actions
-                        .update(cx, |a, cx| a.edited(session, &text, cx));
+                    if this.draft_text(cx) != text {
+                        let session = this.session;
+                        this.actions
+                            .update(cx, |a, cx| a.edited(session, &text, cx));
+                    }
                 }
             }
             if matches!(
@@ -329,6 +340,7 @@ impl ChatView {
         if self.mode != Mode::Active {
             return;
         }
+        let answering = self.answering.clone();
         for intake in intakes {
             match intake {
                 attachments::Intake::Text(text) => {
@@ -337,7 +349,7 @@ impl ChatView {
                 }
                 // An answer to the open form stays text, however long.
                 attachments::Intake::Files(files)
-                    if self.own_answer_to(cx).is_some()
+                    if answering.is_some()
                         && files
                             .iter()
                             .all(|f| matches!(f, attachments::Pending::Text(_))) =>
@@ -349,11 +361,14 @@ impl ChatView {
                         }
                     }
                 }
-                attachments::Intake::Files(files) => {
-                    let session = self.session;
-                    self.actions
-                        .update(cx, |a, cx| a.import(session, files, cx));
-                }
+                attachments::Intake::Files(files) => match &answering {
+                    Some((request, qi)) => self.attach_to_own(request.clone(), *qi, files, cx),
+                    None => {
+                        let session = self.session;
+                        self.actions
+                            .update(cx, |a, cx| a.import(session, files, cx));
+                    }
+                },
             }
         }
     }
@@ -367,7 +382,9 @@ impl ChatView {
             && editor.extra_selections().is_empty()
             && !self.recall.showing(editor.text()))
         .then(|| completion::trigger(editor.text(), editor.selected_range()))
-        .flatten();
+        .flatten()
+        // An answer is no prompt: `/` starts a path in it, not a command.
+        .filter(|f| self.answering.is_none() || f.kind == Kind::File);
         let menu = &mut self.completing;
         let Some(found) = found else {
             menu.dismissed = None;
@@ -516,6 +533,12 @@ impl ChatView {
         let harness = self.harness();
         let commands = self.live_ref(cx).map_or(&[][..], |l| l.commands());
         let mut pills = Vec::new();
+        // An answer names no commands.
+        let commands = if self.answering.is_some() {
+            &[][..]
+        } else {
+            commands
+        };
         for token in mentions::tokens(&text) {
             if known_mention(&token.kind, harness, commands, listing.as_ref()) {
                 let color = match token.kind {
@@ -902,6 +925,14 @@ impl ChatView {
     }
 
     fn detach(&mut self, attachment: &Attachment, cx: &mut Context<Self>) {
+        if let Some((request, qi)) = self.answering.clone() {
+            let own = self.own_mut(&request, qi);
+            if let Some(ix) = own.attachments.iter().position(|a| a == attachment) {
+                own.attachments.remove(ix);
+                cx.notify();
+            }
+            return;
+        }
         let session = self.session;
         let mut list = self.draft_attachments(cx);
         if let Some(ix) = list.iter().position(|a| a == attachment) {
@@ -919,10 +950,27 @@ impl ChatView {
             .unwrap_or_default()
     }
 
-    /// The draft's chips, removable.
+    /// What the composer has attached: to the own answer it edits, or to
+    /// the follow-up draft.
+    fn shown_attachments(&self, cx: &App) -> Vec<Attachment> {
+        match &self.answering {
+            Some((request, qi)) => (self.forms.get(request))
+                .and_then(|f| f.own.get(*qi))
+                .map(|o| o.attachments.clone())
+                .unwrap_or_default(),
+            None => self.draft_attachments(cx),
+        }
+    }
+
+    /// The chips of what the composer has attached, removable.
     fn chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let list = self.draft_attachments(cx);
-        let importing = self.actions.read(cx).importing(self.session);
+        let list = self.shown_attachments(cx);
+        let importing = match &self.answering {
+            Some((request, qi)) => (self.forms.get(request))
+                .and_then(|f| f.own.get(*qi))
+                .is_some_and(|o| o.importing > 0),
+            None => self.actions.read(cx).importing(self.session),
+        };
         if list.is_empty() && !importing {
             return None;
         }
@@ -1021,7 +1069,8 @@ impl ChatView {
     /// last while a prompt shows. Whether it took the key. A first step
     /// back asks chasmd for the prompts, and is taken once they come.
     pub(super) fn recall_step(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
-        if self.mode != Mode::Active {
+        // An answer isn't a prompt: ↑ and ↓ move in it.
+        if self.mode != Mode::Active || self.answering.is_some() {
             return false;
         }
         let editor = self.editor.read(cx);
@@ -1070,6 +1119,9 @@ impl ChatView {
         let Some((req, asked_on, selection)) = &self.recall.asked else {
             return;
         };
+        if self.answering.is_some() {
+            return;
+        }
         if fetched.req != *req {
             return;
         }
@@ -1092,9 +1144,10 @@ impl ChatView {
 
     /// Shows a recalled prompt with the caret where the walk goes on from:
     /// its start going back, its end going forward.
+    /// Undo goes back a step of the walk.
     fn show_recalled(&mut self, text: &str, back: bool, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
-            editor.set_text(text, cx);
+            editor.replace_all(text, cx);
             let at = if back { 0 } else { text.len() };
             editor.select_range(at..at, cx);
         });
@@ -1104,7 +1157,15 @@ impl ChatView {
     /// Shows the draft's text if it changed other than by typing: chasmd's
     /// draft, a send clearing it, or a rejected send restoring it.
     pub(super) fn sync_editor(&mut self, cx: &mut Context<Self>) {
+        // The follow-up shows again once the form closes.
+        if self.answering.is_some() {
+            return;
+        }
         let text = self.draft_text(cx);
+        // A recalled prompt stays over the draft it was recalled over.
+        if self.recall.draft() == Some(text.as_str()) {
+            return;
+        }
         self.editor.update(cx, |editor, cx| {
             if editor.text() != text {
                 editor.set_text(&text, cx);
@@ -1114,25 +1175,82 @@ impl ChatView {
         });
     }
 
+    /// Points the composer at what it edits now: the own answer to the
+    /// form question [`Self::answer_target`] names, or the follow-up
+    /// draft. The follow-up's text, attachments and caret wait in
+    /// [`Actions`] while it answers, and come back with a flash once the
+    /// form closes. A prompt recalled over the follow-up gives way to it.
+    pub(super) fn sync_answering(&mut self, cx: &mut Context<Self>) {
+        let target = self.answer_target(cx);
+        // The question the composer answers stays open as its answer is
+        // typed, though the answer counts as one.
+        if let Some((request, qi)) = &target {
+            let form = self.forms.entry(request.clone()).or_default();
+            form.open.get_or_insert(*qi);
+        }
+        if target == self.answering {
+            // A pick clears the own answer the editor shows.
+            if let Some((request, qi)) = &target {
+                let own = (self.forms.get(request))
+                    .and_then(|f| f.own.get(*qi))
+                    .map_or("", |o| o.text.as_str())
+                    .to_owned();
+                if self.editor.read(cx).text() != own {
+                    self.editor.update(cx, |e, cx| e.set_text(&own, cx));
+                }
+            }
+            return;
+        }
+        if self.answering.is_none() {
+            let caret = self.editor.read(cx).selected_range();
+            // A recalled prompt was never the draft: the draft comes back
+            // with its caret at the end.
+            self.follow_up_caret = self.recall.abandon().is_none().then_some(caret);
+        }
+        self.answering = target;
+        self.close_menu(cx);
+        self.draft_pasted = None;
+        self.stash_open = false;
+        let (text, caret) = match &self.answering {
+            Some((request, qi)) => (
+                (self.forms.get(request))
+                    .and_then(|f| f.own.get(*qi))
+                    .map(|o| o.text.clone())
+                    .unwrap_or_default(),
+                None,
+            ),
+            None => {
+                let back = self.actions.read(cx).draft(self.session);
+                if back.is_some_and(|d| !d.is_blank()) {
+                    self.restored += 1;
+                }
+                (self.draft_text(cx), self.follow_up_caret.take())
+            }
+        };
+        self.editor.update(cx, |editor, cx| {
+            editor.set_text(&text, cx);
+            let end = text.len();
+            let caret = caret
+                .filter(|c| text.is_char_boundary(c.start) && text.is_char_boundary(c.end))
+                .unwrap_or(end..end);
+            editor.select_range(caret, cx);
+        });
+        cx.notify();
+    }
+
     fn send(&mut self, mode: SendMode, cx: &mut Context<Self>) {
-        if self.mode != Mode::Active {
+        if self.mode != Mode::Active || self.answering.is_some() {
             return;
         }
         let turn = Turn::of(self.live_snapshot(cx).as_deref());
         if turn.unsupported {
             return;
         }
+        self.adopt_recalled(cx);
         // A side question is neither queued nor steered, and answers no
         // form.
         if self.ask_aside(cx) {
             return;
-        }
-        // An open form takes the text as an answer.
-        if mode == SendMode::Queue && self.draft_attachments(cx).is_empty() {
-            let text = self.draft_text(cx);
-            if self.own_answer(&text, cx) {
-                return;
-            }
         }
         // A steer needs a turn to land in, and an agent that takes one;
         // without either it is a prompt.
@@ -1143,6 +1261,26 @@ impl ChatView {
         };
         let session = self.session;
         self.actions.update(cx, |a, cx| a.send(session, mode, cx));
+    }
+
+    /// Makes a recalled prompt showing the draft, for sending or stashing
+    /// it; the draft it was recalled over goes.
+    pub(super) fn adopt_recalled(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).text().to_owned();
+        if !self.recall.showing(&text) {
+            return;
+        }
+        self.recall.end();
+        let session = self.session;
+        self.actions
+            .update(cx, |a, cx| a.edited(session, &text, cx));
+    }
+
+    /// Whether the follow-up has nothing to send: no draft, and no
+    /// recalled prompt showing over it.
+    pub(super) fn blank_follow_up(&self, cx: &App) -> bool {
+        !self.recall.walking()
+            && (self.actions.read(cx).draft(self.session)).is_none_or(|d| d.is_blank())
     }
 
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
@@ -1168,7 +1306,7 @@ impl ChatView {
         let can_act = self.hub.read(cx).state().can_act();
         let actions = self.actions.read(cx);
         let draft = actions.draft(self.session);
-        let empty = draft.is_none_or(|d| d.is_blank());
+        let empty = self.blank_follow_up(cx);
         // Held until what is being attached is.
         let sending = draft.is_some_and(|d| d.sending()) || actions.importing(self.session);
         let conflict = draft.is_some_and(|d| d.conflict().is_some());
@@ -1177,13 +1315,33 @@ impl ChatView {
         let harness = self.harness();
         // A harness that cancels at once has no stopping phase to show.
         let lingers = harness.caps().interrupt_turn_scoped;
+        // The form question the composer answers, and how many it has.
+        let answering = self.answering.as_ref().and_then(|(request, qi)| {
+            let (question, n) = self.open_question(request, *qi, cx)?;
+            Some((request.clone(), *qi, question, n))
+        });
 
-        let foot_action = if turn.running.is_some() && empty {
+        let foot_action = if let Some((request, qi, ..)) = &answering {
+            let enabled = self.can_pick(request, cx).is_some() && self.answered(request, *qi);
+            send_button(
+                "answer",
+                "Answer",
+                Some("⌘↵"),
+                Some(style::ask()),
+                Press::when(enabled),
+            )
+            .when(enabled, |b| {
+                b.on_click(cx.listener(|this, _, _, cx| this.answer_own(cx)))
+            })
+            .into_any_element()
+        } else if turn.running.is_some() && empty {
             let enabled = can_act && !stopping;
             if stopping && lingers {
-                send_button("stop", "Stopping…", None, false, Press::Dimmed).into_any_element()
+                send_button("stop", "Stopping…", None, None, Press::Dimmed).into_any_element()
             } else {
-                send_button("stop", "Stop", Some("esc"), false, Press::when(enabled))
+                // Esc goes to the question's keys while one is asked.
+                let key = (!self.asking(cx)).then_some("esc");
+                send_button("stop", "Stop", key, None, Press::when(enabled))
                     .child(stop_square())
                     .when(enabled, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
@@ -1213,7 +1371,7 @@ impl ChatView {
             } else {
                 Press::Dimmed
             };
-            send_button("send", label, Some("↵"), enabled, press)
+            send_button("send", label, Some("↵"), enabled.then(style::accent), press)
                 .when(enabled, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| this.send(SendMode::Queue, cx)))
                 })
@@ -1230,6 +1388,8 @@ impl ChatView {
                 "Offline: the draft is saved once chasmd is back",
                 style::wait(),
             ))
+        } else if answering.is_some() {
+            None
         } else if held {
             Some(hint_text("Sends when the worktree is ready", style::wait()))
         } else if turn.running.is_some() && !empty && self.steers() {
@@ -1246,14 +1406,29 @@ impl ChatView {
         } else {
             None
         };
-        let placeholder = (empty && draft.is_none_or(|d| d.text().is_empty())).then(|| {
+        let bare = match &answering {
+            Some(_) => {
+                self.editor.read(cx).text().is_empty() && self.shown_attachments(cx).is_empty()
+            }
+            None => empty && draft.is_none_or(|d| d.text().is_empty()),
+        };
+        let placeholder = bare.then(|| {
             div()
                 .absolute()
                 .top(style::r(PAD_TOP))
                 .left(style::space::S14)
+                .right(style::space::S14)
+                .truncate()
                 .ty(style::ty::BODY)
                 .text_color(style::faint())
-                .child(match (turn.running, self.own_answer_to(cx)) {
+                .child(match (turn.running, &answering) {
+                    (_, Some((.., q, _))) if q.multi_select => SharedString::from(
+                        "Add your own answer alongside any picked above. @files and images work here",
+                    ),
+                    (_, Some((.., q, _))) => SharedString::from(format!(
+                        "Your own answer to “{}”, instead of picking. @files and images work here",
+                        q.question
+                    )),
                     _ if held => {
                         let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
                         SharedString::from(if waiting {
@@ -1261,9 +1436,6 @@ impl ChatView {
                         } else {
                             "Write the first prompt while the worktree is set up"
                         })
-                    }
-                    (_, Some(n)) => {
-                        SharedString::from(format!("Type your own answer to question {n}"))
                     }
                     (Some(_), None) if self.steers() => {
                         "Queue a follow-up, or steer with ⌘↵".into()
@@ -1275,18 +1447,34 @@ impl ChatView {
                 })
         });
         let squeeze = self.foot_squeeze(window, cx);
+        let text = div()
+            .relative()
+            .child(self.editor.clone())
+            .children(placeholder);
+        // A follow-up put back as a form closes flashes as it returns.
+        let text = match self.restored {
+            0 => text.into_any_element(),
+            n => text
+                .with_animation(
+                    gpui::ElementId::NamedInteger("restored".into(), n as u64),
+                    gpui::Animation::new(style::motion::RESTORED)
+                        .with_easing(gpui::ease_out_quint()),
+                    |el, t| el.bg(style::alpha(style::run(), 0.16 * (1. - t))),
+                )
+                .into_any_element(),
+        };
         let editor_box = composer_box(
             div()
                 .flex()
                 .flex_col()
+                .children(
+                    answering
+                        .as_ref()
+                        .map(|(_, qi, q, n)| answer_band(*qi, q, *n)),
+                )
                 .children(self.launch_rows(can_act, cx))
                 .children(chips)
-                .child(
-                    div()
-                        .relative()
-                        .child(self.editor.clone())
-                        .children(placeholder),
-                )
+                .child(text)
                 .into_any_element(),
             foot(
                 self.live_ref(cx).map(|l| &l.state),
@@ -1302,12 +1490,17 @@ impl ChatView {
                 self.foot_room.track(cx.entity_id()),
             ),
         )
+        .when(answering.is_some(), |b| {
+            b.border_color(style::mix(style::ask(), 0.55, style::edge()))
+                .bg(style::mix(style::ask(), 0.03, style::panel()))
+        })
         .when(focused, |b| {
-            b.border_color(style::accent()).child(chasm_ui::focus_ring(
-                style::radius::R10,
-                px(3.),
-                style::ring().into(),
-            ))
+            let (edge, ring) = match answering {
+                Some(_) => (style::ask(), style::alpha(style::ask(), 0.22)),
+                None => (style::accent(), style::ring()),
+            };
+            b.border_color(edge)
+                .child(chasm_ui::focus_ring(style::radius::R10, px(3.), ring.into()))
         })
         .relative()
         .children(self.completion_menu(focused, window, cx))
@@ -1351,9 +1544,26 @@ impl ChatView {
                 }
                 this.close_menu(cx);
             }))
-            .on_action(cx.listener(|this, _: &Send, _, cx| this.send(SendMode::Queue, cx)))
-            .on_action(cx.listener(|this, _: &Steer, _, cx| this.send(SendMode::Steer, cx)))
-            .on_action(cx.listener(|this, _: &StashDraft, _, cx| this.stash(cx)))
+            .on_action(cx.listener(|this, _: &Send, window, cx| {
+                // Enter in an answer is the editor's own.
+                if this.answering.is_some() {
+                    window.dispatch_action(Box::new(chasm_editor::Newline), cx);
+                } else {
+                    this.send(SendMode::Queue, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Steer, _, cx| {
+                if this.answering.is_some() {
+                    this.answer_own(cx);
+                } else {
+                    this.send(SendMode::Steer, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &StashDraft, _, cx| {
+                if this.answering.is_none() {
+                    this.stash(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CycleAgent, _, cx| {
                 if !this.cycle_harness(cx) && !this.cycle_mode(cx) {
                     cx.propagate();
@@ -1369,14 +1579,18 @@ impl ChatView {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &Stop, _, cx| {
+            .on_action(cx.listener(|this, _: &Stop, window, cx| {
                 if this.close_stash(cx) {
                     return;
                 }
+                // Out of the composer, so the keys pick.
+                if this.asking(cx) {
+                    let transcript = this.selection.focus_handle(cx);
+                    window.focus(&transcript, cx);
+                    return;
+                }
                 let running = Turn::of(this.live_ref(cx)).running.is_some();
-                let blank =
-                    (this.actions.read(cx).draft(this.session)).is_none_or(|d| d.is_blank());
-                if running && blank {
+                if running && this.blank_follow_up(cx) {
                     this.interrupt(cx);
                 } else {
                     // The editor's own Escape.
@@ -1398,7 +1612,7 @@ impl ChatView {
                     .max_w(style::column::MAX_WIDTH)
                     .flex()
                     .flex_col()
-                    .children(self.stash_tab(cx))
+                    .children(self.set_aside_tab(cx).or_else(|| self.stash_tab(cx)))
                     .child(editor_box),
             )
             .into_any_element()
@@ -1430,9 +1644,9 @@ impl ChatView {
             )
         });
         let action = if running {
-            send_button("stop", "Stop", Some("esc"), false, Press::Idle).child(stop_square())
+            send_button("stop", "Stop", Some("esc"), None, Press::Idle).child(stop_square())
         } else {
-            send_button("send", "Send", Some("↵"), false, Press::Idle)
+            send_button("send", "Send", Some("↵"), None, Press::Idle)
         };
         let body = div()
             .h(style::r(
@@ -1690,7 +1904,10 @@ impl ChatView {
     fn draft_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let actions = self.actions.read(cx);
         let session = self.session;
-        if let Some(theirs) = actions.draft(session).and_then(|d| d.conflict()) {
+        // A follow-up set aside shows its conflict once it is back.
+        if self.answering.is_none()
+            && let Some(theirs) = actions.draft(session).and_then(|d| d.conflict())
+        {
             let preview = attachments::with_summary(
                 theirs.text.lines().next().unwrap_or(""),
                 &theirs.attachments,
@@ -1875,13 +2092,13 @@ impl Press {
     }
 }
 
-/// The composer's main button (`.sendb`), with its key. `primary` fills it
-/// with the accent.
+/// The composer's main button (`.sendb`), with its key, filled with `fill`
+/// if given.
 fn send_button(
     id: &'static str,
     label: &'static str,
     key: Option<&'static str>,
-    primary: bool,
+    fill: Option<gpui::Rgba>,
     press: Press,
 ) -> gpui::Stateful<Div> {
     let live = press == Press::Live;
@@ -1904,10 +2121,10 @@ fn send_button(
         .border_1()
         .ty(style::ty::LABEL)
         .map(|b| {
-            if primary {
-                let lit = style::mix(style::strong(), 0.08, style::accent());
-                b.bg(style::accent())
-                    .border_color(style::accent())
+            if let Some(fill) = fill {
+                let lit = style::mix(style::strong(), 0.08, fill);
+                b.bg(fill)
+                    .border_color(fill)
                     .text_color(style::on_accent())
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(live, |b| b.hover(|s| s.bg(lit).border_color(lit)))
@@ -1920,8 +2137,70 @@ fn send_button(
         })
         .when(press == Press::Dimmed, |b| b.opacity(0.6))
         .when(live, |b| b.cursor_pointer())
-        .children(key.map(|k| kbd(k, if primary { Cap::OnAccent } else { Cap::Fill })))
+        .children(key.map(|k| {
+            kbd(
+                k,
+                if fill.is_some() {
+                    Cap::OnAccent
+                } else {
+                    Cap::Fill
+                },
+            )
+        }))
         .child(label)
+}
+
+/// The band over a composer answering form question `qi` of `n`
+/// (`.cmode`): which question it answers, and its keys.
+fn answer_band(qi: usize, question: &chasm_model::Question, n: usize) -> Div {
+    let quiet = style::mix(style::ask(), 0.65, style::faint());
+    div()
+        .flex()
+        .items_center()
+        .gap(style::space::S8)
+        .h(style::height::H28)
+        .pl(style::space::S12)
+        .pr(style::space::S10)
+        .border_b_1()
+        .border_color(style::mix(style::ask(), 0.25, style::border()))
+        .rounded_t(style::radius::R9)
+        .bg(style::mix(style::ask(), 0.09, style::panel()))
+        .ty(style::ty::LABEL)
+        .text_color(style::ask())
+        .whitespace_nowrap()
+        .child(icon(Icon::Pencil, style::icon::I12).text_color(style::ask()))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(SharedString::from(match n {
+                    1 => "Answering".to_owned(),
+                    n => format!("Answering {} of {n}", qi + 1),
+                })),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(style::text2())
+                .child(SharedString::from(question.question.clone())),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::space::S5)
+                .ty(style::ty::CAPTION)
+                .text_color(quiet)
+                .child(kbd("↵", Cap::Outline))
+                .child("new line")
+                .child(kbd("⌘↵", Cap::Outline))
+                .child("answer")
+                .child(kbd("esc", Cap::Outline))
+                .child("keys"),
+        )
 }
 
 /// A command's row (`.acr`): its name, the query's letters in it marked,

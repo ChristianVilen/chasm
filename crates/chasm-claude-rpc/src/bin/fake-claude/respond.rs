@@ -9,6 +9,8 @@
 //!   waits for the answer; approving it leaves plan mode.
 //! - `question`: asks an `AskUserQuestion` question and waits for the
 //!   answer.
+//! - `form`: asks three `AskUserQuestion` questions at once, the second
+//!   taking any number of answers, and waits for the answers.
 //! - `rate-limit`: is rejected by the rate limit and fails.
 //! - `fail`: fails with an API error.
 //! - `done`: completes with a short reply.
@@ -387,6 +389,40 @@ impl<W: Write> Agent<'_, W> {
                     ],
                     "multiSelect": false,
                 }]});
+                let tool = self.tool_use("AskUserQuestion", input.clone());
+                self.request(tool, "AskUserQuestion", input);
+            }
+            "form" => {
+                let input = json!({"questions": [
+                    {
+                        "question": "Which runner should the workflow use?",
+                        "header": "Runner",
+                        "options": [
+                            {"label": "ubuntu-latest", "description": "GitHub hosted"},
+                            {"label": "self-hosted", "description": "The build box"},
+                        ],
+                        "multiSelect": false,
+                    },
+                    {
+                        "question": "Which targets should it build?",
+                        "header": "Targets",
+                        "options": [
+                            {"label": "Linux", "description": "x86_64 and arm64"},
+                            {"label": "macOS", "description": "Universal binary"},
+                            {"label": "Windows", "description": "MSVC"},
+                        ],
+                        "multiSelect": true,
+                    },
+                    {
+                        "question": "Where should releases go?",
+                        "header": "Publish",
+                        "options": [
+                            {"label": "GitHub Releases", "description": "Attached to the tag"},
+                            {"label": "crates.io", "description": "The library only"},
+                        ],
+                        "multiSelect": false,
+                    },
+                ]});
                 let tool = self.tool_use("AskUserQuestion", input.clone());
                 self.request(tool, "AskUserQuestion", input);
             }
