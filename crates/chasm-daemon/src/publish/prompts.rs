@@ -84,7 +84,8 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
                  bare GLOB 'msg:*' OR bare GLOB 'text:*' OR bare GLOB 'reasoning:*' AS reply \
                FROM (SELECT seq, item_id, replace(item_id, 'fork:', '') AS bare, item \
                  FROM timeline_items INDEXED BY timeline_items_scope \
-                 WHERE session_id = ?1 AND scope = ?2 AND seq < ?3 ORDER BY seq))",
+                 WHERE session_id = ?1 AND scope = ?2 AND seq < ?3 ORDER BY seq DESC)) \
+             WHERE bare GLOB 'user:*' OR reply",
         )
         .map_err(|e| e.to_string())?;
     let cached = stmt
@@ -124,36 +125,46 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
             },
         )
         .map_err(|e| e.to_string())?;
+    // Read from `before` back, so a turn's replies come before its prompt,
+    // and stop at the oldest prompt listed.
     let mut prompts: Vec<PromptSummary> = Vec::new();
-    let mut take = |found: Found| match found {
-        Found::Prompt(p) => prompts.push(p),
-        Found::Reply(at) => {
-            if let Some(last) = prompts.last_mut() {
-                last.reply_ms = Some(last.reply_ms.map_or(at, |r| r.max(at)));
+    let mut reply_ms: Option<i64> = None;
+    let mut take = |found: Found| -> bool {
+        match found {
+            Found::Prompt(mut p) => {
+                p.reply_ms = reply_ms.take();
+                prompts.push(p);
+            }
+            Found::Reply(at) => reply_ms = Some(reply_ms.map_or(at, |r| r.max(at))),
+            Found::Other => {}
+        }
+        prompts.len() < MAX_PROMPTS
+    };
+    'scan: {
+        for row in cached {
+            let (seq, found) = row.map_err(|e| e.to_string())?;
+            // Newer items after this one, and this one if `newer` replaces it.
+            let mut replaced = false;
+            while let Some(entry) = newer.last_entry()
+                && *entry.key() >= seq
+            {
+                let (at, item) = entry.remove_entry();
+                replaced |= at == seq;
+                if !take(Found::of(at, item)) {
+                    break 'scan;
+                }
+            }
+            if !replaced && !take(found) {
+                break 'scan;
             }
         }
-        Found::Other => {}
-    };
-    for row in cached {
-        let (seq, found) = row.map_err(|e| e.to_string())?;
-        // Newer items before this one, and this one if `newer` replaces it.
-        let mut replaced = false;
-        while let Some(entry) = newer.first_entry()
-            && *entry.key() <= seq
-        {
-            let (at, item) = entry.remove_entry();
-            replaced |= at == seq;
-            take(Found::of(at, item));
-        }
-        if !replaced {
-            take(found);
+        for (seq, item) in newer.into_iter().rev() {
+            if !take(Found::of(seq, item)) {
+                break;
+            }
         }
     }
-    for (seq, item) in newer {
-        take(Found::of(seq, item));
-    }
-    let over = prompts.len().saturating_sub(MAX_PROMPTS);
-    prompts.drain(..over);
+    prompts.reverse();
     Ok(prompts)
 }
 
@@ -225,6 +236,41 @@ mod tests {
         assert_eq!(
             ids,
             [ItemId::user("u0"), ItemId::user("u4"), ItemId::user("u6")]
+        );
+    }
+
+    /// Past the limit the latest prompts are listed, each with its reply.
+    #[test]
+    fn only_the_latest_prompts_are_listed() {
+        let mut cached = Vec::new();
+        for i in 0..MAX_PROMPTS as u64 + 2 {
+            cached.push(prompt(2 * i, &format!("p{i}")));
+            cached.push(said(2 * i + 1, ScopeId::Main {}, "r"));
+        }
+        let (_tmp, cache) = fixture(cached);
+        let last = said(3 * MAX_PROMPTS as u64, ScopeId::Main {}, "late");
+        let mut added = prompt(3 * MAX_PROMPTS as u64 + 1, "added");
+        added.id = ItemId::user("u-added");
+        let newer = [
+            (ItemSeq(2 * MAX_PROMPTS as u64 + 3), &last),
+            (ItemSeq(2 * MAX_PROMPTS as u64 + 4), &added),
+        ];
+        let got = listed(&cache, &newer, u64::MAX >> 1);
+        assert_eq!(got.len(), MAX_PROMPTS);
+        assert_eq!(got[0], ("p3".to_owned(), 6, 6, Some(7)));
+        let n = 2 * MAX_PROMPTS as u64 + 2;
+        assert_eq!(
+            got[MAX_PROMPTS - 2],
+            (
+                format!("p{}", MAX_PROMPTS + 1),
+                n,
+                n as i64,
+                Some(3 * MAX_PROMPTS as i64)
+            )
+        );
+        assert_eq!(
+            got[MAX_PROMPTS - 1],
+            ("added".to_owned(), n + 2, 3 * MAX_PROMPTS as i64 + 1, None)
         );
     }
 
