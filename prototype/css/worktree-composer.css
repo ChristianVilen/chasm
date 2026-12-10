@@ -32,22 +32,10 @@ button.lchip:hover, .lchip.on { background: var(--hover); color: var(--text); }
 .lbase .mono { color: var(--text2); font-size: 11.5px; }
 .lchip.smart .ib { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 5px; }
 .lchip.smart .ib:hover { background: var(--hover); }
-/* B: segments */
-.lseg { height: 26px; background: var(--bg); }
-.lseg button { display: flex; align-items: center; gap: 6px; padding: 0 9px; font-size: 12px; white-space: nowrap; }
-.lseg button:hover { color: var(--text); }
-.lseg button.on { background: color-mix(in srgb, var(--accent) 16%, var(--sel)); color: var(--strong); }
-.lseg button.off { opacity: .45; }
-.lseg button .mi { color: var(--faint); } .lseg .mono { font-size: 11.5px; }
-.lseg kbd { height: 15px; min-width: 15px; padding: 0 3px; border-radius: 3px; border: 1px solid var(--edge); font: 500 10px/1 var(--ui); color: var(--faint); display: inline-flex; align-items: center; justify-content: center; }
 /* the strip: branch and base, edited in place */
 .lstrip:empty { display: none; }
 .lst { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
 .lst .lk { color: var(--faint); font-size: 11.5px; }
-.lst .lbw { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); color: var(--faint); min-width: 0; }
-.lst .lbw:hover { border-color: var(--edge); }
-.lst .lbw:focus-within { border-color: var(--stripe); }
-.lst.bad .lbw { border-color: color-mix(in srgb, var(--wait) 60%, transparent); }
 .lst input { background: none; border: 0; outline: 0; color: var(--text); font-size: 12px; min-width: 0; padding: 0; }
 .lst input::placeholder { color: var(--faint); font-family: var(--ui); }
 .lst .n { color: var(--accent); font-weight: 500; } .lst .t { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -82,8 +70,4 @@ button.lchip:hover, .lchip.on { background: var(--hover); color: var(--text); }
 .lbar .lbg { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .lbar .lbg > button { height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border); color: var(--muted); }
 .lbar .lbg > button:hover { color: var(--text); background: var(--hover); } .lbar .lbg > button.on { background: var(--sel); color: var(--strong); border-color: var(--edge); }
-/* a name being made keeps the last one, dimmed */
-.lbw .nmt { display: flex; align-items: center; gap: 5px; margin-left: 4px; color: var(--faint); font: 11px var(--ui); white-space: nowrap; }
-.lbw .nmt .st { width: 10px; height: 10px; }
-.lbw.nm input, .lchip input.nm { color: var(--muted); }
 .lchip.smart .st { width: 10px; height: 10px; flex: none; }
