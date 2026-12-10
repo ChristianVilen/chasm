@@ -892,6 +892,73 @@ fn a_claude_session_handed_over_to_pi_carries_its_conversation() {
     assert_eq!(live.timeline(&source_id), before);
 }
 
+/// A side chat's first prompt carries the text made when it started
+/// ahead of the question, in what the agent gets only: its timeline
+/// shows the side chat's notice and the question, and the next prompt
+/// goes without it. A side chat with nothing to fork starts afresh.
+#[test]
+fn a_side_chats_first_prompt_carries_its_start_text_to_the_agent_only() {
+    let live = Live::pi(&scripts("resume"));
+    let mut app = App::new(&live);
+    let parent = new_session(&live, &mut app);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    let notice = Item {
+        id: chasm_model::ItemId::fork_note(),
+        scope: chasm_model::ScopeId::Main {},
+        parent: None,
+        turn: None,
+        status: chasm_model::ItemStatus::Complete,
+        at_ms: 0,
+        body: ItemBody::Notice {
+            notice: chasm_model::Notice::SideChat {
+                from: parent,
+                title: None,
+                mid_turn: true,
+                no_reply: true,
+            },
+        },
+    };
+    // As `side_chat::record` keeps a side chat with nothing to fork.
+    let carried = "You are in a side chat beside the main session.\n\nMain session activity:";
+    live.env
+        .db()
+        .execute(
+            "INSERT INTO session_forks (session_id, source_session, resume_at, items, \
+             carry_action, carry_text) VALUES (?1, ?2, '', ?3, ?4, ?5)",
+            rusqlite::params![
+                id,
+                parent.to_string(),
+                serde_json::to_string(&[&notice]).unwrap(),
+                ActionId(ulid::Ulid::generate()).to_string(),
+                carried
+            ],
+        )
+        .unwrap();
+    let typed = "Remember the word teal.";
+    send(&mut app, session, typed);
+    wait_turn(&live, &id, RunSeq(1), 1);
+    let prompts = |live: &Live| -> Vec<String> {
+        written(live, &id, "1")
+            .iter()
+            .filter(|w| w["type"] == "prompt")
+            .map(|w| w["message"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(prompts(&live), [format!("{carried}\n\n{typed}")]);
+    let shown = live.timeline(&id);
+    assert_eq!(shown.first().map(|(_, i)| i), Some(&notice), "{shown:?}");
+    let users: Vec<String> = texts(&shown)
+        .into_iter()
+        .filter(|(who, _)| who == "user")
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(users, [typed]);
+    send(&mut app, session, "What was the word?");
+    wait_turn(&live, &id, RunSeq(1), 2);
+    assert_eq!(prompts(&live)[1], "What was the word?");
+}
+
 /// A Pi idle for `agents.idle_stop` is stopped, and the next prompt
 /// continues its session in a new run, as one that exited would.
 #[test]

@@ -84,7 +84,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
 use chasm_model::PromptContent;
-use chasm_model::{ActionId, Attachment, LiveState, Request, RunSeq, RunState, TurnState};
+use chasm_model::{ActionId, LiveState, Request, RunSeq, RunState, TurnState};
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -1311,7 +1311,7 @@ fn prepare(
     }
     let notes: Vec<i64> = owed_notes.iter().map(|n| n.id).collect();
     // An agent a rewind or handover started afresh gets the conversation
-    // first.
+    // first, and a side chat what it was owed when it started.
     let owed = match turn.steer_only {
         true => None,
         false => crate::carry::owed(&shared.db(), session).map_err(|e| e.to_string())?,
@@ -1320,11 +1320,9 @@ fn prepare(
     // one carries it.
     let mut catch_up = None;
     if let Some(owed) = owed {
-        let items = crate::fork::timeline(shared, session).map_err(|e| format!("{e:?}"))?;
         let carried: u64 = attachments.iter().map(|a| a.bytes()).sum();
         let budget = (MAX_WRITE / 2).saturating_sub(carried as usize * 2 + prompt.text.len());
-        let paste = |a: &Attachment| crate::attach::pasted(&shared.paths, a);
-        if let Some(text) = crate::carry::text(&items, budget, owed.cause, &paste) {
+        if let Some(text) = crate::carry::render(shared, session, owed, budget)? {
             content.insert(0, PromptContent::Text(text));
             catch_up = Some(owed.action);
         }
@@ -1559,6 +1557,7 @@ fn launch_first(shared: &Arc<Shared>, session: &str, cwd: String) -> Result<(), 
             .query_row(
                 "SELECT s.resume_from, f.resume_at FROM sessions s \
                  LEFT JOIN session_forks f ON f.session_id = s.session_id \
+                   AND s.resume_from IS NOT NULL \
                  WHERE s.session_id = ?1",
                 [session],
                 |r| Ok((r.get(0)?, r.get(1)?)),

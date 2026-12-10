@@ -77,6 +77,7 @@ pub mod scheduler;
 pub mod seal;
 pub mod session;
 mod session_info;
+pub(crate) mod side_chat;
 pub mod singleton;
 pub mod sink;
 pub use chasm_core::skill;

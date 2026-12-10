@@ -368,7 +368,7 @@ pub(crate) fn record_tip(
 /// Gives session `session` the model, mode and effort of `source`,
 /// chosen by `action`, so its first run is given them as a choice made
 /// on it would be; a choice `source` never made stays unmade.
-fn copy_choices(
+pub(crate) fn copy_choices(
     tx: &Connection,
     session: SessionId,
     source: SessionId,
@@ -422,10 +422,14 @@ pub(crate) struct Pending {
     pub resume_at: String,
 }
 
-/// `session`'s fork, if it is one.
+/// `session`'s fork, if it is one. A side chat that started afresh has a
+/// `session_forks` row for its seed but no agent session to resume
+/// (`resume_from`), so it forks nothing.
 pub(crate) fn pending(db: &Connection, session: &str) -> Result<Option<Pending>, String> {
     db.query_row(
-        "SELECT source_session, resume_at FROM session_forks WHERE session_id = ?1",
+        "SELECT f.source_session, f.resume_at FROM session_forks f \
+         JOIN sessions s ON s.session_id = f.session_id \
+         WHERE f.session_id = ?1 AND s.resume_from IS NOT NULL",
         [session],
         |r| {
             Ok(Pending {

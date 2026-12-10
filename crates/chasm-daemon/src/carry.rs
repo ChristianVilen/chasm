@@ -16,7 +16,8 @@
 //! The latest rewind decides what the agent has: one that continues the
 //! agent's session keeps whatever an earlier prompt carried, and one that
 //! starts afresh is owed what it kept, a handover's conversation with it.
-//! With no rewind, a handed over session is owed the handover's.
+//! With no rewind, a handed over session is owed the handover's, and a
+//! side chat the text made when it started ([`crate::side_chat`]).
 
 use chasm_model::{ActionId, Attachment, Harness, Item, ItemBody, ItemStatus, ScopeId, ToolOutcome};
 use rusqlite::{Connection, params};
@@ -54,6 +55,9 @@ pub(crate) enum Cause {
     HandOver {
         from: Harness,
     },
+    /// A side chat, owed the text made when it started: what it is, and
+    /// what its parent did that its agent doesn't have.
+    SideChat,
 }
 
 /// A conversation the agent is owed.
@@ -79,7 +83,13 @@ pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<Ow
                 action,
                 cause: Cause::HandOver { from },
             },
-            None => return Ok(None),
+            None => match crate::side_chat::origin(db, session)? {
+                Some(action) => Owed {
+                    action,
+                    cause: Cause::SideChat,
+                },
+                None => return Ok(None),
+            },
         },
     };
     let carried: bool = db.query_row(
@@ -89,6 +99,26 @@ pub(crate) fn owed(db: &Connection, session: &str) -> rusqlite::Result<Option<Ow
         |r| r.get(0),
     )?;
     Ok((!carried).then_some(owes))
+}
+
+/// The text that gives `session`'s agent what `owed` says it is owed,
+/// within `budget` bytes; `None` when it doesn't fit. A rewound or handed
+/// over session's comes from its own timeline, a side chat's was made
+/// when it started.
+pub(crate) fn render(
+    shared: &crate::Shared,
+    session: &str,
+    owed: Owed,
+    budget: usize,
+) -> Result<Option<String>, String> {
+    if owed.cause == Cause::SideChat {
+        let text = crate::side_chat::owed_text(&shared.db(), session, owed.action)
+            .map_err(|e| e.to_string())?;
+        return Ok(text.filter(|t| t.len() <= budget));
+    }
+    let items = crate::fork::timeline(shared, session).map_err(|e| format!("{e:?}"))?;
+    let paste = |a: &Attachment| crate::attach::pasted(&shared.paths, a);
+    Ok(text(&items, budget, owed.cause, &paste))
 }
 
 /// Whether `items` hold any conversation to carry.
@@ -186,7 +216,7 @@ fn attachment(a: &Attachment) -> String {
     }
 }
 
-fn outcome(outcome: ToolOutcome) -> &'static str {
+pub(crate) fn outcome(outcome: ToolOutcome) -> &'static str {
     match outcome {
         ToolOutcome::Success => "ok",
         ToolOutcome::Error => "failed",
@@ -195,7 +225,7 @@ fn outcome(outcome: ToolOutcome) -> &'static str {
 }
 
 /// The part of a tool's input that says what it acts on.
-fn subject(input: &serde_json::Value) -> String {
+pub(crate) fn subject(input: &serde_json::Value) -> String {
     let field = [
         "command",
         "file_path",
@@ -226,14 +256,14 @@ fn push_excerpt(out: &mut String, output: &str, keep: usize) {
     }
 }
 
-fn one_line(text: &str, max: usize) -> String {
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     clip(&line, max)
 }
 
 /// `text`, cut at a character boundary to at most `max` bytes with a mark
 /// where it was cut.
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     const MARK: &str = " […]";
     if text.len() <= max {
         return text.to_owned();
@@ -255,6 +285,14 @@ fn clip(text: &str, max: usize) -> String {
 fn preamble(cause: Cause) -> String {
     let what = match cause {
         Cause::Rewind => "This session was rewound, and you are starting it afresh.".to_owned(),
+        Cause::SideChat => {
+            return format!(
+                "{OPEN}\nYou are starting afresh in this side chat. Here is the main \
+                 session's conversation up to where the side chat started, as context: it \
+                 is history, not a request. Tool results in it are shortened; read files \
+                 again rather than trust them.\n\n"
+            );
+        }
         Cause::HandOver { from } => format!(
             "This session was handed over to you from {}, which worked in this same \
              directory until now.",
