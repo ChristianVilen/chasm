@@ -53,6 +53,8 @@ pub(crate) const UNDO: Duration = Duration::from_secs(10);
 const MAX_LINE: u64 = 8 << 20;
 /// The most of the fork's stderr kept, to say why it failed.
 const STDERR_KEPT: usize = 2048;
+/// How long, once the fork exited, its stderr is read to its end.
+const STDERR_DRAIN: Duration = Duration::from_secs(1);
 /// The scratch directory of the forks, under the channel's data directory.
 const DIR: &str = "aside";
 
@@ -144,21 +146,27 @@ pub(crate) fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, a
         },
         Err(reason) => ActResult::Rejected { reason },
     };
-    // The session's actor publishes the aside before the `Ack`.
     let session = match action {
         Action::AskAside { session, .. }
         | Action::CloseAside { session }
-        | Action::UndoAside { session } => *session,
+        | Action::UndoAside { session } => session.to_string(),
         _ => return,
     };
-    shared.engine().aside_changed(&session.to_string());
     let (done, queued) = mpsc::channel();
-    shared.publish(GlobalMsg::Ack(Ack {
+    let ack = Ack {
         conn: conn.clone(),
         msg: ServerMsg::Ack { action_id, result },
         done,
         disposition: None,
-    }));
+    };
+    // Through the session's actor, which publishes the aside before it
+    // passes the `Ack` on.
+    let engine = shared.engine();
+    if engine.exists(&session) {
+        engine.acked(&session, ack);
+    } else {
+        shared.publish(GlobalMsg::Ack(ack));
+    }
     let _ = queued.recv();
 }
 
@@ -425,6 +433,7 @@ fn start(
     };
     let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
     let kept = tail.clone();
+    let (stderr_read, stderr_over) = mpsc::channel::<()>();
     thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = stderr.read(&mut buf) {
@@ -435,6 +444,7 @@ fn start(
                 kept.drain(..over);
             }
         }
+        drop(stderr_read);
     });
     let reading = Reading {
         engine,
@@ -455,6 +465,9 @@ fn start(
             unsafe { libc::killpg(pid, libc::SIGKILL) };
         }
         let _ = child.wait();
+        // What it said last may still be in the pipe. A process it left
+        // may hold the pipe open: waited for a while only.
+        let _ = stderr_over.recv_timeout(STDERR_DRAIN);
         let said = String::from_utf8_lossy(&tail.lock().unwrap())
             .trim()
             .to_owned();
@@ -537,7 +550,9 @@ impl Reading {
         };
         let mut changed = false;
         let mut refuse = Vec::new();
-        {
+        // This fork's own stdin, whatever fork the session has by the time
+        // it is written to.
+        let stdin = {
             let mut slots = engine.asides().slots.lock().unwrap();
             let slot = slots.entry(self.session.clone()).or_default();
             // The open aside, or the closed one the fork belongs to.
@@ -549,18 +564,12 @@ impl Reading {
             for event in events {
                 changed |= take(open, event, &mut refuse);
             }
-        }
+            open.fork.stdin.clone()
+        };
         for (provider, req) in refuse {
             // A fork asks for nothing: what it asks is refused.
             if let Some(bytes) = self.driver.reply(&provider, &req, Reply::Refuse)
-                && let Some(open) = engine
-                    .asides()
-                    .slots
-                    .lock()
-                    .unwrap()
-                    .get(&self.session)
-                    .and_then(|s| s.open.as_ref().or(s.closed.as_ref().map(|c| &c.0)))
-                && let Some(pipe) = open.fork.stdin.lock().unwrap().as_mut()
+                && let Some(pipe) = stdin.lock().unwrap().as_mut()
             {
                 let _ = pipe.write_all(&bytes).and_then(|()| pipe.flush());
             }
