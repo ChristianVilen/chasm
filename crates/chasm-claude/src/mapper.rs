@@ -1,15 +1,15 @@
 //! One run's stream-json stdout as [`CanonicalEvent`]s.
 
-use chasm_model::raw_json;
+use chasm_model::{raw_json, raw_json_or_text};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
     AlwaysOffer, CanonicalEvent, Delta, Harness, Item, ItemBody, ItemId, ItemKind, ItemStatus,
-    Notice, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request, RequestId,
-    ResetCause, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId,
-    SpoolFile, SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId,
-    TurnOutcome, UsageSnapshot,
+    Notice, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, Request, RequestId, ResetCause,
+    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, SpoolFile,
+    SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
+    UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -253,10 +253,9 @@ impl Mapper {
             // its text.
             Err(_) => {
                 self.run.ensure(None, &mut out);
-                let text = String::from_utf8_lossy(text);
                 out.push(CanonicalEvent::Raw {
                     at: self.pos(&at),
-                    json: RawJson(serde_json::value::to_raw_value(&text).expect("a string")),
+                    json: raw_json_or_text(text),
                 });
             }
         }

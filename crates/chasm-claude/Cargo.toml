@@ -10,7 +10,7 @@ license.workspace = true
 [dependencies]
 chasm-claude-rpc = { path = "../chasm-claude-rpc" }
 chasm-model = { path = "../chasm-model" }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = "1"
 
 [dev-dependencies]
 chasm-fake = { path = "../chasm-fake" }
