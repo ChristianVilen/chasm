@@ -36,6 +36,7 @@ pub use model::SidebarModel;
 use crate::actions::focus::FocusOp;
 use crate::icons::{Icon, icon, status_icon};
 use crate::paths::tilde;
+use crate::prefix::Cmd;
 use crate::style;
 use crate::style::Typed as _;
 use crate::titlebar;
@@ -400,7 +401,11 @@ fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
         .tooltip_beside(|_, cx| {
-            crate::tabs::tip("Past sessions of every agent; ⌘K searches them", cx)
+            let label = match crate::keymap::shortcut(Cmd::Search, cx) {
+                Some(key) => format!("Past sessions of every agent; {key} searches them"),
+                None => "Past sessions of every agent".to_owned(),
+            };
+            crate::tooltip::command(label, Cmd::ShowHistory, cx)
         })
         .on_click(move |_: &ClickEvent, window, cx| on_history(SidebarEvent::History, window, cx))
         .child("History");
@@ -559,7 +564,7 @@ fn focus_button(focused: bool, on_event: &OnEvent) -> Stateful<Div> {
         .cursor_pointer()
         .when(focused, |d| d.bg(style::alpha(style::accent(), 0.14)))
         .when(!focused, |d| d.hover(|s| s.bg(style::hover())))
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::command(tip, Cmd::ToggleFocus, cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleFocus, window, cx)
         })
@@ -588,7 +593,7 @@ fn new_agent_button(can_act: bool, on_event: &OnEvent) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded(style::radius::R6)
-        .tooltip_beside(|_, cx| crate::tabs::tip("New agent (⌘T)", cx))
+        .tooltip_beside(|_, cx| crate::tooltip::command("New agent", Cmd::NewAgentTab, cx))
         .when(can_act, |d| {
             d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
                 move |_: &ClickEvent, window, cx| on_new(SidebarEvent::NewAgent, window, cx),
@@ -701,7 +706,9 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .text_color(style::muted())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-        .tooltip_beside(|_, cx| crate::tabs::tip("Settled sessions, to restore one", cx))
+        .tooltip_beside(|_, cx| {
+            crate::tooltip::command("Settled sessions, to restore one", Cmd::RestoreSession, cx)
+        })
         .on_click(move |event: &ClickEvent, window, cx| {
             let at = chasm_ui::menu::press_position(event);
             on_open(
@@ -893,7 +900,7 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
                 .bg(style::alpha(state_color, 0.11))
         })
         .when(!pill, |d| d.ty(style::ty::CAPTION.mono()))
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         // Before a row that acts on the press, such as the chooser's.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_: &ClickEvent, _, cx| {

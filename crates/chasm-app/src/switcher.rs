@@ -260,7 +260,7 @@ impl Switcher {
             .rounded(style::radius::R6)
             .cursor_pointer()
             .when(highlighted, |d| d.bg(style::sel()))
-            .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+            .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered && this.state.highlighted != at {
                     this.state.hover(at);
@@ -473,7 +473,7 @@ pub fn button(
             d.border_color(style::border())
                 .hover(|s| s.bg(style::hover()).border_color(style::edge()))
         })
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
         .child(dot(color(&state.color), 7.))

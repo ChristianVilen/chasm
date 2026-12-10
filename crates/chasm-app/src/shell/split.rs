@@ -28,10 +28,10 @@ use gpui::{
 use super::{Notice, PendingSheet, Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
 use crate::icons::{Icon, icon, status_icon};
+use crate::prefix::Cmd;
 use crate::sidebar::{self, SidebarEvent, menu::MenuTarget};
 use crate::style;
 use crate::style::Typed as _;
-use crate::tabs::tip;
 use crate::workspace::{self, Selection};
 
 /// How wide the strip that drags a divider is: its 1 px line and 4 px to
@@ -1067,7 +1067,7 @@ impl Shell {
             .child(SharedString::from(label))
             .when_some(tip, |d, tip| {
                 let tip = SharedString::from(tip);
-                d.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
             });
         // It opens the menu that hands the agent over to another harness.
         let harness = agent.map(|a| {
@@ -1265,16 +1265,18 @@ impl Shell {
             let closing = self.closing.values().any(|t| *t == id);
             let enabled = can_act && !closing;
             return controls.child(
-                pane_button("close-pane".into(), Icon::X, "Close this terminal", enabled).when(
+                pane_button(
+                    "close-pane".into(),
+                    Icon::X,
+                    "Close this terminal",
+                    Cmd::ClosePane,
                     enabled,
-                    |b| {
-                        b.on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.close_shell(id, cx)
-                            }),
-                        )
-                    },
-                ),
+                )
+                .when(enabled, |b| {
+                    b.on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.close_shell(id, cx)),
+                    )
+                }),
             );
         };
         let key = at.pane;
@@ -1284,8 +1286,8 @@ impl Shell {
         } else {
             0
         };
-        let button = |what: &str, glyph: Icon, tip: &'static str| {
-            pane_button(format!("{what}-{key}").into(), glyph, tip, can_act)
+        let button = |what: &str, glyph: Icon, tip: &'static str, cmd: Cmd| {
+            pane_button(format!("{what}-{key}").into(), glyph, tip, cmd, can_act)
         };
         let (worktree, window, pane, zoomed) = (
             at.tab.worktree.clone(),
@@ -1336,7 +1338,9 @@ impl Shell {
                         .text_color(style::soft())
                         .cursor_pointer()
                         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                        .tooltip_beside(|_, cx| tip("Show every pane again (⌃⌘Z)", cx))
+                        .tooltip_beside(|_, cx| {
+                            crate::tooltip::command("Show every pane again", Cmd::ToggleZoom, cx)
+                        })
                         .child("Zoomed")
                         .child(
                             div()
@@ -1350,42 +1354,59 @@ impl Shell {
                 button(
                     "split-right",
                     Icon::SplitRight,
-                    "Open a terminal to the right (⌘D)",
+                    "Open a terminal to the right",
+                    Cmd::Split {
+                        agent: false,
+                        axis: Axis::LeftRight,
+                    },
                 )
                 .when(can_act, |b| b.on_click(cx.listener(split(Axis::LeftRight)))),
             )
             .child(
-                button("split-down", Icon::SplitDown, "Open a terminal below (⇧⌘D)")
-                    .when(can_act, |b| b.on_click(cx.listener(split(Axis::TopBottom)))),
+                button(
+                    "split-down",
+                    Icon::SplitDown,
+                    "Open a terminal below",
+                    Cmd::Split {
+                        agent: false,
+                        axis: Axis::TopBottom,
+                    },
+                )
+                .when(can_act, |b| b.on_click(cx.listener(split(Axis::TopBottom)))),
             )
             .when(leaves > 1, |h| {
                 let (glyph, tip) = if zoomed {
-                    (Icon::Unzoom, "Show every pane again (⌃⌘Z)")
+                    (Icon::Unzoom, "Show every pane again")
                 } else {
-                    (Icon::Zoom, "Zoom this pane (⌃⌘Z)")
+                    (Icon::Zoom, "Zoom this pane")
                 };
-                h.child(button("zoom", glyph, tip).when(can_act, |b| b.on_click(cx.listener(zoom))))
+                h.child(
+                    button("zoom", glyph, tip, Cmd::ToggleZoom)
+                        .when(can_act, |b| b.on_click(cx.listener(zoom))),
+                )
             })
             .when(closes, |h| {
                 let tip = if terminal.is_some() {
-                    "Close this terminal (⌘W)"
+                    "Close this terminal"
                 } else {
-                    "Close this pane (⌘W)"
+                    "Close this pane"
                 };
-                h.child(button("close", Icon::X, tip).when(can_act, |b| {
-                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if this.hub.read(cx).state().can_act() {
-                            this.layout(
-                                LayoutAction::ClosePane {
-                                    target: target(),
-                                    window,
-                                    pane,
-                                },
-                                cx,
-                            );
-                        }
-                    }))
-                }))
+                h.child(
+                    button("close", Icon::X, tip, Cmd::ClosePane).when(can_act, |b| {
+                        b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if this.hub.read(cx).state().can_act() {
+                                this.layout(
+                                    LayoutAction::ClosePane {
+                                        target: target(),
+                                        window,
+                                        pane,
+                                    },
+                                    cx,
+                                );
+                            }
+                        }))
+                    }),
+                )
             })
     }
 }
@@ -1406,11 +1427,13 @@ fn ended_line(reason: &str, next: &str) -> Div {
 }
 
 /// A pane header's icon button, dimmed and inert while `enabled` is
-/// false, naming what it does on hover.
+/// false, naming what it does on hover with the key of `cmd`, the command
+/// that does the same.
 pub(super) fn pane_button(
     id: SharedString,
     glyph: Icon,
     label: impl Into<SharedString>,
+    cmd: Cmd,
     enabled: bool,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
@@ -1433,7 +1456,7 @@ pub(super) fn pane_button(
         .when(enabled, |b| {
             b.cursor_pointer().hover(|s| s.bg(style::hover()))
         })
-        .tooltip_beside(move |_, cx| tip(label.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::command(label.clone(), cmd, cx))
         .child(glyph.when(enabled, |g| {
             g.group_hover(id, |s| s.text_color(style::text()))
         }))

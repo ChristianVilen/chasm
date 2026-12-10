@@ -32,6 +32,7 @@ mod sync;
 mod tabs;
 mod text_size;
 mod titlebar;
+mod tooltip;
 mod visits;
 mod workspace;
 

@@ -194,7 +194,7 @@ impl ChatView {
                             .ok();
                     }
                 })
-                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| {
                         this.heartbeat_menu = !this.heartbeat_menu;
@@ -261,7 +261,7 @@ impl ChatView {
             let me = me.clone();
             let key = SharedString::from(format!("hb-end-{id}"));
             button(ElementId::Name(key), label)
-                .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
                 .on_click(move |_, _, cx| {
                     me.update(cx, |this, cx| this.end_heartbeat(&id, cx)).ok();
                 })

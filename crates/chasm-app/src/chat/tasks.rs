@@ -20,7 +20,7 @@ use crate::icons::{Icon, icon};
 use crate::sidebar::now_ms;
 use crate::style;
 use crate::style::Typed as _;
-use crate::tabs::tip;
+use crate::tooltip::text as tip;
 
 /// An open list scrolls past this height.
 const LIST_MAX: gpui::Rems = style::r(192.);

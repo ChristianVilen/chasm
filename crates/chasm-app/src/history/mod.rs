@@ -1642,7 +1642,7 @@ impl HistoryBrowser {
                         }))
                     })
                     .when_some(no_fork, |d, why| {
-                        d.tooltip_beside(move |_, cx| crate::tabs::tip(why.clone(), cx))
+                        d.tooltip_beside(move |_, cx| crate::tooltip::text(why.clone(), cx))
                     }),
             )
             .child(

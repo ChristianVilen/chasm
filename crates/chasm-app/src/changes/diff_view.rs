@@ -152,7 +152,7 @@ impl ChangesView {
                     .text_color(style::faint())
                     .cursor_pointer()
                     .hover(|d| d.text_color(style::text()))
-                    .tooltip_beside(|_, cx| crate::tabs::tip("Back to the changes", cx))
+                    .tooltip_beside(|_, cx| crate::tooltip::text("Back to the changes", cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.viewing = None;
                         cx.notify();

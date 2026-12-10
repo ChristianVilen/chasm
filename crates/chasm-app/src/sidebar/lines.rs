@@ -67,7 +67,7 @@ fn time_slot(id: SharedString, slot: clock::Slot) -> Stateful<Div> {
     match slot.tip {
         Some(tip) => {
             let tip = SharedString::from(tip);
-            label.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+            label.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         }
         None => label,
     }
@@ -185,7 +185,7 @@ pub(super) fn agent_line(
         match &s.state {
             chasm_protocol::StopState::Failed { detail } => {
                 let tip = SharedString::from(detail.clone());
-                tag.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                tag.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
             }
             chasm_protocol::StopState::Stopping {} => tag,
         }
@@ -234,7 +234,7 @@ pub(super) fn agent_line(
                 .whitespace_nowrap()
                 .ty(style::ty::CAPTION)
                 .text_color(style::faint())
-                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .child(SharedString::from(format!("· {label} project")))
         });
     // The stop tag and time, which the hover strip covers: as wide as the
@@ -317,7 +317,7 @@ pub(super) fn marker(id: SharedString, glyph: gpui::Svg, tip: &'static str) -> S
         .flex_none()
         .flex()
         .items_center()
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
         .child(glyph)
 }
 
@@ -512,7 +512,7 @@ pub(super) fn ports_badge(
         .gap(style::r(3.))
         .ty(style::ty::CAPTION.mono())
         .cursor_pointer()
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_click(move |event: &ClickEvent, window, cx| {
             cx.stop_propagation();
             if first.opens() {
@@ -713,7 +713,7 @@ pub(super) fn row_button(id: SharedString, glyph: Icon, tip: &'static str) -> St
         .border_color(gpui::transparent_black())
         .cursor_pointer()
         .hover(|s| s.bg(style::sel()).border_color(style::edge()))
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
         .child(
             icon(glyph, style::icon::I12)
                 .text_color(style::muted())

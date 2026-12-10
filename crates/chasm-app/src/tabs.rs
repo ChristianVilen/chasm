@@ -105,7 +105,7 @@ pub fn render(
             .flex()
             .items_center()
             .px(style::r(10.))
-            .tooltip_beside(move |_, cx| tip(crate::keymap::with_shortcut(label, cmd, cx), cx))
+            .tooltip_beside(move |_, cx| crate::tooltip::command(label, cmd, cx))
             .when(props.can_act, |d| {
                 d.cursor_pointer()
                     .on_click(move |_: &ClickEvent, window, cx| on_event(event.clone(), window, cx))
@@ -155,6 +155,9 @@ pub fn render(
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .hover(|s| s.text_color(style::text()))
+                .tooltip_beside(|_, cx| {
+                    crate::tooltip::command("Show or hide the popup shell", Cmd::TogglePopup, cx)
+                })
                 // The window's own focus would otherwise land on the shell
                 // before the popup records what to give focus back to.
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -236,7 +239,7 @@ fn tab_element(
                 .id(SharedString::from(format!("tab-harness-{id}")))
                 .flex_none()
                 .flex()
-                .tooltip_beside(move |_, cx| tip(h.display_name(), cx))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(h.display_name(), cx))
                 .child(crate::harness::mark(
                     h,
                     style::icon::I11,
@@ -273,6 +276,7 @@ fn tab_element(
         .size(style::r(16.))
         .rounded(style::radius::R3)
         .when(!tab.active, |d| Hover::revealed(d, &tab_group))
+        .tooltip_beside(|_, cx| crate::tooltip::command("Close tab", Cmd::CloseTab, cx))
         // Disabled, it still isn't a click on the tab.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(can_act, |d| {
@@ -372,29 +376,4 @@ fn tab_element(
         .children(panes)
         .child(close)
         .into_any_element()
-}
-
-/// A tooltip saying what a button does.
-pub fn tip(label: impl Into<gpui::SharedString>, cx: &mut App) -> gpui::AnyView {
-    let label = label.into();
-    cx.new(|_| Tip(label, std::time::Instant::now())).into()
-}
-
-/// A tooltip's label and when it opened, so it can fade in.
-struct Tip(gpui::SharedString, std::time::Instant);
-
-impl Render for Tip {
-    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        div()
-            .opacity(chasm_ui::fade::fade_in(self.1, window))
-            .px(style::space::S8)
-            .py(style::space::S4)
-            .rounded(style::radius::R6)
-            .border_1()
-            .border_color(style::edge())
-            .bg(style::panel2())
-            .ty(style::ty::CAPTION)
-            .text_color(style::text2())
-            .child(self.0.clone())
-    }
 }

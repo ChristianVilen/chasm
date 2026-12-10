@@ -78,7 +78,7 @@ impl ChatView {
                     Some(key) => format!("Stashed drafts. {key} stashes what you are typing."),
                     None => "Stashed drafts.".to_owned(),
                 };
-                crate::tabs::tip(tip, cx)
+                crate::tooltip::text(tip, cx)
             })
             .child("Stash")
             .child(
@@ -155,7 +155,7 @@ impl ChatView {
                                     }),
                                 )
                             })
-                            .tooltip_beside(|_, cx| crate::tabs::tip("Delete", cx))
+                            .tooltip_beside(|_, cx| crate::tooltip::text("Delete", cx))
                             .child(icon(Icon::X, style::icon::I10).text_color(style::faint())),
                     )
             });

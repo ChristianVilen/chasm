@@ -1095,7 +1095,7 @@ impl Cleanup {
                             bytes(s.bytes),
                             if s.partial { "+" } else { "" }
                         )))
-                        .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                         .into_any_element()
                 }
                 Load::Idle | Load::Failed(_) => div()
@@ -1178,7 +1178,7 @@ impl Cleanup {
                         .whitespace_nowrap()
                         .child(SharedString::from(text)),
                 )
-                .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         };
         match &r.status {
             Status::Changed(changes) => {

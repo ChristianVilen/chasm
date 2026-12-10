@@ -259,7 +259,7 @@ pub fn segments(
     let link = Link::Action(std::rc::Rc::new(LinkAction {
         target: tip.clone(),
         open,
-        tooltip: Box::new(move |_, cx| crate::tabs::tip(tip.clone(), cx)),
+        tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
     }));
     let mut out = vec![Segment {
         text: name.into(),

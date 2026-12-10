@@ -2,6 +2,7 @@
 //! change what the diff shows.
 
 use super::*;
+use crate::prefix::Cmd;
 
 impl ChangesView {
     pub(super) fn header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -52,7 +53,7 @@ impl ChangesView {
                     }
                 })),
             );
-        let icon_button = |id: &'static str, glyph, tip: SharedString| {
+        let icon_button = |id: &'static str, glyph, tip: SharedString, cmd: Option<Cmd>| {
             div()
                 .id(id)
                 .flex_none()
@@ -63,7 +64,10 @@ impl ChangesView {
                 .rounded(style::radius::R6)
                 .cursor_pointer()
                 .hover(|d| d.bg(style::hover()))
-                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .tooltip_beside(move |_, cx| {
+                    let key = cmd.and_then(|cmd| crate::keymap::shortcut(cmd, cx));
+                    crate::tooltip::keyed(tip.clone(), key, cx)
+                })
                 .child(crate::icons::icon(glyph, style::icon::I13).text_color(style::muted()))
         };
         let max = self.maximised;
@@ -80,18 +84,21 @@ impl ChangesView {
                 "Maximise over the chat"
             }
             .into(),
+            Some(Cmd::MaximiseChanges),
         )
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChangesEvent::Maximise(!max))));
         let reload = icon_button(
             "changes-reload",
             crate::icons::Icon::Refresh,
             "Refresh".into(),
+            None,
         )
         .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
         let close = icon_button(
             "changes-close",
             crate::icons::Icon::X,
-            crate::keymap::with_shortcut("Close", crate::prefix::Cmd::ToggleChanges, cx).into(),
+            "Close".into(),
+            Some(Cmd::ToggleChanges),
         )
         .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Close)));
         div()
@@ -238,7 +245,7 @@ impl ChangesView {
             .cursor_pointer()
             .hover(|d| d.bg(style::hover()).text_color(style::text()))
             .tooltip_beside(move |_, cx| {
-                crate::tabs::tip(
+                crate::tooltip::text(
                     if open {
                         "Hide the file list"
                     } else {
@@ -276,7 +283,7 @@ impl ChangesView {
                 .rounded(style::radius::R5)
                 .when(on, |d| d.bg(style::sel()))
                 .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(style::hover())))
-                .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
                 .child(
                     crate::icons::icon(glyph, style::icon::I13).text_color(if on {
                         style::text()

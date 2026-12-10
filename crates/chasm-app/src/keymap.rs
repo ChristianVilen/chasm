@@ -608,15 +608,6 @@ pub fn prefix_shortcut(cmd: Cmd, cx: &App) -> Option<String> {
     cx.try_global::<Current>()?.0.prefix_shortcut(cmd)
 }
 
-/// `text` with the key of `cmd` after it, as "Close (⌘B)", or alone when
-/// no key runs it.
-pub fn with_shortcut(text: &str, cmd: Cmd, cx: &App) -> String {
-    match shortcut(cmd, cx) {
-        Some(key) => format!("{text} ({key})"),
-        None => text.to_owned(),
-    }
-}
-
 /// The key that restarts an app a newer chasmd refused, where the keymap
 /// leaves it free.
 pub const RESTART_KEY: &str = "cmd-r";
@@ -686,6 +677,11 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
 /// is left to the caller to cancel.
 pub fn apply(keymap: &Keymap, cx: &mut App) {
     cx.set_global(Current(keymap.clone()));
+    // A terminal's find bar names the keys of the app's find commands.
+    cx.set_global(chasm_terminal_view::FindKeys {
+        older: keymap.shortcut(Cmd::FindNext),
+        newer: keymap.shortcut(Cmd::FindPrev),
+    });
     cx.clear_key_bindings();
     bind_static(&keymap.composer, cx);
     // ⌘ and ⌃ shortcuts and the prefix don't run while the prefix is armed,

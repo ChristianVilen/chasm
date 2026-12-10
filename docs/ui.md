@@ -6,6 +6,7 @@ For the GPUI crates: `chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-te
 
 - `chasm_ui::tokens` (`crates/chasm-ui/src/tokens.rs`) holds the prototype CSS's design tokens: colours, font families, text roles, radii, spacing, heights, icon sizes and timings. chasm-app reaches them through `style`. Take colours, fonts, radii and icon sizes from it rather than writing literals, adding a token when the prototype has a new value; use its spacing and heights where a surface follows the prototype's steps.
 - Style text by role with `.ty(style::ty::ROLE)` (`ROLE.mono()` for mono), never `.text_size`, `.font_family` or `.font_features`: a role sets the size, a whole-pixel line height, the family and its figures or ligatures. `scripts/check-text-roles`, part of `just check`, enforces this. Pick the role by what the text is, not by the prototype's pixel size; `tokens::ty` lists the roles and what each is for. Editors take `design_size()` and `design_line()`.
+- Tooltips go through chasm-app's `tooltip` module. A control that does what a command does names it with `tooltip::command(label, cmd, cx)`, which draws the key the keymap in force gives it as caps after the label; don't write a key into the label.
 - Key caps (`⇧⌘I`, `⌃F`, `esc`) take a UI role, never `.mono()`: the system font draws ⌘ ⇧ ⌥ ⌃ at its letters' size, while mono fonts draw them small and light or leave them to a fallback, so a cap's modifiers and key look mismatched.
 
 ## Motion

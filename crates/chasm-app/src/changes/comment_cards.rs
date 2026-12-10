@@ -34,7 +34,7 @@ impl ChangesView {
                             .text_color(style::faint())
                             .cursor_pointer()
                             .hover(|d| d.text_color(style::text()))
-                            .tooltip_beside(|_, cx| crate::tabs::tip("Remove", cx))
+                            .tooltip_beside(|_, cx| crate::tooltip::text("Remove", cx))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.remove_comment(id, cx)),
                             )

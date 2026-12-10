@@ -579,7 +579,7 @@ impl ChatView {
                             .rounded(style::radius::R5)
                             .cursor_pointer()
                             .hover(|s| s.bg(style::hover()))
-                            .tooltip_beside(|_, cx| crate::tabs::tip("Close and discard (esc)", cx))
+                            .tooltip_beside(|_, cx| crate::tooltip::keyed("Close and discard", Some("esc"), cx))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.close_aside(window, cx)
                             }))

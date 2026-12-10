@@ -221,13 +221,13 @@ impl ChatView {
             .child(
                 button("image-zoom")
                     .child(zoom)
-                    .tooltip_beside(move |_, cx| crate::tabs::tip(zoom_tip, cx))
+                    .tooltip_beside(move |_, cx| crate::tooltip::text(zoom_tip, cx))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_actual(cx))),
             )
             .child(
                 button("image-close")
                     .child(icon(Icon::X, style::icon::I11).text_color(style::muted()))
-                    .tooltip_beside(|_, cx| crate::tabs::tip("Close (esc)", cx))
+                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_image(&CloseImage, window, cx)
                     })),

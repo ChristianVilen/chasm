@@ -483,7 +483,7 @@ impl TerminalPane {
     pub(crate) fn render_find(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let bar = self.find.as_ref()?;
         let count = bar.count(cx);
-        let toggle = |id: &'static str, label: &'static str, on: bool, tip: &'static str| {
+        let toggle = |id: &'static str, label: &'static str, on: bool, tip: Tip| {
             button(id, label, tip)
                 .ty(ty::CODE)
                 .when(on, |b| b.bg(color::sel()).text_color(color::text()))
@@ -541,29 +541,41 @@ impl TerminalPane {
                         })),
                 )
                 .child(
-                    toggle("find-case", "Aa", bar.case_sensitive, "Match case (⌥⌘C)").on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                    toggle(
+                        "find-case",
+                        "Aa",
+                        bar.case_sensitive,
+                        Tip::Fixed("Match case", "⌥⌘C"),
+                    )
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
                             this.toggle_case(&ToggleCase, window, cx)
-                        }),
-                    ),
+                        },
+                    )),
                 )
                 .child(
-                    toggle("find-regex", ".*", bar.regex, "Regular expression (⌥⌘R)").on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                    toggle(
+                        "find-regex",
+                        ".*",
+                        bar.regex,
+                        Tip::Fixed("Regular expression", "⌥⌘R"),
+                    )
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
                             this.toggle_regex(&ToggleRegex, window, cx)
-                        }),
-                    ),
+                        },
+                    )),
                 )
                 .child(
-                    button("find-older", "↑", "Older match (↵)")
+                    button("find-older", "↑", Tip::Older)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(true, cx))),
                 )
                 .child(
-                    button("find-newer", "↓", "Newer match (⇧↵)")
+                    button("find-newer", "↓", Tip::Newer)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step(false, cx))),
                 )
                 .child(
-                    button("find-close", "✕", "Close (esc)").on_click(cx.listener(
+                    button("find-close", "✕", Tip::Fixed("Close", "esc")).on_click(cx.listener(
                         |this, _: &ClickEvent, window, cx| this.close_find(&CloseFind, window, cx),
                     )),
                 ),
@@ -571,7 +583,7 @@ impl TerminalPane {
     }
 }
 
-fn button(id: &'static str, label: &'static str, tip: &'static str) -> gpui::Stateful<gpui::Div> {
+fn button(id: &'static str, label: &'static str, tip: Tip) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_none()
@@ -585,24 +597,44 @@ fn button(id: &'static str, label: &'static str, tip: &'static str) -> gpui::Sta
         .text_color(color::muted())
         .cursor_pointer()
         .hover(|s| s.bg(color::hover()).text_color(color::text()))
-        .tooltip_beside(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+        .tooltip_beside(move |_, cx| {
+            let (label, key) = match tip {
+                Tip::Fixed(label, key) => (label, Some(key.to_owned())),
+                Tip::Older => ("Older match", FindKeys::of(cx).older),
+                Tip::Newer => ("Newer match", FindKeys::of(cx).newer),
+            };
+            chasm_ui::tip::labelled(label, key, cx)
+        })
         .child(label)
 }
 
-struct Tip(SharedString);
+/// What a find bar button's tooltip says, and the key it names.
+#[derive(Clone, Copy)]
+enum Tip {
+    /// A label and the bar's own key for it.
+    Fixed(&'static str, &'static str),
+    /// The keys the app gives the find commands, from [`FindKeys`].
+    Older,
+    Newer,
+}
 
-impl gpui::Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(space::S6)
-            .py(space::S2)
-            .rounded(radius::R5)
-            .bg(color::panel2())
-            .border(border::HAIRLINE)
-            .border_color(color::edge())
-            .ty(ty::CAPTION)
-            .text_color(color::text())
-            .child(self.0.clone())
+/// How the app shows the keys that step the find bar to the older and the
+/// newer match, for its buttons' tooltips. Without it, the bar's own
+/// Return and Shift-Return.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FindKeys {
+    pub older: Option<String>,
+    pub newer: Option<String>,
+}
+
+impl gpui::Global for FindKeys {}
+
+impl FindKeys {
+    fn of(cx: &App) -> Self {
+        cx.try_global::<Self>().cloned().unwrap_or_else(|| Self {
+            older: Some("↵".to_owned()),
+            newer: Some("⇧↵".to_owned()),
+        })
     }
 }
 

@@ -834,17 +834,21 @@ impl ChatView {
             )
             .child(
                 button("find-previous", Icon::ChevronDown, style::icon::I12, true)
-                    .tooltip_beside(|_, cx| crate::tabs::tip("Previous match (⇧↵)", cx))
+                    .tooltip_beside(|_, cx| {
+                        crate::tooltip::command("Previous match", crate::prefix::Cmd::FindPrev, cx)
+                    })
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(false, cx))),
             )
             .child(
                 button("find-next", Icon::ChevronDown, style::icon::I12, false)
-                    .tooltip_beside(|_, cx| crate::tabs::tip("Next match (↵)", cx))
+                    .tooltip_beside(|_, cx| {
+                        crate::tooltip::command("Next match", crate::prefix::Cmd::FindNext, cx)
+                    })
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(true, cx))),
             )
             .child(
                 button("find-close", Icon::X, style::icon::I11, false)
-                    .tooltip_beside(|_, cx| crate::tabs::tip("Close (esc)", cx))
+                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.close_find(&CloseFind, window, cx)
                     })),

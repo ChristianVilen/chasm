@@ -96,7 +96,7 @@ impl ChatView {
                     };
                     me.update(cx, |_, cx| cx.emit(open)).ok();
                 }),
-                tooltip: Box::new(move |_, cx| crate::tabs::tip(shown.clone(), cx)),
+                tooltip: Box::new(move |_, cx| crate::tooltip::text(shown.clone(), cx)),
             })))
         })
     }

@@ -479,7 +479,7 @@ impl ChatView {
                 .flex_none()
                 .ty(style::ty::CAPTION)
                 .text_color(style::faint())
-                .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .child(format!("Details not shown for {}", harness.as_str()))
         });
         let group = group_name("subagent", key);
@@ -1180,7 +1180,7 @@ impl ChatView {
             copied,
         )
         .tooltip_beside(move |_, cx| {
-            crate::tabs::tip(if copied { "Copied" } else { "Copy prompt" }, cx)
+            crate::tooltip::text(if copied { "Copied" } else { "Copy prompt" }, cx)
         })
         .on_click(cx.listener(move |this, _, _, cx| this.copied(of.clone(), source.clone(), cx)));
         let busy = matches!(
@@ -1194,7 +1194,7 @@ impl ChatView {
                 "Edit from here: go back to before this prompt and edit it"
             };
             action_button("rewind", Icon::Pencil, false)
-                .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
                 .when(busy, |d| d.opacity(0.45).cursor_default())
                 .when(!busy, |d| {
                     d.on_click(cx.listener(move |_, _, _, cx| {
@@ -1642,7 +1642,7 @@ impl ChatView {
         )
         .debug_selector(|| "copy-reply".to_owned())
         .tooltip_beside(move |_, cx| {
-            crate::tabs::tip(if copied { "Copied" } else { "Copy reply" }, cx)
+            crate::tooltip::text(if copied { "Copied" } else { "Copy reply" }, cx)
         })
         .on_click(move |_, _, cx| {
             let (of, source) = (of.clone(), source.clone());
@@ -1660,7 +1660,7 @@ impl ChatView {
             let (id, me) = (item.id.clone(), me.clone());
             action_button("fork", Icon::Fork, false)
                 .tooltip_beside(|_, cx| {
-                    crate::tabs::tip(
+                    crate::tooltip::text(
                         "Fork from here: start a new session with the conversation up to here",
                         cx,
                     )
@@ -1672,7 +1672,7 @@ impl ChatView {
         });
         let (quoted, quoter) = (text.clone(), me.clone());
         let quote = action_button("quote-reply", Icon::Quote, false)
-            .tooltip_beside(|_, cx| crate::tabs::tip("Quote in reply", cx))
+            .tooltip_beside(|_, cx| crate::tooltip::text("Quote in reply", cx))
             .on_click(move |_, window, cx| {
                 quoter
                     .update(cx, |this, cx| {
@@ -3284,7 +3284,7 @@ impl ChatView {
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()).text_color(style::text()))
             .when(copying.is_none(), |d| Hover::revealed(d, group))
-            .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
+            .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 // Not a click on the header, which opens or closes it.
                 cx.stop_propagation();
@@ -3680,7 +3680,7 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
                 .flex_none()
                 .text_color(style::faint())
                 .tooltip_beside(|_, cx| {
-                    crate::tabs::tip(
+                    crate::tooltip::text(
                         "Chasm answers requests it doesn't serve with an error, and the agent \
                          carries on",
                         cx,
@@ -4181,7 +4181,7 @@ fn divider(
                 .max_w(relative(0.8))
                 .child(plain(text).selectable(Some(select)))
                 .when_some(tip, |d, tip| {
-                    d.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                    d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 }),
         )
         .children(action)

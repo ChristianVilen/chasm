@@ -322,7 +322,7 @@ impl Render for StatusBar {
                     .id("plugin-problem")
                     .flex_none()
                     .text_color(style::wait())
-                    .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                    .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                     .child("No chasm skill"),
             );
         }
@@ -375,7 +375,7 @@ fn resources_item(
                     Some(snapshot) => cx
                         .new(|_| crate::resources::view::StatusTip { snapshot, model })
                         .into(),
-                    None => crate::tabs::tip("Not sampled yet", cx),
+                    None => crate::tooltip::text("Not sampled yet", cx),
                 }
             })
         })

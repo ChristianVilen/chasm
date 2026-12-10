@@ -328,7 +328,7 @@ impl ChatView {
             .text_color(style::text())
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()))
-            .tooltip_beside(|_, cx| crate::tabs::tip("Quote in your reply (>)", cx))
+            .tooltip_beside(|_, cx| crate::tooltip::keyed("Quote in your reply", Some(">"), cx))
             // On press, before a press anywhere else would move the
             // selection it quotes.
             .on_mouse_down(

@@ -1667,7 +1667,7 @@ fn control(
         .when(enabled, |d| {
             d.cursor_pointer().hover(|d| d.bg(style::hover()))
         })
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child(crate::icons::icon(glyph, style::icon::I14).text_color(color))
 }
 

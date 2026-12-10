@@ -62,7 +62,7 @@ pub fn chip(id: impl Into<SharedString>, chip: &Chip, bare: bool) -> Stateful<Di
         .bg(style::alpha(color, 0.15))
         .hover(move |s| s.bg(style::alpha(color, 0.26)))
         .cursor_pointer()
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child(icon(glyph, style::icon::I11).text_color(color))
         .when(!bare, |d| d.child(SharedString::from(chip.label.clone())))
 }
@@ -606,7 +606,7 @@ fn stop_button(id: String, tip: SharedString) -> Stateful<Div> {
                 .border_color(style::alpha(style::fail(), 0.45))
                 .bg(style::alpha(style::fail(), 0.12))
         })
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child("Stop")
 }
 
@@ -1117,7 +1117,7 @@ fn head_row(what: String, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) 
                 .text_color(style::muted())
                 .cursor_pointer()
                 .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                .tooltip_beside(|_, cx| crate::tabs::tip("Close (esc)", cx))
+                .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
                 .on_click(on_close)
                 .child(icon(Icon::X, style::icon::I11)),
         )

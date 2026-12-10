@@ -239,13 +239,10 @@ impl Shell {
         } else {
             "Starting popup shell…"
         };
-        let tip = if command.is_some() {
-            "Close".to_owned()
+        let (tip, cmd) = if command.is_some() {
+            ("Close", prefix::Cmd::ClosePane)
         } else {
-            match self.keymap.shortcut(prefix::Cmd::TogglePopup) {
-                Some(key) => format!("Hide, the shell keeps running ({key})"),
-                None => "Hide, the shell keeps running".to_owned(),
-            }
+            ("Hide, the shell keeps running", prefix::Cmd::TogglePopup)
         };
         let hide = cx.listener(|this, _: &ClickEvent, _, cx| this.hide_popup(cx));
         let header = div()
@@ -278,7 +275,7 @@ impl Shell {
                     .text_color(style::faint())
                     .child(SharedString::from(crate::paths::tilde(&path))),
             )
-            .child(split::pane_button("popup-hide".into(), Icon::X, tip, true).on_click(hide));
+            .child(split::pane_button("popup-hide".into(), Icon::X, tip, cmd, true).on_click(hide));
         let body = match mounted {
             Some(mounted) => div()
                 .flex_1()

@@ -844,7 +844,7 @@ pub fn chip(
                         .cursor_pointer()
                         .hover(|s| s.bg(style::panel2()))
                         .child(icon(Icon::Pencil, style::icon::I11).text_color(style::muted()))
-                        .tooltip(|_, cx| crate::tabs::tip("Edit as text", cx))
+                        .tooltip(|_, cx| crate::tooltip::text("Edit as text", cx))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             on_edit(window, cx)

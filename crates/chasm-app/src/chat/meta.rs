@@ -152,7 +152,12 @@ pub(super) fn model_pill(
             ))
         })
         .when(!inert, |pill| {
-            pill.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+            pill.tooltip_beside(move |_, cx| {
+                let key = menu
+                    .then(|| crate::keymap::shortcut(crate::prefix::Cmd::ChooseModel, cx))
+                    .flatten();
+                crate::tooltip::keyed(tip.clone(), key, cx)
+            })
         })
 }
 

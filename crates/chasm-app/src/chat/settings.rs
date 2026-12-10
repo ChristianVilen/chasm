@@ -21,6 +21,7 @@ use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*};
 use super::ChatView;
 use super::foot::{PillText, Squeeze, next_note};
 use crate::icons::{Icon, icon};
+use crate::prefix::Cmd;
 use crate::style;
 use crate::style::Typed as _;
 
@@ -729,15 +730,13 @@ impl ChatView {
             choices,
             choose,
         } = pill;
+        let steps = self.steps_modes();
         let (id, menu_id, heading, setting_tip) = match setting {
             Setting::Mode => (
                 "agent-mode",
                 "agent-mode-menu",
                 "Mode",
-                match crate::keymap::composer_shortcut("cycle-agent", cx) {
-                    Some(key) if self.steps_modes() => format!("How the agent works ({key})"),
-                    _ => "How the agent works".to_owned(),
-                },
+                "How the agent works".to_owned(),
             ),
             Setting::Effort => (
                 "agent-effort",
@@ -771,7 +770,16 @@ impl ChatView {
                     .hover(|s| s.bg(style::hover()))
                     .tooltip_beside(move |_, cx| {
                         let tip = own_tip.clone().unwrap_or_else(|| setting_tip.clone());
-                        crate::tabs::tip(gpui::SharedString::from(tip), cx)
+                        // Where the composer's key steps the modes, it is
+                        // the key that changes this one.
+                        let key = match setting {
+                            Setting::Mode if steps => {
+                                crate::keymap::composer_shortcut("cycle-agent", cx)
+                            }
+                            Setting::Mode => crate::keymap::shortcut(Cmd::ChooseMode, cx),
+                            Setting::Effort => crate::keymap::shortcut(Cmd::ChooseEffort, cx),
+                        };
+                        crate::tooltip::keyed(tip, key, cx)
                     })
                     .on_menu_click(
                         (cx.entity_id(), menu_id),

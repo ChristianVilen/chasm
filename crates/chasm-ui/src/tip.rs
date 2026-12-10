@@ -7,11 +7,13 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Style, Window, WindowId, canvas, point, prelude::*, px,
+    AnyElement, AnyView, App, Bounds, Div, Element, ElementId, FontWeight, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Style, Window, WindowId,
+    canvas, div, point, prelude::*, px,
 };
 
-use crate::tokens::r;
+use crate::tokens::ty::{self, Typed as _};
+use crate::tokens::{color, r, radius, space};
 
 /// The gap between a tooltip and its element, in design pixels.
 const GAP: f32 = 4.;
@@ -285,6 +287,91 @@ fn place(anchor: Bounds<Pixels>, height: Pixels, gap: Pixels, bottom: Pixels) ->
     } else {
         below.min(bottom - EDGE - height).max(EDGE)
     }
+}
+
+/// A tooltip's view: `label`, and after it `key` as key caps, one for
+/// each step of a sequence such as `⌃F O`. It fades in as it opens.
+pub fn labelled(
+    label: impl Into<SharedString>,
+    key: Option<impl Into<SharedString>>,
+    cx: &mut App,
+) -> AnyView {
+    let tip = Tip {
+        label: label.into(),
+        key: key.map(Into::into),
+        opened: std::time::Instant::now(),
+    };
+    cx.new(|_| tip).into()
+}
+
+/// The view [`labelled`] makes.
+pub struct Tip {
+    label: SharedString,
+    key: Option<SharedString>,
+    opened: std::time::Instant,
+}
+
+impl Tip {
+    pub fn label(&self) -> &SharedString {
+        &self.label
+    }
+
+    /// The steps of its key, a cap each.
+    pub fn steps(&self) -> impl Iterator<Item = SharedString> + '_ {
+        (self.key.iter())
+            .flat_map(|k| k.split(' '))
+            .map(|s| SharedString::from(s.to_owned()))
+    }
+}
+
+impl Render for Tip {
+    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .opacity(crate::fade::fade_in(self.opened, window))
+            .flex()
+            .items_center()
+            .gap(space::S8)
+            .px(space::S8)
+            .py(space::S4)
+            .rounded(radius::R6)
+            .border_1()
+            .border_color(color::edge())
+            .bg(color::panel2())
+            .ty(ty::CAPTION)
+            .text_color(color::text2())
+            .child(self.label.clone())
+            .when(self.key.is_some(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(r(3.))
+                        .children(self.steps().map(cap)),
+                )
+            })
+    }
+}
+
+/// A key cap in a tooltip: outlined, in the UI family, as the palette's
+/// and the chat's caps are.
+fn cap(key: SharedString) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w(r(17.))
+        .h(r(17.))
+        .px(space::S4)
+        .rounded(radius::R4)
+        .border_1()
+        .border_color(color::edge())
+        .bg(color::panel2())
+        .ty(ty::MICRO)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color::muted())
+        .child(key)
 }
 
 #[cfg(test)]

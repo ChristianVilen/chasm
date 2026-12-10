@@ -102,7 +102,7 @@ impl ChatView {
                     .px(style::space::S8)
                     .rounded(style::radius::R5)
                     .when(!inert, |d| {
-                        d.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                        d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                     })
                     .map(|d| match chosen {
                         true => d.bg(style::sel()).text_color(style::text()).child(mark(
@@ -490,7 +490,7 @@ fn copyable(id: SharedString, command: &'static str) -> impl IntoElement {
         .text_color(style::text())
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
-        .tooltip_beside(|_, cx| crate::tabs::tip("Copy", cx))
+        .tooltip_beside(|_, cx| crate::tooltip::text("Copy", cx))
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_owned()))
         })

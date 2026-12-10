@@ -1257,7 +1257,7 @@ impl Palette {
             .max_w(gpui::relative(0.52))
             .overflow_hidden()
             .child(end)
-            .tooltip(move |_, cx| crate::tabs::tip(tip.clone(), cx));
+            .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx));
         div()
             .id(("palette-row", at))
             .flex_none()

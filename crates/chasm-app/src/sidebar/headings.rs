@@ -270,7 +270,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .rounded(style::radius::R6)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
         })
@@ -316,7 +316,7 @@ pub(super) fn focused_heading(
             SharedString::from(format!("elsewhere-{}", project.group.id.0)),
             format!("{waiting} elsewhere"),
         )
-        .tooltip_beside(|_, cx| crate::tabs::tip("Agents waiting on you in other projects", cx))
+        .tooltip_beside(|_, cx| crate::tooltip::text("Agents waiting on you in other projects", cx))
         .on_click(move |event: &ClickEvent, window, cx| {
             let target = menu::MenuTarget::Elsewhere(target.clone());
             on_open(
@@ -340,7 +340,9 @@ pub(super) fn focused_heading(
         .ty(style::ty::CAPTION)
         .text_color(style::muted())
         .hover(|s| s.bg(style::hover()).text_color(style::text()))
-        .tooltip_beside(|_, cx| crate::tabs::tip("Show every project", cx))
+        .tooltip_beside(|_, cx| {
+            crate::tooltip::command("Show every project", crate::prefix::Cmd::ToggleFocus, cx)
+        })
         .on_click(move |_: &ClickEvent, window, cx| {
             on_all(SidebarEvent::ShowAllProjects, window, cx)
         })
@@ -351,7 +353,7 @@ pub(super) fn focused_heading(
             "project-{}",
             project.group.id.0
         )))
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_mouse_down(MouseButton::Right, project_menu_opener(project, cx))
         .child(tic(
             icon(Icon::Target, style::icon::I13).text_color(style::accent())
@@ -385,7 +387,7 @@ pub(super) fn more_pips(project: &FocusProject, hidden: usize) -> Stateful<Div> 
         .items_center()
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .child(SharedString::from(format!("+{hidden}")))
 }
 
@@ -415,7 +417,7 @@ pub(super) fn pip(agent: &AgentRow, cx: &Ctx) -> Stateful<Div> {
         .rounded(style::radius::R5)
         .when(selected, |d| d.bg(style::sel()))
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
             on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
@@ -444,7 +446,7 @@ pub(super) fn terminal_pip(line: &Line, cx: &Ctx) -> Option<Stateful<Div>> {
         .rounded(style::radius::R5)
         .when(selected, |d| d.bg(style::sel()))
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
         .on_click(move |_: &ClickEvent, window, cx| {
             cx.stop_propagation();
             on_select(SidebarEvent::Select(selection), window, cx)
@@ -463,7 +465,7 @@ pub(super) fn needs_pill(project: &FocusProject, n: usize, cx: &Ctx) -> Stateful
         SharedString::from(format!("needs-{}", project.group.id.0)),
         needs_text(n),
     )
-    .tooltip_beside(|_, cx| crate::tabs::tip("Show the agents waiting on you", cx))
+    .tooltip_beside(|_, cx| crate::tooltip::text("Show the agents waiting on you", cx))
     .on_click(move |event: &ClickEvent, window, cx| {
         // The heading under it folds and unfolds.
         cx.stop_propagation();
@@ -662,7 +664,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
         .when(selected, |d| d.bg(style::sel()))
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
         // On the row, as its buttons cover the time on hover.
-        .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx));
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
     on_right_click(frame, id, cx)
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))

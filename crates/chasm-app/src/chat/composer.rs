@@ -284,7 +284,7 @@ impl ChatView {
             let mut editor = chasm_ui::theme::editor(&text, |_| editor_style(), cx);
             editor.set_read_only(mode != Mode::Active, cx);
             editor.set_chip_tooltip(|text, bounds, _, cx| {
-                let tip = crate::tabs::tip(text, cx);
+                let tip = crate::tooltip::text(text, cx);
                 chasm_ui::tip::beside(tip, Some(bounds), cx)
             });
             let end = text.len();
@@ -1492,7 +1492,7 @@ impl ChatView {
                 let key = (!self.asking(cx))
                     .then(|| keymap::composer_shortcut("stop", cx))
                     .flatten();
-                send_button("stop", "Stop", key, None, Press::when(enabled))
+                send_button("stop", "Stop", key.clone(), None, Press::when(enabled))
                     .child(stop_square())
                     .when(enabled, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
@@ -1502,7 +1502,9 @@ impl ChatView {
                             "Stop the turn. {} cancels the running command.",
                             harness.as_str()
                         ));
-                        b.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                        b.tooltip_beside(move |_, cx| {
+                            crate::tooltip::keyed(tip.clone(), key.clone(), cx)
+                        })
                     })
                     .into_any_element()
             }
@@ -1533,7 +1535,7 @@ impl ChatView {
                 })
                 .when_some(stop, |b, stop| {
                     let tip = SharedString::from(format!("Stop the turn with {stop}."));
-                    b.tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
+                    b.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 })
                 .into_any_element()
         };
