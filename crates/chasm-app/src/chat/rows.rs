@@ -1924,7 +1924,7 @@ impl ChatView {
             .text_color(style::faint())
             .into_any_element();
         let streaming = *status == ItemStatus::Streaming;
-        let glyph = self.glyph_slot(&thought_id, streaming, Some(brain), cx);
+        let glyph = self.glyph_slot(thought_id, streaming, Some(brain), cx);
         div()
             .flex()
             .flex_col()
