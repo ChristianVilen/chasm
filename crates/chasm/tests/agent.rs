@@ -192,7 +192,7 @@ fn list_here_and_remove_follow_the_worktree() {
     let shown = text(&out);
     assert!(shown.contains("only here: 1 untracked"), "{shown}");
     assert!(shown.contains("? notes.txt"), "{shown}");
-    assert!(shown.contains("branch other is kept"), "{shown}");
+    assert!(shown.contains("branch other is deleted too"), "{shown}");
     assert!(shown.contains("settles: other"), "{shown}");
     assert!(shown.contains("not removed: --yes"), "{shown}");
     assert!(Path::new(&other_path).exists());
@@ -203,14 +203,14 @@ fn list_here_and_remove_follow_the_worktree() {
         "{removed}"
     );
     assert!(!Path::new(&other_path).exists());
-    // The branch is kept, as the app keeps it by default, and the agent
-    // is settled.
+    // The branch is deleted, as `chasm worktree remove` deletes it, and the
+    // agent is settled.
     let branches = Command::new("git")
         .current_dir(&chasm.repo)
         .args(["branch", "--list", "other"])
         .output()
         .unwrap();
-    assert!(String::from_utf8_lossy(&branches.stdout).contains("other"));
+    assert!(!String::from_utf8_lossy(&branches.stdout).contains("other"));
     let live: Vec<String> = worktrees(&chasm, &[]).into_iter().map(|(a, _)| a).collect();
     assert_eq!(live, ["proj"]);
     assert_eq!(worktrees(&chasm, &["--settled"]).len(), 2);

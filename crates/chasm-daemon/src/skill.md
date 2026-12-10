@@ -88,7 +88,7 @@ several. Answer with an option's number or label, comma-separated where
 several are allowed, or free text.
 
 `remove` settles the worktree's agents, closes its terminals and deletes
-the directory, keeping the branch (`--delete-branch` deletes it) and a
+the directory and its branch (`--keep-branch` keeps it), keeping a
 snapshot for 30 days (`chasm worktree restore <snapshot>`). It first prints
 what exists only there and what it would stop, and stops without `--yes`
 if there is any; processes Chasm didn't start need `--allow-processes`.
@@ -102,7 +102,7 @@ chasm worktree path feature-x             # print its path
 git -C "$(chasm worktree path feature-x)" log --oneline -5
 chasm worktree rebase                     # onto its base; `--onto <rev>` for another
 chasm worktree set-base release           # change the base `merge` and `rebase` use
-chasm worktree remove feature-x           # as `agent remove`, but deletes the branch (`--keep-branch`)
+chasm worktree remove feature-x           # as `agent remove`, by the worktree's name
 ```
 
 A worktree is named by its directory name, its branch or its path; without

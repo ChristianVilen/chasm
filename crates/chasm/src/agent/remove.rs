@@ -1,11 +1,27 @@
 //! `chasm agent remove`.
 
 use anyhow::{Result, bail};
+use clap::Args;
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, Rejection, WorktreeRef,
 };
 
 use super::{Ctx, address, rejection, review};
+
+/// How `chasm agent remove` and `chasm worktree remove` remove a worktree.
+#[derive(Args, Clone, Copy)]
+pub struct RemoveOpts {
+    /// Remove it although work exists only there or something runs there
+    #[arg(long, short = 'f')]
+    pub yes: bool,
+    /// Keep its branch
+    #[arg(long)]
+    pub keep_branch: bool,
+    /// Remove it although processes chasm didn't start run there, leaving
+    /// them running
+    #[arg(long)]
+    pub allow_processes: bool,
+}
 
 /// Removes `worktree` as the app's remove sheet does: by chasmd's
 /// inspection and its token, with chasmd settling the agents and closing
@@ -14,13 +30,13 @@ use super::{Ctx, address, rejection, review};
 /// something runs there, unless `yes`; when processes chasm didn't start
 /// run there, unless `allow_processes`; and when the worktree changed
 /// since the inspection. `false` if it stopped.
-pub(super) fn run(
-    ctx: &mut Ctx<'_>,
-    worktree: WorktreeRef,
-    yes: bool,
-    delete_branch: bool,
-    allow_processes: bool,
-) -> Result<bool> {
+pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) -> Result<bool> {
+    let RemoveOpts {
+        yes,
+        keep_branch,
+        allow_processes,
+    } = opts;
+    let delete_branch = !keep_branch;
     let name = address::handle(&worktree.path)
         .unwrap_or(&worktree.path)
         .to_owned();

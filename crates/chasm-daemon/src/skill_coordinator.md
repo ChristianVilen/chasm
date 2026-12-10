@@ -106,7 +106,7 @@ chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' -
   would one whose worker didn't merge:
 
   ```sh
-  chasm agent remove phase-1 --delete-branch
+  chasm agent remove phase-1
   ```
 
   `agent remove` stops the agent, closes its terminals and removes the

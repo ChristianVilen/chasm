@@ -30,6 +30,8 @@ mod remove;
 mod review;
 mod wait;
 
+pub use remove::RemoveOpts;
+
 use address::{Agent, Agents};
 use chasmd::Chasmd;
 use wait::Outcome;
@@ -236,24 +238,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Remove an agent's worktree, as the app's "Remove worktree…" does:
-    /// its agents are settled and its terminals closed, and a snapshot
-    /// keeps its work for 30 days. Prints what it would lose and stop, and
-    /// stops there unless --yes or there is nothing
+    /// Remove an agent's worktree as the app's "Remove worktree…" does, and
+    /// its branch unless --keep-branch: its agents are settled and its
+    /// terminals closed, and a snapshot keeps its work for 30 days. Prints
+    /// what it would lose and stop, and stops there unless --yes or there
+    /// is nothing
     Remove {
         /// An agent, or a worktree by handle or path
         agent: String,
-        /// Remove it although work exists only there or something runs
-        /// there
-        #[arg(long)]
-        yes: bool,
-        /// Delete the worktree's branch too
-        #[arg(long)]
-        delete_branch: bool,
-        /// Remove it although processes chasm didn't start work there,
-        /// leaving them running
-        #[arg(long)]
-        allow_processes: bool,
+        #[command(flatten)]
+        opts: RemoveOpts,
     },
     /// Have chasm wake an agent later: once (a wake-up) or every so often,
     /// instead of sleeping inside your turn
@@ -656,12 +650,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             ctx.refresh()?;
             println!("restored as {}", ctx.agent(agent.id())?.address);
         }
-        Command::Remove {
-            agent,
-            yes,
-            delete_branch,
-            allow_processes,
-        } => {
+        Command::Remove { agent, opts } => {
             let worktree = match ctx.agents.resolve(&agent) {
                 Ok(found) => found
                     .worktree
@@ -672,7 +661,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                     Err(_) => return Err(unresolved.into()),
                 },
             };
-            if !remove::run(&mut ctx, worktree, yes, delete_branch, allow_processes)? {
+            if !remove::run(&mut ctx, worktree, opts)? {
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -686,12 +675,10 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
 pub fn remove_worktree(
     paths: &ChannelPaths,
     worktree: chasm_protocol::WorktreeRef,
-    yes: bool,
-    delete_branch: bool,
-    allow_processes: bool,
+    opts: RemoveOpts,
 ) -> Result<bool> {
     let mut ctx = Ctx::connect(paths)?;
-    remove::run(&mut ctx, worktree, yes, delete_branch, allow_processes)
+    remove::run(&mut ctx, worktree, opts)
 }
 
 fn deadline(timeout: Duration) -> Option<Instant> {

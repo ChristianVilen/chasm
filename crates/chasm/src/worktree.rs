@@ -141,15 +141,8 @@ pub enum UserWorktree {
         /// The worktree's directory name, branch or path; the worktree the
         /// current directory is in by default
         worktree: Option<String>,
-        /// Remove it even if that loses work or stops agents and commands
-        #[arg(long, short = 'f')]
-        yes: bool,
-        /// Keep its branch
-        #[arg(long)]
-        keep_branch: bool,
-        /// Leave processes chasm didn't start running in it
-        #[arg(long)]
-        allow_processes: bool,
+        #[command(flatten)]
+        opts: crate::agent::RemoveOpts,
         /// Any path in the project's repository; the current directory by
         /// default
         #[arg(long, default_value = ".")]
@@ -281,9 +274,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
         } => return set_base(&rev, worktree, &project),
         UserWorktree::Remove {
             worktree,
-            yes,
-            keep_branch,
-            allow_processes,
+            opts,
             project,
         } => {
             let (catalog, worktree) = locate(worktree.as_deref(), &project, false)?;
@@ -296,13 +287,7 @@ pub fn run_user(paths: &ChannelPaths, command: UserWorktree) -> Result<bool> {
             // This process would otherwise be found working in the worktree.
             std::env::set_current_dir(&catalog.project.root)?;
             let worktree = chasm_protocol::WorktreeRef { project, path };
-            return crate::agent::remove_worktree(
-                paths,
-                worktree,
-                yes,
-                !keep_branch,
-                allow_processes,
-            );
+            return crate::agent::remove_worktree(paths, worktree, opts);
         }
         UserWorktree::List { project, json } => return list(&project, json),
         UserWorktree::Path { worktree, project } => {
