@@ -7,9 +7,9 @@ use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
     AlwaysOffer, CanonicalEvent, Delta, Harness, Item, ItemBody, ItemId, ItemKind, ItemStatus,
     Notice, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, RawJson, Request, RequestId,
-    ResetCause, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile,
-    SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
-    UsageSnapshot,
+    ResetCause, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId,
+    SpoolFile, SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId,
+    TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -43,10 +43,7 @@ const COMMAND_OUTPUT: &[&str] = &[
 /// start.
 #[derive(Debug)]
 pub struct Mapper {
-    run: RunSeq,
-    started: bool,
-    /// The provider session last reported in `RunStarted`.
-    session: Option<String>,
+    run: RunTracker,
     /// The model of the latest init, whose context window `result` usage
     /// reports.
     model: Option<String>,
@@ -192,9 +189,7 @@ impl Mapper {
 
     pub fn new(run: RunSeq) -> Self {
         Self {
-            run,
-            started: false,
-            session: None,
+            run: RunTracker::new(run),
             model: None,
             cost: 0.0,
             turn: None,
@@ -246,7 +241,7 @@ impl Mapper {
         }
         match serde_json::from_slice::<Value>(text) {
             Ok(frame) => {
-                self.ensure_run(frame["session_id"].as_str(), &mut out);
+                self.run.ensure(frame["session_id"].as_str(), &mut out);
                 if !self.frame(&frame, &at, &mut out) {
                     out.push(CanonicalEvent::Raw {
                         at: self.pos(&at),
@@ -257,7 +252,7 @@ impl Mapper {
             // A torn last record, or output that isn't stream-json: kept as
             // its text.
             Err(_) => {
-                self.ensure_run(None, &mut out);
+                self.run.ensure(None, &mut out);
                 let text = String::from_utf8_lossy(text);
                 out.push(CanonicalEvent::Raw {
                     at: self.pos(&at),
@@ -273,7 +268,7 @@ impl Mapper {
     /// reducer's to close.
     pub fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
-        self.ensure_run(None, &mut out);
+        self.run.ensure(None, &mut out);
         out.push(CanonicalEvent::RunEnded { outcome });
         out
     }
@@ -609,7 +604,7 @@ impl Mapper {
             && let Some(call) = self.skill_call(frame)
         {
             let id = ItemId::skill_instructions(uuid);
-            let parent = Some(ItemId::tool(self.run, &call));
+            let parent = Some(ItemId::tool(self.run.seq, &call));
             let body = ItemBody::SkillInstructions { text };
             let item = self.item(id, ScopeId::Main {}, parent, body, ItemStatus::Complete, at);
             out.push(CanonicalEvent::ItemCompleted { item });
@@ -718,7 +713,7 @@ impl Mapper {
             let text = |key| block[key].as_str().unwrap_or_default().to_owned();
             let (id, body) = match block["type"].as_str() {
                 Some("text") => (
-                    ItemId::message_block(self.run, message_id, index),
+                    ItemId::message_block(self.run.seq, message_id, index),
                     ItemBody::AssistantText {
                         text: text("text"),
                         // A subagent's text is on a side chain, not the session's.
@@ -726,13 +721,13 @@ impl Mapper {
                     },
                 ),
                 Some("thinking") => (
-                    ItemId::message_block(self.run, message_id, index),
+                    ItemId::message_block(self.run.seq, message_id, index),
                     ItemBody::Reasoning {
                         text: text("thinking"),
                     },
                 ),
                 Some("redacted_thinking") => (
-                    ItemId::message_block(self.run, message_id, index),
+                    ItemId::message_block(self.run.seq, message_id, index),
                     ItemBody::Reasoning {
                         text: String::new(),
                     },
@@ -749,7 +744,7 @@ impl Mapper {
                         call.call = Some((name.to_owned(), block["input"].clone()));
                         self.apply_todo_call(tool_id, out);
                     }
-                    (ItemId::tool(self.run, tool_id), body)
+                    (ItemId::tool(self.run.seq, tool_id), body)
                 }
                 // Kept raw with the whole frame.
                 _ => {
@@ -787,11 +782,11 @@ impl Mapper {
                 let block = &event["content_block"];
                 let (id, kind) = match block["type"].as_str() {
                     Some("text") => (
-                        ItemId::message_block(self.run, &message, index as u32),
+                        ItemId::message_block(self.run.seq, &message, index as u32),
                         ItemKind::AssistantText {},
                     ),
                     Some("thinking" | "redacted_thinking") => (
-                        ItemId::message_block(self.run, &message, index as u32),
+                        ItemId::message_block(self.run.seq, &message, index as u32),
                         ItemKind::Reasoning {},
                     ),
                     Some("tool_use") if let Some(tool_id) = block["id"].as_str() => {
@@ -804,7 +799,7 @@ impl Mapper {
                         let takes_result =
                             matches!(kind, ItemKind::ToolCall { .. } | ItemKind::Subagent {});
                         self.tools.insert(tool_id.to_owned(), takes_result);
-                        (ItemId::tool(self.run, tool_id), kind)
+                        (ItemId::tool(self.run.seq, tool_id), kind)
                     }
                     // Its final frame says what it is.
                     _ => return true,
@@ -975,7 +970,7 @@ impl Mapper {
                     input: input.clone(),
                     item: request["tool_use_id"]
                         .as_str()
-                        .map(|id| ItemId::tool(self.run, id)),
+                        .map(|id| ItemId::tool(self.run.seq, id)),
                     always: Some(allow_rules(&request["permission_suggestions"]))
                         .filter(|rules| !rules.is_empty())
                         .map(|rules| AlwaysOffer::Rules { rules }),
@@ -1159,7 +1154,7 @@ impl Mapper {
             });
         }
         out.push(CanonicalEvent::ItemResult {
-            id: ItemId::tool(self.run, tool_id),
+            id: ItemId::tool(self.run.seq, tool_id),
             result,
         });
     }
@@ -1263,7 +1258,7 @@ impl Mapper {
             },
             description: frame["description"].as_str().unwrap_or_default().to_owned(),
             status: TaskStatus::Running,
-            item: tool_id.map(|id| ItemId::tool(self.run, id)),
+            item: tool_id.map(|id| ItemId::tool(self.run.seq, id)),
             started_ms: None,
             backgrounded: frame["is_backgrounded"] == true,
         };
@@ -1302,23 +1297,6 @@ impl Mapper {
         }
     }
 
-    /// Emits `RunStarted` before the run's first event, and again when a
-    /// frame names a provider session the run hasn't reported.
-    fn ensure_run(&mut self, session: Option<&str>, out: &mut Vec<CanonicalEvent>) {
-        let session = session.filter(|s| !s.is_empty() && self.session.as_deref() != Some(*s));
-        if self.started && session.is_none() {
-            return;
-        }
-        self.started = true;
-        if let Some(session) = session {
-            self.session = Some(session.to_owned());
-        }
-        out.push(CanonicalEvent::RunStarted {
-            run: self.run,
-            provider_session: session.map(str::to_owned),
-        });
-    }
-
     /// Starts a turn for main-scope output that arrives with none open:
     /// Claude woke up for a finished background task, or continued after a
     /// resume.
@@ -1345,7 +1323,7 @@ impl Mapper {
     fn start_turn(&mut self, cause: TurnCause, out: &mut Vec<CanonicalEvent>) {
         self.turns += 1;
         let turn = TurnId {
-            run: self.run,
+            run: self.run.seq,
             n: self.turns,
         };
         self.turn = Some(turn);
@@ -1390,20 +1368,20 @@ impl Mapper {
             .unwrap_or_else(|| TaskId(parent.to_owned()));
         (
             ScopeId::Agent { task },
-            Some(ItemId::tool(self.run, parent)),
+            Some(ItemId::tool(self.run.seq, parent)),
         )
     }
 
     fn request_id(&self, provider: &str) -> RequestId {
         RequestId {
-            run: self.run,
+            run: self.run.seq,
             provider: provider.to_owned(),
         }
     }
 
     fn pos(&self, at: &At) -> SpoolPos {
         SpoolPos {
-            run: self.run,
+            run: self.run.seq,
             file: SpoolFile::Out,
             offset: at.offset,
             len: at.bytes.len() as u64,

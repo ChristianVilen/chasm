@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use chasm_model::{
     AgentCommand, AtKind, CanonicalEvent, CommandKind, CommandSource, Delta, Handshake, Item,
     ItemBody, ItemId, ItemKind, ItemStatus, ModelOption, Question, QuestionOption, Request,
-    RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile,
-    SpoolPos, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId,
+    SpoolFile, SpoolPos, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -29,10 +29,7 @@ use crate::wire;
 ///   position in `out.bin` of the first line holding their text;
 /// - an extension's dialog is `req:` its run, method and ID.
 pub struct PiMapper {
-    run: RunSeq,
-    started: bool,
-    /// The Pi session last reported in `RunStarted`.
-    session: Option<String>,
+    run: RunTracker,
     /// The model last reported, `<provider>/<model ID>`.
     model: Option<String>,
     effort: Option<String>,
@@ -133,7 +130,7 @@ impl RunMapper for PiMapper {
                     if let Ok(msg) = serde_json::from_slice::<Value>(line)
                         && msg.is_object()
                     {
-                        self.ensure_run(None, &mut out);
+                        self.run.ensure(None, &mut out);
                         self.written(&msg, at_ms, &mut out);
                     }
                 }
@@ -144,7 +141,7 @@ impl RunMapper for PiMapper {
 
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
-        self.ensure_run(None, &mut out);
+        self.run.ensure(None, &mut out);
         out.push(CanonicalEvent::RunEnded { outcome });
         out
     }
@@ -153,9 +150,7 @@ impl RunMapper for PiMapper {
 impl PiMapper {
     pub fn new(run: RunSeq) -> Self {
         Self {
-            run,
-            started: false,
-            session: None,
+            run: RunTracker::new(run),
             model: None,
             effort: None,
             models: None,
@@ -184,7 +179,7 @@ impl PiMapper {
         if text.iter().all(u8::is_ascii_whitespace) {
             return;
         }
-        self.ensure_run(None, out);
+        self.run.ensure(None, out);
         self.expire_asks(at.ms, out);
         let known = match serde_json::from_slice::<Value>(text) {
             Ok(msg) if msg["type"] == "response" => self.response(&msg, out),
@@ -267,7 +262,7 @@ impl PiMapper {
         let turn = self.start_turn(cause, out);
         let item_id = match action {
             Some(action) => ItemId::for_action(action),
-            None => ItemId::user(&format!("{}-{id}", self.run)),
+            None => ItemId::user(&format!("{}-{id}", self.run.seq)),
         };
         out.push(CanonicalEvent::ItemCompleted {
             item: Item {
@@ -377,7 +372,7 @@ impl PiMapper {
         let Some(session) = data["sessionId"].as_str().filter(|s| !s.is_empty()) else {
             return self.fail("Pi opened a session without naming it".to_owned(), out);
         };
-        self.ensure_run(Some(session), out);
+        self.run.ensure(Some(session), out);
         out.push(CanonicalEvent::Handshake {
             stage: Handshake::Ready {
                 session: session.to_owned(),
@@ -690,7 +685,7 @@ impl PiMapper {
             ended_ms: None,
             live_tail: None,
         };
-        let id = ItemId::tool(self.run, call_id);
+        let id = ItemId::tool(self.run.seq, call_id);
         out.push(CanonicalEvent::ItemStarted {
             id: id.clone(),
             kind: body.kind(),
@@ -729,7 +724,7 @@ impl PiMapper {
             .set(&content_text(&msg["partialResult"]["content"]));
         if let Some(tail) = tool.live.report(at.ms) {
             out.push(CanonicalEvent::ToolProgress {
-                id: ItemId::tool(self.run, call_id),
+                id: ItemId::tool(self.run.seq, call_id),
                 tail,
             });
         }
@@ -769,7 +764,7 @@ impl PiMapper {
             _ => preview(&output),
         };
         out.push(CanonicalEvent::ItemResult {
-            id: ItemId::tool(self.run, call_id),
+            id: ItemId::tool(self.run.seq, call_id),
             result: ToolResult {
                 outcome,
                 preview: preview.to_owned(),
@@ -845,7 +840,7 @@ impl PiMapper {
         };
         self.flush_text(ItemStatus::Complete, out);
         let req_id = RequestId {
-            run: self.run,
+            run: self.run.seq,
             provider: format!("{method}:{id}"),
         };
         out.push(CanonicalEvent::RequestOpened {
@@ -947,23 +942,6 @@ impl PiMapper {
         out.push(CanonicalEvent::AgentError { message });
     }
 
-    /// Emits `RunStarted` before the run's first event, and again once Pi
-    /// names its session.
-    fn ensure_run(&mut self, session: Option<&str>, out: &mut Vec<CanonicalEvent>) {
-        let session = session.filter(|s| !s.is_empty() && self.session.as_deref() != Some(*s));
-        if self.started && session.is_none() {
-            return;
-        }
-        self.started = true;
-        if let Some(session) = session {
-            self.session = Some(session.to_owned());
-        }
-        out.push(CanonicalEvent::RunStarted {
-            run: self.run,
-            provider_session: session.map(str::to_owned),
-        });
-    }
-
     /// Starts a turn for output that arrives with none running: Pi went on
     /// by itself.
     fn ensure_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
@@ -980,7 +958,7 @@ impl PiMapper {
         }
         self.turns += 1;
         let turn = TurnId {
-            run: self.run,
+            run: self.run.seq,
             n: self.turns,
         };
         self.turn = Some(turn);
@@ -1004,7 +982,7 @@ impl PiMapper {
         for (call_id, tool) in open {
             tool.done = true;
             out.push(CanonicalEvent::ItemResult {
-                id: ItemId::tool(self.run, call_id),
+                id: ItemId::tool(self.run.seq, call_id),
                 result: ToolResult {
                     outcome: ToolOutcome::Interrupted,
                     preview: tool.live.take(),
@@ -1027,7 +1005,7 @@ impl PiMapper {
 
     fn pos(&self, at: &At) -> SpoolPos {
         SpoolPos {
-            run: self.run,
+            run: self.run.seq,
             file: SpoolFile::Out,
             offset: at.offset,
             len: at.bytes.len() as u64,

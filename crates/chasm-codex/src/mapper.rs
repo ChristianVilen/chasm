@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use chasm_model::{
     AlwaysOffer, CanonicalEvent, Delta, Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus,
     ModelOption, PlanSpan, PlanWindow, Question, QuestionOption, RateLimitInfo, Request, RequestId,
-    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos,
-    ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, SpoolFile,
+    SpoolPos, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -37,10 +37,7 @@ const ACCEPT_FOR_SESSION_LABEL: &str = "Allow for this session";
 /// completes that nothing followed a reply, so the latest reply completes
 /// once something else starts, or the turn ends.
 pub struct CodexMapper {
-    run: RunSeq,
-    started: bool,
-    /// The thread last reported in `RunStarted`.
-    session: Option<String>,
+    run: RunTracker,
     model: Option<String>,
     effort: Option<String>,
     models: Option<Vec<ModelOption>>,
@@ -147,7 +144,7 @@ impl RunMapper for CodexMapper {
                     if let Ok(msg) = serde_json::from_slice::<Value>(line)
                         && msg.is_object()
                     {
-                        self.ensure_run(None, &mut out);
+                        self.run.ensure(None, &mut out);
                         self.written(&msg, at_ms, &mut out);
                     }
                 }
@@ -158,7 +155,7 @@ impl RunMapper for CodexMapper {
 
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
-        self.ensure_run(None, &mut out);
+        self.run.ensure(None, &mut out);
         self.settle_reply(None, &mut out);
         out.push(CanonicalEvent::RunEnded { outcome });
         out
@@ -197,9 +194,7 @@ pub fn model_list(data: &Value) -> Vec<ModelOption> {
 impl CodexMapper {
     pub fn new(run: RunSeq) -> Self {
         Self {
-            run,
-            started: false,
-            session: None,
+            run: RunTracker::new(run),
             model: None,
             effort: None,
             models: None,
@@ -228,7 +223,7 @@ impl CodexMapper {
         if text.iter().all(u8::is_ascii_whitespace) {
             return;
         }
-        self.ensure_run(None, out);
+        self.run.ensure(None, out);
         let known = match serde_json::from_slice::<Value>(text) {
             Ok(msg) if msg["method"].is_string() && msg.get("id").is_some() => {
                 self.request(&msg, at, out)
@@ -311,7 +306,7 @@ impl CodexMapper {
             .join("\n\n");
         let item_id = match action {
             Some(action) => ItemId::for_action(action),
-            None => ItemId::user(&format!("{}-{id}", self.run)),
+            None => ItemId::user(&format!("{}-{id}", self.run.seq)),
         };
         out.push(CanonicalEvent::ItemCompleted {
             item: Item {
@@ -436,7 +431,7 @@ impl CodexMapper {
         let Some(thread) = result["thread"]["id"].as_str().filter(|s| !s.is_empty()) else {
             return self.fail("Codex opened a thread without naming it".to_owned(), out);
         };
-        self.ensure_run(Some(thread), out);
+        self.run.ensure(Some(thread), out);
         out.push(CanonicalEvent::Handshake {
             stage: Handshake::Ready {
                 session: thread.to_owned(),
@@ -467,7 +462,7 @@ impl CodexMapper {
         // Codex tells every client of the threads it starts besides the
         // run's own, such as the agents a turn spawns: theirs aren't the
         // run's.
-        if let (Some(ours), Some(theirs)) = (self.session.as_deref(), params["threadId"].as_str())
+        if let (Some(ours), Some(theirs)) = (self.run.session(), params["threadId"].as_str())
             && ours != theirs
         {
             return true;
@@ -502,7 +497,7 @@ impl CodexMapper {
                         tool.live.push(delta);
                         if let Some(tail) = tool.live.report(at.ms) {
                             out.push(CanonicalEvent::ToolProgress {
-                                id: ItemId::tool(self.run, native),
+                                id: ItemId::tool(self.run.seq, native),
                                 tail,
                             });
                         }
@@ -750,7 +745,7 @@ impl CodexMapper {
         if !self.texts[ix].open {
             self.settle_reply(None, out);
         }
-        let run = self.run;
+        let run = self.run.seq;
         let text = &mut self.texts[ix];
         let id = ItemId::message_block(run, &text.native, 0);
         if !text.open {
@@ -794,7 +789,7 @@ impl CodexMapper {
         }
         let text = self.texts.remove(ix);
         match reasoning {
-            true => complete_text(self.run, text, ItemStatus::Complete, None, out),
+            true => complete_text(self.run.seq, text, ItemStatus::Complete, None, out),
             false => self.last_reply = Some(text),
         }
     }
@@ -803,7 +798,7 @@ impl CodexMapper {
     /// from through Codex's turn `fork_at` if given.
     fn settle_reply(&mut self, fork_at: Option<String>, out: &mut Vec<CanonicalEvent>) {
         if let Some(text) = self.last_reply.take() {
-            complete_text(self.run, text, ItemStatus::Complete, fork_at, out);
+            complete_text(self.run.seq, text, ItemStatus::Complete, fork_at, out);
         }
     }
 
@@ -811,7 +806,7 @@ impl CodexMapper {
     fn flush_text(&mut self, status: ItemStatus, out: &mut Vec<CanonicalEvent>) {
         self.settle_reply(None, out);
         for text in std::mem::take(&mut self.texts) {
-            complete_text(self.run, text, status, None, out);
+            complete_text(self.run.seq, text, status, None, out);
         }
     }
 
@@ -822,7 +817,7 @@ impl CodexMapper {
         }
         self.settle_reply(None, out);
         self.ensure_turn(out);
-        let id = ItemId::tool(self.run, native);
+        let id = ItemId::tool(self.run.seq, native);
         let body = ItemBody::ToolCall {
             tool: call.kind,
             name: call.name.clone(),
@@ -882,7 +877,7 @@ impl CodexMapper {
             tool.call = call.clone();
             out.push(CanonicalEvent::ItemCompleted {
                 item: Item {
-                    id: ItemId::tool(self.run, native),
+                    id: ItemId::tool(self.run.seq, native),
                     scope: ScopeId::Main {},
                     parent: None,
                     turn,
@@ -905,7 +900,7 @@ impl CodexMapper {
         let (preview, cut) = preview(&ended.output);
         let whole = tools::whole(item);
         out.push(CanonicalEvent::ItemResult {
-            id: ItemId::tool(self.run, native),
+            id: ItemId::tool(self.run.seq, native),
             result: ToolResult {
                 outcome: ended.outcome,
                 preview: preview.to_owned(),
@@ -963,7 +958,7 @@ impl CodexMapper {
                 Request::Approval {
                     tool,
                     input,
-                    item: item.map(|i| ItemId::tool(self.run, i)),
+                    item: item.map(|i| ItemId::tool(self.run.seq, i)),
                     always: offered.then(always),
                     options: None,
                 }
@@ -980,7 +975,7 @@ impl CodexMapper {
                 Request::Approval {
                     tool,
                     input,
-                    item: item.map(|i| ItemId::tool(self.run, i)),
+                    item: item.map(|i| ItemId::tool(self.run.seq, i)),
                     always: Some(always()),
                     options: None,
                 }
@@ -998,7 +993,7 @@ impl CodexMapper {
             },
         };
         let req_id = RequestId {
-            run: self.run,
+            run: self.run.seq,
             provider: wire::provider_id(id),
         };
         out.push(CanonicalEvent::RequestOpened {
@@ -1096,23 +1091,6 @@ impl CodexMapper {
         out.push(CanonicalEvent::AgentError { message });
     }
 
-    /// Emits `RunStarted` before the run's first event, and again once
-    /// Codex names its thread.
-    fn ensure_run(&mut self, session: Option<&str>, out: &mut Vec<CanonicalEvent>) {
-        let session = session.filter(|s| !s.is_empty() && self.session.as_deref() != Some(*s));
-        if self.started && session.is_none() {
-            return;
-        }
-        self.started = true;
-        if let Some(session) = session {
-            self.session = Some(session.to_owned());
-        }
-        out.push(CanonicalEvent::RunStarted {
-            run: self.run,
-            provider_session: session.map(str::to_owned),
-        });
-    }
-
     /// Starts a turn for output that arrives with none running: Codex went
     /// on by itself.
     fn ensure_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
@@ -1130,7 +1108,7 @@ impl CodexMapper {
         }
         self.turns += 1;
         let turn = TurnId {
-            run: self.run,
+            run: self.run.seq,
             n: self.turns,
         };
         self.turn = Some(turn);
@@ -1177,7 +1155,7 @@ impl CodexMapper {
         for (native, tool) in open {
             tool.done = true;
             out.push(CanonicalEvent::ItemResult {
-                id: ItemId::tool(self.run, native),
+                id: ItemId::tool(self.run.seq, native),
                 result: ToolResult {
                     outcome: ToolOutcome::Interrupted,
                     preview: tool.live.take(),
@@ -1202,7 +1180,7 @@ impl CodexMapper {
 
     fn pos(&self, at: &At) -> SpoolPos {
         SpoolPos {
-            run: self.run,
+            run: self.run.seq,
             file: SpoolFile::Out,
             offset: at.offset,
             len: at.bytes.len() as u64,

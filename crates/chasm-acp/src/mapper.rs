@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use chasm_model::{
     AgentCommand, AlwaysOffer, ApprovalOptions, AtKind, CanonicalEvent, CommandKind, Delta,
     Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus, Request, RequestId, Resolution,
-    RunEvidence, RunMapper, RunOutcome, RunSeq, ScopeId, SpoolFile, SpoolPos, Todo, TodoOp,
-    TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, SpoolFile, SpoolPos, Todo,
+    TodoOp, TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -28,11 +28,8 @@ use crate::wire::{self, Id, Message, RpcError};
 ///   is keyed by its first chunk's position in `out.bin`;
 /// - an agent's request is `req:` its run and JSON-RPC ID.
 pub struct AcpMapper<D> {
-    run: RunSeq,
+    run: RunTracker,
     dialect: D,
-    started: bool,
-    /// The agent session last reported in `RunStarted`.
-    session: Option<String>,
     /// The ID of the model last reported: by the ID itself once the
     /// agent listed its models ([`Dialect::models`]), else by its display
     /// name.
@@ -147,7 +144,7 @@ impl<D: Dialect> RunMapper for AcpMapper<D> {
                     // What chasm wrote is always a message; anything else
                     // never reached the agent as one.
                     if let Some(msg) = Message::parse(line) {
-                        self.ensure_run(None, &mut out);
+                        self.run.ensure(None, &mut out);
                         self.written(msg, at_ms, &mut out);
                     }
                 }
@@ -158,7 +155,7 @@ impl<D: Dialect> RunMapper for AcpMapper<D> {
 
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
-        self.ensure_run(None, &mut out);
+        self.run.ensure(None, &mut out);
         out.push(CanonicalEvent::RunEnded { outcome });
         out
     }
@@ -167,10 +164,8 @@ impl<D: Dialect> RunMapper for AcpMapper<D> {
 impl<D: Dialect> AcpMapper<D> {
     pub fn new(run: RunSeq, dialect: D) -> Self {
         Self {
-            run,
+            run: RunTracker::new(run),
             dialect,
-            started: false,
-            session: None,
             model: None,
             lists_models: false,
             model_option: None,
@@ -199,7 +194,7 @@ impl<D: Dialect> AcpMapper<D> {
         if text.iter().all(u8::is_ascii_whitespace) {
             return;
         }
-        self.ensure_run(None, out);
+        self.run.ensure(None, out);
         let known = match Message::parse(text) {
             Some(Message::Response { id, result }) => match self.calls.remove(&id) {
                 Some(call) => {
@@ -337,7 +332,7 @@ impl<D: Dialect> AcpMapper<D> {
         self.prompts.push(turn);
         let item_id = match action {
             Some(action) => ItemId::for_action(action),
-            None => ItemId::user(&format!("{}-{}", self.run, id.text())),
+            None => ItemId::user(&format!("{}-{}", self.run.seq, id.text())),
         };
         out.push(CanonicalEvent::ItemCompleted {
             item: Item {
@@ -447,7 +442,7 @@ impl<D: Dialect> AcpMapper<D> {
                 out,
             );
         };
-        self.ensure_run(Some(session), out);
+        self.run.ensure(Some(session), out);
         out.push(CanonicalEvent::Handshake {
             stage: Handshake::Ready {
                 session: session.to_owned(),
@@ -799,7 +794,7 @@ impl<D: Dialect> AcpMapper<D> {
     /// changes, and its result once it ends. Returns its item.
     fn tool(&mut self, update: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> Option<ItemId> {
         let call_id = update["toolCallId"].as_str()?;
-        let id = ItemId::tool(self.run, call_id);
+        let id = ItemId::tool(self.run.seq, call_id);
         match self.tools.get_mut(call_id) {
             None => {
                 // A new tool call means the turn went on past any failure.
@@ -934,23 +929,6 @@ impl<D: Dialect> AcpMapper<D> {
         });
     }
 
-    /// Emits `RunStarted` before the run's first event, and again once the
-    /// agent names its session.
-    fn ensure_run(&mut self, session: Option<&str>, out: &mut Vec<CanonicalEvent>) {
-        let session = session.filter(|s| !s.is_empty() && self.session.as_deref() != Some(*s));
-        if self.started && session.is_none() {
-            return;
-        }
-        self.started = true;
-        if let Some(session) = session {
-            self.session = Some(session.to_owned());
-        }
-        out.push(CanonicalEvent::RunStarted {
-            run: self.run,
-            provider_session: session.map(str::to_owned),
-        });
-    }
-
     /// Starts a turn for output that arrives with none running: the agent
     /// went on by itself.
     fn ensure_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
@@ -965,7 +943,7 @@ impl<D: Dialect> AcpMapper<D> {
         }
         self.turns += 1;
         let turn = TurnId {
-            run: self.run,
+            run: self.run.seq,
             n: self.turns,
         };
         self.turn = Some(turn);
@@ -1011,14 +989,14 @@ impl<D: Dialect> AcpMapper<D> {
     /// the two kinds stay apart.
     fn request_id(&self, id: &Id) -> RequestId {
         RequestId {
-            run: self.run,
+            run: self.run.seq,
             provider: id.provider(),
         }
     }
 
     fn pos(&self, at: &At) -> SpoolPos {
         SpoolPos {
-            run: self.run,
+            run: self.run.seq,
             file: SpoolFile::Out,
             offset: at.offset,
             len: at.bytes.len() as u64,

@@ -70,6 +70,7 @@ mod model_name;
 mod preview;
 mod prompt;
 pub mod reducer;
+mod run;
 mod spool;
 mod title;
 
@@ -82,5 +83,6 @@ pub use live::*;
 pub use model_name::*;
 pub use preview::*;
 pub use prompt::*;
+pub use run::*;
 pub use spool::*;
 pub use title::*;
