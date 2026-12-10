@@ -13,8 +13,8 @@
 //! its run token, and completes the stop when nothing is. A run chasmd
 //! isn't attached to is signaled once recovery attaches it or recorded as
 //! ended once it finds it gone. A stop that hasn't completed
-//! [`FAIL_AFTER_MS`] after the worker first saw it, by the system clock,
-//! shows as failed while the worker goes on trying.
+//! [`FAIL_AFTER`] after the worker first saw it shows as failed while the
+//! worker goes on trying.
 //!
 //! The worker starts acting once the startup scan has finished, so after a
 //! restart it picks up where the stored stop is: SIGTERM again if none was
@@ -45,7 +45,7 @@ use crate::{Shared, live, now_ms, seal};
 /// How long the agent gets to exit after SIGTERM before SIGKILL.
 pub const GRACE: Duration = Duration::from_secs(2);
 /// How long a stop may go on before it shows as failed.
-pub const FAIL_AFTER_MS: i64 = 30_000;
+pub const FAIL_AFTER: Duration = Duration::from_secs(30);
 /// First pause before trying a stop again; it doubles up to [`MAX_RETRY`].
 const RETRY: Duration = Duration::from_millis(250);
 const MAX_RETRY: Duration = Duration::from_secs(10);
@@ -309,11 +309,10 @@ pub fn spawn(shared: Weak<Shared>, rx: Receiver<Wake>) {
 #[derive(Default)]
 struct Schedule {
     due: HashMap<RunKey, (Instant, Duration)>,
-    /// The system time, in ms, the worker first saw each stop, which
-    /// [`FAIL_AFTER_MS`] counts from. A stop's stored request time comes
-    /// from the clock a demo may hold, so it can't be compared with the
-    /// system's.
-    seen: HashMap<RunKey, i64>,
+    /// When the worker first saw each stop, which [`FAIL_AFTER`] counts
+    /// from. A stop's stored request time comes from the clock a demo may
+    /// hold, and the system clock may be set back, so neither counts it.
+    seen: HashMap<RunKey, Instant>,
     /// When to read the stops again after failing to.
     reread: Option<Instant>,
 }
@@ -412,7 +411,10 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
     let (session, run) = (&row.key.0, &row.key.1);
     // The grace is a deadline, so a demo's held clock doesn't hold it.
     let now = chasm_core::clock::system_ms();
-    let seen = *schedule.seen.entry(row.key.clone()).or_insert(now);
+    let seen = *schedule
+        .seen
+        .entry(row.key.clone())
+        .or_insert_with(Instant::now);
     let ended = seal::ended(&shared.db(), session, run);
     let detail = match ended {
         Ok(Some(_)) => match leftovers(shared, session, run) {
@@ -437,10 +439,9 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
                 running(shared, &row.key, "SIGTERM")
             }
             Some(term_ms) => {
-                // A clock set back doesn't stretch the grace.
-                let left = GRACE.as_millis() as i64 - (now - term_ms).max(0);
-                if left > 0 {
-                    schedule.at(&row.key, Duration::from_millis(left as u64));
+                let left = grace_left(now, term_ms);
+                if !left.is_zero() {
+                    schedule.at(&row.key, left);
                     running(shared, &row.key, "SIGTERM")
                 } else {
                     live::signal(shared, &row.key, ShimKind::Agent, libc::SIGKILL);
@@ -454,9 +455,19 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
             format!("cannot read the end of run {run}: {e}")
         }
     };
-    if row.failed.is_none() && now - seen >= FAIL_AFTER_MS {
+    if row.failed.is_none() && seen.elapsed() >= FAIL_AFTER {
         fail(shared, &row.key, &detail);
     }
+}
+
+/// What is left of the grace of a run sent SIGTERM at `term_ms`, by the
+/// system clock at `now`. It is never more than [`GRACE`]: a clock set back
+/// before `term_ms` counts the grace as over, so it can't stretch it.
+fn grace_left(now: i64, term_ms: i64) -> Duration {
+    if now < term_ms {
+        return Duration::ZERO;
+    }
+    GRACE.saturating_sub(Duration::from_millis((now - term_ms) as u64))
 }
 
 /// Why the run hasn't ended yet, `sent` the last signal sent to it while
@@ -681,6 +692,15 @@ mod tests {
         );
         writer.join().unwrap();
         assert_eq!(stopped_runs(&db, "s").unwrap(), vec![RunSeq(2)]);
+    }
+
+    #[test]
+    fn the_grace_never_outlasts_its_length() {
+        assert_eq!(grace_left(1_000, 1_000), GRACE);
+        assert_eq!(grace_left(1_500, 1_000), GRACE - Duration::from_millis(500));
+        assert_eq!(grace_left(10_000, 1_000), Duration::ZERO);
+        // The clock was set back after SIGTERM went out.
+        assert_eq!(grace_left(1_000, 60_000), Duration::ZERO);
     }
 
     #[test]
