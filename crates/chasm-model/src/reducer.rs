@@ -529,6 +529,31 @@ impl State {
             CanonicalEvent::Noted { notice } => {
                 self.notice(ev, notice, self.current_turn(), &mut out);
             }
+            CanonicalEvent::Goal { goal } => {
+                // A report of what it already was, such as a resume's, or
+                // of its usage alone, marks nothing in the transcript.
+                let notice = match (&self.live.goal, &goal) {
+                    (Some(was), None) => Some(Notice::Goal {
+                        objective: was.objective.clone(),
+                        status: None,
+                    }),
+                    (was, Some(now))
+                        if was.as_ref().is_none_or(|was| {
+                            was.objective != now.objective || was.status != now.status
+                        }) =>
+                    {
+                        Some(Notice::Goal {
+                            objective: now.objective.clone(),
+                            status: Some(now.status),
+                        })
+                    }
+                    _ => None,
+                };
+                self.live.goal = goal;
+                if let Some(notice) = notice {
+                    self.notice(ev, notice, self.current_turn(), &mut out);
+                }
+            }
             CanonicalEvent::Handshake { stage } => {
                 self.live.handshake = Some(crate::RunHandshake { run, stage });
             }

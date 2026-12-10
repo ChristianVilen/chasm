@@ -114,6 +114,64 @@ pub struct LiveState {
     /// allowed: what a new run is started with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow_rules: Vec<crate::PermissionRule>,
+    /// The objective the agent keeps working towards across turns, as it
+    /// last reported it, kept across runs; `None` once cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
+}
+
+/// An objective the agent pursues turn after turn, starting the next
+/// itself, until it reports the objective met or something stops it:
+/// Codex's thread goal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Goal {
+    pub objective: String,
+    pub status: GoalStatus,
+    /// Tokens spent on it so far.
+    #[serde(default)]
+    pub tokens_used: u64,
+    /// The tokens it may spend, if it has a budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_budget: Option<u64>,
+    /// Seconds spent on it so far, in turns.
+    #[serde(default)]
+    pub time_used_secs: u64,
+}
+
+/// Where a [`Goal`] stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoalStatus {
+    /// Being worked on: the agent goes on after each turn.
+    Active,
+    /// The user paused it.
+    Paused,
+    /// The agent can't make progress without the user.
+    Blocked,
+    /// Stopped by the provider's usage limit.
+    UsageLimited,
+    /// Its token budget is spent.
+    BudgetLimited,
+    /// The agent reported the objective met.
+    Complete,
+}
+
+impl GoalStatus {
+    /// Whether the user can resume it: it stopped short of being met.
+    pub fn resumable(self) -> bool {
+        matches!(self, Self::Paused | Self::Blocked | Self::UsageLimited)
+    }
+}
+
+/// A change the user makes to a session's [`Goal`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GoalChange {
+    /// Starts working towards `objective`, in place of any goal before.
+    Set {
+        objective: String,
+    },
+    Pause {},
+    Resume {},
+    Clear {},
 }
 
 /// A model the agent listed as one a session can switch to.

@@ -429,6 +429,8 @@ fn fixtures_cover_every_variant() {
         ("JobRole", variants::<JobRole>()),
         ("MemoryPressure", variants::<MemoryPressure>()),
         ("RunawayKind", variants::<RunawayKind>()),
+        ("GoalChange", variants::<model::GoalChange>()),
+        ("GoalStatus", variants::<model::GoalStatus>()),
         ("CtlRequest", variants::<ctl::Request>()),
         ("CtlResponse", variants::<ctl::Response>()),
         ("CtlRunState", variants::<ctl::RunState>()),

@@ -462,7 +462,10 @@ impl ChatView {
             Kind::Command => {
                 // A file search still under way answers another word.
                 menu.searching = None;
-                let own = aside::command(self.harness(), self.editor.read(cx).text());
+                let draft = self.editor.read(cx).text();
+                let own = aside::command(self.harness(), draft)
+                    .into_iter()
+                    .chain(super::goal::command(self.harness(), draft));
                 let choices = self
                     .live_ref(cx)
                     .map(|l| {
@@ -1398,9 +1401,9 @@ impl ChatView {
             return;
         }
         self.adopt_recalled(cx);
-        // A side question is neither queued nor steered, and answers no
-        // form.
-        if self.ask_aside(cx) {
+        // A side question or a goal is neither queued nor steered, and
+        // answers no form.
+        if self.ask_aside(cx) || self.send_goal(cx) {
             return;
         }
         // A steer needs a turn to land in; without one it is a prompt.
@@ -1788,6 +1791,7 @@ impl ChatView {
         let live = self.live_ref(cx);
         let running = Turn::of(live).running.is_some();
         let strip = live.and_then(|l| self.task_strip(&l.state, true, cx));
+        let goal = live.and_then(|l| self.goal_strip(&l.state, true, cx));
         let waiting = live.map_or(0, |l| l.state.open_requests.len());
         let draft = self
             .actions
@@ -1840,6 +1844,7 @@ impl ChatView {
             .gap(style::space::S8)
             .opacity(0.55)
             .cursor_pointer()
+            .children(goal.map(|s| div().w_full().max_w(style::column::MAX_WIDTH).child(s)))
             .children(strip.map(|s| div().w_full().max_w(style::column::MAX_WIDTH).child(s)))
             .child(composer_box(
                 div()

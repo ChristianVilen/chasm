@@ -126,7 +126,13 @@ impl ChatView {
         let tasks = self.running_tasks(state, can_act && !unsupported, actions, cx);
         let prompts = self.prompts(live, can_act, actions, cx);
         let strip = self.task_strip(state, false, cx);
-        if cards.is_empty() && tasks.is_none() && prompts.is_none() && strip.is_none() {
+        let goal = self.goal_strip(state, false, cx);
+        if cards.is_empty()
+            && tasks.is_none()
+            && prompts.is_none()
+            && strip.is_none()
+            && goal.is_none()
+        {
             return None;
         }
         Some(
@@ -151,6 +157,7 @@ impl ChatView {
                             .gap(style::space::S6)
                             .children(cards)
                             .children(tasks)
+                            .children(goal)
                             .children(strip)
                             .children(prompts),
                     ),

@@ -4,10 +4,11 @@ use chasm_model::{LiveTail, PREVIEW_MAX, preview, raw_json, raw_json_or_text};
 use std::collections::{HashMap, HashSet};
 
 use chasm_model::{
-    AlwaysOffer, CanonicalEvent, Delta, Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus,
-    ModelOption, PlanSpan, PlanWindow, Question, QuestionOption, RateLimitInfo, Request, RequestId,
-    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, SpoolFile,
-    SpoolPos, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    AlwaysOffer, CanonicalEvent, Delta, Goal, GoalStatus, Handshake, Item, ItemBody, ItemId,
+    ItemKind, ItemStatus, ModelOption, PlanSpan, PlanWindow, Question, QuestionOption,
+    RateLimitInfo, Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq,
+    RunTracker, ScopeId, SpoolFile, SpoolPos, ToolOutcome, ToolResult, TurnCause, TurnId,
+    TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -88,6 +89,7 @@ enum Call {
     Steer { turn: TurnId },
     SetModel { model: String },
     SetEffort { effort: String },
+    Goal,
     Other,
 }
 
@@ -278,6 +280,7 @@ impl CodexMapper {
                     _ => Call::Other,
                 }
             }
+            "thread/goal/set" | "thread/goal/clear" => Call::Goal,
             _ => Call::Other,
         };
         self.calls.insert(id, call);
@@ -448,6 +451,11 @@ impl CodexMapper {
                 self.notice(format!("Codex can't reason at {effort}: {e}"), out);
                 out.push(CanonicalEvent::ChoiceAnswered {});
             }
+            // Its notification tells what the goal now is.
+            (Call::Goal, None) => {}
+            (Call::Goal, Some(e)) => {
+                self.notice(format!("Codex didn't change the goal: {e}"), out);
+            }
             (Call::Skills, None) | (Call::Other, _) => {}
         }
         true
@@ -531,6 +539,12 @@ impl CodexMapper {
                     }
                 }
             }
+            "thread/goal/updated" => {
+                if let Some(goal) = goal(&params["goal"]) {
+                    out.push(CanonicalEvent::Goal { goal: Some(goal) });
+                }
+            }
+            "thread/goal/cleared" => out.push(CanonicalEvent::Goal { goal: None }),
             "account/rateLimits/updated" => {
                 if let Some(limit) = rate_limit(&params["rateLimits"], &mut self.plan) {
                     out.push(CanonicalEvent::RateLimit { limit });
@@ -589,8 +603,6 @@ impl CodexMapper {
             | "thread/status/changed"
             | "thread/readState/changed"
             | "thread/name/updated"
-            | "thread/goal/updated"
-            | "thread/goal/cleared"
             | "thread/compacted"
             | "thread/closed"
             | "thread/archived"
@@ -1313,6 +1325,28 @@ fn rate_limit(report: &Value, plan: &mut Vec<PlanWindow>) -> Option<RateLimitInf
 /// Codex's questions for the user as chasm's, each with Codex's ID, its
 /// options picked one at a time. `None` for a secret one, whose answer
 /// would stay in the transcript, or one without an ID.
+/// Codex's `ThreadGoal`, unless it lacks an objective or a status chasm
+/// knows.
+fn goal(goal: &Value) -> Option<Goal> {
+    let status = match goal["status"].as_str()? {
+        "active" => GoalStatus::Active,
+        "paused" => GoalStatus::Paused,
+        "blocked" => GoalStatus::Blocked,
+        "usageLimited" => GoalStatus::UsageLimited,
+        "budgetLimited" => GoalStatus::BudgetLimited,
+        "complete" => GoalStatus::Complete,
+        _ => return None,
+    };
+    let count = |key: &str| goal[key].as_u64();
+    Some(Goal {
+        objective: goal["objective"].as_str()?.to_owned(),
+        status,
+        tokens_used: count("tokensUsed").unwrap_or(0),
+        token_budget: count("tokenBudget"),
+        time_used_secs: count("timeUsedSeconds").unwrap_or(0),
+    })
+}
+
 fn questions(asked: &Value) -> Option<Vec<Question>> {
     let asked = asked.as_array().filter(|a| !a.is_empty())?;
     asked
@@ -1392,6 +1426,61 @@ mod tests {
             events.extend(mapper.evidence(ev));
         }
         events
+    }
+
+    #[test]
+    fn the_thread_s_goal_is_reported_and_a_change_codex_refused_noted() {
+        let [open, opened] = opened();
+        let updated = |status: &str| {
+            json!({"method": "thread/goal/updated", "params": {"threadId": "T", "turnId": null,
+                "goal": {"threadId": "T", "objective": "ship it", "status": status,
+                         "tokenBudget": 50000, "tokensUsed": 1200, "timeUsedSeconds": 75,
+                         "createdAt": 1, "updatedAt": 2}}})
+        };
+        let events = feed(&[
+            open,
+            opened,
+            (false, updated("budgetLimited")),
+            // Another thread's goal isn't the run's.
+            (
+                false,
+                json!({"method": "thread/goal/cleared", "params": {"threadId": "U"}}),
+            ),
+            (
+                false,
+                json!({"method": "thread/goal/cleared", "params": {"threadId": "T"}}),
+            ),
+            (
+                true,
+                json!({"id": "g", "method": "thread/goal/set", "params": {"threadId": "T", "status": "paused"}}),
+            ),
+            (
+                false,
+                json!({"id": "g", "error": {"code": -32600, "message": "no goal exists"}}),
+            ),
+        ]);
+        let goals: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::Goal { goal } => Some(goal.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            goals,
+            [
+                Some(Goal {
+                    objective: "ship it".into(),
+                    status: GoalStatus::BudgetLimited,
+                    tokens_used: 1200,
+                    token_budget: Some(50_000),
+                    time_used_secs: 75,
+                }),
+                None,
+            ]
+        );
+        assert!(events.iter().any(|e| matches!(e,
+            CanonicalEvent::AgentError { message } if message.contains("no goal exists"))));
     }
 
     fn turn_start(id: &str) -> (bool, Value) {

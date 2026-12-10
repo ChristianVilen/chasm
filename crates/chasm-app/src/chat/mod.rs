@@ -28,6 +28,7 @@ mod file_links;
 pub mod file_mention;
 pub mod find;
 mod foot;
+mod goal;
 mod heartbeats;
 mod latch;
 mod markdown;
@@ -256,6 +257,8 @@ pub struct ChatView {
     quote: quote::QuoteUi,
     /// The side question's field and undo offer.
     aside: aside::AsideUi,
+    /// The goal sent from the draft and its text, until chasmd answers.
+    goal_sent: Option<goal::Sent>,
 }
 
 /// A read-only chat was clicked: its host may make it the active one.
@@ -361,6 +364,7 @@ impl ChatView {
             this.setup_acked(acked, cx);
             this.default_acked(acked, cx);
             this.aside_acked(acked, cx);
+            this.goal_acked(acked, cx);
         })
         .detach();
         // Mentioned paths' chips show what the paths are once known.
@@ -500,6 +504,7 @@ impl ChatView {
             shown: Rc::default(),
             quote: quote::QuoteUi::default(),
             aside: aside::AsideUi::new(cx),
+            goal_sent: None,
         };
         // A topic another view holds or that lingers already has its view.
         view.live_changed(cx);

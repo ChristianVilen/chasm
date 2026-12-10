@@ -6,7 +6,7 @@
 //! the chasm action it is for as `clientUserMessageId`, which the mapper
 //! reads back.
 
-use chasm_model::ActionId;
+use chasm_model::{ActionId, GoalChange};
 use serde_json::{Value, json};
 
 /// The ID suffixes of the handshake's requests besides the one opening
@@ -206,6 +206,38 @@ pub fn set_effort(id: &str, thread: &str, effort: &str) -> Value {
     json!({"id": id, "method": "thread/settings/update", "params": {"threadId": thread, "effort": effort}})
 }
 
+/// Makes `change` to `thread`'s goal, as the user's own instruction. A new
+/// objective `replacing` a goal clears that one first, as Codex's own
+/// `/goal` does, so the new one starts with nothing spent: requests on one
+/// thread are handled in order. Setting an active goal on an idle thread
+/// starts a turn, and Codex starts the next one itself until the goal
+/// stops.
+pub fn goal(id: &str, thread: &str, change: &GoalChange, replacing: bool) -> Vec<Value> {
+    let clear = |id: &str| {
+        json!({"id": id, "method": "thread/goal/clear",
+               "params": {"threadId": thread, "origin": "user"}})
+    };
+    let set = |objective: Option<&str>, status: &str| {
+        let mut params = json!({"threadId": thread, "origin": "user", "status": status});
+        if let Some(objective) = objective {
+            params["objective"] = json!(objective);
+        }
+        json!({"id": id, "method": "thread/goal/set", "params": params})
+    };
+    match change {
+        GoalChange::Set { objective } if replacing => {
+            vec![
+                clear(&format!("{id}-clear")),
+                set(Some(objective), "active"),
+            ]
+        }
+        GoalChange::Set { objective } => vec![set(Some(objective), "active")],
+        GoalChange::Pause {} => vec![set(None, "paused")],
+        GoalChange::Resume {} => vec![set(None, "active")],
+        GoalChange::Clear {} => vec![clear(id)],
+    }
+}
+
 /// Codex's request `id` as the text chasm keeps it by: its JSON.
 pub fn provider_id(id: &Value) -> String {
     id.to_string()
@@ -234,6 +266,27 @@ pub fn error(id: &Value, code: i64, message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_objective_replaces_the_goal_by_clearing_it_first() {
+        let set = GoalChange::Set {
+            objective: "ship it".into(),
+        };
+        let fresh = goal("g", "T", &set, false);
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0]["method"], "thread/goal/set");
+        assert_eq!(
+            fresh[0]["params"],
+            json!({"threadId": "T", "origin": "user", "status": "active", "objective": "ship it"})
+        );
+        let replaced = goal("g", "T", &set, true);
+        let methods: Vec<_> = replaced.iter().map(|m| m["method"].clone()).collect();
+        assert_eq!(methods, ["thread/goal/clear", "thread/goal/set"]);
+        assert_ne!(replaced[0]["id"], replaced[1]["id"]);
+        let pause = goal("g", "T", &GoalChange::Pause {}, true);
+        assert_eq!(pause[0]["params"]["status"], "paused");
+        assert_eq!(pause[0]["params"].get("objective"), None);
+    }
 
     #[test]
     fn a_turn_names_its_action_and_inlines_images() {

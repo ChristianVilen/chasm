@@ -370,6 +370,13 @@ pub enum Notice {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// The agent's goal changed: `objective` now stands at `status`, or
+    /// was cleared when `status` is `None`.
+    Goal {
+        objective: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<crate::GoalStatus>,
+    },
     /// The session switched to `model`, as the agent reported it, from
     /// its next turn on.
     ModelChanged {

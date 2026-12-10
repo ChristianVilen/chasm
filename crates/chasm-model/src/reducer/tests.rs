@@ -1744,6 +1744,44 @@ fn a_switch_notes_the_model_once_the_session_has_had_a_turn() {
     assert_eq!(f.live().model.as_deref(), Some("claude-sonnet-5-5"));
 }
 
+#[test]
+fn a_goal_is_kept_and_each_change_of_it_noted() {
+    use crate::live::{Goal, GoalStatus};
+    let mut f = Fold::new();
+    let goal = |objective: &str, status, tokens_used| CanonicalEvent::Goal {
+        goal: Some(Goal {
+            objective: objective.into(),
+            status,
+            tokens_used,
+            token_budget: None,
+            time_used_secs: 0,
+        }),
+    };
+    let noted = |objective: &str, status| Notice::Goal {
+        objective: objective.into(),
+        status,
+    };
+    f.ev(run_started(1));
+    // No goal to clear: nothing changed.
+    f.ev(CanonicalEvent::Goal { goal: None });
+    assert!(notices(&f.view).is_empty());
+    f.ev(goal("ship it", GoalStatus::Active, 0));
+    // Its usage alone, as a turn reports it, isn't a change.
+    f.ev(goal("ship it", GoalStatus::Active, 500));
+    assert_eq!(f.live().goal.as_ref().map(|g| g.tokens_used), Some(500));
+    f.ev(goal("ship it", GoalStatus::Complete, 900));
+    f.ev(CanonicalEvent::Goal { goal: None });
+    assert_eq!(f.live().goal, None);
+    assert_eq!(
+        notices(&f.view),
+        [
+            noted("ship it", Some(GoalStatus::Active)),
+            noted("ship it", Some(GoalStatus::Complete)),
+            noted("ship it", None),
+        ]
+    );
+}
+
 fn user(text: &str) -> ItemBody {
     ItemBody::UserMessage {
         attachments: Vec::new(),

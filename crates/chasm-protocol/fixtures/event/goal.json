@@ -1,0 +1,11 @@
+{
+  "Goal": {
+    "goal": {
+      "objective": "Make the tests pass",
+      "status": "BudgetLimited",
+      "tokens_used": 100000,
+      "token_budget": 100000,
+      "time_used_secs": 312
+    }
+  }
+}

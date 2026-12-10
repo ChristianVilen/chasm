@@ -4088,6 +4088,7 @@ fn notice_text(notice: &Notice) -> (String, Rgba) {
             format!("Model changed to {}", chasm_model::model_short_name(model)),
             style::faint(),
         ),
+        Notice::Goal { objective, status } => super::goal::notice_text(objective, *status),
         Notice::RunEnded { outcome } => (run_ended(outcome), style::faint()),
         Notice::Restarted { rules } => (restarted(rules), style::faint()),
         Notice::Error { message } => (format!("Error · {message}"), style::fail()),
@@ -4142,6 +4143,7 @@ fn notice_glyph(notice: &Notice) -> Option<AnyElement> {
             faint(Icon::Compact)
         }
         Notice::Forked { .. } => faint(Icon::Fork),
+        Notice::Goal { .. } => faint(Icon::Target),
         Notice::Rewound { .. } => faint(Icon::Undo),
         Notice::HandedOver { harness, .. } => Some(
             crate::harness::mark(*harness, style::icon::I12, style::faint(), 0.8)

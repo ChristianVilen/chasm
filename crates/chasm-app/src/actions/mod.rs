@@ -51,6 +51,8 @@ pub enum Busy {
     Stashed(SessionId, ActionId),
     /// A side question asked, closed or brought back.
     Aside(SessionId),
+    /// A change to the session's goal.
+    Goal(SessionId),
 }
 
 impl Busy {
@@ -66,7 +68,8 @@ impl Busy {
             | Self::Rewind(s)
             | Self::Comments(s)
             | Self::Stashed(s, _)
-            | Self::Aside(s) => *s,
+            | Self::Aside(s)
+            | Self::Goal(s) => *s,
         }
     }
 }

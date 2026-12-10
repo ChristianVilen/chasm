@@ -421,6 +421,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::Answer { session, .. }
         | Action::Interrupt { session, .. }
         | Action::StopTask { session, .. }
+        | Action::SetGoal { session, .. }
         | Action::SetDraft { session, .. }
         | Action::StashDraft { session, .. }
         | Action::RestoreStashed { session, .. }
@@ -1671,6 +1672,7 @@ fn decide(
         | Action::Answer { .. }
         | Action::Interrupt { .. }
         | Action::StopTask { .. }
+        | Action::SetGoal { .. }
         | Action::Snooze { .. }
         | Action::Wake { .. }
         | Action::UndoSnooze { .. } => attention::decide(env, fx, action)?,
@@ -1785,6 +1787,7 @@ fn route(action: &Action) -> Route<'_> {
         | Action::Answer { .. }
         | Action::Interrupt { .. }
         | Action::StopTask { .. }
+        | Action::SetGoal { .. }
         | Action::SetDraft { .. }
         | Action::StashDraft { .. }
         | Action::RestoreStashed { .. }

@@ -9,6 +9,7 @@
 {"at":"out:9325","event":{"Context":{"tokens":44729,"window":475000}}}
 {"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-308"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":9325,"body":{"UserMessage":{"text":"What one word did you reply in your previous answer to me? Reply with just it."}},"id":"user:1-chasm-turn-308","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:9832","event":{"Goal":{}}}
 {"at":"out:9954","event":{"TurnNamed":{"native":"01a24df5-e427-7881-badd-960502cc6141","turn":{"n":1,"run":1}}}}
 {"at":"out:12142","event":{"ItemStarted":{"id":"msg:1:msg_0a9e7a9187c84899016b1601850c1087d292d45be919283fd9:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:12142","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_0a9e7a9187c84899016b1601850c1087d292d45be919283fd9:0"}}}

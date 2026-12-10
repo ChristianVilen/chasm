@@ -1,0 +1,36 @@
+{"at":"in:1","event":{"RunStarted":{"run":1}}}
+{"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
+{"at":"out:279","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol"},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra"},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra"}]}}}
+{"at":"out:4055","event":{"Handshake":{"stage":{"Configured":{}}}}}
+{"at":"out:4099","event":{"RunStarted":{"provider_session":"01a24df5-b011-7451-8a20-37a47ca63405","run":1}}}
+{"at":"out:4099","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df5-b011-7451-8a20-37a47ca63405"}}}}}
+{"at":"out:4099","event":{"Context":{"model":"gpt-6-astra"}}}
+{"at":"out:4099","event":{"Effort":{"effort":"xhigh"}}}
+{"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-305"}},"turn":{"n":1,"run":1}}}}
+{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5430,"body":{"UserMessage":{"text":"Reply with one word: pong."}},"id":"user:1-chasm-turn-305","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6426","event":{"TurnNamed":{"native":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","turn":{"n":1,"run":1}}}}
+{"at":"out:8510","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:8510","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0"}}}
+{"at":"out:10120","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15232,"context_window":475000,"input_tokens":10640,"output_tokens":5}}}}
+{"at":"out:10120","event":{"Context":{"tokens":25877,"window":475000}}}
+{"at":"out:11046","event":{"ItemCompleted":{"item":{"at_ms":8510,"body":{"AssistantText":{"resume_at":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11046","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:11897","event":{"Goal":{"goal":{"objective":"Make the tests pass","status":"Active","time_used_secs":0,"tokens_used":0}}}}
+{"at":"out:12216","event":{"TurnStarted":{"cause":{"Resume":{}},"turn":{"n":2,"run":1}}}}
+{"at":"out:12216","event":{"TurnNamed":{"native":"goal-turn-1","turn":{"n":2,"run":1}}}}
+{"at":"out:12574","event":{"ItemStarted":{"id":"msg:1:msg_goal-turn-1:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:12574","event":{"ItemDelta":{"delta":{"Text":{"text":"The tests pass now."}},"id":"msg:1:msg_goal-turn-1:0"}}}
+{"at":"out:12970","event":{"ItemCompleted":{"item":{"at_ms":12574,"body":{"AssistantText":{"resume_at":"goal-turn-1","text":"The tests pass now."}},"id":"msg:1:msg_goal-turn-1:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:12970","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
+{"at":"out:13132","event":{"Goal":{"goal":{"objective":"Make the tests pass","status":"Complete","time_used_secs":42,"tokens_used":1200}}}}
+{"at":"out:13519","event":{"Goal":{}}}
+{"at":"out:13853","event":{"Goal":{"goal":{"objective":"Ship the release","status":"Active","time_used_secs":0,"tokens_used":0}}}}
+{"at":"out:14169","event":{"TurnStarted":{"cause":{"Resume":{}},"turn":{"n":3,"run":1}}}}
+{"at":"out:14169","event":{"TurnNamed":{"native":"goal-turn-2","turn":{"n":3,"run":1}}}}
+{"at":"out:14527","event":{"ItemStarted":{"id":"msg:1:msg_goal-turn-2:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:14527","event":{"ItemDelta":{"delta":{"Text":{"text":"Working on the release"}},"id":"msg:1:msg_goal-turn-2:0"}}}
+{"at":"out:14952","event":{"Goal":{"goal":{"objective":"Ship the release","status":"Paused","time_used_secs":5,"tokens_used":300}}}}
+{"at":"out:15300","event":{"ItemCompleted":{"item":{"at_ms":14527,"body":{"AssistantText":{"text":"Working on the release"}},"id":"msg:1:msg_goal-turn-2:0","scope":{"Main":{}},"status":"Interrupted","turn":{"n":3,"run":1}}}}}
+{"at":"out:15300","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":3,"run":1}}}}
+{"at":"out:15511","event":{"Goal":{}}}
+{"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

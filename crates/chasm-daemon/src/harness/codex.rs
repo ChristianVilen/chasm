@@ -364,6 +364,18 @@ impl HarnessDriver for Codex {
         None
     }
 
+    fn goal(
+        &self,
+        intent: &str,
+        change: &chasm_model::GoalChange,
+        replacing: bool,
+        session: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        let thread = session?;
+        let msgs = wire::goal(&rpc_id(intent), thread, change, replacing);
+        Some(msgs.iter().flat_map(wire::line).collect())
+    }
+
     fn probe_context(&self, _intent: &str) -> Option<Vec<u8>> {
         None
     }

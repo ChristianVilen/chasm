@@ -55,6 +55,7 @@ impl Harness {
                 reported_models: false,
                 approvals_mode: false,
                 asides: true,
+                goals: false,
             },
             Self::Agy => HarnessCaps {
                 interrupt_turn_scoped: false,
@@ -64,6 +65,7 @@ impl Harness {
                 reported_models: true,
                 approvals_mode: true,
                 asides: false,
+                goals: false,
             },
             Self::Pi => HarnessCaps {
                 interrupt_turn_scoped: false,
@@ -73,6 +75,7 @@ impl Harness {
                 reported_models: true,
                 approvals_mode: false,
                 asides: true,
+                goals: false,
             },
             Self::Codex => HarnessCaps {
                 interrupt_turn_scoped: true,
@@ -82,6 +85,7 @@ impl Harness {
                 reported_models: true,
                 approvals_mode: true,
                 asides: false,
+                goals: true,
             },
         }
     }
@@ -132,6 +136,10 @@ pub struct HarnessCaps {
     /// A question can be asked aside from the session: in a fork of it
     /// that only reads ([`Action::AskAside`] in chasm-protocol).
     pub asides: bool,
+    /// The agent can be given a goal to pursue across turns
+    /// ([`Goal`](crate::Goal), `Action::SetGoal` in chasm-protocol).
+    #[serde(default)]
+    pub goals: bool,
 }
 
 /// Whether a session's agent asks before running commands and edits.

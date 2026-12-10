@@ -1,8 +1,8 @@
 //! Commands and their results.
 
 use chasm_model::{
-    ActionId, Attachment, Harness, ItemId, PaneId, RequestId, RunSeq, SessionId, TaskId,
-    TerminalId, TurnId, WindowId,
+    ActionId, Attachment, GoalChange, Harness, ItemId, PaneId, RequestId, RunSeq, SessionId,
+    TaskId, TerminalId, TurnId, WindowId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -154,6 +154,14 @@ pub enum Action {
         session: SessionId,
         run: RunSeq,
         task: TaskId,
+    },
+    /// Changes the goal of the session's running agent, for a harness
+    /// that takes goals ([`HarnessCaps::goals`](chasm_model::HarnessCaps)).
+    /// Rejected as `RunUnavailable` while no run of the session can be
+    /// written to, and `Unsupported` for another harness.
+    SetGoal {
+        session: SessionId,
+        change: GoalChange,
     },
     /// Stops flagging the job named by the process `pid` that started at
     /// `start_us` as running away, until that process ends. Kept until

@@ -1,6 +1,7 @@
 //! Actions on what needs the user: seen marks, requests, interrupts, snoozes.
 
 use super::*;
+use chasm_model::{GoalChange, GoalStatus};
 
 pub(super) fn decide(
     env: Env<'_>,
@@ -89,8 +90,51 @@ pub(super) fn decide(
                     );
                 }
             }
+            // A goal would have the agent start its next turn on its own:
+            // stopping it pauses the goal too, for the user to resume.
+            if live
+                .goal
+                .as_ref()
+                .is_some_and(|g| g.status == GoalStatus::Active)
+            {
+                let pause = format!("{intent}:goal");
+                payload.extend(
+                    driver
+                        .goal(&pause, &GoalChange::Pause {}, false, ready)
+                        .unwrap_or_default(),
+                );
+            }
             payload.extend(stop);
             write(tx, &intent, &session, &run, &payload, action_id, fx)?
+        }
+        Action::SetGoal { session, change } => {
+            let session = session.to_string();
+            // Only a goal there is can be paused, resumed or cleared.
+            if !matches!(change, GoalChange::Set { .. }) && live.goal.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            let RunState::Running { run } = live.run else {
+                return Ok(rejected(Rejection::RunUnavailable {}));
+            };
+            let run_id = match writable(tx, st, &session, run)? {
+                Writable::Yes(run) => run,
+                Writable::Gone | Writable::NotNow => {
+                    return Ok(rejected(Rejection::RunUnavailable {}));
+                }
+            };
+            let harness = crate::harness::session_harness(tx, &session)?;
+            let driver = crate::harness::driver(harness);
+            let intent = format!("goal:{session}:{run_id}:{action_id}");
+            let replacing = live.goal.is_some();
+            let Some(payload) = driver.goal(&intent, change, replacing, live.ready_session(run))
+            else {
+                return Ok(rejected(if harness.caps().goals {
+                    Rejection::RunUnavailable {}
+                } else {
+                    Rejection::Unsupported {}
+                }));
+            };
+            write(tx, &intent, &session, &run_id, &payload, action_id, fx)?
         }
         Action::StopTask { session, run, task } => {
             if unsupported(live) {

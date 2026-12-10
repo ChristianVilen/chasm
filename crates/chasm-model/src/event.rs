@@ -173,6 +173,11 @@ pub enum CanonicalEvent {
         turn: TurnId,
         outcome: TurnOutcome,
     },
+    /// The agent's goal as it now reports it; `None` once it has none.
+    Goal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<crate::Goal>,
+    },
     /// chasm's answer to an approval allowed calls matching `rules` from
     /// now on: rules the session keeps across runs.
     RulesAllowed {

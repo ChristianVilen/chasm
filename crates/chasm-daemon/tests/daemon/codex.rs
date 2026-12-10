@@ -358,6 +358,116 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
     assert_eq!(ended.len(), 1);
 }
 
+/// The user's goal goes to Codex as theirs: a goal set on the idle thread
+/// has Codex start turns of its own until it is complete, a new objective
+/// replaces it, stopping its turn pauses it, and clearing it leaves none.
+/// Each change shows in the timeline and the goal in the live state.
+#[test]
+fn a_goal_goes_to_codex_and_each_change_of_it_shows() {
+    use chasm_model::{GoalChange, GoalStatus, Notice};
+    let live = Live::codex(&scripts("goal"));
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    let goal = |live: &Live| live.live_state(&session_id).goal;
+    let set_goal = |app: &mut App, change| app.act(Action::SetGoal { session, change });
+    let set = |objective: &str| GoalChange::Set {
+        objective: objective.into(),
+    };
+    // Nothing to pause, and no run to take a goal yet.
+    assert_eq!(
+        set_goal(&mut app, GoalChange::Pause {}),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    );
+    assert_eq!(
+        set_goal(&mut app, set("Make the tests pass")),
+        ActResult::Rejected {
+            reason: Rejection::RunUnavailable {}
+        }
+    );
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+
+    done(set_goal(&mut app, set("Make the tests pass")));
+    wait_until("Codex to complete the goal in a turn of its own", || {
+        goal(&live).is_some_and(|g| g.status == GoalStatus::Complete)
+    });
+    wait_turn(&live, &session_id, RunSeq(1), 2);
+    assert_eq!(goal(&live).unwrap().tokens_used, 1200);
+
+    done(set_goal(&mut app, set("Ship the release")));
+    wait_until("the turn Codex starts for the new goal", || {
+        let state = live.live_state(&session_id);
+        matches!(state.turn, TurnState::Running { .. })
+            && state.last_turn.is_some_and(|t| t.n == 3)
+            && state.native_turn.as_deref() == Some("goal-turn-2")
+    });
+    let TurnState::Running { turn, .. } = live.live_state(&session_id).turn else {
+        unreachable!();
+    };
+    done(app.act(Action::Interrupt { session, turn }));
+    wait_until("the goal to pause", || {
+        goal(&live).is_some_and(|g| g.status == GoalStatus::Paused)
+    });
+    wait_turn(&live, &session_id, RunSeq(1), 3);
+    done(set_goal(&mut app, GoalChange::Clear {}));
+    wait_until("the goal to clear", || goal(&live).is_none());
+
+    let writes = written(&live, &session_id, "1");
+    let goals: Vec<_> = writes
+        .iter()
+        .filter(|w| {
+            w["method"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("thread/goal/") || m == "turn/interrupt")
+        })
+        .collect();
+    let methods: Vec<_> = goals.iter().map(|w| w["method"].clone()).collect();
+    assert_eq!(
+        methods,
+        [
+            "thread/goal/set",
+            "thread/goal/clear",
+            "thread/goal/set",
+            "thread/goal/set",
+            "turn/interrupt",
+            "thread/goal/clear",
+        ]
+    );
+    assert!(
+        goals
+            .iter()
+            .filter(|w| w["method"] != "turn/interrupt")
+            .all(|w| w["params"]["origin"] == "user")
+    );
+    assert_eq!(goals[3]["params"]["status"], "paused");
+    let noted: Vec<_> = live
+        .timeline(&session_id)
+        .into_iter()
+        .filter_map(|(_, i)| match i.body {
+            ItemBody::Notice {
+                notice: Notice::Goal { objective, status },
+            } => Some((objective, status)),
+            _ => None,
+        })
+        .collect();
+    let tests = "Make the tests pass".to_owned();
+    let release = "Ship the release".to_owned();
+    assert_eq!(
+        noted,
+        [
+            (tests.clone(), Some(GoalStatus::Active)),
+            (tests.clone(), Some(GoalStatus::Complete)),
+            (tests, None),
+            (release.clone(), Some(GoalStatus::Active)),
+            (release.clone(), Some(GoalStatus::Paused)),
+            (release, None),
+        ]
+    );
+}
+
 /// A request chasm doesn't serve, a question Codex asks of the user, is
 /// refused, and the turn goes on without it.
 /// A prompt sent as a steer while Codex's turn runs joins that turn,
