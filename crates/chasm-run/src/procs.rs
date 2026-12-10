@@ -436,7 +436,7 @@ impl<'a> Scan<'a> {
             let sid = unsafe { libc::getsid(child.pid) };
             session = (sid > 1).then_some(sid);
         }
-        if child.run_token.is_empty() {
+        if child.run_token.is_empty() && session.is_none() {
             return Ok(pids);
         }
         // SAFETY: no preconditions.
@@ -451,9 +451,10 @@ impl<'a> Scan<'a> {
         for pid in candidates {
             let in_session = session.is_some_and(|sid| self.sids.get(&pid) == Some(&sid));
             if in_session
-                || self
-                    .marks(pid)
-                    .is_some_and(|m| m.run_ids.iter().any(|e| e == entry.as_bytes()))
+                || (!child.run_token.is_empty()
+                    && self
+                        .marks(pid)
+                        .is_some_and(|m| m.run_ids.iter().any(|e| e == entry.as_bytes())))
             {
                 pids.push(pid);
             }
@@ -807,6 +808,64 @@ mod tests {
         // SAFETY: the sleep this test started, checked by start time above.
         unsafe { libc::kill(kid.pid, libc::SIGKILL) };
         assert!(kept, "the spared child runs on");
+    }
+
+    /// A run recorded without a token still has the processes left in its
+    /// session, which are no longer its child's descendants.
+    #[test]
+    fn run_members_without_a_token_include_the_session() {
+        use std::os::unix::process::CommandExt;
+        // The subshell exits, so its sleep is handed to launchd but stays
+        // in the child's session.
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "(sleep 30 >/dev/null 2>&1 &); echo; exec sleep 30"])
+            .stdout(std::process::Stdio::piped());
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        /// Kills the child's session, however the test ends.
+        struct Session(std::process::Child);
+        impl Drop for Session {
+            fn drop(&mut self) {
+                // SAFETY: processes this test started, in their own session.
+                unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = Session(cmd.spawn().unwrap());
+        let mut line = String::new();
+        std::io::BufRead::read_line(
+            &mut std::io::BufReader::new(child.0.stdout.take().unwrap()),
+            &mut line,
+        )
+        .unwrap();
+        // The subshell has exited once the line is out: its sleep is
+        // outside the child's tree, in its session.
+        let pid = child.0.id() as i32;
+        let start_us = sample::proc(pid).unwrap().start_us;
+        let orphan = (sample::processes().unwrap().into_iter())
+            .find(|p| {
+                // SAFETY: no preconditions.
+                p.pid != pid && p.ppid != pid && unsafe { libc::getsid(p.pid) } == pid
+            })
+            .expect("the backgrounded sleep")
+            .pid;
+        let info = crate::session_dir::ChildInfo {
+            pid,
+            pgid: pid,
+            boot_uuid: boot_session_uuid().unwrap(),
+            start_us,
+            run_id: String::new(),
+            run_token: String::new(),
+        };
+        let members = run_members(&info).unwrap();
+        drop(child);
+        assert!(members.contains(&pid), "{members:?}");
+        assert!(members.contains(&orphan), "{orphan} in {members:?}");
     }
 
     #[test]
