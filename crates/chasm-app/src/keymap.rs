@@ -899,8 +899,7 @@ mod tests {
     #[test]
     fn with_a_prefix_a_hint_falls_back_to_the_key_after_it() {
         let keymap = Keymap::default();
-        // A direct chord wins over the prefix.
-        assert_eq!(keymap.shortcut(Cmd::TogglePopup).as_deref(), Some("⌘J"));
+        assert_eq!(keymap.shortcut(Cmd::TogglePopup).as_deref(), Some("⌃F p"));
         assert_eq!(keymap.shortcut(Cmd::LastTab).as_deref(), Some("⌃F ⇥"));
         let keymap = configured("keys:\n  prefix_key: ctrl-space\n");
         assert_eq!(keymap.shortcut(Cmd::LastTab).as_deref(), Some("⌃Space ⇥"));

@@ -476,7 +476,6 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             row(&["next-attention"], &["⇧⌘A"], "next agent that needs you"),
             row(&["toggle-changes"], &["⌘B"], "show changes"),
             row(&["maximise-changes"], &["⇧⌘B"], "maximise changes"),
-            row(&["toggle-popup"], &["⌘J"], "popup shell"),
             row(&["open-in-editor"], &["⌘O"], "open in editor"),
             row(&["switch-project"], &["⇧⌘J"], "switch project…"),
             row(&["switch-profile"], &["⌥⌘P"], "switch profile"),

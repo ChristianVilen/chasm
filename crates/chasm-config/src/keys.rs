@@ -435,7 +435,6 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("shift-cmd-w", "close-tab"),
     ("shift-cmd-r", "rename-tab"),
     ("cmd-p", "choose-window"),
-    ("cmd-j", "toggle-popup"),
     ("cmd-b", "toggle-changes"),
     ("shift-cmd-b", "maximise-changes"),
     ("shift-cmd-a", "next-attention"),

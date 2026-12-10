@@ -184,7 +184,6 @@ sheet shows it and waits for you.
 | ⇧⌘A | `next-attention` |
 | ⌘B | `toggle-changes` |
 | ⇧⌘B | `maximise-changes` |
-| ⌘J | `toggle-popup` |
 | ⌘O | `open-in-editor` |
 | ⇧⌘J | `switch-project` |
 | ⌥⌘P | `switch-profile` |
