@@ -60,6 +60,48 @@ fn check_prints_problems_and_fails_on_errors() {
 }
 
 #[test]
+fn check_and_edit_warn_of_rows_owned_by_a_profile_the_file_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.yaml");
+    fs::write(&file, "profiles:\n  work: {}\n").unwrap();
+    let home = dir.path().join("home");
+    let run = |args: &[&str]| {
+        Command::new(chasm_bin())
+            .args(args)
+            .env("HOME", &home)
+            .env("CHASM_CHANNEL", "test-config")
+            .env("CHASM_CONFIG", &file)
+            .env_remove("VISUAL")
+            .env("EDITOR", "true")
+            .output()
+            .unwrap()
+    };
+    let channel = stdout(&run(&["ctl", "channel"]));
+    let data_dir = channel
+        .lines()
+        .find_map(|l| l.strip_prefix("data_dir="))
+        .unwrap();
+    fs::create_dir_all(data_dir).unwrap();
+    let db = rusqlite::Connection::open(Path::new(data_dir).join("chasm.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE sessions (profile_id TEXT);
+         CREATE TABLE projects (profile_id TEXT);
+         CREATE TABLE place_profiles (profile_id TEXT);
+         INSERT INTO sessions VALUES ('gone');",
+    )
+    .unwrap();
+    for args in [&["config", "check"][..], &["config", "edit"]] {
+        let out = run(args);
+        assert!(out.status.success(), "{args:?}: a warning isn't an error");
+        let text = stdout(&out);
+        assert!(
+            text.contains("warning: ") && text.contains("gone"),
+            "{args:?}: {text}"
+        );
+    }
+}
+
+#[test]
 fn show_annotates_each_setting_with_its_source() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("config.yaml");

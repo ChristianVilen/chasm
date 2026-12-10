@@ -1911,6 +1911,7 @@ dependencies = [
  "chasm-run",
  "chasm-worktree",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "shlex",

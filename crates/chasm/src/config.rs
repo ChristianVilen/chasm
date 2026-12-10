@@ -92,24 +92,20 @@ pub fn run(paths: &ChannelPaths, cmd: ConfigCmd) -> Result<bool> {
             println!("{}", file.path.display());
             Ok(true)
         }
-        ConfigCmd::Check => {
-            let parsed = file.load(paths);
-            let ok = check(&file.path, &parsed);
-            if let Some(config) = &parsed.config {
-                owners(paths, config);
-            }
-            Ok(ok)
-        }
+        ConfigCmd::Check => Ok(check(paths, &file)),
         ConfigCmd::Show => show(paths, &file),
         ConfigCmd::Edit => {
             edit(&file.path)?;
-            Ok(check(&file.path, &file.load(paths)))
+            Ok(check(paths, &file))
         }
     }
 }
 
-/// Prints `parsed`'s problems; returns whether none is an error.
-fn check(path: &Path, parsed: &Parsed) -> bool {
+/// Prints the file's problems, then warns of the channel's rows owned by a
+/// profile it doesn't have; returns whether none is an error.
+fn check(paths: &ChannelPaths, file: &File) -> bool {
+    let parsed = file.load(paths);
+    let path = &file.path;
     let shown = path.display().to_string();
     for diagnostic in &parsed.diagnostics {
         println!("{}", diagnostic.render(&shown));
@@ -120,6 +116,9 @@ fn check(path: &Path, parsed: &Parsed) -> bool {
         } else {
             println!("{shown}: no such file; every setting has its default");
         }
+    }
+    if let Some(config) = &parsed.config {
+        owners(paths, config);
     }
     !parsed.has_errors()
 }
@@ -143,7 +142,13 @@ fn show(paths: &ChannelPaths, file: &File) -> Result<bool> {
     let Some(config) = &parsed.config else {
         bail!("{shown} can't be read; chasmd keeps the settings it read last");
     };
-    let rows = chasm_config::show(config, &parsed);
+    let mut rows = chasm_config::show(config, &parsed);
+    // A value such as a block scalar's command stays on its row.
+    for row in &mut rows {
+        if row.value.contains(char::is_control) {
+            row.value = row.value.chars().flat_map(char::escape_default).collect();
+        }
+    }
     let key_width = rows.iter().map(|r| r.key.len()).max().unwrap_or(0);
     let value_width = rows.iter().map(|r| r.value.len()).max().unwrap_or(0);
     for row in rows {
