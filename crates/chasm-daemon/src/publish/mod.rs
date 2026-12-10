@@ -771,6 +771,14 @@ fn serve_conn(shared: &Arc<Shared>, read: UnixStream, slot: Arc<ConnSlot>, shutd
                         });
                         continue;
                     }
+                    Some(wire::Routing::Ctl { req }) => {
+                        let message = format!("this chasmd doesn't support it: {e}");
+                        conn.push_global(ServerMsg::CtlResult {
+                            req,
+                            response: Box::new(chasm_protocol::ctl::Response::Error(message)),
+                        });
+                        continue;
+                    }
                     _ => {}
                 }
                 eprintln!("chasmd: closing a connection that sent {e}");

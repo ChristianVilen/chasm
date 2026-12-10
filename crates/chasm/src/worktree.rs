@@ -518,10 +518,19 @@ fn list(project: &std::path::Path, json: bool) -> Result<bool> {
 /// stopped.
 fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) -> Result<bool> {
     let (catalog, worktree) = worktree_ref(paths, args.worktree.as_deref(), &args.project)?;
+    // Named, the target may be checked out nowhere: its ref moves alone.
+    let into = args.into.or_else(|| {
+        let located = catalog
+            .worktrees
+            .iter()
+            .find(|w| w.path.to_str() == Some(worktree.path.as_str()))?;
+        let tools = chasm_catalog::Tools::inherit();
+        chasm_worktree::land::target(&tools, &catalog.project, located, None)
+    });
     let mut chasmd = Chasmd::connect(paths)?;
     let action = Action::MergeWorktree {
         worktree: worktree.clone(),
-        into: args.into,
+        into,
         rebase: args.rebase,
         no_verify: args.no_verify,
         from: caller(),

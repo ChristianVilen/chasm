@@ -2665,6 +2665,11 @@ impl Hold<'_> {
     fn add(&mut self, path: &Path) -> Result<(), Rejection> {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let ops = &self.shared.worktree_ops;
+        let mine =
+            (ops.held.lock().unwrap().get(&self.action)).is_some_and(|paths| paths.contains(&path));
+        if mine {
+            return Ok(());
+        }
         let running = ops.runs.lock().unwrap();
         // Locked until it is held, so no rewind or undo begins between.
         let db = self.shared.db();

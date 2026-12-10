@@ -464,6 +464,9 @@ pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()
         bail!("the history doesn't say where that session ran");
     };
     match hit.resume {
+        HistoryResume::Claude { .. } if hit.harness != Harness::Claude => {
+            bail!("chasm can't resume {} sessions", hit.harness.as_str())
+        }
         HistoryResume::Claude { native_id } => {
             let created = match ctx.chasmd.act(Action::NewSession {
                 parent: None,

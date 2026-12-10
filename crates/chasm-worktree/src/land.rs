@@ -294,11 +294,13 @@ pub fn merge(
                 ))
             })?;
             // Stopped by something else than a conflict, such as git
-            // lacking an identity to commit with.
+            // lacking an identity to commit with: git's error, without the
+            // advice on finishing the rebase just aborted.
             if conflicts.is_empty() {
+                let git = e.message.split("\nthe rebase stopped in ").next();
                 return Err(fail(format!(
                     "the rebase onto {into} failed, so nothing changed: {}",
-                    e.message
+                    git.unwrap_or_default()
                 ))
                 .into());
             }

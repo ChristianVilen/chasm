@@ -432,6 +432,7 @@ fn fixtures_cover_every_variant() {
         ("CtlRequest", variants::<ctl::Request>()),
         ("CtlResponse", variants::<ctl::Response>()),
         ("CtlRunState", variants::<ctl::RunState>()),
+        ("CtlInterruptReason", variants::<ctl::InterruptReason>()),
         ("Phase", variants::<ctl::Phase>()),
         ("Check", variants::<ctl::Check>()),
         ("StopRequested", variants::<ctl::StopRequested>()),
@@ -797,6 +798,19 @@ fn routing_survives_an_unknown_body() {
         wire::routing(&payload),
         Some(wire::Routing::Act {
             action_id: "01JEB6Q9X1Y2Z3A4B5C6D7E8F9".parse().unwrap()
+        })
+    );
+
+    let mut ctl = value("client", "ctl-live");
+    let request = ctl["Ctl"]["request"].as_object_mut().unwrap();
+    let inner = request.remove("Live").unwrap();
+    request.insert("AddedLater".into(), inner);
+    let payload = serde_json::to_vec(&ctl).unwrap();
+    assert!(wire::decode::<ClientMsg>(&payload).is_err());
+    assert_eq!(
+        wire::routing(&payload),
+        Some(wire::Routing::Ctl {
+            req: chasm_protocol::FetchId(3)
         })
     );
 

@@ -382,9 +382,9 @@ pub struct WorktreeArgs {
 /// The project containing `path`, registering it if needed.
 pub fn project_id(paths: &ChannelPaths, path: &std::path::Path) -> Result<ProjectId> {
     let path = std::path::absolute(path)?;
-    match ctl::request(paths, &ctl::Request::ProjectOf { path })? {
+    let response = ctl::request(paths, &ctl::Request::ProjectOf { path });
+    match crate::respond(paths, response)? {
         Response::ProjectIs { project_id } => Ok(ProjectId(project_id)),
-        Response::Error(e) => bail!("{e}"),
         other => bail!(crate::unexpected("response", other)),
     }
 }

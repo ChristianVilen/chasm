@@ -645,6 +645,7 @@ impl fmt::Display for Pruned {
 
 /// Why a run ended without its shim recording an exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "CtlInterruptReason")]
 pub enum InterruptReason {
     /// The shim died on this boot.
     ShimCrash,

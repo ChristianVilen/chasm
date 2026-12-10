@@ -99,6 +99,7 @@ pub fn write_with<T: Serialize>(
 pub enum Routing {
     Act { action_id: ActionId },
     Fetch { req: FetchId },
+    Ctl { req: FetchId },
     Snapshot { sub: SubId },
     Delta { sub: SubId },
     PageAdded { sub: SubId },

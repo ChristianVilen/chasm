@@ -769,7 +769,9 @@ pub enum Created {
     Merged {
         branch: String,
         into: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        /// Missing means moved, as stored merges from before a merge
+        /// could move nothing say.
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
         moved: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         commits: Option<u64>,
@@ -1058,4 +1060,8 @@ pub enum WorktreeStage {
     Remove,
     /// The worktree was made, but the session asked for wasn't.
     Session,
+}
+
+fn yes() -> bool {
+    true
 }
