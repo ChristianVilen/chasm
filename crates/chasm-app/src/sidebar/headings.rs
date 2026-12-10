@@ -2,6 +2,7 @@
 //! project's agents, the fold line and the snoozed section.
 
 use super::*;
+use chasm_ui::fade::Hover;
 
 pub(super) fn heading(name: &str) -> Div {
     heading_frame().child(heading_name(name, style::text2(), FontWeight::SEMIBOLD))
@@ -659,6 +660,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
         .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx));
     on_right_click(frame, id, cx)
         .group(group_name.clone())
+        .child(Hover::probe(group_name.clone()))
         .on_click(move |_: &ClickEvent, window, cx| {
             on_select(SidebarEvent::Select(Selection::Agent(id)), window, cx)
         })

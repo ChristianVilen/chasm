@@ -5,6 +5,7 @@
 
 use chasm_model::{ItemBody, ScopeId};
 use chasm_protocol::TimelineRow;
+use chasm_ui::fade::Hover;
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, div, prelude::*};
 
 use super::ChatView;
@@ -138,9 +139,11 @@ impl ChatView {
                     .text_color(style::faint())
             }),
         };
+        let group = SharedString::from(format!("skill-{row:?}"));
         let header = div()
             .id("skill")
-            .group("skill")
+            .group(group.clone())
+            .child(Hover::probe(group.clone()))
             .flex()
             .items_center()
             .gap_2()
@@ -179,9 +182,7 @@ impl ChatView {
                 d.child(
                     div()
                         .flex_none()
-                        .when(!is_open, |d| {
-                            d.invisible().group_hover("skill", |s| s.visible())
-                        })
+                        .when(!is_open, |d| Hover::revealed(d, &group))
                         .child(ui::chevron(is_open, style::icon::I12)),
                 )
             });

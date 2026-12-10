@@ -5,6 +5,7 @@
 
 use chasm_model::{PaneId, WindowId};
 use chasm_protocol::AttentionRank;
+use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, KeyBinding, MouseButton, MouseDownEvent,
@@ -178,6 +179,7 @@ fn tab_element(
     on_event: &OnEvent,
 ) -> AnyElement {
     let id = tab.id;
+    let tab_group = SharedString::from(format!("tab-group-{id}"));
     // An agent that needs the user underlines its tab, the active one too:
     // a split pane may be zoomed away. Only a hidden tab lights up.
     let urgent = tab.attention == Some(AttentionRank::NeedsYou);
@@ -199,7 +201,7 @@ fn tab_element(
         }
         None => icon(Icon::Terminal, style::icon::I13)
             .text_color(fg)
-            .group_hover("tab", |s| s.text_color(style::text()))
+            .group_hover(tab_group.clone(), |s| s.text_color(style::text()))
             .into_any_element(),
     };
     let name = match editor {
@@ -270,9 +272,7 @@ fn tab_element(
         .justify_center()
         .size(style::r(16.))
         .rounded(style::radius::R3)
-        .when(!tab.active, |d| {
-            d.invisible().group_hover("tab", |s| s.visible())
-        })
+        .when(!tab.active, |d| Hover::revealed(d, &tab_group))
         // Disabled, it still isn't a click on the tab.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(can_act, |d| {
@@ -295,7 +295,7 @@ fn tab_element(
     let on_menu = on_event.clone();
     div()
         .id(SharedString::from(format!("tab-{id}")))
-        .group("tab")
+        .group(tab_group.clone())
         .relative()
         .flex_none()
         .max_w(style::r(240.))
@@ -334,6 +334,7 @@ fn tab_element(
                 on_menu(TabEvent::Menu(id, event.position), window, cx);
             },
         )
+        .child(Hover::probe(tab_group))
         .children(tab.active.then(|| {
             div()
                 .absolute()
@@ -376,14 +377,16 @@ fn tab_element(
 /// A tooltip saying what a button does.
 pub fn tip(label: impl Into<gpui::SharedString>, cx: &mut App) -> gpui::AnyView {
     let label = label.into();
-    cx.new(|_| Tip(label)).into()
+    cx.new(|_| Tip(label, std::time::Instant::now())).into()
 }
 
-struct Tip(gpui::SharedString);
+/// A tooltip's label and when it opened, so it can fade in.
+struct Tip(gpui::SharedString, std::time::Instant);
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         div()
+            .opacity(chasm_ui::fade::fade_in(self.1, window))
             .px(style::space::S8)
             .py(style::space::S4)
             .rounded(style::radius::R6)

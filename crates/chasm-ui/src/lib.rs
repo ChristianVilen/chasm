@@ -8,6 +8,7 @@
 
 pub mod assets;
 pub mod bounce;
+pub mod fade;
 pub mod inline_text;
 pub mod menu;
 pub mod notify;

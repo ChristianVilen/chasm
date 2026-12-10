@@ -5,6 +5,7 @@ use chasm_model::{
     RunOutcome, ScopeId, TodoStatus, ToolKind, ToolOutcome, ToolResult,
 };
 use chasm_protocol::TimelineRow;
+use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba,
@@ -419,9 +420,11 @@ impl ChatView {
                 .tooltip_beside(move |_, cx| crate::tabs::tip(tip.clone(), cx))
                 .child(format!("Details not shown for {}", harness.as_str()))
         });
+        let group = group_name("subagent", key);
         let mut header = div()
             .id("subagent")
-            .group("subagent")
+            .group(group.clone())
+            .child(Hover::probe(group.clone()))
             .relative()
             .flex()
             .items_center()
@@ -442,34 +445,35 @@ impl ChatView {
                     .flex_none()
                     .ty(style::ty::CAPTION)
                     .text_color(status.color())
-                    .when(opens, |d| d.group_hover("subagent", |s| s.invisible()))
+                    .when(opens, |d| d.group_hover(group.clone(), |s| s.invisible()))
                     .child(status.element(&item.id)),
             )
             .children(hidden);
         if opens {
             // Over the status while hovered, so it takes no width.
-            let action = div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right(style::space::S10)
-                .flex()
-                .items_center()
-                .gap(style::space::S2)
-                .pl(style::space::S8)
-                .bg(style::panel())
-                .ty(style::ty::CAPTION)
-                .text_color(style::accent())
-                .invisible()
-                .group_hover("subagent", |s| s.visible())
-                .child(if open {
-                    "Close transcript"
-                } else {
-                    "Open transcript"
-                })
-                .when(!open, |d| {
-                    d.child(icon(Icon::ChevronRight, style::icon::I11).text_color(style::accent()))
-                });
+            let action = Hover::revealed(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(style::space::S10)
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S2)
+                    .pl(style::space::S8)
+                    .bg(style::panel())
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::accent()),
+                &group,
+            )
+            .child(if open {
+                "Close transcript"
+            } else {
+                "Open transcript"
+            })
+            .when(!open, |d| {
+                d.child(icon(Icon::ChevronRight, style::icon::I11).text_color(style::accent()))
+            });
             header = header
                 .child(action)
                 .cursor_pointer()
@@ -970,14 +974,16 @@ impl ChatView {
         // A typed skill says it loaded under the prompt, with what the
         // agent received with it.
         let skill = self.typed_skill_line(key, full, attachments.len(), instructions, ix, cx);
+        let prompt_group = group_name("prompt", key);
         let actions = match rewind {
             Rewind::None => None,
             // As tall as the action, which shows only under the pointer.
             Rewind::Room => Some(div().h(style::r(REPLY_ACTIONS_H)).into_any_element()),
-            Rewind::To(to) => Some(self.rewind_action(to, cx)),
+            Rewind::To(to) => Some(self.rewind_action(to, &prompt_group, cx)),
         };
         div()
-            .group("prompt")
+            .group(prompt_group.clone())
+            .child(Hover::probe(prompt_group))
             .flex()
             .flex_col()
             .items_end()
@@ -1075,7 +1081,12 @@ impl ChatView {
     /// rewinds to before the prompt, which goes back to the composer.
     /// chasmd rewinds only between turns, so while one runs or waits on
     /// the user it is dimmed and says so.
-    fn rewind_action(&self, to: chasm_model::ItemId, cx: &mut Context<Self>) -> AnyElement {
+    fn rewind_action(
+        &self,
+        to: chasm_model::ItemId,
+        group: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let busy = matches!(
             self.status,
             Some(super::model::Status::Working { .. } | super::model::Status::Waiting)
@@ -1115,12 +1126,7 @@ impl ChatView {
             .child("Edit from here");
         // With an ID, it keeps its hover state and is drawn again as
         // the pointer comes and goes.
-        div()
-            .id("prompt-actions")
-            .flex()
-            .mr(px(-7.))
-            .invisible()
-            .group_hover("prompt", |s| s.visible())
+        Hover::revealed(div().id("prompt-actions").flex().mr(px(-7.)), group)
             .child(rewind)
             .into_any_element()
     }
@@ -1547,7 +1553,13 @@ impl ChatView {
                     .update(cx, |this, cx| this.copied(of, source, cx))
                     .ok();
             });
-        let mut row = div().flex().gap(style::r(2.)).child(copy);
+        // Drawn only while shown, so each showing fades in from nothing.
+        let shown = SharedString::from(format!("reply-actions-{:?}", item.id));
+        let mut row = div()
+            .flex()
+            .gap(style::r(2.))
+            .child(Hover::appearance(shown.clone()))
+            .child(copy);
         if resume_at.is_some() && item.scope == (ScopeId::Main {}) {
             let id = item.id.clone();
             let me = me.clone();
@@ -1562,7 +1574,7 @@ impl ChatView {
                     }),
             );
         }
-        Some(row)
+        Some(Hover::appearing(row, &shown))
     }
 
     /// A tool call's card; open, its header's argument and its wells are
@@ -1687,6 +1699,7 @@ impl ChatView {
                 ),
                 ToolState::Done => None,
             });
+        let head_group = group_name("tool-head", key);
         // A command copies as it was run, lines and all.
         let command = (*tool == ToolKind::Bash)
             .then(|| input.get("command").and_then(|c| c.as_str()))
@@ -1696,7 +1709,7 @@ impl ChatView {
                 let (id, command) = (item.id.clone(), command.to_owned());
                 self.copy_button(
                     "copy-command",
-                    "tool-head",
+                    &head_group,
                     CopyOf::Command(item.id.clone()),
                     move |this, cx| this.copied(CopyOf::Command(id.clone()), command.clone(), cx),
                     cx,
@@ -1705,7 +1718,8 @@ impl ChatView {
         let header = div()
             .id("tool")
             .debug_selector(|| "tool-head".to_owned())
-            .group("tool-head")
+            .group(head_group.clone())
+            .child(Hover::probe(head_group.clone()))
             .flex()
             .items_center()
             .gap_2()
@@ -1981,6 +1995,12 @@ impl ChatView {
             })
             .into_any_element()
     }
+}
+
+/// The name of a hover group of `row`, `what` it is: unique among those on
+/// screen, as a fade needs, which a name shared by every row isn't.
+fn group_name(what: &str, row: &RowKey) -> SharedString {
+    format!("{what}-{row:?}").into()
 }
 
 fn is_call(row: &TimelineRow) -> bool {
@@ -2853,9 +2873,10 @@ impl ChatView {
                     .or(live)
                     .unwrap_or_default()
                     .to_owned();
+                let output_group = group_name("tool-output", key);
                 let copy = self.copy_button(
                     "copy-output",
-                    "tool-output",
+                    &output_group,
                     CopyOf::Output(edit.id.clone()),
                     move |this, cx| this.copy_output(id.clone(), full.clone(), &preview, cx),
                     cx,
@@ -2864,7 +2885,8 @@ impl ChatView {
                     div()
                         .relative()
                         .debug_selector(|| "tool-output".to_owned())
-                        .group("tool-output")
+                        .group(output_group.clone())
+                        .child(Hover::probe(output_group))
                         .child(output)
                         // Inset as far as the header's text is from the card's edge, on
                         // both sides of the corner.
@@ -2938,7 +2960,7 @@ impl ChatView {
     fn copy_button(
         &self,
         id: &'static str,
-        group: &'static str,
+        group: &SharedString,
         of: CopyOf,
         copy: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
@@ -2971,9 +2993,7 @@ impl ChatView {
             .text_color(color)
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()).text_color(style::text()))
-            .when(copying.is_none(), |d| {
-                d.invisible().group_hover(group, |s| s.visible())
-            })
+            .when(copying.is_none(), |d| Hover::revealed(d, group))
             .tooltip_beside(move |_, cx| crate::tabs::tip(tip, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 // Not a click on the header, which opens or closes it.

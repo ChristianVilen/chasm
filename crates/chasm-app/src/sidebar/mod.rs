@@ -21,6 +21,7 @@ use chasm_protocol::{
     AttentionReason, Checks, Disposition, PrState, ProjectId, PullRequest, Review, SessionStatus,
     SnoozeUntil, StopState, TerminalLifecycle, WorktreeRef,
 };
+use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, Rgba,
@@ -943,20 +944,22 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     // buttons, then the row's own gap, so the name truncates sooner and
     // the diff stats stay clear of it.
     let strip_room = 4. + if can_act { 20. + 1. + 20. } else { 20. } + 7.;
-    let strip = div()
-        .absolute()
-        .top(style::r(3.))
-        .right(style::r(4.))
-        .flex()
-        .gap(px(1.))
-        .invisible()
-        .group_hover(group_name.clone(), |s| s.visible())
-        .children(add)
-        .child(more);
+    let strip = Hover::revealed(
+        div()
+            .absolute()
+            .top(style::r(3.))
+            .right(style::r(4.))
+            .flex()
+            .gap(px(1.)),
+        &group_name,
+    )
+    .children(add)
+    .child(more);
     let strip = worktree_hover::controls(strip, &cx.props.peek.worktree);
     let header = div()
         .id(header_id)
         .group(group_name.clone())
+        .child(Hover::probe(group_name.clone()))
         .relative()
         .flex()
         .items_center()

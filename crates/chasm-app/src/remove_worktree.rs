@@ -2,6 +2,7 @@
 //! what runs there, chasmd's inspection, before the user confirms, and the
 //! sheet listing a project's removed worktrees to restore one.
 
+use chasm_ui::fade::Hover;
 use std::collections::HashMap;
 
 use chasm_client::View;
@@ -641,14 +642,13 @@ impl RemoveWorktree {
                     (process_detail(p, rel), None)
                 } else {
                     let target = vec![start(p)];
-                    let stop = small_action(("remove-stop", ix), "Stop")
-                        .invisible()
-                        .group_hover(group.clone(), |s| s.visible())
+                    let stop = Hover::revealed(small_action(("remove-stop", ix), "Stop"), &group)
                         .on_click(cx.listener(move |this, _, _, cx| this.stop(target.clone(), cx)));
                     (process_detail(p, rel), Some(stop))
                 };
                 line("▶", style::ask(), p.name.clone(), detail)
-                    .group(group)
+                    .group(group.clone())
+                    .child(Hover::probe(group))
                     .children(stop)
             })
             .collect();

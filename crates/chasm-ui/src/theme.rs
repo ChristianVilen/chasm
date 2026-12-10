@@ -51,11 +51,18 @@ fn reduce_motion() -> bool {
     chasm_core::clock::frozen() || system::reduce_motion()
 }
 
+/// Applies [`reduce_motion`] to GPUI and the hover fades.
+fn apply_reduce_motion(cx: &mut App) {
+    let reduced = reduce_motion();
+    cx.set_reduce_motion(reduced);
+    crate::fade::set_reduced(reduced);
+}
+
 /// Reads the system appearance and accessibility settings and picks the
 /// mono font before opening windows, and starts following accessibility
 /// display option changes.
 pub fn init(cx: &mut App) {
-    cx.set_reduce_motion(reduce_motion());
+    apply_reduce_motion(cx);
     crate::tokens::font::init(cx);
     crate::tokens::font::set_code_mono(None);
     let observer = system::observe_appearance(cx);
@@ -81,7 +88,7 @@ pub fn sync_window(window: &gpui::Window, cx: &mut App) {
 }
 
 fn update(dark: bool, cx: &mut App) {
-    cx.set_reduce_motion(reduce_motion());
+    apply_reduce_motion(cx);
     if get(cx).dark == dark {
         return;
     }

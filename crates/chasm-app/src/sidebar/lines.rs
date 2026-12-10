@@ -3,6 +3,7 @@
 //! removed worktree.
 
 use super::*;
+use chasm_ui::fade::Hover;
 
 pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
     div()
@@ -266,6 +267,7 @@ pub(super) fn agent_line(
     };
     peek::hook(frame, a, selected, cx.props, self::detail, cx.now_ms)
         .group(group_name.clone())
+        .child(Hover::probe(group_name.clone()))
         .child(
             l1().child(shortcut(n, selected))
                 .child(tic(status_icon(glyph, style::icon::I14, color)))
@@ -420,25 +422,28 @@ pub(super) fn terminal_line(
         .children(flag.map(|f| covered(div().flex_none().child(f))))
         .children(tag.map(|(tag, color)| covered(time_label(tag, color))))
         .children((panes > 1).then(|| time_label(format!("{panes} panes"), style::faint())));
-    line_frame(id, selected).group(group_name.clone()).child(
-        l1().child(shortcut(n, selected))
-            .child(tic(icon(Icon::Terminal, style::icon::I13).text_color(
-                if live { style::muted() } else { style::faint() },
-            )))
-            .child(div().flex_none().w(style::r(14.)))
-            .child(
-                title(name)
-                    .ty(style::ty::CAPTION.mono())
-                    .text_color(match () {
-                        _ if selected || mark == Mark::Bell => style::text(),
-                        _ => style::muted(),
-                    }),
-            )
-            .children(chip)
-            .children(ports)
-            .child(tail)
-            .children(close),
-    )
+    line_frame(id, selected)
+        .group(group_name.clone())
+        .child(Hover::probe(group_name.clone()))
+        .child(
+            l1().child(shortcut(n, selected))
+                .child(tic(icon(Icon::Terminal, style::icon::I13).text_color(
+                    if live { style::muted() } else { style::faint() },
+                )))
+                .child(div().flex_none().w(style::r(14.)))
+                .child(
+                    title(name)
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(match () {
+                            _ if selected || mark == Mark::Bell => style::text(),
+                            _ => style::muted(),
+                        }),
+                )
+                .children(chip)
+                .children(ports)
+                .child(tail)
+                .children(close),
+        )
 }
 
 /// A line's ports: the first, a web page's in the accent, and how many
@@ -643,31 +648,32 @@ pub(super) fn row_actions(group: &SharedString, selected: bool, right: gpui::Rem
     } else {
         style::hover()
     };
-    div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .right(right)
-        .flex()
-        .items_center()
-        .gap(px(1.))
-        .pl(style::r(4.))
-        .bg(bg)
-        .invisible()
-        .group_hover(group.clone(), |s| s.visible())
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(style::r(-14.))
-                .w(style::r(14.))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(style::alpha(bg, 0.), 0.),
-                    linear_color_stop(bg, 1.),
-                )),
-        )
+    Hover::revealed(
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(right)
+            .flex()
+            .items_center()
+            .gap(px(1.))
+            .pl(style::r(4.))
+            .bg(bg),
+        group,
+    )
+    .child(
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(style::r(-14.))
+            .w(style::r(14.))
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(style::alpha(bg, 0.), 0.),
+                linear_color_stop(bg, 1.),
+            )),
+    )
 }
 
 /// A button of a hover strip: `glyph`, muted until hovered, and `tip`.

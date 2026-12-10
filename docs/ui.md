@@ -1,50 +1,26 @@
 # Working on the UI
 
-For the GPUI crates: `chasm-app`, `chasm-editor`, `chasm-markup-view`,
-`chasm-terminal-view` and `chasm-ui`.
+For the GPUI crates: `chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-terminal-view` and `chasm-ui`.
 
 ## Styling
 
-- `chasm_ui::tokens` (`crates/chasm-ui/src/tokens.rs`) holds the prototype
-  CSS's design tokens: colours, font families, text roles, radii, spacing,
-  heights, icon sizes and timings. chasm-app reaches them through `style`.
-  Take colours, fonts, radii and icon sizes from it rather than writing
-  literals, adding a token when the prototype has a new value; use its
-  spacing and heights where a surface follows the prototype's steps.
-- Style text by role with `.ty(style::ty::ROLE)` (`ROLE.mono()` for mono),
-  never `.text_size`, `.font_family` or `.font_features`: a role sets the
-  size, a whole-pixel line height, the family and its figures or ligatures.
-  `scripts/check-text-roles`, part of `just check`, enforces this. Pick the
-  role by what the text is, not by the prototype's pixel size; `tokens::ty`
-  lists the roles and what each is for. Editors take `design_size()` and
-  `design_line()`.
+- `chasm_ui::tokens` (`crates/chasm-ui/src/tokens.rs`) holds the prototype CSS's design tokens: colours, font families, text roles, radii, spacing, heights, icon sizes and timings. chasm-app reaches them through `style`. Take colours, fonts, radii and icon sizes from it rather than writing literals, adding a token when the prototype has a new value; use its spacing and heights where a surface follows the prototype's steps.
+- Style text by role with `.ty(style::ty::ROLE)` (`ROLE.mono()` for mono), never `.text_size`, `.font_family` or `.font_features`: a role sets the size, a whole-pixel line height, the family and its figures or ligatures. `scripts/check-text-roles`, part of `just check`, enforces this. Pick the role by what the text is, not by the prototype's pixel size; `tokens::ty` lists the roles and what each is for. Editors take `design_size()` and `design_line()`.
+
+## Motion
+
+What hover reveals eases in over `motion::FADE` (120 ms) instead of popping: give the hover group (a `.group(name)` that is unique on screen, not shared by every row) a `Hover::probe(name)` child, and its revealed element `Hover::revealed(el, &name)` in place of `.invisible().group_hover(…)` (`chasm_ui::fade`). An element the app mounts on hover state takes `Hover::appearance` and `Hover::appearing`. They fade in and go at once, and ask for frames only while the pointer is on the group and the fade runs. Reduce Motion and the demo's frozen clock turn them off, so tests and screenshots see elements at once. Hover tints are GPUI hover styles and stay instant.
 
 ## The prototype
 
-`prototype/` holds the HTML prototype, the behaviour and look reference for
-the app. It has no build: `python3 -m http.server 8123 --directory prototype`
-serves it with live reload. Its README covers the source layout and deploy,
-and `prototype/docs/` the design doc and research. Checks skip it.
+`prototype/` holds the HTML prototype, the behaviour and look reference for the app. It has no build: `python3 -m http.server 8123 --directory prototype` serves it with live reload. Its README covers the source layout and deploy, and `prototype/docs/` the design doc and research. Checks skip it.
 
-`scripts/proto-shot` renders the prototype in headless Chrome to a PNG, for
-side-by-side comparison with `scripts/demo-app shot`; see its `--help`.
+`scripts/proto-shot` renders the prototype in headless Chrome to a PNG, for side-by-side comparison with `scripts/demo-app shot`; see its `--help`.
 
 ## Running the app
 
-`just demo-app` runs chasm-app against a demo fixture. A window launched from
-a background shell opens behind other windows, and GPUI doesn't draw a
-covered window, so captures show its first frame ("Connecting to chasmd…")
-however far it got. Check the app's stderr instead: it prints
-`chasm-app: welcomed by chasmd on channel <channel>` and then
-`chasm-app: ready on channel <channel>`.
+`just demo-app` runs chasm-app against a demo fixture. A window launched from a background shell opens behind other windows, and GPUI doesn't draw a covered window, so captures show its first frame ("Connecting to chasmd…") however far it got. Check the app's stderr instead: it prints `chasm-app: welcomed by chasmd on channel <channel>` and then `chasm-app: ready on channel <channel>`.
 
-To look at the window or type into it, start it with
-`scripts/demo-app --control --state DIR` (debug builds only). The window
-then stays off the user's screen, and `keys`, `move`, `click`, `drag`,
-`paste`, `drop`, `shot` and `front` drive and capture it; see
-`scripts/demo-app --help`. `scripts/demo-app up --scenario showcase --state
-DIR` (DIR outside `$HOME`) starts a realistic, seeded demo with a frozen
-clock, and `scripts/demo-app shoot` takes its scenes to PNGs, failing if any
-of the user's own strings show up in them.
+To look at the window or type into it, start it with `scripts/demo-app --control --state DIR` (debug builds only). The window then stays off the user's screen, and `keys`, `move`, `click`, `drag`, `paste`, `drop`, `shot` and `front` drive and capture it; see `scripts/demo-app --help`. `scripts/demo-app up --scenario showcase --state DIR` (DIR outside `$HOME`) starts a realistic, seeded demo with a frozen clock, and `scripts/demo-app shoot` takes its scenes to PNGs, failing if any of the user's own strings show up in them.
 
 The safety rules for demos are in `AGENTS.md`.
