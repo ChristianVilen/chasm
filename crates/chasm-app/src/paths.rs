@@ -45,6 +45,73 @@ fn tilde_under(path: &str, home: &Path) -> String {
     }
 }
 
+/// `text` with each occurrence of the home directory, as a path, shown as
+/// `~`: `/home/me/code` is `~/code`, `/home/mel` stays as it is.
+pub(crate) fn tilde_in(text: &str) -> String {
+    match home_dir().as_deref().and_then(Path::to_str) {
+        Some(home) => tilde_in_under(text, home),
+        None => text.to_owned(),
+    }
+}
+
+fn tilde_in_under(text: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    if home.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(home) {
+        let (before, after) = rest.split_at(at);
+        let tail = &after[home.len()..];
+        // A path starts at the start, or after a character a word can't
+        // continue a path from, and the home ends at a separator or the end.
+        let starts = before
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '=' | ':' | '(' | '`'));
+        let ends = tail
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')));
+        out.push_str(before);
+        out.push_str(if starts && ends { "~" } else { home });
+        rest = tail;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `command` without a leading `cd <dir> &&` when `dir` is one of `dirs`
+/// (as written, or with the home directory as `~`): the command a session
+/// runs in its own directory reads as what it does there.
+pub(crate) fn without_cd<'a>(command: &'a str, dirs: &[String]) -> &'a str {
+    strip_cd(command, dirs, home_dir().as_deref()).unwrap_or(command)
+}
+
+fn strip_cd<'a>(command: &'a str, dirs: &[String], home: Option<&Path>) -> Option<&'a str> {
+    let rest = command.trim_start().strip_prefix("cd")?;
+    let rest = rest.strip_prefix(char::is_whitespace)?.trim_start();
+    let (dir, after) = match rest.chars().next()? {
+        quote @ ('"' | '\'') => {
+            let end = rest[1..].find(quote)? + 1;
+            (&rest[1..end], &rest[end + 1..])
+        }
+        _ => {
+            let end = rest.find(char::is_whitespace)?;
+            rest.split_at(end)
+        }
+    };
+    let after = after.trim_start().strip_prefix("&&")?.trim_start();
+    let dir = expand_tilde(dir, home)?;
+    let dir = dir.to_string_lossy();
+    let dir = dir.trim_end_matches('/');
+    dirs.iter()
+        .any(|d| d.trim_end_matches('/') == dir)
+        .then_some(after)
+        .filter(|after| !after.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,5 +149,30 @@ mod tests {
         assert_eq!(tilde_under("/home/me/code", home), "~/code");
         assert_eq!(tilde_under("/home/mel/code", home), "/home/mel/code");
         assert_eq!(tilde_under("/etc", home), "/etc");
+    }
+
+    #[test]
+    fn home_shows_as_a_tilde_inside_text() {
+        let tilde = |t| tilde_in_under(t, "/home/me");
+        assert_eq!(tilde("ls /home/me/code"), "ls ~/code");
+        assert_eq!(tilde("cd /home/me && ls"), "cd ~ && ls");
+        assert_eq!(tilde("ls /home/mel/code"), "ls /home/mel/code");
+        assert_eq!(tilde("ls /x/home/me/code"), "ls /x/home/me/code");
+        assert_eq!(tilde("echo \"/home/me/a\""), "echo \"~/a\"");
+    }
+
+    #[test]
+    fn a_cd_into_the_sessions_own_directory_is_dropped() {
+        let dirs = vec!["/home/me/app".to_owned()];
+        let home = Some(Path::new("/home/me"));
+        let strip = |c| strip_cd(c, &dirs, home);
+        assert_eq!(strip("cd /home/me/app && make"), Some("make"));
+        assert_eq!(strip("cd '/home/me/app/' &&  make -j"), Some("make -j"));
+        assert_eq!(strip("cd \"~/app\" && make"), Some("make"));
+        assert_eq!(strip("cd /home/me/other && make"), None);
+        assert_eq!(strip("cd /home/me/app; make"), None);
+        assert_eq!(strip("cd /home/me/app || make"), None);
+        assert_eq!(strip("cdx /home/me/app && make"), None);
+        assert_eq!(strip("make"), None);
     }
 }

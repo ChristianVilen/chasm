@@ -1684,6 +1684,11 @@ impl HistoryBrowser {
     fn message(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let markup = self.markup.clone();
         let prompt_markup = self.prompt_markup.clone();
+        let dirs: Vec<String> = self
+            .selected_hit()
+            .and_then(|h| h.cwd.clone())
+            .into_iter()
+            .collect();
         let Some(preview) = &mut self.preview else {
             return div().into_any_element();
         };
@@ -1753,6 +1758,7 @@ impl HistoryBrowser {
                         .child(selectable_tool_summary(
                             t.tool,
                             &t.input,
+                            &dirs,
                             Select {
                                 state: preview.selection.clone(),
                                 key: (*id as usize, 0),

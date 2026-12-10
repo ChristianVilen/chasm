@@ -1229,6 +1229,17 @@ impl ChatView {
         out
     }
 
+    /// The directories this session runs in, its cwd and its worktree's
+    /// root: a `cd` into one of them says nothing a card needs.
+    fn dirs(&self) -> Vec<String> {
+        let Some(facts) = &self.facts else {
+            return Vec::new();
+        };
+        let mut dirs = vec![facts.cwd.clone()];
+        dirs.extend(facts.worktree.as_ref().map(|(w, _)| w.path.clone()));
+        dirs
+    }
+
     /// How a prompt names the agent that sent it: its worktree's directory
     /// name, else its title.
     fn sender_name(&self, session: chasm_model::SessionId, cx: &App) -> String {
@@ -1575,6 +1586,7 @@ impl ChatView {
         else {
             return div().into_any_element();
         };
+        let dirs = self.dirs();
         let state = tool_state(item.status, result.as_ref());
         // A finished command that printed nothing has nothing to open.
         let still = *tool == ToolKind::Bash
@@ -1711,9 +1723,9 @@ impl ChatView {
             .child(slot)
             .child(tool_name(name))
             .child(if open {
-                selectable_tool_summary(*tool, input, self.select_at(ix, 0))
+                selectable_tool_summary(*tool, input, &dirs, self.select_at(ix, 0))
             } else {
-                tool_summary(*tool, input)
+                tool_summary(*tool, input, &dirs)
             })
             .children(command)
             .child(annotation.flex_none().ty(style::ty::CAPTION));
@@ -1808,6 +1820,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.model.is_open(key);
+        let dirs = self.dirs();
         // Thoughts in the run show only when it opens.
         let members: Vec<&TimelineRow> = (members.iter().copied())
             .filter(|m| matches!(m.item.body, ItemBody::ToolCall { .. }))
@@ -1846,7 +1859,7 @@ impl ChatView {
             // One call names what it did, as a run's sentence would only
             // count it.
             let what = match members {
-                [one] => what_call_did(one),
+                [one] => what_call_did(one, &dirs),
                 _ => ellipsis(run_sentence(members)),
             };
             return counts(fold_header(open, cx.listener(toggle(key))).child(what))
@@ -1866,7 +1879,7 @@ impl ChatView {
                     .min_w_0()
                     .child(div().flex_none().child(tool_verb(*tool)))
                     .child(
-                        ellipsis(tool_arg(*tool, input))
+                        ellipsis(tool_arg(*tool, input, &dirs))
                             .ty(style::ty::CAPTION.mono())
                             .text_color(style::soft()),
                     )
@@ -1931,10 +1944,12 @@ impl ChatView {
                         tool: ToolKind::Bash,
                         input,
                         ..
-                    } => Some(format!("$ {}", tool_arg(ToolKind::Bash, input))),
-                    ItemBody::ToolCall { tool, input, .. } => {
-                        Some(format!("{} {}", tool_verb(*tool), tool_arg(*tool, input)))
-                    }
+                    } => Some(format!("$ {}", tool_arg(ToolKind::Bash, input, &dirs))),
+                    ItemBody::ToolCall { tool, input, .. } => Some(format!(
+                        "{} {}",
+                        tool_verb(*tool),
+                        tool_arg(*tool, input, &dirs)
+                    )),
                     _ => None,
                 })
                 .collect(),
@@ -1994,7 +2009,7 @@ fn ticking(id: ElementId, since_ms: i64, label: impl Fn(i64) -> String + 'static
 
 /// What a finished call did, as a run of it alone names it: a verb, then
 /// its argument in code.
-fn what_call_did(row: &TimelineRow) -> Div {
+fn what_call_did(row: &TimelineRow, dirs: &[String]) -> Div {
     let ItemBody::ToolCall {
         tool,
         name,
@@ -2022,7 +2037,7 @@ fn what_call_did(row: &TimelineRow) -> Div {
     };
     let arg = match tool {
         ToolKind::Mcp | ToolKind::Other if name != TOOL_SEARCH => name.clone(),
-        _ => tool_arg(*tool, input),
+        _ => tool_arg(*tool, input, dirs),
     };
     div()
         .flex()
@@ -2152,8 +2167,8 @@ fn tool_search(input: &serde_json::Value) -> Option<String> {
 
 /// What a tool call works on, as its header shows it, filling the rest of
 /// the line.
-pub(crate) fn tool_summary(tool: ToolKind, input: &serde_json::Value) -> Div {
-    ellipsis(tool_arg(tool, input))
+pub(crate) fn tool_summary(tool: ToolKind, input: &serde_json::Value, dirs: &[String]) -> Div {
+    ellipsis(tool_arg(tool, input, dirs))
         .flex_1()
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
@@ -2164,6 +2179,7 @@ pub(crate) fn tool_summary(tool: ToolKind, input: &serde_json::Value) -> Div {
 pub(crate) fn selectable_tool_summary(
     tool: ToolKind,
     input: &serde_json::Value,
+    dirs: &[String],
     select: Select,
 ) -> Div {
     div()
@@ -2173,7 +2189,7 @@ pub(crate) fn selectable_tool_summary(
         .whitespace_nowrap()
         .ty(style::ty::CAPTION.mono())
         .text_color(style::muted())
-        .child(plain(tool_arg(tool, input)).selectable(Some(select)))
+        .child(plain(tool_arg(tool, input, dirs)).selectable(Some(select)))
 }
 
 /// Who sent a prompt the user didn't.
@@ -2545,10 +2561,10 @@ pub(super) fn tool_state(status: ItemStatus, result: Option<&ToolResult>) -> Too
 }
 
 /// What a call works on, for its one-line header.
-fn tool_arg(tool: ToolKind, input: &serde_json::Value) -> String {
+fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String]) -> String {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_owned);
     let arg = match tool {
-        ToolKind::Bash => field("command"),
+        ToolKind::Bash => field("command").map(|c| shown_command(&c, dirs)),
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => field("file_path"),
         ToolKind::Glob | ToolKind::Grep => field("pattern"),
         ToolKind::WebFetch => field("url"),
@@ -2575,7 +2591,13 @@ fn tool_arg(tool: ToolKind, input: &serde_json::Value) -> String {
         }
     });
     // Only the first line fits the header.
-    arg.lines().next().unwrap_or("").to_owned()
+    crate::paths::tilde_in(arg.lines().next().unwrap_or(""))
+}
+
+/// A command as a card shows it: without a `cd` into the session's own
+/// directory, which only repeats where it runs.
+fn shown_command(command: &str, dirs: &[String]) -> String {
+    crate::paths::without_cd(command, dirs).trim().to_owned()
 }
 
 /// One question a question tool asks: its text, its options' labels and
@@ -2687,6 +2709,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let (tool, input, result) = (edit.tool, edit.input, edit.result);
+        let dirs = self.dirs();
         // An edit is drawn as a diff if it has one; one with nothing to
         // diff, as a notebook edit, shows its input and output instead.
         let diffed = match tool {
@@ -2716,8 +2739,34 @@ impl ChatView {
                 next += rows.len();
                 Some(super::diff::well(rows))
             }
-            ToolKind::Bash
-            | ToolKind::Read
+            // The whole command, as the header only has its first line.
+            ToolKind::Bash => match input.get("command").and_then(|c| c.as_str()) {
+                Some(command) if !command.trim().is_empty() => {
+                    let command = crate::paths::tilde_in(&shown_command(command, &dirs));
+                    let select = self.select_at(ix, next);
+                    next += 1;
+                    Some(
+                        well()
+                            .flex()
+                            .gap(style::space::S6)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .ty(style::ty::CAPTION.code())
+                                    .text_color(style::faint())
+                                    .child("$"),
+                            )
+                            .child(
+                                pre(command, select)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(style::soft()),
+                            ),
+                    )
+                }
+                _ => None,
+            },
+            ToolKind::Read
             | ToolKind::Glob
             | ToolKind::Grep
             | ToolKind::WebFetch
@@ -3065,7 +3114,7 @@ pub(crate) fn calls_sentence<'a>(
             ToolKind::Skill => ("used", "skill"),
             ToolKind::Mcp | ToolKind::Other => ("performed", "other action"),
         };
-        let arg = tool_arg(tool, input);
+        let arg = tool_arg(tool, input, &[]);
         match groups.iter_mut().find(|g| g.verb == verb) {
             Some(g) => {
                 g.calls += 1;
@@ -3987,7 +4036,7 @@ mod tests {
             {"is_multi_select": true, "options": ["Cats", "Dogs"], "question": "Which pets?"},
         ]});
         assert_eq!(
-            tool_arg(ToolKind::Other, &agy),
+            tool_arg(ToolKind::Other, &agy, &[]),
             "2 questions · Red or blue?"
         );
         let questions = tool_questions(&agy).unwrap();
@@ -3996,17 +4045,17 @@ mod tests {
         let claude = serde_json::json!({"questions": [{"question": "Ship it?",
             "header": "Ship", "multiSelect": false,
             "options": [{"label": "Yes", "description": "now"}, {"label": "No"}]}]});
-        assert_eq!(tool_arg(ToolKind::Other, &claude), "Ship it?");
+        assert_eq!(tool_arg(ToolKind::Other, &claude, &[]), "Ship it?");
         assert_eq!(tool_questions(&claude).unwrap()[0].options, ["Yes", "No"]);
         // Anything else shows as its input.
         let other = serde_json::json!({"questions": "none"});
-        assert_eq!(tool_arg(ToolKind::Other, &other), other.to_string());
+        assert_eq!(tool_arg(ToolKind::Other, &other, &[]), other.to_string());
         let more = serde_json::json!({"questions": [{"question": "Ship?"}], "publish": true});
-        assert_eq!(tool_arg(ToolKind::Other, &more), more.to_string());
+        assert_eq!(tool_arg(ToolKind::Other, &more, &[]), more.to_string());
         let search = serde_json::json!({"query": "select:AskUserQuestion", "max_results": 1});
-        assert_eq!(tool_arg(ToolKind::Other, &search), "AskUserQuestion");
+        assert_eq!(tool_arg(ToolKind::Other, &search, &[]), "AskUserQuestion");
         let mcp = serde_json::json!({"query": "x", "limit": 5});
-        assert_eq!(tool_arg(ToolKind::Mcp, &mcp), mcp.to_string());
+        assert_eq!(tool_arg(ToolKind::Mcp, &mcp, &[]), mcp.to_string());
     }
 
     /// A call whose input hasn't streamed in (null, `{}`, or missing its
@@ -4019,11 +4068,11 @@ mod tests {
             ToolKind::Grep,
             ToolKind::Other,
         ] {
-            assert_eq!(tool_arg(tool, &serde_json::Value::Null), "");
-            assert_eq!(tool_arg(tool, &serde_json::json!({})), "");
+            assert_eq!(tool_arg(tool, &serde_json::Value::Null, &[]), "");
+            assert_eq!(tool_arg(tool, &serde_json::json!({}), &[]), "");
         }
         let command = serde_json::json!({"command": "ls"});
-        assert_eq!(tool_arg(ToolKind::Bash, &command), "ls");
+        assert_eq!(tool_arg(ToolKind::Bash, &command, &[]), "ls");
     }
 
     fn call(tool: ToolKind, name: &str, arg: &str) -> TimelineRow {
