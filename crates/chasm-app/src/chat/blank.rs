@@ -240,7 +240,6 @@ impl ChatView {
             let [install, sign_in] = setup_steps(h);
             let steps: Vec<(&str, &str)> = match availability {
                 Availability::Missing {} => vec![("Install", install), ("Sign in", sign_in)],
-                Availability::TooOld { .. } => vec![("Update", install)],
                 _ => Vec::new(),
             };
             let fix = (steps.is_empty() && !fix.is_empty()).then(|| format!(" {fix}."));
