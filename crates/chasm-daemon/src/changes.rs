@@ -340,7 +340,7 @@ pub(crate) fn files_moved(
         let (catalog, at) = checkout(shared, worktree, deadline())?;
         let top = &catalog.worktrees[at].path;
         let moved = (shared.watches)
-            .wait(&tools.git, top, seen, FILES_MOVED_WAIT, asked, gone)
+            .wait(&tools, top, seen, FILES_MOVED_WAIT, asked, gone)
             .map_err(internal)?;
         Ok(FetchBody::FilesMoved { moved })
     };

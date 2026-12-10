@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use chasm_catalog::Tools;
 use notify::{EventKind, RecursiveMode, Watcher};
 
 /// A change is answered once the files stayed the same this long...
@@ -80,7 +81,7 @@ impl Watches {
     /// `asked` is ended, or soon after `gone` says no one wants the answer.
     pub(crate) fn wait(
         self: &Arc<Self>,
-        git: &Path,
+        tools: &Tools,
         top: &Path,
         seen: u64,
         limit: Duration,
@@ -97,7 +98,7 @@ impl Watches {
             watch.waiters += 1;
         } else {
             drop(state);
-            let watcher = self.watcher(git, top)?;
+            let watcher = self.watcher(tools, top)?;
             state = self.state.lock().unwrap();
             if let Some(watch) = state.watched.get_mut(top) {
                 // Another waiter watched it meanwhile: this watcher goes,
@@ -163,13 +164,13 @@ impl Watches {
 
     fn watcher(
         self: &Arc<Self>,
-        git: &Path,
+        tools: &Tools,
         top: &Path,
     ) -> Result<notify::RecommendedWatcher, String> {
         let linked = linked_git_dir(top);
         let common = linked.as_ref().map(|l| l.common.clone());
         let (weak, at): (Weak<Self>, _) = (Arc::downgrade(self), top.to_owned());
-        let mut ignored = Ignored::new(git, top);
+        let mut ignored = Ignored::new(tools, top);
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 let counts = match &event {
@@ -216,15 +217,15 @@ impl Watches {
 /// kept until an ignore file changes. A directory git ignores holds no
 /// file it doesn't (one holding a tracked file isn't ignored).
 struct Ignored {
-    git: PathBuf,
+    tools: Tools,
     top: PathBuf,
     known: HashMap<PathBuf, bool>,
 }
 
 impl Ignored {
-    fn new(git: &Path, top: &Path) -> Self {
+    fn new(tools: &Tools, top: &Path) -> Self {
         Self {
-            git: git.to_owned(),
+            tools: tools.clone(),
             top: top.to_owned(),
             known: HashMap::new(),
         }
@@ -268,7 +269,7 @@ impl Ignored {
     /// The paths of `paths` git ignores.
     fn ask(&self, paths: &[PathBuf]) -> Option<HashSet<PathBuf>> {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
-        let mut cmd = std::process::Command::new(&self.git);
+        let mut cmd = self.tools.command(&self.tools.git);
         cmd.arg("-C")
             .arg(&self.top)
             .args(["check-ignore", "-z", "--stdin"])
@@ -276,15 +277,16 @@ impl Ignored {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null());
         let mut child = chasm_core::spawn::spawn(&mut cmd).ok()?;
-        let mut stdin = child.stdin.take()?;
-        for path in paths {
-            stdin.write_all(path.as_os_str().as_bytes()).ok()?;
-            stdin.write_all(b"\0").ok()?;
-        }
-        drop(stdin);
+        let written = child.stdin.take().is_some_and(|mut stdin| {
+            (paths.iter()).all(|path| {
+                stdin.write_all(path.as_os_str().as_bytes()).is_ok()
+                    && stdin.write_all(b"\0").is_ok()
+            })
+        });
+        // Waited on even when the paths didn't all go in, so it is reaped.
         let out = child.wait_with_output().ok()?;
         // 1: none is ignored.
-        if !matches!(out.status.code(), Some(0 | 1)) {
+        if !written || !matches!(out.status.code(), Some(0 | 1)) {
             return None;
         }
         Some(
@@ -350,7 +352,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use super::{Linked, Watches, counts};
+    use super::{Linked, Tools, Watches, counts};
 
     #[test]
     fn a_change_counts_unless_it_is_in_git_s_directories_but_an_index_head_or_branch() {
@@ -412,7 +414,7 @@ mod tests {
         let (watches, top) = (watches.clone(), top.to_owned());
         watches.ask(asked);
         std::thread::spawn(move || {
-            watches.wait(Path::new("git"), &top, seen, limit, asked, || false)
+            watches.wait(&Tools::inherit(), &top, seen, limit, asked, || false)
         })
     }
 
@@ -494,7 +496,7 @@ mod tests {
         watches.ask((1, 3));
         watches.end((1, 3));
         let started = std::time::Instant::now();
-        let answered = watches.wait(Path::new("git"), &top, first, long, (1, 3), || false);
+        let answered = watches.wait(&Tools::inherit(), &top, first, long, (1, 3), || false);
         assert_eq!(answered.unwrap(), first);
         assert!(started.elapsed() < Duration::from_secs(1));
     }
