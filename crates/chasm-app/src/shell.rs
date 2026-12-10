@@ -2561,14 +2561,16 @@ impl Shell {
     }
 
     /// Whether the prefix can't be armed now: a sheet, the chooser, a name
-    /// being edited or a menu has the keys, or it is armed already. The
-    /// popup doesn't prevent it, as the prefix works in it.
+    /// being edited, a menu or the processes overlay has the keys, or it
+    /// is armed already. The popup doesn't prevent it, as the prefix works
+    /// in it.
     fn prefix_blocked(&self) -> bool {
         self.sheet.is_some()
             || self.chooser.is_some()
             || self.renaming.is_some()
             || self.prefix.is_armed()
             || self.menu.is_some()
+            || self.processes.is_some()
     }
 
     /// Whether the sidebar's hover cards and the peek must stay hidden:

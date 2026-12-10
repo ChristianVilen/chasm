@@ -12,7 +12,8 @@ impl Shell {
             self.hide_popup(cx);
             return;
         }
-        if self.sheet.is_some() {
+        // A sheet or the chooser keeps the keys until it is done.
+        if self.keys_taken() {
             return;
         }
         let Some(worktree) = self.selected_worktree() else {
