@@ -446,12 +446,13 @@ impl ChatView {
         let stale = match kind {
             Kind::Pulls => new.pulls.answer.is_none() && new.pulls.req.is_none(),
             Kind::Base => matches!(new.branches.answer, Some(Err(_))),
-            Kind::Location => false,
+            // The menu's pull request row and typed numbers depend on it.
+            Kind::Location => new.pulls.answer.is_none() && new.pulls.req.is_none(),
         };
         window.focus(&handle, cx);
         if stale {
             match kind {
-                Kind::Pulls => self.ask_pulls(cx),
+                Kind::Pulls | Kind::Location => self.ask_pulls(cx),
                 _ => self.ask_branches(cx),
             }
         }
@@ -640,10 +641,11 @@ impl ChatView {
                         PickRow::new(Pick::NewWorktree, Icon::Plus, "New worktree")
                             .detail("named from your prompt"),
                     );
-                    rows.push(
-                        PickRow::new(Pick::FromPull, Icon::Pr, "From pull request…")
+                    rows.push(match &new.pulls.answer {
+                        Some(Err(why)) => PickRow::note(format!("From pull request: {why}")),
+                        _ => PickRow::new(Pick::FromPull, Icon::Pr, "From pull request…")
                             .detail("a branch of a PR, forks too"),
-                    );
+                    });
                     let others: Vec<_> = facts.worktrees.iter().filter(|w| !w.main).collect();
                     if !others.is_empty() {
                         rows.push(PickRow::note("Worktrees"));
@@ -659,8 +661,23 @@ impl ChatView {
                         .iter()
                         .any(|w| w.branch.as_deref() == Some(query.as_str()));
                     if let Some(chosen) = typed_pull(&query) {
-                        let label = format!("Pull request {}", chosen.label);
-                        rows.push(PickRow::new(Pick::Pull(chosen), Icon::Pr, label));
+                        let listed = match &new.pulls.answer {
+                            Some(Ok((_, pulls))) if query.starts_with('#') => Some(
+                                pulls
+                                    .iter()
+                                    .any(|p| format!("#{}", p.number) == chosen.label),
+                            ),
+                            _ => None,
+                        };
+                        if listed == Some(false) {
+                            rows.push(PickRow::note(format!(
+                                "No open pull request {}",
+                                chosen.label
+                            )));
+                        } else {
+                            let label = format!("Pull request {}", chosen.label);
+                            rows.push(PickRow::new(Pick::Pull(chosen), Icon::Pr, label));
+                        }
                     }
                     rows.extend(hits.into_iter().map(shown));
                     if !exact && typed_pull(&query).is_none() && !invalid_name(&query) {
