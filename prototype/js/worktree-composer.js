@@ -114,7 +114,7 @@ function locRows(s) {
     else act.push({ create: q.includes(' ') ? locSuggest(q) || q : q, raw: q });
   } else act.push({ newWt: true }, { fromPr: true });
   const exact = hits.some(r => r.at.name === q);
-  if (exact) { const k = act.findIndex(r => r.create); if (k >= 0) act.splice(k, 1); }
+  if (exact) act.length = 0; // an existing name needs no way to make one
   rows.push(...(exact || hits.length && !act.some(r => r.create) ? hits : []));
   if (!(exact || hits.length && !act.some(r => r.create))) rows.push(...act, ...hits);
   else rows.push(...act);
