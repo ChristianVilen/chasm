@@ -169,7 +169,8 @@ pub(super) struct Completing {
     answered: Option<(Kind, String)>,
     /// Counts file searches; only the latest one's answer shows.
     search: u64,
-    _searching: Option<Task<()>>,
+    /// The latest file search off the main thread, and its query.
+    searching: Option<(String, Task<()>)>,
 }
 
 /// The editor's key that pastes a long text as text, not as a chip.
@@ -186,6 +187,12 @@ impl Completing {
     /// are none.
     pub(super) fn showing(&self) -> bool {
         self.trigger.is_some() && (!self.entries.is_empty() || self.current())
+    }
+
+    /// How many file searches it started.
+    #[cfg(test)]
+    pub(super) fn searches(&self) -> u64 {
+        self.search
     }
 
     fn kind(&self) -> Option<Kind> {
@@ -410,7 +417,12 @@ impl ChatView {
             return;
         }
         menu.dismissed = None;
-        if menu.trigger.as_ref() == Some(&found) && !again && menu.current() {
+        // One keystroke edits the text and moves the caret, and each asks
+        // again: a search already under way for the word answers both.
+        let asked = menu.current()
+            || (found.kind == Kind::File
+                && (menu.searching.as_ref()).is_some_and(|(query, _)| *query == found.query));
+        if menu.trigger.as_ref() == Some(&found) && !again && asked {
             return;
         }
         let same = menu
@@ -430,6 +442,8 @@ impl ChatView {
         menu.trigger = Some(found);
         match kind {
             Kind::Command => {
+                // A file search still under way answers another word.
+                menu.searching = None;
                 let own = aside::command(self.harness(), self.editor.read(cx).text());
                 let choices = self
                     .live_ref(cx)
@@ -451,7 +465,7 @@ impl ChatView {
     fn search_files(&mut self, query: String, cx: &mut Context<Self>) {
         let answers = (Kind::File, query.clone());
         self.completing.search += 1;
-        self.completing._searching = None;
+        self.completing.searching = None;
         let Some((root, inside)) = self.files_root() else {
             self.show_choices(answers, Vec::new(), cx);
             return;
@@ -487,7 +501,7 @@ impl ChatView {
         }
         let search = self.completing.search;
         let task = cx.background_spawn(async move { completion::files(&paths, &resolved) });
-        self.completing._searching = Some(cx.spawn(async move |this, cx| {
+        let searching = cx.spawn(async move |this, cx| {
             let choices = task.await;
             this.update(cx, |this, cx| {
                 if this.completing.search == search {
@@ -495,7 +509,8 @@ impl ChatView {
                 }
             })
             .ok();
-        }));
+        });
+        self.completing.searching = Some((query, searching));
     }
 
     fn show_choices(
@@ -513,7 +528,7 @@ impl ChatView {
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
         let menu = &mut self.completing;
-        menu._searching = None;
+        menu.searching = None;
         menu.answered = None;
         if menu.trigger.take().is_some() || !menu.entries.is_empty() {
             menu.entries.clear();

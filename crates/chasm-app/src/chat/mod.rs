@@ -3305,6 +3305,23 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_keystroke_starts_one_search_of_a_large_worktree(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        // More than are searched on the main thread.
+        let names: Vec<String> = (0..5_001).map(|n| format!("f{n}.rs")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let _dir = in_files(&chat, &names, cx);
+        cx.simulate_input("@");
+        cx.run_until_parked();
+        let before = chat.read_with(cx, |c, _| c.completing.searches());
+        cx.simulate_input("f");
+        cx.run_until_parked();
+        let after = chat.read_with(cx, |c, _| c.completing.searches());
+        assert_eq!(after - before, 1);
+        assert!(chat.read_with(cx, |c, _| c.completing.showing()));
+    }
+
+    #[gpui::test]
     fn an_at_browses_files_tab_opens_a_folder_and_enter_mentions(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());
         let _dir = in_files(&chat, &["src/main.rs", "src/lib.rs", "README.md"], cx);
