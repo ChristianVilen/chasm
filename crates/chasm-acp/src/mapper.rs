@@ -460,7 +460,7 @@ impl<D: Dialect> AcpMapper<D> {
         // which the list's model may include.
         let model = option.or(r["models"]["currentModelId"].as_str());
         if let Some(model) = model {
-            self.set_model(model, out);
+            self.set_model(model, false, out);
         }
         self.mode_and_effort(&r["configOptions"], out);
     }
@@ -472,7 +472,7 @@ impl<D: Dialect> AcpMapper<D> {
         let option = model_option(options);
         if let Some(model) = option.filter(|o| self.model_option.as_deref() != Some(*o)) {
             self.model_option = Some(model.to_owned());
-            self.set_model(model, out);
+            self.set_model(model, true, out);
         }
         self.mode_and_effort(options, out);
     }
@@ -910,7 +910,9 @@ impl<D: Dialect> AcpMapper<D> {
 
     /// Reports model `id`: by the ID if the agent listed its models,
     /// which name it, else by the name the agent gave it, else by its ID.
-    fn set_model(&mut self, id: &str, out: &mut Vec<CanonicalEvent>) {
+    /// `switched` when it changed during the session rather than being the
+    /// one it opened with.
+    fn set_model(&mut self, id: &str, switched: bool, out: &mut Vec<CanonicalEvent>) {
         if self.model.as_deref() == Some(id) {
             return;
         }
@@ -922,10 +924,15 @@ impl<D: Dialect> AcpMapper<D> {
         // The reducer forgets the context of the model before.
         self.window = None;
         self.tokens = None;
-        out.push(CanonicalEvent::Context {
-            model: Some(model.to_owned()),
-            tokens: None,
-            window: None,
+        out.push(match switched {
+            true => CanonicalEvent::ModelSwitched {
+                model: model.to_owned(),
+            },
+            false => CanonicalEvent::Context {
+                model: Some(model.to_owned()),
+                tokens: None,
+                window: None,
+            },
         });
     }
 

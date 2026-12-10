@@ -6,7 +6,7 @@
 {"at":"out:319","event":{"Context":{"model":"gemini-4-neon"}}}
 {"at":"out:319","event":{"Mode":{"mode":"default"}}}
 {"at":"out:319","event":{"Effort":{"effort":"xhigh"}}}
-{"at":"out:1379","event":{"Context":{"model":"gemini-4-carbon"}}}
+{"at":"out:1379","event":{"ModelSwitched":{"model":"gemini-4-carbon"}}}
 {"at":"out:1379","event":{"Effort":{"effort":"high"}}}
 {"at":"out:2085","event":{"ChoiceAnswered":{}}}
 {"at":"out:2671","event":{"Effort":{"effort":"low"}}}

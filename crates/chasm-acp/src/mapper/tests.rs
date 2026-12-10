@@ -734,11 +734,7 @@ fn a_model_option_update_changes_the_model() {
     assert_eq!(
         ev,
         [
-            CanonicalEvent::Context {
-                model: Some("m2".into()),
-                tokens: None,
-                window: None,
-            },
+            CanonicalEvent::ModelSwitched { model: "m2".into() },
             CanonicalEvent::Mode {
                 mode: "plan".into()
             },
@@ -1100,7 +1096,8 @@ fn the_model_is_reported_by_its_listed_name() {
     let models = |ev: &[CanonicalEvent]| -> Vec<String> {
         ev.iter()
             .filter_map(|e| match e {
-                CanonicalEvent::Context { model: Some(m), .. } => Some(m.clone()),
+                CanonicalEvent::Context { model: Some(m), .. }
+                | CanonicalEvent::ModelSwitched { model: m } => Some(m.clone()),
                 _ => None,
             })
             .collect()
@@ -1181,7 +1178,7 @@ fn a_choice_is_answered_with_the_options_it_set_or_an_error() {
         {"id": "thought_level", "currentValue": "medium", "options": []}]}}));
     assert_eq!(answered(&ev), 1);
     assert!(ev.iter().any(|e| matches!(e,
-        CanonicalEvent::Context { model: Some(m), .. } if m == "N")));
+        CanonicalEvent::ModelSwitched { model } if model == "N")));
     assert!(ev.iter().any(|e| matches!(e,
         CanonicalEvent::Effort { effort: Some(e) } if e == "medium")));
     f.written(wire::set_config_option(6.into(), S, "thought_level", "max"));
