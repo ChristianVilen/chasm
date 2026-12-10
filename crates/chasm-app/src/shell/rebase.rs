@@ -46,10 +46,10 @@ impl Shell {
         if group.detached {
             return Some(detached);
         }
-        if self.rebasing.as_ref().is_some_and(|r| r.worktree == w) {
+        if self.rebasing.values().any(|r| r.worktree == w) {
             return Some("It is being rebased.");
         }
-        if self.merging.as_ref().is_some_and(|m| m.worktree == w) {
+        if self.merging.values().any(|m| m.worktree == w) {
             return Some("It is being merged.");
         }
         let busy = |status: &SessionStatus| {
@@ -81,11 +81,13 @@ impl Shell {
             worktree: worktree.clone(),
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
-        self.rebasing = Some(Rebasing {
+        self.rebasing.insert(
             id,
-            worktree,
-            label: label.clone(),
-        });
+            Rebasing {
+                worktree,
+                label: label.clone(),
+            },
+        );
         let this = cx.weak_entity();
         self.hub
             .update(cx, |hub, _| hub.on_acked(id, this, Self::worktree_rebased));
@@ -94,7 +96,7 @@ impl Shell {
 
     /// chasmd answered the rebase `id`.
     fn worktree_rebased(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
-        let Some(rebasing) = self.rebasing.take_if(|r| r.id == id) else {
+        let Some(rebasing) = self.rebasing.remove(&id) else {
             return;
         };
         self.hint = None;
@@ -109,24 +111,23 @@ impl Shell {
                     }),
                 ..
             } => {
-                let notice = rebased(branch, onto, *moved, *commits);
-                self.calm = Some(notice.clone());
-                self.notice = Some(notice);
+                self.notice = Some(Notice::Calm(rebased(branch, onto, *moved, *commits)));
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected {
                 reason: Rejection::RebaseStopped { onto, conflicts },
             } => {
-                let notice = stopped(&rebasing.label, onto, conflicts);
-                self.rebase_stopped = Some((notice.clone(), rebasing.worktree));
-                self.notice = Some(notice);
+                self.notice = Some(Notice::RebaseStopped {
+                    text: stopped(&rebasing.label, onto, conflicts),
+                    worktree: rebasing.worktree,
+                });
             }
             ActResult::Rejected { reason } => {
-                self.notice = Some(format!(
+                self.notice = Some(Notice::Failed(format!(
                     "Couldn't rebase {}: {}.",
                     rebasing.label,
                     describe(reason)
-                ));
+                )));
             }
         }
         cx.notify();
@@ -135,7 +136,6 @@ impl Shell {
 
 /// A rebase chasmd is running.
 pub(super) struct Rebasing {
-    id: ActionId,
     worktree: WorktreeRef,
     /// What the sidebar calls the worktree.
     label: String,

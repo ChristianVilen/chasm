@@ -13,7 +13,7 @@ use gpui::{
     Pixels, Point, ScrollHandle, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
-use super::Shell;
+use super::{Notice, Shell};
 use crate::actions::draft::describe;
 use crate::actions::focus::FocusOp;
 use crate::resources::view::{self as res, Table, TableView};
@@ -351,7 +351,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if !self.hub.read(cx).state().can_act() {
-            self.notice = Some(format!("Couldn't stop {command}: chasmd isn't connected"));
+            self.notice = Some(Notice::Failed(format!(
+                "Couldn't stop {command}: chasmd isn't connected"
+            )));
             return cx.notify();
         }
         if (self.stopping_jobs.iter()).any(|s| (s.pid, s.start_us) == (pid, start_us)) {
@@ -374,7 +376,10 @@ impl Shell {
         };
         let command = self.stopping_jobs.remove(at).command;
         if let ActResult::Rejected { reason } = &acked.result {
-            self.notice = Some(format!("Couldn't stop {command}: {}", describe(reason)));
+            self.notice = Some(Notice::Failed(format!(
+                "Couldn't stop {command}: {}",
+                describe(reason)
+            )));
             cx.notify();
         }
         true

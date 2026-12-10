@@ -108,7 +108,7 @@ impl Shell {
         for session in &closing.settle {
             self.focus_act(*session, FocusOp::Settle, cx);
         }
-        self.notice = closing.kept(name);
+        self.notice = closing.kept(name).map(Notice::Failed);
         cx.notify();
     }
 
@@ -142,22 +142,17 @@ impl Shell {
             path: group.root.clone(),
             init: true,
         };
-        let setting = format!("Setting up git in {name}…");
-        self.calm = Some(setting.clone());
-        self.notice = Some(setting);
+        self.notice = Some(Notice::Calm(format!("Setting up git in {name}…")));
         self.act_then(action, cx, move |this, _, result, cx| {
             this.setting_up = None;
             let notice = match result {
-                ActResult::Rejected { reason } => {
-                    format!("Couldn't set up git in {name}: {}", describe(&reason))
-                }
-                ActResult::Done { .. } => {
-                    let done = format!(
-                        "Set up git in {name}: git init and an empty first commit; its files stay untracked."
-                    );
-                    this.calm = Some(done.clone());
-                    done
-                }
+                ActResult::Rejected { reason } => Notice::Failed(format!(
+                    "Couldn't set up git in {name}: {}",
+                    describe(&reason)
+                )),
+                ActResult::Done { .. } => Notice::Calm(format!(
+                    "Set up git in {name}: git init and an empty first commit; its files stay untracked."
+                )),
             };
             this.notice = Some(notice);
             cx.notify();

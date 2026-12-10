@@ -16,8 +16,9 @@ impl Shell {
             return;
         }
         let Some(worktree) = self.selected_worktree() else {
-            self.notice =
-                Some("A popup shell opens in a worktree, and this selection has none.".into());
+            self.notice = Some(Notice::Failed(
+                "A popup shell opens in a worktree, and this selection has none.".into(),
+            ));
             cx.notify();
             return;
         };
@@ -28,7 +29,9 @@ impl Shell {
             (None, Some(row)) if self.popup_live(row, cx) => None,
             (None, row) => {
                 if !self.hub.read(cx).state().can_act() {
-                    self.notice = Some("A new popup shell waits until chasmd is back.".to_owned());
+                    self.notice = Some(Notice::Failed(
+                        "A new popup shell waits until chasmd is back.".to_owned(),
+                    ));
                     cx.notify();
                     return;
                 }
@@ -152,7 +155,7 @@ impl Shell {
                 Some((_, _, TerminalLifecycle::Blocked { message })) => {
                     let notice = format!("chasmd can't reach the popup shell: {message}");
                     self.hide_popup(cx);
-                    self.notice = Some(notice);
+                    self.notice = Some(Notice::Failed(notice));
                     return;
                 }
                 Some((
@@ -161,14 +164,18 @@ impl Shell {
                     TerminalLifecycle::Exited { .. } | TerminalLifecycle::Failed { .. },
                 )) => {
                     self.hide_popup(cx);
-                    self.notice = Some("The popup shell ended as it started.".to_owned());
+                    self.notice = Some(Notice::Failed(
+                        "The popup shell ended as it started.".to_owned(),
+                    ));
                     return;
                 }
                 // chasmd answered, and the current Index has no run for it:
                 // it ended, or was closed, before it ran.
                 None if !self.ensuring.contains_key(&popup.worktree) && self.index_current(cx) => {
                     self.hide_popup(cx);
-                    self.notice = Some("The popup shell ended as it started.".to_owned());
+                    self.notice = Some(Notice::Failed(
+                        "The popup shell ended as it started.".to_owned(),
+                    ));
                     return;
                 }
                 _ => {}

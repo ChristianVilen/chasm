@@ -25,7 +25,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use super::{PendingSheet, Shell, placeholder, read_only};
+use super::{Notice, PendingSheet, Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
 use crate::icons::{Icon, icon, status_icon};
 use crate::sidebar::{self, SidebarEvent, menu::MenuTarget};
@@ -804,10 +804,10 @@ impl Shell {
                 Rejection::StaleRun { .. } | Rejection::RunNotEnded {} | Rejection::NotFound {},
             ) => {}
             Some(reason) => {
-                self.notice = Some(format!(
+                self.notice = Some(Notice::Failed(format!(
                     "Couldn't open a shell: {}",
                     crate::actions::draft::describe(reason)
-                ));
+                )));
             }
         }
         cx.notify();

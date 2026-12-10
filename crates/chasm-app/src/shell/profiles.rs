@@ -9,7 +9,7 @@ use chasm_protocol::layout::LayoutAction;
 use chasm_protocol::{ActResult, Action, ProjectId, WorktreeRef};
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window, px};
 
-use super::Shell;
+use super::{Notice, Shell};
 use crate::actions::draft::describe;
 use crate::prefix::Held;
 use crate::sidebar::SidebarModel;
@@ -108,7 +108,7 @@ impl Shell {
     pub(super) fn toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.switcher.take() {
             if let Some(asking) = open.asking {
-                self.notice = Some(nothing_started(&asking.path));
+                self.notice = Some(Notice::Failed(nothing_started(&asking.path)));
             }
             self.restore_after_switcher(open.restore);
             cx.notify();
@@ -167,7 +167,7 @@ impl Shell {
                     }
                     (SwitcherEvent::Dismissed(_), Some(asking)) => {
                         this.restore_after_switcher(open.restore);
-                        this.notice = Some(nothing_started(&asking.path));
+                        this.notice = Some(Notice::Failed(nothing_started(&asking.path)));
                     }
                     (SwitcherEvent::Chose(profile, _), None)
                         if this.target_profile() != Some(profile.as_str()) =>
@@ -238,7 +238,10 @@ impl Shell {
         if let ActResult::Rejected { reason } = &result {
             self.pending_jump = None;
             traversal::refused(&mut self.traversal);
-            self.notice = Some(format!("Couldn't switch profile: {}", describe(reason)));
+            self.notice = Some(Notice::Failed(format!(
+                "Couldn't switch profile: {}",
+                describe(reason)
+            )));
             cx.notify();
         }
     }
@@ -355,7 +358,10 @@ impl Shell {
         };
         match &acked.result {
             ActResult::Rejected { reason } => {
-                self.notice = Some(format!("Couldn't move {what}: {}", describe(reason)));
+                self.notice = Some(Notice::Failed(format!(
+                    "Couldn't move {what}: {}",
+                    describe(reason)
+                )));
                 cx.notify();
             }
             _ => self.hint(format!("Moved {what}"), cx),
@@ -384,7 +390,7 @@ impl Shell {
         let active = self.profile.clone().filter(|_| self.all.multi());
         let busy = self.assigning.is_some() || self.overlays_panes() || self.switch_pending();
         let Some(active) = active.filter(|_| !busy) else {
-            self.notice = Some(nothing_started(&unplaced.path));
+            self.notice = Some(Notice::Failed(nothing_started(&unplaced.path)));
             return cx.notify();
         };
         self.cancel_prefix(window, cx);
@@ -429,11 +435,11 @@ impl Shell {
             return false;
         };
         if let ActResult::Rejected { reason } = &acked.result {
-            self.notice = Some(format!(
+            self.notice = Some(Notice::Failed(format!(
                 "Couldn't choose a profile for {}: {}",
                 crate::paths::tilde(&unplaced.path),
                 describe(reason)
-            ));
+            )));
             cx.notify();
             return true;
         }
@@ -466,7 +472,6 @@ impl Shell {
         self.switcher = None;
         self.chooser = None;
         self.refocus = None;
-        self.restore = None;
         self.notice = None;
         self.pending_insert = None;
         // What waits on a place's profile was the last profile's to start.

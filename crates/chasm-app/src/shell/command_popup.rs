@@ -23,7 +23,7 @@ use chasm_protocol::TerminalLifecycle;
 use chasm_protocol::{ActResult, Action, Created};
 use gpui::{ClipboardItem, Context, FocusHandle, Focusable as _, WeakEntity, Window};
 
-use super::{Popup, Shell};
+use super::{Notice, Popup, Shell};
 use crate::chat::ChatView;
 use crate::keymap::Call;
 
@@ -260,7 +260,7 @@ impl Shell {
                     crate::actions::draft::describe(reason)
                 );
                 self.hide_popup(cx);
-                self.notice = Some(notice);
+                self.notice = Some(Notice::Failed(notice));
             }
             (_, terminal) => command.terminal = terminal,
         }
@@ -327,14 +327,16 @@ impl Shell {
                 TerminalLifecycle::Failed { message } | TerminalLifecycle::Blocked { message } => {
                     let notice = format!("The popup's command couldn't run: {message}");
                     self.hide_popup(cx);
-                    self.notice = Some(notice);
+                    self.notice = Some(Notice::Failed(notice));
                     return;
                 }
                 TerminalLifecycle::Starting {} => None,
             },
             (None, None) if index => {
                 self.hide_popup(cx);
-                self.notice = Some("The popup's command ended as it started.".to_owned());
+                self.notice = Some(Notice::Failed(
+                    "The popup's command ended as it started.".to_owned(),
+                ));
                 return;
             }
             (None, None) => None,
@@ -424,7 +426,9 @@ impl Shell {
             return;
         }
         cx.write_to_clipboard(ClipboardItem::new_string(pending.text));
-        self.notice = Some("Copied the popup's result to the clipboard.".to_owned());
+        self.notice = Some(Notice::Calm(
+            "Copied the popup's result to the clipboard.".to_owned(),
+        ));
         cx.notify();
     }
 
@@ -459,7 +463,9 @@ impl Shell {
             Target::None => {}
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.notice = Some("Copied the popup's result to the clipboard.".to_owned());
+        self.notice = Some(Notice::Calm(
+            "Copied the popup's result to the clipboard.".to_owned(),
+        ));
         cx.notify();
     }
 }

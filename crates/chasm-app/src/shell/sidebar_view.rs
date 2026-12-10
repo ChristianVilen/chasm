@@ -1364,7 +1364,9 @@ pub(super) mod tests {
         );
 
         // The pane's notice changed without the shell being notified.
-        shell.update(cx, |shell, _| shell.notice = Some("a notice".into()));
+        shell.update(cx, |shell, _| {
+            shell.notice = Some(super::super::Notice::Failed("a notice".into()))
+        });
         sidebar.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
         assert!(

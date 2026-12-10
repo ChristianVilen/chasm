@@ -111,6 +111,36 @@ struct Mounted {
     _observe: Option<Subscription>,
 }
 
+/// What the banner says of the last thing done or refused: its text, its
+/// tone and what its button does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Notice {
+    /// Something failed or was refused.
+    Failed(String),
+    /// What happened, not a failure.
+    Calm(String),
+    /// A worktree removed as its PR merged, which its project's Recently
+    /// removed restores.
+    Removed { text: String, project: ProjectId },
+    /// A rebase stopped at a conflict, left in its worktree, where the
+    /// banner offers a terminal.
+    RebaseStopped { text: String, worktree: WorktreeRef },
+    /// A finished merge, whose worktree the banner offers to remove.
+    Merged { text: String, worktree: WorktreeRef },
+}
+
+impl Notice {
+    fn into_text(self) -> String {
+        match self {
+            Notice::Failed(text)
+            | Notice::Calm(text)
+            | Notice::Removed { text, .. }
+            | Notice::RebaseStopped { text, .. }
+            | Notice::Merged { text, .. } => text,
+        }
+    }
+}
+
 /// The popup shell over the window, shown or waiting for its shell.
 struct Popup {
     worktree: WorktreeRef,
@@ -277,25 +307,14 @@ pub struct Shell {
     /// The folder project git is being set up in, which isn't asked for
     /// again meanwhile.
     setting_up: Option<ProjectId>,
-    /// Why the last new agent wasn't created.
-    notice: Option<String>,
+    /// What the banner says of the last thing done or refused.
+    notice: Option<Notice>,
     /// The stale selection already moved off, if any.
     left_stale: Option<WorktreeRef>,
-    /// The notice that reports what happened, not a failure.
-    calm: Option<String>,
-    /// The notice of a removal on merge, and its worktree's project, whose
-    /// Recently removed restores it.
-    restore: Option<(String, ProjectId)>,
-    /// The rebase chasmd is running.
-    rebasing: Option<rebase::Rebasing>,
-    /// The notice of a rebase stopped at a conflict, and its worktree,
-    /// where it offers a terminal.
-    rebase_stopped: Option<(String, WorktreeRef)>,
-    /// The merge chasmd is running.
-    merging: Option<merge::Merging>,
-    /// The notice of a finished merge, and its worktree, which it offers
-    /// to remove.
-    merged: Option<(String, WorktreeRef)>,
+    /// The rebases chasmd is running, by action.
+    rebasing: HashMap<ActionId, rebase::Rebasing>,
+    /// The merges chasmd is running, by action.
+    merging: HashMap<ActionId, merge::Merging>,
     /// The config file's problems whose banner was dismissed.
     config_dismissed: config_banner::Dismissed,
     /// The last commands run from the palette, newest first.
@@ -431,9 +450,10 @@ impl Shell {
                     pr,
                 } = edge
                 {
-                    let notice = format!("Removed {branch} · PR #{pr} merged");
-                    this.notice = Some(notice.clone());
-                    this.restore = Some((notice, worktree.project.clone()));
+                    this.notice = Some(Notice::Removed {
+                        text: format!("Removed {branch} · PR #{pr} merged"),
+                        project: worktree.project.clone(),
+                    });
                     cx.notify();
                 }
             }
@@ -604,12 +624,8 @@ impl Shell {
             setting_up: None,
             notice: None,
             left_stale: None,
-            calm: None,
-            restore: None,
-            rebasing: None,
-            rebase_stopped: None,
-            merging: None,
-            merged: None,
+            rebasing: HashMap::new(),
+            merging: HashMap::new(),
             config_dismissed: config_banner::Dismissed::default(),
             palette_recent: Vec::new(),
             crash,
@@ -1208,11 +1224,13 @@ impl Shell {
             _ => return,
         };
         if let Some(why) = self.ops.take_blocked() {
-            self.notice = Some(format!("It stays open: {why}."));
+            self.notice = Some(Notice::Failed(format!("It stays open: {why}.")));
             cx.notify();
         }
         if self.ops.take_outdated() > 0 {
-            self.notice = Some("The tab changed before it closed, so it stays open.".to_owned());
+            self.notice = Some(Notice::Failed(
+                "The tab changed before it closed, so it stays open.".to_owned(),
+            ));
             cx.notify();
         }
         self.hub.update(cx, |hub, _| {
@@ -1311,7 +1329,9 @@ impl Shell {
             return;
         };
         if !self.hub.read(cx).state().can_act() {
-            self.notice = Some("Opening it in a tab waits until chasmd is back.".to_owned());
+            self.notice = Some(Notice::Failed(
+                "Opening it in a tab waits until chasmd is back.".to_owned(),
+            ));
             cx.notify();
             return;
         }
@@ -1701,10 +1721,10 @@ impl Shell {
         }
         self.ui_sent = None;
         if let ActResult::Rejected { reason } = &result {
-            self.notice = Some(format!(
+            self.notice = Some(Notice::Failed(format!(
                 "Couldn't keep the folds and text size: {}",
                 describe(reason)
-            ));
+            )));
             cx.notify();
         }
         // What changed meanwhile.
@@ -1842,7 +1862,7 @@ impl Shell {
             return;
         }
         let Some(target) = self.sidebar_agent_target(self.selected(), cx) else {
-            self.notice = Some("No project to start an agent in.".into());
+            self.notice = Some(Notice::Failed("No project to start an agent in.".into()));
             cx.notify();
             return;
         };
@@ -1887,13 +1907,13 @@ impl Shell {
             .selected_worktree()
             .and_then(|w| self.model.projects.iter().find(|p| p.id == w.project));
         if let Some(no_git) = in_view.and_then(|p| p.no_git()) {
-            self.notice = Some(format!("{no_git}."));
+            self.notice = Some(Notice::Failed(format!("{no_git}.")));
             cx.notify();
             return;
         }
         let Some(project) = in_view.or_else(|| self.model.new_worktree_project(self.selected()))
         else {
-            self.notice = Some("No project to create a worktree in.".into());
+            self.notice = Some(Notice::Failed("No project to create a worktree in.".into()));
             cx.notify();
             return;
         };
@@ -1930,8 +1950,10 @@ impl Shell {
             CleanupEvent::Finished { summary, failed } => {
                 let notice =
                     format!("{summary}. Restore one from Recently removed in its project's menu.");
-                self.calm = (!failed).then(|| notice.clone());
-                self.notice = Some(notice);
+                self.notice = Some(match failed {
+                    true => Notice::Failed(notice),
+                    false => Notice::Calm(notice),
+                });
                 self.cleanup = None;
                 cx.notify();
                 return;
@@ -1976,8 +1998,7 @@ impl Shell {
                             "Removed {name}. Restore it from Recently removed in its project's menu."
                         ),
                     };
-                    this.calm = Some(notice.clone());
-                    this.notice = Some(notice);
+                    this.notice = Some(Notice::Calm(notice));
                 }
                 RemoveEvent::OpenTerminal(worktree) => this.new_shell(worktree.clone(), cx),
                 RemoveEvent::Restored(worktree) => this.select_worktree(worktree.clone(), cx),
@@ -2134,8 +2155,10 @@ impl Shell {
                 }
                 Outcome::Rejected { reason, .. } => {
                     traversal::refused(&mut self.traversal);
-                    self.notice =
-                        Some(format!("Couldn't change the layout: {}", describe(&reason)));
+                    self.notice = Some(Notice::Failed(format!(
+                        "Couldn't change the layout: {}",
+                        describe(&reason)
+                    )));
                 }
             }
             self.send_layout(cx);
@@ -2168,7 +2191,10 @@ impl Shell {
                     .is_some_and(|p| p.worktree == worktree && p.shown.is_none())
             {
                 self.hide_popup(cx);
-                self.notice = Some(format!("No popup shell: {}", describe(reason)));
+                self.notice = Some(Notice::Failed(format!(
+                    "No popup shell: {}",
+                    describe(reason)
+                )));
             }
             cx.notify();
         }
@@ -2200,7 +2226,10 @@ impl Shell {
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected { reason } => {
-                self.notice = Some(format!("Couldn't open the project: {}", describe(reason)));
+                self.notice = Some(Notice::Failed(format!(
+                    "Couldn't open the project: {}",
+                    describe(reason)
+                )));
             }
         }
         cx.notify();
@@ -2234,14 +2263,17 @@ impl Shell {
                     | WorktreeStage::Session
             ) =>
             {
-                self.notice = Some(format!(
+                self.notice = Some(Notice::Failed(format!(
                     "The new worktree's setup failed: {}",
                     failure.message
-                ));
+                )));
                 cx.notify();
             }
             ActResult::Rejected { reason } => {
-                self.notice = Some(format!("No new worktree: {}", describe(reason)));
+                self.notice = Some(Notice::Failed(format!(
+                    "No new worktree: {}",
+                    describe(reason)
+                )));
                 cx.notify();
             }
             ActResult::Done { .. } => {}
@@ -2260,7 +2292,10 @@ impl Shell {
         };
         if let ActResult::Rejected { reason } = &result {
             let name = self.model.shell(terminal).map_or("shell", |s| s.name());
-            self.notice = Some(format!("Couldn't close {name}: {}", describe(reason)));
+            self.notice = Some(Notice::Failed(format!(
+                "Couldn't close {name}: {}",
+                describe(reason)
+            )));
         }
         cx.notify();
     }
@@ -2278,7 +2313,10 @@ impl Shell {
             } => self.show(Selection::Agent(*session), cx),
             ActResult::Done { .. } => {}
             ActResult::Rejected { reason } => {
-                self.notice = Some(format!("Couldn't hand over: {}", describe(reason)));
+                self.notice = Some(Notice::Failed(format!(
+                    "Couldn't hand over: {}",
+                    describe(reason)
+                )));
             }
         }
         cx.notify();
@@ -2297,7 +2335,10 @@ impl Shell {
             } => self.show(Selection::Agent(*session), cx),
             ActResult::Done { .. } => {}
             ActResult::Rejected { reason } => {
-                self.notice = Some(format!("Couldn't fork: {}", describe(reason)));
+                self.notice = Some(Notice::Failed(format!(
+                    "Couldn't fork: {}",
+                    describe(reason)
+                )));
             }
         }
         cx.notify();
@@ -2331,7 +2372,10 @@ impl Shell {
                 self.unplaced = Some(profiles::Unplaced::new(path.clone(), retry));
             }
             ActResult::Rejected { reason } => {
-                self.notice = Some(format!("No new agent: {}", describe(reason)));
+                self.notice = Some(Notice::Failed(format!(
+                    "No new agent: {}",
+                    describe(reason)
+                )));
             }
         }
         cx.notify();
@@ -2549,57 +2593,60 @@ impl Shell {
 
     fn banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let held = self.actions_shown.close_held.clone();
-        let notice = (self.notice.clone()).or_else(|| self.actions_shown.notice.clone());
+        let notice = (self.notice.clone())
+            .or_else(|| (self.actions_shown.notice.clone()).map(Notice::Failed));
         if held.is_none()
             && let Some(notice) = notice
         {
-            let restore = (self.restore.as_ref())
-                .filter(|(text, _)| *text == notice)
-                .map(|(_, project)| project.clone());
-            let resolve = (self.rebase_stopped.as_ref())
-                .filter(|(text, _)| *text == notice)
-                .map(|(_, worktree)| worktree.clone());
-            let remove = (self.merged.as_ref())
-                .filter(|(text, _)| *text == notice)
-                .map(|(_, worktree)| worktree.clone());
-            // A merge, or a removal on merge, isn't a failure.
-            let tone = if restore.is_some() || remove.is_some() {
-                style::merged()
-            } else if self.calm.as_ref() == Some(&notice) {
-                style::muted()
-            } else {
-                style::fail()
+            let tone = match &notice {
+                Notice::Failed(_) | Notice::RebaseStopped { .. } => style::fail(),
+                Notice::Calm(_) => style::muted(),
+                // A merge, or a removal on merge, isn't a failure.
+                Notice::Removed { .. } | Notice::Merged { .. } => style::merged(),
             };
-            return Some(
-                strip(tone, notice, None, cx)
-                    .when_some(restore, |strip, project| {
-                        strip.child(button("restore-removed", "Restore checkout…").on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+            let action = match &notice {
+                Notice::Failed(_) | Notice::Calm(_) => None,
+                Notice::Removed { project, .. } => {
+                    let project = project.clone();
+                    Some(
+                        button("restore-removed", "Restore checkout…").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
                                 this.notice = None;
                                 this.pending_sheet =
                                     Some(PendingSheet::RecentlyRemoved(project.clone()));
                                 cx.notify();
-                            }),
-                        ))
-                    })
-                    .when_some(remove, |strip, worktree| {
-                        strip.child(button("remove-merged", "Remove worktree…").on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            },
+                        )),
+                    )
+                }
+                Notice::Merged { worktree, .. } => {
+                    let worktree = worktree.clone();
+                    Some(
+                        button("remove-merged", "Remove worktree…").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
                                 this.notice = None;
                                 this.pending_sheet = Some(PendingSheet::Remove(worktree.clone()));
                                 cx.notify();
-                            }),
-                        ))
-                    })
-                    .when_some(resolve, |strip, worktree| {
-                        strip.child(button("rebase-terminal", "Open terminal").on_click(
-                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            },
+                        )),
+                    )
+                }
+                Notice::RebaseStopped { worktree, .. } => {
+                    let worktree = worktree.clone();
+                    Some(
+                        button("rebase-terminal", "Open terminal").on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
                                 this.notice = None;
                                 this.new_shell(worktree.clone(), cx);
                                 cx.notify();
-                            }),
-                        ))
-                    })
+                            },
+                        )),
+                    )
+                }
+            };
+            return Some(
+                strip(tone, notice.into_text(), None, cx)
+                    .children(action)
                     .child(button("dismiss-notice", "Dismiss").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             if this.notice.take().is_none() {
@@ -3085,7 +3132,7 @@ struct PaneStamp {
     marks: Vec<(TerminalId, Mark)>,
     preview: bool,
     popup: Option<Option<(TerminalId, RunSeq)>>,
-    notice: Option<String>,
+    notice: Option<Notice>,
     fullscreen: bool,
     history: Option<EntityId>,
     changes: Option<EntityId>,

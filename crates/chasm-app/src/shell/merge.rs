@@ -35,11 +35,13 @@ impl Shell {
             worktree: worktree.clone(),
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
-        self.merging = Some(Merging {
+        self.merging.insert(
             id,
-            worktree,
-            label: label.clone(),
-        });
+            Merging {
+                worktree,
+                label: label.clone(),
+            },
+        );
         let this = cx.weak_entity();
         self.hub
             .update(cx, |hub, _| hub.on_acked(id, this, Self::worktree_merged));
@@ -48,7 +50,7 @@ impl Shell {
 
     /// chasmd answered the merge `id`.
     fn worktree_merged(&mut self, id: ActionId, result: ActResult, cx: &mut Context<Self>) {
-        let Some(merging) = self.merging.take_if(|m| m.id == id) else {
+        let Some(merging) = self.merging.remove(&id) else {
             return;
         };
         self.hint = None;
@@ -63,20 +65,21 @@ impl Shell {
                     }),
                 ..
             } => {
-                let notice = merged(branch, into, *commits, *rebased);
-                self.merged = Some((notice.clone(), merging.worktree));
-                self.notice = Some(notice);
+                self.notice = Some(Notice::Merged {
+                    text: merged(branch, into, *commits, *rebased),
+                    worktree: merging.worktree,
+                });
             }
             ActResult::Done { .. } => {}
             ActResult::Rejected {
                 reason: Rejection::MergeConflict { into, conflicts },
-            } => self.notice = Some(conflicted(&merging.label, into, conflicts)),
+            } => self.notice = Some(Notice::Failed(conflicted(&merging.label, into, conflicts))),
             ActResult::Rejected { reason } => {
-                self.notice = Some(format!(
+                self.notice = Some(Notice::Failed(format!(
                     "Couldn't merge {}: {}.",
                     merging.label,
                     describe(reason)
-                ));
+                )));
             }
         }
         cx.notify();
@@ -85,7 +88,6 @@ impl Shell {
 
 /// A merge chasmd is running.
 pub(super) struct Merging {
-    id: ActionId,
     pub(super) worktree: WorktreeRef,
     /// What the sidebar calls the worktree.
     label: String,
