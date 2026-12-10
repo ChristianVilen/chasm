@@ -2975,7 +2975,9 @@ impl ChatView {
                 return (paras, false);
             }
         } else if tool == ToolKind::Bash {
-            if let Some(command) = input.get("command").and_then(|c| c.as_str())
+            // A command with nothing to open has no card, and no well.
+            if opens(tool, state, edit.result)
+                && let Some(command) = input.get("command").and_then(|c| c.as_str())
                 && !command.trim().is_empty()
             {
                 let command = crate::paths::tilde_in(&shown_command(command, &dirs));

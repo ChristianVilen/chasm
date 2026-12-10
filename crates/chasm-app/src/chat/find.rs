@@ -1317,7 +1317,12 @@ pub(super) mod tests {
 
         find(chat, "zebra", cx);
         let (hit, row, drawn) = current(chat, cx);
-        assert_eq!((hit.para.1, hit.well, &row), (1, None, &hit.key));
+        // Under its own run's row, an open card's header leaves the
+        // command to its well.
+        assert_eq!(
+            (hit.para.1, hit.well, &row),
+            (2, Some(Well::Input), &hit.key)
+        );
         assert_eq!(drawn.as_deref(), Some("grep -r zebra src"));
         assert!(!chat.read_with(cx, |c, _| c.find.as_ref().unwrap().unread));
 
