@@ -236,9 +236,6 @@ impl ChatView {
         }
         let rows = FALLBACKS.into_iter().filter_map(|h| {
             let availability = facts.availability(h);
-            if availability == (Availability::NotBuilt {}) {
-                return None;
-            }
             let (reason, fix) = unavailable(h, &availability)?;
             let [install, sign_in] = setup_steps(h);
             let steps: Vec<(&str, &str)> = match availability {
