@@ -118,6 +118,7 @@
 .cbx input:focus-visible { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
 .btn.danger { background: var(--fail); border-color: var(--fail); color: #1a0d0e; font-weight: 600; }
 .btn.danger:hover { background: var(--fail); border-color: var(--fail); filter: brightness(1.08); }
+.btn.danger kbd { background: rgba(0,0,0,.14); color: rgba(26,13,14,.75); }
 
 
 /* Heartbeats, automations and unattended runs */

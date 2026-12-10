@@ -21,7 +21,7 @@ use crate::fmt::plural;
 use crate::icons::{Icon, icon};
 use crate::paths::basename;
 use crate::sheet::{
-    Look, block, block_with, button, checkbox, checking, fetch_error, line, note, sheet,
+    Look, block, block_with, button, checkbox, checking, fetch_error, kbd, line, note, sheet,
     small_action, title,
 };
 use crate::style;
@@ -31,10 +31,32 @@ use crate::sync::{Acked, Fetched, Lease, SyncHub};
 /// Paths of each kind the loss list shows before summing up the rest.
 const PATHS_SHOWN: usize = 6;
 
-actions!(remove_worktree, [Dismiss]);
+actions!(
+    remove_worktree,
+    [
+        Dismiss,
+        Confirm,
+        ToggleBranch,
+        OpenTerminal,
+        SelectPrev,
+        SelectNext
+    ]
+);
+
+const KEY_CONTEXT: &str = "RemoveSheet";
+const RESTORE_CONTEXT: &str = "RecentlyRemovedSheet";
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some("RemoveSheet"))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", Confirm, Some(KEY_CONTEXT)),
+        KeyBinding::new("b", ToggleBranch, Some(KEY_CONTEXT)),
+        KeyBinding::new("t", OpenTerminal, Some(KEY_CONTEXT)),
+        KeyBinding::new("escape", Dismiss, Some(RESTORE_CONTEXT)),
+        KeyBinding::new("enter", Confirm, Some(RESTORE_CONTEXT)),
+        KeyBinding::new("up", SelectPrev, Some(RESTORE_CONTEXT)),
+        KeyBinding::new("down", SelectNext, Some(RESTORE_CONTEXT)),
+    ]);
 }
 
 /// What a sheet asks of the shell.
@@ -202,6 +224,37 @@ impl RemoveWorktree {
         };
         self.stage = Stage::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
         cx.notify();
+    }
+
+    /// Flips whether the branch goes too, when it has one.
+    fn toggle_branch(&mut self, cx: &mut Context<Self>) {
+        if let Stage::Review { inspection, .. } = &self.stage
+            && inspection.branch.is_some()
+        {
+            self.delete_branch = !self.delete_branch;
+            cx.notify();
+        }
+    }
+
+    /// Whether the sheet offers a terminal there: something in it needs
+    /// dealing with first, or may be wanted from it.
+    fn offers_terminal(&self) -> bool {
+        match &self.stage {
+            Stage::Review { inspection, .. } => {
+                risky(inspection, self.delete_branch)
+                    || !inspection.processes.is_empty()
+                    || notable_ignored(&inspection.ignored).is_some()
+                    || inspection.token.is_none()
+                    || (inspection.locked.is_some() && !inspection.unlocks())
+            }
+            _ => false,
+        }
+    }
+
+    fn open_terminal(&mut self, cx: &mut Context<Self>) {
+        if self.offers_terminal() {
+            cx.emit(RemoveEvent::OpenTerminal(self.worktree.clone()));
+        }
     }
 
     /// Stops `processes` with what each started; the worktree is checked
@@ -549,12 +602,10 @@ impl RemoveWorktree {
                 checkbox(
                     "remove-branch",
                     "Also delete the branch",
+                    Some("b"),
                     self.delete_branch,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.delete_branch = !this.delete_branch;
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_branch(cx))),
             )
         })
         .when_some(error, |c, e| c.child(note(e, style::fail())))
@@ -639,6 +690,7 @@ impl RemoveWorktree {
             checkbox(
                 "remove-allow",
                 "Remove it with these still running",
+                None,
                 self.allow_processes,
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -707,25 +759,84 @@ fn process_detail(p: &WorktreeProcess, rel: &str) -> String {
     detail
 }
 
-/// Whether removing it, and with `delete_branch` its branch, loses
-/// something only it has.
+/// Whether removing it, and with `delete_branch` its branch, loses work
+/// only it has that a snapshot keeps: ignored files are left to
+/// [`notable_ignored`].
 fn risky(i: &WorktreeInspection, delete_branch: bool) -> bool {
-    !i.changed.is_empty()
-        || !i.untracked.is_empty()
-        || !i.ignored.is_empty()
-        || i.commits_lost(delete_branch) > 0
+    !i.changed.is_empty() || !i.untracked.is_empty() || i.commits_lost(delete_branch) > 0
+}
+
+/// Names of ignored files and directories that a build or an install
+/// makes again, so losing them isn't worth a mention.
+const REGENERABLE: &[&str] = &[
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "coverage",
+    "tmp",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".cache",
+    ".gradle",
+    ".venv",
+    "venv",
+    ".direnv",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".DS_Store",
+];
+
+/// The ignored paths worth a mention, as one example and how many there
+/// are: what isn't build output, a cache or installed packages. An
+/// `.env` file is the example when there is one.
+fn notable_ignored(ignored: &[String]) -> Option<(&str, usize)> {
+    let notable: Vec<&str> = ignored
+        .iter()
+        .map(String::as_str)
+        .filter(|path| {
+            let name = basename(path.trim_end_matches('/'));
+            !REGENERABLE.contains(&name)
+                && ![".pyc", ".log", ".tsbuildinfo"]
+                    .iter()
+                    .any(|ext| name.ends_with(ext))
+        })
+        .collect();
+    let example = (notable.iter())
+        .find(|path| basename(path.trim_end_matches('/')).starts_with(".env"))
+        .or(notable.first())?;
+    Some((example, notable.len()))
+}
+
+/// What the sheet says of the ignored files a removal loses, if any are
+/// worth a mention.
+fn ignored_clause(ignored: &[String]) -> String {
+    match notable_ignored(ignored) {
+        None => String::new(),
+        Some((path, 1)) => format!("; the ignored {path} isn't"),
+        Some((path, _)) => format!("; ignored files like {path} aren't"),
+    }
 }
 
 /// What exists only in the worktree, or that nothing does.
 fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
     let commits = i.commits_lost(delete_branch);
     if !risky(i, delete_branch) {
+        // The sheet's opening note names the ignored files it would lose.
+        let lead = match notable_ignored(&i.ignored) {
+            Some(_) => "No local changes",
+            None => "Nothing to lose: no local changes",
+        };
         return block(
             Icon::Check,
-            format!(
-                "Nothing to lose: no local changes, and {}.",
-                i.commits_kept()
-            ),
+            format!("{lead}, and {}.", i.commits_kept()),
             style::text2(),
             Vec::new(),
         );
@@ -736,9 +847,6 @@ fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
     }
     if !i.untracked.is_empty() {
         parts.push(format!("{} untracked", i.untracked.len()));
-    }
-    if !i.ignored.is_empty() {
-        parts.push(plural(i.ignored.len(), "ignored file", "ignored files"));
     }
     if commits > 0 {
         parts.push(plural(
@@ -751,7 +859,6 @@ fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
     for (paths, key, color, what) in [
         (&i.changed, "M", style::wait(), "uncommitted"),
         (&i.untracked, "?", style::run(), "untracked"),
-        (&i.ignored, "!", style::ask(), "ignored, only here"),
     ] {
         for path in paths.iter().take(PATHS_SHOWN) {
             rows.push(line(key, color, path.clone(), what.into()));
@@ -786,27 +893,13 @@ fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
     if let Some(published) = i.commits_published() {
         rows.push(line("↑", style::muted(), published, String::new()));
     }
-    let mut el = block(Icon::Warn, parts.join(" · "), style::wait(), rows);
-    if !i.ignored.is_empty() {
-        el = div()
-            .flex()
-            .flex_col()
-            .gap(style::r(6.))
-            .child(el)
-            .child(note(
-                "Ignored files aren't kept: restoring it brings back its commits, uncommitted changes and untracked files only.",
-                style::faint(),
-            ))
-            .into_any_element();
-    }
-    el
+    block(Icon::Warn, parts.join(" · "), style::wait(), rows)
 }
 
 impl Render for RemoveWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = match &self.stage {
             Stage::Review { inspection, .. } => Some((
-                risky(inspection, self.delete_branch),
                 self.running(inspection).len(),
                 !inspection.processes.is_empty(),
                 (inspection.locked.is_some() && !inspection.unlocks())
@@ -823,29 +916,21 @@ impl Render for RemoveWorktree {
                 if removing { "Close" } else { "Cancel" },
                 Look::Quiet,
             )
-            .child(
-                div()
-                    .ty(style::ty::MICRO)
-                    .text_color(style::faint())
-                    .child("esc"),
-            )
+            .child(kbd("esc", Look::Quiet))
             .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
         );
-        if let Some((risky, running, outside, unremovable, locked)) = review {
-            if risky || outside || unremovable {
+        if let Some((running, outside, unremovable, locked)) = review {
+            if self.offers_terminal() {
                 buttons = buttons.child(
                     button("remove-terminal", "", Look::Plain)
                         .child(icon(Icon::Terminal, style::icon::I13).text_color(style::muted()))
                         .child("Open terminal")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.emit(RemoveEvent::OpenTerminal(this.worktree.clone()))
-                        })),
+                        .child(kbd("t", Look::Plain))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_terminal(cx))),
                 );
             }
             let label = if running > 0 {
                 format!("Stop {running} and remove")
-            } else if risky {
-                "Remove anyway".into()
             } else {
                 "Remove".into()
             };
@@ -871,6 +956,7 @@ impl Render for RemoveWorktree {
             }
             buttons = buttons.child(
                 button("remove-confirm", label, Look::Danger)
+                    .child(kbd("↵", Look::Danger))
                     .when(blocked, |b| b.opacity(0.45).cursor_default())
                     .when(!blocked, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
@@ -889,9 +975,13 @@ impl Render for RemoveWorktree {
         } else {
             "The branch is kept."
         };
+        let ignored = match &self.stage {
+            Stage::Review { inspection, .. } => ignored_clause(&inspection.ignored),
+            _ => String::new(),
+        };
         let body = self.body(cx);
         sheet(
-            "RemoveSheet",
+            KEY_CONTEXT,
             &self.focus,
             window,
             div()
@@ -902,7 +992,7 @@ impl Render for RemoveWorktree {
                 .child(note(
                     &format!(
                         "The worktree directory is deleted. {branch} Its changes and \
-                         commits are kept for 30 days in Recently removed."
+                         commits are kept for 30 days in Recently removed{ignored}."
                     ),
                     style::muted(),
                 ))
@@ -910,6 +1000,9 @@ impl Render for RemoveWorktree {
                 .child(buttons),
         )
         .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+        .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
+        .on_action(cx.listener(|this, _: &ToggleBranch, _, cx| this.toggle_branch(cx)))
+        .on_action(cx.listener(|this, _: &OpenTerminal, _, cx| this.open_terminal(cx)))
     }
 }
 
@@ -919,6 +1012,8 @@ pub struct RecentlyRemoved {
     project: ProjectId,
     project_name: String,
     list: List,
+    /// The row ↵ restores.
+    selected: usize,
     /// The restore running, by snapshot.
     restoring: Option<(ActionId, String)>,
     error: Option<String>,
@@ -975,6 +1070,7 @@ impl RecentlyRemoved {
             project,
             project_name,
             list: List::Loading(req),
+            selected: 0,
             restoring: None,
             error: None,
             focus,
@@ -998,6 +1094,24 @@ impl RecentlyRemoved {
         self.restoring = Some((id, snapshot));
         self.error = None;
         cx.notify();
+    }
+
+    /// Moves the selection by `by` rows, within the list.
+    fn select(&mut self, by: isize, cx: &mut Context<Self>) {
+        if let List::Shown(list) = &self.list
+            && !list.is_empty()
+        {
+            self.selected = self.selected.saturating_add_signed(by).min(list.len() - 1);
+            cx.notify();
+        }
+    }
+
+    fn restore_selected(&mut self, cx: &mut Context<Self>) {
+        if let List::Shown(list) = &self.list
+            && let Some(s) = list.get(self.selected)
+        {
+            self.restore(s.snapshot.clone(), cx);
+        }
     }
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
@@ -1052,6 +1166,7 @@ impl Render for RecentlyRemoved {
                         .as_ref()
                         .is_some_and(|(_, r)| *r == s.snapshot);
                     let snapshot = s.snapshot.clone();
+                    let selected = n == self.selected;
                     // Why it went, when not by the user's own hand.
                     let tag = match s.reason {
                         Some(chasm_protocol::RemovalReason::Merged) => Some("PR merged"),
@@ -1066,6 +1181,7 @@ impl Render for RecentlyRemoved {
                             .px(style::r(11.))
                             .py(style::r(7.))
                             .when(n > 0, |d| d.border_t_1().border_color(style::border()))
+                            .when(selected, |d| d.bg(style::panel2()))
                             .child(icon(Icon::Branch, style::icon::I13).text_color(style::muted()))
                             .child(
                                 div()
@@ -1112,11 +1228,15 @@ impl Render for RecentlyRemoved {
                                     Look::Plain,
                                 )
                                 .id(("restore", n))
+                                .when(selected, |b| b.child(kbd("↵", Look::Plain)))
                                 .when(self.restoring.is_some(), |b| {
                                     b.opacity(0.6).cursor_default()
                                 })
                                 .on_click(cx.listener(
-                                    move |this, _, _, cx| this.restore(snapshot.clone(), cx),
+                                    move |this, _, _, cx| {
+                                        this.selected = n;
+                                        this.restore(snapshot.clone(), cx)
+                                    },
                                 )),
                             ),
                     );
@@ -1125,7 +1245,7 @@ impl Render for RecentlyRemoved {
             }
         };
         sheet(
-            "RemoveSheet",
+            RESTORE_CONTEXT,
             &self.focus,
             window,
             div()
@@ -1155,11 +1275,15 @@ impl Render for RecentlyRemoved {
                 .child(
                     div().flex().justify_end().child(
                         button("removed-close", "Close", Look::Quiet)
+                            .child(kbd("esc", Look::Quiet))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveEvent::Dismissed))),
                     ),
                 ),
         )
         .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(RemoveEvent::Dismissed)))
+        .on_action(cx.listener(|this, _: &Confirm, _, cx| this.restore_selected(cx)))
+        .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select(-1, cx)))
+        .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select(1, cx)))
     }
 }
 
@@ -1195,6 +1319,23 @@ mod tests {
         assert!(!risky(&none, true));
         let detached = inspection(None, 1);
         assert!(risky(&detached, false), "no branch keeps them");
+    }
+
+    #[test]
+    fn regenerable_ignored_files_go_unmentioned_and_an_env_file_leads() {
+        let paths = |ps: &[&str]| ps.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            notable_ignored(&paths(&["node_modules/", "agent/node_modules/", "target/"])),
+            None
+        );
+        assert_eq!(
+            notable_ignored(&paths(&["dev/local/", "node_modules/", ".env.local"])),
+            Some((".env.local", 2))
+        );
+        assert_eq!(
+            ignored_clause(&paths(&["data/", "dist/"])),
+            "; the ignored data/ isn't"
+        );
     }
 
     #[test]

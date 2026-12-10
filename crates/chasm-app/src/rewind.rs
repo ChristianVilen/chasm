@@ -13,9 +13,8 @@ use gpui::{
 use crate::actions::draft::describe;
 use crate::fmt::plural;
 use crate::icons::Icon;
-use crate::sheet::{Look, block, button, checking, fetch_error, line, note, sheet, title};
+use crate::sheet::{Look, block, button, checking, fetch_error, kbd, line, note, sheet, title};
 use crate::style;
-use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, SyncHub};
 
 /// Paths the files line names before counting the rest.
@@ -285,15 +284,9 @@ impl Render for Rewind {
             _ => None,
         };
         let retry = matches!(self.stage, Stage::Unavailable(_));
-        let kbd = |k: &'static str| {
-            div()
-                .ty(style::ty::MICRO)
-                .text_color(style::faint())
-                .child(k)
-        };
         let mut buttons = div().flex().gap(px(8.)).justify_end().child(
             button("rewind-cancel", "Cancel", Look::Quiet)
-                .child(kbd("esc"))
+                .child(kbd("esc", Look::Quiet))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(RewindEvent::Dismissed))),
         );
         if let Some(restorable) = review {
@@ -311,7 +304,7 @@ impl Render for Rewind {
             buttons = buttons.child(
                 button("rewind-confirm", label, Look::Plain)
                     .debug_selector(|| "rewind-confirm".into())
-                    .child(kbd("↵"))
+                    .child(kbd("↵", Look::Plain))
                     .on_click(cx.listener(|this, _, _, cx| this.confirm(false, cx))),
             );
         } else if retry {

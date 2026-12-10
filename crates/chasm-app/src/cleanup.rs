@@ -21,16 +21,19 @@ use crate::fmt::{bytes, plural};
 use crate::icons::{Icon, icon};
 use crate::new_worktree::modal_shadow;
 use crate::paths::basename;
-use crate::sheet::{Look, button, checking, fetch_error};
+use crate::sheet::{Look, button, checking, fetch_error, kbd};
 use crate::sidebar::now_ms;
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, Lease, SyncHub};
 
-actions!(cleanup, [Dismiss]);
+actions!(cleanup, [Dismiss, Confirm]);
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some("CleanupSheet"))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", Dismiss, Some("CleanupSheet")),
+        KeyBinding::new("enter", Confirm, Some("CleanupSheet")),
+    ]);
 }
 
 /// Removals running at once, and in one project.
@@ -1525,12 +1528,7 @@ impl Cleanup {
                 },
                 Look::Quiet,
             )
-            .child(
-                div()
-                    .ty(style::ty::MICRO)
-                    .text_color(style::faint())
-                    .child("esc"),
-            )
+            .child(kbd("esc", Look::Quiet))
             .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx))),
         );
         if ended {
@@ -1561,6 +1559,7 @@ impl Cleanup {
             let blocked = running || !ready;
             buttons = buttons.child(
                 button("cleanup-remove", label, Look::Danger)
+                    .child(kbd("↵", Look::Danger))
                     .when(blocked, |b| b.opacity(0.45).cursor_default())
                     .when(!blocked, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.remove(cx)))
@@ -1591,6 +1590,7 @@ impl Render for Cleanup {
             .pt(viewport.height * 0.1)
             .bg(style::modal_scrim())
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.remove(cx)))
             .child(
                 div()
                     .id("cleanup-panel")

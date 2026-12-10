@@ -13,7 +13,7 @@ use crate::actions::draft::describe;
 use crate::fmt::plural;
 use crate::icons::Icon;
 use crate::paths::tilde;
-use crate::sheet::{Look, block, button, checking, fetch_error, line, note, sheet, title};
+use crate::sheet::{Look, block, button, checking, fetch_error, kbd, line, note, sheet, title};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, SyncHub};
@@ -245,12 +245,7 @@ impl Render for DeleteHistory {
         let deleting = matches!(self.stage, Stage::Deleting(_));
         let mut buttons = div().flex().gap(px(8.)).justify_end().child(
             button("delete-history-cancel", "Cancel", Look::Quiet)
-                .child(
-                    div()
-                        .ty(style::ty::MICRO)
-                        .text_color(style::faint())
-                        .child("esc"),
-                )
+                .child(kbd("esc", Look::Quiet))
                 .when(deleting, |b| b.opacity(0.45).cursor_default())
                 .when(!deleting, |b| {
                     b.on_click(cx.listener(|_, _, _, cx| cx.emit(DeleteEvent::Dismissed)))
@@ -259,6 +254,7 @@ impl Render for DeleteHistory {
         if let Some(refused) = refused {
             buttons = buttons.child(
                 button("delete-history-confirm", "Move to Trash", Look::Danger)
+                    .child(kbd("↵", Look::Danger))
                     .when(refused, |b| b.opacity(0.45).cursor_default())
                     .when(!refused, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))

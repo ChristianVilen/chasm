@@ -144,9 +144,11 @@ pub(crate) fn line(key: &str, color: gpui::Rgba, what: String, detail: String) -
         )
 }
 
+/// A checkbox with its label and, if it has one, the key that toggles it.
 pub(crate) fn checkbox(
     id: &'static str,
     label: &'static str,
+    key: Option<&'static str>,
     checked: bool,
 ) -> gpui::Stateful<gpui::Div> {
     div()
@@ -177,6 +179,20 @@ pub(crate) fn checkbox(
                 }),
         )
         .child(label)
+        .children(key.map(|k| kbd(k, Look::Quiet)))
+}
+
+/// The key that does what a button or checkbox does, beside its label, in
+/// a colour that reads on `look`.
+pub(crate) fn kbd(key: &'static str, look: Look) -> gpui::Div {
+    div()
+        .ty(style::ty::MICRO)
+        .font_weight(FontWeight::NORMAL)
+        .text_color(match look {
+            Look::Danger => style::mix(style::bg(), 0.7, style::fail()),
+            Look::Quiet | Look::Plain => style::faint(),
+        })
+        .child(key)
 }
 
 #[derive(Clone, Copy, PartialEq)]

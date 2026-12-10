@@ -31,7 +31,14 @@ document.addEventListener('keydown', e => {
   }
   if (S.menu && e.key === 'Escape') { e.preventDefault(); return closeMenu(); }
   if (S.askProf) { const ks = Object.keys(PROFILES); if (e.key === 'Escape') answerProfile(null); else if (ks[+e.key - 1]) { e.preventDefault(); answerProfile(ks[+e.key - 1]); } return; }
-  if (S.rm) { if (e.key === 'Escape') { S.rm = null; $('rmdlg').classList.remove('on'); } return; }
+  if (S.rm) {
+    const hit = sel => { const b = $('rmdlg').querySelector(sel); if (b && !b.disabled) { e.preventDefault(); b.click(); } };
+    if (e.key === 'Escape') { S.rm = null; $('rmdlg').classList.remove('on'); }
+    else if (e.key === 'Enter') hit('[data-act="rmOk"]');
+    else if (e.key === 't') hit('[data-term]');
+    else if (e.key === 'b' && $('rmBr')) { e.preventDefault(); S.rm.br = !$('rmBr').checked; renderRemove(); }
+    return;
+  }
   if (S.rr || (S.cl && S.cl.on)) { if (e.key === 'Escape') clEsc(); return; }
   if (S.autoOpen) { if (e.key === 'Escape') { if (S.autoOpen.all) S.autoOpen.all = false; else if (S.autoOpen.sel) S.autoOpen.sel = null; else return closeAutos(); renderAutos(); } return; }
   if (paneKey(e)) return;
