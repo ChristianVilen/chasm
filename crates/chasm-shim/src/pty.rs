@@ -406,6 +406,8 @@ struct State {
     out_end: u64,
     /// When input for the program was last queued.
     last_input: Option<Instant>,
+    /// Someone sent the program input. Focus reports aren't theirs.
+    typed: bool,
     /// Input was queued and no output published since: the next output
     /// may be its echo, sent without waiting for the frame interval.
     input_unanswered: bool,
@@ -982,15 +984,16 @@ impl Shim {
             InputEvent::Focus(focused) => self.focus(id, focused),
             event => {
                 let mode = TermMode::from_bits_truncate(self.mode.load(Ordering::Relaxed));
-                if let Err(refusal) = self.push_input(encode(&event, mode)) {
+                if let Err(refusal) = self.push_input(encode(&event, mode), true) {
                     self.reply(id, refusal);
                 }
             }
         }
     }
 
-    /// Queues input for the program, or says why it can't be.
-    fn push_input(&self, bytes: Vec<u8>) -> Result<(), Event> {
+    /// Queues input for the program, or says why it can't be. `typed` says
+    /// whether someone sent it, rather than the terminal reporting a change.
+    fn push_input(&self, bytes: Vec<u8>, typed: bool) -> Result<(), Event> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -1002,6 +1005,7 @@ impl Shim {
         if pushed.is_ok() {
             st.last_input = Some(Instant::now());
             st.input_unanswered = true;
+            st.typed |= typed;
         }
         drop(st);
         pushed.map_err(|e| match e {
@@ -1057,7 +1061,7 @@ impl Shim {
             }
         }
         let report = encode(&InputEvent::Focus(focused), term.core.mode());
-        if let Err(refusal) = self.push_input(report) {
+        if let Err(refusal) = self.push_input(report, false) {
             drop(term);
             self.reply(id, refusal);
         }
@@ -1179,7 +1183,7 @@ impl Shim {
         }
         let (final_offset, typed) = {
             let st = self.state();
-            (st.out_end, st.last_input.is_some())
+            (st.out_end, st.typed)
         };
         let exit = ExitInfo {
             status: status.code(),

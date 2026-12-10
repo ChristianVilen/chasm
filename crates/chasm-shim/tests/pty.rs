@@ -735,6 +735,37 @@ fn exit_after_an_event_backlog_brings_every_event_the_last_frame_and_exited() {
     session.wait_exit();
 }
 
+/// A program that fails after reading `count` bytes of input, once it has
+/// turned on focus reports.
+fn fails_after_reading(count: usize) -> Vec<String> {
+    let script = format!(
+        "stty raw -echo; printf '\\033[?1004hREADY\\r\\n'; \
+         dd bs=1 count={count} of=/dev/null 2>/dev/null; exit 3"
+    );
+    ["/bin/sh", "-c", &script].map(String::from).to_vec()
+}
+
+/// Focus reports reach the program but aren't typing, so a program that
+/// fails at once after one still failed as it started.
+#[test]
+fn a_focus_report_is_not_typed_input() {
+    let mut session = Session::start(fails_after_reading(3), BTreeMap::new(), (80, 24));
+    let mut viewer = session.connect(Role::Viewer, true);
+    viewer.until_row("focus reports on", |r| r == "READY");
+    viewer.send(&Request::Input(InputEvent::Focus(true)));
+    let exit = session.wait_exit();
+    assert_eq!(exit.status, Some(3));
+    assert!(!exit.typed, "{exit:?}");
+
+    let mut session = Session::start(fails_after_reading(1), BTreeMap::new(), (80, 24));
+    let mut viewer = session.connect(Role::Viewer, true);
+    viewer.until_row("focus reports on", |r| r == "READY");
+    viewer.key(Key::Char("x".into()));
+    let exit = session.wait_exit();
+    assert_eq!(exit.status, Some(3));
+    assert!(exit.typed, "{exit:?}");
+}
+
 /// A viewer attaching while the shim waits for others to take the exit
 /// gets its `HelloAck` before the last frame.
 #[test]
