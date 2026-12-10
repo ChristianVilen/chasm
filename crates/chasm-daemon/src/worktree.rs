@@ -2033,6 +2033,8 @@ fn pull_request(
     project: &Project,
     selector: &str,
 ) -> Result<chasm_catalog::pulls::PullHead, String> {
+    // A URL on an Enterprise host gh is signed in to counts.
+    chasm_catalog::github::learn_tools_hosts(tools);
     let selector = chasm_catalog::pulls::Selector::parse(selector)?;
     let repo = chasm_worktree::pr::repo(tools, project, selector.repo.as_ref())?;
     let gh = crate::publish::pr::gh_bin();

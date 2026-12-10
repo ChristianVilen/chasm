@@ -9,8 +9,10 @@
 //! fork's branch of the same name never matches. It may target that
 //! repository, the one the remote fetches from, `origin`'s or `upstream`'s.
 //!
-//! GitHub is github.com and every GitHub Enterprise host `gh` is signed in
-//! to, or that chasm was told of ([`learn_host`]).
+//! GitHub is github.com and every GitHub Enterprise host learned so far:
+//! those `gh` uses in the environment of the [`Tools`] a repository's
+//! remotes were read with ([`learn_tools_hosts`]), and those chasm was told
+//! of ([`learn_host`]).
 //!
 //! One `gh api graphql` request reads the pull requests of many branches
 //! on one host. It only reads: nothing here writes to GitHub.
@@ -56,23 +58,11 @@ impl fmt::Display for Repo {
     }
 }
 
-/// The GitHub Enterprise hosts known: those `gh` is signed in to, read
-/// once, and those learned since.
+/// The GitHub Enterprise hosts learned so far, for the life of the
+/// process: a host is GitHub's or not whoever asks.
 fn hosts() -> &'static RwLock<BTreeSet<String>> {
     static HOSTS: OnceLock<RwLock<BTreeSet<String>>> = OnceLock::new();
-    HOSTS.get_or_init(|| {
-        let mut hosts = BTreeSet::new();
-        if let Some(text) =
-            gh_config_dir().and_then(|d| std::fs::read_to_string(d.join("hosts.yml")).ok())
-        {
-            hosts.extend(config_hosts(&text));
-        }
-        if let Ok(host) = std::env::var("GH_HOST") {
-            hosts.insert(host.trim().to_ascii_lowercase());
-        }
-        hosts.retain(|h| !h.is_empty() && h != GITHUB_COM);
-        RwLock::new(hosts)
-    })
+    HOSTS.get_or_init(Default::default)
 }
 
 /// Takes the hosts `gh` with configuration directory `dir` is signed in
@@ -85,16 +75,24 @@ pub fn learn_config_hosts(dir: &Path) {
     }
 }
 
-/// Where `gh` run in chasmd's own environment keeps its configuration.
-fn gh_config_dir() -> Option<PathBuf> {
-    // harness-dir: ok, chasmd's own gh; a profile's is learned from config.
-    if let Some(dir) = std::env::var_os("GH_CONFIG_DIR") {
-        return Some(dir.into());
+/// Takes the hosts `gh` run with `tools` uses as GitHub Enterprise hosts
+/// from now on: its `GH_HOST` and those it is signed in to.
+pub fn learn_tools_hosts(tools: &Tools) {
+    let set = |key: &str| {
+        (tools.env.iter().rev())
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(host) = set("GH_HOST") {
+        learn_host(&host.to_string_lossy());
     }
-    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(dir).join("gh"));
+    let dir = (set("GH_CONFIG_DIR").map(PathBuf::from))
+        .or_else(|| set("XDG_CONFIG_HOME").map(|d| PathBuf::from(d).join("gh")))
+        .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".config/gh")));
+    if let Some(dir) = dir {
+        learn_config_hosts(&dir);
     }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config/gh"))
 }
 
 /// The hosts of `gh`'s `hosts.yml`: its top-level keys.
@@ -233,6 +231,7 @@ const REFS_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(push:remotena
 impl Refs {
     /// Reads the remotes and refs of the repository at `dir`.
     pub fn read(tools: &Tools, dir: &Path, timeout: Duration) -> Result<Self, String> {
+        learn_tools_hosts(tools);
         let deadline = Instant::now() + timeout;
         let remotes = crate::diff::git(tools, dir, &["remote", "-v"], &[], deadline)?;
         let refs = crate::diff::git(
@@ -903,6 +902,30 @@ mod tests {
         assert_eq!(repo, Repo::on("ghe.example.test", "org", "repo"));
         assert_eq!(repo.to_string(), "ghe.example.test/org/repo");
         assert_eq!(Repo::github("o", "n").to_string(), "o/n");
+    }
+
+    /// The hosts of the tools' own environment count, not this process's.
+    #[test]
+    fn enterprise_hosts_are_learned_from_the_tools_environment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("gh");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("hosts.yml"),
+            "signed-in.acme.test:\n    user: me\n",
+        )
+        .unwrap();
+        let tools = Tools {
+            git: "git".into(),
+            env: vec![
+                ("GH_HOST".into(), "GH-HOST.acme.test".into()),
+                ("XDG_CONFIG_HOME".into(), tmp.path().into()),
+            ],
+        };
+        let known = |host: &str| Repo::from_url(&format!("https://{host}/acme/widget")).is_some();
+        assert!(!known("gh-host.acme.test") && !known("signed-in.acme.test"));
+        learn_tools_hosts(&tools);
+        assert!(known("gh-host.acme.test") && known("signed-in.acme.test"));
     }
 
     #[test]

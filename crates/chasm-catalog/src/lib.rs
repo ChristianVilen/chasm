@@ -4,7 +4,8 @@
 //! so every path inside it, including paths in linked worktrees, resolves to
 //! the same project. Worktrees are read from `git worktree list --porcelain
 //! -z` on each call. Worktrees' diff stats and their branches' pull requests are read
-//! on request. Nothing is cached or persisted here.
+//! on request. Nothing is persisted here, and nothing is cached but the
+//! GitHub Enterprise hosts [`github`] learns.
 
 // Children start through chasm_core::spawn (see clippy.toml), except in tests.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]

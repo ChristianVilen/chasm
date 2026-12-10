@@ -525,11 +525,14 @@ impl Worker {
     /// `publish`, else those whose target changed.
     fn probe(&mut self, id: &ProjectId, publish: bool) {
         let now = Instant::now();
+        // Read with the profile's tools, so the GitHub hosts its remotes
+        // are on are the ones its gh knows.
+        let tools = self.tools_of(id).map(|(_, tools)| tools);
         let Some(project) = self.projects.get_mut(id) else {
             return;
         };
         project.probed = now;
-        let refs = match Refs::read(&self.tools, &project.root, REFS_TIMEOUT) {
+        let refs = match tools.and_then(|tools| Refs::read(&tools, &project.root, REFS_TIMEOUT)) {
             Ok(refs) => refs,
             Err(e) => {
                 // A project that can't be read keeps what it showed.
@@ -658,6 +661,19 @@ impl Worker {
         project.oids.get(&target.tracking).cloned().flatten()
     }
 
+    /// The account and tools `gh` and git run with for `project`: its
+    /// profile's, or without profiles chasmd's own, its tokens included.
+    fn tools_of(&self, project: &ProjectId) -> Result<(String, Tools), String> {
+        let config = crate::profile::current_config();
+        let profile = crate::profile::of_project_in(&self.db, &config, project);
+        let account = profile.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+        let tools = profile.and_then(|profile| match profile.is_configured() {
+            true => crate::worktree::tools_for(&profile),
+            false => Ok(self.tools.clone()),
+        })?;
+        Ok((account, tools))
+    }
+
     /// Reads the due lookups, one `gh` run per project and batch.
     fn read_due(&mut self) {
         let now = Instant::now();
@@ -676,16 +692,8 @@ impl Worker {
         }
         for (project, mut lookups) in by_project {
             lookups.sort_by(|a, b| a.head.host.cmp(&b.head.host).then_with(|| a.cmp(b)));
-            // `gh` runs with the accounts of the project's profile; without
-            // profiles, with chasmd's own, its tokens included.
-            let config = crate::profile::current_config();
-            let profile = crate::profile::of_project_in(&self.db, &config, &project);
-            let account = profile.as_ref().map(|p| p.id.clone()).unwrap_or_default();
-            let tools = match profile.and_then(|profile| match profile.is_configured() {
-                true => crate::worktree::tools_for(&profile),
-                false => Ok(self.tools.clone()),
-            }) {
-                Ok(tools) => tools,
+            let (account, tools) = match self.tools_of(&project) {
+                Ok(found) => found,
                 Err(e) => {
                     self.log(&e);
                     for lookup in &lookups {
