@@ -20,8 +20,9 @@ channel outside the LaunchAgent is replaced by one under it. Running it
 again is the upgrade.
 
 It links the bundle's CLI into the bin directory as `chasm` (stable) or
-`chasm-CHANNEL`, if that directory exists and the name is free or a link
-to a bundle of the channel. The app isn't opened.
+`chasm-CHANNEL`, creating the directory, if the name is free or a link to
+a bundle of the channel, and prints how to add the directory to PATH
+when it isn't there. The app isn't opened.
 
 --uninstall unloads the channel's LaunchAgent unless it runs another
 bundle's chasmd, stops chasmd (shims keep running), removes the link if
@@ -171,9 +172,12 @@ grep -E '^(pid|build_id|blocker|blocked_session)=' <<<"$status" | sed 's/^/  /'
 [[ "$(pid_of <<<"$status")" == "$(chasm ctl launch-agent status | pid_of)" ]] ||
   echo "warning: that chasmd isn't the LaunchAgent's; \`chasm ctl restart\` hands it over"
 
-if [[ ! -d "$bin_dir" ]]; then
-  echo "skipped the CLI link: $bin_dir does not exist"
-elif [[ -L "$link" && "$(readlink "$link")" == "$cli" ]]; then
+mkdir -p "$bin_dir"
+# Absolute, so the PATH line works from any directory.
+bin_dir="$(cd "$bin_dir" && pwd)"
+link="$bin_dir/$link_name"
+linked=true
+if [[ -L "$link" && "$(readlink "$link")" == "$cli" ]]; then
   echo "kept $link -> $cli"
 elif [[ ! -e "$link" && ! -L "$link" ]]; then
   ln -s "$cli" "$link"
@@ -184,6 +188,16 @@ elif [[ -L "$link" && "$(readlink "$link")" == */"$name.app/Contents/MacOS/chasm
   echo "relinked $link -> $cli"
 else
   echo "skipped the CLI link: $link exists and isn't a link to $name.app"
+  linked=false
+fi
+if $linked; then
+  case ":$PATH:" in
+    *":$bin_dir:"* | *":$bin_dir/:"*) ;;
+    *)
+      echo "$bin_dir isn't on PATH; add it to your shell's profile:"
+      echo "  export PATH=$(printf '%q' "$bin_dir"):\"\$PATH\""
+      ;;
+  esac
 fi
 
 uninstall_cmd=(just uninstall)
