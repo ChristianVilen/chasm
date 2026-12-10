@@ -178,16 +178,16 @@ function locStripHtml(s) {
   const pb = locProblem(s), b = locBranch(s), base = locBase(s);
   return `<div class="lst ${pb ? 'bad' : ''}"><span class="lk">Branch</span><span class="lbw">${mi(MI.branch, 12)}<input id="lbr" class="mono" autocomplete="off" spellcheck="false" value="${esc(locShown(s))}" placeholder="named on send" size="${Math.max(locShown(s) ? 18 : 12, locShown(s).length + 2)}">${!l.edited && l.auto ? `<span class="nmt">${mi(MI.spark, 11)}from your prompt</span>` : ''}</span>${l.reuse ? '<span class="d">existing branch, checked out as is</span>' : `<span class="lk">from</span><button class="lbase" data-lc="base" title="Start from another branch (⌥B)"><span class="mono">${esc(base)}</span>${mi(MI.down, 10)}</button>${locRemote(p) ? '<span class="d">local branch, no remote to fetch</span>' : ''}`}<span class="sp"></span>${l.edited ? `<button class="link" data-lc="auto" title="Let the model name it when you send">Clear</button>` : ''}</div>`;
 }
+// only where the choice is implicit: with a new worktree the strip under the head already says everything
 function locHintHtml(s) {
-  const l = locOf(s), w = wtOf(s), p = locProj(s);
-  if (l.mode === 'new') return `Send ${locBranch(s) ? `creates <b class="mono">${esc(locBranch(s))}</b>` : 'has a model name the branch, then creates it'}${l.reuse ? '' : ` from <b class="mono">${esc(locBase(s))}</b>`}, sets it up and starts the agent. <kbd>⌘N</kbd> goes back to ${w.main ? 'the main checkout' : esc(w.name)}.`;
-  if (l.mode === 'pr') return `Send checks out the pull request’s branch in a new worktree, sets it up and starts the agent. <kbd>⌘N</kbd> goes back.`;
+  const l = locOf(s), w = wtOf(s);
+  if (l.mode !== 'at') return '';
   return w.main ? `The agent works in the main checkout. <kbd>⌘N</kbd> starts in a new worktree instead.` : `The agent works in <b class="mono">${esc(w.name)}</b>. <kbd>⌘N</kbd> starts in a new worktree instead.`;
 }
 function locRender() {
   const s = current(), h = $('chead'); if (!h) return;
   const on = locUnsent(s);
-  $('chint').innerHTML = on ? locHintHtml(s) : ''; $('chint').style.display = on ? '' : 'none';
+  const hint = on ? locHintHtml(s) : ''; $('chint').innerHTML = hint; $('chint').style.display = hint ? '' : 'none';
   h.style.display = $('lstrip').style.display = on ? '' : 'none';
   if (!on) { h.innerHTML = $('lstrip').innerHTML = ''; return; }
   const l = locOf(s), keep = document.activeElement && document.activeElement.id === 'lbr' ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
