@@ -178,6 +178,8 @@ struct PickRow {
     checked: bool,
     review: bool,
     checks: Option<Checks>,
+    /// A problem, drawn as a band rather than a faint line.
+    alert: bool,
 }
 
 impl PickRow {
@@ -191,6 +193,7 @@ impl PickRow {
             checked: false,
             review: false,
             checks: None,
+            alert: false,
         }
     }
 
@@ -200,6 +203,14 @@ impl PickRow {
             pick: None,
             icon: None,
             ..Self::new(Pick::NewWorktree, Icon::Plus, label)
+        }
+    }
+
+    /// Why the list can't be shown: a band the eye catches.
+    fn alert(text: impl Into<String>) -> Self {
+        Self {
+            alert: true,
+            ..Self::note(text)
         }
     }
 
@@ -726,7 +737,7 @@ impl ChatView {
             }
             Kind::Pulls => match &new.pulls.answer {
                 None => rows.push(PickRow::note("Loading pull requests…")),
-                Some(Err(e)) => rows.push(PickRow::note(e.clone())),
+                Some(Err(e)) => rows.push(PickRow::alert(e.clone())),
                 Some(Ok((repo, pulls))) => {
                     let number = bare.parse::<u64>().ok();
                     let mut shown: Vec<_> = pulls
@@ -808,6 +819,21 @@ impl ChatView {
                     .rounded(style::radius::R5)
                     .ty(style::ty::LABEL);
                 let Some(pick) = row.pick.clone() else {
+                    if row.alert {
+                        return d
+                            .h_auto()
+                            .min_h(style::r(ROW_HEIGHT))
+                            .py(style::space::S6)
+                            .bg(style::alpha(style::wait(), 0.12))
+                            .text_color(style::text())
+                            .child(
+                                icon(Icon::Info, style::icon::I12)
+                                    .flex_none()
+                                    .text_color(style::wait()),
+                            )
+                            .child(div().min_w_0().child(SharedString::from(row.label)))
+                            .into_any_element();
+                    }
                     return d
                         .text_color(style::faint())
                         .children(row.icon.map(|i| {
