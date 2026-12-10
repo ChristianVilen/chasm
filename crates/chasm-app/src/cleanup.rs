@@ -506,6 +506,11 @@ impl Cleanup {
             cx.notify();
             return;
         }
+        self.start(cx);
+    }
+
+    /// Queues the selected rows and sends the first removals.
+    fn start(&mut self, cx: &mut Context<Self>) {
         let chosen: Vec<usize> = self.selected().map(|(i, _)| i).collect();
         for i in chosen {
             self.rows[i].status = Status::Queued;
@@ -1644,5 +1649,222 @@ impl Render for Cleanup {
                             .child(buttons),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use chasm_model::ActionId;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+
+    fn worktree(project: &str, path: &str) -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId(project.into()),
+            path: path.into(),
+        }
+    }
+
+    /// A selected row of `project` at `path`, checked in full, whose
+    /// token is its path.
+    fn row(project: &str, path: &str, delete_branch: bool) -> Row {
+        let c = serde_json::from_value(serde_json::json!({
+            "worktree": worktree(project, path),
+        }))
+        .unwrap();
+        let inspection = serde_json::from_value(serde_json::json!({
+            "path": path,
+            "unpushed_count": 0,
+            "upstream": {"None": {}},
+            "token": path,
+        }))
+        .unwrap();
+        Row {
+            inspection: Load::Ready(Box::new(inspection)),
+            selected: true,
+            delete_branch,
+            ..Row::new(c, project.into())
+        }
+    }
+
+    /// The sheet over `rows` for `scope`, and the summaries it finished
+    /// with.
+    fn mount<'a>(
+        scope: Option<&str>,
+        rows: Vec<Row>,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Cleanup>,
+        Rc<RefCell<Vec<String>>>,
+        &'a mut VisualTestContext,
+    ) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            init(cx);
+        });
+        let scope = scope.map(|p| ProjectId(p.into()));
+        let (sheet, cx) = cx.add_window_view(|window, cx| {
+            let mut sheet = Cleanup::new(scope, HashMap::new(), window, cx);
+            sheet.list = List::Shown;
+            sheet.rows = rows;
+            sheet
+        });
+        let finished = Rc::new(RefCell::new(Vec::new()));
+        let seen = finished.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&sheet, move |_, event: &CleanupEvent, _| {
+                if let CleanupEvent::Finished { summary, .. } = event {
+                    seen.borrow_mut().push(summary.clone());
+                }
+            })
+            .detach();
+        });
+        (sheet, finished, cx)
+    }
+
+    /// The removals sent, in order: worktree, token and whether the branch
+    /// goes, by action.
+    fn sent(cx: &mut VisualTestContext) -> Vec<(ActionId, WorktreeRef, String, bool)> {
+        cx.update(|_, cx| {
+            (SyncHub::global(cx).read(cx).acted().iter())
+                .map(|(id, action)| match action {
+                    Action::RemoveWorktree {
+                        worktree,
+                        token,
+                        delete_branch,
+                        policy: RemovalPolicy::Cleanup {},
+                    } => (*id, worktree.clone(), token.clone(), *delete_branch),
+                    other => panic!("sent {other:?}"),
+                })
+                .collect()
+        })
+    }
+
+    fn ack(id: ActionId, result: ActResult, cx: &mut VisualTestContext) {
+        cx.update(|_, cx| {
+            SyncHub::global(cx).update(cx, |hub, cx| {
+                hub.apply_events(
+                    vec![chasm_client::Event::Ack {
+                        action_id: id,
+                        result,
+                    }],
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn done() -> ActResult {
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        }
+    }
+
+    fn statuses(sheet: &Entity<Cleanup>, cx: &mut VisualTestContext) -> Vec<String> {
+        sheet.read_with(cx, |sheet, _| {
+            (sheet.rows.iter())
+                .map(|r| match &r.status {
+                    Status::Idle => "idle".to_owned(),
+                    Status::Queued => "queued".to_owned(),
+                    Status::Removing(_) => "removing".to_owned(),
+                    Status::Removed { .. } => "removed".to_owned(),
+                    Status::Changed(_) => "changed".to_owned(),
+                    Status::Failed(why) => format!("failed: {why}"),
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_scoped_cleanup_removes_only_its_projects_selection(cx: &mut TestAppContext) {
+        let rows = vec![row("b", "/w/b1", false), row("a", "/w/a1", true)];
+        let (sheet, _, cx) = mount(Some("a"), rows, cx);
+        sheet.update(cx, |sheet, cx| sheet.start(cx));
+        let sent = sent(cx);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(
+            (&sent[0].1, sent[0].2.as_str(), sent[0].3),
+            (&worktree("a", "/w/a1"), "/w/a1", true)
+        );
+        // The other project's row, out of scope, is left as it was.
+        assert_eq!(statuses(&sheet, cx), ["idle", "removing"]);
+    }
+
+    #[gpui::test]
+    fn removals_go_one_per_project_two_at_a_time(cx: &mut TestAppContext) {
+        let rows = vec![
+            row("a", "/w/a1", false),
+            row("a", "/w/a2", true),
+            row("b", "/w/b1", true),
+            row("c", "/w/c1", false),
+        ];
+        let (sheet, finished, cx) = mount(None, rows, cx);
+        sheet.update(cx, |sheet, cx| sheet.start(cx));
+        let sends = |cx: &mut VisualTestContext| {
+            (sent(cx).into_iter())
+                .map(|(_, w, token, branch)| (w.path, token, branch))
+                .collect::<Vec<_>>()
+        };
+        let send = |path: &str, branch| (path.to_owned(), path.to_owned(), branch);
+        let first = sent(cx);
+        assert_eq!(
+            sends(cx),
+            [send("/w/a1", false), send("/w/b1", true)],
+            "one per project, two at a time"
+        );
+        assert_eq!(
+            statuses(&sheet, cx),
+            ["removing", "queued", "removing", "queued"]
+        );
+
+        // Another action's result frees no slot.
+        ack("01ARZ3NDEKRSV4RRFFQ69G5FAV".parse().unwrap(), done(), cx);
+        assert_eq!(sent(cx).len(), 2);
+        assert_eq!(
+            statuses(&sheet, cx),
+            ["removing", "queued", "removing", "queued"]
+        );
+
+        // A worktree found changed is kept, listed, and frees its slot for
+        // the next in order: its project's other worktree.
+        let changed = ActResult::Rejected {
+            reason: Rejection::WorktreeChanged {
+                changes: vec!["a new commit".into()],
+                inspection: None,
+                snapshot: None,
+            },
+        };
+        ack(first[0].0, changed, cx);
+        assert_eq!(sends(cx)[2..], [send("/w/a2", true)]);
+        assert_eq!(
+            statuses(&sheet, cx),
+            ["changed", "removing", "removing", "queued"]
+        );
+
+        ack(first[1].0, done(), cx);
+        assert_eq!(sends(cx)[3..], [send("/w/c1", false)]);
+        assert!(finished.borrow().is_empty());
+        let all = sent(cx);
+        ack(all[2].0, done(), cx);
+        assert!(finished.borrow().is_empty());
+        ack(all[3].0, done(), cx);
+        assert_eq!(
+            statuses(&sheet, cx),
+            ["changed", "removed", "removed", "removed"]
+        );
+        assert_eq!(
+            *finished.borrow(),
+            ["Removed 3 worktrees · 1 changed since you looked"]
+        );
+        // A late repeat of a result finishes nothing again.
+        ack(all[3].0, done(), cx);
+        assert_eq!(finished.borrow().len(), 1);
+        assert_eq!(sent(cx).len(), 4);
     }
 }

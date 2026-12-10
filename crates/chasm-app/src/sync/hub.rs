@@ -58,6 +58,9 @@ pub struct SyncHub {
     /// Every fetch asked, for tests to read.
     #[cfg(test)]
     asked: Vec<(FetchId, FetchReq)>,
+    /// Every action sent, for tests to read.
+    #[cfg(test)]
+    acted: Vec<(ActionId, Action)>,
 }
 
 /// An action's result, emitted by the hub once per result.
@@ -214,6 +217,8 @@ impl SyncHub {
             watches: HashMap::new(),
             #[cfg(test)]
             asked: Vec::new(),
+            #[cfg(test)]
+            acted: Vec::new(),
         }
     }
 
@@ -447,7 +452,18 @@ impl SyncHub {
     /// [`Acked`]. It is sent once chasmd is ready, and again on every
     /// connection until acknowledged.
     pub fn act(&mut self, action: Action) -> ActionId {
-        self.client.act(action)
+        #[cfg(test)]
+        let sent = action.clone();
+        let id = self.client.act(action);
+        #[cfg(test)]
+        self.acted.push((id, sent));
+        id
+    }
+
+    /// Every action sent, in order.
+    #[cfg(test)]
+    pub fn acted(&self) -> &[(ActionId, Action)] {
+        &self.acted
     }
 
     /// [`Self::act`], and `reply` is called with the result, on `view`,
