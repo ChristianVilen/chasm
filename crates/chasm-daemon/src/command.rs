@@ -183,14 +183,6 @@ impl Control {
     pub fn draft(&self) -> Draft {
         self.draft.clone().unwrap_or(empty_draft())
     }
-
-    /// Whether [`Self::draft`] is `draft`, without copying it.
-    pub fn draft_is(&self, draft: &Draft) -> bool {
-        match &self.draft {
-            Some(own) => own == draft,
-            None => *draft == empty_draft(),
-        }
-    }
 }
 
 pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {

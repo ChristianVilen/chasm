@@ -50,7 +50,8 @@ const MAX_TAIL: u32 = 2000;
 /// Bytes of one `ItemContent` chunk at most.
 const CHUNK_BYTES: u32 = 1 << 20;
 /// Tool outputs kept read, for their next chunks, at most; and their bytes
-/// at most, though the newest is kept whatever its size.
+/// at most, though the newest is kept whatever its size until its last
+/// chunk is read.
 const OUTPUTS: usize = 4;
 const OUTPUT_BYTES: usize = 16 << 20;
 
@@ -185,6 +186,8 @@ pub struct SessionPub {
     /// The outbox or durable state changed since they were read: the next
     /// use reads them again, keeping the last read if that fails.
     control_stale: bool,
+    /// They were read since the live snapshot was last built.
+    control_unpublished: bool,
     facts: Option<SessionFacts>,
     /// What the live snapshot carries as its `catalog`.
     catalog: Option<CommandCatalog>,
@@ -245,6 +248,7 @@ impl SessionPub {
             outbox: None,
             control: None,
             control_stale: true,
+            control_unpublished: false,
             facts: None,
             catalog: None,
             aside: None,
@@ -350,6 +354,7 @@ impl SessionPub {
                     self.outbox = Some(rows);
                     self.control = Some(control);
                     self.control_stale = false;
+                    self.control_unpublished = true;
                 }
                 Err(e) => eprintln!("chasmd: session {session}: cannot read its state: {e}"),
             }
@@ -357,11 +362,9 @@ impl SessionPub {
         self.control.is_some()
     }
 
-    /// The live snapshot, if the durable state could ever be read.
+    /// The live snapshot, from the durable state last read, if any was.
     fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> Option<LiveSnapshot> {
-        if !self.read_control(db) {
-            return None;
-        }
+        self.control_unpublished = false;
         let control = self.control.as_ref()?;
         let mut heartbeats = control.heartbeats.clone();
         if let Err(e) =
@@ -399,7 +402,11 @@ impl SessionPub {
                 self.live_changed(live, db);
                 let snapshot = match self.live.clone() {
                     Some(snapshot) => snapshot,
-                    None => match self.live_snapshot(live, db) {
+                    None => match self
+                        .read_control(db)
+                        .then(|| self.live_snapshot(live, db))
+                        .flatten()
+                    {
                         Some(snapshot) => snapshot,
                         // Said why above. It subscribes again.
                         None => {
@@ -766,15 +773,12 @@ impl SessionPub {
         if !self.read_control(db) {
             return;
         }
-        if self.live.as_ref().is_some_and(|l| {
-            l.state == *live
-                && l.catalog == self.catalog
-                && l.aside == self.aside
-                && self.outbox.as_ref() == Some(&l.outbox)
-                && self.control.as_ref().is_some_and(|c| {
-                    c.draft_is(&l.draft) && c.queued == l.queued && c.stash == l.stash
-                })
-        }) {
+        // Built from the same read, so only the rest can differ.
+        if !self.control_unpublished
+            && self.live.as_ref().is_some_and(|l| {
+                l.state == *live && l.catalog == self.catalog && l.aside == self.aside
+            })
+        {
             return;
         }
         let Some(snapshot) = self.live_snapshot(live, db) else {
@@ -945,7 +949,18 @@ fn item_content(
                         .tool_output(&line, tool_use_id)
                         .unwrap_or_else(|| result.preview.clone()))
                 })?;
-                return Ok(chunk(output, offset, max));
+                let (body, oversized) = (chunk(output, offset, max), output.len() > OUTPUT_BYTES);
+                if let FetchBody::ItemContent {
+                    text,
+                    offset,
+                    total,
+                } = &body
+                    && oversized
+                    && offset + text.len() as u64 >= *total
+                {
+                    outputs.0.pop_back();
+                }
+                return Ok(body);
             }
             _ => &result.preview,
         },
@@ -1257,6 +1272,19 @@ mod tests {
             .unwrap();
         let facts = publish.facts(&live, 0, &db).unwrap();
         assert_eq!(facts.draft_preview.as_deref(), Some("newer"));
+
+        // A read that changes only what the live snapshot alone carries
+        // still reaches its subscribers.
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let conn = Arc::new(Conn::new(stream, Limits::default()));
+        let topic = Topic::Live { session };
+        publish.subscribe(conn, SubId(1), topic, &items, &live, &db);
+        let read = publish.control.as_mut().unwrap();
+        read.resume_blocked = Some("blocked".into());
+        publish.control_unpublished = true;
+        publish.live_changed(&live, &db);
+        let shown = publish.live.as_ref().unwrap();
+        assert_eq!(shown.resume_blocked.as_deref(), Some("blocked"));
     }
 
     /// A tool output read for its first chunk serves the next ones; the
