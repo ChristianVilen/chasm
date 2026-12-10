@@ -242,6 +242,10 @@ pub struct HistoryBrowser {
     zoom: f32,
     mono: SharedString,
     debounce: Option<Task<()>>,
+    /// Enter came before the rows of the query typed: the session
+    /// selected once they come continues, unless the query changes or
+    /// another row is chosen first.
+    confirm_pending: bool,
     refresh: Option<Task<()>>,
     /// Escape is down since it last dismissed something: its repeats
     /// dismiss nothing more, so holding it never goes on to close History.
@@ -318,6 +322,7 @@ impl HistoryBrowser {
         });
         let edits = cx.subscribe(&query, |this, _, event, cx| {
             if matches!(event, EditorEvent::Edited) {
+                this.confirm_pending = false;
                 this.debounce = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(DEBOUNCE).await;
                     let _ = this.update(cx, |this, cx| this.ask(cx));
@@ -362,6 +367,7 @@ impl HistoryBrowser {
             zoom,
             mono: style::code_mono(),
             debounce: None,
+            confirm_pending: false,
             refresh: None,
             escape_down: false,
             focus: cx.focus_handle(),
@@ -599,6 +605,9 @@ impl HistoryBrowser {
             Some(k) => self.reveal(&k),
             None => self.select(self.hits.first().map(key), cx),
         }
+        if std::mem::take(&mut self.confirm_pending) {
+            self.continue_selected(cx);
+        }
         // What the index has read since shows by itself, while only the
         // first page is loaded.
         if self.indexing && self.error.is_none() {
@@ -719,6 +728,7 @@ impl HistoryBrowser {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        self.confirm_pending = false;
         let order: Vec<usize> = self.order().collect();
         if order.is_empty() {
             return;
@@ -817,6 +827,24 @@ impl HistoryBrowser {
     ) {
         if let Some(event) = self.selected_hit().and_then(event) {
             cx.emit(event);
+        }
+    }
+
+    fn continue_selected(&mut self, cx: &mut Context<Self>) {
+        self.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx)
+    }
+
+    /// Continues the selected session, or, while the rows shown are not
+    /// yet those of the query and filters, the one selected once they are.
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        // Asked now rather than after the pause, which also leaves the
+        // answer to an older query unable to take the Enter.
+        if self.debounce.is_some() {
+            self.ask(cx);
+        }
+        match self.req.is_some() {
+            true => self.confirm_pending = true,
+            false => self.continue_selected(cx),
         }
     }
 
@@ -1104,6 +1132,7 @@ impl HistoryBrowser {
             )
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 this.keep_keys(window, cx);
+                this.confirm_pending = false;
                 this.select(Some(k.clone()), cx);
                 if e.click_count() == 2 {
                     this.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx);
@@ -1965,9 +1994,7 @@ impl Render for HistoryBrowser {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| {
-                this.act(|h| Some(HistoryEvent::Continue(Box::new(h.clone()))), cx)
-            }))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.escape(cx)))
             .on_action(cx.listener(|this, _: &DeleteSelected, window, cx| {
                 this.delete_selected(window, cx)
@@ -2326,6 +2353,70 @@ mod tests {
             matches!(&req, FetchReq::BrowseHistory { query, after: Some(_), .. } if query == "yak"),
             "{req:?}"
         );
+    }
+
+    #[gpui::test]
+    fn enter_right_after_typing_continues_what_the_query_finds(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            chasm_editor::init(cx);
+            init(cx);
+        });
+        let (view, sent, cx) = mount(cx);
+        answer(&view, last(&sent).0, page(0..3, false), cx);
+        let continued = Rc::new(RefCell::new(Vec::new()));
+        let seen = continued.clone();
+        let _sub = cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, event: &HistoryEvent, _| {
+                if let HistoryEvent::Continue(hit) = event {
+                    seen.borrow_mut().push(hit.native_id.clone());
+                }
+            })
+        });
+        let typed = |text: &str, cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| {
+                view.query.update(cx, |q, cx| q.set_text(text, cx))
+            })
+        };
+        let settle = |rows, cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(DEBOUNCE * 2);
+            cx.run_until_parked();
+            answer(&view, last(&sent).0, page(rows, false), cx);
+        };
+        // Enter while the query waits continues what it finds, not the
+        // row the last query selected.
+        typed("yak", cx);
+        cx.simulate_keystrokes("enter");
+        assert!(continued.borrow().is_empty());
+        settle(5..7, cx);
+        assert_eq!(*continued.borrow(), ["s5"]);
+        // Typing on drops it.
+        typed("yaks", cx);
+        cx.simulate_keystrokes("enter");
+        typed("yaksh", cx);
+        settle(8..9, cx);
+        assert_eq!(continued.borrow().len(), 1);
+        // With its rows in, Enter continues at once.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(*continued.borrow(), ["s5", "s8"]);
+        // The answer to the query before can't take an Enter meant for
+        // the one typed since.
+        typed("ox", cx);
+        cx.executor().advance_clock(DEBOUNCE * 2);
+        cx.run_until_parked();
+        let older = last(&sent).0;
+        typed("oxen", cx);
+        cx.simulate_keystrokes("enter");
+        let newer = last(&sent).0;
+        assert_ne!(older, newer, "Enter asks at once");
+        answer(&view, older, page(10..11, false), cx);
+        assert_eq!(continued.borrow().len(), 2);
+        answer(&view, newer, page(12..13, false), cx);
+        assert_eq!(*continued.borrow(), ["s5", "s8", "s12"]);
+        // Choosing another row while the rows are on their way drops it.
+        typed("oxe", cx);
+        cx.simulate_keystrokes("enter down");
+        answer(&view, last(&sent).0, page(14..16, false), cx);
+        assert_eq!(continued.borrow().len(), 3);
     }
 
     #[gpui::test]
