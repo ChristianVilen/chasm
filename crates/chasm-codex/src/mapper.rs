@@ -85,7 +85,7 @@ enum Call {
     Config,
     Open,
     Turn { turn: TurnId },
-    Steer,
+    Steer { turn: TurnId },
     SetModel { model: String },
     SetEffort { effort: String },
     Other,
@@ -329,7 +329,7 @@ impl CodexMapper {
             },
         });
         match steer {
-            true => Call::Steer,
+            true => Call::Steer { turn },
             false => Call::Turn { turn },
         }
     }
@@ -404,11 +404,21 @@ impl CodexMapper {
                     self.name_turn(result["turn"]["id"].as_str(), out);
                 }
             }
-            (Call::Steer, None) => {}
-            (Call::Steer, Some(e)) => {
-                // The steered turn is Codex's and goes on: a prompt it
-                // didn't take is only a notice.
-                self.notice(format!("Codex didn't take the prompt: {e}"), out);
+            (Call::Steer { .. }, None) => {}
+            (Call::Steer { turn }, Some(e)) => {
+                // The steered turn is Codex's and goes on: the prompt it
+                // didn't take ends as the steer's own turn.
+                let message = format!("Codex didn't take the prompt: {e}");
+                if self.chain.first() != Some(&turn) && self.chain.contains(&turn) {
+                    self.chain.retain(|t| *t != turn);
+                    self.turn = self.chain.last().copied();
+                    out.push(CanonicalEvent::TurnEnded {
+                        turn,
+                        outcome: TurnOutcome::Error { message },
+                    });
+                } else {
+                    self.notice(message, out);
+                }
             }
             (Call::Turn { turn }, Some(e)) => {
                 if self.turn == Some(turn) {
@@ -1509,11 +1519,22 @@ mod tests {
             ),
         ]);
         let events = feed(&steps);
-        assert!(ends(&events).is_empty());
+        // Only the steer's turn ends, as an error; the running one goes on.
+        assert!(matches!(
+            ends(&events).as_slice(),
+            [TurnOutcome::Error { .. }]
+        ));
+        let steer = events.iter().find_map(|e| match e {
+            CanonicalEvent::TurnStarted {
+                turn,
+                cause: TurnCause::Steer { .. },
+            } => Some(*turn),
+            _ => None,
+        });
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, CanonicalEvent::AgentError { .. }))
+            events.iter().any(
+                |e| matches!(e, CanonicalEvent::TurnEnded { turn, .. } if Some(*turn) == steer)
+            )
         );
     }
 

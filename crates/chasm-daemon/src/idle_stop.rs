@@ -110,7 +110,7 @@ fn idle_since(live: &LiveState, session: &str, run: RunSeq, seen: &Seen, now: i6
 fn turn_idle_since(live: &LiveState, session: &str, run: RunSeq, seen: &Seen, now: i64) -> i64 {
     let mut seen = seen.0.lock().unwrap_or_else(|e| e.into_inner());
     match &live.last_turn_end {
-        Some(end) if end.turn.run == run && Some(end.turn) == live.last_turn => {
+        Some(end) if end.turn.run == run && Some(end.turn) <= live.last_turn => {
             seen.remove(&(session.to_owned(), run));
             end.at_ms
         }

@@ -90,7 +90,7 @@ fn failed(live: &LiveState, run: RunSeq) -> Option<(&RateLimitEpisode, i64)> {
     }
     let end = live.last_turn_end.as_ref()?;
     let failed = end.turn.run == run
-        && Some(end.turn) == live.last_turn
+        && Some(end.turn) <= live.last_turn
         && end.at_ms >= ep.since_ms
         && matches!(end.outcome, TurnOutcome::Error { .. });
     failed.then_some((ep, reset))
@@ -309,9 +309,10 @@ mod tests {
         live.last_turn_end.as_mut().unwrap().at_ms = 19;
         assert!(due(&live, run, now).is_none(), "it ended before");
 
+        // A turn a refused steer superseded ends before the steer's turn.
         let mut live = limited(run);
         live.last_turn = Some(TurnId { run, n: 2 });
-        assert!(due(&live, run, now).is_none(), "a later turn started");
+        assert!(due(&live, run, now).is_some(), "a refused steer came later");
 
         let mut live = limited(run);
         live.turn = TurnState::Running {

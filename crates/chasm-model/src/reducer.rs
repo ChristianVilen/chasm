@@ -129,6 +129,11 @@ pub struct State {
     /// Items of the current run that can no longer change.
     #[serde(default)]
     closed: BTreeSet<ItemId>,
+    /// Turns a steer superseded that haven't ended, oldest first, with the
+    /// provider's name for each. A steer the agent refuses ends its own
+    /// turn, and the turn it superseded runs on.
+    #[serde(default)]
+    replaced: Vec<(TurnState, Option<String>)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -259,6 +264,14 @@ impl State {
             }
             CanonicalEvent::TurnStarted { turn, cause } => {
                 if turn.run == run && self.live.last_turn.is_none_or(|last| turn > last) {
+                    let replaced = std::mem::replace(&mut self.live.turn, TurnState::Idle {});
+                    if matches!(cause, crate::TurnCause::Steer { .. })
+                        && matches!(replaced, TurnState::Running { .. })
+                    {
+                        self.replaced.push((replaced, self.live.native_turn.take()));
+                    } else {
+                        self.replaced.clear();
+                    }
                     self.live.turn = TurnState::Running {
                         turn,
                         cause,
@@ -652,6 +665,7 @@ impl State {
         self.live.run = RunState::Running { run };
         self.live.turn = TurnState::Idle {};
         self.live.native_turn = None;
+        self.replaced.clear();
         self.live.tasks.clear();
         // A new process starts in the agent's own mode and effort.
         self.live.mode = None;
@@ -683,12 +697,40 @@ impl State {
         if turn > current || turn.run != current.run {
             return;
         }
+        // A turn ending while an older one it superseded still runs is a
+        // refused steer: the older turn goes on, and what the steer left open
+        // belongs to it.
+        let running_turn = |t: &TurnState| match t {
+            TurnState::Running { turn, .. } => Some(*turn),
+            TurnState::Idle {} => None,
+        };
+        let older = if turn < current {
+            self.replaced.retain(|(t, _)| running_turn(t) != Some(turn));
+            (self.replaced.iter())
+                .filter_map(|(t, _)| running_turn(t))
+                .filter(|t| *t < turn)
+                .max()
+        } else if let Some((resumed, native)) = self.replaced.pop() {
+            self.live.turn = resumed;
+            self.live.native_turn = native;
+            running_turn(&self.live.turn)
+        } else {
+            None
+        };
+        let resumed_older = older.is_some();
+        if let Some(back) = older {
+            for open in &mut self.open {
+                if open.item.turn == Some(turn) {
+                    open.item.turn = Some(back);
+                }
+            }
+        }
         // Main-scope items of the turn that never completed won't, nor will
         // a subagent of it still waiting for its result with no task
         // running. Subagent items may outlive the turn; their task's end
         // closes them.
         let mut ix = 0;
-        while ix < self.open.len() {
+        while !resumed_older && ix < self.open.len() {
             let open = &self.open[ix];
             let unfinished = open.is_streaming()
                 || (matches!(open.item.body, ItemBody::Subagent { .. })
@@ -705,7 +747,7 @@ impl State {
                 ix += 1;
             }
         }
-        if turn == current {
+        if turn == current && !resumed_older {
             let since_ms = match self.live.turn {
                 TurnState::Running { since_ms, .. } => since_ms,
                 TurnState::Idle {} => ev.at_ms,
@@ -1034,6 +1076,7 @@ impl State {
         }
         self.live.turn = TurnState::Idle {};
         self.live.native_turn = None;
+        self.replaced.clear();
     }
 
     fn interrupt_streaming(

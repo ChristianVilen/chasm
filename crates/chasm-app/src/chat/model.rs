@@ -144,7 +144,7 @@ pub fn status(live: &LiveState, sent_ms: Option<i64>) -> Option<Status> {
                     prior_ms: 0,
                 });
             }
-            let end = (live.last_turn_end.as_ref()).filter(|e| Some(e.turn) == live.last_turn)?;
+            let end = (live.last_turn_end.as_ref()).filter(|e| Some(e.turn) <= live.last_turn)?;
             let outcome = match end.outcome {
                 TurnOutcome::Completed {} => Outcome::Completed,
                 TurnOutcome::Interrupted {} => Outcome::Interrupted,

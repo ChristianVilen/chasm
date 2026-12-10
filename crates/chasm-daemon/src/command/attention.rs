@@ -19,7 +19,9 @@ pub(super) fn decide(
         Action::MarkSeen { session, turn } => {
             // Unnamed, the latest ended turn: never one still running, whose
             // finish the user hasn't seen.
-            let latest = live.last_turn_end.as_ref().map(|end| end.turn);
+            // A turn a refused steer superseded may be the one that ended,
+            // before the steer's own turn.
+            let latest = live.last_turn_end.as_ref().and(live.last_turn);
             let Some(turn) = turn.or(latest) else {
                 return Ok(rejected(Rejection::NotFound {}));
             };

@@ -340,7 +340,16 @@ impl PiMapper {
             }
             Call::Prompt { turn } => {
                 self.unanswered.retain(|t| *t != turn);
-                if !self.running && self.turn == Some(turn) {
+                if self.chain.first() != Some(&turn) && self.chain.contains(&turn) {
+                    // A steer Pi refused: the run goes on as the turn it
+                    // steered.
+                    self.chain.retain(|t| *t != turn);
+                    self.turn = self.chain.last().copied();
+                    out.push(CanonicalEvent::TurnEnded {
+                        turn,
+                        outcome: TurnOutcome::Error { message: error() },
+                    });
+                } else if !self.running && self.turn == Some(turn) {
                     self.end_turn(TurnOutcome::Error { message: error() }, out);
                 } else {
                     self.notice(error(), out);
@@ -1382,6 +1391,65 @@ mod tests {
             answer("b", "handled"),
         ]);
         assert_eq!(ended, [(t(1), done.clone()), (t(2), done)]);
+    }
+
+    #[test]
+    fn a_refused_steer_ends_alone_and_the_run_goes_on() {
+        let t = |n| TurnId { run: RunSeq(1), n };
+        let refused = (
+            false,
+            json!({"id": "b", "type": "response", "command": "prompt", "success": false, "error": "no"}),
+        );
+        let (started, ended) = turns(&[
+            prompt("a"),
+            answer("a", "started"),
+            pi("agent_start"),
+            prompt("b"),
+            refused,
+            pi("agent_settled"),
+        ]);
+        assert_eq!(started, [t(1), t(2)]);
+        assert_eq!(
+            ended,
+            [
+                (
+                    t(2),
+                    TurnOutcome::Error {
+                        message: "no".into()
+                    }
+                ),
+                (t(1), TurnOutcome::Completed {}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_steer_refused_before_the_run_starts_leaves_the_first_prompt() {
+        let t = |n| TurnId { run: RunSeq(1), n };
+        let refused = (
+            false,
+            json!({"id": "b", "type": "response", "command": "prompt", "success": false, "error": "no"}),
+        );
+        let (_, ended) = turns(&[
+            prompt("a"),
+            prompt("b"),
+            refused,
+            answer("a", "started"),
+            pi("agent_start"),
+            pi("agent_settled"),
+        ]);
+        assert_eq!(
+            ended,
+            [
+                (
+                    t(2),
+                    TurnOutcome::Error {
+                        message: "no".into()
+                    }
+                ),
+                (t(1), TurnOutcome::Completed {}),
+            ]
+        );
     }
 
     #[test]

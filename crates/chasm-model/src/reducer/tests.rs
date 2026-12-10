@@ -396,6 +396,66 @@ fn steer_supersedes_the_running_turn() {
 }
 
 #[test]
+fn a_refused_steer_ends_alone_and_the_superseded_turn_runs_on() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let first = ItemId::message_block(RunSeq(1), "m1", 0);
+    f.ev(started(&first, ItemKind::AssistantText {}, main(), None));
+    f.ev(turn_started(1, 2, TurnCause::Steer { action: None }));
+    f.ev(text_delta(&first, "Working"));
+    f.ev(turn_ended(
+        1,
+        2,
+        TurnOutcome::Error {
+            message: "no".into(),
+        },
+    ));
+    // The turn the steer superseded runs on, with its item still open.
+    assert!(matches!(&f.live().turn, TurnState::Running { turn: t, .. } if *t == turn(1, 1)));
+    assert_eq!(f.live().last_turn, Some(turn(1, 2)));
+    assert_eq!(f.live().last_turn_end, None);
+    f.ev(text_delta(&first, " on"));
+    f.ev(completed(&first, main(), None, text("Working on")));
+    assert_eq!(f.view.get(&first).status, ItemStatus::Complete);
+
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    assert_eq!(f.live().turn, TurnState::Idle {});
+    assert_eq!(
+        f.live().last_turn_end.as_ref().map(|e| e.turn),
+        Some(turn(1, 1))
+    );
+
+    // An earlier steer refused while a later one waits leaves the first
+    // turn's stream alone.
+    f.ev(turn_started(1, 3, prompt()));
+    let second = ItemId::message_block(RunSeq(1), "m2", 0);
+    f.ev(started(&second, ItemKind::AssistantText {}, main(), None));
+    f.ev(turn_started(1, 4, TurnCause::Steer { action: None }));
+    f.ev(turn_started(1, 5, TurnCause::Steer { action: None }));
+    f.ev(turn_ended(
+        1,
+        4,
+        TurnOutcome::Error {
+            message: "no".into(),
+        },
+    ));
+    assert_eq!(f.view.get(&second).status, ItemStatus::Streaming);
+    f.ev(turn_ended(1, 3, TurnOutcome::Completed {}));
+    f.ev(turn_ended(1, 5, TurnOutcome::Completed {}));
+    assert_eq!(f.live().turn, TurnState::Idle {});
+    f.ev(turn_started(1, 6, prompt()));
+    f.ev(turn_ended(1, 6, TurnOutcome::Completed {}));
+
+    // A steer that ends with the run still ends the run once.
+    f.ev(turn_started(1, 7, prompt()));
+    f.ev(turn_started(1, 8, TurnCause::Steer { action: None }));
+    f.ev(turn_ended(1, 7, TurnOutcome::Completed {}));
+    f.ev(turn_ended(1, 8, TurnOutcome::Completed {}));
+    assert_eq!(f.live().turn, TurnState::Idle {});
+}
+
+#[test]
 fn compaction_adds_a_notice_and_keeps_earlier_items() {
     let mut f = Fold::new();
     f.ev(run_started(1));
