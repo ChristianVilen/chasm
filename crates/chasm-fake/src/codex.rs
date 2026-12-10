@@ -48,6 +48,7 @@ pub const SCENARIOS: Scenarios = &[
     ("steer", &[&["scenarios/steer.ndjson"]]),
     ("fork", &[&["scenarios/fork.ndjson"]]),
     ("goal", &[&["scenarios/goal.ndjson"]]),
+    ("subagents", &[&["scenarios/subagents.ndjson"]]),
 ];
 
 pub use crate::scenario::{Step, contains, parse};

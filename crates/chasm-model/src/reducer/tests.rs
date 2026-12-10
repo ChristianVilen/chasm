@@ -880,6 +880,7 @@ fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
         prompt: prompt.into(),
         result: None,
         ended_ms: None,
+        agent: Default::default(),
     };
     f.ev(completed(&sub, main(), None, subagent("")));
     let revised = f.ev(completed(&sub, main(), None, subagent("look around")));
@@ -906,6 +907,7 @@ fn subagent_items_are_scoped_under_it() {
             prompt: "look around".into(),
             result: None,
             ended_ms: None,
+            agent: Default::default(),
         },
     ));
     f.ev(CanonicalEvent::TaskUpdated {
@@ -984,6 +986,7 @@ fn background_task_outlives_its_turn() {
         prompt: "go".into(),
         result: None,
         ended_ms: None,
+        agent: Default::default(),
     };
     f.ev(completed(&sub, main(), None, body));
     let running = TaskState {
@@ -1327,6 +1330,7 @@ fn completion_keeps_what_the_reducer_already_knows() {
             prompt: "look".into(),
             result: None,
             ended_ms: None,
+            agent: Default::default(),
         },
     ));
     let item = f.view.get(&sub);
@@ -1400,6 +1404,7 @@ fn a_subagent_ends_when_its_work_does() {
                 prompt: "p".into(),
                 result: None,
                 ended_ms: None,
+                agent: Default::default(),
             },
         ));
         if let Some(task) = task {
@@ -1493,6 +1498,7 @@ fn a_subagent_ends_as_its_task_or_turn_does() {
                 prompt: "p".into(),
                 result: None,
                 ended_ms: None,
+                agent: Default::default(),
             },
         ));
     }

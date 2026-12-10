@@ -164,6 +164,9 @@ pub enum ItemBody {
         /// or run ended first. The reducer sets it; `None` while it runs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ended_ms: Option<i64>,
+        /// What the harness says of the agent beyond its task.
+        #[serde(default, skip_serializing_if = "AgentInfo::is_empty")]
+        agent: AgentInfo,
     },
     TodoList {
         todos: Vec<Todo>,
@@ -213,6 +216,25 @@ impl ItemBody {
     }
 }
 
+/// What a harness reports of a subagent beyond its task.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    /// The model it runs, and the reasoning effort it runs at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// The agent that started it closed it before it finished.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+}
+
+impl AgentInfo {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Tool families the UI renders differently. Anything else is `Other`; the
 /// item's `name` keeps the provider's name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -229,6 +251,12 @@ pub enum ToolKind {
     /// The agent loading a skill: input `skill`, the skill's name, and
     /// `args`, what it was given, if anything.
     Skill,
+    /// The agent managing its subagents rather than working: waiting for
+    /// them, sending them input, closing them. Input `action` (`wait`,
+    /// `send`, `close`, `resume`, `interrupt`), and `agents`, the
+    /// [`TaskId`]s of the subagents it names, beside the provider's own
+    /// fields.
+    Agents,
     Other,
 }
 

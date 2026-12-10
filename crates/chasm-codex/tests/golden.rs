@@ -361,3 +361,91 @@ fn each_scenario_shows_what_it_is_for() {
     );
     assert_eq!(p.live.rate_limit_rejection, None);
 }
+
+/// Codex's subagents are one card each, whichever of its tools started
+/// them, with their own work under them and their report, failure or
+/// closing as their result. Waiting and closing are calls naming them.
+#[test]
+fn subagents_are_cards_with_their_work_under_them() {
+    let p = play("subagents");
+    let cards: Vec<(&str, &str, Option<&str>, ToolOutcome, bool)> = (p.items.iter())
+        .filter_map(|i| match &i.body {
+            ItemBody::Subagent {
+                description,
+                prompt,
+                agent,
+                result: Some(result),
+                ended_ms: Some(_),
+                ..
+            } => Some((
+                description.as_str(),
+                prompt.as_str(),
+                agent.model.as_deref(),
+                result.outcome,
+                agent.closed,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            (
+                "explore",
+                "",
+                Some("gpt-6.2-astra"),
+                ToolOutcome::Success,
+                false
+            ),
+            (
+                "tests",
+                "Run the parser's test suite and report each failure with its cause.",
+                Some("gpt-6.2-sol"),
+                ToolOutcome::Error,
+                false
+            ),
+            (
+                "docs",
+                "",
+                Some("gpt-6.2-sol"),
+                ToolOutcome::Interrupted,
+                true
+            ),
+        ]
+    );
+    let report = p.items.iter().find_map(|i| match &i.body {
+        ItemBody::Subagent {
+            result: Some(r), ..
+        } if r.outcome == ToolOutcome::Success => Some(r.preview.as_str()),
+        _ => None,
+    });
+    assert!(report.unwrap().starts_with("`parse` lexes the input"));
+    // Each agent's own calls are under its card.
+    let explore = chasm_model::ScopeId::Agent {
+        task: chasm_model::TaskId("01a26100-aaaa-7000-8000-00000000000a".to_owned()),
+    };
+    let under = (p.items.iter())
+        .filter(|i| i.scope == explore && matches!(i.body, ItemBody::ToolCall { .. }))
+        .count();
+    assert_eq!(under, 3);
+    let calls: Vec<(&str, usize)> = (p.items.iter())
+        .filter_map(|i| match &i.body {
+            ItemBody::ToolCall {
+                tool: ToolKind::Agents,
+                name,
+                input,
+                ..
+            } => Some((name.as_str(), input["names"].as_array().map_or(0, Vec::len))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, [("wait", 3), ("wait", 1), ("close", 1)]);
+    // The parent's turn ended; nothing it started still runs.
+    assert_eq!(p.turn_ends(), [completed()]);
+    assert!(
+        p.live
+            .tasks
+            .iter()
+            .all(|t| t.status != chasm_model::TaskStatus::Running)
+    );
+}

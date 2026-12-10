@@ -30,6 +30,9 @@ use chasm_ui::selectable::Select;
 
 /// The tallest a tool's well grows before it scrolls (`.tool pre`).
 const WELL_MAX: f32 = 280.;
+
+/// The most of a subagent's task its card shows, in bytes.
+const PROMPT_SHOWN: usize = 320;
 /// The height of a reply's actions.
 const REPLY_ACTIONS_H: f32 = 20.;
 /// Lines of a user message shown before it folds.
@@ -324,9 +327,7 @@ impl ChatView {
                     None => self.tool(key, row, ix, false, cx),
                 }
             }
-            ItemBody::Subagent {
-                task, description, ..
-            } => self.render_subagent(key, item, task.is_some(), description, open, cx),
+            ItemBody::Subagent { .. } => self.render_subagent(key, item, open, ix, cx),
             ItemBody::TodoList { todos } => Self::render_todo_list(todos),
             ItemBody::Plan { markdown } => self.render_plan(item, markdown, ix),
             ItemBody::Request {
@@ -454,21 +455,37 @@ impl ChatView {
         col.into_any_element()
     }
 
-    /// A subagent's header, which opens its transcript where it has one.
+    /// A subagent's card: its header, which opens its transcript where it
+    /// has one, then its task and, once it ends, its report.
     fn render_subagent(
-        &self,
+        &mut self,
         key: &RowKey,
         item: &Item,
-        has_task: bool,
-        description: &str,
         open: bool,
+        ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let status = subagent_status(item);
+        let ItemBody::Subagent {
+            task,
+            description,
+            prompt,
+            result,
+            agent,
+            ..
+        } = &item.body
+        else {
+            return div().into_any_element();
+        };
+        let mut status = subagent_status(item);
+        if let SubagentStatus::Running { waited, .. } = &mut status {
+            *waited = task
+                .as_ref()
+                .is_some_and(|t| self.waited_for(&item.scope, t, cx));
+        }
         // A harness that doesn't report a subagent's own items has
         // no transcript to open.
         let harness = self.harness();
-        let opens = has_task && harness.caps().subagent_items;
+        let opens = task.is_some() && harness.caps().subagent_items;
         let hidden = (!harness.caps().subagent_items).then(|| {
             let tip = SharedString::from(format!(
                 "Chasm doesn't show {} subagent transcripts yet",
@@ -482,6 +499,15 @@ impl ChatView {
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .child(format!("Details not shown for {}", harness.as_str()))
         });
+        // The model it runs and its effort, where the harness says.
+        let runs_on = [
+            agent.model.as_deref().map(chasm_model::model_short_name),
+            agent.effort.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(DOT);
         let group = group_name("subagent", key);
         let mut header = div()
             .id("subagent")
@@ -493,14 +519,21 @@ impl ChatView {
             .gap_2()
             .h(style::height::H30)
             .px(style::space::S10)
-            .border_1()
-            .border_color(style::border())
-            .rounded(style::radius::R8)
             .ty(style::ty::LABEL)
             .text_color(style::text2())
             .child(icon(Icon::Agent, style::icon::I13).text_color(style::faint()))
             .child(chip("agent"))
-            .child(ellipsis(description.to_owned()).flex_1())
+            .child(
+                ellipsis(description.to_owned())
+                    .flex_shrink_0()
+                    .max_w(style::r(240.)),
+            )
+            .child(
+                ellipsis(runs_on)
+                    .flex_1()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint()),
+            )
             // At the row's end, as a tool row's summary is.
             .child(
                 div()
@@ -539,10 +572,157 @@ impl ChatView {
             header = header
                 .child(action)
                 .cursor_pointer()
-                .hover(|s| s.bg(style::panel()).border_color(style::edge()))
+                .hover(|s| s.bg(style::panel()))
                 .on_click(cx.listener(toggle(key)));
         }
-        header.into_any_element()
+        let section = || {
+            div()
+                .border_t_1()
+                .border_color(style::border())
+                .px(style::space::S10)
+                .py(style::space::S8)
+        };
+        // The task it was given, cut to a few lines' worth.
+        let task_text = prompt.trim();
+        let task_text = (!task_text.is_empty()).then(|| {
+            let cut = task_text.floor_char_boundary(PROMPT_SHOWN);
+            let text = if cut < task_text.len() {
+                format!("{}…", task_text[..cut].trim_end())
+            } else {
+                task_text.to_owned()
+            };
+            section()
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(plain(text))
+        });
+        // Its report, or what it failed with.
+        let report = result
+            .as_ref()
+            .filter(|r| !r.preview.trim().is_empty())
+            .map(|r| match r.outcome {
+                ToolOutcome::Error => section()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::fail())
+                    .child(plain(r.preview.trim().to_owned()))
+                    .into_any_element(),
+                _ => {
+                    let markdown = self.markdown(item, &r.preview, ix);
+                    let well = section().child(markdown);
+                    self.capped(key, Well::Report, well, false, cx)
+                }
+            });
+        div()
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(style::border())
+            .rounded(style::radius::R8)
+            .overflow_hidden()
+            .child(header)
+            .children(task_text)
+            .children(report)
+            .into_any_element()
+    }
+
+    /// Whether a wait of the agent's in `scope` for subagent `task` runs.
+    fn waited_for(&self, scope: &ScopeId, task: &chasm_model::TaskId, cx: &App) -> bool {
+        let hub = self.hub.read(cx);
+        let Some(view) = self.view(hub, scope) else {
+            return false;
+        };
+        view.rows.values().any(|r| match &r.item.body {
+            ItemBody::ToolCall {
+                tool: ToolKind::Agents,
+                name,
+                input,
+                result: None,
+                ..
+            } => {
+                name == "wait"
+                    && r.item.status != ItemStatus::Interrupted
+                    && (input["agents"].as_array())
+                        .is_some_and(|a| a.iter().any(|a| a.as_str() == Some(task.0.as_str())))
+            }
+            _ => false,
+        })
+    }
+
+    /// A call managing the agent's subagents, as one quiet line: what it
+    /// does to which of them, and for how long. Its input copies as JSON.
+    fn agents_line(
+        &mut self,
+        key: &RowKey,
+        row: &TimelineRow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let item = &row.item;
+        let ItemBody::ToolCall {
+            name,
+            input,
+            result,
+            ended_ms,
+            ..
+        } = &item.body
+        else {
+            return div().into_any_element();
+        };
+        let state = tool_state(item.status, result.as_ref());
+        let running = state == ToolState::Running;
+        let outcome = match state {
+            ToolState::Failed => Some(
+                icon(Icon::X, style::icon::I11)
+                    .text_color(style::fail())
+                    .into_any_element(),
+            ),
+            ToolState::Interrupted => Some(
+                icon(Icon::Square, style::icon::I12)
+                    .text_color(style::wait())
+                    .into_any_element(),
+            ),
+            ToolState::Running | ToolState::Done => Some(
+                icon(Icon::Agent, style::icon::I12)
+                    .text_color(style::faint())
+                    .into_any_element(),
+            ),
+        };
+        let slot = self.glyph_slot(&item.id, running, outcome, cx);
+        let time = match ended_ms {
+            _ if running => ticking(
+                ElementId::Name(format!("agents-time-{}", item.id).into()),
+                item.at_ms,
+                |ms| {
+                    if ms < 2000 {
+                        String::new()
+                    } else {
+                        whole_secs(ms)
+                    }
+                },
+            ),
+            Some(end) => div().child(whole_secs(*end - item.at_ms)),
+            None => div(),
+        };
+        let group = group_name("agents-call", key);
+        let (id, json) = (item.id.clone(), input_json(input));
+        let copy = self.copy_button(
+            "copy-input",
+            &group,
+            CopyOf::Input(item.id.clone()),
+            move |this, cx| this.copied(CopyOf::Input(id.clone()), json.clone(), cx),
+            cx,
+        );
+        fold_row(slot)
+            .group(group.clone())
+            .child(Hover::probe(group.clone()))
+            .child(ellipsis(agents_call(name, input, running)).min_w_0())
+            .child(
+                time.flex_none()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint()),
+            )
+            .child(div().flex_1())
+            .child(Hover::revealed(copy, &group))
+            .into_any_element()
     }
 
     /// The checklist of an agent's tasks.
@@ -1725,6 +1905,9 @@ impl ChatView {
         else {
             return div().into_any_element();
         };
+        if *tool == ToolKind::Agents {
+            return self.agents_line(key, row, cx);
+        }
         let dirs = self.dirs();
         let state = tool_state(item.status, result.as_ref());
         let still = !opens(*tool, state, result.as_ref());
@@ -2028,7 +2211,7 @@ impl ChatView {
         let open = self.model.is_open(key);
         let dirs = self.dirs();
         // A fold sums up the subagents it holds too.
-        let sentence = run_sentence(members);
+        let sentence = run_sentence(members, self.harness());
         // Thoughts in the run show only when it opens.
         let members: Vec<&TimelineRow> = (members.iter().copied())
             .filter(|m| matches!(m.item.body, ItemBody::ToolCall { .. }))
@@ -2089,20 +2272,26 @@ impl ChatView {
                 else {
                     unreachable!("a run holds tool calls");
                 };
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S5)
-                    .min_w_0()
-                    .child(div().flex_none().child(tool_verb(*tool)))
-                    .child(
-                        ellipsis(match tool {
-                            ToolKind::Mcp => tool_title(name),
-                            _ => tool_arg(*tool, input, &dirs),
-                        })
-                        .ty(style::ty::CAPTION.mono())
-                        .text_color(style::soft()),
-                    )
+                if *tool == ToolKind::Agents {
+                    div()
+                        .min_w_0()
+                        .child(ellipsis(agents_call(name, input, true)))
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S5)
+                        .min_w_0()
+                        .child(div().flex_none().child(tool_verb(*tool)))
+                        .child(
+                            ellipsis(match tool {
+                                ToolKind::Mcp => tool_title(name),
+                                _ => tool_arg(*tool, input, &dirs),
+                            })
+                            .ty(style::ty::CAPTION.mono())
+                            .text_color(style::soft()),
+                        )
+                }
             }
             many => {
                 let commands = many.iter().all(|i| {
@@ -2161,6 +2350,12 @@ impl ChatView {
                         input,
                         ..
                     } => Some(format!("$ {}", tool_arg(ToolKind::Bash, input, &dirs))),
+                    ItemBody::ToolCall {
+                        tool: ToolKind::Agents,
+                        name,
+                        input,
+                        ..
+                    } => Some(agents_call(name, input, true)),
                     ItemBody::ToolCall {
                         tool, name, input, ..
                     } => Some(format!(
@@ -2251,7 +2446,13 @@ fn what_call_did(row: &TimelineRow, dirs: &[String]) -> Div {
         || result
             .as_ref()
             .is_some_and(|r| r.outcome != ToolOutcome::Success);
+    if *tool == ToolKind::Agents {
+        return div()
+            .min_w_0()
+            .child(ellipsis(agents_call(name, input, false)));
+    }
     let verb = match tool {
+        ToolKind::Agents => "Managed",
         ToolKind::Other if name == TOOL_SEARCH => "Looked up",
         ToolKind::Bash => "Ran",
         ToolKind::Read => "Read",
@@ -2287,6 +2488,7 @@ fn tool_verb(tool: ToolKind) -> &'static str {
         ToolKind::WebFetch => "Fetching",
         ToolKind::Skill => "Loading",
         ToolKind::Mcp => "Calling",
+        ToolKind::Agents => "Managing",
         ToolKind::Other => "Working on",
     }
 }
@@ -2729,6 +2931,7 @@ pub(crate) fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String
             Some(args) if !args.trim().is_empty() => format!("{skill} {args}"),
             _ => skill,
         }),
+        ToolKind::Agents => Some(agent_names(input).join(", ")),
         ToolKind::Mcp | ToolKind::Other => tool_questions(input)
             .map(|qs| questions_summary(qs.iter().map(|q| q.text.as_str())))
             .or_else(|| tool_search(input))
@@ -3465,13 +3668,21 @@ pub(super) enum Well {
     Instructions,
     /// A note's details.
     Detail,
+    /// A subagent's report.
+    Report,
 }
 
-/// "Read 2 files, searched once and ran 3 commands".
-fn run_sentence(members: &[&TimelineRow]) -> String {
-    let agents = (members.iter())
-        .filter(|m| matches!(m.item.body, ItemBody::Subagent { .. }))
-        .count();
+/// "Read 2 files, searched once and ran 3 commands", for a session of
+/// `harness`.
+fn run_sentence(members: &[&TimelineRow], harness: chasm_model::Harness) -> String {
+    let agents: Vec<&str> = (members.iter())
+        .filter_map(|m| match &m.item.body {
+            ItemBody::Subagent { description, .. } => Some(description.as_str()),
+            _ => None,
+        })
+        .collect();
+    // A Codex subagent goes on past the call that started it.
+    let started = harness == chasm_model::Harness::Codex;
     let calls = members.iter().filter_map(|m| {
         let ItemBody::ToolCall {
             tool,
@@ -3490,7 +3701,7 @@ fn run_sentence(members: &[&TimelineRow]) -> String {
                 .is_some_and(|r| r.outcome != ToolOutcome::Success);
         Some((*tool, name.as_str(), input, failed))
     });
-    work_sentence(calls, agents)
+    work_sentence(calls, &agents, started)
 }
 
 /// An icon button among a reply's or a prompt's actions, its tooltip
@@ -3550,18 +3761,49 @@ fn lowercase_first(text: &str) -> String {
     }
 }
 
+/// The names of the subagents a call managing them is for.
+fn agent_names(input: &serde_json::Value) -> Vec<String> {
+    (input["names"].as_array().into_iter().flatten())
+        .filter_map(|n| n.as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What call `name` managing subagents does, by the names it gives them:
+/// "Waiting for explore", "Closed docs", "Waited for 3 subagents".
+fn agents_call(name: &str, input: &serde_json::Value, running: bool) -> String {
+    let names = agent_names(input);
+    let who = match names.as_slice() {
+        [] => "subagents".to_owned(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        many => format!("{} subagents", many.len()),
+    };
+    let (doing, done) = match name {
+        "wait" => ("Waiting for", "Waited for"),
+        "send" => ("Sending input to", "Sent input to"),
+        "close" => ("Closing", "Closed"),
+        "resume" => ("Resuming", "Resumed"),
+        "interrupt" => ("Interrupting", "Interrupted"),
+        _ => ("Managing", "Managed"),
+    };
+    format!("{} {who}", if running { doing } else { done })
+}
+
 /// Tool calls as one sentence ("Read 2 files and ran 3 commands"), each
 /// call its tool, its name, its input and whether it failed.
 pub(crate) fn calls_sentence<'a>(
     calls: impl IntoIterator<Item = (ToolKind, &'a str, &'a serde_json::Value, bool)>,
 ) -> String {
-    work_sentence(calls, 0)
+    work_sentence(calls, &[], false)
 }
 
-/// [`calls_sentence`], then how many subagents ran, if any.
+/// [`calls_sentence`], then the subagents `agents` it ran, if any, or,
+/// if they go on on their own, `started`.
 fn work_sentence<'a>(
     calls: impl IntoIterator<Item = (ToolKind, &'a str, &'a serde_json::Value, bool)>,
-    agents: usize,
+    agents: &[&str],
+    started: bool,
 ) -> String {
     struct Group {
         verb: &'static str,
@@ -3571,7 +3813,37 @@ fn work_sentence<'a>(
     }
     let mut groups: Vec<Group> = Vec::new();
     for (tool, name, input, failed) in calls {
+        if tool == ToolKind::Agents {
+            // Counted by the subagents it is for.
+            let verb = match name {
+                "wait" => "waited for",
+                "send" => "sent input to",
+                "close" => "closed",
+                "resume" => "resumed",
+                "interrupt" => "interrupted",
+                _ => "managed",
+            };
+            let names = agent_names(input);
+            match groups.iter_mut().find(|g| g.verb == verb) {
+                Some(g) => {
+                    g.calls += 1;
+                    for name in names {
+                        if !g.args.contains(&name) {
+                            g.args.push(name);
+                        }
+                    }
+                }
+                None => groups.push(Group {
+                    verb,
+                    noun: "subagent",
+                    calls: 1,
+                    args: names,
+                }),
+            }
+            continue;
+        }
         let (verb, noun) = match tool {
+            ToolKind::Agents => unreachable!("counted above"),
             ToolKind::Other if name == TOOL_SEARCH => ("looked up", "tool"),
             ToolKind::Read => ("read", "file"),
             ToolKind::Grep | ToolKind::Glob | ToolKind::WebSearch => ("searched", "time"),
@@ -3599,15 +3871,34 @@ fn work_sentence<'a>(
             }),
         }
     }
-    let parts: Vec<String> = groups
-        .iter()
-        .map(|g| {
-            let n = if g.noun == "file" {
+    let agents_part = match (agents, started) {
+        ([], _) => None,
+        ([one], true) => Some(format!("started subagent {one}")),
+        (many, true) => Some(format!("started {} subagents", many.len())),
+        (many, false) => Some(format!(
+            "ran {} agent{}",
+            many.len(),
+            if many.len() == 1 { "" } else { "s" }
+        )),
+    };
+    // Subagents that go on on their own were started before the calls
+    // managing them.
+    let (first, last) = if started {
+        (agents_part, None)
+    } else {
+        (None, agents_part)
+    };
+    let parts: Vec<String> = first
+        .into_iter()
+        .chain(groups.iter().map(|g| {
+            let n = if matches!(g.noun, "file" | "subagent") {
                 g.args.len()
             } else {
                 g.calls
             };
-            if g.verb == "searched" {
+            if let ("subagent", [one]) = (g.noun, g.args.as_slice()) {
+                format!("{} {one}", g.verb)
+            } else if g.verb == "searched" {
                 match n {
                     1 => "searched once".to_owned(),
                     2 => "searched twice".to_owned(),
@@ -3616,11 +3907,8 @@ fn work_sentence<'a>(
             } else {
                 format!("{} {n} {}{}", g.verb, g.noun, if n == 1 { "" } else { "s" })
             }
-        })
-        .chain(
-            (agents > 0)
-                .then(|| format!("ran {agents} agent{}", if agents == 1 { "" } else { "s" })),
-        )
+        }))
+        .chain(last)
         .collect();
     let text = match parts.as_slice() {
         [] => String::new(),
@@ -3921,6 +4209,8 @@ fn command_chip(typed: &str, skill: bool, zoom: f32) -> Segment {
 enum SubagentStatus {
     Running {
         since_ms: i64,
+        /// The agent that started it waits for it.
+        waited: bool,
     },
     Finished {
         word: &'static str,
@@ -3931,7 +4221,10 @@ enum SubagentStatus {
 
 fn subagent_status(item: &Item) -> SubagentStatus {
     let ItemBody::Subagent {
-        result, ended_ms, ..
+        result,
+        ended_ms,
+        agent,
+        ..
     } = &item.body
     else {
         unreachable!("only a subagent has a subagent's status");
@@ -3943,11 +4236,13 @@ fn subagent_status(item: &Item) -> SubagentStatus {
         color,
     };
     match result.as_ref() {
+        Some(_) if agent.closed => finished("closed", style::wait()),
         _ if item.status == ItemStatus::Interrupted => finished("interrupted", style::wait()),
         Some(r) if r.outcome == ToolOutcome::Interrupted => finished("interrupted", style::wait()),
         Some(r) if r.outcome == ToolOutcome::Error => finished("failed", style::fail()),
         _ if item.subagent_runs() => SubagentStatus::Running {
             since_ms: item.at_ms,
+            waited: false,
         },
         _ => finished("done", style::faint()),
     }
@@ -3962,11 +4257,12 @@ impl SubagentStatus {
     }
 
     /// `done in 41.0s`, `failed after 3m 05s`, or, at `now_ms`,
-    /// `running for 12s`.
+    /// `running for 12s` or, while its agent waits for it, `waiting · 12s`.
     fn label(&self, now_ms: i64) -> String {
         match *self {
-            Self::Running { since_ms } => format!(
-                "running for {}",
+            Self::Running { since_ms, waited } => format!(
+                "{} {}",
+                if waited { "waiting ·" } else { "running for" },
                 super::dock::duration((now_ms - since_ms) / 1000)
             ),
             Self::Finished {
@@ -4444,6 +4740,7 @@ mod tests {
                     exit_code: None,
                 }),
                 ended_ms,
+                agent: Default::default(),
             },
         };
         let shown = |item: Item| subagent_status(&item).label(13_500);
@@ -4630,7 +4927,7 @@ mod tests {
         ];
         let refs: Vec<&TimelineRow> = rows.iter().collect();
         assert_eq!(
-            run_sentence(&refs),
+            run_sentence(&refs, chasm_model::Harness::Claude),
             "Read 2 files, searched once and ran 2 commands"
         );
     }
@@ -4644,7 +4941,7 @@ mod tests {
         ];
         let refs: Vec<&TimelineRow> = rows.iter().collect();
         assert_eq!(
-            run_sentence(&refs),
+            run_sentence(&refs, chasm_model::Harness::Claude),
             "Looked up 1 tool, performed 1 other action and ran 1 command"
         );
     }
@@ -4658,7 +4955,7 @@ mod tests {
         ];
         let refs: Vec<&TimelineRow> = rows.iter().collect();
         assert_eq!(
-            run_sentence(&refs),
+            run_sentence(&refs, chasm_model::Harness::Claude),
             "Called 2 MCP tools and performed 1 other action"
         );
     }
@@ -4687,8 +4984,43 @@ mod tests {
         ];
         let refs: Vec<&TimelineRow> = rows.iter().collect();
         assert_eq!(
-            run_sentence(&refs),
+            run_sentence(&refs, chasm_model::Harness::Claude),
             "Edited 1 file and tried to edit 2 files"
+        );
+    }
+
+    /// Codex's subagents read as started, by name for one; its waits
+    /// count the subagents waited for, and its calls read by what they do
+    /// to which.
+    #[test]
+    fn codex_subagents_in_sentences() {
+        let agents =
+            |name: &str, names: &[&str]| serde_json::json!({ "action": name, "names": names });
+        let (wait_a, wait_ab) = (
+            agents("wait", &["explore"]),
+            agents("wait", &["explore", "tests"]),
+        );
+        let calls = [
+            (ToolKind::Agents, "wait", &wait_a, false),
+            (ToolKind::Agents, "wait", &wait_ab, false),
+        ];
+        assert_eq!(
+            work_sentence(calls, &["explore"], true),
+            "Started subagent explore and waited for 2 subagents"
+        );
+        assert_eq!(
+            work_sentence([], &["explore", "tests"], true),
+            "Started 2 subagents"
+        );
+        assert_eq!(work_sentence([], &["explore"], false), "Ran 1 agent");
+        assert_eq!(agents_call("wait", &wait_a, true), "Waiting for explore");
+        assert_eq!(
+            agents_call("wait", &wait_ab, false),
+            "Waited for explore and tests"
+        );
+        assert_eq!(
+            agents_call("close", &agents("close", &["docs"]), false),
+            "Closed docs"
         );
     }
 }

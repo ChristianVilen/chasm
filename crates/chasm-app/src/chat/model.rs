@@ -1725,6 +1725,7 @@ mod tests {
                 prompt: "p".into(),
                 result: None,
                 ended_ms: None,
+                agent: Default::default(),
             },
         );
         let feed = Feed::new(vec![text(0), sub.clone(), text(2)], 3, None);

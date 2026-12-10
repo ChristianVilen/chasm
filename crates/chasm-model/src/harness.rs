@@ -80,7 +80,7 @@ impl Harness {
             Self::Codex => HarnessCaps {
                 interrupt_turn_scoped: true,
                 stop_task: false,
-                subagent_items: false,
+                subagent_items: true,
                 context_split: false,
                 reported_models: true,
                 approvals_mode: true,

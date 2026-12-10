@@ -1,0 +1,36 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "tool:1:call_w1",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 1
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "ToolCall": {
+          "tool": "Agents",
+          "name": "wait",
+          "input": {
+            "action": "wait",
+            "agents": [
+              "thread-a"
+            ],
+            "names": [
+              "explore"
+            ],
+            "tool": "wait"
+          },
+          "result": {
+            "outcome": "Success",
+            "preview": ""
+          }
+        }
+      }
+    }
+  }
+}

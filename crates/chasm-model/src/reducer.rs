@@ -904,17 +904,23 @@ impl State {
                             ItemBody::Subagent {
                                 description,
                                 prompt,
+                                agent,
                                 result: None,
                                 ..
                             },
                             ItemBody::Subagent {
                                 description: new_description,
                                 prompt: new_prompt,
+                                agent: new_agent,
                                 ..
                             },
-                        ) if *description != new_description || *prompt != new_prompt => {
+                        ) if *description != new_description
+                            || *prompt != new_prompt
+                            || *agent != new_agent =>
+                        {
                             *description = new_description;
                             *prompt = new_prompt;
+                            *agent = new_agent;
                         }
                         _ => return,
                     }
@@ -1243,6 +1249,7 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
             prompt: String::new(),
             result: None,
             ended_ms: None,
+            agent: Default::default(),
         },
         ItemKind::TodoList {} => ItemBody::TodoList { todos: Vec::new() },
         ItemKind::Plan {} => ItemBody::Plan {

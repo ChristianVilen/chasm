@@ -23,6 +23,7 @@ pub fn body(name: &str, input: &Value) -> ItemBody {
             prompt: text("prompt").unwrap_or_default(),
             result: None,
             ended_ms: None,
+            agent: Default::default(),
         },
         "TodoWrite" if let Some(todos) = todos(&input["todos"]) => ItemBody::TodoList { todos },
         "ExitPlanMode" if let Some(markdown) = text("plan") => ItemBody::Plan { markdown },

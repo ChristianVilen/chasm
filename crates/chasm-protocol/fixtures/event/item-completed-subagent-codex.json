@@ -1,0 +1,33 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "tool:1:thread-a",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 1
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "Subagent": {
+          "task": "thread-a",
+          "description": "docs",
+          "prompt": "Check the parser chapter.",
+          "result": {
+            "outcome": "Interrupted",
+            "preview": ""
+          },
+          "ended_ms": 1764850060000,
+          "agent": {
+            "model": "gpt-6.2-sol",
+            "effort": "low",
+            "closed": true
+          }
+        }
+      }
+    }
+  }
+}
