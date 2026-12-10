@@ -203,6 +203,16 @@ impl PickRow {
         }
     }
 
+    /// A choice that isn't available, with the reason on its right.
+    fn off(icon: Icon, label: impl Into<String>, why: impl Into<String>) -> Self {
+        Self {
+            pick: None,
+            icon: Some(icon),
+            detail: Some(why.into()),
+            ..Self::new(Pick::NewWorktree, icon, label)
+        }
+    }
+
     fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
@@ -642,7 +652,7 @@ impl ChatView {
                             .detail("named from your prompt"),
                     );
                     rows.push(match &new.pulls.answer {
-                        Some(Err(why)) => PickRow::note(format!("From pull request: {why}")),
+                        Some(Err(why)) => PickRow::off(Icon::Pr, "From pull request…", why),
                         _ => PickRow::new(Pick::FromPull, Icon::Pr, "From pull request…")
                             .detail("a branch of a PR, forks too"),
                     });
@@ -788,7 +798,15 @@ impl ChatView {
                 let Some(pick) = row.pick.clone() else {
                     return d
                         .text_color(style::faint())
+                        .children(row.icon.map(|i| icon(i, style::icon::I12).flex_none()))
                         .child(SharedString::from(row.label))
+                        .child(div().flex_1())
+                        .children(row.detail.map(|t| {
+                            div()
+                                .flex_none()
+                                .ty(style::ty::CAPTION)
+                                .child(SharedString::from(t))
+                        }))
                         .into_any_element();
                 };
                 let selected = at == picker.selected;
