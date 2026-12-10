@@ -5360,13 +5360,19 @@ fn a_side_chats_link_to_its_parent_is_published_from_its_row() {
     let side = new_session(&live, &mut app);
     drop(app);
     live.kill9();
-    live.env
-        .db()
-        .execute(
-            "UPDATE sessions SET side_chat_of = ?1 WHERE session_id = ?2",
-            [parent.to_string(), side.to_string()],
-        )
-        .unwrap();
+    let db = live.env.db();
+    db.execute(
+        "UPDATE sessions SET side_chat_of = ?1 WHERE session_id = ?2",
+        [parent.to_string(), side.to_string()],
+    )
+    .unwrap();
+    // A draft keeps it from being discarded as unused on start.
+    db.execute(
+        "INSERT INTO drafts (session_id, rev, text) VALUES (?1, 1, 'and?')",
+        [side.to_string()],
+    )
+    .unwrap();
+    drop(db);
     live.start();
     let mut app = App::new(&live);
     let ix = app.subscribe(Topic::Index {});
@@ -5375,6 +5381,233 @@ fn a_side_chats_link_to_its_parent_is_published_from_its_row() {
     });
     assert_eq!(app.summary(ix, side).unwrap().side_chat_of, Some(parent));
     assert_eq!(app.summary(ix, parent).unwrap().side_chat_of, None);
+}
+
+/// Makes `side` a side chat of `parent`, as starting one would, with a
+/// draft, so that it isn't discarded as unused when chasmd starts.
+fn seed_side_chat(live: &Live, side: SessionId, parent: SessionId) {
+    let db = live.env.db();
+    db.execute(
+        "UPDATE sessions SET side_chat_of = ?1 WHERE session_id = ?2",
+        [parent.to_string(), side.to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO drafts (session_id, rev, text) VALUES (?1, 1, 'and?')",
+        [side.to_string()],
+    )
+    .unwrap();
+}
+
+/// A side chat's row shows its turns but never attention, and raises no
+/// edge, while its parent's does.
+#[test]
+fn a_side_chat_raises_no_attention() {
+    const OTHER: &str = "7a1e9c40-2b6d-4f8a-b5c3-0d9e8f7a6b51";
+    let notes = tempfile::tempdir().unwrap();
+    let aside = rewind_turns(OTHER, &["aside"], 1, &notes.path().join("a.txt"), "");
+    let main = rewind_turns(SID, &["main"], 1, &notes.path().join("m.txt"), "");
+    let mut live = Live::new(&[&aside, &main]);
+    let mut app = App::new(&live);
+    let parent = new_session(&live, &mut app);
+    let side = new_session(&live, &mut app);
+    drop(app);
+    live.kill9();
+    seed_side_chat(&live, side, parent);
+    live.start();
+    let mut app = App::new(&live);
+    let ix = app.subscribe(Topic::Index {});
+    app.wait("both sessions", |app| {
+        app.summary(ix, parent).is_some() && app.summary(ix, side).is_some()
+    });
+
+    assert_eq!(app.act(send(side, "aside", SendMode::Queue)), done(None));
+    app.wait("the side chat's turn to complete", |app| {
+        app.summary(ix, side)
+            .is_some_and(|s| s.completed && s.unseen)
+    });
+    assert_eq!(app.act(send(parent, "main", SendMode::Queue)), done(None));
+    app.wait("the parent's turn to raise attention", |app| {
+        app.raised.contains(&parent)
+    });
+    let row = app.summary(ix, side).unwrap();
+    assert_eq!(row.effective_attention, None);
+    assert_eq!(row.status, chasm_protocol::SessionStatus::Idle {});
+    assert!(
+        app.summary(ix, parent)
+            .unwrap()
+            .effective_attention
+            .is_some()
+    );
+    assert_eq!(app.raised, [parent]);
+}
+
+/// A side chat shares its parent's worktree: it takes no checkpoints and
+/// can't rewind, and while it runs a turn the parent's files can't be
+/// rewound under it.
+#[test]
+fn a_side_chat_takes_no_checkpoints_and_holds_off_its_parents_rewind() {
+    const OTHER: &str = "7a1e9c40-2b6d-4f8a-b5c3-0d9e8f7a6b51";
+    let mut r = Rewinding::new(
+        |file| {
+            let dir = file.parent().unwrap();
+            let busy = rewind_turns(OTHER, &["busy"], 10, &dir.join("other.txt"), "");
+            let busy = busy.replacen(
+                "### write",
+                &format!("### await {}\n### write", dir.join("go").display()),
+                1,
+            );
+            let mut scripts = three_turns(file);
+            scripts.push(busy);
+            scripts
+        },
+        &[],
+    );
+    let side = Rewinding::claude(&r.live, &mut r.app, &r.cwd);
+    seed_side_chat(&r.live, side, r.session);
+    assert_eq!(r.app.act(send(side, "busy", SendMode::Queue)), done(None));
+    let side_id = side.to_string();
+    wait_until("the side chat's turn to run", || {
+        matches!(r.live.live_state(&side_id).turn, TurnState::Running { .. })
+    });
+    let refused = r.rewind(chasm_client::new_action_id(), "second");
+    assert!(
+        matches!(&refused, ActResult::Rejected { reason: Rejection::CannotRewind { reason } }
+            if reason.contains("is running a turn there")),
+        "{refused:?}"
+    );
+    assert!(r.rewound().is_empty());
+
+    fs::write(r.cwd.join("go"), "").unwrap();
+    wait_until("the side chat's turn to end", || {
+        let state = r.live.live_state(&side_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some()
+    });
+    let checkpoints = |session: &str| -> i64 {
+        r.live
+            .env
+            .db()
+            .query_row(
+                "SELECT count(*) FROM turn_checkpoints WHERE session_id = ?1",
+                [session],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(checkpoints(&side_id), 0);
+    assert_eq!(checkpoints(&r.id), 3);
+    let refs = std::process::Command::new("git")
+        .current_dir(&r.cwd)
+        .args([
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/chasm/checkpoints/",
+        ])
+        .output()
+        .unwrap();
+    let refs = String::from_utf8(refs.stdout).unwrap();
+    assert_eq!(refs.lines().count(), 3, "{refs}");
+    assert!(!refs.contains(&side_id), "{refs}");
+    let to = r
+        .live
+        .timeline(&side_id)
+        .into_iter()
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { .. }))
+        .map(|(_, i)| i.id)
+        .unwrap();
+    for files in [false, true] {
+        let action = Action::Rewind {
+            session: side,
+            to: to.clone(),
+            files,
+        };
+        assert_eq!(r.app.act(action), rejected(Rejection::Unsupported {}));
+    }
+    // With the side chat idle, the parent's rewind goes ahead.
+    assert_eq!(r.rewind(chasm_client::new_action_id(), "second"), done(None));
+    wait_until("the rewind to show", || !r.rewound().is_empty());
+}
+
+/// History leaves out the agent sessions side chats ran of their own,
+/// with the hidden sessions listed too, but not the parent's they
+/// continue, before or after they ran.
+#[test]
+fn history_leaves_out_what_side_chats_ran() {
+    const OWN: &str = "7a1e9c40-2b6d-4f8a-b5c3-0d9e8f7a6b51";
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let parent = new_session(&live, &mut app);
+    let side = new_session(&live, &mut app);
+    let pending = new_session(&live, &mut app);
+    {
+        let db = live.env.db();
+        // Both continue the parent's agent session; `pending` hasn't run.
+        for s in [side, pending] {
+            db.execute(
+                "UPDATE sessions SET side_chat_of = ?1, resume_from = ?2 WHERE session_id = ?3",
+                [parent.to_string(), SID.to_owned(), s.to_string()],
+            )
+            .unwrap();
+        }
+        for (native, s) in [(SID, parent), (OWN, side)] {
+            db.execute(
+                "INSERT INTO provider_sessions (provider_session_id, session_id) \
+                 VALUES (?1, ?2)",
+                [native.to_owned(), s.to_string()],
+            )
+            .unwrap();
+        }
+    }
+    let dir = live.fake.path().join("projects/-p");
+    fs::create_dir_all(&dir).unwrap();
+    for (native, text) in [(SID, "zebra parent"), (OWN, "zebra side")] {
+        fs::write(
+            dir.join(format!("{native}.jsonl")),
+            format!(
+                r#"{{"type":"user","sessionId":"{native}","cwd":"/p","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"{text}"}}}}"#
+            ) + "\n",
+        )
+        .unwrap();
+    }
+    // Indexed, it is still found by lookup.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !matches!(
+        app.fetch(FetchReq::HistoryMessages {
+            harness: chasm_model::Harness::Claude,
+            native_id: OWN.into(),
+            before: None,
+            limit: 10,
+        }),
+        Ok(FetchBody::HistoryMessages { .. })
+    ) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the side chat's session indexed"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let found = |hits: &[HistoryHit]| -> Vec<(String, Option<SessionId>)> {
+        hits.iter()
+            .map(|h| (h.native_id.clone(), h.session))
+            .collect()
+    };
+    let parents = [(SID.to_owned(), Some(parent))];
+    assert_eq!(found(&search_history(&mut app, "zebra", 1)), parents);
+    for hidden in [false, true] {
+        let browsed = match app.fetch(FetchReq::BrowseHistory {
+            query: String::new(),
+            filter: chasm_protocol::HistoryFilter {
+                hidden,
+                ..Default::default()
+            },
+            after: None,
+            limit: 10,
+        }) {
+            Ok(FetchBody::BrowseHistory { hits, .. }) => hits,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(found(&browsed), parents, "hidden: {hidden}");
+    }
 }
 
 #[test]

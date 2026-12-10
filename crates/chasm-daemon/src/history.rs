@@ -18,8 +18,9 @@
 //!
 //! Before each sync the indexer reads on in the logs of
 //! `history.hidden_sources`, hiding the sessions other tools started
-//! ([`chasm_history::index::hidden`]), and keeps the harness sessions chasm
-//! runs (`provider_sessions`) from ever being hidden.
+//! ([`chasm_history::index::hidden`]), keeps the harness sessions chasm
+//! runs (`provider_sessions`) from ever being hidden, and hides those its
+//! side chats run of their own, which their panes show instead.
 //!
 //! [`FetchReq::SearchHistory`]: chasm_protocol::FetchReq::SearchHistory
 //! [`FetchReq::BrowseHistory`]: chasm_protocol::FetchReq::BrowseHistory
@@ -200,6 +201,7 @@ impl History {
                         db,
                         chasm: None,
                         kept: HashSet::new(),
+                        side_chats: None,
                     };
                     let mut owners = || {
                         let owners = owners()?;
@@ -283,23 +285,34 @@ struct Hide {
     chasm: Option<Connection>,
     /// The sessions kept so far.
     kept: HashSet<(Harness, String)>,
+    /// The sessions hidden as side chats', once they are.
+    side_chats: Option<HashSet<(Harness, String)>>,
 }
 
 impl Hide {
-    /// Reads on in the hidden-session sources, and keeps the harness sessions
-    /// chasm took on since the last call.
+    /// Reads on in the hidden-session sources, keeps the harness sessions
+    /// chasm took on since the last call, and hides those its side chats
+    /// run.
     fn sync(&mut self, index: &mut Index) {
         if self.chasm.is_none() {
             self.chasm = open_chasm(&self.db);
         }
         if let Some(chasm) = &self.chasm {
-            match chasm_runs(chasm) {
-                Ok(runs) => {
+            match chasm_runs(chasm).and_then(|runs| Ok((runs, side_chat_runs(chasm)?))) {
+                Ok((runs, side_chats)) => {
                     let new: Vec<_> = runs.difference(&self.kept).cloned().collect();
                     match index.keep(&new) {
                         Ok(_) => self.kept.extend(new),
                         Err(e) => {
                             eprintln!("chasmd: cannot keep chasm's sessions in the history: {e}")
+                        }
+                    }
+                    if self.side_chats.as_ref() != Some(&side_chats) {
+                        match index.set_side_chats(&side_chats) {
+                            Ok(()) => self.side_chats = Some(side_chats),
+                            Err(e) => {
+                                eprintln!("chasmd: cannot hide side chats from the history: {e}")
+                            }
                         }
                     }
                 }
@@ -327,6 +340,25 @@ fn chasm_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>
     let rows = stmt.query_map([Harness::Claude.as_str()], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
     })?;
+    let mut out = HashSet::new();
+    for row in rows {
+        let (harness, id) = row?;
+        if let Some(harness) = Harness::parse(&harness) {
+            out.insert((harness, id));
+        }
+    }
+    Ok(out)
+}
+
+/// Every harness session a side chat has run: its own, as a fork's are,
+/// never the parent's it continues (`resume_from`).
+fn side_chat_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>> {
+    let mut stmt = chasm.prepare_cached(
+        "SELECT s.harness, p.provider_session_id \
+         FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id \
+         WHERE s.side_chat_of IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     let mut out = HashSet::new();
     for row in rows {
         let (harness, id) = row?;
@@ -946,6 +978,7 @@ mod tests {
                     db,
                     chasm: None,
                     kept: HashSet::new(),
+                    side_chats: None,
                 };
                 let dirs = crate::history_watch::Dirs::new(move |e| {
                     let _ = tx.send(Msg::Changed(e));

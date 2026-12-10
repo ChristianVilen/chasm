@@ -10,10 +10,14 @@
 //! its start; what a source named before stays hidden, after its line or
 //! file is gone; a source no longer configured hides nothing.
 //!
-//! Sessions chasm runs are `kept` ([`Index::keep`]) and never hidden. Lists
-//! and search leave out the rest of `hidden` with [`VISIBLE`]; a lookup of
-//! one session still finds it.
+//! Sessions chasm runs are `kept` ([`Index::keep`]) and never hidden, but
+//! for those a chasm side chat runs ([`Index::set_side_chats`]), which a
+//! side chat's pane shows and History never does. Lists and search leave
+//! out the rest of `hidden` with [`VISIBLE`], and the side chats' even
+//! when they list the hidden ones ([`NOT_SIDE_CHAT`]); a lookup of one
+//! session still finds it.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use chasm_config::HiddenSource;
@@ -23,10 +27,27 @@ use super::{Index, Result};
 use crate::Harness;
 use crate::cursor::{self, Cursor, Lines, Plan, Stat};
 
-/// A condition on session `s`: it is listed, not hidden or kept.
-pub(crate) const VISIBLE: &str = "(NOT EXISTS (SELECT 1 FROM hidden h \
+macro_rules! not_side_chat {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM side_chats c \
+         WHERE c.harness = s.harness AND c.native_id = s.native_id)"
+    };
+}
+
+/// A condition on session `s`: no side chat's, so listed even with the
+/// hidden sessions.
+pub(crate) const NOT_SIDE_CHAT: &str = not_side_chat!();
+
+/// A condition on session `s`: it is listed, not hidden or kept, and no
+/// side chat's.
+pub(crate) const VISIBLE: &str = concat!(
+    "((NOT EXISTS (SELECT 1 FROM hidden h \
      WHERE h.harness = s.harness AND h.native_id = s.native_id) \
-     OR EXISTS (SELECT 1 FROM kept k WHERE k.harness = s.harness AND k.native_id = s.native_id))";
+     OR EXISTS (SELECT 1 FROM kept k WHERE k.harness = s.harness AND k.native_id = s.native_id)) \
+     AND ",
+    not_side_chat!(),
+    ")"
+);
 
 /// What one [`Index::sync_hidden`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,6 +133,21 @@ impl Index {
         }
         tx.commit()?;
         Ok(added)
+    }
+
+    /// Hides `sessions`, those chasm side chats run, in place of those it
+    /// hid as side chats' before.
+    pub fn set_side_chats(&mut self, sessions: &HashSet<(Harness, String)>) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM side_chats", [])?;
+        {
+            let mut insert =
+                tx.prepare("INSERT INTO side_chats (harness, native_id) VALUES (?1, ?2)")?;
+            for (harness, id) in sessions {
+                insert.execute(params![harness.as_str(), id])?;
+            }
+        }
+        tx.commit()
     }
 }
 

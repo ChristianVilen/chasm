@@ -17,6 +17,8 @@ pub struct App {
     /// The terminal notifications chasmd told, in order: terminal, title
     /// and body.
     pub notices: Vec<(chasm_model::TerminalId, String, String)>,
+    /// The sessions whose attention causes chasmd raised, in order.
+    pub raised: Vec<SessionId>,
 }
 
 impl App {
@@ -42,6 +44,7 @@ impl App {
             events,
             store: Store::new(),
             notices: Vec::new(),
+            raised: Vec::new(),
         }
     }
 
@@ -166,6 +169,9 @@ impl App {
         } = &event
         {
             self.notices.push((*terminal, title.clone(), body.clone()));
+        }
+        if let Event::Attention { session, .. } = &event {
+            self.raised.push(*session);
         }
         let _ = self.store.apply(event);
     }

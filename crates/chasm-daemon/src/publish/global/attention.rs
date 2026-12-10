@@ -180,25 +180,21 @@ impl Attention {
     /// `now`, against those last published: a cleared edge for each that
     /// went, and a raised edge for each that is new and arose after the
     /// startup scan. Before that scan finished, and while the session is
-    /// caught up, causes come and go silently. A `set_aside` session shows
-    /// none: they clear when it is set aside, and are known, so none is
-    /// raised when it wakes or is restored.
+    /// caught up, causes come and go silently. A `quiet` session, set
+    /// aside or a side chat, shows none: they clear when it is set aside,
+    /// and are known, so none is raised when it wakes or is restored.
     pub fn track(
         &mut self,
         id: SessionId,
         facts: &SessionFacts,
-        set_aside: bool,
+        quiet: bool,
         now: i64,
         recovered: impl FnOnce() -> Option<i64>,
     ) {
         let live = self.live(id, recovered);
         let tracked = self.sessions.entry(id).or_default();
         let in_force: Vec<&EffectiveAttention> = facts.in_force_at(now).collect();
-        let next = if set_aside {
-            Vec::new()
-        } else {
-            in_force.clone()
-        };
+        let next = if quiet { Vec::new() } else { in_force.clone() };
         if let Some(since) = live {
             for cause_id in &tracked.active {
                 if !next.iter().any(|a| &a.cause_id == cause_id) {

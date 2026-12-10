@@ -266,16 +266,20 @@ pub(crate) fn target(
         reason: reason.to_owned(),
     };
     let internal = |message: String| Rejection::Internal { message };
-    let known: bool = shared
+    let side_chat: Option<bool> = shared
         .db()
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)",
+            "SELECT side_chat_of IS NOT NULL FROM sessions WHERE session_id = ?1",
             [&id],
             |r| r.get(0),
         )
+        .optional()
         .map_err(|e| internal(e.to_string()))?;
-    if !known {
-        return Err(Rejection::NotFound {});
+    match side_chat {
+        None => return Err(Rejection::NotFound {}),
+        // It takes no checkpoints, and shares its parent's worktree.
+        Some(true) => return Err(Rejection::Unsupported {}),
+        Some(false) => {}
     }
     let (driver, _) =
         crate::harness::session_launcher(&shared.db(), &shared.settings.config(), &id)
@@ -1505,6 +1509,7 @@ pub(crate) fn preview(
                 prompts: 0,
                 refused: Some(match other {
                     Rejection::CannotRewind { reason } => reason,
+                    Rejection::Unsupported {} => "a side chat can't be rewound".to_owned(),
                     other => format!("{other:?}"),
                 }),
                 files: RewindFiles::Unavailable {

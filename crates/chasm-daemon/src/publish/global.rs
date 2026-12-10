@@ -20,7 +20,8 @@
 //!
 //! A snoozed or settled session's row shows no attention and raises no
 //! edges: what it showed clears when it is set aside, and what comes into
-//! force meanwhile is known, so waking or restoring raises nothing old. The actor ends a
+//! force meanwhile is known, so waking or restoring raises nothing old.
+//! A side chat's row never shows attention, nor raises edges. The actor ends a
 //! snooze ([`crate::disposition`]) at its deadline, also one that passed
 //! while chasmd was down, and when a session actor reports an urgent cause
 //! that wasn't open when it began, which is then raised. Facts from a
@@ -1635,13 +1636,9 @@ impl Actor {
             recovered(&self.setup.shared),
         );
         let entry = self.sessions.get_mut(&id).expect("tracked");
-        self.attention.track(
-            id,
-            &entry.facts,
-            entry.disposition.set_aside(),
-            now,
-            recovered(&self.setup.shared),
-        );
+        let quiet = entry.disposition.set_aside() || entry.side_chat_of.is_some();
+        self.attention
+            .track(id, &entry.facts, quiet, now, recovered(&self.setup.shared));
         self.attention
             .schedule(id, &entry.facts, entry.disposition.snooze.as_ref(), now);
         // Until it runs and its agent reports its own; read each time
@@ -1660,7 +1657,6 @@ impl Actor {
             }),
         };
         let entry = self.sessions.get_mut(&id).expect("tracked");
-        let set_aside = entry.disposition.set_aside();
         let summary = SessionSummary {
             id,
             harness: entry.harness,
@@ -1679,11 +1675,7 @@ impl Actor {
             title: entry.facts.display_title(),
             status: entry.facts.status.clone(),
             clock: entry.facts.clock,
-            effective_attention: entry
-                .facts
-                .effective_at(now)
-                .filter(|_| !set_aside)
-                .cloned(),
+            effective_attention: entry.facts.effective_at(now).filter(|_| !quiet).cloned(),
             unseen: entry.facts.unseen,
             completed: entry.facts.completed,
             disposition: entry.disposition.disposition(),

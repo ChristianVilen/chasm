@@ -104,12 +104,14 @@ pub(crate) fn turn_starts(
 
 /// Marks prompt `action` of `session` as having started a turn, as it goes
 /// to the agent, recording that it has no checkpoint if no row was
-/// written for it.
+/// written for it. A side chat takes no checkpoints, and has no rows.
 pub(crate) fn started(db: &Connection, session: &str, action: &str) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO turn_checkpoints \
          (session_id, action_id, status, detail, top, created_at, started) \
-         VALUES (?1, ?2, 'failed', 'no checkpoint was recorded', NULL, ?3, 1) \
+         SELECT ?1, ?2, 'failed', 'no checkpoint was recorded', NULL, ?3, 1 \
+         WHERE NOT EXISTS (SELECT 1 FROM sessions \
+           WHERE session_id = ?1 AND side_chat_of IS NOT NULL) \
          ON CONFLICT (session_id, action_id) DO UPDATE SET started = 1",
         params![session, action, now_ms()],
     )?;

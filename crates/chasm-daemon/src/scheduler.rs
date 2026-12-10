@@ -1283,12 +1283,14 @@ fn prepare(
         };
         (prompt, crate::harness::session_driver(&db, session)?)
     };
-    // The files as the turn finds them, for a rewind to before it.
+    // The files as the turn finds them, for a rewind to before it. A side
+    // chat shares its parent's worktree, so its baseline would hold the
+    // parent's edits; it can't rewind, and takes none.
     if !turn.steer_only {
         let cwd: Option<String> = shared
             .db()
             .query_row(
-                "SELECT cwd FROM sessions WHERE session_id = ?1",
+                "SELECT cwd FROM sessions WHERE session_id = ?1 AND side_chat_of IS NULL",
                 [session],
                 |r| r.get(0),
             )

@@ -7,6 +7,9 @@
 //! history), a fork, a handover or a new worktree, is a session the user
 //! asked for, and is kept as any other.
 //!
+//! A side chat is discardable too: closing one never sent anything
+//! deletes it.
+//!
 //! A discardable session is [untouched](untouched) while it has no run
 //! and no prompt, stands for no other conversation (a resume, fork,
 //! handover or worktree setup), has no name the user gave it, and its
@@ -41,18 +44,21 @@ pub(crate) fn mark(tx: &Connection, session: SessionId) -> rusqlite::Result<()> 
     .map(drop)
 }
 
-/// Whether `session` is discardable and untouched.
+/// Whether `session` is discardable and untouched. A side chat is
+/// discardable, and its fork seed and the parent's conversation it
+/// resumes from are where it starts, not a conversation of its own.
 pub(crate) fn untouched(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     let blank: Option<bool> = tx
         .query_row(
-            "SELECT s.discardable = 1 AND s.current_run IS NULL AND s.resume_from IS NULL \
-             AND s.renamed IS NULL \
+            "SELECT s.current_run IS NULL AND s.renamed IS NULL \
+             AND iif(s.side_chat_of IS NULL, \
+               s.discardable = 1 AND s.resume_from IS NULL \
+               AND NOT EXISTS (SELECT 1 FROM session_forks WHERE session_id = ?1), 1) \
              AND NOT EXISTS (SELECT 1 FROM runs WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM prompts WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM draft_stash WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM outbox WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM provider_sessions WHERE session_id = ?1) \
-             AND NOT EXISTS (SELECT 1 FROM session_forks WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM session_handovers WHERE session_id = ?1) \
              AND NOT EXISTS (SELECT 1 FROM worktree_ops WHERE session_id = ?1) \
              FROM sessions s WHERE s.session_id = ?1",
@@ -75,6 +81,7 @@ const ROWS: &[&str] = &[
     "seen_marks",
     "stop_intents",
     "prompt_history",
+    "session_forks",
 ];
 
 /// Deletes `session` if it is discardable and untouched; whether it did.
@@ -106,7 +113,9 @@ fn discard_picked(
     mut pick: impl FnMut(SessionId) -> rusqlite::Result<bool>,
 ) -> rusqlite::Result<Vec<SessionId>> {
     let ids = tx
-        .prepare("SELECT session_id FROM sessions WHERE discardable = 1")?
+        .prepare(
+            "SELECT session_id FROM sessions WHERE discardable = 1 OR side_chat_of IS NOT NULL",
+        )?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut gone = Vec::new();
@@ -168,4 +177,103 @@ pub(crate) fn sweep_on_start(shared: &Shared) -> rusqlite::Result<usize> {
         shared.publish(GlobalMsg::Workspace);
     }
     Ok(gone.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PARENT: &str = "01HZX0000000000000000000P1";
+    const SIDE: &str = "01HZX0000000000000000000S2";
+
+    /// A parent and its side chat, seeded with the parent's conversation
+    /// to continue from, as starting one leaves it.
+    fn seeded() -> (tempfile::TempDir, Connection) {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        for (session, side_chat_of) in [(PARENT, None), (SIDE, Some(PARENT))] {
+            db.execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, \
+                 side_chat_of) VALUES (?1, 'p', '/w', NULL, 0, ?2)",
+                rusqlite::params![session, side_chat_of],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "UPDATE sessions SET resume_from = 'native' WHERE session_id = ?1",
+            [SIDE],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_forks (session_id, source_session, resume_at, items) \
+             VALUES (?1, ?2, 'reply', '[]')",
+            [SIDE, PARENT],
+        )
+        .unwrap();
+        (tmp, db)
+    }
+
+    fn sessions(db: &Connection) -> Vec<String> {
+        db.prepare("SELECT session_id FROM sessions ORDER BY session_id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    /// A side chat never sent anything is untouched, though it continues
+    /// its parent's conversation, and discarding it takes its fork seed.
+    #[test]
+    fn a_side_chat_never_sent_anything_is_discarded_with_its_fork_seed() {
+        let (_tmp, mut db) = seeded();
+        db.execute(
+            "INSERT INTO drafts (session_id, rev, text) VALUES (?1, 1, '  ')",
+            [SIDE],
+        )
+        .unwrap();
+        assert!(untouched(&db, SIDE).unwrap());
+        // Not discardable itself, the parent stays.
+        assert!(!untouched(&db, PARENT).unwrap());
+        let tx = db.transaction().unwrap();
+        assert_eq!(discard_all(&tx).unwrap(), [SIDE.parse().unwrap()]);
+        tx.commit().unwrap();
+        assert_eq!(sessions(&db), [PARENT]);
+        let seeds: i64 = db
+            .query_row("SELECT count(*) FROM session_forks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(seeds, 0);
+    }
+
+    /// A draft, a prompt or a run makes a side chat used.
+    #[test]
+    fn a_side_chat_with_a_draft_prompt_or_run_is_kept() {
+        let used = [
+            "INSERT INTO drafts (session_id, rev, text) VALUES (?1, 1, 'and?')",
+            "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at) \
+             VALUES ('a', ?1, 'why?', 'queue', 'queued', 0)",
+            "UPDATE sessions SET current_run = '1' WHERE session_id = ?1",
+        ];
+        for sql in used {
+            let (_tmp, mut db) = seeded();
+            db.execute(sql, [SIDE]).unwrap();
+            assert!(!untouched(&db, SIDE).unwrap(), "{sql}");
+            let tx = db.transaction().unwrap();
+            assert_eq!(discard_all(&tx).unwrap(), [], "{sql}");
+            tx.commit().unwrap();
+            assert_eq!(sessions(&db), [PARENT, SIDE], "{sql}");
+        }
+    }
+
+    /// Any other session continuing a conversation is never untouched.
+    #[test]
+    fn a_discardable_fork_is_kept() {
+        let (_tmp, db) = seeded();
+        db.execute(
+            "UPDATE sessions SET side_chat_of = NULL, discardable = 1 WHERE session_id = ?1",
+            [SIDE],
+        )
+        .unwrap();
+        assert!(!untouched(&db, SIDE).unwrap());
+    }
 }

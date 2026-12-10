@@ -26,7 +26,8 @@ pub struct Filter {
     pub until_ms: Option<i64>,
     /// Where they ran; `None` lists sessions wherever they ran.
     pub scope: Option<Scope>,
-    /// Sessions other tools started are listed too ([`super::hidden`]).
+    /// Sessions other tools started are listed too ([`super::hidden`]);
+    /// side chats' never are.
     pub hidden: bool,
     /// Only this profile's sessions; `None` lists every session, those of
     /// no known profile among them.
@@ -140,9 +141,10 @@ impl Searcher {
         let after_id = after.map(|a| a.id);
         let limit_param = limit as i64 + 1;
         let mut conds = vec!["1"];
-        if !filter.hidden {
-            conds.push(super::VISIBLE);
-        }
+        conds.push(match filter.hidden {
+            true => super::NOT_SIDE_CHAT,
+            false => super::VISIBLE,
+        });
         let mut params: Vec<(&str, &dyn rusqlite::ToSql)> = Vec::new();
         if let Some(expr) = &expr {
             params.push((":expr", expr));

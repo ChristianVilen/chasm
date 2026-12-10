@@ -1016,6 +1016,30 @@ fn sessions_a_tool_logged_are_hidden_from_lists_and_search_but_kept_ones_are_not
     assert_eq!(listed(&f, "yak").0, ["late", "c3", "c2", "c1", "mine"]);
 }
 
+/// Sessions chasm side chats ran are left out of lists and search, kept or
+/// not and with the hidden ones listed, until they are no longer named.
+#[test]
+fn side_chats_sessions_are_never_listed() {
+    let mut f = Fixture::new();
+    for (i, sid) in ["main", "side"].into_iter().enumerate() {
+        claude_session(&f, sid, "/code/a", i as u32, "yak shaving", "done");
+    }
+    f.sync();
+    let both = [
+        (Harness::Claude, "main".to_owned()),
+        (Harness::Claude, "side".to_owned()),
+    ];
+    f.index.keep(&both).unwrap();
+    let side: HashSet<_> = [both[1].clone()].into();
+    f.index.set_side_chats(&side).unwrap();
+    let main = vec!["main".to_owned()];
+    assert_eq!(listed(&f, "yak"), (main.clone(), main.clone(), main));
+    let searcher = Searcher::open(&f.tmp.path().join(INDEX_FILE)).unwrap();
+    assert!(searcher.session(Harness::Claude, "side").unwrap().is_some());
+    f.index.set_side_chats(&HashSet::new()).unwrap();
+    assert_eq!(listed(&f, "yak").0, ["side", "main"]);
+}
+
 #[test]
 fn a_rotated_log_is_read_again_and_keeps_what_it_hid() {
     let mut f = Fixture::new();

@@ -14,9 +14,10 @@
 //! - `items_fts`, `sessions_fts`: external-content FTS5 tables over the
 //!   `items.text` of prompts and replies, and over `sessions.title` and the last two components
 //!   of its directory.
-//! - `hidden`, `hidden_logs`, `kept`: sessions other tools started, as
-//!   their logs name them, and the sessions chasm runs, which are never
-//!   hidden ([`hidden`]).
+//! - `hidden`, `hidden_logs`, `kept`, `side_chats`: sessions other tools
+//!   started, as their logs name them, the sessions chasm runs, which are
+//!   never hidden, and those its side chats run, which always are
+//!   ([`hidden`]).
 //! - `sessions_text`: a contentless FTS5 table with one document per
 //!   session, its title, place and messages, which a browse matches: a
 //!   word in most messages matches each session once rather than once per
@@ -44,7 +45,7 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 13;
+const VERSION: i64 = 14;
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.
@@ -134,6 +135,12 @@ CREATE TABLE hidden_logs (
 );
 -- Sessions chasm runs: never hidden.
 CREATE TABLE kept (
+  harness   TEXT NOT NULL,
+  native_id TEXT NOT NULL,
+  PRIMARY KEY (harness, native_id)
+) WITHOUT ROWID;
+-- Sessions chasm side chats run: always hidden.
+CREATE TABLE side_chats (
   harness   TEXT NOT NULL,
   native_id TEXT NOT NULL,
   PRIMARY KEY (harness, native_id)
@@ -1246,7 +1253,7 @@ pub mod hidden;
 
 pub use browse::{Filter, Message, Messages, Page, Position, Scope};
 pub use hidden::HiddenStats;
-use hidden::VISIBLE;
+use hidden::{NOT_SIDE_CHAT, VISIBLE};
 
 #[cfg(test)]
 mod tests;
