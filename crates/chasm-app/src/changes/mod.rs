@@ -300,6 +300,8 @@ pub struct ChangesView {
     ch: Pixels,
     /// Device pixels to a point, at the last frame.
     scale: f32,
+    /// The colours of highlighted code; they don't follow the zoom.
+    syntax: Option<chasm_markup_view::SyntaxColors>,
     /// The panel covers the tabs.
     maximised: bool,
     /// Changes to whitespace aren't shown, nor counted.
@@ -417,6 +419,7 @@ impl ChangesView {
             wrap_on: false,
             ch: px(7.),
             scale: 2.,
+            syntax: style::chat_markup(true, 1.).syntax,
             maximised: false,
             ignore_whitespace: false,
             hide_tests: false,

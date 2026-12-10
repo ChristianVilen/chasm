@@ -418,7 +418,6 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity_id();
-        let syntax = style::chat_markup(true, chasm_ui::theme::zoom(cx)).syntax;
         // Unique across files and the two columns of side by side.
         let column_bit = match column {
             None => 0,
@@ -459,7 +458,7 @@ impl ChangesView {
             return div().into_any_element();
         };
         let code = prepared
-            .segments(row..row + 1, syntax.as_ref(), view, cx)
+            .segments(row..row + 1, self.syntax.as_ref(), view, cx)
             .pop()
             .map(|code| code.to_vec())
             .unwrap_or_default();
