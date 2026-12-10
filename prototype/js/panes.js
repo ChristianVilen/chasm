@@ -395,7 +395,7 @@ function subKey(e, L) {
     if (k === 'c' || k === 'a') newAgent();
     else if ((k === 'v' || k === 's') && L) newAgent(k === 'v' ? 'row' : 'col');
     else if (k === 'i') openLauncher();
-    else if (k === 'n') openLauncher(null, true);
+    else if (k === 'n') newWorktreeDraft();
     return true;
   }
   if (d && L && sub === 'r') { paneGrow(...d); return true; }

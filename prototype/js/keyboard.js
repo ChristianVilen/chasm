@@ -52,7 +52,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && S.sub && !typing) return closeSub();
   if (mod && e.key === 't') { e.preventDefault(); return newAgent(); } // a blank session in this worktree; new-agent-in asks where
   if (mod && e.key === 'k') { e.preventDefault(); $('q').focus(); $('q').select(); return; }
-  if (mod && e.key === 'n') { e.preventDefault(); return openLauncher(null, true); } // the launcher, already in new-worktree mode
+  if (mod && e.key === 'n') { e.preventDefault(); return newWorktreeDraft(); } // flips a blank session's location to a new worktree; no dialog
   if (mod && e.key === 'j') { e.preventDefault(); return openPicker(); }
   if ((e.altKey || (e.metaKey && !e.ctrlKey && !e.shiftKey)) && /^Digit[1-9]$/.test(e.code) && S.winIds[e.code[5] - 1]) { e.preventDefault(); return selectRow(S.winIds[e.code[5] - 1]); }
   // ⌥↑ / ⌥↓ step through the current project's sidebar lines and wrap, from anywhere, including the composer

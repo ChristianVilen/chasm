@@ -219,6 +219,7 @@ function send(steer) {
   const s = current(), v = $('input').value.trim();
   if (!s || (!v && !S.paste) || wtOf(s).deleted) return;
   if (!harnOk(s.harness, profOf(s))) return toast(`${hname(s.harness)} is unavailable`, harnTip(s.harness, profOf(s)));
+  if (locUnsent(s) && locNew(s)) return locStart(s, v);
   projOf(wtOf(s)).temp = false;
   const um = { user: v || 'The text is attached.' }, m = lastMsg(s);
   if (S.paste) um.paste = { lines: S.paste.lines, kb: S.paste.kb };

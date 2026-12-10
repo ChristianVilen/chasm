@@ -1,0 +1,83 @@
+/* where a blank session runs: agent tabs and the location in the composer's head, the new worktree's branch beneath */
+.chint { max-width: 752px; margin: 0 auto 8px; text-align: center; color: var(--muted); font-size: 12px; line-height: 20px; }
+.chint kbd { margin: 0 2px; }
+.chint b { color: var(--text2); font-weight: 500; }
+.chint kbd, .lerr kbd, .lpop kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--edge); background: var(--panel2); color: var(--muted); font: 500 10.5px/1 var(--ui); }
+.chead { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 8px 0 6px; border-bottom: 1px solid var(--border); }
+.chead .sp, .lst .sp, .lpr .sp { flex: 1; }
+.htabs { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.htabs button { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.htabs button:hover { color: var(--text); background: var(--hover); }
+.htabs button.on { color: var(--strong); background: var(--sel); }
+.htabs button.off { opacity: .4; }
+.htabs .cyc { margin-left: 6px; display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--edge); color: var(--faint); font: 500 10.5px/1 var(--ui); }
+.lwrap { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lchip { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; min-width: 0; }
+button.lchip:hover, .lchip.on { background: var(--hover); color: var(--text); }
+.lchip .lt { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); }
+.lchip .lt i { font-style: normal; color: var(--faint); }
+.lchip .lt .mono { font-weight: 500; }
+.lchip .d, .lst .d, .lpr .d { color: var(--faint); font-size: 11.5px; font-weight: 400; }
+.lchip .mi { color: var(--faint); flex: none; }
+.acc { color: var(--accent); }
+.lchip.nw .mi:first-child { color: var(--accent); }
+/* C: the branch field lives in the chip */
+.lchip.smart { padding: 0 3px 0 8px; gap: 6px; background: var(--bg); border: 1px solid var(--edge); height: 26px; }
+.lchip.smart:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+.lchip.smart.bad { border-color: color-mix(in srgb, var(--wait) 60%, transparent); }
+.lchip.smart input { background: none; border: 0; outline: 0; color: var(--text); font-size: 12px; min-width: 0; padding: 0; }
+.lbase { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 5px; color: var(--muted); font-size: 12px; }
+.lbase:hover { background: var(--hover); color: var(--text); }
+.lbase .mono { color: var(--text2); font-size: 11.5px; }
+.lchip.smart .ib { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 5px; }
+.lchip.smart .ib:hover { background: var(--hover); }
+/* B: segments */
+.lseg { height: 26px; background: var(--bg); }
+.lseg button { display: flex; align-items: center; gap: 6px; padding: 0 9px; font-size: 12px; white-space: nowrap; }
+.lseg button:hover { color: var(--text); }
+.lseg button.on { background: color-mix(in srgb, var(--accent) 16%, var(--sel)); color: var(--strong); }
+.lseg button.off { opacity: .45; }
+.lseg button .mi { color: var(--faint); } .lseg .mono { font-size: 11.5px; }
+.lseg kbd { height: 15px; min-width: 15px; padding: 0 3px; border-radius: 3px; border: 1px solid var(--edge); font: 500 10px/1 var(--ui); color: var(--faint); display: inline-flex; align-items: center; justify-content: center; }
+/* the strip: branch and base, edited in place */
+.lstrip:empty { display: none; }
+.lst { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+.lst .lk { color: var(--faint); font-size: 11.5px; }
+.lst .lbw { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); color: var(--faint); min-width: 0; }
+.lst .lbw:hover { border-color: var(--edge); }
+.lst .lbw:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+.lst.bad .lbw { border-color: color-mix(in srgb, var(--wait) 60%, transparent); }
+.lst input { background: none; border: 0; outline: 0; color: var(--text); font-size: 12px; min-width: 0; padding: 0; }
+.lst input::placeholder { color: var(--faint); font-family: var(--ui); }
+.lst .n { color: var(--accent); font-weight: 500; } .lst .t { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lst .link, .lerr .link { color: var(--accent); font-size: 12px; } .lst .link:hover, .lerr .link:hover { text-decoration: underline; }
+.lerr { display: flex; align-items: center; gap: 8px; padding: 7px 14px 8px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text2); background: color-mix(in srgb, var(--wait) 7%, transparent); }
+.lerr .mi { color: var(--wait); flex: none; } .lerr code { font: 11.5px var(--mono); color: var(--text); }
+.lerr span { flex: 1; min-width: 0; }
+/* the menu, opening above the composer */
+.lpop { position: absolute; z-index: 30; right: 0; bottom: calc(100% + 9px); width: 440px; display: flex; flex-direction: column; background: var(--panel2); border: 1px solid var(--edge); border-radius: 10px; box-shadow: 0 12px 36px rgba(0,0,0,.45); overflow: hidden; }
+.lpop.base { width: 260px; }
+.lpt { display: flex; align-items: center; gap: 6px; padding: 8px 10px 0; color: var(--muted); font-size: 12px; } .lpt b { color: var(--text); font-weight: 500; }
+.lpt .ib { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 5px; } .lpt .ib:hover { background: var(--hover); } .lpt .bk { transform: rotate(180deg); }
+.lpi { display: flex; align-items: center; gap: 8px; margin: 8px 8px 4px; height: 30px; padding: 0 9px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); color: var(--faint); }
+.lpi:focus-within { border-color: var(--accent); }
+.lpi input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--text); font-size: 12.5px; }
+.lpl { display: flex; flex-direction: column; padding: 2px 5px 5px; max-height: 300px; overflow-y: auto; }
+.lph { padding: 8px 8px 3px; color: var(--faint); font-size: 11px; }
+.lpr { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 8px; border-radius: 6px; font-size: 12.5px; color: var(--text); text-align: left; min-width: 0; }
+.lpr .mi { color: var(--faint); flex: none; }
+.lpr.hi, .lpr:hover { background: var(--hover); }
+.lpr .mono { font-size: 12px; } .lpr .n { color: var(--accent); font-weight: 500; flex: none; }
+.lpr .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lpr .d { white-space: nowrap; flex: none; max-width: 170px; overflow: hidden; text-overflow: ellipsis; } .lpr .d.o { color: var(--muted); }
+.lpr.off { color: var(--faint); } .lpr.off .d { color: var(--faint); }
+.lpe { display: flex; align-items: center; gap: 8px; margin: 4px 3px; padding: 9px 10px; border-radius: 6px; font-size: 12px; color: var(--text2); background: color-mix(in srgb, var(--wait) 8%, transparent); }
+.lpe .mi { color: var(--wait); flex: none; } .lpe.n { background: none; color: var(--faint); }
+.lpf { display: flex; align-items: center; gap: 14px; padding: 7px 12px; border-top: 1px solid var(--border); color: var(--faint); font-size: 11.5px; }
+.lpf .end { margin-left: auto; }
+/* the Prototype bar, in the blank pane */
+.lbar { margin-top: 18px; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px 16px; padding: 8px 12px; border: 1px dashed var(--edge); border-radius: 9px; font-size: 11.5px; color: var(--faint); max-width: 720px; }
+.lbar .lbt { color: var(--wait); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-size: 10.5px; }
+.lbar .lbg { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.lbar .lbg > button { height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border); color: var(--muted); }
+.lbar .lbg > button:hover { color: var(--text); background: var(--hover); } .lbar .lbg > button.on { background: var(--sel); color: var(--strong); border-color: var(--edge); }

@@ -3,12 +3,12 @@
 // the hook's by its command, with the running step's last lines of output. Stop interrupts it; a failed or
 // interrupted setup says why, and offers Retry (Retry hook for a hook), Open terminal and Continue anyway.
 // Simulate… can make the next hook fail.
-function startSetup(s) {
+function startSetup(s, o) {
   const js = wtOf(s).project === 'console', hook = js ? 'pnpm install' : 'cargo fetch --locked';
   const log = js ? ['Lockfile is up to date, resolution step is skipped', 'Progress: resolved 1184, reused 1160, downloaded 0, added 0', 'Progress: resolved 1184, reused 1160, downloaded 18, added 402', 'node_modules/.pnpm/esbuild@0.24.0/node_modules/esbuild: Running postinstall script...', 'node_modules/.pnpm/esbuild@0.24.0/node_modules/esbuild: Running postinstall script, done in 412ms', 'Progress: resolved 1184, reused 1160, downloaded 18, added 1184, done', 'dependencies: + react 19.0.0 + vite 6.0.3 (and 212 more)', 'Done in 6.8s']
     : ['    Updating crates.io index', '     Locking 0 packages to latest compatible versions', '  Downloaded tokio v1.42.0', '  Downloaded sqlx-core v0.9.1', '  Downloaded rust_decimal v1.36.0', '  Downloaded 41 crates (9.8 MB) in 2.91s', '  Downloaded proptest v1.5.0', '    Finished fetching dependencies'];
   const fails = S.setupFail; S.setupFail = false;
-  s.setup = { t0: Date.now(), i: 0, hook, log, shown: [], fails, steps: [{ t: 'Create worktree', ms: 500 }, { t: 'Copy and link files', ms: 400 }, { t: `<code>${esc(hook)}</code>`, ms: 7000, hook: true }] };
+  s.setup = { t0: Date.now(), i: 0, hook, log, shown: [], fails, steps: [o && o.mode === 'pr' ? { t: `Fetch PR #${o.pr.n} into <code>${esc(o.br)}</code>`, ms: 900 } : o && o.reuse ? { t: `Check out <code>${esc(o.br)}</code>`, ms: 500 } : o ? { t: `Create <code>${esc(o.br)}</code> from <code>${esc(o.base)}</code>`, ms: 500 } : { t: 'Create worktree', ms: 500 }, { t: 'Copy and link files', ms: 400 }, { t: `<code>${esc(hook)}</code>`, ms: 7000, hook: true }, ...(o ? [{ t: 'Start the agent', ms: 700 }] : [])] };
 }
 function setupHtml(s) {
   const u = s.setup, now = Date.now(), n = u.steps.length, at = Math.min(u.i, n), stopped = !!u.stop;

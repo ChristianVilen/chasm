@@ -48,7 +48,7 @@ const CMDS = [
   { id: 'find', t: 'Find in session', g: 'Agents', kw: 'search transcript text', run: openFind, why: () => current() ? '' : 'No session is open' },
   { id: 'next-line', t: 'Next sidebar line', g: 'Worktrees', kw: 'down agent worktree', run: () => stepRow(1) },
   { id: 'prev-line', t: 'Previous sidebar line', g: 'Worktrees', kw: 'up agent worktree', run: () => stepRow(-1) },
-  { id: 'new-worktree', t: 'New worktree', g: 'Worktrees', kw: 'branch create', run: () => openLauncher(null, true), why: () => !curWt() && !PROJECTS.some(p => p.id === curProj()) ? 'No project to create a worktree in.' : curWt() && noGit(curWt()) ? npNoWt(curWt()) : '' },
+  { id: 'new-worktree', t: 'New worktree', g: 'Worktrees', kw: 'branch create', run: newWorktreeDraft, why: () => !curWt() && !PROJECTS.some(p => p.id === curProj()) ? 'No project to create a worktree in.' : curWt() && noGit(curWt()) ? npNoWt(curWt()) : '' },
   { id: 'set-up-git', t: 'Set up git in this folder', g: 'Worktrees', kw: 'init repository create', run: () => npSetUpGit(projOf(curWt())), why: () => { const w = curWt(); return !w || !noGit(w) ? 'This project is a git repository already' : projOf(w).home ? 'Home stays a plain folder: Chasm never sets up git there' : ''; } },
   { id: 'remove-worktree', t: 'Remove worktree…', g: 'Worktrees', kw: 'delete branch', run: () => openRemove(curWt().id), why: () => { const w = curWt(); return !w ? 'No worktree is selected to remove.' : w.main ? 'The main worktree can\'t be removed.' : w.deleted ? 'The selected worktree is no longer listed.' : ''; } },
   { id: 'clean-up-worktrees', t: 'Clean up worktrees…', g: 'Worktrees', kw: 'remove stale merged prune disk space delete', run: () => openClean() },
