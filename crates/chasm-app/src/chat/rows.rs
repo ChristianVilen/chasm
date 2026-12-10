@@ -90,7 +90,7 @@ impl ChatView {
                             body: ItemBody::AssistantText { text, .. },
                             ..
                         },
-                    ) => self.text_part(item, text, *n, ix, &me),
+                    ) => self.text_part(item, text, *n, ix, &me, cx),
                     _ => div().into_any_element(),
                 }
             }
@@ -134,7 +134,7 @@ impl ChatView {
                         },
                     ) = view.get(id).map(|r| &r.item)
                 {
-                    return frame(&row, self.text_part(item, text, 0, ix, &me));
+                    return frame(&row, self.text_part(item, text, 0, ix, &me, cx));
                 }
                 let members = || -> Vec<TimelineRow> {
                     (row.members.iter().filter_map(|m| view.get(m)))
@@ -232,7 +232,7 @@ impl ChatView {
             ),
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
-                self.text_part(item, text, 0, ix, &me)
+                self.text_part(item, text, 0, ix, &me, cx)
             }
             ItemBody::Reasoning { .. } => self.thoughts(key, &[row], ix, cx),
             ItemBody::ToolCall {
@@ -1352,6 +1352,7 @@ impl ChatView {
         n: usize,
         ix: usize,
         me: &WeakEntity<ChatView>,
+        cx: &App,
     ) -> AnyElement {
         // As much of it as is let out yet.
         let shown = self.reveals.shown(&item.id, text, item.status);
@@ -1362,7 +1363,7 @@ impl ChatView {
             .unwrap_or_else(|| self.markdown.get(&item.id, text, streaming));
         let parts = &parsed.parts;
         let last = n + 1 >= parts.len();
-        let fade = streaming
+        let fade = (streaming && !cx.reduce_motion())
             .then(|| self.reveals.fade(&item.id, text, self.frame_at))
             .flatten()
             .and_then(|alphas| {

@@ -217,7 +217,7 @@ impl Reveals {
     /// How opaque the last characters of item `id`'s shown text are at
     /// `now`, the last first, until they are all opaque.
     pub fn fade(&self, id: &ItemId, text: &str, now: Instant) -> Option<Rc<[f32]>> {
-        if self.mode != Mode::Fade || chasm_ui::system::reduce_motion() {
+        if self.mode != Mode::Fade {
             return None;
         }
         let r = self.items.get(id)?;
