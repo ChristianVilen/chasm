@@ -37,7 +37,63 @@ pub const PROMPT_TITLE: usize = 80;
 /// error:`). Then a question after the paste stands for it, else the prose
 /// that follows the paste, else the introduction, the first pasted line
 /// outside a fence, or the first line inside one.
+///
+/// A file mention (`@"a path/Plan.md"`, `@/abs/path`, `@~/x`) is not
+/// text: it is dropped, and a prompt of nothing else is titled by the
+/// first mentioned file's name.
 pub fn prompt_title(text: &str) -> Option<String> {
+    let (typed, first_file) = without_file_mentions(text);
+    title_of(&typed).or_else(|| first_file.map(|name| shorten(&name, PROMPT_TITLE)))
+}
+
+/// `text` with its file mentions removed, and the name of the first
+/// file mentioned. A quoted mention is any `@"…"` on one line; an unquoted
+/// one is `@` and a word that is a path: absolute, `~/`, `./` or `../`.
+fn without_file_mentions(text: &str) -> (String, Option<String>) {
+    if !text.contains('@') {
+        return (text.to_owned(), None);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut first = None;
+    let mut at_word = true;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c.is_whitespace() {
+            at_word = true;
+        } else if at_word && c == '@' {
+            if let Some((path, used)) = mention_at(rest) {
+                if first.is_none() {
+                    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                    first = Some(name.to_owned()).filter(|n| !n.is_empty());
+                }
+                rest = &rest[used..];
+                continue;
+            }
+            at_word = false;
+        } else {
+            at_word = false;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    (out, first)
+}
+
+/// The path of the file mention `rest` starts with, and its length.
+fn mention_at(rest: &str) -> Option<(&str, usize)> {
+    if let Some(quoted) = rest.strip_prefix("@\"") {
+        let close = quoted
+            .find(['"', '\n'])
+            .filter(|&j| quoted[j..].starts_with('"'))?;
+        return (close > 0).then(|| (&quoted[..close], close + 3));
+    }
+    let word = &rest[1..rest.find(char::is_whitespace).unwrap_or(rest.len())];
+    let word = word.trim_end_matches([',', ';', ':', '!', '?', ')', ']', '}', '.', '\'']);
+    let path = ["/", "~/", "./", "../"].iter().any(|p| word.starts_with(p));
+    (path && word.len() > 1 && !word.contains('@')).then(|| (word, word.len() + 1))
+}
+
+fn title_of(text: &str) -> Option<String> {
     let mut lines = Vec::new();
     let mut fenced_first = None;
     let mut fence: Option<(char, usize)> = None;
@@ -320,6 +376,41 @@ mod tests {
 
     fn title(text: &str) -> Option<String> {
         prompt_title(text)
+    }
+
+    #[test]
+    fn file_mentions_are_not_part_of_a_title() {
+        assert_eq!(
+            title("@\"/home/someone/notes/My Plan.md\"\n\nReboot to windows").as_deref(),
+            Some("Reboot to windows")
+        );
+        assert_eq!(
+            title("Summarize @\"/home/someone/notes/Plan.md\" please").as_deref(),
+            Some("Summarize please")
+        );
+        assert_eq!(
+            title("@/home/someone/notes/Plan.md fix this").as_deref(),
+            Some("fix this")
+        );
+        // Only the mention: the file's name.
+        assert_eq!(
+            title("@\"/home/someone/notes/My Plan.md\"").as_deref(),
+            Some("My Plan.md")
+        );
+        assert_eq!(title("@~/notes/").as_deref(), Some("notes"));
+        // Not file mentions.
+        assert_eq!(
+            title("ask @agent-fox about it").as_deref(),
+            Some("ask @agent-fox about it")
+        );
+        assert_eq!(
+            title("mail me@example.com").as_deref(),
+            Some("mail me@example.com")
+        );
+        assert_eq!(
+            title("@\"unclosed path").as_deref(),
+            Some("@\"unclosed path")
+        );
     }
 
     #[test]
