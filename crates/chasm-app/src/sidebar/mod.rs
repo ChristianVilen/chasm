@@ -617,7 +617,8 @@ fn empty_state(can_act: bool, open_key: Option<&str>, on_event: &OnEvent) -> Div
             .rounded(style::radius::R4)
             .bg(style::wash())
             .text_color(style::text2())
-            .ty(style::ty::CAPTION.mono())
+            .ty(style::ty::MICRO)
+            .font_weight(FontWeight::MEDIUM)
             .child(label)
     };
     div()

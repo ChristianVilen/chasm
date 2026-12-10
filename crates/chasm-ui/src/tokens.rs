@@ -251,8 +251,8 @@ pub mod color {
 
 /// Font families. Monospaced text comes in two families:
 ///
-/// - [`font::mono`], the chrome's: paths, branch names, commands, key
-///   hints and counts in the app's own surfaces. The first of the
+/// - [`font::mono`], the chrome's: paths, branch names, commands and
+///   counts in the app's own surfaces. The first of the
 ///   prototype's stack that is installed, found by [`init`]; until then
 ///   the platform's monospaced font.
 /// - [`font::code_mono`], content's: terminals, and code blocks, inline
@@ -262,7 +262,9 @@ pub mod color {
 ///
 /// The UI family is the system font, as the prototype's `--ui` stack
 /// starts with `-apple-system`; GPUI's text style defaults to it, and
-/// editors take it from `editor::platform::ui_font`.
+/// editors take it from `editor::platform::ui_font`. Key caps are in it
+/// too: its ⌘ ⇧ ⌥ ⌃ are drawn at its letters' size, where a mono font's
+/// are smaller and lighter or come from a fallback.
 pub mod font {
     use std::sync::{OnceLock, RwLock};
 
@@ -476,7 +478,8 @@ pub mod ty {
         }
     }
 
-    /// Key caps, badges and counters in pills.
+    /// Key caps, badges and counters in pills. Key caps keep the UI
+    /// family ([`super::font`]), never [`Type::mono`].
     pub const MICRO: Type = Type::ui(10.5, 14.);
     /// What annotates something else: times, counts, paths, hints, the
     /// status bar, tooltips, section labels.

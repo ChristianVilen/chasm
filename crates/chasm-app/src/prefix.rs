@@ -1142,7 +1142,8 @@ fn kbd(label: SharedString) -> Div {
         .rounded(style::radius::R4)
         .bg(style::wash())
         .text_color(style::text2())
-        .ty(style::ty::MICRO.mono())
+        .ty(style::ty::MICRO)
+        .font_weight(FontWeight::MEDIUM)
         .children(steps(&label))
 }
 
