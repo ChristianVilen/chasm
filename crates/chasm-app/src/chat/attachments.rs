@@ -133,6 +133,8 @@ impl Images {
 #[derive(Default)]
 struct Texts {
     read: HashMap<BlobId, Pasted>,
+    /// Counts reads finished.
+    settled: u64,
 }
 
 impl Global for Texts {}
@@ -528,12 +530,20 @@ pub fn shown_text(blob: &BlobId, cx: &mut App) -> Pasted {
     cx.spawn(async move |cx| {
         let pasted = read.await.map_or(Pasted::Gone, Pasted::Shown);
         cx.update(|cx| {
-            cx.default_global::<Texts>().read.insert(blob, pasted);
+            let texts = cx.default_global::<Texts>();
+            texts.read.insert(blob, pasted);
+            texts.settled += 1;
             cx.refresh_windows();
         });
     })
     .detach();
     Pasted::Loading
+}
+
+/// How many pasted texts have finished reading, to tell when what
+/// [`shown_text`] gives may have changed.
+pub(super) fn texts_settled(cx: &App) -> u64 {
+    cx.try_global::<Texts>().map_or(0, |t| t.settled)
 }
 
 /// What a chip shows of the text at `path`, reading no more of it than

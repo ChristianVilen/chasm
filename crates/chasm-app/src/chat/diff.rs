@@ -473,6 +473,12 @@ impl DiffCache {
     /// `edit`'s rows, highlighted when known, with a note under them for
     /// rows not shown.
     /// Each row's code is a paragraph of `select`'s body, from its key on.
+    /// How many rows [`Self::rows`] draws for `edit`.
+    pub fn row_count(&mut self, edit: &Edit) -> usize {
+        let prepared = self.get(edit);
+        prepared.rows.len() + usize::from(prepared.hidden > 0)
+    }
+
     pub fn rows(
         &mut self,
         edit: &Edit,

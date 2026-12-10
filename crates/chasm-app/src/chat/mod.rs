@@ -238,6 +238,9 @@ pub struct ChatView {
     /// serial, and how many frames the one after it has waited for its
     /// row to be laid out.
     reveal: Rc<Cell<(u64, u8)>>,
+    /// The well the current match is in, to scroll it into the well's
+    /// view before the transcript scrolls to it.
+    reveal_well: Rc<RefCell<Option<ScrollHandle>>>,
     /// The rows in view as last painted.
     shown: Rc<Shown>,
     /// The button and menu that quote the selection into the draft.
@@ -485,6 +488,7 @@ impl ChatView {
             viewer: None,
             minimap: minimap::Minimap::default(),
             reveal: Rc::default(),
+            reveal_well: Rc::default(),
             shown: Rc::default(),
             quote: quote::QuoteUi::default(),
             aside: aside::AsideUi::new(cx),
@@ -779,6 +783,8 @@ impl ChatView {
                 .update(cx, |s, _| s.forget_body(ix * 2..ix * 2 + 2));
             self.list.remeasure_items(ix..ix + 1);
         }
+        // Find searches the pasted texts that are open.
+        self.refresh_find(cx);
         cx.notify();
     }
 
@@ -1169,6 +1175,7 @@ impl ChatView {
         let selection = self.selection.clone();
         let list = self.list.clone();
         let reveal = self.reveal.clone();
+        let reveal_well = self.reveal_well.clone();
         let shown = self.shown.clone();
         let view = cx.entity_id();
         gpui::canvas(
@@ -1186,6 +1193,20 @@ impl ChatView {
                 }
                 let viewport = list.viewport_bounds();
                 match rect {
+                    // A match outside the view of the well it is in is
+                    // scrolled into it first, and placed anew next frame.
+                    Some(rect)
+                        if let Some(well) = reveal_well.borrow_mut().take()
+                            && let bounds = well.bounds()
+                            && !bounds.is_empty()
+                            && (rect.top() < bounds.top() || rect.bottom() > bounds.bottom()) =>
+                    {
+                        let offset = well.offset();
+                        let y = (offset.y - (rect.center().y - bounds.center().y))
+                            .clamp(-well.max_offset().y, px(0.));
+                        well.set_offset(gpui::point(offset.x, y));
+                        window.on_next_frame(move |_, cx| cx.notify(view));
+                    }
                     Some(rect) => {
                         // Clear of the find bar above and the fade below.
                         // A jump to the match's row centers it too.
@@ -1238,6 +1259,17 @@ impl Render for ChatView {
             self.unreconciled = true;
         }
         self.reconcile(cx);
+        let settled = attachments::texts_settled(cx);
+        if self
+            .find
+            .as_ref()
+            .is_some_and(|f| f.texts_settled != settled)
+        {
+            if let Some(find) = &mut self.find {
+                find.texts_settled = settled;
+            }
+            self.refresh_find(cx);
+        }
         self.mark_seen(window, cx);
         self.sync_answering(cx);
         self.sync_aside(window, cx);

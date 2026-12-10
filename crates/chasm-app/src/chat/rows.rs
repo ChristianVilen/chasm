@@ -1611,12 +1611,7 @@ impl ChatView {
         };
         let dirs = self.dirs();
         let state = tool_state(item.status, result.as_ref());
-        // A finished command that printed nothing has nothing to open.
-        let still = *tool == ToolKind::Bash
-            && state == ToolState::Done
-            && result
-                .as_ref()
-                .is_some_and(|r| r.full.is_none() && r.preview.trim().is_empty());
+        let still = !opens(*tool, state, result.as_ref());
         let open = self.model.is_open(key) && !still;
         // Opened under its own run's row, a command's header leaves its
         // text to that row and the well.
@@ -1749,13 +1744,19 @@ impl ChatView {
                 ui::chevron(open, style::icon::I12).into_any_element()
             })
             .child(slot)
-            .child(tool_name(name))
+            // A card that doesn't open has nothing below its header to
+            // open for, so its header is selectable as an open one's.
+            .child(if open || still {
+                selectable_tool_name(name, self.select_at(ix, 0))
+            } else {
+                tool_name(name)
+            })
             .child(if hides_command {
                 // The run's own row names the call, and the well below has
                 // the whole command.
                 div().flex_1()
-            } else if open {
-                selectable_tool_summary(*tool, input, &dirs, self.select_at(ix, 0))
+            } else if open || still {
+                selectable_tool_summary(*tool, input, &dirs, self.select_at(ix, 1))
             } else {
                 tool_summary(*tool, input, &dirs)
             })
@@ -2176,16 +2177,28 @@ fn live_tail_well(lines: Vec<String>) -> Div {
 /// A tool call's name, as its header shows it: Claude's `ToolSearch` by
 /// what it does.
 pub(crate) fn tool_name(name: &str) -> Div {
-    let name = match name {
-        TOOL_SEARCH => "tool search",
-        name => name,
-    };
+    tool_name_box().child(SharedString::from(tool_title(name).to_owned()))
+}
+
+/// [`tool_name`] selectable as `select`.
+fn selectable_tool_name(name: &str, select: Select) -> Div {
+    tool_name_box().child(plain(tool_title(name).to_owned()).selectable(Some(select)))
+}
+
+fn tool_name_box() -> Div {
     div()
         .flex_none()
         .font_weight(FontWeight::SEMIBOLD)
         .ty(style::ty::LABEL)
         .text_color(style::soft())
-        .child(SharedString::from(name.to_owned()))
+}
+
+/// A tool's name as its card's header shows it.
+pub(super) fn tool_title(name: &str) -> &str {
+    match name {
+        TOOL_SEARCH => "tool search",
+        name => name,
+    }
 }
 
 /// Claude's tool that loads the tools it holds back, by a `query` of
@@ -2638,6 +2651,27 @@ fn shown_command(command: &str, dirs: &[String]) -> String {
     crate::paths::without_cd(command, dirs).trim().to_owned()
 }
 
+/// Each question of a question tool as its card shows it: the question,
+/// numbered when there are several, and its options on a line, empty if
+/// it has none.
+fn question_lines(questions: &[ToolQuestion]) -> impl Iterator<Item = (String, String)> + '_ {
+    let numbered = questions.len() > 1;
+    questions.iter().enumerate().map(move |(i, q)| {
+        let text = match numbered {
+            true => format!("{}. {}", i + 1, q.text),
+            false => q.text.clone(),
+        };
+        let mut options = q.options.join(" · ");
+        if q.multi {
+            options = match options.is_empty() {
+                true => "Pick any".to_owned(),
+                false => format!("{options} · pick any"),
+            };
+        }
+        (text, options)
+    })
+}
+
 /// One question a question tool asks: its text, its options' labels and
 /// whether it takes any number of them.
 struct ToolQuestion {
@@ -2691,7 +2725,6 @@ fn questions_summary<'a>(questions: impl IntoIterator<Item = &'a str>) -> String
 /// Each question and each line of options is a paragraph of `select`'s
 /// body, two per question from its key on.
 fn questions_list(questions: &[ToolQuestion], select: &Select) -> Div {
-    let numbered = questions.len() > 1;
     let at = |n: usize| Select {
         key: (select.key.0, select.key.1 + n),
         ..select.clone()
@@ -2701,34 +2734,27 @@ fn questions_list(questions: &[ToolQuestion], select: &Select) -> Div {
         .flex_col()
         .gap(style::space::S6)
         .ty(style::ty::LABEL)
-        .children(questions.iter().enumerate().map(|(i, q)| {
-            let text = match numbered {
-                true => format!("{}. {}", i + 1, q.text),
-                false => q.text.clone(),
-            };
-            let mut options = q.options.join(" · ");
-            if q.multi {
-                options = match options.is_empty() {
-                    true => "Pick any".to_owned(),
-                    false => format!("{options} · pick any"),
-                };
-            }
-            div()
-                .flex()
-                .flex_col()
-                .child(
+        .children(
+            question_lines(questions)
+                .enumerate()
+                .map(|(i, (text, options))| {
                     div()
-                        .text_color(style::soft())
-                        .child(plain(text).selectable(Some(at(2 * i)))),
-                )
-                .when(!options.is_empty(), |d| {
-                    d.child(
-                        div()
-                            .text_color(style::muted())
-                            .child(plain(options).selectable(Some(at(2 * i + 1)))),
-                    )
-                })
-        }))
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_color(style::soft())
+                                .child(plain(text).selectable(Some(at(2 * i)))),
+                        )
+                        .when(!options.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_color(style::muted())
+                                    .child(plain(options).selectable(Some(at(2 * i + 1)))),
+                            )
+                        })
+                }),
+        )
 }
 
 impl ChatView {
@@ -2768,9 +2794,10 @@ impl ChatView {
                 .pl(style::space::S10)
                 .pr(style::space::S12)
         };
-        // The header's argument is paragraph 0; the input's paragraphs follow,
-        // then the output's.
-        let mut next = 1;
+        // The header's name and argument are paragraphs 0 and 1; the
+        // input's paragraphs follow, then the output's. Find searches them
+        // as numbered here (`Self::tool_paragraphs`).
+        let mut next = 2;
         let input_well = match tool {
             _ if diffed => {
                 let rows = self.diff_rows(edit, Some(&self.select_at(ix, next)), cx);
@@ -2804,25 +2831,15 @@ impl ChatView {
                 }
                 _ => None,
             },
-            ToolKind::Read
-            | ToolKind::Glob
-            | ToolKind::Grep
-            | ToolKind::WebFetch
-            | ToolKind::WebSearch => None,
-            // Its header says what it looked for.
-            _ if name == TOOL_SEARCH => None,
-            ToolKind::Edit
-            | ToolKind::Write
-            | ToolKind::Mcp
-            | ToolKind::Skill
-            | ToolKind::Other => match tool_questions(input) {
+            _ if !input_well_shown(tool, name) => None,
+            _ => match tool_questions(input) {
                 Some(questions) => {
                     let list = questions_list(&questions, &self.select_at(ix, next));
                     next += 2 * questions.len();
                     Some(well().child(list))
                 }
                 None => {
-                    let json = serde_json::to_string_pretty(input).unwrap_or_default();
+                    let json = input_json(input);
                     let select = self.select_at(ix, next);
                     next += 1;
                     Some(well().child(pre(json, select).text_color(style::muted())))
@@ -2837,27 +2854,10 @@ impl ChatView {
         // A successful edit's diff is its result.
         let output = !(diffed && state == ToolState::Done);
         let full = result.and_then(|r| r.full.as_ref()).filter(|_| output);
-        let partial = full.is_some();
         let read = full.and_then(|pos| self.outputs.get(edit.id, pos));
         let loading = matches!(read, Some(super::output::Output::Loading));
         let failed = matches!(read, Some(super::output::Output::Failed));
-        // The whole output, once read, stands in for the preview.
-        let whole = match read {
-            Some(super::output::Output::Loaded(text)) => {
-                Some(text.trim_end_matches('\n').to_owned())
-            }
-            _ => None,
-        };
-        let partial = partial && whole.is_none();
-        // A running call shows what it has printed so far.
-        let text = whole.unwrap_or_else(|| {
-            result
-                .map(|r| r.preview.as_str())
-                .or(live)
-                .unwrap_or_default()
-                .trim_end_matches('\n')
-                .to_owned()
-        });
+        let OutputText { text, partial } = self.output_text(edit, live);
         let note = |text: &'static str, color| {
             well()
                 .ty(style::ty::CAPTION)
@@ -2950,6 +2950,85 @@ impl ChatView {
             );
         }
         out
+    }
+
+    /// The text an open tool card draws as selectable paragraphs, each
+    /// numbered as its key in the row's first body, as [`Self::tool`] and
+    /// [`Self::tool_details`] number them, with the well it is in; of an
+    /// edit drawn as a diff, the diff's aren't. And whether the output is
+    /// the start of one not read whole.
+    pub(super) fn tool_paragraphs(
+        &mut self,
+        name: &str,
+        edit: &Edit,
+        state: ToolState,
+        live: Option<&str>,
+        under_run: bool,
+    ) -> (Vec<(usize, Option<Well>, String)>, bool) {
+        let (tool, input) = (edit.tool, edit.input);
+        let dirs = self.dirs();
+        let mut paras = vec![(0, None, tool_title(name).to_owned())];
+        // Opened under its own run's row, a command's header leaves its
+        // text to that row and the well.
+        if !(under_run && tool == ToolKind::Bash && opens(tool, state, edit.result)) {
+            paras.push((1, None, tool_arg(tool, input, &dirs)));
+        }
+        let diffed =
+            matches!(tool, ToolKind::Edit | ToolKind::Write) && self.diffs.counts(edit).is_some();
+        let mut next = 2;
+        if diffed {
+            next += self.diffs.row_count(edit);
+            // A successful edit's diff is its result.
+            if state == ToolState::Done {
+                return (paras, false);
+            }
+        } else if tool == ToolKind::Bash {
+            if let Some(command) = input.get("command").and_then(|c| c.as_str())
+                && !command.trim().is_empty()
+            {
+                let command = crate::paths::tilde_in(&shown_command(command, &dirs));
+                paras.push((next, Some(Well::Input), command));
+                next += 1;
+            }
+        } else if input_well_shown(tool, name) {
+            match tool_questions(input) {
+                Some(questions) => {
+                    for (i, (text, options)) in question_lines(&questions).enumerate() {
+                        paras.push((next + 2 * i, Some(Well::Input), text));
+                        paras.push((next + 2 * i + 1, Some(Well::Input), options));
+                    }
+                    next += 2 * questions.len();
+                }
+                None => {
+                    paras.push((next, Some(Well::Input), input_json(input)));
+                    next += 1;
+                }
+            }
+        }
+        let live = live.filter(|_| state == ToolState::Running);
+        let output = self.output_text(edit, live);
+        paras.push((next, Some(Well::Output), output.text));
+        paras.retain(|(_, _, text)| !text.is_empty());
+        (paras, output.partial)
+    }
+
+    /// What a tool card's output well shows: the whole output once read,
+    /// else its preview, or what a running call printed so far.
+    pub(super) fn output_text(&self, edit: &Edit, live: Option<&str>) -> OutputText {
+        let result = edit.result;
+        let full = result.and_then(|r| r.full.as_ref());
+        let whole = match full.and_then(|pos| self.outputs.get(edit.id, pos)) {
+            Some(super::output::Output::Loaded(text)) => Some(text),
+            _ => None,
+        };
+        let shown = whole
+            .or_else(|| result.map(|r| r.preview.as_str()))
+            .or(live)
+            .unwrap_or_default();
+        OutputText {
+            text: shown.trim_end_matches('\n').to_owned(),
+            partial: full.is_some() && whole.is_none(),
+        }
     }
 
     /// An edit's rows, highlighted in the chat's code colours, their code
@@ -3091,6 +3170,43 @@ impl ChatView {
             }))
             .into_any_element()
     }
+}
+
+/// What a tool card's output well shows.
+pub(super) struct OutputText {
+    pub text: String,
+    /// It is the start of an output whose rest isn't read.
+    pub partial: bool,
+}
+
+/// Whether a call's card opens: a finished command that printed nothing
+/// has nothing to open.
+fn opens(tool: ToolKind, state: ToolState, result: Option<&ToolResult>) -> bool {
+    let still = tool == ToolKind::Bash
+        && state == ToolState::Done
+        && result.is_some_and(|r| r.full.is_none() && r.preview.trim().is_empty());
+    !still
+}
+
+/// Whether an open card shows a call's input in a well of its own, rather
+/// than its header saying all of it.
+fn input_well_shown(tool: ToolKind, name: &str) -> bool {
+    let told = matches!(
+        tool,
+        ToolKind::Bash
+            | ToolKind::Read
+            | ToolKind::Glob
+            | ToolKind::Grep
+            | ToolKind::WebFetch
+            | ToolKind::WebSearch
+    );
+    // A tool search's header says what it looked for.
+    !told && name != TOOL_SEARCH
+}
+
+/// A tool call's input as its card shows it.
+pub(super) fn input_json(input: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(input).unwrap_or_default()
 }
 
 /// A tool card's wells, each scrolled on its own.

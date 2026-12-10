@@ -2,17 +2,21 @@
 //! top right corner (`.findbar`).
 //!
 //! It searches the text the transcript draws as selectable paragraphs:
-//! prompts, replies and plans, each paragraph as [`selectable`] keys it.
-//! The text comes from the timeline and the parsed markdown, not from
-//! drawn rows, so rows the list hasn't laid out are searched too, and a
-//! folded prompt is searched whole. While a query is open, the main
-//! scope's earlier pages load one after another until the transcript's
-//! start is shown; until then the count says more may come.
+//! prompts and their open pasted texts, replies, plans, and tool calls'
+//! headers, input and output, each paragraph as [`selectable`] keys it.
+//! The text comes from the timeline, the parsed markdown and what was read
+//! of outputs and pastes, not from drawn rows, so rows the list hasn't
+//! laid out are searched too, as are a folded prompt whole and the calls
+//! of a closed card or run. Output not read whole is searched as far as it
+//! was read, and the bar says so. While a query is open, the main scope's
+//! earlier pages load one after another until the transcript's start is
+//! shown; until then the count says more may come.
 //!
 //! ↵ steps to the next match down the transcript and ⇧↵ to the one up,
-//! wrapping. A step scrolls the match's row into view and, once it is
-//! laid out, centers the match's line. Esc closes the bar and gives focus
-//! back to where it was.
+//! wrapping. A step opens what hides the match, scrolls its row into view
+//! and, once it is laid out, centers the match's line, scrolling the well
+//! it is in first. Esc closes the bar and gives focus back to where it
+//! was.
 //!
 //! [`selectable`]: chasm_ui::selectable
 
@@ -23,6 +27,7 @@ use std::rc::Rc;
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ItemBody, ItemStatus, ScopeId};
+use chasm_protocol::TimelineRow;
 use chasm_ui::selectable::{Key, Pos};
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Window,
@@ -31,6 +36,7 @@ use gpui::{
 
 use super::ChatView;
 use super::model::{Row, RowKey};
+use super::rows::Well;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -80,6 +86,12 @@ pub(super) struct Hit {
     /// In a folded prompt, how much of its text shows: up to its
     /// paragraph `.0`, of which the first `.1` bytes.
     pub folded: Option<(usize, usize)>,
+    /// The tool card it is in, which opens to show it, if it is in one.
+    /// A call of a closed run shows on a row of its own once the run
+    /// opens; until then `key` is that row's and `row` the run's.
+    pub card: bool,
+    /// The well of `key`'s row it is in, which scrolls on its own.
+    pub well: Option<Well>,
 }
 
 impl Hit {
@@ -94,23 +106,52 @@ impl Hit {
     }
 }
 
-/// A match in a row's paragraph: its slot, number and range.
-type ParaMatch = (usize, usize, Range<usize>);
+/// A match in a row's paragraph: the paragraph's index and the range.
+type ParaMatch = (usize, Range<usize>);
 
-/// The searchable text of a row: each paragraph's text under its body
-/// slot (0 or 1, the row's two selection bodies) and number.
+/// A paragraph of a row's searchable text.
+struct Para {
+    /// Its body slot: 0 or 1, the row's two selection bodies.
+    slot: usize,
+    /// Its number in the body.
+    n: usize,
+    text: String,
+    /// The tool card it is in, if any, by its row's key; for a call of a
+    /// closed run, the row it has once the run opens.
+    card: Option<RowKey>,
+    well: Option<Well>,
+}
+
+/// The searchable text of a row.
 #[derive(Default)]
 struct RowText {
-    paras: Vec<(usize, usize, String)>,
+    paras: Vec<Para>,
     /// For a folded prompt, how much of its text shows, as in [`Hit`].
     folded: Option<(usize, usize)>,
-    /// Whether it is a prompt's.
-    prompt: bool,
-    /// The last query's matches in `paras`: slot, number and range.
+    /// Whether it depends on more than the row's version, as a prompt's
+    /// fold and a call's output do.
+    volatile: bool,
+    /// Whether a tool output in it is searched only as far as it was read.
+    unread: bool,
+    /// The last query's matches in `paras`.
     found: std::cell::RefCell<Option<(String, Vec<ParaMatch>)>>,
 }
 
 impl RowText {
+    /// `texts` as paragraphs of body slot `slot`, numbered from 1 as the
+    /// markup renderer numbers them.
+    fn numbered(slot: usize, texts: Vec<String>) -> Vec<Para> {
+        (texts.into_iter().enumerate())
+            .map(|(i, text)| Para {
+                slot,
+                n: i + 1,
+                text,
+                card: None,
+                well: None,
+            })
+            .collect()
+    }
+
     /// The matches of `query` in its paragraphs.
     fn matches(&self, query: &str) -> Vec<ParaMatch> {
         let mut found = self.found.borrow_mut();
@@ -119,8 +160,8 @@ impl RowText {
         {
             return hits.clone();
         }
-        let hits: Vec<_> = (self.paras.iter())
-            .flat_map(|(slot, para, t)| matches(t, query).into_iter().map(|r| (*slot, *para, r)))
+        let hits: Vec<_> = (self.paras.iter().enumerate())
+            .flat_map(|(i, p)| matches(&p.text, query).into_iter().map(move |r| (i, r)))
             .collect();
         *found = Some((query.to_owned(), hits.clone()));
         hits
@@ -134,6 +175,14 @@ pub(super) struct Find {
     pub current: Option<usize>,
     /// Earlier pages are still to load, so more matches may come.
     partial: bool,
+    /// Some tool output is searched only as far as it was read.
+    unread: bool,
+    /// The current match was opened up and is to be revealed once the
+    /// rows show it.
+    opening: bool,
+    /// [`super::attachments::texts_settled`] when it last searched, as an
+    /// open pasted text read since may match.
+    pub texts_settled: u64,
     /// Each row's text, by the row's version.
     texts: HashMap<RowKey, (u64, Rc<RowText>)>,
     /// What had focus when the bar opened.
@@ -160,6 +209,9 @@ impl Find {
             hits: Vec::new(),
             current: None,
             partial: false,
+            unread: false,
+            opening: false,
+            texts_settled: 0,
             texts: HashMap::new(),
             restore: None,
             _edits: edits,
@@ -242,6 +294,8 @@ impl ChatView {
         if self.blank_facts(cx).is_some() {
             return;
         }
+        // Not behind the image viewer.
+        self.viewer = None;
         if self.find.is_none() {
             let mut find = Find::new(cx);
             find.restore = window.focused(cx);
@@ -368,6 +422,11 @@ impl ChatView {
                     (!hits.is_empty()).then(|| at.min(hits.len() - 1))
                 })
         });
+        let opening = std::mem::take(&mut find.opening);
+        if opening && find.current.is_some() {
+            self.reveal_found(cx);
+            return;
+        }
         self.publish_found(false, cx);
     }
 
@@ -379,6 +438,7 @@ impl ChatView {
         };
         let older = self.has_older(cx);
         let mut hits = Vec::new();
+        let mut unread = false;
         if !query.is_empty() {
             let rows = std::mem::take(&mut self.rows);
             let mut old = std::mem::take(&mut self.find.as_mut().unwrap().texts);
@@ -388,18 +448,20 @@ impl ChatView {
                     Some((ver, text)) if ver == row.ver => text,
                     _ => Rc::new(self.row_text(row, cx)),
                 };
-                for (slot, para, range) in text.matches(&query) {
+                for (i, range) in text.matches(&query) {
+                    let para = &text.paras[i];
                     hits.push(Hit {
                         row: ix,
-                        key: row.key.clone(),
-                        para: (ix * 2 + slot, para),
+                        key: para.card.clone().unwrap_or_else(|| row.key.clone()),
+                        para: (ix * 2 + para.slot, para.n),
                         range,
                         folded: text.folded,
+                        card: para.card.is_some(),
+                        well: para.well,
                     });
                 }
-                // A prompt's text depends on its fold and on which of its
-                // words name files, neither of which its version follows.
-                if !text.prompt {
+                unread |= text.unread;
+                if !text.volatile {
                     texts.insert(row.key.clone(), (row.ver, text));
                 }
             }
@@ -414,6 +476,7 @@ impl ChatView {
         if let Some(find) = &mut self.find {
             find.hits = hits;
             find.partial = older && !query.is_empty();
+            find.unread = unread;
         }
     }
 
@@ -428,6 +491,7 @@ impl ChatView {
         let (scope, id, n) = match &row.key {
             RowKey::Item(scope, id) => (scope, id, 0),
             RowKey::Part(scope, id, n) => (scope, id, *n),
+            RowKey::Run(scope, _) => return self.run_text(row, scope, cx),
             _ => return RowText::default(),
         };
         let hub = self.hub.clone();
@@ -436,7 +500,26 @@ impl ChatView {
         };
         let streaming = item.item.status == ItemStatus::Streaming;
         match &item.item.body {
-            ItemBody::UserMessage { text, source, .. } => {
+            // A skill's call and a heartbeat's set-up draw rows of their
+            // own, not a card.
+            ItemBody::ToolCall {
+                tool: chasm_model::ToolKind::Skill,
+                ..
+            } => RowText::default(),
+            body @ ItemBody::ToolCall { .. } if super::heartbeats::wake_up_set(body).is_some() => {
+                RowText::default()
+            }
+            ItemBody::ToolCall { .. } => {
+                let item = item.clone();
+                self.calls_text(&[(&item, row.key.clone())])
+            }
+            ItemBody::UserMessage {
+                text,
+                source,
+                attachments,
+                ..
+            } => {
+                let attachments = attachments.clone();
                 // A heartbeat's bubble shows only the agent's words as text.
                 let text = match source {
                     Some(chasm_model::PromptSource::Chasm {
@@ -479,10 +562,28 @@ impl ChatView {
                             false => (0, 0),
                         }
                     });
+                // Its open pasted texts, as far as their panels show them.
+                let mut paras = RowText::numbered(0, full);
+                for (i, a) in attachments.iter().enumerate() {
+                    if !self.pasted.contains(&(row.key.clone(), i)) {
+                        continue;
+                    }
+                    if let super::attachments::Pasted::Shown(shown) =
+                        super::attachments::shown_text(a.blob(), cx)
+                    {
+                        paras.push(Para {
+                            slot: 1,
+                            n: i,
+                            text: shown.text.to_string(),
+                            card: None,
+                            well: Some(Well::Pasted(i)),
+                        });
+                    }
+                }
                 RowText {
-                    paras: numbered(0, full),
+                    paras,
                     folded,
-                    prompt: true,
+                    volatile: true,
                     ..RowText::default()
                 }
             }
@@ -501,15 +602,15 @@ impl ChatView {
                     .map(|part| chasm_markup_view::part_texts(parsed.block(part), part.part))
                     .unwrap_or_default();
                 RowText {
-                    paras: numbered(0, paras),
+                    paras: RowText::numbered(0, paras),
                     ..RowText::default()
                 }
             }
             ItemBody::Plan { markdown } => {
                 let parsed = self.markdown.get(id, markdown, streaming);
-                let mut paras = numbered(0, chasm_markup_view::doc_texts(&parsed.settled));
+                let mut paras = RowText::numbered(0, chasm_markup_view::doc_texts(&parsed.settled));
                 if let Some(tail) = &parsed.tail {
-                    paras.extend(numbered(1, chasm_markup_view::doc_texts(tail)));
+                    paras.extend(RowText::numbered(1, chasm_markup_view::doc_texts(tail)));
                 }
                 RowText {
                     paras,
@@ -520,31 +621,104 @@ impl ChatView {
         }
     }
 
+    /// The text of run row `row`: its call's card, for a run of one, or
+    /// the cards its calls show on rows of their own once it opens. An
+    /// open run of several has none, its calls being rows themselves.
+    fn run_text(&mut self, row: &Row, scope: &ScopeId, cx: &mut Context<Self>) -> RowText {
+        let hub = self.hub.clone();
+        let Some(view) = self.view(hub.read(cx), scope) else {
+            return RowText::default();
+        };
+        let calls: Vec<_> = match row.members.as_slice() {
+            [one] => (view.get(one).map(|m| (m.clone(), row.key.clone())))
+                .into_iter()
+                .collect(),
+            _ if self.model.is_open(&row.key) => Vec::new(),
+            members => (members.iter())
+                .filter_map(|m| view.get(m))
+                .map(|m| (m.clone(), RowKey::Item(scope.clone(), m.item.id.clone())))
+                .collect(),
+        };
+        let calls: Vec<_> = calls
+            .iter()
+            .map(|(call, key)| (call, key.clone()))
+            .collect();
+        self.calls_text(&calls)
+    }
+
+    /// The text of tool `calls`, each with the row key of its card, as
+    /// their cards draw it open.
+    fn calls_text(&mut self, calls: &[(&TimelineRow, RowKey)]) -> RowText {
+        let mut text = RowText {
+            volatile: true,
+            ..RowText::default()
+        };
+        for (call, card) in calls {
+            let item = &call.item;
+            let ItemBody::ToolCall {
+                tool,
+                name,
+                input,
+                result,
+                live_tail,
+                ..
+            } = &item.body
+            else {
+                continue;
+            };
+            let edit = super::diff::Edit {
+                id: &item.id,
+                rev: call.rev,
+                tool: *tool,
+                input,
+                result: result.as_ref(),
+            };
+            let state = super::rows::tool_state(item.status, result.as_ref());
+            let (paras, unread) = self.tool_paragraphs(
+                name,
+                &edit,
+                state,
+                live_tail.as_deref(),
+                matches!(card, RowKey::Run(..)),
+            );
+            text.unread |= unread;
+            text.paras
+                .extend(paras.into_iter().map(|(n, well, text)| Para {
+                    slot: 0,
+                    n,
+                    text,
+                    card: Some(card.clone()),
+                    well,
+                }));
+        }
+        text
+    }
+
     /// Tints the matches, the current one strongly, and with `reveal`
     /// scrolls to it.
     fn publish_found(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        let (ranges, current) = match &self.find {
-            Some(find) => (
-                find.hits
-                    .iter()
-                    .map(|h| {
-                        let at = |offset| Pos {
-                            key: h.para,
-                            offset,
-                        };
-                        (at(h.range.start), at(h.range.end))
-                    })
-                    .collect(),
-                find.current,
-            ),
-            None => (Vec::new(), None),
-        };
+        let (mut ranges, mut current) = (Vec::new(), None);
+        for (i, h) in self.find.iter().flat_map(|f| f.hits.iter().enumerate()) {
+            // A call of a closed run draws none of its paragraphs.
+            if self.rows.get(h.row).is_some_and(|r| r.key != h.key) {
+                continue;
+            }
+            if self.find.as_ref().and_then(|f| f.current) == Some(i) {
+                current = Some(ranges.len());
+            }
+            let at = |offset| Pos {
+                key: h.para,
+                offset,
+            };
+            ranges.push((at(h.range.start), at(h.range.end)));
+        }
         self.selection
             .update(cx, |s, cx| s.set_found(ranges, current, reveal, cx));
     }
 
-    /// Scrolls to the current match: opens the prompt it is folded in,
-    /// brings its row into view and, once laid out, centers it.
+    /// Scrolls to the current match: opens the prompt it is folded in or
+    /// the card and run it is in, brings its row into view and, once laid
+    /// out, centers it, scrolling the well it is in first.
     fn reveal_found(&mut self, cx: &mut Context<Self>) {
         let Some(hit) = self
             .find
@@ -553,12 +727,40 @@ impl ChatView {
         else {
             return;
         };
+        if hit.card {
+            let row = self.rows.get(hit.row).map(|r| r.key.clone());
+            let mut opened = false;
+            // A call of a closed run gets a row of its own as the run
+            // opens; the match is revealed once it has it.
+            if let Some(run) = row.filter(|r| *r != hit.key)
+                && !self.model.is_open(&run)
+            {
+                self.toggle(run, cx);
+                opened = true;
+            }
+            if !self.model.is_open(&hit.key) {
+                self.toggle(hit.key.clone(), cx);
+            }
+            if opened {
+                if let Some(find) = &mut self.find {
+                    find.opening = true;
+                }
+                return;
+            }
+        }
         let hidden = |(para, len): (usize, usize)| {
             hit.para.1 > para || (hit.para.1 == para && hit.range.end > len)
         };
-        if hit.folded.is_some_and(hidden) {
+        // The fold hides only the prompt's own text, in its first body.
+        if hit.para.0 % 2 == 0 && hit.folded.is_some_and(hidden) {
             self.toggle(hit.key.clone(), cx);
         }
+        let well = hit.well.map(|well| {
+            (self.wells.entry((hit.key.clone(), well)))
+                .or_default()
+                .clone()
+        });
+        *self.reveal_well.borrow_mut() = well;
         // The canvas after the rows scrolls once it sees where they put
         // the match.
         self.reveal.set((self.reveal.get().0, 0));
@@ -574,79 +776,95 @@ impl ChatView {
     ) -> Option<impl IntoElement> {
         let find = self.find.as_ref()?;
         let focused = find.editor.focus_handle(cx).contains_focused(window, cx);
+        let unread = (find.unread && !find.query.is_empty()).then(|| {
+            div()
+                .occlude()
+                .px(style::space::S8)
+                .py(style::space::S2)
+                .bg(style::panel2())
+                .border_1()
+                .border_color(style::edge())
+                .rounded(style::radius::R5)
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child("Searching loaded output only")
+        });
+        let bar = div()
+            .id("chat-find")
+            .key_context(FIND_CONTEXT)
+            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::close_find))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .occlude()
+            .h(style::height::H32)
+            .pl(style::space::S10)
+            .pr(style::space::S4)
+            .flex()
+            .items_center()
+            .gap(style::space::S2)
+            .bg(style::panel2())
+            .border_1()
+            .border_color(if focused {
+                style::accent()
+            } else {
+                style::edge()
+            })
+            .rounded(style::radius::R8)
+            .shadow_lg()
+            .text_color(style::faint())
+            .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
+            .child(
+                div()
+                    .w(style::r(190.))
+                    .ml(style::space::S6)
+                    .overflow_hidden()
+                    .child(find.editor.clone()),
+            )
+            .child(
+                div()
+                    .min_w(style::r(52.))
+                    .mr(style::space::S4)
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_right()
+                    .ty(style::ty::CAPTION)
+                    .children(find.count().map(|(label, none)| {
+                        if none {
+                            div().text_color(style::fail()).child(label)
+                        } else {
+                            div().ty(style::ty::CAPTION.mono()).child(label)
+                        }
+                    })),
+            )
+            .child(
+                button("find-previous", Icon::ChevronDown, style::icon::I12, true)
+                    .tooltip_beside(|_, cx| crate::tabs::tip("Previous match (⇧↵)", cx))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(false, cx))),
+            )
+            .child(
+                button("find-next", Icon::ChevronDown, style::icon::I12, false)
+                    .tooltip_beside(|_, cx| crate::tabs::tip("Next match (↵)", cx))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(true, cx))),
+            )
+            .child(
+                button("find-close", Icon::X, style::icon::I11, false)
+                    .tooltip_beside(|_, cx| crate::tabs::tip("Close (esc)", cx))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_find(&CloseFind, window, cx)
+                    })),
+            );
         Some(
             div()
-                .id("chat-find")
-                .key_context(FIND_CONTEXT)
-                .on_action(cx.listener(Self::open_find))
-                .on_action(cx.listener(Self::close_find))
-                .on_action(cx.listener(Self::find_next))
-                .on_action(cx.listener(Self::find_previous))
-                .occlude()
                 .absolute()
                 .top(style::space::S10)
                 .right(style::r(42.))
-                .h(style::height::H32)
-                .pl(style::space::S10)
-                .pr(style::space::S4)
                 .flex()
-                .items_center()
-                .gap(style::space::S2)
-                .bg(style::panel2())
-                .border_1()
-                .border_color(if focused {
-                    style::accent()
-                } else {
-                    style::edge()
-                })
-                .rounded(style::radius::R8)
-                .shadow_lg()
-                .text_color(style::faint())
-                .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
-                .child(
-                    div()
-                        .w(style::r(190.))
-                        .ml(style::space::S6)
-                        .overflow_hidden()
-                        .child(find.editor.clone()),
-                )
-                .child(
-                    div()
-                        .min_w(style::r(52.))
-                        .mr(style::space::S4)
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_right()
-                        .ty(style::ty::CAPTION)
-                        .children(find.count().map(|(label, none)| {
-                            if none {
-                                div().text_color(style::fail()).child(label)
-                            } else {
-                                div().ty(style::ty::CAPTION.mono()).child(label)
-                            }
-                        })),
-                )
-                .child(
-                    button("find-previous", Icon::ChevronDown, style::icon::I12, true)
-                        .tooltip_beside(|_, cx| crate::tabs::tip("Previous match (⇧↵)", cx))
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(false, cx)),
-                        ),
-                )
-                .child(
-                    button("find-next", Icon::ChevronDown, style::icon::I12, false)
-                        .tooltip_beside(|_, cx| crate::tabs::tip("Next match (↵)", cx))
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.step_find(true, cx)),
-                        ),
-                )
-                .child(
-                    button("find-close", Icon::X, style::icon::I11, false)
-                        .tooltip_beside(|_, cx| crate::tabs::tip("Close (esc)", cx))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.close_find(&CloseFind, window, cx)
-                        })),
-                ),
+                .flex_col()
+                .items_end()
+                .gap(style::space::S4)
+                .child(bar)
+                .children(unread),
         )
     }
 
@@ -656,16 +874,6 @@ impl ChatView {
             .as_ref()
             .is_some_and(|f| f.editor.focus_handle(cx).contains_focused(window, cx))
     }
-}
-
-/// `texts` as paragraphs of body slot `slot`, numbered from 1 as the
-/// markup renderer numbers them.
-fn numbered(slot: usize, texts: Vec<String>) -> Vec<(usize, usize, String)> {
-    texts
-        .into_iter()
-        .enumerate()
-        .map(|(i, t)| (slot, i + 1, t))
-        .collect()
 }
 
 /// A square button of the bar showing `glyph`, turned over if `up`.
@@ -1026,6 +1234,135 @@ pub(super) mod tests {
         assert_eq!(hits("```", cx), []);
         assert_eq!(hits("**", cx), []);
         assert_eq!(hits("*.rs", cx), [(2, 6..10)]);
+    }
+
+    /// A finished command at `pos` that printed `output`, all of it
+    /// unless `cut`.
+    fn command(pos: u64, command: &str, output: &str, cut: bool) -> TimelineRow {
+        use chasm_model::{RunSeq, SpoolFile, SpoolPos, ToolKind, ToolOutcome, ToolResult};
+        let mut row = prompt(pos, "");
+        row.item.id = ItemId::user(&format!("c{pos}"));
+        row.item.body = ItemBody::ToolCall {
+            tool: ToolKind::Bash,
+            name: "Bash".into(),
+            input: serde_json::json!({ "command": command }),
+            result: Some(ToolResult {
+                outcome: ToolOutcome::Success,
+                preview: output.into(),
+                full: cut.then_some(SpoolPos {
+                    run: RunSeq(1),
+                    file: SpoolFile::Out,
+                    offset: 0,
+                    len: 1 << 20,
+                }),
+                patch: Vec::new(),
+                exit_code: Some(0),
+            }),
+            ended_ms: Some(0),
+            live_tail: None,
+        };
+        row
+    }
+
+    /// The current match, the key of the row it is on now, and the text
+    /// its paragraph was drawn with, if it was.
+    fn current(
+        chat: &Entity<ChatView>,
+        cx: &mut VisualTestContext,
+    ) -> (Hit, RowKey, Option<String>) {
+        chat.read_with(cx, |c, cx| {
+            let f = c.find.as_ref().unwrap();
+            let hit = f.hits[f.current.unwrap()].clone();
+            let row = c.rows[hit.row].key.clone();
+            let drawn = (c.selection.read(cx).paragraphs())
+                .find(|(key, _)| *key == hit.para)
+                .map(|(_, text)| text.to_owned());
+            (hit, row, drawn)
+        })
+    }
+
+    #[gpui::test]
+    fn finds_in_the_output_of_a_call_in_a_closed_run_and_opens_it(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows = turns(0, 3, &[]);
+        rows.push(command(6, "ls", "a\nb", false));
+        rows.push(command(7, "cargo test", "test failed: zebra\nok", false));
+        rows.push(reply(8, "Done.", ItemStatus::Complete));
+        serve(cx, rows, None);
+        let chat = &chats[0];
+        let run = chat.read_with(cx, |c, _| {
+            (c.rows.iter().find(|r| matches!(r.key, RowKey::Run(..))))
+                .map(|r| (r.key.clone(), r.members.len()))
+        });
+        let (run, members) = run.expect("the calls are a run");
+        assert_eq!(members, 2);
+        assert!(!chat.read_with(cx, |c, _| c.model.is_open(&run)));
+
+        find(chat, "zebra", cx);
+        let (hit, row, drawn) = current(chat, cx);
+        // The run and the call opened, the call on a row of its own, and
+        // the match is where the card draws it.
+        assert!(chat.read_with(cx, |c, _| c.model.is_open(&run)));
+        assert!(hit.card && hit.well == Some(Well::Output));
+        assert_eq!(row, hit.key);
+        assert!(chat.read_with(cx, |c, _| c.model.is_open(&hit.key)));
+        let drawn = drawn.expect("the output was drawn");
+        assert_eq!(&drawn[hit.range.clone()], "zebra");
+        assert!(in_view(chat, hit.row, cx));
+    }
+
+    #[gpui::test]
+    fn finds_a_calls_name_and_command_as_its_header_draws_them(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows = turns(0, 3, &[]);
+        rows.push(command(6, "grep -r zebra src", "src/a.rs", false));
+        serve(cx, rows, None);
+        let chat = &chats[0];
+
+        find(chat, "zebra", cx);
+        let (hit, row, drawn) = current(chat, cx);
+        assert_eq!((hit.para.1, hit.well, &row), (1, None, &hit.key));
+        assert_eq!(drawn.as_deref(), Some("grep -r zebra src"));
+        assert!(!chat.read_with(cx, |c, _| c.find.as_ref().unwrap().unread));
+
+        find(chat, "bash", cx);
+        let (hit, _, drawn) = current(chat, cx);
+        assert_eq!(hit.para.1, 0);
+        assert_eq!(drawn.as_deref(), Some("Bash"));
+    }
+
+    #[gpui::test]
+    fn finds_the_command_of_a_call_with_nothing_to_open(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows = turns(0, 3, &[]);
+        rows.push(command(6, "mkdir zebra", "", false));
+        serve(cx, rows, None);
+        let chat = &chats[0];
+
+        find(chat, "zebra", cx);
+        let (hit, _, drawn) = current(chat, cx);
+        assert_eq!(hit.para.1, 1);
+        assert_eq!(drawn.as_deref(), Some("mkdir zebra"));
+    }
+
+    #[gpui::test]
+    fn output_not_read_whole_is_searched_as_far_as_it_was(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows = turns(0, 3, &[]);
+        rows.push(command(6, "make", "building zebra", true));
+        serve(cx, rows, None);
+        let chat = &chats[0];
+
+        find(chat, "zebra", cx);
+        let found = chat.read_with(cx, |c, _| {
+            let f = c.find.as_ref().unwrap();
+            (f.hits.len(), f.unread)
+        });
+        assert_eq!(found, (1, true));
     }
 
     #[test]
