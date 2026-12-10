@@ -95,11 +95,18 @@ pub fn tokens(text: &str) -> Vec<Found> {
     out
 }
 
+/// Whether a mention can name `path`. A quote or a new line can't be in
+/// one: a quote would end a quoted mention early or start one, a mention
+/// ends at a new line, and mentions have no escapes.
+pub fn mentionable(path: &str) -> bool {
+    !path.contains(['"', '\n'])
+}
+
 /// Whether `@path` would read as something else, so its mention needs
-/// quotes: whitespace or a quote or `@` in it, punctuation ending it, or a
-/// name like an agent's.
+/// quotes: whitespace or `@` in it, punctuation ending it, or a name like
+/// an agent's.
 pub fn needs_quotes(path: &str) -> bool {
-    path.contains(|c: char| c.is_whitespace() || c == '"' || c == '@')
+    path.contains(|c: char| c.is_whitespace() || c == '@')
         || path.ends_with(TRAILING)
         || path
             .strip_prefix("agent-")
@@ -186,5 +193,17 @@ mod tests {
         for path in ["src/main.rs", "agent-cli/", "agent-notes.md", "docs/"] {
             assert!(!needs_quotes(path), "{path}");
         }
+    }
+
+    #[test]
+    fn a_path_with_a_quote_cant_be_mentioned() {
+        // Quoted, the mention would end at the path's own quote.
+        assert_eq!(
+            found("@\"a\"b c.rs\""),
+            [("@\"a\"", Token::Path("a".into()))]
+        );
+        assert!(!mentionable("a\"b.rs"));
+        assert!(!mentionable("a\nb.rs"));
+        assert!(mentionable("a b.rs"));
     }
 }

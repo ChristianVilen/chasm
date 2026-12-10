@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use chasm_model::{AgentCommand, CommandKind, CommandSource, Harness};
 
+use super::mentions::mentionable;
 use crate::files::Listing;
 
 /// The most choices a search offers.
@@ -314,7 +315,8 @@ pub fn commands(list: &[AgentCommand], query: &str) -> Vec<Entry> {
         .collect()
 }
 
-/// The paths of `listing` matching `query`, relative to the worktree. An
+/// The paths of `listing` matching `query`, relative to the worktree,
+/// leaving out those a mention can't name ([`mentionable`]). An
 /// empty query lists the files changed in the worktree, then what is at
 /// its top; one naming a directory, ending in `/`, lists what it holds.
 /// Either lists directories first. Any other is searched: by name, or by
@@ -331,6 +333,7 @@ pub fn files(listing: &Listing, query: &str) -> Vec<Entry> {
         let changed = listing
             .changed
             .iter()
+            .filter(|c| mentionable(&c.path))
             .take(LIMIT)
             .enumerate()
             .map(|(n, c)| Entry {
@@ -352,6 +355,7 @@ pub fn files(listing: &Listing, query: &str) -> Vec<Entry> {
     let mut hits: Vec<(i32, &String)> = listing
         .paths
         .iter()
+        .filter(|p| mentionable(p))
         .filter_map(|p| Some((path_score(query, p)?, p)))
         .collect();
     let depth = |p: &str| p.trim_end_matches('/').matches('/').count();
@@ -380,6 +384,7 @@ fn children(listing: &Listing, dir: &str, heading: Option<Heading>) -> Vec<Entry
         .filter(|p| {
             p.len() > dir.len()
                 && p.starts_with(dir)
+                && mentionable(p)
                 && !p[dir.len()..].trim_end_matches('/').contains('/')
         })
         .collect();
@@ -955,6 +960,22 @@ mod tests {
             chosen(files(&listing, "rc/")),
             ["src/", "src/b.rs", "src/deep/", "src/deep/c.rs"]
         );
+    }
+
+    #[test]
+    fn a_path_no_mention_can_name_isnt_offered() {
+        let paths = ["a\"b.rs", "q\"/", "q\"/x.rs", "ab.rs"]
+            .map(str::to_owned)
+            .to_vec();
+        let changed = vec![crate::files::Changed {
+            path: "a\"b.rs".into(),
+            added: false,
+            modified: None,
+        }];
+        let listing = Listing::new(paths, changed);
+        assert_eq!(chosen(files(&listing, "")), ["ab.rs"]);
+        assert_eq!(chosen(files(&listing, "b")), ["ab.rs"]);
+        assert_eq!(chosen(files(&listing, "x")), Vec::<String>::new());
     }
 
     fn chosen(entries: Vec<Entry>) -> Vec<String> {
