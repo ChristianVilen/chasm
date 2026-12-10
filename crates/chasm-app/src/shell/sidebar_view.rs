@@ -131,7 +131,7 @@ impl ActionsShown {
 /// for, kept until what the sidebar lists changes.
 #[derive(Default)]
 pub(super) struct Peekable {
-    key: Option<(u64, Folds, Option<WorktreeRef>)>,
+    key: Option<ListKey>,
     sessions: HashSet<SessionId>,
 }
 
@@ -364,11 +364,7 @@ impl Shell {
     /// hover card. What it lists is found again only when it changes, not
     /// on each frame a pointer rests on a line.
     pub(super) fn peekable(&mut self, session: SessionId, cx: &App) -> bool {
-        let key = (
-            self.sidebar_rev,
-            self.folds.clone(),
-            self.shown_worktree().cloned(),
-        );
+        let key = self.list_key();
         if self.peekable.key.as_ref() != Some(&key) {
             let focus = self.focus_model(cx);
             let sessions = peek::listed(&focus)
@@ -381,6 +377,16 @@ impl Shell {
             };
         }
         self.peekable.sessions.contains(&session)
+    }
+
+    /// What the sidebar's listing is found from, as it is now.
+    fn list_key(&self) -> ListKey {
+        (
+            self.sidebar_rev,
+            self.folds.clone(),
+            self.shown_worktree().cloned(),
+            self.stray_shape.clone(),
+        )
     }
 
     /// The shells' marks other than none, in order.
@@ -466,12 +472,7 @@ impl Render for SidebarView {
         };
         let shell = shell.read(cx);
         let inputs = shell.sidebar_inputs(cx);
-        let key = (
-            inputs.rev,
-            inputs.folds.clone(),
-            inputs.worktree.clone(),
-            shell.stray_shape.clone(),
-        );
+        let key = shell.list_key();
         if self.listed.as_ref().is_none_or(|l| l.key != key) {
             self.relist(key, shell, cx);
         }
