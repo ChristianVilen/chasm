@@ -40,9 +40,9 @@ build_seq } }`, and the client then acts on that:
 | --- | --- | --- |
 | App | Same or newer | It connects again, repeats `Hello` and, refused again, sends `ShutdownForUpgrade`. chasmd stops, leaving every shim running, and the app starts the new chasmd and connects to it. It does this once until the user retries, so a stale chasmd binary beside the app can't make it loop. |
 | App | Older | It shows "chasmd refused this app" and waits for the user to retry. It never stops a newer chasmd. |
-| `chasm ctl start`, `chasm ctl stop` | Same or newer | The same as the app: chasmd is asked to exit. `start` then starts this build's chasmd and waits for it to recover. |
-| `chasm ctl start`, `chasm ctl stop` | Older | chasmd refuses with `OlderBuild` and keeps running, and the command fails. |
-| Any other `chasm` command | Any | The command fails with the refusal. It doesn't replace chasmd. |
+| `chasm ctl start`, `chasm ctl stop`, `chasm ctl restart` | Same or newer | The same as the app: chasmd is asked to exit. `start` then starts this build's chasmd and waits for it to recover. `restart` leaves a chasmd of another protocol to `start`, so it follows the same build-sequence rules. |
+| `chasm ctl start`, `chasm ctl stop`, `chasm ctl restart` | Older | chasmd refuses with `OlderBuild` and keeps running, and the command fails. |
+| Any other `chasm` command that contacts chasmd | Any | The command fails with the refusal. It doesn't replace chasmd. |
 
 chasmd accepts `ShutdownForUpgrade` from a connection it welcomed, or right
 after refusing that connection's `Hello` for its protocol, and only from a
