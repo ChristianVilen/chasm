@@ -1,0 +1,24 @@
+{
+  "FetchResult": {
+    "req": 23,
+    "body": {
+      "Ok": {
+        "HistorySession": {
+          "hit": {
+            "harness": "Pi",
+            "native_id": "01a1dedc-d0de-72c9-a78a-4f1a0fe22074",
+            "title": "Release notes",
+            "cwd": "/code/acme",
+            "last_ms": 1764892800000,
+            "path": "/Users/me/sessions/01a1dedc-d0de-72c9-a78a-4f1a0fe22074.jsonl",
+            "resume": {
+              "Command": {
+                "command": "pi --session 01a1dedc-d0de-72c9-a78a-4f1a0fe22074"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

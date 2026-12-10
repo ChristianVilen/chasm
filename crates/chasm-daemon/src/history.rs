@@ -7,8 +7,9 @@
 //! ([`crate::history_watch`]) say it changed. It lists every transcript
 //! again every [`BACKSTOP`], for changes a watcher missed, and every
 //! [`TICK`] while a directory goes unwatched. A search thread answers
-//! [`FetchReq::SearchHistory`], [`FetchReq::BrowseHistory`] and
-//! [`FetchReq::HistoryMessages`] and [`FetchReq::HistoryDeletion`]: when
+//! [`FetchReq::SearchHistory`], [`FetchReq::BrowseHistory`],
+//! [`FetchReq::HistorySession`], [`FetchReq::HistoryMessages`] and
+//! [`FetchReq::HistoryDeletion`]: when
 //! requests queue up, it answers only each connection's latest of each
 //! kind and fails the rest as superseded. A harness's session a chasm
 //! session runs (`provider_sessions`) is found as that chasm session.
@@ -22,6 +23,7 @@
 //!
 //! [`FetchReq::SearchHistory`]: chasm_protocol::FetchReq::SearchHistory
 //! [`FetchReq::BrowseHistory`]: chasm_protocol::FetchReq::BrowseHistory
+//! [`FetchReq::HistorySession`]: chasm_protocol::FetchReq::HistorySession
 //! [`FetchReq::HistoryMessages`]: chasm_protocol::FetchReq::HistoryMessages
 //! [`FetchReq::HistoryDeletion`]: chasm_protocol::FetchReq::HistoryDeletion
 
@@ -542,6 +544,7 @@ fn open_chasm(path: &Path) -> Option<Connection> {
 enum Answer {
     /// Hits, and for a browse where the next page starts.
     Search(Vec<index::Hit>, Option<Option<HistoryCursor>>),
+    Session(Option<index::Hit>),
     Messages(Option<index::Messages>),
 }
 
@@ -620,9 +623,9 @@ impl SearchWorker {
             }
             // Nothing is indexed yet.
             return match req {
-                FetchReq::HistoryMessages { .. } | FetchReq::HistoryDeletion { .. } => {
-                    Err(FetchError::NotFound {})
-                }
+                FetchReq::HistorySession { .. }
+                | FetchReq::HistoryMessages { .. }
+                | FetchReq::HistoryDeletion { .. } => Err(FetchError::NotFound {}),
                 FetchReq::BrowseHistory { .. } => Ok(FetchBody::BrowseHistory {
                     hits: Vec::new(),
                     next: None,
@@ -700,6 +703,9 @@ impl SearchWorker {
                     });
                     Answer::Search(page.hits, Some(next))
                 }),
+            FetchReq::HistorySession { harness, native_id } => {
+                searcher.session(harness, &native_id).map(Answer::Session)
+            }
             FetchReq::HistoryMessages {
                 harness,
                 native_id,
@@ -752,7 +758,16 @@ impl SearchWorker {
                     },
                 }
             }
-            Answer::Messages(None) => return Err(FetchError::NotFound {}),
+            Answer::Session(None) | Answer::Messages(None) => return Err(FetchError::NotFound {}),
+            Answer::Session(Some(hit)) => {
+                let no_fork = no_fork(hit.harness, hit.profile.as_deref());
+                FetchBody::HistorySession {
+                    hit: Box::new(HistoryHit {
+                        no_fork,
+                        ..self.hit(hit)
+                    }),
+                }
+            }
             Answer::Messages(Some(page)) => FetchBody::HistoryMessages {
                 messages: page
                     .messages

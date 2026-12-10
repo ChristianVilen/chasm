@@ -864,6 +864,7 @@ impl SessionPub {
             // Not a session's to answer.
             FetchReq::SearchHistory { .. }
             | FetchReq::BrowseHistory { .. }
+            | FetchReq::HistorySession { .. }
             | FetchReq::HistoryMessages { .. }
             | FetchReq::HistoryDeletion { .. }
             | FetchReq::PromptHistory { .. }

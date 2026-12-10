@@ -1,0 +1,11 @@
+{
+  "Fetch": {
+    "req": 23,
+    "what": {
+      "HistorySession": {
+        "harness": "Pi",
+        "native_id": "01a1dedc-d0de-72c9-a78a-4f1a0fe22074"
+      }
+    }
+  }
+}

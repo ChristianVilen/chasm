@@ -871,6 +871,7 @@ fn handle(
             what:
                 what @ (FetchReq::SearchHistory { .. }
                 | FetchReq::BrowseHistory { .. }
+                | FetchReq::HistorySession { .. }
                 | FetchReq::HistoryMessages { .. }
                 | FetchReq::HistoryDeletion { .. }),
         } => {
@@ -1046,6 +1047,7 @@ fn handle(
                 | FetchReq::SessionPrompts { session, .. } => session.to_string(),
                 FetchReq::SearchHistory { .. }
                 | FetchReq::BrowseHistory { .. }
+                | FetchReq::HistorySession { .. }
                 | FetchReq::HistoryMessages { .. }
                 | FetchReq::HistoryDeletion { .. }
                 | FetchReq::PromptHistory { .. }

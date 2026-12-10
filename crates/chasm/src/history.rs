@@ -3,9 +3,8 @@
 //! conversation, paged by turns.
 //!
 //! A session chasm runs is named by its agent address; any other by
-//! `<harness>:<native-id>`. Conversations come from chasmd's history index
-//! (`history.sqlite`), whose search matches prompts and replies but not
-//! tool calls.
+//! `<harness>:<native-id>`. Conversations come from chasmd's history index,
+//! whose search matches prompts and replies but not tool calls.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -13,10 +12,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use chasm_core::channel::ChannelPaths;
-use chasm_history::index::{INDEX_FILE, Searcher};
-use chasm_history::{Harness, Resume, Role, SessionRef};
+use chasm_model::Harness;
 use chasm_protocol::{
     Action, Created, FetchBody, FetchError, FetchReq, HistoryCursor, HistoryFilter, HistoryHit,
+    HistoryMessage, HistoryResume,
 };
 use serde_json::json;
 
@@ -260,13 +259,56 @@ fn print_hits(ctx: &Ctx<'_>, hits: &[HistoryHit], json: bool) -> Result<()> {
     Ok(())
 }
 
-/// The history index, read-only.
-fn searcher(paths: &ChannelPaths) -> Result<Searcher> {
-    let path = paths.data_dir.join(INDEX_FILE);
-    if !path.exists() {
-        bail!("chasmd hasn't indexed the history yet");
+/// `harness`'s past session `native_id`, as chasmd's history holds it.
+fn session(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<HistoryHit> {
+    let what = FetchReq::HistorySession {
+        harness,
+        native_id: native_id.to_owned(),
+    };
+    match ctx.chasmd.fetch(what)? {
+        Ok(FetchBody::HistorySession { hit }) => Ok(*hit),
+        Ok(other) => bail!(crate::unexpected("fetch result", other)),
+        Err(FetchError::NotFound {}) => {
+            bail!("no {} session {native_id} in the history", harness.as_str())
+        }
+        Err(e) => bail!(crate::fetch_failed("reading the history", e)),
     }
-    Searcher::open(&path).map_err(|e| anyhow!("cannot open {}: {e}", path.display()))
+}
+
+/// The prompts and replies of `harness`'s past session `native_id`,
+/// oldest first.
+fn messages(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<Vec<HistoryMessage>> {
+    /// Messages per fetch: as many as chasmd answers at once.
+    const PAGE: u32 = 100;
+    let mut pages = Vec::new();
+    let mut before = None;
+    loop {
+        let what = FetchReq::HistoryMessages {
+            harness,
+            native_id: native_id.to_owned(),
+            before,
+            limit: PAGE,
+        };
+        let (page, earlier) = match ctx.chasmd.fetch(what)? {
+            Ok(FetchBody::HistoryMessages { messages, earlier }) => (messages, earlier),
+            Ok(other) => bail!(crate::unexpected("fetch result", other)),
+            Err(FetchError::NotFound {}) => {
+                bail!("no {} session {native_id} in the history", harness.as_str())
+            }
+            Err(e) => bail!(crate::fetch_failed("reading the history", e)),
+        };
+        before = page.first().map(|m| m.id);
+        pages.push(page);
+        if !earlier || before.is_none() {
+            break;
+        }
+    }
+    Ok(pages
+        .into_iter()
+        .rev()
+        .flatten()
+        .filter(|m| m.tool.is_none() && m.notice.is_none())
+        .collect())
 }
 
 /// The harness and native session ID `reference` names: a history ref, or
@@ -284,8 +326,8 @@ fn native(ctx: &mut Ctx<'_>, reference: &str) -> Result<(Harness, String)> {
 }
 
 struct Turn<'a> {
-    prompt: Option<&'a chasm_history::Item>,
-    replies: Vec<&'a chasm_history::Item>,
+    prompt: Option<&'a HistoryMessage>,
+    replies: Vec<&'a HistoryMessage>,
 }
 
 fn show(
@@ -296,25 +338,20 @@ fn show(
     json: bool,
 ) -> Result<()> {
     let (harness, native_id) = native(ctx, reference)?;
-    let searcher = searcher(ctx.paths)?;
-    let session = searcher
-        .session(harness, &native_id)?
-        .ok_or_else(|| anyhow!("no {} session {native_id} in the history", harness.as_str()))?;
-    let messages = searcher.messages(harness, &native_id)?;
+    let session = session(ctx, harness, &native_id)?;
+    let messages = messages(ctx, harness, &native_id)?;
     let mut turns: Vec<Turn<'_>> = Vec::new();
     for m in &messages {
-        match (m.role, turns.last_mut()) {
-            (Role::Assistant, Some(turn)) => turn.replies.push(m),
-            (Role::Assistant, None) => turns.push(Turn {
+        match (m.user, turns.last_mut()) {
+            (false, Some(turn)) => turn.replies.push(m),
+            (false, None) => turns.push(Turn {
                 prompt: None,
                 replies: vec![m],
             }),
-            (Role::User, _) => turns.push(Turn {
+            (true, _) => turns.push(Turn {
                 prompt: Some(m),
                 replies: Vec::new(),
             }),
-            // `messages` holds only prompts and replies.
-            (Role::Tool | Role::Notice, _) => {}
         }
     }
     let total = turns.len();
@@ -331,7 +368,7 @@ fn show(
             .map(|(i, t)| {
                 json!({
                     "n": start + i + 1,
-                    "at_ms": t.prompt.or(t.replies.first().copied()).and_then(|m| m.at_ms),
+                    "at_ms": t.prompt.or(t.replies.first().copied()).map(|m| m.at_ms),
                     "prompt": t.prompt.map(|m| &m.text),
                     "reply": t.replies.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n"),
                 })
@@ -363,12 +400,7 @@ fn show(
         out,
         "{}:{native_id} · {} · last active {} ago",
         harness.as_str(),
-        place(
-            &ctx.agents,
-            Some(&session.cwd)
-                .filter(|c| !c.is_empty())
-                .map(String::as_str)
-        ),
+        place(&ctx.agents, session.cwd.as_deref()),
         age(now - session.last_ms)
     );
     match total {
@@ -381,7 +413,7 @@ fn show(
         let at = turn
             .prompt
             .or(turn.replies.first().copied())
-            .and_then(|m| m.at_ms);
+            .map(|m| m.at_ms);
         let _ = write!(out, "\n--- turn {}", start + i + 1);
         if let Some(at) = at {
             let _ = write!(out, " · {} ago", age(now - at));
@@ -427,23 +459,12 @@ fn indent(out: &mut String, text: &str) {
 /// does: Claude's in a new chasm session that resumes it, any other in a
 /// terminal running the harness's own resume command.
 pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()> {
-    let searcher = searcher(ctx.paths)?;
-    let hit = searcher
-        .session(harness, native_id)?
-        .ok_or_else(|| anyhow!("no {} session {native_id} in the history", harness.as_str()))?;
-    let adapter = chasm_history::adapters::adapter(harness)
-        .ok_or_else(|| anyhow!("chasm can't read {} sessions", harness.as_str()))?;
-    let cwd = Some(hit.cwd.as_str()).filter(|c| !c.is_empty());
-    let resume = adapter.resume(&SessionRef {
-        native_id,
-        cwd,
-        path: &hit.path,
-    });
-    let Some(cwd) = cwd else {
+    let hit = session(ctx, harness, native_id)?;
+    let Some(cwd) = hit.cwd.as_deref() else {
         bail!("the history doesn't say where that session ran");
     };
-    match resume {
-        Resume::Claude { native_id } => {
+    match hit.resume {
+        HistoryResume::Claude { native_id } => {
             let created = match ctx.chasmd.act(Action::NewSession {
                 parent: None,
                 cwd: cwd.to_owned(),
@@ -464,14 +485,13 @@ pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()
                 ctx.agent(session)?.address
             );
         }
-        Resume::Command { argv } => {
+        HistoryResume::Command { command } => {
             let resolved = crate::terminal::resolve_in(
                 ctx.paths,
                 None,
                 PathBuf::from(cwd),
                 Some(PathBuf::from(cwd)),
             )?;
-            let command = chasm_history::shell_command(&argv);
             let name = format!("{} session", harness.display_name());
             match crate::terminal::place(ctx.paths, &resolved, &command, Some(&name), false)? {
                 Ok(placed) => println!(

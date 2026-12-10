@@ -61,6 +61,9 @@ pub enum FetchReq {
         after: Option<HistoryCursor>,
         limit: u32,
     },
+    /// A past session as a search lists it, without a snippet;
+    /// `NotFound` when the history doesn't hold it.
+    HistorySession { harness: Harness, native_id: String },
     /// Up to `limit` indexed prompts, replies, tool calls and context
     /// notices of a past session, the newest, or those before message
     /// `before`; `NotFound` when the history doesn't hold the session. chasmd
@@ -192,6 +195,9 @@ pub enum FetchBody {
         next: Option<HistoryCursor>,
         #[serde(default, skip_serializing_if = "is_false")]
         indexing: bool,
+    },
+    HistorySession {
+        hit: Box<HistoryHit>,
     },
     HistoryMessages {
         /// Oldest first.

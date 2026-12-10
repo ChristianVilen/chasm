@@ -15,7 +15,6 @@ chasm-client = { path = "../chasm-client" }
 chasm-config = { path = "../chasm-config" }
 chasm-core = { path = "../chasm-core" }
 chasm-daemon = { path = "../chasm-daemon" }
-chasm-history = { path = "../chasm-history" }
 chasm-model = { path = "../chasm-model" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }
