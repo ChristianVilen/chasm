@@ -2381,7 +2381,7 @@ pub(crate) mod tests {
     /// `session(1)`'s `Live` with an open question request for each of
     /// `questions`, given as its options' count and whether several may
     /// be chosen.
-    fn asking(questions: &[(usize, bool)]) -> chasm_protocol::LiveSnapshot {
+    pub(super) fn asking(questions: &[(usize, bool)]) -> chasm_protocol::LiveSnapshot {
         let questions = questions
             .iter()
             .enumerate()
@@ -2451,7 +2451,7 @@ pub(crate) mod tests {
         })
     }
 
-    fn picks(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> dock::Picks {
+    pub(super) fn picks(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> dock::Picks {
         chat.read_with(cx, |chat, _| {
             chat.picks.get(&ask_id()).cloned().unwrap_or_default()
         })
@@ -3321,15 +3321,20 @@ pub(crate) mod tests {
         let (chat, cx) = form_over(cx, "half-written follow-up");
         // The follow-up is set aside, not taken as the answer.
         assert_eq!(text(&chat, cx), "");
-        cx.simulate_input("mine");
-        // Enter is a new line: it neither sends nor moves the form on.
+        // Enter on an empty answer does nothing.
         cx.simulate_keystrokes("enter");
+        chat.read_with(cx, |chat, _| {
+            assert_eq!(chat.answering, Some((ask_id(), 0)))
+        });
+        cx.simulate_input("mine");
+        // ⇧↵ is a new line: it neither sends nor moves the form on.
+        cx.simulate_keystrokes("shift-enter");
         cx.simulate_input("two");
         assert_eq!(own(&chat, 0, cx), "mine\ntwo");
         assert_eq!(follow_up(cx), "half-written follow-up");
         assert_eq!(sent(cx), 0);
-        // ⌘↵ answers: on to the next question, with its own draft.
-        cx.simulate_keystrokes("cmd-enter");
+        // ↵ answers: on to the next question, with its own draft.
+        cx.simulate_keystrokes("enter");
         assert_eq!(text(&chat, cx), "");
         cx.simulate_input("other");
         assert_eq!(own(&chat, 1, cx), "other");
@@ -3360,7 +3365,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn answer_does_nothing_until_the_question_has_an_answer(cx: &mut TestAppContext) {
         let (chat, cx) = form_over(cx, "follow-up");
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes("enter");
         chat.read_with(cx, |chat, _| {
             assert_eq!(chat.answering, Some((ask_id(), 0)));
         });
@@ -3378,7 +3383,7 @@ pub(crate) mod tests {
         // The second question takes several: text joins the picks, and
         // the last answer submits the form.
         cx.simulate_input("also this");
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(answering(cx));
         assert_eq!(follow_up(cx), "follow-up");
@@ -3389,13 +3394,13 @@ pub(crate) mod tests {
         let (chat, cx) = form_over(cx, "follow-up");
         cx.simulate_input("see this");
         chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 0).importing = 1);
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes("enter");
         chat.read_with(cx, |chat, _| {
             assert!(!chat.answered(&ask_id(), 0));
             assert_eq!(chat.answering, Some((ask_id(), 0)));
         });
         chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 0).importing = 0);
-        cx.simulate_keystrokes("cmd-enter");
+        cx.simulate_keystrokes("enter");
         chat.read_with(cx, |chat, _| {
             assert_eq!(chat.answering, Some((ask_id(), 1)))
         });

@@ -16,8 +16,8 @@
 //! steps forward again, and past the newest back to the draft.
 //!
 //! While a form of questions is open the composer answers it instead: it
-//! edits an own answer for each question, Enter starts a new line and ⌘↵
-//! answers. The follow-up draft waits meanwhile, and comes back as the
+//! edits an own answer for each question, Enter answers and ⇧↵ starts a
+//! new line. The follow-up draft waits meanwhile, and comes back as the
 //! form closes.
 //!
 //! The foot shows the model, and for a harness that has them the mode and
@@ -70,7 +70,7 @@ actions!(
     ]
 );
 
-const CONTEXT: &str = "Composer";
+pub(super) const CONTEXT: &str = "Composer";
 /// The composer's context while its completion menu shows.
 const MENU_CONTEXT: &str = "Composer Completion";
 /// The composer's context while its completion menu shows that nothing
@@ -1326,7 +1326,7 @@ impl ChatView {
             send_button(
                 "answer",
                 "Answer",
-                Some("⌘↵"),
+                Some("↵"),
                 Some(style::ask()),
                 Press::when(enabled),
             )
@@ -1422,13 +1422,7 @@ impl ChatView {
                 .ty(style::ty::BODY)
                 .text_color(style::faint())
                 .child(match (turn.running, &answering) {
-                    (_, Some((.., q, _))) if q.multi_select => SharedString::from(
-                        "Add your own answer alongside any picked above. @files and images work here",
-                    ),
-                    (_, Some((.., q, _))) => SharedString::from(format!(
-                        "Your own answer to “{}”, instead of picking. @files and images work here",
-                        q.question
-                    )),
+                    (_, Some(_)) => SharedString::from("Type your own answer"),
                     _ if held => {
                         let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
                         SharedString::from(if waiting {
@@ -1544,10 +1538,10 @@ impl ChatView {
                 }
                 this.close_menu(cx);
             }))
-            .on_action(cx.listener(|this, _: &Send, window, cx| {
-                // Enter in an answer is the editor's own.
+            .on_action(cx.listener(|this, _: &Send, _, cx| {
+                // Enter answers; ⇧↵ is the editor's new line.
                 if this.answering.is_some() {
-                    window.dispatch_action(Box::new(chasm_editor::Newline), cx);
+                    this.answer_own(cx);
                 } else {
                     this.send(SendMode::Queue, cx);
                 }
@@ -2194,10 +2188,8 @@ fn answer_band(qi: usize, question: &chasm_model::Question, n: usize) -> Div {
                 .gap(style::space::S5)
                 .ty(style::ty::CAPTION)
                 .text_color(quiet)
-                .child(kbd("↵", Cap::Outline))
-                .child("new line")
-                .child(kbd("⌘↵", Cap::Outline))
-                .child("answer")
+                .child(kbd("⇧↵", Cap::Outline))
+                .child("new line ·")
                 .child(kbd("esc", Cap::Outline))
                 .child("keys"),
         )

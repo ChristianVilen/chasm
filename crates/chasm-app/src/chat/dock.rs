@@ -58,6 +58,12 @@ impl OwnAnswer {
         self.text.trim().is_empty() && self.attachments.is_empty()
     }
 
+    /// The answer's first line, as its "Something else" row shows it.
+    fn first_line(&self) -> String {
+        let first = self.text.trim().lines().next().unwrap_or("");
+        attachments::with_summary(first, &self.attachments)
+    }
+
     /// The answer on one line, as the card shows it.
     fn summary(&self) -> String {
         let text = self.text.trim();
@@ -326,7 +332,7 @@ impl ChatView {
         can_act: bool,
         unsupported: bool,
         running: bool,
-        typing: bool,
+        typing: Option<&'static str>,
         actions: &Actions,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -562,7 +568,7 @@ impl ChatView {
         card: Div,
         enabled: bool,
         busy: bool,
-        typing: bool,
+        typing: Option<&'static str>,
         deny: Stateful<Div>,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -643,7 +649,7 @@ impl ChatView {
             .get(&open.id)
             .and_then(|f| f.own.get(qi))
             .filter(|o| !o.is_blank())
-            .map(OwnAnswer::summary);
+            .map(OwnAnswer::first_line);
         let lit = style::mix(style::ask(), 0.06, style::bg());
         let lit_edge = style::mix(style::ask(), 0.55, style::border());
         let option_row = |id: String, number: usize, on: bool| {
@@ -733,11 +739,7 @@ impl ChatView {
                         .flex_none()
                         .ty(style::ty::LABEL)
                         .text_color(style::faint())
-                        .child(if typed {
-                            "your answer, in the composer below"
-                        } else {
-                            "write it in the composer below"
-                        }),
+                        .child("write it in the composer below"),
                 ),
         )
         .when(enabled, |d| {
@@ -1961,15 +1963,31 @@ fn answered(picks: Option<&Picks>, form: Option<&Form>, qi: usize) -> bool {
             || own.is_some_and(|o| !o.is_blank()))
 }
 
-/// Whether a text field has focus, whose keys are its own.
-pub(super) fn typing(window: &Window) -> bool {
-    window.context_stack().iter().any(|c| c.contains("Editor"))
+/// The text field that has focus, whose keys are its own, by the name
+/// the question card gives it.
+pub(super) fn typing(window: &Window) -> Option<&'static str> {
+    let stack = window.context_stack();
+    if !stack.iter().any(|c| c.contains("Editor")) {
+        return None;
+    }
+    let field = stack.iter().rev().find_map(|c| {
+        if c.contains(super::find::FIND_CONTEXT) {
+            Some("find bar")
+        } else if c.contains(super::aside::CONTEXT) {
+            Some("side-question field")
+        } else if c.contains(super::composer::CONTEXT) {
+            Some("composer")
+        } else {
+            None
+        }
+    });
+    Some(field.unwrap_or("text field"))
 }
 
 /// Whether what has focus takes digits and Enter itself: a text field,
 /// a menu, or the prompt rail's list.
 fn keys_taken(window: &Window) -> bool {
-    typing(window)
+    typing(window).is_some()
         || window
             .context_stack()
             .iter()
@@ -2008,9 +2026,9 @@ fn checkbox(on: bool) -> Div {
 
 /// What a form's keys do (`.qf .alt`), or how to have them back from a
 /// text field.
-fn form_keys(n: usize, typing: bool) -> Div {
-    if typing {
-        return keys_off();
+fn form_keys(n: usize, typing: Option<&'static str>) -> Div {
+    if let Some(field) = typing {
+        return keys_off(field);
     }
     div()
         .flex()
@@ -2026,13 +2044,14 @@ fn form_keys(n: usize, typing: bool) -> Div {
             d.child("–")
                 .child(kbd(SharedString::from(n.to_string()), Cap::Outline))
         })
-        .child("to pick (or toggle),")
+        .child("to pick,")
         .child(kbd("↵", Cap::Outline))
-        .child("for the next question (or to submit)")
+        .child("for the next question")
 }
 
-/// What a question card's keys say while a text field has them.
-fn keys_off() -> Div {
+/// What a question card's keys say while the text field `field` has
+/// them.
+fn keys_off(field: &str) -> Div {
     div()
         .flex()
         .flex_wrap()
@@ -2041,16 +2060,16 @@ fn keys_off() -> Div {
         .pl(style::r(3.))
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
-        .child("Typing in a text field. Press")
+        .child(SharedString::from(format!("Typing in the {field}. Press")))
         .child(kbd("esc", Cap::Outline))
         .child("to pick with keys")
 }
 
 /// "Press 1–N to pick" for the question keys pick for (`.alt`), or how
 /// to have the keys back from a text field.
-fn key_hint(n: usize, typing: bool) -> Div {
-    if typing {
-        return keys_off();
+fn key_hint(n: usize, typing: Option<&'static str>) -> Div {
+    if let Some(field) = typing {
+        return keys_off(field);
     }
     div()
         .flex()

@@ -40,7 +40,7 @@ actions!(
 );
 
 /// The panel's key context.
-const CONTEXT: &str = "ChatAside";
+pub(super) const CONTEXT: &str = "ChatAside";
 /// The command's name, and the token that makes a draft a side question.
 const TOKEN: &str = "/btw";
 /// How long an undo is offered after closing: less than chasmd keeps the
@@ -267,7 +267,19 @@ impl ChatView {
         }
     }
 
-    fn close_aside(&mut self, _: &AsideClose, window: &mut Window, cx: &mut Context<Self>) {
+    fn escape_aside(&mut self, _: &AsideClose, window: &mut Window, cx: &mut Context<Self>) {
+        // While the agent asks, Esc leaves the field for the question's
+        // keys, the side question kept.
+        if self.asking(cx) {
+            let transcript = self.selection.focus_handle(cx);
+            window.focus(&transcript, cx);
+            cx.notify();
+            return;
+        }
+        self.close_aside(window, cx);
+    }
+
+    fn close_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session;
         let answered = self
             .live_ref(cx)
@@ -485,7 +497,7 @@ impl ChatView {
             .id("aside")
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::ask_follow_up))
-            .on_action(cx.listener(Self::close_aside))
+            .on_action(cx.listener(Self::escape_aside))
             .flex_none()
             .w_full()
             .max_w(style::column::MAX_WIDTH)
@@ -539,7 +551,7 @@ impl ChatView {
                             .hover(|s| s.bg(style::hover()))
                             .tooltip_beside(|_, cx| crate::tabs::tip("Close and discard (esc)", cx))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.close_aside(&AsideClose, window, cx)
+                                this.close_aside(window, cx)
                             }))
                             .child(icon(Icon::X, style::icon::I11).text_color(style::muted())),
                     ),
@@ -685,7 +697,7 @@ mod tests {
     use chasm_protocol::{ActResult, AsideExchange, Rejection};
     use gpui::{Entity, TestAppContext};
 
-    use super::super::tests::{asked, live, mount_split, serve_live, text};
+    use super::super::tests::{asked, asking, live, mount_split, picks, serve_live, text};
     use super::*;
 
     fn exchange(question: &str, status: AsideStatus) -> AsideExchange {
@@ -796,6 +808,38 @@ mod tests {
         serve_live(cx, vec![(1, live(4, ""))], 3);
         cx.run_until_parked();
         assert_eq!(shown(cx), None);
+    }
+
+    #[gpui::test]
+    fn esc_in_the_field_gives_the_keys_to_a_question_and_keeps_it(cx: &mut TestAppContext) {
+        let mut with = asking(&[(3, false)]);
+        with.aside = Some(AsideView {
+            mid_turn: true,
+            no_context: false,
+            exchanges: vec![exchange("a", AsideStatus::Answered {})],
+        });
+        let (chat, cx) = asked(cx, with);
+        let chat = &chat;
+        chat.update_in(cx, |c, window, cx| {
+            let field = c.aside.input.focus_handle(cx);
+            window.focus(&field, cx);
+        });
+        // The field has focus: a digit is its text.
+        cx.simulate_keystrokes("2");
+        assert!(picks(chat, cx).is_empty());
+        let field = chat.read_with(cx, |c, cx| c.aside.input.read(cx).text().to_owned());
+        assert_eq!(field, "2");
+        cx.simulate_keystrokes("escape");
+        let focused = chat.update_in(cx, |c, window, cx| {
+            c.aside.input.focus_handle(cx).is_focused(window)
+        });
+        assert!(!focused);
+        assert!(
+            chat.read_with(cx, |c, _| c.aside.shown.is_some()),
+            "the panel stays"
+        );
+        cx.simulate_keystrokes("2");
+        assert_eq!(picks(chat, cx), [vec!["o1".to_owned()]]);
     }
 
     #[test]

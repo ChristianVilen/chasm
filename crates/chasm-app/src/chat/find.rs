@@ -52,7 +52,7 @@ actions!(
 /// A chat's key context, around its transcript and composer.
 pub const CHAT_CONTEXT: &str = "Chat";
 /// The find bar's key context.
-const FIND_CONTEXT: &str = "ChatFind";
+pub(super) const FIND_CONTEXT: &str = "ChatFind";
 
 /// Binds the find bar's keys, over the editor's own: call after
 /// [`chasm_editor::init`].
@@ -269,10 +269,14 @@ impl ChatView {
         };
         self.selection
             .update(cx, |s, cx| s.set_found(Vec::new(), None, false, cx));
-        let back = find
-            .restore
-            .filter(|_| self.mode == super::Mode::Active)
-            .or_else(|| self.composer_focus(cx));
+        // While the agent asks, focus goes where the question's keys work.
+        let back = if self.asking(cx) {
+            Some(self.selection.focus_handle(cx))
+        } else {
+            find.restore
+                .filter(|_| self.mode == super::Mode::Active)
+                .or_else(|| self.composer_focus(cx))
+        };
         if let Some(handle) = back {
             window.focus(&handle, cx);
         }
