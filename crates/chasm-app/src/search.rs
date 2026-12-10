@@ -196,7 +196,7 @@ pub enum SearchEvent {
 }
 
 /// Sends a fetch and returns its ID.
-type FetchFn = Box<dyn Fn(FetchReq, &mut App) -> FetchId>;
+type FetchFn = Box<dyn Fn(FetchReq, &mut Context<SearchPalette>) -> FetchId>;
 
 pub struct SearchPalette {
     fetch: FetchFn,
@@ -229,7 +229,6 @@ pub struct SearchPalette {
     focus: FocusHandle,
     now_ms: i64,
     _edits: Subscription,
-    _fetched: Subscription,
 }
 
 impl EventEmitter<SearchEvent> for SearchPalette {}
@@ -254,12 +253,12 @@ impl SearchPalette {
                 this.search(cx);
             }
         });
-        let fetched = cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.fetched(fetched, cx)
-        });
         window.focus(&query.read(cx).focus_handle(cx), cx);
         let mut this = Self {
-            fetch: Box::new(move |what, cx| hub.update(cx, |hub, _| hub.fetch(what))),
+            fetch: Box::new(move |what, cx| {
+                let me = cx.weak_entity();
+                hub.update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched))
+            }),
             model,
             profile,
             everywhere: false,
@@ -277,7 +276,6 @@ impl SearchPalette {
             focus: cx.focus_handle(),
             now_ms: sidebar::now_ms(),
             _edits: edits,
-            _fetched: fetched,
         };
         // Opens on the latest sessions.
         this.search(cx);

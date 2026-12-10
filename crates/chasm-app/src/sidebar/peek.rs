@@ -11,8 +11,8 @@ use std::time::Duration;
 use chasm_model::SessionId;
 use chasm_protocol::{AttentionReason, FetchBody, FetchError, FetchId, FetchReq, PeekPreview};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, MouseMoveEvent, Pixels, Point, SharedString,
-    Stateful, Subscription, Task, WeakEntity, anchored, deferred, div, point, prelude::*, px,
+    AnyElement, Context, Div, Entity, FontWeight, MouseMoveEvent, Pixels, Point, SharedString,
+    Stateful, Task, WeakEntity, anchored, deferred, div, point, prelude::*, px,
 };
 
 use super::focus::{AgentLine, FocusModel, LineKind};
@@ -208,7 +208,7 @@ impl Dwell {
 }
 
 /// Sends a fetch and returns its ID.
-type FetchFn = Box<dyn Fn(FetchReq, &mut App) -> FetchId>;
+type FetchFn = Box<dyn Fn(FetchReq, &mut Context<HoverPeek>) -> FetchId>;
 
 /// The hover over the sidebar's agent lines: one per window.
 pub struct HoverPeek {
@@ -218,28 +218,24 @@ pub struct HoverPeek {
     timer: Option<Task<()>>,
     /// As of the last render.
     surroundings: Surroundings,
-    _fetched: Option<Subscription>,
 }
 
 impl HoverPeek {
     /// Fetches through `hub`.
-    pub fn new(hub: Entity<SyncHub>, cx: &mut Context<Self>) -> Self {
-        let fetched = cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.fetched(fetched, cx)
-        });
-        let mut this = Self::with_fetch(move |what, cx| hub.update(cx, |hub, _| hub.fetch(what)));
-        this._fetched = Some(fetched);
-        this
+    pub fn new(hub: Entity<SyncHub>) -> Self {
+        Self::with_fetch(move |what, cx| {
+            let me = cx.weak_entity();
+            hub.update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched))
+        })
     }
 
     /// Fetches with `fetch`; results come to [`Self::fetched`].
-    fn with_fetch(fetch: impl Fn(FetchReq, &mut App) -> FetchId + 'static) -> Self {
+    fn with_fetch(fetch: impl Fn(FetchReq, &mut Context<Self>) -> FetchId + 'static) -> Self {
         Self {
             fetch: Box::new(fetch),
             dwell: Dwell::default(),
             timer: None,
             surroundings: Surroundings::default(),
-            _fetched: None,
         }
     }
 

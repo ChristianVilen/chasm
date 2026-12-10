@@ -240,17 +240,18 @@ impl Cleanup {
             this.acked(acked, cx)
         })
         .detach();
-        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.fetched(fetched, cx)
-        })
-        .detach();
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
         cx.observe(index.cell(), |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let me = cx.weak_entity();
         let list = List::Loading(hub.update(cx, |hub, _| {
-            hub.fetch(FetchReq::CleanupCandidates { project: None })
+            hub.fetch_to(
+                FetchReq::CleanupCandidates { project: None },
+                me,
+                Self::fetched,
+            )
         }));
         Self {
             hub,
@@ -413,17 +414,20 @@ impl Cleanup {
             let size_ok = sizing(&self.rows) == 0 || (inspect.len() == 0 && !checking(&self.rows));
             if let Some(i) = inspect.next() {
                 let worktree = self.rows[i].c.worktree.clone();
+                let me = cx.weak_entity();
                 let req = self.hub.update(cx, |hub, _| {
-                    hub.fetch(FetchReq::InspectWorktree { worktree })
+                    hub.fetch_to(FetchReq::InspectWorktree { worktree }, me, Self::fetched)
                 });
                 self.rows[i].inspection = Load::Pending(req);
             } else if let Some(i) = sizes.next().filter(|_| size_ok) {
                 let worktree = self.rows[i].c.worktree.clone();
+                let me = cx.weak_entity();
                 let req = self.hub.update(cx, |hub, _| {
-                    hub.fetch(FetchReq::WorktreeSize {
+                    let what = FetchReq::WorktreeSize {
                         worktree,
                         fresh: false,
-                    })
+                    };
+                    hub.fetch_to(what, me, Self::fetched)
                 });
                 self.rows[i].size = Load::Pending(req);
             } else {

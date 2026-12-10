@@ -380,10 +380,6 @@ impl Focusable for ChangesView {
 impl ChangesView {
     pub fn new(actions: Entity<Actions>, cx: &mut Context<Self>) -> Self {
         let hub = SyncHub::global(cx);
-        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.fetched(fetched, cx)
-        })
-        .detach();
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
         })
@@ -633,7 +629,10 @@ impl ChangesView {
             worktree,
             seen: self.moved.unwrap_or(0),
         };
-        let id = self.hub.update(cx, |hub, _| hub.fetch(what.clone()));
+        let me = cx.weak_entity();
+        let id = self
+            .hub
+            .update(cx, |hub, _| hub.fetch_to(what.clone(), me, Self::fetched));
         self.watch_req = Some((id, what));
     }
 
@@ -752,7 +751,10 @@ impl ChangesView {
         if matches!(self.listing, Listing::Failed(_)) {
             self.listing = Listing::Loading;
         }
-        let id = self.hub.update(cx, |hub, _| hub.fetch(what.clone()));
+        let me = cx.weak_entity();
+        let id = self
+            .hub
+            .update(cx, |hub, _| hub.fetch_to(what.clone(), me, Self::fetched));
         self.listing_req = Some((id, what));
         cx.notify();
     }
@@ -1248,7 +1250,10 @@ impl ChangesView {
         let Some(what) = self.patch_want(index) else {
             return;
         };
-        let id = self.hub.update(cx, |hub, _| hub.fetch(what.clone()));
+        let me = cx.weak_entity();
+        let id = self
+            .hub
+            .update(cx, |hub, _| hub.fetch_to(what.clone(), me, Self::fetched));
         self.asked.push(Asked {
             id,
             what,

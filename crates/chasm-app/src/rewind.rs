@@ -77,10 +77,6 @@ impl Rewind {
             this.acked(acked, cx)
         })
         .detach();
-        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.fetched(fetched, cx)
-        })
-        .detach();
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -100,7 +96,11 @@ impl Rewind {
             session: self.session,
             to: self.to.clone(),
         };
-        self.stage = Stage::Checking(self.hub.update(cx, |hub, _| hub.fetch(what)));
+        let me = cx.weak_entity();
+        self.stage = Stage::Checking(
+            self.hub
+                .update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched)),
+        );
         cx.notify();
     }
 

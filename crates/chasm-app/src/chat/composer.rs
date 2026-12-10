@@ -1231,7 +1231,10 @@ impl ChatView {
                 sessions,
                 limit: recall::LIMIT,
             };
-            let req = self.hub.update(cx, |hub, _| hub.fetch(what));
+            let me = cx.weak_entity();
+            let req = self
+                .hub
+                .update(cx, |hub, _| hub.fetch_to(what, me, Self::recall_listed));
             self.recall.asked = Some((req, text, selection));
             return true;
         }

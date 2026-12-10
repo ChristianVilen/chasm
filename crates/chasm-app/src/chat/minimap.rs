@@ -415,7 +415,10 @@ impl ChatView {
             session: self.session,
             before: older.before,
         };
-        let req = self.hub.update(cx, |hub, _| hub.fetch(what));
+        let me = cx.weak_entity();
+        let req = self
+            .hub
+            .update(cx, |hub, _| hub.fetch_to(what, me, Self::earlier_listed));
         self.minimap.asking = Some((req, older));
     }
 

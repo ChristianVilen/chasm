@@ -256,7 +256,9 @@ impl ChatView {
             offset,
             max: CHUNK,
         };
-        self.hub.update(cx, |hub, _| hub.fetch(what))
+        let me = cx.weak_entity();
+        self.hub
+            .update(cx, |hub, _| hub.fetch_to(what, me, Self::output_fetched))
     }
 
     /// Takes a chunk of an output being read, and asks the next.

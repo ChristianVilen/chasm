@@ -356,12 +356,6 @@ impl ChatView {
             this.aside_acked(acked, cx);
         })
         .detach();
-        cx.subscribe(&hub, |this, _, fetched: &crate::sync::Fetched, cx| {
-            this.recall_listed(fetched, cx);
-            this.earlier_listed(fetched, cx);
-            this.output_fetched(fetched, cx);
-        })
-        .detach();
         let files = crate::files::FileIndex::global(cx);
         cx.observe(&files, |this, _, cx| {
             this.choices_changed(completion::Kind::File, cx)

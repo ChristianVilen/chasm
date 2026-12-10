@@ -163,10 +163,6 @@ impl NewWorktree {
         })
         .detach();
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.fetched(fetched, cx)
-        })
-        .detach();
         let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
         cx.observe(index.cell(), |this, _, cx| {
             this.index_changed(cx);
@@ -562,7 +558,11 @@ impl NewWorktree {
         let what = FetchReq::PullRequests {
             project: self.project.clone(),
         };
-        self.pulls.req = Some(self.hub.update(cx, |hub, _| hub.fetch(what)));
+        let me = cx.weak_entity();
+        self.pulls.req = Some(
+            self.hub
+                .update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched)),
+        );
     }
 
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {

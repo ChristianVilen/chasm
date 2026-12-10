@@ -477,7 +477,7 @@ impl Shell {
         .detach();
         // The sidebar draws the frame again for the peek; the pane
         // doesn't show it.
-        let peek = cx.new(|cx| HoverPeek::new(hub.clone(), cx));
+        let peek = cx.new(|_| HoverPeek::new(hub.clone()));
         // The pane's spinners are kept while the shell is.
         let scope = cx.entity_id();
         cx.on_release(move |_: &mut Self, cx| forget_spin_scope(scope, cx))

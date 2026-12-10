@@ -870,7 +870,6 @@ struct Picker {
     /// Why chasmd couldn't list them.
     error: Option<String>,
     now_ms: i64,
-    _fetched: Subscription,
 }
 
 pub struct Chooser {
@@ -965,10 +964,10 @@ impl Chooser {
         this.selected = 0;
         this.scroll.scroll_to_item(0);
         this.shown = rank(&this.rows, "");
-        let fetched = cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.fetched(fetched, cx)
+        let me = cx.weak_entity();
+        let req = hub.update(cx, |hub, _| {
+            hub.fetch_to(FetchReq::Repos {}, me, Self::fetched)
         });
-        let req = hub.update(cx, |hub, _| hub.fetch(FetchReq::Repos {}));
         this.picker = Some(Picker {
             hub,
             roots,
@@ -983,7 +982,6 @@ impl Chooser {
             req,
             error: None,
             now_ms,
-            _fetched: fetched,
         });
         this
     }

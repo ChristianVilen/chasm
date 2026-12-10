@@ -139,10 +139,6 @@ impl RemoveWorktree {
             this.acked(acked, cx)
         })
         .detach();
-        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.fetched(fetched, cx)
-        })
-        .detach();
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         let index = hub.update(cx, |hub, cx| hub.acquire(Topic::Index {}, cx));
         cx.observe(index.cell(), |_, _, cx| cx.notify()).detach();
@@ -172,7 +168,11 @@ impl RemoveWorktree {
         let what = FetchReq::InspectWorktree {
             worktree: self.worktree.clone(),
         };
-        self.stage = Stage::Checking(self.hub.update(cx, |hub, _| hub.fetch(what)));
+        let me = cx.weak_entity();
+        self.stage = Stage::Checking(
+            self.hub
+                .update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched)),
+        );
         cx.notify();
     }
 
@@ -1058,23 +1058,26 @@ impl RecentlyRemoved {
             this.acked(acked, cx)
         })
         .detach();
-        cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            if let List::Loading(req) = this.list
-                && fetched.req == req
-            {
-                this.list = match &fetched.body {
-                    Ok(FetchBody::RemovedWorktrees { snapshots }) => List::Shown(snapshots.clone()),
-                    Ok(_) => List::Failed("chasmd answered something else.".into()),
-                    Err(e) => List::Failed(fetch_error(e)),
-                };
-                cx.notify();
-            }
-        })
-        .detach();
         let what = FetchReq::RemovedWorktrees {
             project: project.clone(),
         };
-        let req = hub.update(cx, |hub, _| hub.fetch(what));
+        let me = cx.weak_entity();
+        let req = hub.update(cx, |hub, _| {
+            hub.fetch_to(what, me, |this: &mut Self, fetched, cx| {
+                if let List::Loading(req) = this.list
+                    && fetched.req == req
+                {
+                    this.list = match &fetched.body {
+                        Ok(FetchBody::RemovedWorktrees { snapshots }) => {
+                            List::Shown(snapshots.clone())
+                        }
+                        Ok(_) => List::Failed("chasmd answered something else.".into()),
+                        Err(e) => List::Failed(fetch_error(e)),
+                    };
+                    cx.notify();
+                }
+            })
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {

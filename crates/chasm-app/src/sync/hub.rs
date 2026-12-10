@@ -72,14 +72,13 @@ pub struct Acked {
 
 impl EventEmitter<Acked> for SyncHub {}
 
-/// A fetch's result, emitted by the hub once per [`SyncHub::fetch`].
+/// A fetch's result, delivered once to the view that asked, by
+/// [`SyncHub::fetch_to`] or [`SyncHub::fetch_then`]; never broadcast.
 #[derive(Clone, Debug)]
 pub struct Fetched {
     pub req: FetchId,
     pub body: Result<FetchBody, FetchError>,
 }
-
-impl EventEmitter<Fetched> for SyncHub {}
 
 /// The attention edges of one pump batch, in order, emitted after the
 /// batch's topic changes: the `Index` view already holds the rows they
@@ -297,8 +296,8 @@ impl SyncHub {
         }
     }
 
-    /// Emits a fetch's result, keeping the repositories of any list of
-    /// them.
+    /// Delivers a fetch's result to its asker, keeping the repositories
+    /// of any list of them.
     fn fetched(
         &mut self,
         req: FetchId,
@@ -309,13 +308,9 @@ impl SyncHub {
             self.repos = Some(repos.clone());
             self.repo_roots = roots.clone();
         }
-        let reply = self.fetch_replies.remove(&req);
-        cx.emit(Fetched {
-            req,
-            body: body.clone(),
-        });
-        // Deferred like an action's reply, and for the same reason.
-        if let Some(reply) = reply {
+        // Deferred like an action's reply: it may read the hub, which this
+        // update holds.
+        if let Some(reply) = self.fetch_replies.remove(&req) {
             cx.defer(move |cx| reply(body, cx));
         }
     }
@@ -499,8 +494,8 @@ impl SyncHub {
     }
 
     /// [`Self::fetch`], and `reply` is called with the result, on `view`,
-    /// right after [`Fetched`] is emitted for it, as [`Self::act_then`]
-    /// does for an action.
+    /// once it arrives, after the state it belongs to is in. The reply is
+    /// dropped unrun if `view` is gone by then.
     pub fn fetch_then<V: 'static>(
         &mut self,
         what: FetchReq,
@@ -517,9 +512,24 @@ impl SyncHub {
         id
     }
 
-    /// Sends a one-shot read; its result is emitted as [`Fetched`] under
-    /// the returned ID, an error at once while not connected and when the
-    /// connection drops before it arrives.
+    /// [`Self::fetch_then`] for a view that takes the result as
+    /// [`Fetched`], which carries the ID to check against the one it
+    /// holds.
+    pub fn fetch_to<V: 'static>(
+        &mut self,
+        what: FetchReq,
+        view: WeakEntity<V>,
+        reply: fn(&mut V, &Fetched, &mut Context<V>),
+    ) -> FetchId {
+        self.fetch_then(what, view, move |v, req, body, cx| {
+            reply(v, &Fetched { req, body }, cx)
+        })
+    }
+
+    /// Sends a one-shot read; its result goes to whoever asked, under the
+    /// returned ID, an error at once while not connected and when the
+    /// connection drops before it arrives. The result is dropped unless
+    /// asked through [`Self::fetch_then`] or [`Self::fetch_to`].
     pub fn fetch(&mut self, what: FetchReq) -> FetchId {
         #[cfg(test)]
         let asked = what.clone();

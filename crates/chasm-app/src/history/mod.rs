@@ -76,7 +76,7 @@ pub enum HistoryEvent {
 
 actions!(history, [DeleteSelected]);
 
-type FetchFn = Box<dyn Fn(FetchReq, &mut App) -> FetchId>;
+type FetchFn = Box<dyn Fn(FetchReq, &mut Context<HistoryBrowser>) -> FetchId>;
 
 /// A session as the list and the preview know it.
 type Key = (Harness, String);
@@ -277,7 +277,6 @@ pub struct HistoryBrowser {
     focus: FocusHandle,
     _edits: Subscription,
     _activation: Subscription,
-    _fetched: Option<Subscription>,
 }
 
 impl EventEmitter<HistoryEvent> for HistoryBrowser {}
@@ -320,13 +319,11 @@ impl HistoryBrowser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let fetched = cx.subscribe(&hub, |this: &mut Self, _, fetched: &Fetched, cx| {
-            this.fetched(fetched, cx)
+        let fetch: FetchFn = Box::new(move |what, cx| {
+            let me = cx.weak_entity();
+            hub.update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched))
         });
-        let fetch: FetchFn = Box::new(move |what, cx| hub.update(cx, |hub, _| hub.fetch(what)));
-        let mut this = Self::with_fetch(fetch, model, profile, window, cx);
-        this._fetched = Some(fetched);
-        this
+        Self::with_fetch(fetch, model, profile, window, cx)
     }
 
     /// History sending its fetches through `fetch`; their answers come to
@@ -392,7 +389,6 @@ impl HistoryBrowser {
             focus: cx.focus_handle(),
             _edits: edits,
             _activation: activation,
-            _fetched: None,
         };
         this.ask(cx);
         this
