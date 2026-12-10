@@ -1,0 +1,22 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "fork:note",
+      "scope": {
+        "Main": {}
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "Notice": {
+          "notice": {
+            "Imported": {
+              "harness": "Claude",
+              "omitted": 3
+            }
+          }
+        }
+      }
+    }
+  }
+}

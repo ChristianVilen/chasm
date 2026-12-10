@@ -1,0 +1,523 @@
+//! The earlier conversation of a session that resumes one its agent ran
+//! outside Chasm.
+//!
+//! A new session resuming Claude session `native` that no chasm session ran
+//! shows that conversation above its own timeline, as a fork shows the one
+//! it continues ([`crate::fork::seed`]): timeline items under IDs of their
+//! own, then a [`Notice::Imported`] where chasm's part begins.
+//!
+//! The items are made once, when the session is created, from Claude's own
+//! transcript, and kept in `session_imports`. The transcript isn't read
+//! again: the resumed runs append to it, and chasm's own events already show
+//! what they say, so a later read would show it twice; and the file may be
+//! gone by then.
+//!
+//! The entries on the transcript's last branch (the chain of `parentUuid`
+//! from its last message, which leaves out what a rewind dropped) are
+//! rewritten as the stream-json frames a live run would have sent, and run
+//! through Claude's mapper and the reducer as a run of their own
+//! ([`Projector`]). Tool cards, thoughts, diffs and plans therefore look as
+//! a live run's do, and [`crate::fork::copied`] then keeps what a fork keeps
+//! of one.
+//!
+//! A subagent shows as its card with the result it returned; Claude keeps
+//! the subagent's own steps in separate files, which aren't read.
+//!
+//! Only the last [`MAX_BYTES`] of the transcript are read and only its last
+//! [`MAX_ENTRIES`] messages shown, from a prompt on, so creating the session
+//! stays quick and the items stay small. The note says how many prompts that
+//! left out.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{self, BufRead, Seek, SeekFrom};
+use std::path::Path;
+
+use chasm_model::{
+    CanonicalEvent, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, RunOutcome, RunSeq,
+    ScopeId, SessionId,
+};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+
+use crate::projector::Projector;
+
+/// The most of a transcript's end that is read.
+const MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// The most messages of it shown: user and assistant entries, one per
+/// content block.
+const MAX_ENTRIES: usize = 2500;
+
+/// A line longer than this is skipped, as a live run's is.
+const MAX_LINE: usize = 1024 * 1024;
+
+/// The earlier conversation of Claude session `native`, as found for a
+/// session of `profile`; `None` if there is none to show, or it can't be
+/// read, which leaves the session as a resume always was.
+pub(crate) fn of_claude(
+    shared: &crate::Shared,
+    native: &str,
+    profile: &crate::profile::Profile,
+) -> Option<Vec<Item>> {
+    let found =
+        crate::fork::claude_transcript(shared, native, profile).and_then(|path| match path {
+            Some(path) => claude(&path).map_err(|e| format!("cannot read {}: {e}", path.display())),
+            None => Ok(None),
+        });
+    found.unwrap_or_else(|e| {
+        eprintln!("chasmd: cannot show the earlier conversation of {native}: {e}");
+        None
+    })
+}
+
+/// The items showing the conversation in Claude's transcript at `path`,
+/// ending with the note; `None` if it shows nothing.
+pub(crate) fn claude(path: &Path) -> io::Result<Option<Vec<Item>>> {
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let cut = len > MAX_BYTES;
+    if cut {
+        file.seek(SeekFrom::Start(len - MAX_BYTES))?;
+    }
+    let mut reader = io::BufReader::new(file);
+    // The first line of a cut read is a partial one.
+    if cut {
+        reader.read_until(b'\n', &mut Vec::new())?;
+    }
+    Ok(claude_from(reader))
+}
+
+/// [`claude`] of the transcript `reader` reads.
+pub(crate) fn claude_from(mut reader: impl BufRead) -> Option<Vec<Item>> {
+    let mut entries: Vec<Value> = Vec::new();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // A cheap look first: most lines of a transcript are other kinds.
+        if line.len() > MAX_LINE || !has(&line, br#""parentUuid""#) {
+            continue;
+        }
+        if let Ok(entry) = serde_json::from_slice::<Value>(&line) {
+            entries.push(entry);
+        }
+    }
+    let shown = last_branch(&entries);
+    let mut messages: Vec<&Value> = entries
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| shown.contains(i) && is_message(e))
+        .map(|(_, e)| e)
+        .collect();
+    let mut omitted = 0u32;
+    if messages.len() > MAX_ENTRIES {
+        // From a prompt on, so no card starts without its call.
+        let from = messages.len() - MAX_ENTRIES;
+        let start = (from..messages.len()).find(|&i| is_prompt(messages[i]));
+        let start = start.unwrap_or(from);
+        omitted = messages[..start].iter().filter(|e| is_prompt(e)).count() as u32;
+        messages.drain(..start);
+    }
+    let items = items_of(&messages);
+    let mut items = crate::fork::copied(&items);
+    if items.is_empty() {
+        return None;
+    }
+    let at_ms = items.last().map_or(0, |i| i.at_ms);
+    items.push(Item {
+        id: ItemId::fork_note(),
+        scope: ScopeId::Main {},
+        parent: None,
+        turn: None,
+        status: ItemStatus::Complete,
+        at_ms,
+        body: ItemBody::Notice {
+            notice: Notice::Imported {
+                harness: Harness::Claude,
+                omitted,
+            },
+        },
+    });
+    Some(items)
+}
+
+fn has(line: &[u8], key: &[u8]) -> bool {
+    line.windows(key.len()).any(|w| w == key)
+}
+
+/// A message of the conversation: not a subagent's, a summary's or a
+/// hook's.
+fn is_message(entry: &Value) -> bool {
+    matches!(entry["type"].as_str(), Some("user" | "assistant")) && entry["isSidechain"] != true
+}
+
+/// A prompt the user typed, as opposed to a tool's result or a message
+/// Claude made up.
+fn is_prompt(entry: &Value) -> bool {
+    entry["type"] == "user"
+        && entry["isMeta"] != true
+        && entry["isCompactSummary"] != true
+        && !entry["message"]["content"]
+            .as_array()
+            .is_some_and(|b| b.iter().any(|b| b["type"] == "tool_result"))
+}
+
+/// The indexes of the entries on the transcript's last branch, from its
+/// last message back: a rewind leaves the entries it dropped in the file,
+/// off this branch. A compaction's boundary names its parent as
+/// `logicalParentUuid`. A transcript without uuids is all of it.
+fn last_branch(entries: &[Value]) -> HashSet<usize> {
+    let by_uuid: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| Some((e["uuid"].as_str()?, i)))
+        .collect();
+    let leaf = entries
+        .iter()
+        .rposition(|e| is_message(e) && e["uuid"].is_string());
+    let Some(mut at) = leaf else {
+        return (0..entries.len()).collect();
+    };
+    let mut branch = HashSet::new();
+    while branch.insert(at) {
+        let parent = entries[at]["parentUuid"]
+            .as_str()
+            .or_else(|| entries[at]["logicalParentUuid"].as_str());
+        match parent.and_then(|p| by_uuid.get(p)) {
+            Some(&next) => at = next,
+            None => break,
+        }
+    }
+    branch
+}
+
+/// What a transcript entry is as a stream-json frame, if it is one a live
+/// run sends: a prompt is the echo of one, and a tool's result names its
+/// output the way the stream does.
+fn frame(entry: &Value) -> Option<Value> {
+    let mut frame = entry.clone();
+    let object = frame.as_object_mut()?;
+    if entry["type"] == "user" {
+        if let Some(result) = object.remove("toolUseResult") {
+            object.insert("tool_use_result".to_owned(), result);
+        }
+        if is_prompt(entry) {
+            object.insert("isReplay".to_owned(), json!(true));
+        }
+    }
+    Some(frame)
+}
+
+/// The items of a run made of `messages`, which ended as it was read.
+fn items_of(messages: &[&Value]) -> Vec<Item> {
+    let mut projector = Projector::new(crate::harness::driver(Harness::Claude));
+    projector.begin_run(RunSeq(1));
+    let mut items: std::collections::BTreeMap<u64, Item> = Default::default();
+    let mut keep = |changes: Vec<chasm_model::reducer::ItemChange>| {
+        for change in changes {
+            if let chasm_model::reducer::ItemChange::Upsert { seq, item } = change {
+                items.insert(seq.0, item);
+            }
+        }
+    };
+    let mut offset = 0;
+    let mut at_ms = 0;
+    for message in messages {
+        let Some(frame) = frame(message) else {
+            continue;
+        };
+        at_ms = message["timestamp"]
+            .as_str()
+            .and_then(chasm_history::adapters::parse_time)
+            .unwrap_or(at_ms);
+        let mut bytes = serde_json::to_vec(&frame).expect("a frame encodes");
+        bytes.push(b'\n');
+        let len = bytes.len() as u64;
+        keep(projector.line(
+            offset,
+            &bytes,
+            at_ms,
+            None,
+            &mut |_: &mut CanonicalEvent, _| {},
+        ));
+        offset += len;
+    }
+    keep(projector.end(
+        RunOutcome::Exited {
+            status: None,
+            signal: None,
+        },
+        at_ms,
+    ));
+    items.into_values().collect()
+}
+
+/// Records `items` as the earlier conversation of `session`, in `tx`.
+pub(crate) fn record(
+    tx: &Connection,
+    session: SessionId,
+    harness: Harness,
+    items: &[Item],
+) -> rusqlite::Result<()> {
+    let items = serde_json::to_string(items).expect("items encode");
+    tx.execute(
+        "INSERT INTO session_imports (session_id, harness, items) VALUES (?1, ?2, ?3)",
+        params![session.to_string(), harness.as_str(), items],
+    )
+    .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chasm_model::{ToolKind, ToolOutcome};
+
+    fn lines(entries: &[Value]) -> io::Cursor<Vec<u8>> {
+        let mut text = String::new();
+        for e in entries {
+            text.push_str(&e.to_string());
+            text.push('\n');
+        }
+        io::Cursor::new(text.into_bytes())
+    }
+
+    fn user(uuid: &str, parent: Option<&str>, text: &str) -> Value {
+        json!({"type":"user","uuid":uuid,"parentUuid":parent,"isSidechain":false,
+               "timestamp":"2026-01-02T03:04:05.000Z",
+               "message":{"role":"user","content":text}})
+    }
+
+    fn assistant(uuid: &str, parent: &str, message: &str, block: Value) -> Value {
+        json!({"type":"assistant","uuid":uuid,"parentUuid":parent,"isSidechain":false,
+               "timestamp":"2026-01-02T03:04:06.000Z",
+               "message":{"id":message,"role":"assistant","model":"claude-opus-5-5",
+                          "content":[block]}})
+    }
+
+    fn result(uuid: &str, parent: &str, call: &str, text: &str) -> Value {
+        json!({"type":"user","uuid":uuid,"parentUuid":parent,"isSidechain":false,
+               "timestamp":"2026-01-02T03:04:07.000Z",
+               "message":{"role":"user","content":[
+                   {"type":"tool_result","tool_use_id":call,"content":text}]},
+               "toolUseResult":{"stdout":text,"stderr":""}})
+    }
+
+    fn conversation() -> Vec<Value> {
+        vec![
+            json!({"type":"permission-mode","permissionMode":"default"}),
+            user("u1", None, "list the files"),
+            assistant(
+                "a1",
+                "u1",
+                "m1",
+                json!({"type":"thinking","thinking":"I should look","signature":"s"}),
+            ),
+            assistant(
+                "a2",
+                "a1",
+                "m1",
+                json!({"type":"tool_use","id":"t1","name":"Bash",
+                       "input":{"command":"ls","description":"List"}}),
+            ),
+            result("u2", "a2", "t1", "one\ntwo"),
+            assistant("a3", "u2", "m2", json!({"type":"text","text":"Two files."})),
+        ]
+    }
+
+    fn bodies(items: &[Item]) -> Vec<&ItemBody> {
+        items.iter().map(|i| &i.body).collect()
+    }
+
+    /// A conversation shows as a live run's items do: the prompt, the
+    /// thought, the tool card with its output, the reply, then the note.
+    #[test]
+    fn a_transcript_shows_as_a_live_run_does() {
+        let items = claude_from(lines(&conversation())).unwrap();
+        let bodies = bodies(&items);
+        assert_eq!(bodies.len(), 5, "{bodies:#?}");
+        assert!(matches!(
+            bodies[0],
+            ItemBody::UserMessage { text, .. } if text == "list the files"
+        ));
+        assert!(matches!(bodies[1], ItemBody::Reasoning { .. }));
+        let ItemBody::ToolCall {
+            tool,
+            result: Some(result),
+            ..
+        } = bodies[2]
+        else {
+            panic!("{:?}", bodies[2]);
+        };
+        assert_eq!(*tool, ToolKind::Bash);
+        assert_eq!(result.outcome, ToolOutcome::Success);
+        assert!(matches!(
+            bodies[3],
+            ItemBody::AssistantText { text, .. } if text == "Two files."
+        ));
+        assert!(matches!(
+            bodies[4],
+            ItemBody::Notice {
+                notice: Notice::Imported {
+                    harness: Harness::Claude,
+                    omitted: 0
+                }
+            }
+        ));
+        // Under IDs a live run of the session can't make, in no turn.
+        assert!(items.iter().all(|i| i.id.as_str().starts_with("fork:")));
+        assert!(items.iter().all(|i| i.turn.is_none()));
+        assert_eq!(items[0].at_ms, 1_767_323_045_000);
+    }
+
+    /// What a rewind dropped stays in the file but isn't the conversation.
+    #[test]
+    fn only_the_last_branch_shows() {
+        let mut entries = conversation();
+        entries.push(user("u3", Some("a3"), "dropped prompt"));
+        entries.push(assistant(
+            "a4",
+            "u3",
+            "m3",
+            json!({"type":"text","text":"dropped reply"}),
+        ));
+        entries.push(user("u4", Some("a3"), "kept prompt"));
+        let items = claude_from(lines(&entries)).unwrap();
+        let texts: Vec<_> = items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["list the files", "kept prompt"]);
+    }
+
+    /// A subagent's own messages, hooks and a transcript's other entries
+    /// show nothing.
+    #[test]
+    fn other_entries_show_nothing() {
+        let mut entries = conversation();
+        entries.insert(
+            2,
+            json!({"type":"user","uuid":"s1","parentUuid":"u1","isSidechain":true,
+                   "message":{"role":"user","content":"subagent prompt"}}),
+        );
+        entries.push(
+            json!({"type":"system","subtype":"stop_hook_summary","uuid":"h1",
+                            "parentUuid":"a3"}),
+        );
+        entries.push(json!({"type":"attachment","uuid":"x1","parentUuid":"h1"}));
+        let items = claude_from(lines(&entries)).unwrap();
+        assert_eq!(items.len(), 5);
+        assert!(claude_from(lines(&[json!({"type":"permission-mode"})])).is_none());
+    }
+
+    /// A long transcript shows its last messages from a prompt on, and the
+    /// note counts the prompts left out.
+    #[test]
+    fn a_long_transcript_is_cut_at_a_prompt() {
+        let mut entries = Vec::new();
+        let mut parent: Option<String> = None;
+        for n in 0..(MAX_ENTRIES + 10) {
+            let id = format!("u{n}");
+            entries.push(user(&id, parent.as_deref(), &format!("prompt {n}")));
+            parent = Some(id);
+        }
+        let items = claude_from(lines(&entries)).unwrap();
+        let Some(Item {
+            body:
+                ItemBody::Notice {
+                    notice: Notice::Imported { omitted, .. },
+                },
+            ..
+        }) = items.last()
+        else {
+            panic!("no note");
+        };
+        assert_eq!(*omitted, 10);
+        assert_eq!(items.len(), MAX_ENTRIES + 1);
+        let ItemBody::UserMessage { text, .. } = &items[0].body else {
+            panic!()
+        };
+        assert_eq!(text, "prompt 10");
+    }
+
+    /// A call the transcript ends before the result of shows interrupted,
+    /// not as running.
+    #[test]
+    fn an_unfinished_call_isn_t_running() {
+        let mut entries = conversation();
+        entries.truncate(4);
+        let items = claude_from(lines(&entries)).unwrap();
+        assert!(items.iter().all(|i| i.status != ItemStatus::Streaming));
+        assert!(items.iter().all(|i| !i.subagent_runs()));
+    }
+
+    /// Edits keep their diff and a subagent shows as its card with the
+    /// result it returned, as in a live run.
+    #[test]
+    fn edits_and_subagents_show_as_cards() {
+        let entries = [
+            user("u1", None, "tidy up"),
+            assistant(
+                "a1",
+                "u1",
+                "m1",
+                json!({"type":"tool_use","id":"t1","name":"Edit",
+                       "input":{"file_path":"/w/a.rs","old_string":"x","new_string":"y"}}),
+            ),
+            json!({"type":"user","uuid":"u2","parentUuid":"a1","isSidechain":false,
+                   "message":{"role":"user","content":[
+                       {"type":"tool_result","tool_use_id":"t1","content":"edited"}]},
+                   "toolUseResult":{"filePath":"/w/a.rs","oldString":"x","newString":"y",
+                       "structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,
+                                           "lines":["-x","+y"]}]}}),
+            assistant(
+                "a2",
+                "u2",
+                "m2",
+                json!({"type":"tool_use","id":"t2","name":"Task",
+                       "input":{"description":"Look","prompt":"look around",
+                                "subagent_type":"general-purpose"}}),
+            ),
+            result("u3", "a2", "t2", "Found nothing."),
+        ];
+        let items = claude_from(lines(&entries)).unwrap();
+        let bodies = bodies(&items);
+        let ItemBody::ToolCall {
+            tool,
+            result: Some(r),
+            ..
+        } = bodies[1]
+        else {
+            panic!("{bodies:#?}");
+        };
+        assert_eq!(*tool, ToolKind::Edit);
+        assert_eq!(r.patch.len(), 1, "{r:?}");
+        let ItemBody::Subagent {
+            result: Some(r), ..
+        } = bodies[2]
+        else {
+            panic!("{bodies:#?}");
+        };
+        assert_eq!(r.outcome, ToolOutcome::Success);
+        assert_eq!(r.preview, "Found nothing.");
+    }
+
+    #[test]
+    fn a_transcript_is_read_from_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut text = String::new();
+        for e in conversation() {
+            text.push_str(&e.to_string());
+            text.push('\n');
+        }
+        std::fs::write(&path, text).unwrap();
+        let items = claude(&path).unwrap().unwrap();
+        assert_eq!(items.len(), 5);
+    }
+}

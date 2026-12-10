@@ -4483,6 +4483,14 @@ fn notice_text(notice: &Notice) -> (String, Rgba) {
             },
             style::faint(),
         ),
+        Notice::Imported { omitted, .. } => (
+            match omitted {
+                0 => "Earlier, outside Chasm".to_owned(),
+                1 => "Earlier, outside Chasm · 1 earlier prompt not shown".to_owned(),
+                n => format!("Earlier, outside Chasm · {n} earlier prompts not shown"),
+            },
+            style::faint(),
+        ),
         Notice::Rewound {
             prompt,
             files,
@@ -4519,7 +4527,7 @@ fn notice_glyph(notice: &Notice) -> Option<AnyElement> {
         Notice::Goal { .. } => faint(Icon::Target),
         Notice::SideChat { .. } => faint(Icon::Messages),
         Notice::Rewound { .. } => faint(Icon::Undo),
-        Notice::HandedOver { harness, .. } => Some(
+        Notice::HandedOver { harness, .. } | Notice::Imported { harness, .. } => Some(
             crate::harness::mark(*harness, style::icon::I12, style::faint(), 0.8)
                 .into_any_element(),
         ),

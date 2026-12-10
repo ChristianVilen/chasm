@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_display_state.sql"),
     include_str!("../migrations/0009_side_chats.sql"),
     include_str!("../migrations/0010_side_chat_context.sql"),
+    include_str!("../migrations/0011_session_imports.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they
@@ -401,6 +402,7 @@ mod tests {
                 "seen_marks",
                 "session_forks",
                 "session_handovers",
+                "session_imports",
                 "session_rewinds",
                 "sessions",
                 "stop_intents",

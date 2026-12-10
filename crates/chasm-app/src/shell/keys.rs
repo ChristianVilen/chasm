@@ -1000,12 +1000,6 @@ impl Shell {
                 };
                 self.notice = None;
                 self.start_agent(action, cx);
-                self.toast(
-                    "Continuing the session: the agent has its conversation, but earlier \
-                     messages aren't shown here.",
-                    None,
-                    cx,
-                );
                 cx.notify();
             }
             Ok(Continue::Command { worktree: None, .. }) => {

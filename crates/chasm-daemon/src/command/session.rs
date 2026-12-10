@@ -33,7 +33,7 @@ pub(super) fn decide(
             // A chasm session runs it already: that one is the answer, and
             // no second session resumes the same conversation. A fork is a
             // conversation of its own.
-            Ok((_, fork_tip))
+            Ok((_, (fork_tip, _)))
                 if fork_tip.is_none()
                     && let Some(existing) = resume
                         .as_deref()
@@ -48,7 +48,7 @@ pub(super) fn decide(
             }
             // The session it forks from is putting files back for a
             // rewind not recorded yet: what it would copy is about to go.
-            Ok((_, fork_tip))
+            Ok((_, (fork_tip, _)))
                 if fork_tip.is_some()
                     && let Some(native) = resume
                     && let Some(owner) = fork_owner(tx, *harness, native)?
@@ -58,13 +58,15 @@ pub(super) fn decide(
             }
             // A removal that ended since it was prepared took its
             // directory; one still running is fenced above.
-            Ok(((_, cwd, _), fork_tip)) if !Path::new(&cwd).is_dir() => rejected(match fork_tip {
-                Some(_) => Rejection::CannotFork {
-                    reason: format!("{cwd} is gone"),
-                },
-                None => Rejection::NotFound {},
-            }),
-            Ok(((session, cwd, profile), fork_tip)) => {
+            Ok(((_, cwd, _), (fork_tip, _))) if !Path::new(&cwd).is_dir() => {
+                rejected(match fork_tip {
+                    Some(_) => Rejection::CannotFork {
+                        reason: format!("{cwd} is gone"),
+                    },
+                    None => Rejection::NotFound {},
+                })
+            }
+            Ok(((session, cwd, profile), (fork_tip, earlier))) => {
                 insert_session(tx, session, &profile, &cwd, *harness, *ask_approvals, now)?;
                 set_parent(tx, session, *parent)?;
                 start_mode(
@@ -87,6 +89,9 @@ pub(super) fn decide(
                          (provider_session_id, session_id) VALUES (?1, ?2)",
                         params![native, session.to_string()],
                     )?;
+                    if let Some(items) = &earlier {
+                        crate::import::record(tx, session, *harness, items)?;
+                    }
                 }
                 if let Some(owner) = &owner {
                     crate::layout::place_new_session(tx, owner, session)?;

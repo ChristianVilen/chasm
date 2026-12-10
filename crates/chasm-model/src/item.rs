@@ -459,6 +459,14 @@ pub enum Notice {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
     },
+    /// The session resumed a conversation `harness` ran outside chasm: what
+    /// is above it is that conversation as the agent's own transcript has
+    /// it, less its first `omitted` prompts when it was too long to show.
+    Imported {
+        harness: crate::Harness,
+        #[serde(default)]
+        omitted: u32,
+    },
     /// The session was rewound to before `prompt` (its text, cut short)
     /// by action `rewind`: the conversation above is what the agent has.
     Rewound {

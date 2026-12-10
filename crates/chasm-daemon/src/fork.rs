@@ -226,6 +226,26 @@ pub(crate) fn claude_tip(
     profile: &crate::profile::Profile,
 ) -> Result<Past, Rejection> {
     let cannot = |reason: String| Rejection::CannotFork { reason };
+    let path = claude_transcript(shared, native, profile)
+        .map_err(cannot)?
+        .ok_or_else(|| cannot(format!("Claude has no transcript of {native}")))?;
+    let file = std::fs::File::open(&path)
+        .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?;
+    read_tip(std::io::BufReader::new(file))
+        .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?
+        .ok_or_else(|| cannot("the session has no reply to continue from".into()))
+}
+
+/// Where Claude keeps the transcript of its session `native`, for a
+/// session of `profile`: where the chasm session running it last kept it,
+/// where chasmd's own Claude keeps transcripts
+/// ([`crate::claude_jsonl::locate`]), or, without profiles, in the other
+/// directories History lists Claude sessions of. `None` if there is none.
+pub(crate) fn claude_transcript(
+    shared: &Shared,
+    native: &str,
+    profile: &crate::profile::Profile,
+) -> Result<Option<std::path::PathBuf>, String> {
     let session: Option<String> = shared
         .db()
         .query_row(
@@ -234,27 +254,20 @@ pub(crate) fn claude_tip(
             |r| r.get(0),
         )
         .optional()
-        .map_err(|e| cannot(format!("cannot read the provider sessions: {e}")))?;
+        .map_err(|e| format!("cannot read the provider sessions: {e}"))?;
     let source = shared.engine().source().clone();
     let own = profile.claude_dir();
     let located = crate::claude_jsonl::locate(source.as_ref(), session.as_deref(), native, &own)
-        .map_err(|e| cannot(format!("cannot look for the transcript of {native}: {e}")))?;
-    // Else, without profiles, where History found it: the fork's profile
+        .map_err(|e| format!("cannot look for the transcript of {native}: {e}"))?;
+    // Else, without profiles, where History found it: a session's profile
     // can open only what its own Claude keeps.
-    let path = located
-        .or_else(|| {
-            if profile.is_configured() {
-                return None;
-            }
-            let roots = crate::claude_jsonl::history_roots(&shared.db(), &shared.settings.config());
-            (roots.iter()).find_map(|root| crate::claude_jsonl::find(root, native))
-        })
-        .ok_or_else(|| cannot(format!("Claude has no transcript of {native}")))?;
-    let file = std::fs::File::open(&path)
-        .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?;
-    read_tip(std::io::BufReader::new(file))
-        .map_err(|e| cannot(format!("cannot read {}: {e}", path.display())))?
-        .ok_or_else(|| cannot("the session has no reply to continue from".into()))
+    Ok(located.or_else(|| {
+        if profile.is_configured() {
+            return None;
+        }
+        let roots = crate::claude_jsonl::history_roots(&shared.db(), &shared.settings.config());
+        (roots.iter()).find_map(|root| crate::claude_jsonl::find(root, native))
+    }))
 }
 
 /// [`claude_tip`] of the transcript `reader` reads; `None` if it has no
@@ -442,13 +455,14 @@ pub(crate) fn pending(db: &Connection, session: &str) -> Result<Option<Pending>,
     .map_err(|e| e.to_string())
 }
 
-/// The items a forked or handed over session's projection starts with
-/// ([`crate::handover`]); `None` for a session that is neither.
+/// The items a forked, handed over or imported session's projection starts
+/// with ([`crate::handover`], [`crate::import`]); `None` for any other.
 pub(crate) fn seed(db: &Connection, session: &str) -> Result<Option<Vec<Item>>, String> {
     let items: Option<String> = db
         .query_row(
             "SELECT items FROM session_forks WHERE session_id = ?1 \
-             UNION ALL SELECT items FROM session_handovers WHERE session_id = ?1",
+             UNION ALL SELECT items FROM session_handovers WHERE session_id = ?1 \
+             UNION ALL SELECT items FROM session_imports WHERE session_id = ?1",
             [session],
             |r| r.get(0),
         )

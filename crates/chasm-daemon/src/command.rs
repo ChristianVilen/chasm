@@ -56,7 +56,7 @@ use std::thread;
 
 use chasm_model::PromptContent;
 use chasm_model::{
-    ActionId, AgentMode, Attachment, Harness, LiveState, PromptSource, Request, RequestId,
+    ActionId, AgentMode, Attachment, Harness, Item, LiveState, PromptSource, Request, RequestId,
     RunState, SessionId, TaskStatus, TerminalId, TurnId, TurnState,
 };
 use chasm_protocol::layout::{LayoutAction, Placed};
@@ -738,9 +738,10 @@ type Spawn<T> = Result<(Allocated, T), Rejection>;
 enum Prep {
     #[default]
     None,
-    /// A `NewSession`'s session, and where it forks the session it resumes
-    /// if it forks.
-    NewSession(Spawn<Option<crate::fork::Past>>),
+    /// A `NewSession`'s session, where it forks the session it resumes if
+    /// it forks, and the earlier conversation it shows if it resumes one
+    /// chasm never ran ([`crate::import`]).
+    NewSession(Spawn<(Option<crate::fork::Past>, Option<Vec<Item>>)>),
     /// A `ForkSession`'s session, and what it copies.
     ForkSession(Spawn<crate::fork::Fork>),
     /// A `StartSideChat`'s session, and what it starts from.
@@ -778,7 +779,11 @@ macro_rules! taken {
 }
 
 impl Prep {
-    taken!(new_session, NewSession, Spawn<Option<crate::fork::Past>>);
+    taken!(
+        new_session,
+        NewSession,
+        Spawn<(Option<crate::fork::Past>, Option<Vec<Item>>)>
+    );
     taken!(fork_session, ForkSession, Spawn<crate::fork::Fork>);
     taken!(
         start_side_chat,
@@ -939,9 +944,24 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                 }
             }
             // Before allocating, which leaves a directory to remove.
+            // A conversation no chasm session ran is shown above the new
+            // session's own. One that can't be read leaves it blank, as it
+            // was.
+            let owned = match resume {
+                Some(native) => owner_of_provider_session(&shared.db(), *harness, native)
+                    .map_err(|e| e.to_string())?
+                    .is_some(),
+                None => false,
+            };
+            let earlier = match (harness, resume, &fork_tip) {
+                (Harness::Claude, Some(native), None) if !owned => {
+                    crate::import::of_claude(shared, native, &profile)
+                }
+                _ => None,
+            };
             prepared.owner = crate::layout::owner_of_new(shared, Path::new(cwd))?;
             prepared.kind = Prep::NewSession(
-                allocate(shared, cwd, &profile).map(|allocated| (allocated, fork_tip)),
+                allocate(shared, cwd, &profile).map(|allocated| (allocated, (fork_tip, earlier))),
             );
         }
         Action::ForkSession { session, at } => {
@@ -2653,11 +2673,14 @@ mod tests {
             },
             Prep::NewSession(Ok((
                 allocated(),
-                Some(crate::fork::Past {
-                    resume_at: "m".into(),
-                    model: None,
-                    mode: None,
-                }),
+                (
+                    Some(crate::fork::Past {
+                        resume_at: "m".into(),
+                        model: None,
+                        mode: None,
+                    }),
+                    None,
+                ),
             ))),
         );
         for (action, kind) in [chat, history] {

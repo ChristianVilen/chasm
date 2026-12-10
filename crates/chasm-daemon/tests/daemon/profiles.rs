@@ -225,7 +225,7 @@ fn a_place_outside_the_roots_is_chosen_for() {
 /// One user line of Claude session `sid`.
 fn claude_line(sid: &str) -> String {
     format!(
-        r#"{{"type":"user","sessionId":"{sid}","cwd":"/w","timestamp":"2026-01-01T00:00:00Z","message":{{"content":"hello"}}}}"#
+        r#"{{"type":"user","uuid":"e1","parentUuid":null,"sessionId":"{sid}","cwd":"/w","timestamp":"2026-01-01T00:00:00Z","message":{{"content":"hello"}}}}"#
     ) + "\n"
 }
 
@@ -486,6 +486,24 @@ fn a_resumed_session_keeps_the_profile_holding_it() {
         other => panic!("{other:?}\n{}", live.log()),
     };
     assert_eq!(session_profile(&live, &session.to_string()), "work");
+    // The conversation is read from that profile's own files.
+    let earlier: Vec<_> = live
+        .timeline(&session.to_string())
+        .into_iter()
+        .map(|(_, item)| item.body)
+        .collect();
+    assert!(
+        matches!(
+            earlier.as_slice(),
+            [
+                chasm_model::ItemBody::UserMessage { text, .. },
+                chasm_model::ItemBody::Notice {
+                    notice: chasm_model::Notice::Imported { .. }
+                }
+            ] if text == "hello"
+        ),
+        "{earlier:?}"
+    );
 }
 
 /// Each profile has its own Home, opened in the profile shown: a session

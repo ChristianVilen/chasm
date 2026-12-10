@@ -158,7 +158,8 @@ fn claim(db: &rusqlite::Connection, session: &str) -> rusqlite::Result<Option<St
         "UPDATE sessions SET title_claimed = 1 WHERE session_id = ?1 AND title_claimed = 0 \
          AND renamed IS NULL AND generated_title IS NULL \
          AND session_id NOT IN (SELECT session_id FROM session_forks) \
-         AND session_id NOT IN (SELECT session_id FROM session_handovers)",
+         AND session_id NOT IN (SELECT session_id FROM session_handovers) \
+         AND session_id NOT IN (SELECT session_id FROM session_imports)",
         [session],
     )?;
     Ok((claimed > 0).then_some(text))

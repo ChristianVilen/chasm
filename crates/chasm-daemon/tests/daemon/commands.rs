@@ -678,9 +678,11 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     fs::write(
         &transcript,
         format!(
-            r#"{{"type":"user","sessionId":"{SID}","cwd":"{}","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"untangle the zebra parser"}}}}"#,
+            r#"{{"type":"user","uuid":"e1","parentUuid":null,"sessionId":"{SID}","cwd":"{}","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"untangle the zebra parser"}}}}"#,
             cwd.display()
-        ) + "\n",
+        ) + "\n"
+            + r#"{"type":"assistant","uuid":"e2","parentUuid":"e1","timestamp":"2026-01-01T00:00:05Z","message":{"id":"msg_e","role":"assistant","content":[{"type":"text","text":"Untangled."}]}}"#
+            + "\n",
     )
     .unwrap();
     let mut app = App::new(&live);
@@ -714,6 +716,30 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         search_history(&mut app, "zebra", 1)[0].session,
         Some(session)
     );
+    // The session shows the conversation it resumes, then the note saying
+    // where chasm's part begins, before anything is sent.
+    let shown = |live: &Live| -> Vec<String> {
+        live.timeline(&session.to_string())
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                chasm_model::ItemBody::UserMessage { text, .. } => Some(format!("user: {text}")),
+                chasm_model::ItemBody::AssistantText { text, .. } => Some(format!("agent: {text}")),
+                chasm_model::ItemBody::Notice {
+                    notice: chasm_model::Notice::Imported { .. },
+                } => Some("note".to_owned()),
+                // The runs' own notices.
+                _ => None,
+            })
+            .collect()
+    };
+    wait_until("the earlier conversation to show", || {
+        shown(&live)
+            == [
+                "user: untangle the zebra parser",
+                "agent: Untangled.",
+                "note",
+            ]
+    });
     // Resuming it again, as a second window might, answers with the same
     // session rather than a second one on the same conversation.
     let again = app.act(Action::NewSession {
@@ -737,6 +763,25 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         let state = live.live_state(&session_id);
         state.turn == TurnState::Idle {} && state.last_turn.is_some()
     });
+    // Its runs append to the same transcript, which isn't read again: the
+    // new turn shows once, below the note.
+    fs::write(
+        &transcript,
+        fs::read_to_string(&transcript).unwrap()
+            + r#"{"type":"user","uuid":"e3","parentUuid":"e2","message":{"role":"user","content":"again"}}"#
+            + "\n",
+    )
+    .unwrap();
+    assert_eq!(
+        shown(&live),
+        [
+            "user: untangle the zebra parser",
+            "agent: Untangled.",
+            "note",
+            "user: again",
+            "agent: back"
+        ]
+    );
     // Once settled, no session shows it, but search names the settled one
     // to restore; restored, it is found as the session again.
     assert_eq!(app.act(Action::Settle { session }), done(None));
@@ -751,6 +796,17 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     wait_until("the restored session to be found again", || {
         let hits = search_history(&mut app, "zebra", 1);
         hits[0].session == Some(session) && hits[0].settled.is_none()
+    });
+    // Restored, it shows the same conversation, imported once.
+    wait_until("the restored session to show it all", || {
+        shown(&live)
+            == [
+                "user: untangle the zebra parser",
+                "agent: Untangled.",
+                "note",
+                "user: again",
+                "agent: back",
+            ]
     });
     // An ID that isn't one passes to claude as nothing.
     let refused = app.act(Action::NewSession {
