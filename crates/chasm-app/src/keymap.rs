@@ -669,6 +669,7 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     crate::remove_worktree::init(cx);
     crate::cleanup::init(cx);
     crate::rewind::init(cx);
+    crate::close_project::init(cx);
     crate::changes::init(cx);
     crate::chooser::init(cx);
     crate::history::init(cx);

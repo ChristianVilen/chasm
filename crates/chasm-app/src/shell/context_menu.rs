@@ -200,9 +200,7 @@ impl Shell {
                                 this.new_shell(worktree, cx);
                             }
                         }
-                        menu::Pick::CloseProject(project) => {
-                            this.close_project(project, window, cx)
-                        }
+                        menu::Pick::CloseProject(project) => this.close_project(project, cx),
                         menu::Pick::RemoveFromSidebar(project) => {
                             this.remove_from_sidebar(project, cx)
                         }

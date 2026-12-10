@@ -3,6 +3,7 @@ mod changes;
 mod chat;
 mod chooser;
 mod cleanup;
+mod close_project;
 mod dev_control;
 mod files;
 mod fmt;

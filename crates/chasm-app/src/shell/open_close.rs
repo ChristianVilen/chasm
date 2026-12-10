@@ -49,49 +49,31 @@ impl Shell {
 
     /// Closes `project`, asking first when it ends an agent at work or
     /// waiting on the user, or a shell running a command.
-    pub(super) fn close_project(
-        &mut self,
-        project: ProjectId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn close_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let closing = self.closing(&project, cx);
+        let ends: Vec<String> = [
+            closing.interrupts().map(|what| format!("{what}.")),
+            match closing.running.as_slice() {
+                [] => None,
+                [one] => Some(format!("{one} is still running.")),
+                many => Some(format!("{} are still running.", many.join(", "))),
+            },
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if ends.is_empty() {
+            return self.close(&project, cx);
+        }
         let name = (self.model.projects.iter())
             .find(|p| p.id == project)
             .map_or_else(|| "the project".to_owned(), |p| p.name.clone());
-        let agents = closing.interrupts().map(|what| format!("{what}."));
-        let running = match closing.running.as_slice() {
-            [] => None,
-            [one] => Some(format!("{one} is still running.")),
-            many => Some(format!("{} are still running.", many.join(", "))),
-        };
-        if agents.is_none() && running.is_none() {
-            self.close(&project, cx);
-            return;
-        }
-        let detail = [agents, running]
-            .into_iter()
-            .flatten()
-            .chain(["Closing the project ends them; sessions stay in History.".to_owned()])
-            .collect::<Vec<_>>()
-            .join(" ");
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = this.update_in(cx, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Warning,
-                    &format!("Close {name}?"),
-                    Some(&detail),
-                    &["Close", "Cancel"],
-                    cx,
-                )
-            });
-            if let Ok(answer) = answer
-                && answer.await == Ok(0)
-            {
-                this.update(cx, |this, cx| this.close(&project, cx)).ok();
-            }
-        })
-        .detach();
+        self.pending_sheet = Some(PendingSheet::CloseProject {
+            project,
+            name,
+            ends,
+        });
+        cx.notify();
     }
 
     /// Settles the agents of `project` whatever they are doing, and

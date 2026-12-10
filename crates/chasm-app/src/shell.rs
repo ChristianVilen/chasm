@@ -51,8 +51,8 @@ use chasm_terminal_view::{TerminalPane, TerminalPaneEvent, TerminalTheme};
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EntityId, FocusHandle,
     Focusable, KeyBinding, KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, PromptLevel, Render, SharedString, StyleRefinement,
-    Subscription, Task, WeakEntity, Window, actions, div, prelude::*, px, relative,
+    MouseDownEvent, Pixels, Point, Render, SharedString, StyleRefinement, Subscription, Task,
+    WeakEntity, Window, actions, div, prelude::*, px, relative,
 };
 
 use crate::actions::Actions;
@@ -61,6 +61,7 @@ use crate::actions::focus::FocusOp;
 use crate::chat::{self, ChatView};
 use crate::chooser::Opens;
 use crate::cleanup::{Cleanup, CleanupEvent};
+use crate::close_project::{CloseEvent, CloseProject};
 use crate::history::delete::{DeleteEvent, DeleteHistory};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
@@ -190,6 +191,12 @@ enum PendingSheet {
     },
     /// Deleting a past session from History.
     DeleteHistory(Box<HistoryHit>),
+    /// Closing `project`, after saying what that ends.
+    CloseProject {
+        project: ProjectId,
+        name: String,
+        ends: Vec<String>,
+    },
 }
 
 /// A session menu open in the window.
@@ -2215,6 +2222,22 @@ impl Shell {
                     }
                     this.sheet = None;
                     this.focus_selected = true;
+                    cx.notify();
+                });
+                (view.into(), sub)
+            }
+            PendingSheet::CloseProject {
+                project,
+                name,
+                ends,
+            } => {
+                let view = cx.new(|cx| CloseProject::new(name, ends, window, cx));
+                let sub = cx.subscribe_in(&view, window, move |this, _, e: &CloseEvent, _, cx| {
+                    this.sheet = None;
+                    this.focus_selected = true;
+                    if matches!(e, CloseEvent::Confirmed) {
+                        this.close(&project, cx);
+                    }
                     cx.notify();
                 });
                 (view.into(), sub)
