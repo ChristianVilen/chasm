@@ -161,6 +161,8 @@ pub struct Shared {
     worktree_ops: worktree::Running,
     /// Sessions being resumed, one resume each ([`resume::Permit`]).
     resuming: Mutex<HashSet<String>>,
+    /// Sessions the scheduler is looking at on a thread of their own.
+    pub(crate) scheduling: scheduler::Busy,
     /// Wakes the [`stop`] worker.
     stops: Sender<stop::Wake>,
     /// Wakes the [`schedule`] deadline thread early.
@@ -348,6 +350,7 @@ impl Daemon {
             settings,
             awake: power::Assertion::default(),
             idle_seen: idle_stop::Seen::default(),
+            scheduling: scheduler::Busy::default(),
             continue_pace: auto_continue::Pace::default(),
             changes: Arc::default(),
             inspections: Arc::new(changes::Pool::new(2, "chasmd-inspect")),

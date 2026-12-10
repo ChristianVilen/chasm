@@ -70,12 +70,17 @@
 //! The scheduler is told to look at a session (`poke`) when a prompt is
 //! queued, a run is attached, a write is settled, a session actor sees its
 //! run, turn or open requests change, and a resume of it finishes. It is
-//! one thread, so two looks at a session never race.
+//! one thread, so two looks at a session never race. What may take seconds
+//! on one session's worktree, starting its first run (git, direnv, the
+//! shim) and sending a prompt that starts a turn (its checkpoint), goes on
+//! a thread of its own, so other sessions' prompts don't wait. The session
+//! is busy meanwhile ([`Busy`]): a poke for it is kept, and it is looked at
+//! again once that thread is done.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
 use chasm_model::PromptContent;
@@ -126,11 +131,83 @@ fn run(shared: &Weak<Shared>, rx: &Receiver<Poke>) {
             }
         }
         for session in sessions {
+            if shared.scheduling.poke_busy(&session) {
+                continue;
+            }
             if let Err(e) = schedule(&shared, &session) {
                 eprintln!("chasmd: session {session}: {e}");
             }
         }
     }
+}
+
+/// Sessions the scheduler is looking at on a thread of their own, each
+/// with whether it was poked meanwhile.
+#[derive(Default)]
+pub(crate) struct Busy(Mutex<HashMap<String, bool>>);
+
+impl Busy {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, bool>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether `session` is busy, keeping the poke for when it is done.
+    fn poke_busy(&self, session: &str) -> bool {
+        self.map()
+            .get_mut(session)
+            .map(|poked| *poked = true)
+            .is_some()
+    }
+
+    #[cfg(test)]
+    fn contains(&self, session: &str) -> bool {
+        self.map().contains_key(session)
+    }
+}
+
+/// A session made busy until this is dropped, which pokes it again if it
+/// was poked meanwhile or `again` is set.
+struct Slot {
+    shared: Arc<Shared>,
+    session: String,
+    again: bool,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // Free before the poke, so the scheduler looks at it.
+        let poked = self.shared.scheduling.map().remove(&self.session);
+        if poked == Some(true) || self.again {
+            self.shared.poke(&self.session);
+        }
+    }
+}
+
+/// Runs `work` for `session` on a thread named `name`, the session busy
+/// until it is done. Only the scheduler thread calls it, for a session
+/// that isn't busy.
+fn offload(
+    shared: &Arc<Shared>,
+    session: &str,
+    name: &str,
+    work: impl FnOnce(&Arc<Shared>, &str, &mut Slot) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    shared.scheduling.map().insert(session.to_owned(), false);
+    let mut slot = Slot {
+        shared: shared.clone(),
+        session: session.to_owned(),
+        again: false,
+    };
+    thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let (shared, session) = (slot.shared.clone(), slot.session.clone());
+            if let Err(e) = work(&shared, &session, &mut slot) {
+                eprintln!("chasmd: session {session}: {e}");
+            }
+        })
+        .map(drop)
+        .map_err(|e| format!("cannot start {name}: {e}"))
 }
 
 fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
@@ -263,7 +340,10 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             return Ok(());
         }
         let Some(run) = current else {
-            return launch_first(shared, session, cwd);
+            // Its attach pokes the session.
+            return offload(shared, session, "chasmd-launch", |shared, session, _| {
+                launch_first(shared, session, cwd)
+            });
         };
         if let Some(marked) =
             resume_wanted(&shared.db(), session, &run).map_err(|e| e.to_string())?
@@ -273,28 +353,47 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         let Some(turn) = next_turn(shared, session, &run)? else {
             return Ok(());
         };
+        if turn.steer_only {
+            match dispatch(shared, session, &run, &turn)? {
+                Committed::No => return Ok(()),
+                Committed::Yes | Committed::Again => continue,
+            }
+        }
         // The turn the prompt waits behind may have ended since the probe
-        // above: its probe goes out first. If the run moves on meanwhile,
-        // the check below comes back here.
-        if !turn.steer_only {
-            probe_context(shared, session)?;
-        }
-        let Some(prepared) = prepare(shared, session, &run, &turn)? else {
-            return Ok(());
-        };
-        // The write was made with no lock held; the run may have moved on
-        // meanwhile.
-        if next_turn(shared, session, &run)?.as_ref() != Some(&turn) {
-            continue;
-        }
-        match commit(shared, session, &run, &turn, prepared)? {
-            Committed::Yes => {}
-            Committed::No => return Ok(()),
-            Committed::Again => continue,
-        }
-        shared.engine().control_changed(session);
-        crate::live::kick(shared, &(session.to_owned(), run));
+        // above: its probe goes out first.
+        probe_context(shared, session)?;
+        // Its checkpoint may take seconds. If the run moves on meanwhile,
+        // the session is looked at again.
+        return offload(
+            shared,
+            session,
+            "chasmd-dispatch",
+            move |shared, session, slot| {
+                let committed = dispatch(shared, session, &run, &turn)?;
+                slot.again = !matches!(committed, Committed::No);
+                Ok(())
+            },
+        );
     }
+}
+
+/// Prepares the next prompt for `run` as `turn` takes it and moves it to
+/// the outbox. `Again` if the run moved on meanwhile.
+fn dispatch(shared: &Shared, session: &str, run: &str, turn: &Turn) -> Result<Committed, String> {
+    let Some(prepared) = prepare(shared, session, run, turn)? else {
+        return Ok(Committed::No);
+    };
+    // The write was made with no lock held; the run may have moved on
+    // meanwhile.
+    if next_turn(shared, session, run)?.as_ref() != Some(turn) {
+        return Ok(Committed::Again);
+    }
+    let committed = commit(shared, session, run, turn, prepared)?;
+    if matches!(committed, Committed::Yes) {
+        shared.engine().control_changed(session);
+        crate::live::kick(shared, &(session.to_owned(), run.to_owned()));
+    }
+    Ok(committed)
 }
 
 /// How the next prompt goes into a run, decided from its live state.
@@ -1502,6 +1601,41 @@ mod tests {
     use chasm_model::{Harness, SessionId};
 
     use super::*;
+
+    /// A session whose look went to a thread of its own keeps its pokes
+    /// until it is done, without holding up another session.
+    #[test]
+    fn a_busy_session_keeps_its_pokes_for_later() {
+        use chasm_core::channel::{Channel, ChannelPaths};
+        let home = tempfile::tempdir().unwrap();
+        let channel = Channel::parse(&format!("test-busy-{}", std::process::id())).unwrap();
+        // SAFETY: no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let paths = ChannelPaths::new(channel, home.path(), uid);
+        let _end = chasm_run::procs::ChannelGuard::new(paths.clone());
+        let daemon = crate::Daemon::start(paths).unwrap();
+        let shared = daemon.shared();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        offload(shared, "a", "test-slow", move |_, _, _| {
+            let _ = wait.recv();
+            Ok(())
+        })
+        .unwrap();
+        assert!(shared.scheduling.poke_busy("a"));
+        assert!(!shared.scheduling.poke_busy("b"), "b isn't held up");
+        assert_eq!(shared.scheduling.map().get("a"), Some(&true), "kept");
+        go.send(()).unwrap();
+        wait_until(|| !shared.scheduling.contains("a"));
+        assert!(!shared.scheduling.poke_busy("a"), "free once done");
+    }
+
+    fn wait_until(done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 
     /// After recovery the scheduler visits each session with queued
     /// prompts, each whose run may have a handshake step or a request to
