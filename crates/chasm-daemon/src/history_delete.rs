@@ -313,7 +313,12 @@ pub(crate) fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, a
         settled: *settled,
         refused: None,
     };
-    let result = match delete(shared, *harness, native_id.clone(), confirmed) {
+    let rejection = shared.state().rejection();
+    let deleted = match rejection {
+        Some(reason) => Err(reason),
+        None => delete(shared, *harness, native_id.clone(), confirmed),
+    };
+    let result = match deleted {
         Ok(()) => ActResult::Done {
             created: None,
             draft_rev: None,

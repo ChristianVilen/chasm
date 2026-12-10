@@ -2038,21 +2038,25 @@ fn dismiss_runaway(
 /// reach the global actor ahead of the `Ack` queued behind them. No
 /// receipt is kept: registering again finds the same project.
 fn open_project(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, path: &str) {
-    let result = match crate::worktree::open(shared, Path::new(path)) {
-        Some(Ok((row, _))) => ActResult::Done {
-            created: Some(Created::Project {
-                project: row.id,
-                root: row.root,
+    let rejection = shared.state().rejection();
+    let result = match rejection {
+        Some(reason) => rejected(reason),
+        None => match crate::worktree::open(shared, Path::new(path)) {
+            Some(Ok((row, _))) => ActResult::Done {
+                created: Some(Created::Project {
+                    project: row.id,
+                    root: row.root,
+                }),
+                draft_rev: None,
+            },
+            Some(Err(message)) => rejected(Rejection::NotARepository {
+                path: path.to_owned(),
+                message,
             }),
-            draft_rev: None,
+            None => rejected(Rejection::Internal {
+                message: "the project catalog didn't answer in time".into(),
+            }),
         },
-        Some(Err(message)) => rejected(Rejection::NotARepository {
-            path: path.to_owned(),
-            message,
-        }),
-        None => rejected(Rejection::Internal {
-            message: "the project catalog didn't answer in time".into(),
-        }),
     };
     let (done, queued) = mpsc::channel();
     shared.publish(GlobalMsg::Ack(Ack {
