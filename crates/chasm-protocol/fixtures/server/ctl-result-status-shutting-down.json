@@ -1,0 +1,28 @@
+{
+  "CtlResult": {
+    "req": 42,
+    "response": {
+      "Status": {
+        "pid": 4242,
+        "channel": "stable",
+        "epoch": 8,
+        "phase": "ShuttingDown",
+        "scheduler_enabled": false,
+        "build_id": null,
+        "blockers": [],
+        "blocked_sessions": [],
+        "stopping": true,
+        "keeping_awake": false,
+        "runs": [],
+        "outbox": {
+          "pending": 0,
+          "awaiting_ack": 0,
+          "written": 0,
+          "uncertain": 0,
+          "failed": 0,
+          "unsent": 0
+        }
+      }
+    }
+  }
+}

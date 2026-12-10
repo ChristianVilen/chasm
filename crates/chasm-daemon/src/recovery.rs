@@ -182,9 +182,12 @@ pub(crate) fn recover_all(shared: &Arc<Shared>) -> Vec<String> {
         .cloned()
         .collect();
     let mut seen = HashSet::new();
+    shared.state().recovering = (0, scan.runs.len() as u64);
     for (session, run, dir) in &scan.runs {
         recover_run(shared, session, run, dir);
         seen.insert((session.clone(), run.clone()));
+        shared.state().recovering.0 += 1;
+        shared.publish(GlobalMsg::Phase);
     }
     errors.extend(recover_reserved(shared, &scan, &seen));
     let pending = match outbox::pending_runs(&shared.db()) {

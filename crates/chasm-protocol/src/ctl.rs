@@ -358,11 +358,16 @@ mod hex {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     #[default]
-    /// Scanning sessions and reconciling the outbox, or waiting on work
-    /// recovery requires ([`Status::blockers`]).
+    /// Scanning sessions and reconciling the outbox.
     Recovering,
-    /// Recovery finished with nothing outstanding.
+    /// Recovery finished and the scheduler is on. A blocked run still holds
+    /// up its own session ([`Status::blocked_sessions`]).
     Ready,
+    /// A scan or database error keeps the scheduler off until chasmd
+    /// restarts ([`Status::blockers`]).
+    Failed,
+    /// chasmd has accepted `Shutdown`.
+    ShuttingDown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,8 +384,8 @@ pub struct Status {
     /// build.
     #[serde(default)]
     pub build_id: Option<String>,
-    /// What keeps the phase from `Ready`: recovery still running, a scan or
-    /// database error, or a blocked run.
+    /// What holds work up: recovery still running, a scan or database
+    /// error, a stop, or a blocked run.
     #[serde(default)]
     pub blockers: Vec<String>,
     /// Sessions that take no new work because one of their runs is blocked.
@@ -502,6 +507,8 @@ impl Status {
         let phase = match self.phase {
             Phase::Recovering => "recovering",
             Phase::Ready => "ready",
+            Phase::Failed => "failed",
+            Phase::ShuttingDown => "shutting_down",
         };
         let _ = writeln!(out, "pid={}", self.pid);
         let _ = writeln!(out, "channel={}", self.channel);

@@ -1,0 +1,30 @@
+{
+  "CtlResult": {
+    "req": 42,
+    "response": {
+      "Status": {
+        "pid": 4242,
+        "channel": "stable",
+        "epoch": 8,
+        "phase": "Failed",
+        "scheduler_enabled": false,
+        "build_id": null,
+        "blockers": [
+          "cannot read the runs directory: permission denied"
+        ],
+        "blocked_sessions": [],
+        "stopping": false,
+        "keeping_awake": false,
+        "runs": [],
+        "outbox": {
+          "pending": 0,
+          "awaiting_ack": 0,
+          "written": 0,
+          "uncertain": 0,
+          "failed": 0,
+          "unsent": 0
+        }
+      }
+    }
+  }
+}

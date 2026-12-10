@@ -190,10 +190,7 @@ impl Publisher {
     /// What a new or reset subscription to `topic` gets now.
     fn current(&self, id: SubId, topic: Topic) -> (TopicSnapshot, Sub) {
         let (body, low) = if self.recovering {
-            (
-                TopicSnapshot::Building { done: 0, total: 2 },
-                TimelinePos(0),
-            )
+            (TopicSnapshot::Building {}, TimelinePos(0))
         } else {
             snapshot(self, &topic)
         };
@@ -721,7 +718,7 @@ impl Publisher {
     pub fn recovery_progress(&mut self) {
         for conn in self.conns.values_mut() {
             for sub in conn.subs.values().filter(|s| s.building) {
-                let body = TopicSnapshot::Building { done: 1, total: 2 };
+                let body = TopicSnapshot::Building {};
                 if conn.queue.push_snapshot(sub.id, body).is_err() {
                     conn.dead = true;
                 }

@@ -192,6 +192,8 @@ pub struct Shared {
 struct State {
     /// The startup scan has finished.
     recovered: bool,
+    /// The runs the startup scan has recovered, and how many it found.
+    recovering: (u64, u64),
     /// When it finished.
     recovered_at: Option<i64>,
     /// What recovery or a shim connection couldn't do, which a restart has
@@ -218,8 +220,8 @@ struct State {
 }
 
 impl State {
-    /// What keeps the phase from `Ready`. Empty once recovery has finished
-    /// with no errors and no run is blocked.
+    /// What holds work up: [`Self::global_blockers`], and each blocked run,
+    /// which holds up only its own session.
     fn blockers(&self) -> Vec<String> {
         let mut blockers = self.global_blockers();
         for run in self.runs.values() {
@@ -375,8 +377,9 @@ impl Daemon {
     }
 
     /// Steps 4 to 6: recovers every run and worktree operation. Returns what
-    /// keeps the scheduler off; it is enabled once that is empty, which may
-    /// be later, when a background attach succeeds.
+    /// keeps the scheduler off for every session: a scan or database error.
+    /// A run left blocked, which a background attach may still clear, holds
+    /// up only its own session ([`Self::status`] lists it).
     pub fn recover(&self) -> Vec<String> {
         // Before any git recovery runs on a worktree.
         git_lease::take(&self.shared.paths.data_dir);
@@ -399,7 +402,7 @@ impl Daemon {
         st.errors.extend(errors);
         st.recovered = true;
         st.recovered_at = Some(now_ms());
-        let blockers = st.blockers();
+        let blockers = st.global_blockers();
         drop(st);
         self.shared.publish(GlobalMsg::Phase);
         // Once the runs are recovered: a rewind's step waits for its run
@@ -611,7 +614,8 @@ impl Shared {
                 errors: st.errors.clone(),
             }
         } else {
-            DaemonPhase::Recovering { done: 0, total: 0 }
+            let (done, total) = st.recovering;
+            DaemonPhase::Recovering { done, total }
         }
     }
 
@@ -628,7 +632,15 @@ impl Shared {
         if let Err(e) = &counts {
             blockers.push(format!("cannot count the outbox: {e}"));
         }
-        let ready = blockers.is_empty() && !st.stopping;
+        let phase = if st.stopping {
+            Phase::ShuttingDown
+        } else if !st.errors.is_empty() || counts.is_err() {
+            Phase::Failed
+        } else if !st.recovered {
+            Phase::Recovering
+        } else {
+            Phase::Ready
+        };
         let mut blocked_sessions: Vec<String> = st
             .runs
             .values()
@@ -640,11 +652,7 @@ impl Shared {
             pid: std::process::id(),
             channel: self.paths.channel.to_string(),
             epoch: self.epoch,
-            phase: if ready {
-                Phase::Ready
-            } else {
-                Phase::Recovering
-            },
+            phase,
             scheduler_enabled: st.global_blockers().is_empty() && counts.is_ok(),
             build_id: Some(chasm_build::BUILD_ID.to_owned()),
             blockers,

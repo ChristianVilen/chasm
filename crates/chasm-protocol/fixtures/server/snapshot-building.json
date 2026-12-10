@@ -3,10 +3,7 @@
     "sub": 3,
     "seq": 0,
     "body": {
-      "Building": {
-        "done": 120,
-        "total": 800
-      }
+      "Building": {}
     }
   }
 }

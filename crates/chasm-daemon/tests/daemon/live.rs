@@ -316,7 +316,7 @@ fn a_blocked_run_holds_up_only_its_own_session() {
 
     let status = live.env.status().unwrap();
     assert!(status.scheduler_enabled, "{status:#?}");
-    assert_eq!(status.phase, Phase::Recovering);
+    assert_eq!(status.phase, Phase::Ready);
     assert_eq!(status.blocked_sessions, std::slice::from_ref(&blocked));
     match live.send(&blocked, INIT) {
         Response::Error(e) => assert!(e.contains("blocked"), "{e}"),

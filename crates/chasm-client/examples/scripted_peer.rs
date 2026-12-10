@@ -292,7 +292,7 @@ fn script(listener: &UnixListener) -> Result<()> {
     peer.send(ServerMsg::Snapshot {
         sub: index,
         seq: 0,
-        body: TopicSnapshot::Building { done: 0, total: 1 },
+        body: TopicSnapshot::Building {},
     })?;
     peer.send(ServerMsg::DaemonReady {})?;
     let (action_id, action) = peer.recv_act()?;

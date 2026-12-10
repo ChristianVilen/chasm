@@ -41,8 +41,8 @@ pub struct TopicState {
     next_seq: u64,
     /// The current subscription hasn't delivered a usable snapshot yet.
     awaiting: bool,
-    /// Progress of a `Building` snapshot on the current subscription.
-    pub building: Option<(u64, u64)>,
+    /// The current subscription's last snapshot is `Building`.
+    pub building: bool,
     /// The cursor of the outstanding `LoadOlder`, so only one is sent at
     /// a time.
     page_request: Option<PageCursor>,
@@ -274,7 +274,7 @@ impl Store {
                 sub: None,
                 next_seq: 0,
                 awaiting: true,
-                building: None,
+                building: false,
                 page_request: None,
                 layout_revs: HashMap::new(),
                 view: View::Empty,
@@ -330,7 +330,7 @@ impl Store {
                     // The subscriptions ended with the connection.
                     for topic in self.topics.values_mut() {
                         topic.awaiting = true;
-                        topic.building = None;
+                        topic.building = false;
                         topic.page_request = None;
                     }
                 }
@@ -348,7 +348,7 @@ impl Store {
                 state.sub = Some(sub);
                 state.next_seq = 0;
                 state.awaiting = true;
-                state.building = None;
+                state.building = false;
                 state.page_request = None;
                 Ok(Applied::Changed(handle))
             }
@@ -413,8 +413,8 @@ impl TopicState {
                 self.page_request = None;
             }
             ServerMsg::Snapshot { body, .. } => {
-                if let TopicSnapshot::Building { done, total } = body {
-                    self.building = Some((done, total));
+                if let TopicSnapshot::Building {} = body {
+                    self.building = true;
                     return Ok(true);
                 }
                 self.view = snapshot_view(&self.topic, body, &epoch_ok)?;
@@ -423,7 +423,7 @@ impl TopicState {
                     _ => HashMap::new(),
                 };
                 self.awaiting = false;
-                self.building = None;
+                self.building = false;
                 self.page_request = None;
             }
             ServerMsg::Delta { ops, .. } => {

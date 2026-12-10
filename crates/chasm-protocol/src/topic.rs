@@ -48,10 +48,7 @@ pub enum TopicSnapshot {
     /// The topic's state is still being built, for example while chasmd
     /// recovers; a further snapshot follows, and no `Delta` or `PageAdded`
     /// comes before it.
-    Building {
-        done: u64,
-        total: u64,
-    },
+    Building {},
     Index {
         rows: Vec<Row>,
     },

@@ -971,15 +971,13 @@ mod tests {
     #[test]
     fn a_further_snapshot_replaces_pending_ops_and_keeps_seq() {
         let (mut q, now) = queue(Limits::default());
-        q.subscribe(T, TopicSnapshot::Building { done: 0, total: 2 })
-            .unwrap();
+        q.subscribe(T, TopicSnapshot::Building {}).unwrap();
         let first = drain(&mut q, now);
         assert!(matches!(
             first[1],
             ServerMsg::Snapshot { sub: T, seq: 0, .. }
         ));
-        q.push_snapshot(T, TopicSnapshot::Building { done: 1, total: 2 })
-            .unwrap();
+        q.push_snapshot(T, TopicSnapshot::Building {}).unwrap();
         q.push_global(ack()).unwrap();
         q.push_snapshot(T, empty()).unwrap();
         let msgs = drain(&mut q, now);

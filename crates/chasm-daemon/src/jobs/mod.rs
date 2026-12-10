@@ -451,7 +451,7 @@ impl Worker {
                     Some(latest) => TopicSnapshot::Jobs {
                         snapshot: Box::new(latest.clone()),
                     },
-                    None => TopicSnapshot::Building { done: 0, total: 0 },
+                    None => TopicSnapshot::Building {},
                 };
                 if conn.subscribe(sub, snapshot) {
                     self.subs.push((conn, sub));

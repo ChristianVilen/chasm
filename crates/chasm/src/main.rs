@@ -1167,7 +1167,7 @@ const KICK_AGAIN: Duration = Duration::from_secs(1);
 /// and may stay blocked for good, so it doesn't keep `start` waiting; the
 /// printed status lists it as a blocker.
 fn recovered(status: &ctl::Status) -> bool {
-    status.phase == Phase::Ready || status.scheduler_enabled
+    status.phase == Phase::Ready
 }
 
 /// What a chasmd that isn't ready reports as keeping its scheduler off, as
@@ -1248,7 +1248,8 @@ mod tests {
             outbox: ctl::OutboxCounts::default(),
         };
         assert!(!recovered(&status));
-        // Recovery done, one run blocked: the phase stays Recovering.
+        // Recovery done, one run blocked.
+        status.phase = Phase::Ready;
         status.scheduler_enabled = true;
         status.blockers = vec!["run s/r is blocked".into()];
         status.blocked_sessions = vec!["s".into()];

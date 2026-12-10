@@ -773,12 +773,12 @@ fn delayed_shim_keeps_its_session_closed_until_attached() {
     session_dir::write_json_atomic(&dir, CHILD, &child).unwrap();
 
     let daemon = env.daemon_unrecovered();
-    let blockers = daemon.recover();
-    assert!(!blockers.is_empty());
-    let status = daemon.status();
-    assert_eq!(status.phase, Phase::Recovering);
     // Only the run's own session waits for it.
+    assert!(daemon.recover().is_empty());
+    let status = daemon.status();
+    assert_eq!(status.phase, Phase::Ready);
     assert!(status.scheduler_enabled);
+    assert_eq!(status.blockers.len(), 1, "{:?}", status.blockers);
     assert_eq!(status.blocked_sessions, ["s1"]);
     assert_eq!(run_state(&status, &run).state, RunState::Blocked);
     assert!(
@@ -812,7 +812,7 @@ fn delayed_shim_keeps_its_session_closed_until_attached() {
     };
     write_msg(&mut conn, &ack).unwrap();
     wait_until("the session to open", || {
-        daemon.status().phase == Phase::Ready
+        daemon.status().blocked_sessions.is_empty()
     });
     let status = daemon.status();
     assert!(status.blocked_sessions.is_empty());
@@ -960,7 +960,7 @@ fn unreadable_runs_directory_keeps_the_gate_closed() {
         "{blockers:?}"
     );
     let status = daemon.status();
-    assert_eq!(status.phase, Phase::Recovering);
+    assert_eq!(status.phase, Phase::Failed);
     assert!(!status.scheduler_enabled);
     assert_eq!(status.blockers, blockers);
 }
