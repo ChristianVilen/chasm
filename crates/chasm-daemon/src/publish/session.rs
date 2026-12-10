@@ -20,11 +20,11 @@
 //! the `older` cursor of its latest snapshot or page, up. Changes to rows
 //! below it aren't sent; `Len` counts the whole scope.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use chasm_model::reducer::{ItemChange, ItemSeq};
-use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile};
+use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile, SpoolPos};
 use chasm_protocol::{
     AsideView, CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op,
     OutboxRow, OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos,
@@ -36,6 +36,7 @@ use super::SessionFacts;
 use super::out::{Conn, ConnId};
 use crate::cache;
 use crate::command::{self, Control};
+use crate::harness::HarnessDriver;
 use crate::source::RunSource;
 
 /// Bytes of items a snapshot carries at most; the rest are on older pages.
@@ -48,6 +49,10 @@ const PAGE_ROWS: usize = 200;
 const MAX_TAIL: u32 = 2000;
 /// Bytes of one `ItemContent` chunk at most.
 const CHUNK_BYTES: u32 = 1 << 20;
+/// Tool outputs kept read, for their next chunks, at most; and their bytes
+/// at most, though the newest is kept whatever its size.
+const OUTPUTS: usize = 4;
+const OUTPUT_BYTES: usize = 16 << 20;
 
 fn page_rows() -> usize {
     std::env::var("CHASM_PAGE_ROWS")
@@ -185,6 +190,43 @@ pub struct SessionPub {
     catalog: Option<CommandCatalog>,
     /// What it carries as its `aside`.
     aside: Option<AsideView>,
+    outputs: Outputs,
+}
+
+/// Where a session's whole tool outputs are read: its runs' stdout, by its
+/// harness's driver.
+pub(crate) struct Spool<'a> {
+    pub source: &'a dyn RunSource,
+    pub driver: &'a dyn HarnessDriver,
+}
+
+/// Tool outputs read from the lines carrying them, least recently used
+/// first, so reading one in chunks reads and decodes its line once. A line
+/// never changes, so neither does the output read from it.
+#[derive(Default)]
+struct Outputs(VecDeque<((SpoolPos, String), String)>);
+
+impl Outputs {
+    /// The output of tool call `id` at `pos`, read with `read` unless kept.
+    fn get<E>(
+        &mut self,
+        pos: &SpoolPos,
+        id: &str,
+        read: impl FnOnce() -> Result<String, E>,
+    ) -> Result<&str, E> {
+        let at = self.0.iter().position(|((p, i), _)| p == pos && i == id);
+        let entry = match at {
+            Some(at) => self.0.remove(at).expect("present"),
+            None => ((pos.clone(), id.to_owned()), read()?),
+        };
+        self.0.push_back(entry);
+        let mut bytes: usize = self.0.iter().map(|(_, text)| text.len()).sum();
+        while self.0.len() > 1 && (self.0.len() > OUTPUTS || bytes > OUTPUT_BYTES) {
+            let (_, text) = self.0.pop_front().expect("present");
+            bytes -= text.len();
+        }
+        Ok(&self.0.back().expect("pushed").1)
+    }
 }
 
 impl SessionPub {
@@ -206,6 +248,7 @@ impl SessionPub {
             facts: None,
             catalog: None,
             aside: None,
+            outputs: Outputs::default(),
         }
     }
 
@@ -788,14 +831,14 @@ impl SessionPub {
     }
 
     /// Answers a fetch.
-    pub fn fetch(
+    pub(crate) fn fetch(
         &mut self,
         conn: &Conn,
         req: FetchId,
         what: FetchReq,
         items: &Items,
         live: Option<&LiveState>,
-        source: &dyn RunSource,
+        spool: Spool,
     ) {
         let body = match what {
             FetchReq::Peek { tail, .. } => self
@@ -803,7 +846,7 @@ impl SessionPub {
                 .map_err(|message| FetchError::Internal { message }),
             FetchReq::ItemContent {
                 item, offset, max, ..
-            } => item_content(items, source, items.session, &item, offset, max),
+            } => item_content(&mut self.outputs, items, spool, &item, offset, max),
             FetchReq::SessionPrompts { before, .. } => super::prompts::before(items, before)
                 .map(|prompts| FetchBody::SessionPrompts { prompts })
                 .map_err(|message| FetchError::Internal { message }),
@@ -861,9 +904,9 @@ impl SessionPub {
 /// line that carried it if the item holds only a preview, or the item's
 /// text.
 fn item_content(
+    outputs: &mut Outputs,
     items: &Items,
-    source: &dyn RunSource,
-    session: &str,
+    spool: Spool,
     id: &ItemId,
     offset: u64,
     max: u32,
@@ -872,6 +915,7 @@ fn item_content(
     let Some((_, item)) = items.item(id).map_err(internal)? else {
         return Err(FetchError::NotFound {});
     };
+    let max = max.min(CHUNK_BYTES);
     let text = match &item.body {
         ItemBody::ToolCall {
             result: Some(result),
@@ -882,32 +926,37 @@ fn item_content(
             ..
         } => match &result.full {
             Some(pos) if pos.file == SpoolFile::Out => {
-                let mut line = Vec::new();
-                source
-                    .read_out(
-                        session,
-                        pos.run,
-                        pos.offset,
-                        Some(pos.offset + pos.len),
-                        &mut |_, chunk| {
-                            line.extend_from_slice(chunk);
-                            Ok(())
-                        },
-                    )
-                    .map_err(|e| internal(e.to_string()))?;
                 let tool_use_id = id.tool_use_id().unwrap_or_default();
-                tool_output(&line, tool_use_id).unwrap_or_else(|| result.preview.clone())
+                let output = outputs.get(pos, tool_use_id, || {
+                    let mut line = Vec::new();
+                    (spool.source)
+                        .read_out(
+                            items.session,
+                            pos.run,
+                            pos.offset,
+                            Some(pos.offset + pos.len),
+                            &mut |_, chunk| {
+                                line.extend_from_slice(chunk);
+                                Ok(())
+                            },
+                        )
+                        .map_err(|e| internal(e.to_string()))?;
+                    Ok((spool.driver)
+                        .tool_output(&line, tool_use_id)
+                        .unwrap_or_else(|| result.preview.clone()))
+                })?;
+                return Ok(chunk(output, offset, max));
             }
-            _ => result.preview.clone(),
+            _ => &result.preview,
         },
         ItemBody::AssistantText { text, .. }
         | ItemBody::Reasoning { text }
-        | ItemBody::UserMessage { text, .. } => text.clone(),
-        ItemBody::Plan { markdown } => markdown.clone(),
-        ItemBody::SkillInstructions { text } => text.clone(),
+        | ItemBody::UserMessage { text, .. }
+        | ItemBody::SkillInstructions { text } => text,
+        ItemBody::Plan { markdown } => markdown,
         _ => return Err(FetchError::NotFound {}),
     };
-    Ok(chunk(&text, offset, max.min(CHUNK_BYTES)))
+    Ok(chunk(text, offset, max))
 }
 
 /// Up to `max` bytes of `text` from `offset`, moved back to a character
@@ -934,24 +983,6 @@ fn chunk(text: &str, offset: u64, max: u32) -> FetchBody {
         offset: start as u64,
         total,
     }
-}
-
-/// The output of tool call `tool_use_id` in a provider line: Pi's event,
-/// Codex's notification or an ACP agent's update ending it, or Claude's
-/// `tool_result` block.
-fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
-    if let Some(output) = chasm_pi::tool_output(line, tool_use_id)
-        .or_else(|| chasm_codex::tool_output(line, tool_use_id))
-        .or_else(|| chasm_acp::tool_output(line, tool_use_id))
-    {
-        return Some(output);
-    }
-    let json: serde_json::Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
-    let blocks = json["message"]["content"].as_array()?;
-    let block = blocks
-        .iter()
-        .find(|b| b["type"] == "tool_result" && b["tool_use_id"] == tool_use_id)?;
-    Some(chasm_claude::content_text(&block["content"]))
 }
 
 /// The session's outbox rows still on their way or needing the user,
@@ -1226,6 +1257,39 @@ mod tests {
             .unwrap();
         let facts = publish.facts(&live, 0, &db).unwrap();
         assert_eq!(facts.draft_preview.as_deref(), Some("newer"));
+    }
+
+    /// A tool output read for its first chunk serves the next ones; the
+    /// outputs kept stay within their count.
+    #[test]
+    fn a_tool_output_is_read_once_for_all_its_chunks() {
+        let pos = |offset| SpoolPos {
+            run: chasm_model::RunSeq(1),
+            file: SpoolFile::Out,
+            offset,
+            len: 10,
+        };
+        let mut outputs = Outputs::default();
+        let mut reads = 0;
+        let mut get = |outputs: &mut Outputs, offset| {
+            outputs
+                .get(&pos(offset), "t", || {
+                    reads += 1;
+                    Ok::<_, ()>(format!("output {offset}"))
+                })
+                .unwrap()
+                .to_owned()
+        };
+        for _ in 0..3 {
+            assert_eq!(get(&mut outputs, 0), "output 0");
+        }
+        for offset in 1..=OUTPUTS as u64 {
+            get(&mut outputs, offset);
+        }
+        assert_eq!(outputs.0.len(), OUTPUTS);
+        // The first was used least recently, so it went.
+        get(&mut outputs, 0);
+        assert_eq!(reads, 2 + OUTPUTS);
     }
 
     #[test]

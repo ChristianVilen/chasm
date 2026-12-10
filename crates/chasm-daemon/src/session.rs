@@ -84,7 +84,7 @@ use crate::merge::{Merge, Mode, Write};
 use crate::projector::Projector;
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::{Conn, ConnId};
-use crate::publish::session::{Items, SessionPub};
+use crate::publish::session::{Items, SessionPub, Spool};
 use crate::recovery;
 use crate::scheduler::Poke;
 use crate::seal::{self, End};
@@ -983,8 +983,13 @@ impl Actor {
                     self.observe();
                     self.live().into_owned()
                 });
+                let driver = self.projector().driver();
                 let (publish, items) = self.split();
-                publish.fetch(&conn, req, what, &items, live.as_ref(), &*source);
+                let spool = Spool {
+                    source: &*source,
+                    driver,
+                };
+                publish.fetch(&conn, req, what, &items, live.as_ref(), spool);
             }
             Msg::Rewound => {
                 if let Err(e) = self.reproject() {

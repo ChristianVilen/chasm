@@ -136,6 +136,10 @@ impl HarnessDriver for Claude {
         Box::new(chasm_claude::Mapper::new(run))
     }
 
+    fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
+        chasm_claude::tool_output(line, id)
+    }
+
     fn valid_native_id(&self, id: &str) -> bool {
         provider_session_id(id)
     }

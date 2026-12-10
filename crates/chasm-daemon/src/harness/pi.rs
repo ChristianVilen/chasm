@@ -239,6 +239,10 @@ impl HarnessDriver for Pi {
         Box::new(chasm_pi::mapper(run))
     }
 
+    fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
+        chasm_pi::tool_output(line, id)
+    }
+
     fn valid_native_id(&self, id: &str) -> bool {
         chasm_pi::launch::valid_session_id(id)
     }

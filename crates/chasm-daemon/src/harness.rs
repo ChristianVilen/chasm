@@ -76,6 +76,11 @@ pub(crate) trait HarnessDriver: Sync {
     /// A mapper for run `run`'s evidence.
     fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper>;
 
+    /// The whole output of tool call `id`, if `line`, a line of a run's
+    /// stdout, carries it: the line a tool result's
+    /// [`full`](chasm_model::ToolResult::full) points at.
+    fn tool_output(&self, line: &[u8], id: &str) -> Option<String>;
+
     /// Whether `id` can name one of the harness's sessions, to resume.
     fn valid_native_id(&self, id: &str) -> bool;
 

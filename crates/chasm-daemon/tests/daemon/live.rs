@@ -641,3 +641,77 @@ fn the_task_list_and_context_survive_restarts_and_resumes() {
         )
     );
 }
+
+/// A tool output too long for its preview is read whole, in chunks, from
+/// the line that carried it.
+#[test]
+fn a_long_tool_output_is_read_whole_in_chunks() {
+    const SID: &str = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a916";
+    let output: String = (0..200_000).map(|i| format!("line {i}\\n")).collect();
+    let whole = output.replace("\\n", "\n");
+    let line = |s: String| s + "\n";
+    let script = [
+        format!(">>> {}", user_line("Run it.")),
+        line(format!(
+            r#"{{"type":"system","subtype":"init","cwd":"/tmp","session_id":"{SID}","tools":[],"model":"m","permissionMode":"default","uuid":"init-u"}}"#
+        )),
+        line(format!(
+            r#"{{"type":"assistant","message":{{"model":"m","id":"msg_1","type":"message","role":"assistant","content":[{{"type":"tool_use","id":"tu_1","name":"Bash","input":{{"command":"seq"}}}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"msg_1-u"}}"#
+        )),
+        line(format!(
+            r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"tu_1","content":"{output}","is_error":false}}]}},"parent_tool_use_id":null,"session_id":"{SID}","uuid":"tr-u"}}"#
+        )),
+        line(format!(
+            r#"{{"type":"result","subtype":"success","is_error":false,"result":"ok","stop_reason":"end_turn","num_turns":1,"session_id":"{SID}"}}"#
+        )),
+        "### eof\n".to_owned(),
+    ]
+    .concat();
+    let live = Live::new(&[&script]);
+    let (session, _) = live.new_session();
+    live.sent(&session, &user_line("Run it."));
+    let mut item = None;
+    wait_until("the tool's result", || {
+        item = live
+            .timeline(&session)
+            .into_iter()
+            .find_map(|(_, i)| match &i.body {
+                ItemBody::ToolCall {
+                    result: Some(r), ..
+                } if r.full.is_some() => Some(i.id.clone()),
+                _ => None,
+            });
+        item.is_some()
+    });
+    let mut app = support::app::App::new(&live);
+    // A fetch needs a connection that has been welcomed.
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    app.wait("the index", |app| {
+        (app.store.get(index)).is_some_and(|t| t.is_current())
+    });
+    let session_id: SessionId = session.parse().unwrap();
+    let mut read = String::new();
+    loop {
+        let got = app.fetch(chasm_protocol::FetchReq::ItemContent {
+            session: session_id,
+            item: item.clone().unwrap(),
+            offset: read.len() as u64,
+            max: 256 << 10,
+        });
+        let Ok(chasm_protocol::FetchBody::ItemContent {
+            text,
+            offset,
+            total,
+        }) = got
+        else {
+            panic!("{got:?}\n{}", live.log());
+        };
+        assert_eq!(offset, read.len() as u64);
+        assert_eq!(total, whole.len() as u64);
+        read += &text;
+        if read.len() as u64 >= total {
+            break;
+        }
+    }
+    assert_eq!(read, whole);
+}

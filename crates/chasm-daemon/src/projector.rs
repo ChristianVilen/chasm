@@ -696,6 +696,9 @@ mod tests {
             fn sync_markers(&self) -> Vec<String> {
                 unimplemented!()
             }
+            fn tool_output(&self, _: &[u8], _: &str) -> Option<String> {
+                unimplemented!()
+            }
             fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper> {
                 Box::new(OrderMapper {
                     run: run.0,

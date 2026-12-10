@@ -116,6 +116,10 @@ impl HarnessDriver for Codex {
         Box::new(chasm_codex::mapper(run))
     }
 
+    fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
+        chasm_codex::tool_output(line, id)
+    }
+
     fn valid_native_id(&self, id: &str) -> bool {
         chasm_codex::launch::valid_thread_id(id)
     }

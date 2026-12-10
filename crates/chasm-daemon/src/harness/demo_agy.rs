@@ -174,6 +174,10 @@ impl HarnessDriver for DemoAgy {
         })
     }
 
+    fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
+        Claude.tool_output(line, id)
+    }
+
     fn valid_native_id(&self, id: &str) -> bool {
         Claude.valid_native_id(id)
     }

@@ -125,6 +125,10 @@ impl HarnessDriver for Agy {
         Box::new(chasm_agy::mapper(run))
     }
 
+    fn tool_output(&self, line: &[u8], id: &str) -> Option<String> {
+        chasm_acp::tool_output(line, id)
+    }
+
     /// agy's sessions are UUIDs.
     fn valid_native_id(&self, id: &str) -> bool {
         !id.is_empty()

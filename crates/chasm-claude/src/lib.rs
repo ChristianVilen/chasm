@@ -88,3 +88,27 @@ pub use commands::initialize_commands;
 pub use lines::LineSplitter;
 pub use mapper::{Mapper, command_prompt};
 pub use tools::{content_text, tool_kind};
+
+/// The output of tool call `tool_use_id`, if `line` is the user message
+/// carrying its `tool_result` block. A tool's result item points at that
+/// line when its preview is cut short.
+pub fn tool_output(line: &[u8], tool_use_id: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_slice(line.trim_ascii_end()).ok()?;
+    let blocks = json["message"]["content"].as_array()?;
+    let block = blocks
+        .iter()
+        .find(|b| b["type"] == "tool_result" && b["tool_use_id"] == tool_use_id)?;
+    Some(content_text(&block["content"]))
+}
+
+#[cfg(test)]
+mod tool_output_tests {
+    #[test]
+    fn a_tool_s_output_is_read_from_the_message_carrying_its_result() {
+        let line = br#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a\nb"}]}]}}
+"#;
+        assert_eq!(super::tool_output(line, "t1").as_deref(), Some("a\nb"));
+        assert_eq!(super::tool_output(line, "t2"), None);
+        assert_eq!(super::tool_output(b"{}", "t1"), None);
+    }
+}
