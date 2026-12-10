@@ -134,14 +134,6 @@ impl fmt::Display for RunSeq {
     }
 }
 
-/// A run named across sessions. Inside a session's own messages and items
-/// the session is implied and a bare [`RunSeq`] is used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct RunId {
-    pub session: SessionId,
-    pub run: RunSeq,
-}
-
 /// A turn, numbered from 1 within its run. Ordered across a session's runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TurnId {

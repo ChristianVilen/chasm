@@ -11,8 +11,8 @@
 //!   first run launches on the first send. Session and run identities are
 //!   therefore separate; a session may have no runs, and
 //!   [`LiveState::run`] is [`RunState::NotStarted`] until one starts.
-//! - A run is a [`RunSeq`] within its session, from 1. [`RunId`] names one
-//!   across sessions. Turns, requests and spool positions are run-scoped.
+//! - A run is a [`RunSeq`] within its session, from 1. Turns, requests and
+//!   spool positions are run-scoped.
 //! - ULID IDs use the `ulid` crate without default features; crates that
 //!   generate IDs enable its `std` feature for `Ulid::generate`. The wire
 //!   form is the canonical 26-character uppercase string, and decoding
