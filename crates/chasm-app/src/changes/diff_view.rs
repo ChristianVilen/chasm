@@ -289,7 +289,7 @@ impl ChangesView {
                 let gap = pair.old == pair.new
                     && (self.patches.get(&path)).is_some_and(|p| match p {
                         Patch::Ready { prepared, .. } => {
-                            review::Rows::line(&**prepared, pair.old.unwrap_or(0)).is_none()
+                            review::line(prepared, pair.old.unwrap_or(0)).is_none()
                         }
                         Patch::Note(_) => true,
                     });
@@ -464,7 +464,7 @@ impl ChangesView {
             .map(|code| code.to_vec())
             .unwrap_or_default();
         let prepared = &**prepared;
-        let line = review::Rows::line(prepared, row);
+        let line = review::line(prepared, row);
         let covered = |draft: bool| {
             (marks.iter()).any(|(placed, side, d)| {
                 *d == draft && review::covers(prepared, *placed, *side, row, column)

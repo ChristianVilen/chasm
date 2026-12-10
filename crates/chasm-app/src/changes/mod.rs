@@ -1237,10 +1237,10 @@ impl ChangesView {
             return None;
         };
         match goal {
-            Goal::Comment(anchor) => review::place(&**prepared, anchor),
+            Goal::Comment(anchor) => review::place(prepared, anchor),
             Goal::Line(line) => {
                 let row = match line {
-                    Some(line) => review::nearest_row(&**prepared, *line)?,
+                    Some(line) => review::nearest_row(prepared, *line)?,
                     None => 0,
                 };
                 Some(Placed {
@@ -1361,10 +1361,7 @@ impl ChangesView {
         };
         if let Patch::Ready { prepared, .. } = &patch {
             viewing.list.reset(prepared.rows.len());
-            if let Some(row) = viewing
-                .line
-                .and_then(|l| review::nearest_row(&**prepared, l))
-            {
+            if let Some(row) = viewing.line.and_then(|l| review::nearest_row(prepared, l)) {
                 viewing.list.scroll_to(ListOffset {
                     item_ix: row.saturating_sub(3),
                     offset_in_item: px(0.),
@@ -2151,7 +2148,7 @@ mod tests {
             let Some(Patch::Ready { prepared, .. }) = view.patches.get("a.txt") else {
                 panic!("not read");
             };
-            assert_eq!(review::Rows::line(&**prepared, row).unwrap().new, Some(150));
+            assert_eq!(review::line(prepared, row).unwrap().new, Some(150));
         });
     }
 
@@ -2189,7 +2186,7 @@ mod tests {
             };
             assert_eq!(prepared.rows.len(), 500);
             assert_eq!(viewing.list.logical_scroll_top().item_ix, 16);
-            let row = review::nearest_row(&**prepared, 20).unwrap();
+            let row = review::nearest_row(prepared, 20).unwrap();
             assert_eq!(prepared.text(row), Some("line 20"));
         });
         view.update(cx, |view, cx| view.open_file("out.txt".into(), None, cx));

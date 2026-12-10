@@ -17,7 +17,7 @@ impl ChangesView {
             return Some("not in this view");
         }
         match self.patches.get(path) {
-            Some(Patch::Ready { prepared, .. }) => match review::place(&**prepared, anchor) {
+            Some(Patch::Ready { prepared, .. }) => match review::place(prepared, anchor) {
                 None => Some("not in this view"),
                 Some(placed) if placed.stale => Some("outdated"),
                 Some(_) => None,
@@ -53,11 +53,11 @@ impl ChangesView {
         };
         if shift
             && let Some(drafting) = self.drafting.as_ref().filter(|d| d.path == path)
-            && let Some(from) = review::row_of(&**prepared, drafting.press)
+            && let Some(from) = review::row_of(prepared, drafting.press)
         {
             // Side by side, it stays on the side it was written on.
             let column = column.and(drafting.anchor.side);
-            let to = review::reach(&**prepared, from, row);
+            let to = review::reach(prepared, from, row);
             self.pick = Some(Pick {
                 path,
                 column,
@@ -98,7 +98,7 @@ impl ChangesView {
         let Some(Patch::Ready { prepared, .. }) = self.patches.get(path) else {
             return;
         };
-        let to = review::reach(&**prepared, pick.from, row);
+        let to = review::reach(prepared, pick.from, row);
         if to != pick.to {
             pick.to = to;
             cx.notify();
@@ -116,10 +116,10 @@ impl ChangesView {
             return;
         };
         let (a, b) = (pick.from.min(pick.to), pick.from.max(pick.to));
-        let Some(anchor) = review::anchor(&**prepared, a, b, pick.column) else {
+        let Some(anchor) = review::anchor(prepared, a, b, pick.column) else {
             return cx.notify();
         };
-        let press = (review::Rows::line(&**prepared, pick.from))
+        let press = (review::line(prepared, pick.from))
             .map(|l| (l.old, l.new))
             .unwrap_or_default();
         let kept = self.drafting.as_ref().filter(|_| keep);
