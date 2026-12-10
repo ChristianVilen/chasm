@@ -105,6 +105,11 @@ impl Shell {
                 let now = sidebar::now_ms();
                 (!focus.settled.is_empty()).then(|| menu::settled_menu(&focus.settled, ctx, now))
             }
+            MenuTarget::SideChats(parent) => {
+                let rows = self.closed_side_chats(*parent, cx);
+                let now = sidebar::now_ms();
+                (!rows.is_empty()).then(|| menu::side_chats_menu(&rows, can_act, now))
+            }
             MenuTarget::Harness(id) => {
                 let row = self.model.agent(*id).filter(|r| !r.settled())?;
                 let mut ctx = ctx(*id);
@@ -151,6 +156,7 @@ impl Shell {
                         menu::Pick::HandOver(session, to) => this.hand_over(session, to, cx),
                         menu::Pick::Rename(session) => this.start_session_rename(session, cx),
                         menu::Pick::CopyDebugInfo(session) => this.copy_debug_info(session, cx),
+                        menu::Pick::ReopenSideChat(session) => this.reopen_side_chat(session, cx),
                         menu::Pick::OpenIn(how) => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
                                 this.open_worktree(&worktree.path, how, cx);

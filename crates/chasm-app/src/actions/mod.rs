@@ -49,10 +49,10 @@ pub enum Busy {
     /// A Restore or Delete of a stashed draft, by the action that stashed
     /// it.
     Stashed(SessionId, ActionId),
-    /// A side question asked, closed or brought back.
-    Aside(SessionId),
     /// A change to the session's goal.
     Goal(SessionId),
+    /// A side chat of the session asked for, on its way.
+    SideChat(SessionId),
 }
 
 impl Busy {
@@ -68,8 +68,8 @@ impl Busy {
             | Self::Rewind(s)
             | Self::Comments(s)
             | Self::Stashed(s, _)
-            | Self::Aside(s)
-            | Self::Goal(s) => *s,
+            | Self::Goal(s)
+            | Self::SideChat(s) => *s,
         }
     }
 }

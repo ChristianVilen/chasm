@@ -1951,8 +1951,6 @@ pub(super) fn typing(window: &Window) -> Option<&'static str> {
     let field = stack.iter().rev().find_map(|c| {
         if c.contains(super::find::FIND_CONTEXT) {
             Some("find bar")
-        } else if c.contains(super::aside::CONTEXT) {
-            Some("side-question field")
         } else if c.contains(super::composer::CONTEXT) {
             Some("composer")
         } else {

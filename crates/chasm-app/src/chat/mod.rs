@@ -15,7 +15,6 @@
 mod activation;
 #[cfg(test)]
 mod anchoring;
-pub mod aside;
 pub mod attachments;
 mod blank;
 mod commands;
@@ -44,6 +43,7 @@ mod rows;
 pub(crate) use rows::{context_row, context_text, tool_arg};
 mod settings;
 mod setup;
+mod side_chat;
 mod skill;
 mod stash;
 mod tasks;
@@ -255,8 +255,6 @@ pub struct ChatView {
     shown: Rc<Shown>,
     /// The button and menu that quote the selection into the draft.
     quote: quote::QuoteUi,
-    /// The side question's field and undo offer.
-    aside: aside::AsideUi,
     /// The goal sent from the draft and its text, until chasmd answers.
     goal_sent: Option<goal::Sent>,
 }
@@ -268,6 +266,7 @@ impl EventEmitter<FocusRequested> for ChatView {}
 
 pub use file_links::OpenFile;
 pub use file_mention::OpenMentioned;
+pub use side_chat::SideChatRequested;
 
 /// The chat asks its host to open a terminal in `worktree` running
 /// `command` in `cwd`, or a shell without one.
@@ -363,7 +362,6 @@ impl ChatView {
         cx.subscribe(&hub, |this, _, acked: &crate::sync::Acked, cx| {
             this.setup_acked(acked, cx);
             this.default_acked(acked, cx);
-            this.aside_acked(acked, cx);
             this.goal_acked(acked, cx);
         })
         .detach();
@@ -503,7 +501,6 @@ impl ChatView {
             reveal_well: Rc::default(),
             shown: Rc::default(),
             quote: quote::QuoteUi::default(),
-            aside: aside::AsideUi::new(cx),
             goal_sent: None,
         };
         // A topic another view holds or that lingers already has its view.
@@ -1318,7 +1315,6 @@ impl Render for ChatView {
         }
         self.mark_seen(window, cx);
         self.sync_answering(cx);
-        self.sync_aside(window, cx);
         let now = Instant::now();
         let tick = self.reveals.tick(now, now - self.frame_at);
         self.frame_at = now;
@@ -1420,7 +1416,6 @@ impl Render for ChatView {
                 .capture_key_down(cx.listener(Self::quote_key))
                 .on_key_down(cx.listener(Self::transcript_key))
                 .children(self.dock(window, cx))
-                .children(self.aside_panel(window, cx))
                 .child(edge)
                 .child(self.composer(window, cx)),
             // Shown as it was, but nothing under the overlay takes a click.
@@ -1431,7 +1426,6 @@ impl Render for ChatView {
                     .flex_col()
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .children(self.dock(window, cx))
-                    .children(self.aside_panel(window, cx))
                     .child(edge)
                     .child(self.composer(window, cx)),
             ),
@@ -1499,7 +1493,6 @@ pub(crate) mod tests {
             chasm_editor::init(cx);
             composer::init(cx);
             find::init(cx);
-            aside::init(cx);
             viewer::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
@@ -1538,6 +1531,7 @@ pub(crate) mod tests {
                     defaults: Default::default(),
                     recall: Vec::new(),
                     blank: false,
+                    side_chat_of: None,
                     harnesses: Vec::new(),
                     other_account: None,
                     last_harness: None,
@@ -1708,7 +1702,6 @@ pub(crate) mod tests {
             chasm_editor::init(cx);
             composer::init(cx);
             find::init(cx);
-            aside::init(cx);
             viewer::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
@@ -1825,7 +1818,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
     }
 
-    pub(super) fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
+    pub(crate) fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
         chasm_protocol::LiveSnapshot {
             state: chasm_model::LiveState::default(),
             draft: chasm_protocol::Draft {
@@ -2839,10 +2832,10 @@ pub(crate) mod tests {
     fn a_slash_lists_commands_and_enter_chooses_then_sends(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());
         cx.simulate_input("/");
-        // Chasm's own `/btw` is listed with the agent's.
+        // Chasm's own side chat commands are listed with the agent's.
         assert_eq!(
             menu(&chat, cx),
-            ["[/compact]", "/commit", "/btw", "Explore"]
+            ["[/compact]", "/commit", "/side", "/btw", "Explore"]
         );
         // The shorter name the query starts first.
         cx.simulate_input("co");
@@ -3728,7 +3721,7 @@ pub(crate) mod tests {
     }
 
     /// `chat` as a session of `harness`, working in `cwd`.
-    fn facts(harness: chasm_model::Harness, cwd: String) -> Facts {
+    pub(super) fn facts(harness: chasm_model::Harness, cwd: String) -> Facts {
         Facts {
             harness,
             approvals: chasm_model::ApprovalMode::default(),
@@ -3739,6 +3732,7 @@ pub(crate) mod tests {
             defaults: Default::default(),
             recall: Vec::new(),
             blank: false,
+            side_chat_of: None,
             harnesses: Vec::new(),
             other_account: None,
             last_harness: None,

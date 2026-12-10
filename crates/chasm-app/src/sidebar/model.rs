@@ -34,6 +34,9 @@ pub struct SidebarModel {
     /// Settled sessions, oldest first: not grouped, as the sidebar lists
     /// none of them.
     pub settled: Vec<AgentRow>,
+    /// Side chats, settled or not, oldest first: the sidebar lists none,
+    /// as they show only beside their parents.
+    pub side_chats: Vec<AgentRow>,
     pub daemon: Option<DaemonPhase>,
     /// Whether chasmd can start each harness's agents, in the profile shown.
     pub harnesses: Vec<HarnessRow>,
@@ -217,6 +220,8 @@ pub struct AgentRow {
     pub worktree: Option<WorktreeRef>,
     pub created_ms: i64,
     pub last_activity_ms: i64,
+    /// The session it is a side chat of, if it is one.
+    pub side_chat_of: Option<SessionId>,
 }
 
 /// A session's status once its agent exited by itself, for tests.
@@ -243,7 +248,11 @@ pub fn is_live(s: &SessionSummary) -> bool {
 
 impl AgentRow {
     fn new(s: &SessionSummary) -> Self {
-        let title = session_name(s.title.as_deref());
+        // A side chat goes by what it is, whatever it asked.
+        let title = match s.side_chat_of {
+            Some(_) => SIDE_CHAT.to_owned(),
+            None => session_name(s.title.as_deref()),
+        };
         Self {
             id: s.id,
             harness: s.harness,
@@ -275,6 +284,7 @@ impl AgentRow {
             worktree: None,
             created_ms: s.created_ms,
             last_activity_ms: s.last_activity_ms,
+            side_chat_of: s.side_chat_of,
         }
     }
 
@@ -294,6 +304,9 @@ impl AgentRow {
 }
 
 pub use chasm_model::UNTITLED;
+
+/// What a side chat is called.
+pub const SIDE_CHAT: &str = "Side chat";
 
 /// A session's name: its title, else [`UNTITLED`].
 pub fn session_name(title: Option<&str>) -> String {
@@ -379,10 +392,13 @@ impl SidebarModel {
         sessions.sort_by_key(|s| (s.created_ms, s.id));
         let mut other = Vec::new();
         let mut settled = Vec::new();
+        let mut side_chats = Vec::new();
         for s in sessions {
             let mut row = AgentRow::new(s);
             let Some(project) = s.project.as_ref().and_then(|p| projects.get_mut(p)) else {
-                if is_live(s) {
+                if s.side_chat_of.is_some() {
+                    side_chats.push(row);
+                } else if is_live(s) {
                     other.push(row);
                 } else {
                     settled.push(row);
@@ -399,6 +415,7 @@ impl SidebarModel {
                 path: w.path.clone(),
             });
             match worktree {
+                _ if s.side_chat_of.is_some() => side_chats.push(row),
                 _ if !is_live(s) => settled.push(row),
                 Some(w) => w.agents.push(row),
                 None => project.loose.push(row),
@@ -455,6 +472,7 @@ impl SidebarModel {
             popups,
             command_popups,
             settled,
+            side_chats,
             daemon,
             harnesses,
             profiles,
@@ -549,7 +567,7 @@ impl SidebarModel {
                 .filter(|p| !ours(p))
                 .map(|p| p.id.clone())
                 .collect(),
-            sessions: (self.agents().chain(&self.settled))
+            sessions: (self.agents().chain(&self.settled).chain(&self.side_chats))
                 .filter(|a| !mine(a))
                 .map(|a| a.id)
                 .collect(),
@@ -569,6 +587,7 @@ impl SidebarModel {
             command_popups: shells(&self.command_popups),
             other_shells: self.other_shells.clone(),
             settled: self.settled.iter().filter(mine).cloned().collect(),
+            side_chats: self.side_chats.iter().filter(mine).cloned().collect(),
             daemon: self.daemon.clone(),
             harnesses: self
                 .profile(active)
@@ -634,9 +653,14 @@ impl SidebarModel {
             .chain(&self.other)
     }
 
-    /// A session's row, listed or settled.
+    /// A session's row, listed, settled or a side chat.
     pub fn agent(&self, id: SessionId) -> Option<&AgentRow> {
-        self.agents().chain(&self.settled).find(|a| a.id == id)
+        (self.agents().chain(&self.settled).chain(&self.side_chats)).find(|a| a.id == id)
+    }
+
+    /// The side chats of `parent` not settled, oldest first.
+    pub fn side_chats_of(&self, parent: SessionId) -> impl Iterator<Item = &AgentRow> {
+        (self.side_chats.iter()).filter(move |a| a.side_chat_of == Some(parent) && !a.settled())
     }
 
     /// Where an agent works, as its pane's header names it: its project's
@@ -1336,5 +1360,38 @@ pub(crate) mod tests {
             assert!(!shows_id(&agent_name(None), id(n)));
         }
         assert_eq!(session_name(Some("fix the thing")), "fix the thing");
+    }
+
+    #[test]
+    fn side_chats_are_listed_nowhere_but_are_found() {
+        let side_chat = |n: u8, cwd: &str, project: Option<&str>, settled: bool| {
+            let mut row = session(n, cwd, project, SessionStatus::Working {});
+            if let Row::Session(s) = &mut row {
+                s.side_chat_of = Some(id(1));
+                s.disposition = settled.then_some(Disposition::Settled { since_ms: 0 });
+            }
+            row
+        };
+        let rows = vec![
+            project("p1", "alpha", "/a"),
+            worktree("p1", "/a", Some("main"), true),
+            session(1, "/a", Some("p1"), SessionStatus::Idle {}),
+            side_chat(2, "/a", Some("p1"), false),
+            side_chat(3, "/elsewhere", None, false),
+            side_chat(4, "/a", Some("p1"), true),
+        ];
+        let model = SidebarModel::build(&rows);
+        let listed: Vec<_> = model.agents().chain(&model.settled).map(|a| a.id).collect();
+        assert_eq!(listed, [id(1)], "only the parent is listed");
+        for scoped in [&model, &model.scoped("")] {
+            let found = scoped.agent(id(2)).expect("a side chat is found");
+            assert_eq!(found.side_chat_of, Some(id(1)));
+            assert_eq!(found.title, SIDE_CHAT);
+            assert!(scoped.agent(id(3)).is_some());
+            assert!(scoped.agent(id(4)).is_some(), "settled too");
+            let open: Vec<_> = scoped.side_chats_of(id(1)).map(|a| a.id).collect();
+            assert_eq!(open, [id(2), id(3)], "the parent's, settled aside");
+            assert!(scoped.side_chats_of(id(2)).next().is_none());
+        }
     }
 }

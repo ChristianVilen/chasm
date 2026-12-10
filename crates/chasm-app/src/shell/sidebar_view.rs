@@ -1169,7 +1169,7 @@ pub(super) mod tests {
 
     /// One project of `worktrees` worktrees with two agents each, the
     /// first `working` of them working.
-    fn rows(worktrees: u16, working: u16) -> Vec<chasm_protocol::Row> {
+    pub(in crate::shell) fn rows(worktrees: u16, working: u16) -> Vec<chasm_protocol::Row> {
         rows_of(worktrees, 2, working)
     }
 
@@ -1444,7 +1444,7 @@ pub(super) mod tests {
 
     /// The Index's events, as chasmd sends them, for the view under
     /// `handle`: a snapshot of `rows` or a delta upserting them.
-    fn index_events(
+    pub(in crate::shell) fn index_events(
         handle: chasm_client::TopicHandle,
         snapshot: bool,
         seq: u64,

@@ -122,10 +122,15 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 
 ### Windows
 
+`reopen-side-chat` (⇧⌘T) shows again the side chat whose pane you closed
+last, beside its parent, preferring one of the selected agent's side chats.
+Side chats deleted or archived since are skipped.
+
 | Key | Command |
 |---|---|
 | ⌘T | `new-agent-tab` |
-| ⇧⌘T | `new-shell-tab` |
+| ⌥⌘T | `new-shell-tab` |
+| ⇧⌘T | `reopen-side-chat` |
 | ⌘I | `new-agent-in` |
 | ⇧⌘I | `new-shell-in` |
 | ⌃⌘N | `next-tab` |

@@ -133,6 +133,9 @@ pub enum Cmd {
     /// Copies what chasmd knows of the shown session for a bug report, as
     /// its menu's "Copy debug info" does.
     CopyDebugInfo,
+    /// Shows the side chat whose pane was closed last again, beside its
+    /// parent, one of the selected agent's first.
+    ReopenSideChat,
     /// Lists only the current project in the sidebar, or every project
     /// again.
     ToggleFocus,
@@ -429,7 +432,8 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
         "Windows",
         &[
             row(&["new-agent-tab"], &["⌘T"], "agent window"),
-            row(&["new-shell-tab"], &["⇧⌘T"], "shell window"),
+            row(&["new-shell-tab"], &["⌥⌘T"], "shell window"),
+            row(&["reopen-side-chat"], &["⇧⌘T"], "reopen side chat"),
             row(&["new-agent-in"], &["⌘I"], "agent in…"),
             row(&["new-shell-in"], &["⇧⌘I"], "shell in…"),
             row(

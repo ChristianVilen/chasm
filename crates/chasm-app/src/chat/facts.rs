@@ -43,6 +43,8 @@ pub(super) struct Facts {
     pub run_approvals: Option<ApprovalMode>,
     /// Its first run hasn't started, so its harness can still change.
     pub blank: bool,
+    /// The session it is a side chat of, if it is one.
+    pub side_chat_of: Option<SessionId>,
     /// Whether chasmd can start each harness's agents in its profile.
     pub harnesses: Vec<HarnessRow>,
     /// When it runs with another profile's accounts than its project's:
@@ -149,6 +151,7 @@ impl Facts {
             recall,
             run_approvals: s.run_approvals,
             blank: s.status == SessionStatus::New {},
+            side_chat_of: s.side_chat_of,
             harnesses: daemon,
             other_account,
             last_harness: project.and_then(|p| p.last_harness),

@@ -105,11 +105,15 @@ impl Shell {
                     .then(|| "No project to create a worktree in.".into())
             }
             Cmd::RenameSession => match self.selected() {
-                Some(crate::workspace::Selection::Agent(id)) if self.model.agent(id).is_some() => {
-                    None
-                }
+                Some(crate::workspace::Selection::Agent(id)) => match self.model.agent(id) {
+                    Some(a) if a.side_chat_of.is_some() => why("A side chat keeps its name."),
+                    Some(_) => None,
+                    None => why("No session is shown to rename."),
+                },
                 _ => why("No session is shown to rename."),
             },
+            Cmd::ReopenSideChat => (self.side_chat_to_reopen(cx).is_none())
+                .then(|| "No closed side chat to reopen.".into()),
             Cmd::CopyDebugInfo => match self.selected() {
                 Some(crate::workspace::Selection::Agent(id)) if self.model.agent(id).is_some() => {
                     None

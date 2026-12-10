@@ -29,7 +29,7 @@ use super::{Notice, PendingSheet, Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
 use crate::icons::{Icon, icon, status_icon};
 use crate::prefix::Cmd;
-use crate::sidebar::{self, SidebarEvent, menu::MenuTarget};
+use crate::sidebar::{self, SidebarEvent, menu::MenuTarget, model::AgentRow};
 use crate::style;
 use crate::style::Typed as _;
 use crate::workspace::{self, Selection};
@@ -234,6 +234,13 @@ impl Shell {
         cx.subscribe(&chat, move |this, chat, fork: &chat::ForkRequested, cx| {
             this.fork(session, fork.at.clone(), &chat, cx);
         })
+        .detach();
+        cx.subscribe(
+            &chat,
+            move |this, chat, asked: &chat::SideChatRequested, cx| {
+                this.start_side_chat(session, asked, &chat, cx);
+            },
+        )
         .detach();
         cx.subscribe(&chat, move |this, _, rewind: &chat::RewindRequested, cx| {
             this.pending_sheet = Some(PendingSheet::Rewind {
@@ -1036,6 +1043,9 @@ impl Shell {
         let can_act = self.hub.read(cx).state().can_act();
         // A tab may hold another profile's agent.
         let agent = self.model.agent(id).or_else(|| self.all.agent(id));
+        if let Some(agent) = agent.filter(|a| a.side_chat_of.is_some()) {
+            return self.side_chat_header(agent, at, cx);
+        }
         let title = sidebar::model::agent_name(agent);
         let (glyph, glyph_color, label, label_color) = sidebar::status_label(agent, self.loaded);
         let sep = || {
@@ -1231,6 +1241,7 @@ impl Shell {
                         },
                     ),
             )
+            .children(self.side_chats_button(id, cx))
             .children((!can_act).then(read_only))
             .child(self.controls(at, None, cx));
         div()
@@ -1247,6 +1258,118 @@ impl Shell {
             .whitespace_nowrap()
             .child(top)
             .child(meta)
+    }
+
+    /// A side chat pane's header: what it is, a dot while it works or
+    /// waits on the user, and the buttons that delete it and the pane's.
+    fn side_chat_header(&self, agent: &AgentRow, at: Option<&At>, cx: &Context<Self>) -> Div {
+        let can_act = self.hub.read(cx).state().can_act();
+        let id = agent.id;
+        // Waiting on the user, or running.
+        use chasm_protocol::SessionStatus;
+        let dot = match agent.status {
+            _ if agent.open_request.is_some() => Some(style::wait()),
+            SessionStatus::Blocked {} => Some(style::wait()),
+            SessionStatus::Working {} | SessionStatus::Ended { starting: true, .. } => {
+                Some(style::run())
+            }
+            _ => None,
+        };
+        let lead = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(style::space::S7)
+            .ty(style::ty::LABEL)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(style::strong())
+            .child(crate::icons::beside_text(
+                icon(Icon::Messages, style::icon::I14).text_color(style::muted()),
+                style::ty::LABEL,
+                cx,
+            ))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(SharedString::from(agent.title.clone())),
+            )
+            .children(dot.map(|color| {
+                sidebar::status_dot(color, false)
+                    .debug_selector(move || format!("side-chat-dot-{id}"))
+            }));
+        let delete = pane_button(
+            format!("delete-side-chat-{id}").into(),
+            Icon::Trash,
+            "Delete side chat",
+            None,
+            can_act,
+        )
+        .debug_selector(move || format!("delete-side-chat-{id}"))
+        .when(can_act, |b| {
+            b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.delete_side_chat(id, cx);
+            }))
+        });
+        div()
+            .flex_none()
+            .h(style::height::H32)
+            .pl(style::space::S12)
+            .pr(style::space::S6)
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(style::border())
+            .bg(if at.is_some_and(|a| a.multi && a.selected) {
+                style::panel2()
+            } else {
+                style::panel()
+            })
+            .whitespace_nowrap()
+            .debug_selector(move || format!("side-chat-header-{id}"))
+            .child(lead)
+            .children((!can_act).then(read_only))
+            .child(delete)
+            .child(self.controls(at, None, cx))
+    }
+
+    /// The button that lists `parent`'s side chats whose panes were
+    /// closed, to show one again: "Side chats (n)", while there are any.
+    fn side_chats_button(&self, parent: chasm_model::SessionId, cx: &Context<Self>) -> Option<Div> {
+        let n = self.closed_side_chats(parent, cx).len();
+        if n == 0 {
+            return None;
+        }
+        let button = div()
+            .id(SharedString::from(format!("side-chats-{parent}")))
+            .debug_selector(move || format!("side-chats-{parent}"))
+            .flex_none()
+            .h(style::height::H20)
+            .px(style::space::S8)
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .border_1()
+            .border_color(style::edge())
+            .rounded(style::radius::R10)
+            .ty(style::ty::CAPTION)
+            .text_color(style::soft())
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            .tooltip_beside(|_, cx| {
+                crate::tooltip::command("Show a closed side chat again", Cmd::ReopenSideChat, cx)
+            })
+            .child(icon(Icon::Messages, style::icon::I12).text_color(style::muted()))
+            .child(format!("Side chats ({n})"))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let target = MenuTarget::SideChats(parent);
+                this.sidebar_event(SidebarEvent::OpenMenu(target, event.position()), cx);
+            }));
+        Some(div().flex_none().child(button))
     }
 
     /// A pane's buttons: split, zoom and close it. A shell outside every
@@ -1317,8 +1440,15 @@ impl Shell {
                     );
                 }
             };
-        // An agent's only pane closes with its tab.
-        let closes = terminal.is_some() || leaves > 1;
+        // An agent's only pane closes with its tab; a side chat's closes
+        // on its own, as its parent's pane may be gone.
+        let side_chat = match at.tab.window.root.binding(at.pane) {
+            Some(Binding::Agent { session }) => (self.model.agent(*session))
+                .or_else(|| self.all.agent(*session))
+                .is_some_and(|a| a.side_chat_of.is_some()),
+            _ => false,
+        };
+        let closes = terminal.is_some() || leaves > 1 || side_chat;
         controls
             .when(hidden > 0, |h| {
                 h.child(
@@ -1391,10 +1521,12 @@ impl Shell {
                 } else {
                     "Close this pane"
                 };
+                let worktree = at.tab.worktree.clone();
                 h.child(
                     button("close", Icon::X, tip, Cmd::ClosePane).when(can_act, |b| {
                         b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if this.hub.read(cx).state().can_act() {
+                                this.closing_panes(&worktree, window, &[pane], cx);
                                 this.layout(
                                     LayoutAction::ClosePane {
                                         target: target(),
@@ -1428,14 +1560,15 @@ fn ended_line(reason: &str, next: &str) -> Div {
 
 /// A pane header's icon button, dimmed and inert while `enabled` is
 /// false, naming what it does on hover with the key of `cmd`, the command
-/// that does the same.
+/// that does the same, if there is one.
 pub(super) fn pane_button(
     id: SharedString,
     glyph: Icon,
     label: impl Into<SharedString>,
-    cmd: Cmd,
+    cmd: impl Into<Option<Cmd>>,
     enabled: bool,
 ) -> Stateful<Div> {
+    let cmd = cmd.into();
     let label: SharedString = label.into();
     // An icon is painted in its own colour, so it follows the button's
     // hover through the group.
@@ -1456,7 +1589,10 @@ pub(super) fn pane_button(
         .when(enabled, |b| {
             b.cursor_pointer().hover(|s| s.bg(style::hover()))
         })
-        .tooltip_beside(move |_, cx| crate::tooltip::command(label.clone(), cmd, cx))
+        .tooltip_beside(move |_, cx| match cmd {
+            Some(cmd) => crate::tooltip::command(label.clone(), cmd, cx),
+            None => crate::tooltip::text(label.clone(), cx),
+        })
         .child(glyph.when(enabled, |g| {
             g.group_hover(id, |s| s.text_color(style::text()))
         }))

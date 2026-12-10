@@ -510,6 +510,7 @@ impl Cmd {
             "copy-branch-name" => CopyBranchName,
             "rename-session" => RenameSession,
             "copy-debug-info" => CopyDebugInfo,
+            "reopen-side-chat" => ReopenSideChat,
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
             "show-processes" => ShowProcesses,
@@ -655,7 +656,6 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     }
     crate::chat::composer::bind_menu(cx);
     crate::chat::find::init(cx);
-    crate::chat::aside::init(cx);
     crate::chat::viewer::init(cx);
     crate::chat::minimap::init(cx);
     crate::new_worktree::init(cx);
@@ -888,7 +888,8 @@ mod tests {
         // The reserved ⌃F f goes with the prefix.
         assert_eq!(keymap.command(&ks("f")), None);
         assert!(keymap.prefix_keys().next().is_none());
-        assert_eq!(keymap.shortcut(Cmd::NewShellTab).as_deref(), Some("⇧⌘T"));
+        assert_eq!(keymap.shortcut(Cmd::NewShellTab).as_deref(), Some("⌥⌘T"));
+        assert_eq!(keymap.shortcut(Cmd::ReopenSideChat).as_deref(), Some("⇧⌘T"));
         assert_eq!(keymap.shortcut(Cmd::NewAgentTab).as_deref(), Some("⌘T"));
         assert_eq!(keymap.shortcut(Cmd::NewWorktree).as_deref(), Some("⌘N"));
         // No key runs it: the hint is left out.

@@ -62,8 +62,8 @@ impl Renaming {
 }
 
 impl Shell {
-    /// The session tab `id` is named after: its first agent pane's, as
-    /// [`workspace::tab_name`] takes it.
+    /// The session tab `id` is named after, as [`workspace::tab_name`]
+    /// takes it, unless that is a side chat, which has no session menu.
     pub(super) fn tab_session(
         &self,
         worktree: &WorktreeRef,
@@ -74,11 +74,12 @@ impl Shell {
             return None;
         };
         let tab = view.layouts.get(worktree)?.window(id)?;
-        let agent = |binding: Option<&Binding>| match binding {
-            Some(Binding::Agent { session }) => Some(*session),
-            _ => None,
-        };
-        (tab.root.leaves().into_iter()).find_map(|(_, binding)| agent(Some(binding)))
+        let session = workspace::tab_agent(tab, &self.model)?;
+        let side_chat = self
+            .model
+            .agent(session)
+            .is_some_and(|a| a.side_chat_of.is_some());
+        (!side_chat).then_some(session)
     }
 
     pub(super) fn start_rename(
@@ -180,7 +181,12 @@ impl Shell {
         if !self.hub.read(cx).state().can_act() || self.modal_open() {
             return;
         }
-        if self.model.agent(session).is_none() {
+        // A side chat's header shows no title to edit.
+        if self
+            .model
+            .agent(session)
+            .is_none_or(|a| a.side_chat_of.is_some())
+        {
             return;
         }
         self.show(Selection::Agent(session), cx);

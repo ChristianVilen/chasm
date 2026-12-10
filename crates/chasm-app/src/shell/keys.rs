@@ -87,7 +87,7 @@ pub(super) enum OverHistory {
 
 pub(super) fn over_history(cmd: Cmd) -> OverHistory {
     match cmd {
-        Cmd::NewShellTab | Cmd::NewAgentTab => OverHistory::Closes,
+        Cmd::NewShellTab | Cmd::NewAgentTab | Cmd::ReopenSideChat => OverHistory::Closes,
         Cmd::ToggleFocus
         | Cmd::OpenInEditor
         | Cmd::RemoveWorktree
@@ -235,6 +235,7 @@ impl Shell {
                 }
             }
             Cmd::NewAgentTab => self.new_agent(cx),
+            Cmd::ReopenSideChat => self.reopen_last_side_chat(cx),
             Cmd::NewWorktree => self.new_worktree(window, cx),
             Cmd::SettleSession
             | Cmd::RestoreSession
@@ -372,14 +373,17 @@ impl Shell {
                 let panes = root.leaves().into_iter().map(|(p, _)| p).collect();
                 self.tab_event(TabEvent::Close(id, panes), window, cx);
             }
-            Cmd::ClosePane => self.layout(
-                LayoutAction::ClosePane {
-                    target,
-                    window: id,
-                    pane,
-                },
-                cx,
-            ),
+            Cmd::ClosePane => {
+                self.closing_panes(&worktree, id, &[pane], cx);
+                self.layout(
+                    LayoutAction::ClosePane {
+                        target,
+                        window: id,
+                        pane,
+                    },
+                    cx,
+                );
+            }
             Cmd::CloseTerminal => {
                 if matches!(root.binding(pane), Some(Binding::Terminal { .. })) {
                     self.layout(

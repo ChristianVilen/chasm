@@ -365,7 +365,7 @@ impl<'a> Join<'a> {
     /// Snoozed and settled agents have none, so a tab of them has none.
     fn window(&self, window: &Window, out: &mut Vec<Line<'a>>) {
         let leaves = window.root.leaves();
-        // Another profile's agents aren't listed.
+        // Another profile's agents aren't listed, nor side chats.
         let agents: Vec<SessionId> = leaves
             .iter()
             .filter_map(|(_, b)| match b {
@@ -373,6 +373,11 @@ impl<'a> Join<'a> {
                 Binding::Terminal { .. } => None,
             })
             .filter(|id| !self.model.hidden.sessions.contains(id))
+            .filter(|id| {
+                self.model
+                    .agent(*id)
+                    .is_none_or(|a| a.side_chat_of.is_none())
+            })
             .collect();
         let mut terminals: Vec<TerminalId> = leaves
             .iter()
@@ -980,6 +985,20 @@ mod tests {
                 LineKind::Shell(s) => L::S(n(&s.id, 500)),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_side_chat_beside_its_parent_has_no_line() {
+        let mut rows = project();
+        let mut side_chat = session(2, "/a", SessionStatus::Working {});
+        if let Row::Session(s) = &mut side_chat {
+            s.side_chat_of = Some(sid(1));
+        }
+        rows.extend([session(1, "/a", SessionStatus::Idle {}), side_chat]);
+        let m = model(&rows);
+        let v = view(vec![("/a", vec![window(1, &[agent(1), agent(2)])])]);
+        let f = FocusModel::build(&m, Some(&v), Presentation::default());
+        assert_eq!(ls(&f.projects[0].cards[0].lines), [L::A(1)]);
     }
 
     #[test]

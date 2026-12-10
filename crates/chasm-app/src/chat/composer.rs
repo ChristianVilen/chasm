@@ -37,12 +37,12 @@ use gpui::{
     Window, actions, anchored, deferred, div, font, prelude::*, px,
 };
 
-use super::aside;
 use super::completion::{self, Choice, Entry, Kind, Trigger};
 use super::file_mention;
 use super::foot::{self, Squeeze};
 use super::mentions;
 use super::recall;
+use super::side_chat;
 use super::ui::{Cap, kbd};
 use super::{ChatView, Mode};
 use super::{attachments, meta};
@@ -463,7 +463,7 @@ impl ChatView {
                 // A file search still under way answers another word.
                 menu.searching = None;
                 let draft = self.editor.read(cx).text();
-                let own = aside::command(self.harness(), draft)
+                let own = side_chat::commands(self.harness(), self.is_side_chat(), draft)
                     .into_iter()
                     .chain(super::goal::command(self.harness(), draft));
                 let choices = self
@@ -1401,9 +1401,9 @@ impl ChatView {
             return;
         }
         self.adopt_recalled(cx);
-        // A side question or a goal is neither queued nor steered, and
-        // answers no form.
-        if self.ask_aside(cx) || self.send_goal(cx) {
+        // A side chat's question or a goal is neither queued nor steered,
+        // and answers no form.
+        if self.start_side_chat(cx) || self.send_goal(cx) {
             return;
         }
         // A steer needs a turn to land in; without one it is a prompt.

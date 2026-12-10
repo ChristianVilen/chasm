@@ -169,14 +169,16 @@ pub fn resume(
         path: path.to_owned(),
     };
     // An agent or shell this profile lists, of the project or in a pane
-    // of one of its worktrees.
+    // of one of its worktrees; a side chat only in a pane.
     let alive = |s: Selection| {
         let placed = view.and_then(|v| workspace::find(v, s)).is_some_and(|p| {
             p.worktree.project == *project && workspace::listed(model, &p.worktree)
         });
         let of_project = match s {
             Selection::Agent(id) => match model.agent(id) {
-                Some(a) if !a.settled() => a.project.as_ref() == Some(project),
+                Some(a) if !a.settled() && a.side_chat_of.is_none() => {
+                    a.project.as_ref() == Some(project)
+                }
                 _ => return false,
             },
             Selection::Terminal(id) => match model.shell(id) {

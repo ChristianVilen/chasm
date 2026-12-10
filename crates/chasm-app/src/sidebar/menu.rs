@@ -36,6 +36,8 @@ pub enum Pick {
     Rename(SessionId),
     /// Copies what chasmd knows of the session for a bug report.
     CopyDebugInfo(SessionId),
+    /// Shows the side chat beside its parent again.
+    ReopenSideChat(SessionId),
     /// Opens the menu's worktree elsewhere.
     OpenIn(OpenIn),
     /// Asks to remove the menu's worktree.
@@ -98,6 +100,8 @@ pub enum MenuTarget {
     Worktree(WorktreeRef),
     /// The harness in an agent's header.
     Harness(SessionId),
+    /// The side chats of an agent, in its header, whose panes were closed.
+    SideChats(SessionId),
     /// A project, on its heading.
     Project(ProjectId),
     /// The agents waiting on the user outside the focused project.
@@ -444,6 +448,29 @@ pub fn settled_menu(
 pub fn needs_menu(project: &str, rows: &[&AgentRow], now_ms: i64) -> Vec<MenuItem<Pick>> {
     let mut items = vec![heading(format!("Waiting on you in {project}"))];
     items.extend(waiting_items(rows, now_ms));
+    items
+}
+
+/// The side chats whose panes were closed, `rows` oldest first, listed
+/// the newest first, to show one again: its status, and when it was last
+/// active.
+pub fn side_chats_menu(rows: &[&AgentRow], can_act: bool, now_ms: i64) -> Vec<MenuItem<Pick>> {
+    let mut items = vec![heading("Closed side chats".to_owned())];
+    // Numbered as they were started, when there are several.
+    let numbered = rows.len() > 1;
+    items.extend(rows.iter().enumerate().rev().map(|(i, row)| {
+        let (glyph, color) = super::agent_glyph(Some(row));
+        let pick = can_act.then_some(Pick::ReopenSideChat(row.id));
+        let label = match numbered {
+            true => format!("{} {}", row.title, i + 1),
+            false => row.title.clone(),
+        };
+        MenuItem {
+            icon: Some((glyph.path().into(), 14.)),
+            icon_color: Some(color.into()),
+            ..item(label, Some(super::ago(row.last_activity_ms, now_ms)), pick)
+        }
+    }));
     items
 }
 
@@ -943,6 +970,7 @@ pub(crate) mod tests {
             worktree: None,
             created_ms: 0,
             last_activity_ms: 0,
+            side_chat_of: None,
         }
     }
 

@@ -257,14 +257,25 @@ pub fn visible_leaves(
     }
 }
 
-/// A tab's name: the user's, else its first agent's title, else what its
-/// selected terminal runs.
+/// The agent a tab is named after: its first agent that isn't a side
+/// chat, else its first.
+pub fn tab_agent(window: &Window, model: &SidebarModel) -> Option<SessionId> {
+    let agents: Vec<SessionId> = (window.root.leaves().into_iter())
+        .filter_map(|(_, b)| Selection::from(b).agent())
+        .collect();
+    let side_chat = |id: &SessionId| model.agent(*id).is_some_and(|a| a.side_chat_of.is_some());
+    let first = agents.first().copied();
+    agents.into_iter().find(|id| !side_chat(id)).or(first)
+}
+
+/// A tab's name: the user's, else its agent's title ([`tab_agent`]), else
+/// what its selected terminal runs.
 pub fn tab_name(window: &Window, model: &SidebarModel) -> String {
     if let Some(name) = &window.name {
         return name.clone();
     }
     let leaves = window.root.leaves();
-    if let Some(session) = leaves.iter().find_map(|(_, b)| Selection::from(*b).agent()) {
+    if let Some(session) = tab_agent(window, model) {
         return crate::sidebar::model::agent_name(model.agent(session));
     }
     let terminal = window

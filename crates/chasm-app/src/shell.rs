@@ -25,6 +25,7 @@ mod rebase;
 mod rename;
 mod replay;
 mod session_commands;
+mod side_chat;
 mod sidebar_view;
 mod split;
 mod toasts;
@@ -304,6 +305,8 @@ pub struct Shell {
     forking: Option<(ActionId, WeakEntity<ChatView>)>,
     /// A `HandOver` waiting for its session, to show it.
     handing_over: Option<ActionId>,
+    /// The side chats whose panes were closed, to reopen.
+    closed_side_chats: side_chat::ClosedSideChats,
     /// `CloseTerminal`s waiting for their result.
     closing: HashMap<ActionId, TerminalId>,
     /// A worktree still being created after its sheet was dismissed.
@@ -636,6 +639,7 @@ impl Shell {
             new_agent: None,
             forking: None,
             handing_over: None,
+            closed_side_chats: Default::default(),
             closing: HashMap::new(),
             creating: None,
             opening: None,
@@ -1355,6 +1359,13 @@ impl Shell {
             cx.notify();
             return;
         }
+        // A side chat shows beside its parent, as chasmd places it.
+        if let Selection::Agent(session) = selection
+            && self.side_chat_row(session).is_some()
+        {
+            self.reopen_side_chat(session, cx);
+            return;
+        }
         let Some(worktree) = self.model.selected_worktree(Some(selection)) else {
             self.show_loose(selection, cx);
             return;
@@ -1510,6 +1521,7 @@ impl Shell {
             }
             TabEvent::Close(id, panes) => {
                 if self.hub.read(cx).state().can_act() {
+                    self.closing_panes(&worktree, id, &panes, cx);
                     self.notice = None;
                     self.ops.push_close(target, id, panes);
                     self.send_layout(cx);

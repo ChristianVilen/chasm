@@ -348,6 +348,15 @@ impl ChatView {
                 notice: notice @ Notice::HandedOver { from, .. },
             } => self.render_handed_over(notice, *from, ix, cx),
             ItemBody::Notice {
+                notice:
+                    Notice::SideChat {
+                        from,
+                        title,
+                        mid_turn,
+                        no_reply,
+                    },
+            } => self.render_side_chat(*from, title.as_deref(), *mid_turn, *no_reply, ix, cx),
+            ItemBody::Notice {
                 notice: notice @ Notice::Published { url, .. },
             } => self.render_published(notice, url, ix),
             ItemBody::Notice {
@@ -845,6 +854,60 @@ impl ChatView {
             }))
             .into_any_element();
         notice_row(notice, Some(open), self.select_at(ix, 0))
+    }
+
+    /// The rule heading a side chat: "Context from" its parent, whose name
+    /// shows the parent, over what its start left out.
+    fn render_side_chat(
+        &self,
+        from: chasm_model::SessionId,
+        title: Option<&str>,
+        mid_turn: bool,
+        no_reply: bool,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let parent = ui::text_button(
+            "side-chat-parent",
+            title.map_or_else(|| "another session".to_owned(), |t| format!("“{t}”")),
+            true,
+        )
+        .debug_selector(|| "side-chat-parent".to_owned())
+        .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+            cx.emit(super::ShowSession(from));
+        }))
+        .into_any_element();
+        let glyph = icon(Icon::Messages, style::icon::I12)
+            .text_color(style::faint())
+            .into_any_element();
+        let rule = divider(
+            "Context from".to_owned(),
+            style::faint(),
+            Some(glyph),
+            Some(parent),
+            self.select_at(ix, 0),
+            None,
+        );
+        let note = if no_reply {
+            Some("It had no finished reply, so this chat started without its conversation")
+        } else if mid_turn {
+            Some("Its turn was running: this chat got a summary of it so far")
+        } else {
+            None
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(style::space::S4)
+            .child(div().w_full().child(rule))
+            .children(note.map(|note| {
+                div()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(plain(note.to_owned()).selectable(Some(self.select_at(ix, 1))))
+            }))
+            .into_any_element()
     }
 
     /// The notice that something was published, linking to it.
@@ -4447,6 +4510,7 @@ fn notice_glyph(notice: &Notice) -> Option<AnyElement> {
         }
         Notice::Forked { .. } => faint(Icon::Fork),
         Notice::Goal { .. } => faint(Icon::Target),
+        Notice::SideChat { .. } => faint(Icon::Messages),
         Notice::Rewound { .. } => faint(Icon::Undo),
         Notice::HandedOver { harness, .. } => Some(
             crate::harness::mark(*harness, style::icon::I12, style::faint(), 0.8)

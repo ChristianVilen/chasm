@@ -461,6 +461,18 @@ impl SyncHub {
         &self.acted
     }
 
+    /// The topics followed whose views aren't current, for tests to serve.
+    #[cfg(test)]
+    pub fn stale(&mut self) -> Vec<(TopicHandle, Topic)> {
+        let store = self.state.store_mut();
+        let handles: Vec<_> = store.handles().collect();
+        (handles.into_iter())
+            .filter_map(|h| store.get(h).map(|t| (h, t)))
+            .filter(|(_, t)| !t.is_current())
+            .map(|(h, t)| (h, t.topic.clone()))
+            .collect()
+    }
+
     /// [`Self::act`], and `reply` is called with the result, on `view`,
     /// right after [`Acked`] is emitted for it: after the state the
     /// result belongs to is in, and after the subscribers of the emit
@@ -579,6 +591,8 @@ impl SyncHub {
 
     /// [`Self::act`] under a chosen ID.
     pub fn act_with_id(&mut self, id: ActionId, action: Action) {
+        #[cfg(test)]
+        self.acted.push((id, action.clone()));
         self.client.act_with_id(id, action);
     }
 }

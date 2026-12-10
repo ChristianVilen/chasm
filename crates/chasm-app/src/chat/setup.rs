@@ -444,6 +444,7 @@ mod tests {
                 defaults: Default::default(),
                 recall: Vec::new(),
                 blank: false,
+                side_chat_of: None,
                 harnesses: Vec::new(),
                 other_account: None,
                 last_harness: None,

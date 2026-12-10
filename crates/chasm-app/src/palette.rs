@@ -370,6 +370,12 @@ const SPECS: &[Spec] = &[
         "bug report diagnostics ids paths transcript",
     ),
     spec(
+        "reopen-side-chat",
+        "Reopen side chat",
+        Group::Agents,
+        "btw side question closed undo restore",
+    ),
+    spec(
         "search",
         "Search past sessions",
         Group::Agents,
