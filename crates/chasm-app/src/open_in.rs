@@ -258,13 +258,14 @@ pub fn resolve(env: &EditorEnv, probe: &impl Probe) -> Result<Opener, String> {
 }
 
 /// Whether `program` with `args` edits in its terminal: a terminal editor,
-/// unless it is an Emacs asked for a window of its own.
+/// unless it is `emacsclient` asked for a frame of its own. Other editors'
+/// `-c`, as Vim's startup command, keeps them in the terminal.
 fn in_terminal(program: &str, args: &[String]) -> bool {
-    let name = Path::new(program).file_name().and_then(|n| n.to_str());
-    name.is_some_and(|n| TERMINAL_EDITORS.contains(&n))
-        && !args
-            .iter()
-            .any(|a| matches!(a.as_str(), "-c" | "--create-frame"))
+    let Some(name) = Path::new(program).file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let new_frame = || (args.iter()).any(|a| matches!(a.as_str(), "-c" | "--create-frame"));
+    TERMINAL_EDITORS.contains(&name) && !(name == "emacsclient" && new_frame())
 }
 
 /// `command` from `VISUAL` or `EDITOR`, if it is an editor Chasm knows that
@@ -469,6 +470,12 @@ mod tests {
         // An Emacs asked for a frame of its own has a window.
         let e = env(Some("emacsclient -c"), None, None);
         assert_eq!(resolve(&e, &probe), app("/bin/emacsclient", &["-c"]));
+        // Vim's `-c` runs a command at startup, in the terminal.
+        let e = env(Some("nvim -c 'set nowrap'"), None, None);
+        assert_eq!(
+            resolve(&e, &probe),
+            terminal("/opt/bin/nvim", &["-c", "set nowrap"])
+        );
     }
 
     #[test]
