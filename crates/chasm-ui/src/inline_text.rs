@@ -28,7 +28,9 @@ use crate::selectable::Select;
 /// Inline text laid out like a browser paragraph, in the surrounding text
 /// style.
 pub struct InlineText {
-    segments: Vec<Segment>,
+    segments: Rc<[Segment]>,
+    /// The segments' text joined together, if known.
+    joined: Option<SharedString>,
     blank_line: Option<Pixels>,
     hanging: Pixels,
     select: Option<Select>,
@@ -231,9 +233,11 @@ impl Chip {
 }
 
 impl InlineText {
-    pub fn new(segments: Vec<Segment>) -> Self {
+    /// Shared segments, such as a cache's, draw without a copy.
+    pub fn new(segments: impl Into<Rc<[Segment]>>) -> Self {
         Self {
-            segments,
+            segments: segments.into(),
+            joined: None,
             blank_line: None,
             hanging: px(0.),
             select: None,
@@ -241,6 +245,15 @@ impl InlineText {
             trailing: None,
             fade: None,
             laid: Rc::default(),
+        }
+    }
+
+    /// [`Self::new`] for segments whose texts join to `text`, which then
+    /// needn't be joined again to select or fade it.
+    pub fn new_joined(segments: impl Into<Rc<[Segment]>>, text: SharedString) -> Self {
+        Self {
+            joined: Some(text),
+            ..Self::new(segments)
         }
     }
 
@@ -283,7 +296,10 @@ impl InlineText {
     }
 
     fn text(&self) -> SharedString {
-        match self.segments.as_slice() {
+        if let Some(text) = &self.joined {
+            return text.clone();
+        }
+        match &*self.segments {
             [segment] => segment.text.clone(),
             segments => segments
                 .iter()

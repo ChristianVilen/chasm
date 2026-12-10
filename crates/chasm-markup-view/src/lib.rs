@@ -159,7 +159,7 @@ pub struct Bullet {
 }
 
 /// Colors of highlighted code by [`Token`] class.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct SyntaxColors {
     pub comment: Hsla,
     pub constant: Hsla,
@@ -671,6 +671,7 @@ impl<'a> Renderer<'a> {
             colors: colors.clone(),
             trailing: self.leaf(),
             select: self.select(),
+            fade: self.fade(),
         }
         .into_any_element()
     }

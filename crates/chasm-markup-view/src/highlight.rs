@@ -7,6 +7,7 @@
 //! in a monospaced font takes the same room either way, so nothing moves.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Element, ElementId, EntityId, Global, GlobalElementId, InspectorElementId,
@@ -15,7 +16,7 @@ use gpui::{
 use markup::highlight::Tokens;
 
 use crate::SyntaxColors;
-use chasm_ui::inline_text::{InlineText, Segment, Trailing};
+use chasm_ui::inline_text::{Fade, InlineText, Segment, Trailing};
 use chasm_ui::selectable::Select;
 
 /// Highlighted code kept before the least recently drawn is dropped.
@@ -36,6 +37,9 @@ impl Global for HighlightCache {}
 struct Entry {
     state: State,
     used: u64,
+    /// The code cut into its tokens in the colors last drawn in, shared
+    /// by every draw in them.
+    drawn: Option<(SyntaxColors, Rc<[Segment]>)>,
 }
 
 enum State {
@@ -82,6 +86,7 @@ impl HighlightCache {
         let entry = Entry {
             state: State::Pending(Vec::new()),
             used: clock,
+            drawn: None,
         };
         cache.entries.insert(key.clone(), entry);
         cache.jobs += 1;
@@ -129,6 +134,29 @@ impl HighlightCache {
         }
     }
 
+    /// `text` in `lang` cut into `tokens`, its tokens, in `colors`: the
+    /// segments drawn last if they were in the same colors.
+    fn highlighted(
+        lang: &SharedString,
+        text: &SharedString,
+        tokens: &Tokens,
+        colors: &SyntaxColors,
+        cx: &mut App,
+    ) -> Rc<[Segment]> {
+        let cache = cx.default_global::<Self>();
+        let Some(entry) = cache.entries.get_mut(&(lang.clone(), text.clone())) else {
+            return highlighted(text, tokens, colors).into();
+        };
+        if let Some((drawn_in, segments)) = &entry.drawn
+            && drawn_in == colors
+        {
+            return segments.clone();
+        }
+        let segments: Rc<[Segment]> = highlighted(text, tokens, colors).into();
+        entry.drawn = Some((colors.clone(), segments.clone()));
+        segments
+    }
+
     /// Past [`CAPACITY`] classified entries, drops the least recently
     /// drawn quarter of them; code being classified stays, so its views
     /// hear when it is.
@@ -161,6 +189,7 @@ pub(crate) struct Code {
     pub colors: SyntaxColors,
     pub select: Option<Select>,
     pub trailing: Option<Trailing>,
+    pub fade: Option<Fade>,
 }
 
 impl IntoElement for Code {
@@ -193,16 +222,19 @@ impl Element for Code {
     ) -> (LayoutId, (AnyElement, bool)) {
         let lookup = HighlightCache::lookup(&self.lang, &self.text, cx);
         let pending = matches!(lookup, Lookup::Pending);
-        let segments = match lookup {
-            Lookup::Ready(Some(tokens)) => highlighted(&self.text, &tokens, &self.colors),
-            Lookup::Ready(None) => vec![plain(self.text.clone())],
+        let segments: Rc<[Segment]> = match lookup {
+            Lookup::Ready(Some(tokens)) => {
+                HighlightCache::highlighted(&self.lang, &self.text, &tokens, &self.colors, cx)
+            }
+            Lookup::Ready(None) => Rc::new([plain(self.text.clone())]),
             // Words shape once however often they repeat, where whole
             // lines would each shape anew.
-            Lookup::Pending => words(&self.text),
+            Lookup::Pending => words(&self.text).into(),
         };
-        let mut text = InlineText::new(segments)
+        let mut text = InlineText::new_joined(segments, self.text.clone())
             .selectable(self.select.take())
             .trailing(self.trailing.take())
+            .fade(self.fade.take())
             .into_any_element();
         (text.request_layout(window, cx), (text, pending))
     }
@@ -314,5 +346,49 @@ mod tests {
         );
         assert_eq!(words("").len(), 1);
         assert_eq!(words("e\u{301}t\u{e9}").len(), 1);
+    }
+
+    fn colors(hue: f32) -> SyntaxColors {
+        let c = gpui::hsla(hue, 0.5, 0.5, 1.);
+        SyntaxColors {
+            comment: c,
+            constant: c,
+            entity: c,
+            tag: c,
+            keyword: c,
+            string: c,
+            variable: c,
+            ty: c,
+            heading: c,
+            list_marker: c,
+            inserted: c,
+            deleted: c,
+            changed: c,
+            diff_range: c,
+            invalid: c,
+            italic_comments: false,
+        }
+    }
+
+    #[gpui::test]
+    fn drawing_again_in_the_same_colors_shares_the_segments(cx: &mut gpui::TestAppContext) {
+        let lang = SharedString::from("rust");
+        let text = SharedString::from("fn main() { let x = 1; }");
+        cx.update(|cx| HighlightCache::lookup(&lang, &text, cx));
+        cx.run_until_parked();
+        let draw = |hue, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                let Lookup::Ready(Some(tokens)) = HighlightCache::lookup(&lang, &text, cx) else {
+                    panic!("not highlighted");
+                };
+                HighlightCache::highlighted(&lang, &text, &tokens, &colors(hue), cx)
+            })
+        };
+        let first = draw(0.1, cx);
+        assert!(first.len() > 1);
+        assert!(Rc::ptr_eq(&first, &draw(0.1, cx)));
+        let other = draw(0.6, cx);
+        assert!(!Rc::ptr_eq(&first, &other));
+        assert_eq!(other[0].text, first[0].text);
     }
 }

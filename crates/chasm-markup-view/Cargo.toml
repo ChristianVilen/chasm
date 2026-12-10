@@ -10,3 +10,6 @@ chasm-ui = { path = "../chasm-ui" }
 editor = { package = "chasm-editor", path = "../chasm-editor" }
 gpui.workspace = true
 markup = { package = "chasm-markup", path = "../chasm-markup" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
