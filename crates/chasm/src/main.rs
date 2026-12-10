@@ -312,7 +312,12 @@ fn run() -> Result<ExitCode> {
         Ctl::Crashes => crashes(&paths)?,
         Ctl::Start => start(&paths)?,
         Ctl::Status => match status(&paths)? {
-            Some(status) => print!("{}", status.to_lines()),
+            Some(status) => {
+                print!("{}", status.to_lines());
+                if status.outbox != ctl::OutboxCounts::default() {
+                    print_outbox(&paths)?;
+                }
+            }
             None => {
                 eprintln!("chasmd is not running on channel {}", paths.channel);
                 return Ok(ExitCode::FAILURE);
@@ -806,6 +811,29 @@ fn status(paths: &ChannelPaths) -> Result<Option<ctl::Status>> {
     }
 }
 
+/// Prints each outbox row, a page at a time.
+fn print_outbox(paths: &ChannelPaths) -> Result<()> {
+    let mut session = ctl::Session::connect(paths).context("cannot reach chasmd")?;
+    let mut after = 0;
+    loop {
+        let request = ctl::Request::Outbox {
+            after,
+            limit: ctl::OUTBOX_PAGE,
+        };
+        let page = match session.request(&request).context("cannot reach chasmd")? {
+            Response::Outbox(page) => page,
+            other => bail!(crate::unexpected("response", other)),
+        };
+        for entry in &page.entries {
+            print!("{}", entry.to_line());
+        }
+        match page.next {
+            Some(next) => after = next,
+            None => return Ok(()),
+        }
+    }
+}
+
 /// What answers on the channel's socket.
 enum Probe {
     Running(ctl::Status),
@@ -1224,7 +1252,7 @@ mod tests {
             stopping: false,
             keeping_awake: false,
             runs: Vec::new(),
-            outbox: Vec::new(),
+            outbox: ctl::OutboxCounts::default(),
         };
         assert!(!recovered(&status));
         // Recovery done, one run blocked: the phase stays Recovering.

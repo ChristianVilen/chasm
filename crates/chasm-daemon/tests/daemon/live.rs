@@ -429,7 +429,9 @@ fn unavailable_writes_are_retried_with_the_same_req_id_in_order() {
         env.outbox_status("p1") == outbox::Status::Written
             && env.outbox_status("p2") == outbox::Status::Written
     });
-    assert!(daemon.status().outbox.iter().all(|e| !e.awaiting_ack));
+    assert_eq!(daemon.status().outbox.awaiting_ack, 0);
+    let rows = daemon.outbox(0, ctl::OUTBOX_PAGE).unwrap();
+    assert!(rows.entries.iter().all(|e| !e.awaiting_ack));
     let _ = sleeper.kill();
     let _ = sleeper.wait();
 }

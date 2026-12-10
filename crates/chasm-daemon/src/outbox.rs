@@ -359,6 +359,43 @@ pub fn summaries(conn: &Connection) -> rusqlite::Result<Vec<Summary>> {
     .collect()
 }
 
+/// At most `limit` rows without payloads, oldest first, from the one
+/// enqueued after `after`; each with its place in the order, which
+/// continues the list.
+pub fn summaries_after(
+    conn: &Connection,
+    after: i64,
+    limit: usize,
+) -> rusqlite::Result<Vec<(i64, Summary)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT intent_id, session_id, run_id, req_id, status, seq FROM outbox \
+         WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+    )?;
+    stmt.query_map(params![after, limit as i64], |r| {
+        Ok((
+            r.get(5)?,
+            Summary {
+                intent_id: r.get(0)?,
+                session_id: r.get(1)?,
+                run_id: r.get(2)?,
+                req_id: req_id_column(r, 3)?,
+                status: Status::parse(&r.get::<_, String>(4)?)?,
+            },
+        ))
+    })?
+    .collect()
+}
+
+/// How many rows have each status.
+pub fn counts(conn: &Connection) -> rusqlite::Result<Vec<(Status, u64)>> {
+    let mut stmt =
+        conn.prepare_cached("SELECT status, COUNT(*) FROM outbox GROUP BY status ORDER BY status")?;
+    stmt.query_map([], |r| {
+        Ok((Status::parse(&r.get::<_, String>(0)?)?, r.get(1)?))
+    })?
+    .collect()
+}
+
 /// Pending rows targeting a run, in the order they were enqueued.
 pub fn pending_for_run(
     conn: &Connection,
@@ -581,6 +618,41 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(started, [("p1".to_owned(), false), ("p2".to_owned(), true)]);
+    }
+
+    #[test]
+    fn rows_are_listed_a_page_at_a_time_and_counted() {
+        let (_tmp, conn) = db();
+        for p in ["p1", "p2", "p3"] {
+            enqueue(
+                &conn,
+                &IntentId::dispatch("s", "r", p),
+                "s",
+                "r",
+                "user",
+                b"x",
+                1,
+            )
+            .unwrap();
+        }
+        let first = summaries_after(&conn, 0, 2).unwrap();
+        let ids = |rows: &[(i64, Summary)]| -> Vec<String> {
+            rows.iter().map(|(_, s)| s.intent_id.clone()).collect()
+        };
+        assert_eq!(
+            ids(&first),
+            [
+                IntentId::dispatch("s", "r", "p1"),
+                IntentId::dispatch("s", "r", "p2")
+            ]
+        );
+        let rest = summaries_after(&conn, first[1].0, 2).unwrap();
+        assert_eq!(ids(&rest), [IntentId::dispatch("s", "r", "p3")]);
+        resolve(&conn, rest[0].1.req_id, Status::Written).unwrap();
+        assert_eq!(
+            counts(&conn).unwrap(),
+            [(Status::Pending, 2), (Status::Written, 1)]
+        );
     }
 
     #[test]

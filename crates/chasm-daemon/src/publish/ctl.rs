@@ -54,6 +54,10 @@ pub fn spawn(
 fn answer(shared: &Arc<Shared>, request: Request) -> Response {
     match request {
         Request::Status => Response::Status(shared.status()),
+        Request::Outbox { after, limit } => match shared.outbox(after, limit) {
+            Ok(page) => Response::Outbox(page),
+            Err(e) => Response::Error(format!("cannot list the outbox: {e}")),
+        },
         Request::ShutdownEpoch { epoch } if epoch != shared.epoch => {
             Response::Error(format!("chasmd runs epoch {}, not {epoch}", shared.epoch))
         }

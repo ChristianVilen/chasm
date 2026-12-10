@@ -939,9 +939,7 @@ fn chasmd_kill_9_loop() {
             let chasmd = Reaped(env.chasmd());
             let status = env.ready(chasmd.pid());
             check_ready(&status, &survivors.agents[0].dir);
-            let entry = status
-                .outbox
-                .iter()
+            let entry = (env.outbox().into_iter())
                 .find(|e| e.intent_id.ends_with(&format!(":{}", prompt(row))))
                 .unwrap();
             assert!(

@@ -364,6 +364,23 @@ impl Env {
         }
     }
 
+    /// Every outbox row, read a page at a time.
+    pub fn outbox(&self) -> Vec<ctl::OutboxEntry> {
+        let mut entries = Vec::new();
+        let mut after = 0;
+        loop {
+            let request = ctl::Request::Outbox { after, limit: 2 };
+            let Ok(ctl::Response::Outbox(page)) = ctl::request(&self.paths, &request) else {
+                panic!("no outbox page");
+            };
+            entries.extend(page.entries);
+            match page.next {
+                Some(next) => after = next,
+                None => return entries,
+            }
+        }
+    }
+
     /// Waits for the chasmd with `pid` to finish recovery.
     pub fn ready(&self, pid: u32) -> Status {
         let mut ready = None;

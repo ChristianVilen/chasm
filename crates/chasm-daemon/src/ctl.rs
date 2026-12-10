@@ -29,32 +29,28 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
+    /// chasmd's state, bounded whatever the outbox holds.
     Status,
+    /// Outbox rows enqueued after the position `after` (0 for the first),
+    /// at most `limit` of them and never more than [`OUTBOX_PAGE`].
+    Outbox { after: i64, limit: u32 },
     /// Exit cleanly, leaving every shim running.
     Shutdown,
     /// [`Self::Shutdown`] for the chasmd of `epoch` only; another answers
     /// with an error.
-    ShutdownEpoch {
-        epoch: u64,
-    },
+    ShutdownEpoch { epoch: u64 },
     /// Run a retention pass now ([`crate::prune`]).
     Prune,
     /// Stop the agents idle for `agents.idle_stop` as of `now_ms`, or of
     /// now ([`crate::idle_stop`]).
-    IdleStop {
-        now_ms: Option<i64>,
-    },
+    IdleStop { now_ms: Option<i64> },
     /// Continue, as of `now_ms` or of now, the next session whose turn a
     /// rate limit failed and that `agents.auto_continue` continues
     /// ([`crate::auto_continue`]).
-    AutoContinue {
-        now_ms: Option<i64>,
-    },
+    AutoContinue { now_ms: Option<i64> },
     /// Look at the heartbeats as of `now_ms` or of now: fall due and admit
     /// the wakes ([`crate::schedule`]).
-    Heartbeats {
-        now_ms: Option<i64>,
-    },
+    Heartbeats { now_ms: Option<i64> },
     /// The latest jobs snapshot ([`crate::jobs`]), sampled again first if
     /// `fresh`.
     Jobs {
@@ -96,24 +92,16 @@ pub enum Request {
         after_seq: Option<u64>,
     },
     /// The session's live state.
-    Live {
-        session_id: String,
-    },
+    Live { session_id: String },
     /// Continue the session, whose current run has ended, in a new run
     /// resuming its provider session.
-    Resume {
-        session_id: String,
-    },
+    Resume { session_id: String },
     /// Register the git project containing `path` and list its worktrees.
-    ProjectAdd {
-        path: PathBuf,
-    },
+    ProjectAdd { path: PathBuf },
     /// The project containing `path`: as last listed if a worktree chasmd
     /// has listed holds `path`, else registered and listed as by
     /// `ProjectAdd`.
-    ProjectOf {
-        path: PathBuf,
-    },
+    ProjectOf { path: PathBuf },
     /// Make a new project, as `CreateProject` does: `target` is an
     /// absolute path, or a name to make in `root`, else in the only root
     /// new projects are made in. With `init`, set git up in the folder
@@ -128,23 +116,14 @@ pub enum Request {
     /// The profiles, and which projects and places are whose.
     Profiles,
     /// Move the project holding `path` to profile `profile`.
-    ProfileMove {
-        path: PathBuf,
-        profile: String,
-    },
+    ProfileMove { path: PathBuf, profile: String },
     /// Choose profile `profile` for `path`, a place outside every
     /// profile's roots, or a project yet to have one.
-    ProfilePlace {
-        path: PathBuf,
-        profile: String,
-    },
+    ProfilePlace { path: PathBuf, profile: String },
     /// Stop run `run_id`, the current run of agent session `session_id`,
     /// and what it left running ([`crate::stop`]). Asking again for the
     /// same run changes nothing.
-    StopRun {
-        session_id: String,
-        run_id: String,
-    },
+    StopRun { session_id: String, run_id: String },
     /// Where `chasm terminal create`, run in `caller`, puts a terminal:
     /// `worktree`, a registered worktree, or else the deepest one holding
     /// `caller`. It starts in `launch`, which must belong to that worktree,
@@ -162,6 +141,7 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Response {
     Status(Status),
+    Outbox(OutboxPage),
     ShuttingDown,
     /// What the retention pass deleted.
     Pruned(crate::prune::Pruned),
@@ -401,7 +381,30 @@ pub struct Status {
     #[serde(default)]
     pub keeping_awake: bool,
     pub runs: Vec<RunStatus>,
-    pub outbox: Vec<OutboxEntry>,
+    pub outbox: OutboxCounts,
+}
+
+/// How many outbox rows have each status. [`Request::Outbox`] lists them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxCounts {
+    pub pending: u64,
+    /// Pending rows waiting for the shim's `WriteAck`.
+    pub awaiting_ack: u64,
+    pub written: u64,
+    pub uncertain: u64,
+    pub failed: u64,
+    pub unsent: u64,
+}
+
+/// The most outbox rows one [`Request::Outbox`] answers with.
+pub const OUTBOX_PAGE: u32 = 1000;
+
+/// Outbox rows in the order they were enqueued.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboxPage {
+    pub entries: Vec<OutboxEntry>,
+    /// The `after` of the next page, while rows may follow.
+    pub next: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,7 +481,8 @@ pub struct OutboxEntry {
 }
 
 impl Status {
-    /// `key=value` lines, one per daemon field, run and intent.
+    /// `key=value` lines, one per daemon field and run, and one of outbox
+    /// counts.
     pub fn to_lines(&self) -> String {
         let mut out = String::new();
         let phase = match self.phase {
@@ -551,22 +555,31 @@ impl Status {
             }
             out.push('\n');
         }
-        for entry in &self.outbox {
-            let _ = writeln!(
-                out,
-                "intent id={} session={} run={} status={}{}",
-                entry.intent_id,
-                entry.session_id,
-                entry.run_id,
-                entry.status,
-                if entry.awaiting_ack {
-                    " awaiting_ack=true"
-                } else {
-                    ""
-                }
-            );
-        }
+        let c = &self.outbox;
+        let _ = writeln!(
+            out,
+            "outbox pending={} awaiting_ack={} written={} uncertain={} failed={} unsent={}",
+            c.pending, c.awaiting_ack, c.written, c.uncertain, c.failed, c.unsent
+        );
         out
+    }
+}
+
+impl OutboxEntry {
+    /// A `key=value` line.
+    pub fn to_line(&self) -> String {
+        format!(
+            "intent id={} session={} run={} status={}{}\n",
+            self.intent_id,
+            self.session_id,
+            self.run_id,
+            self.status,
+            if self.awaiting_ack {
+                " awaiting_ack=true"
+            } else {
+                ""
+            }
+        )
     }
 }
 
@@ -759,7 +772,7 @@ mod tests {
             stopping: false,
             keeping_awake: false,
             runs: vec![run(Some(ShimKind::Agent)), run(Some(ShimKind::Pty))],
-            outbox: Vec::new(),
+            outbox: OutboxCounts::default(),
         };
         let lines = status.to_lines();
         assert!(

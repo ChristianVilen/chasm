@@ -101,7 +101,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_protocol::DaemonPhase;
 use rusqlite::Connection;
 
-use crate::ctl::{OutboxEntry, Phase, RunState, RunStatus, Status};
+use crate::ctl::{OutboxCounts, OutboxEntry, OutboxPage, Phase, RunState, RunStatus, Status};
 use crate::live::{Link, Retry};
 use crate::publish::Publisher;
 use crate::publish::global::GlobalMsg;
@@ -455,6 +455,11 @@ impl Daemon {
         self.shared.status()
     }
 
+    /// See [`Shared::outbox`].
+    pub fn outbox(&self, after: i64, limit: u32) -> rusqlite::Result<OutboxPage> {
+        self.shared.outbox(after, limit)
+    }
+
     /// Serves `chasmd.sock` in the background. A client stopping chasmd
     /// sends on `shutdown`.
     pub fn serve(&self, shutdown: Sender<()>) -> io::Result<()> {
@@ -617,11 +622,11 @@ impl Shared {
     }
 
     pub fn status(&self) -> Status {
-        let rows = outbox::summaries(&self.db());
+        let counts = outbox::counts(&self.db());
         let st = self.state();
         let mut blockers = st.blockers();
-        if let Err(e) = &rows {
-            blockers.push(format!("cannot list the outbox: {e}"));
+        if let Err(e) = &counts {
+            blockers.push(format!("cannot count the outbox: {e}"));
         }
         let ready = blockers.is_empty() && !st.stopping;
         let mut blocked_sessions: Vec<String> = st
@@ -640,26 +645,53 @@ impl Shared {
             } else {
                 Phase::Recovering
             },
-            scheduler_enabled: st.global_blockers().is_empty() && rows.is_ok(),
+            scheduler_enabled: st.global_blockers().is_empty() && counts.is_ok(),
             build_id: Some(chasm_build::BUILD_ID.to_owned()),
             blockers,
             blocked_sessions,
             stopping: st.stopping,
             keeping_awake: self.awake.held(),
             runs: st.runs.values().cloned().collect(),
-            outbox: rows
-                .unwrap_or_default()
-                .into_iter()
-                .map(|row| OutboxEntry {
-                    awaiting_ack: row.status == outbox::Status::Pending
-                        && st.awaiting.contains(&row.req_id),
-                    intent_id: row.intent_id,
-                    session_id: row.session_id,
-                    run_id: row.run_id,
-                    status: row.status,
-                })
-                .collect(),
+            outbox: counts.unwrap_or_default().into_iter().fold(
+                OutboxCounts::default(),
+                |mut c, (status, n)| {
+                    *match status {
+                        outbox::Status::Pending => &mut c.pending,
+                        outbox::Status::Written => &mut c.written,
+                        outbox::Status::Uncertain => &mut c.uncertain,
+                        outbox::Status::Failed => &mut c.failed,
+                        outbox::Status::Unsent => &mut c.unsent,
+                    } = n;
+                    if status == outbox::Status::Pending {
+                        c.awaiting_ack = st.awaiting.len() as u64;
+                    }
+                    c
+                },
+            ),
         }
+    }
+
+    /// Outbox rows enqueued after the position `after`, a page of at most
+    /// `limit`, capped at [`ctl::OUTBOX_PAGE`].
+    pub fn outbox(&self, after: i64, limit: u32) -> rusqlite::Result<OutboxPage> {
+        let limit = limit.clamp(1, ctl::OUTBOX_PAGE) as usize;
+        let mut rows = outbox::summaries_after(&self.db(), after, limit + 1)?;
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let next = more.then(|| rows.last().map(|(seq, _)| *seq)).flatten();
+        let st = self.state();
+        let entries = rows
+            .into_iter()
+            .map(|(_, row)| OutboxEntry {
+                awaiting_ack: row.status == outbox::Status::Pending
+                    && st.awaiting.contains(&row.req_id),
+                intent_id: row.intent_id,
+                session_id: row.session_id,
+                run_id: row.run_id,
+                status: row.status,
+            })
+            .collect();
+        Ok(OutboxPage { entries, next })
     }
 }
 

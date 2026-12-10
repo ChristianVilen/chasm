@@ -520,12 +520,13 @@ fn live_run_rows_are_settled_resent_or_awaited() {
     });
     assert_eq!(accepted_counts(&b.in_log())[&m.req_id], 1);
     let entry = |id: &str| {
-        daemon
-            .status()
-            .outbox
-            .into_iter()
-            .find(|e| e.intent_id.ends_with(&format!(":{id}")))
+        (daemon
+            .outbox(0, ctl::OUTBOX_PAGE)
             .unwrap()
+            .entries
+            .into_iter())
+        .find(|e| e.intent_id.ends_with(&format!(":{id}")))
+        .unwrap()
     };
     let awaited = entry("a");
     assert_eq!(awaited.status, outbox::Status::Pending);
