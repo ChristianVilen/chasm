@@ -34,8 +34,8 @@ const SOFT = 'fill="currentColor" fill-opacity=".16"';
 const GLYPH = {
   idle: () => sg('idle', 'Idle', RING),
   off: () => sg('off', 'Idle · process stopped', RING),
-  running: () => sg('run', 'Working', '<circle cx="8" cy="8" r="6" stroke-opacity=".2"/><path d="M8 2a6 6 0 1 1-6 6"/>'),
-  setup: () => sg('run', 'Setting up the worktree', '<circle cx="8" cy="8" r="6" stroke-opacity=".2"/><path d="M8 2a6 6 0 1 1-6 6"/>'),
+  running: () => sg('run', 'Working', '<circle cx="8" cy="8" r="6" stroke-opacity=".38"/><path d="M8 2a6 6 0 1 1-6 6"/>'),
+  setup: () => sg('run', 'Setting up the worktree', '<circle cx="8" cy="8" r="6" stroke-opacity=".38"/><path d="M8 2a6 6 0 1 1-6 6"/>'),
   done: () => sg('done', 'Done', RING + '<path d="M5.5 8.2 7.2 9.9 10.6 6.3"/>'),
   draft: () => sg('draft', 'Unsent draft', '<circle cx="8" cy="8" r="6" stroke-dasharray="2.1 2.6"/>'),
   bg: s => sg('bg', `Idle · ${s.bg.cmd} still running`, RING + '<circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/>'),
