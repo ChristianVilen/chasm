@@ -76,6 +76,14 @@ impl Outputs {
         })
     }
 
+    /// Whether `item`'s whole text was asked for as another length than
+    /// `full` stands for: the text it was read as has since changed.
+    pub fn stale_text(&self, item: &ItemId, full: &SpoolPos) -> bool {
+        self.by_item
+            .get(item)
+            .is_some_and(|(pos, _)| pos != full && pos.run == RunSeq(0))
+    }
+
     /// Whether a read of `item`'s output at `full` is under way.
     pub fn loading(&self, item: &ItemId, full: &SpoolPos) -> bool {
         self.get(item, full) == Some(Output::Loading)

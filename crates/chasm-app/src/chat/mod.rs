@@ -58,7 +58,7 @@ use chasm_client::{TimelineView, View};
 use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
 use chasm_model::{Item, ItemBody, ItemId, ItemStatus, Request, RequestId, ScopeId, SessionId};
-use chasm_protocol::{LiveSnapshot, Topic};
+use chasm_protocol::{ItemRev, LiveSnapshot, Topic};
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
@@ -1041,7 +1041,7 @@ impl ChatView {
 
     /// `rows` with each reply's text cut into a row per part, so a delta
     /// to a streaming reply lays out only its last part.
-    fn split_text(&mut self, rows: Vec<Row>, cx: &Context<Self>) -> Vec<Row> {
+    fn split_text(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) -> Vec<Row> {
         let hub = self.hub.read(cx);
         let (scopes, markdown, reveals, outputs) = (
             &self.scopes,
@@ -1051,7 +1051,10 @@ impl ChatView {
         );
         let now = self.frame_at;
         markdown.hold();
-        model::split(rows, |scope, id| {
+        // Replies read whole that have changed since, as one streaming does
+        // when it completes.
+        let mut stale = Vec::new();
+        let rows = model::split(rows, |scope, id| {
             let row = match scopes.get(scope).and_then(|s| hub.view(&s.lease)) {
                 Some((View::Timeline(view), _)) => view.get(id),
                 _ => None,
@@ -1069,10 +1072,22 @@ impl ChatView {
             else {
                 return Vec::new();
             };
+            if let Some(total) = total
+                && outputs.stale_text(id, &output::whole_text(total))
+            {
+                stale.push((id.clone(), output::whole_text(total)));
+            }
             // A reply read whole is parsed whole.
-            let text = match total.and_then(|t| outputs.get(id, &output::whole_text(t))) {
-                Some(output::Output::Loaded(full)) => full,
-                _ => text.as_str(),
+            let (text, rev) = match total.and_then(|t| outputs.get(id, &output::whole_text(t))) {
+                // The parse of the preview, at this revision, is not it.
+                Some(output::Output::Loaded(full)) => (
+                    full,
+                    ItemRev {
+                        n: rev.n | 1 << 63,
+                        ..rev
+                    },
+                ),
+                _ => (text.as_str(), rev),
             };
             let shown = reveals.observe(id, text, *status, now);
             // A reply being revealed changes without a new revision.
@@ -1094,7 +1109,11 @@ impl ChatView {
                 *last = h.finish();
             }
             vers
-        })
+        });
+        for (id, whole) in stale {
+            self.load_output(id, whole, cx);
+        }
+        rows
     }
 
     /// Asks for the page above a scope's shown rows.
@@ -2171,6 +2190,93 @@ pub(crate) mod tests {
         find::tests::frames(cx);
         let whole = output::whole_text(5 << 20);
         assert!(chat.read_with(cx, |chat, _| chat.outputs.loading(&id, &whole)));
+    }
+
+    /// Reading the rest of a cut reply draws all of it, though the row's
+    /// revision is the same, and drops the button.
+    #[gpui::test]
+    fn a_cut_reply_read_whole_is_drawn_whole(cx: &mut TestAppContext) {
+        use chasm_protocol::{FetchBody, FetchId};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = chats[0].clone();
+        let mut row = reply(1, "One.", chasm_model::ItemStatus::Complete);
+        let full = "One.\n\nTwo.\n\nThree.";
+        row.text_total = Some(full.len() as u64);
+        let id = row.item.id.clone();
+        serve_timeline(cx, 1, vec![row]);
+        chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+        find::tests::frames(cx);
+        assert!(cx.debug_bounds("load-text").is_some());
+        let parts = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| {
+                (chat.rows.iter())
+                    .filter(|r| matches!(&r.key, RowKey::Part(_, i, _) if *i == id))
+                    .count()
+            })
+        };
+        assert_eq!(parts(cx), 0);
+
+        let whole = output::whole_text(full.len() as u64);
+        chat.update(cx, |chat, cx| {
+            chat.outputs.start(id.clone(), whole.clone(), FetchId(9));
+            let body = Ok(FetchBody::ItemContent {
+                text: full.into(),
+                offset: 0,
+                total: full.len() as u64,
+            });
+            chat.outputs.answered(FetchId(9), &body);
+            chat.invalidate(cx);
+        });
+        find::tests::frames(cx);
+        assert!(cx.debug_bounds("load-text").is_none(), "button stayed");
+        assert_eq!(parts(cx), 2, "the rest wasn't drawn");
+    }
+
+    /// A reply read whole that then changes length, as one does when its
+    /// stream completes, is read again.
+    #[gpui::test]
+    fn a_reply_read_whole_is_read_again_when_it_changes(cx: &mut TestAppContext) {
+        use chasm_protocol::{FetchBody, FetchId};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = chats[0].clone();
+        let mut row = reply(1, "One.", chasm_model::ItemStatus::Streaming);
+        row.text_total = Some(10);
+        let id = row.item.id.clone();
+        serve_timeline(cx, 1, vec![row.clone()]);
+        chat.update(cx, |chat, _| {
+            chat.outputs
+                .start(id.clone(), output::whole_text(10), FetchId(9));
+            let body = Ok(FetchBody::ItemContent {
+                text: "0123456789".into(),
+                offset: 0,
+                total: 10,
+            });
+            chat.outputs.answered(FetchId(9), &body);
+        });
+        row.text_total = Some(20);
+        row.rev.n = 2;
+        row.item.status = chasm_model::ItemStatus::Complete;
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+        });
+        let delta = chasm_client::Event::Topic {
+            handle,
+            msg: chasm_protocol::ServerMsg::Delta {
+                sub: chasm_protocol::SubId(201),
+                seq: 1,
+                ops: vec![chasm_protocol::Op::Upsert(Box::new(
+                    chasm_protocol::Row::Item(row),
+                ))],
+            },
+        };
+        hub.update(cx, |hub, cx| hub.apply_events(vec![delta], cx));
+        cx.run_until_parked();
+        find::tests::frames(cx);
+        let now = output::whole_text(20);
+        assert!(chat.read_with(cx, |chat, _| chat.outputs.loading(&id, &now)));
     }
 
     /// A bash card's copy buttons: the command as run, and the whole

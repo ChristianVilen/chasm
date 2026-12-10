@@ -19,6 +19,33 @@ use crate::{Shared, launch, live, now_ms, resume, stop};
 
 /// Items in one `Timeline` page.
 const TIMELINE_PAGE: usize = 500;
+/// Bytes of items a timeline page carries at most, well inside a frame.
+const TIMELINE_PAGE_BYTES: usize = 8 << 20;
+
+/// The leading items of `items` whose encodings fit `budget`, whole. The
+/// reader asks again after the last. An item over the budget alone is cut
+/// and says so.
+fn fit_page(
+    items: Vec<(ItemSeq, chasm_model::Item)>,
+    budget: usize,
+) -> Vec<(u64, chasm_model::Item)> {
+    let mut page = Vec::new();
+    let mut bytes = 0;
+    for (seq, item) in items {
+        let size = serde_json::to_vec(&item).map_or(0, |v| v.len());
+        if !page.is_empty() && bytes + size > budget {
+            break;
+        }
+        let item = if size > budget {
+            super::session::clip_marked(item)
+        } else {
+            item
+        };
+        bytes += size.min(budget);
+        page.push((seq.0, item));
+    }
+    page
+}
 /// How long a `Shutdown` answer may take to reach `chasm ctl`.
 const DRAIN: Duration = Duration::from_secs(2);
 
@@ -143,9 +170,7 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             .timeline(&session_id, after_seq.map(ItemSeq), TIMELINE_PAGE)
         {
             Ok(items) => Response::Timeline(TimelinePage {
-                items: (items.into_iter())
-                    .map(|(seq, item)| (seq.0, super::session::clip(item).0))
-                    .collect(),
+                items: fit_page(items, TIMELINE_PAGE_BYTES),
             }),
             Err(e) => Response::Error(e),
         },
@@ -281,5 +306,55 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Err(e) => Response::Error(e),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{Item, ItemBody, ItemId, ItemStatus, ScopeId};
+
+    use super::*;
+
+    fn reply(id: &str, len: usize) -> Item {
+        Item {
+            id: ItemId::user(id),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms: 0,
+            body: ItemBody::AssistantText {
+                text: "a".repeat(len),
+                resume_at: None,
+            },
+        }
+    }
+
+    fn text(item: &Item) -> &str {
+        match &item.body {
+            ItemBody::AssistantText { text, .. } => text,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A reply too long for a row but inside the budget is listed whole;
+    /// the page ends before the item that would overflow it, and one over
+    /// the budget alone is cut and says so.
+    #[test]
+    fn a_page_keeps_whole_items_that_fit_and_marks_one_that_does_not() {
+        let whole = 1 << 20;
+        let page = fit_page(
+            vec![
+                (ItemSeq(0), reply("a", whole)),
+                (ItemSeq(1), reply("b", whole)),
+            ],
+            whole + 1000,
+        );
+        assert_eq!(page.len(), 1);
+        assert_eq!(text(&page[0].1).len(), whole);
+
+        let page = fit_page(vec![(ItemSeq(0), reply("a", 2 << 20))], 1 << 20);
+        let shown = text(&page[0].1);
+        assert!(shown.len() < 1 << 20 && shown.ends_with("bytes of this text not shown]"));
     }
 }

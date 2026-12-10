@@ -191,12 +191,7 @@ fn bound_result(result: &mut Option<chasm_model::ToolResult>) {
 /// cut and an oversized patch is left out, as a last resort that keeps the
 /// row inside a frame.
 pub(super) fn clip(mut item: Item) -> (Item, Option<u64>) {
-    let text = match &mut item.body {
-        ItemBody::AssistantText { text, .. }
-        | ItemBody::Reasoning { text }
-        | ItemBody::UserMessage { text, .. }
-        | ItemBody::SkillInstructions { text } => text,
-        ItemBody::Plan { markdown } => markdown,
+    match &mut item.body {
         ItemBody::ToolCall { input, result, .. } => {
             cut_strings(input);
             bound_result(result);
@@ -213,7 +208,10 @@ pub(super) fn clip(mut item: Item) -> (Item, Option<u64>) {
             bound_result(result);
             return (item, None);
         }
-        _ => return (item, None),
+        _ => {}
+    }
+    let Some(text) = text_mut(&mut item.body) else {
+        return (item, None);
     };
     let total = text.len();
     if total <= ROW_TEXT_BYTES {
@@ -221,6 +219,29 @@ pub(super) fn clip(mut item: Item) -> (Item, Option<u64>) {
     }
     cut(text, ROW_TEXT_BYTES);
     (item, Some(total as u64))
+}
+
+/// The text of an item that carries one the content fetch can read.
+fn text_mut(body: &mut ItemBody) -> Option<&mut String> {
+    match body {
+        ItemBody::AssistantText { text, .. }
+        | ItemBody::Reasoning { text }
+        | ItemBody::UserMessage { text, .. }
+        | ItemBody::SkillInstructions { text } => Some(text),
+        ItemBody::Plan { markdown } => Some(markdown),
+        _ => None,
+    }
+}
+
+/// [`clip`] for a reader with no fetch: a cut text ends in a line that says
+/// how much is left out.
+pub(super) fn clip_marked(item: Item) -> Item {
+    let (mut item, total) = clip(item);
+    if let (Some(total), Some(text)) = (total, text_mut(&mut item.body)) {
+        let left = total - text.len() as u64;
+        text.push_str(&format!("\n[{left} more bytes of this text not shown]"));
+    }
+    item
 }
 
 /// Items per scope, by [`cache::scope_key`], and the seq the next new item
