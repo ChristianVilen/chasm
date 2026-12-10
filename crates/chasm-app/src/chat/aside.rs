@@ -64,14 +64,18 @@ pub(super) struct AsideUi {
     /// The follow-up field.
     input: Entity<Editor>,
     list: ScrollHandle,
-    /// Over the exchanges: exchange `i`'s answer or failure is body `2i`,
-    /// its question body `2i + 1`.
+    /// Over the exchanges, keyed by [`keys`].
     selection: Entity<TextSelection>,
     _selection: gpui::Subscription,
     /// Whether the panel was shown as of the last frame, and how many
     /// exchanges and answers it held, to move focus and scroll as it
     /// changes.
     shown: Option<(usize, usize)>,
+    /// How long the newest exchange's answer was as of the last frame.
+    streamed: usize,
+    /// Its first question as of the last frame, to tell an aside from the
+    /// one it replaced.
+    first: Option<String>,
     /// What closing discarded, while an undo is offered.
     undo: Option<Undo>,
     /// The question asked and not yet accepted, to put back if chasmd
@@ -119,6 +123,8 @@ impl AsideUi {
             selection,
             _selection,
             shown: None,
+            streamed: 0,
+            first: None,
             undo: None,
             asked: None,
         }
@@ -326,16 +332,35 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Moves focus into the panel as it opens, and scrolls it to the
-    /// newest exchange as one comes or is answered.
+    /// Moves focus into the panel as it opens, scrolls it to the newest
+    /// exchange as one comes or is answered, and keeps a streaming answer
+    /// in view while the panel is scrolled to its end. The selection starts
+    /// over as the exchanges change.
     pub(super) fn sync_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.live_ref(cx).and_then(|l| l.aside.as_ref()).map(|a| {
+        let aside = self.live_ref(cx).and_then(|l| l.aside.as_ref());
+        let now = aside.map(|a| {
             let answered = (a.exchanges.iter())
                 .filter(|x| !matches!(x.status, AsideStatus::Thinking {}))
                 .count();
             (a.exchanges.len(), answered)
         });
-        if now == self.aside.shown {
+        let streamed = aside
+            .and_then(|a| a.exchanges.last())
+            .map_or(0, |x| x.answer.len());
+        let grew = std::mem::replace(&mut self.aside.streamed, streamed) != streamed;
+        let first = aside
+            .and_then(|a| a.exchanges.first())
+            .map(|x| x.question.clone());
+        let same = std::mem::replace(&mut self.aside.first, first) == self.aside.first;
+        if now == self.aside.shown && same {
+            if let Some(last) = now.filter(|_| grew).and_then(|(len, _)| len.checked_sub(1)) {
+                // The answer drawn again may have fewer paragraphs.
+                let (_, answer, _) = keys(last);
+                (self.aside.selection).update(cx, |s, _| s.forget_body(answer..answer + 1));
+                if at_end(&self.aside.list) {
+                    self.aside.list.scroll_to_bottom();
+                }
+            }
             return;
         }
         if self.aside.shown.is_none() && now.is_some() {
@@ -348,6 +373,7 @@ impl ChatView {
         if now.is_some() {
             self.aside.list.scroll_to_bottom();
         }
+        self.aside.selection.update(cx, |s, cx| s.reset(cx));
         self.aside.shown = now;
     }
 
@@ -383,37 +409,45 @@ impl ChatView {
             registry: None,
         };
         let exchanges = view.exchanges.iter().enumerate().map(|(i, x)| {
-            let (answer, failed) = match &x.status {
-                AsideStatus::Thinking {} => (None, None),
-                AsideStatus::Answered {} => (Some(x.answer.clone()), None),
-                AsideStatus::Failed { message } => (None, Some(message.clone())),
+            let (question_key, answer_key, failure_key) = keys(i);
+            // The answer so far shows while it streams, and stays above a
+            // failure.
+            let partial = (!x.answer.is_empty()).then(|| {
+                let doc = markup::github::parse(&x.answer);
+                div().child(chasm_markup_view::render(
+                    &doc,
+                    &self.markup,
+                    ElementId::Name(format!("aside-md-{i}").into()),
+                    Some(SelectBody {
+                        state: self.aside.selection.clone(),
+                        body: answer_key,
+                        color,
+                        registry: None,
+                    }),
+                ))
+            });
+            let status = match &x.status {
+                AsideStatus::Thinking {} => Some(
+                    div()
+                        .when(partial.is_some(), |d| d.mt(style::space::S4))
+                        .ty(style::ty::LABEL)
+                        .text_color(style::faint())
+                        .child(super::ui::shimmer("Thinking…")),
+                ),
+                AsideStatus::Answered {} => None,
+                AsideStatus::Failed { message } => Some(
+                    div()
+                        .when(partial.is_some(), |d| d.mt(style::space::S4))
+                        .ty(style::ty::LABEL)
+                        .text_color(style::fail())
+                        .child(
+                            super::rows::plain(message.clone())
+                                .selectable(Some(select((failure_key, 0)))),
+                        ),
+                ),
             };
-            let body = match (&answer, &failed) {
-                (Some(text), _) => {
-                    let doc = markup::github::parse(text);
-                    div().child(chasm_markup_view::render(
-                        &doc,
-                        &self.markup,
-                        ElementId::Name(format!("aside-md-{i}").into()),
-                        Some(SelectBody {
-                            state: self.aside.selection.clone(),
-                            body: 2 * i,
-                            color,
-                            registry: None,
-                        }),
-                    ))
-                }
-                (None, Some(message)) => {
-                    div().ty(style::ty::LABEL).text_color(style::fail()).child(
-                        super::rows::plain(message.clone()).selectable(Some(select((2 * i, 0)))),
-                    )
-                }
-                (None, None) => div()
-                    .ty(style::ty::LABEL)
-                    .text_color(style::faint())
-                    .child(super::ui::shimmer("Thinking…")),
-            };
-            let actions = answer.clone().map(|text| {
+            let answer = matches!(x.status, AsideStatus::Answered {}).then(|| x.answer.clone());
+            let actions = answer.map(|text| {
                 let quoted = text.clone();
                 div()
                     .flex()
@@ -463,12 +497,13 @@ impl ChatView {
                                 .child(
                                     div().min_w_0().child(
                                         super::rows::plain(x.question.clone())
-                                            .selectable(Some(select((2 * i + 1, 0)))),
+                                            .selectable(Some(select((question_key, 0)))),
                                     ),
                                 ),
                         ),
                 )
-                .child(body)
+                .children(partial)
+                .children(status)
                 .children(actions)
         });
         let note = |text: &'static str| {
@@ -669,6 +704,17 @@ impl ChatView {
     }
 }
 
+/// Whether `list` shows its end, or hasn't been laid out to tell.
+fn at_end(list: &ScrollHandle) -> bool {
+    -list.offset().y >= list.max_offset().y - px(1.)
+}
+
+/// The selection bodies of exchange `i`'s question, answer and failure, in
+/// the order they read.
+fn keys(i: usize) -> (usize, usize, usize) {
+    (3 * i, 3 * i + 1, 3 * i + 2)
+}
+
 /// A quiet button under an answer (`.bwx button`).
 fn action_button(
     id: String,
@@ -808,6 +854,84 @@ mod tests {
         serve_live(cx, vec![(1, live(4, ""))], 3);
         cx.run_until_parked();
         assert_eq!(shown(cx), None);
+    }
+
+    /// The panel's paragraphs as drawn, in the order they copy.
+    fn drawn(chat: &Entity<ChatView>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        cx.run_until_parked();
+        chat.read_with(cx, |c, cx| {
+            (c.aside.selection.read(cx).paragraphs())
+                .map(|(_, text)| text.to_owned())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn exchanges_copy_in_reading_order_and_show_answers_as_they_stream(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, vec![(1, live(1, ""))], 0);
+        let chat = &chats[0];
+        let mut with = live(2, "");
+        let mut streaming = exchange("b", AsideStatus::Thinking {});
+        streaming.answer = "Partly".into();
+        with.aside = Some(AsideView {
+            mid_turn: false,
+            no_context: false,
+            exchanges: vec![exchange("a", AsideStatus::Answered {}), streaming],
+        });
+        serve_live(cx, vec![(1, with.clone())], 1);
+        assert_eq!(
+            drawn(chat, cx),
+            ["a", "About a.", "one", "two", "b", "Partly"],
+            "each question before its answer, the streaming one's so far"
+        );
+
+        // An answer drawn again with fewer paragraphs leaves none behind.
+        let streaming = &mut with.aside.as_mut().unwrap().exchanges[1];
+        streaming.answer = "Part one\n\nPart two".into();
+        serve_live(cx, vec![(1, with.clone())], 2);
+        assert_eq!(drawn(chat, cx)[5..], ["Part one", "Part two"]);
+        let streaming = &mut with.aside.as_mut().unwrap().exchanges[1];
+        streaming.answer = "Partly".into();
+        serve_live(cx, vec![(1, with.clone())], 3);
+        assert_eq!(drawn(chat, cx)[5..], ["Partly"]);
+
+        // The same shape in a different aside starts over.
+        let mut other = with.clone();
+        other.aside.as_mut().unwrap().exchanges[0].question = "z".into();
+        serve_live(cx, vec![(1, other)], 4);
+        assert_eq!(drawn(chat, cx)[0], "z");
+        assert_eq!(drawn(chat, cx).len(), 6);
+
+        // A failure keeps what was answered above it.
+        let failed = &mut with.aside.as_mut().unwrap().exchanges[1];
+        failed.answer = "Partly, then".into();
+        failed.status = AsideStatus::Failed {
+            message: "it broke".into(),
+        };
+        serve_live(cx, vec![(1, with)], 5);
+        assert_eq!(
+            drawn(chat, cx),
+            [
+                "a",
+                "About a.",
+                "one",
+                "two",
+                "b",
+                "Partly, then",
+                "it broke"
+            ]
+        );
+
+        // A new side question leaves nothing of the old one to copy.
+        let mut new = live(3, "");
+        new.aside = Some(AsideView {
+            mid_turn: false,
+            no_context: false,
+            exchanges: vec![exchange("c", AsideStatus::Thinking {})],
+        });
+        serve_live(cx, vec![(1, new)], 6);
+        assert_eq!(drawn(chat, cx), ["c"]);
     }
 
     #[gpui::test]
