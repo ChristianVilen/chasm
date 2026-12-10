@@ -912,6 +912,12 @@ impl Editor {
         self.after_change(Some(window), false, cx);
     }
 
+    /// Selects the whole text and focuses the editor.
+    pub fn focus_and_select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle(cx), cx);
+        self.select_all(&SelectAll, window, cx);
+    }
+
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let text = self.buffer.selected_text();
         if !text.is_empty() {

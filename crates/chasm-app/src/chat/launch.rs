@@ -1383,6 +1383,19 @@ impl ChatView {
             ),
             None => (new.error.clone()?.into(), Vec::new()),
         };
+        let mut fixes = fixes;
+        if self.problem(cx).is_some() {
+            fixes.push(
+                link("launch-rename", "Choose another name")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(new) = &this.launch.new {
+                            new.branch
+                                .update(cx, |e, cx| e.focus_and_select_all(window, cx));
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
         Some(
             div()
                 .flex()
