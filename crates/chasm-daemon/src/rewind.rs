@@ -334,7 +334,10 @@ pub(crate) fn target(
     else {
         return Err(cannot("chasm has no record of sending that prompt"));
     };
-    if text.is_empty() {
+    let attachments = crate::attach::from_json(&attachments);
+    // Pruning blanks only prompts without attachments; one of attachments
+    // alone was sent so.
+    if text.is_empty() && attachments.is_empty() {
         return Err(cannot("the text of that prompt has been pruned"));
     }
     if !started_turn || status != "dispatched" {
@@ -367,7 +370,7 @@ pub(crate) fn target(
     Ok(Target {
         prompt: *prompt,
         text,
-        attachments: crate::attach::from_json(&attachments),
+        attachments,
         cut_run,
         cut_seq,
         provider: Some(provider),

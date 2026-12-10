@@ -652,6 +652,51 @@ fn a_rewind_starts_pi_afresh_with_the_conversation_kept() {
     assert_eq!(users, ["Say hello.", typed]);
 }
 
+/// A prompt of an attachment alone, with no text, is one a rewind goes
+/// back to before.
+#[test]
+fn a_rewind_goes_back_to_before_a_prompt_of_an_attachment_alone() {
+    let turn = scripts("simple-turn").remove(0);
+    let lines: Vec<&str> = turn.lines().collect();
+    let again: String = lines[6..].iter().map(|l| format!("{l}\n")).collect();
+    let live = Live::pi(&[format!("{turn}{again}")]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    send(&mut app, session, "Say hello.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    let paste = chasm_core::attachments::store(&live.env.paths, b"pasted\nlines").unwrap();
+    let second = chasm_client::new_action_id();
+    let sent = app.act_as(
+        second,
+        Action::Send {
+            attachments: vec![chasm_model::Attachment::Text {
+                blob: paste.parse().unwrap(),
+                bytes: 12,
+                lines: 2,
+            }],
+            session,
+            text: String::new(),
+            mode: SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+        },
+    );
+    assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    wait_turn(&live, &id, RunSeq(1), 2);
+
+    let rewound = app.act(Action::Rewind {
+        session,
+        to: chasm_model::ItemId::for_action(second),
+        files: false,
+    });
+    assert!(
+        matches!(rewound, ActResult::Done { .. }),
+        "{rewound:?}\n{}",
+        live.log()
+    );
+}
+
 /// Without Pi installed a new Pi session is refused before anything is
 /// made for it.
 #[test]
