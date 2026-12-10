@@ -8,9 +8,10 @@ use std::collections::HashMap;
 use chasm_client::View;
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    ActResult, Action, Created, FetchBody, FetchId, FetchReq, Key, ProcessStart, ProjectId,
-    Rejection, RemovedBranch, RemovedWorktree, Row, Topic, WorktreeAgentState, WorktreeFailure,
-    WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef, WorktreeStage,
+    ActResult, Action, Created, FetchBody, FetchId, FetchReq, Key, NotableIgnored, ProcessStart,
+    ProjectId, Rejection, RemovedBranch, RemovedWorktree, Row, Topic, WorktreeAgentState,
+    WorktreeFailure, WorktreeInspection, WorktreeOpRow, WorktreeProcess, WorktreeRef,
+    WorktreeStage,
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, SharedString, Window,
@@ -242,9 +243,9 @@ impl RemoveWorktree {
     fn offers_terminal(&self) -> bool {
         match &self.stage {
             Stage::Review { inspection, .. } => {
-                risky(inspection, self.delete_branch)
+                inspection.impact(self.delete_branch).risky()
                     || !inspection.processes.is_empty()
-                    || notable_ignored(&inspection.ignored).is_some()
+                    || chasm_protocol::notable_ignored(&inspection.ignored).is_some()
                     || inspection.token.is_none()
                     || (inspection.locked.is_some() && !inspection.unlocks())
             }
@@ -415,36 +416,37 @@ impl RemoveWorktree {
 
     /// What the removal stops: agents mid-turn or waiting, what agents
     /// left running, and commands running in its terminals.
-    fn running(&self, inspection: &WorktreeInspection) -> Vec<(String, String)> {
-        let agent = |id: &SessionId| {
-            self.titles
-                .get(id)
-                .cloned()
-                .unwrap_or_else(|| "agent".into())
-        };
+    fn running(
+        &self,
+        inspection: &WorktreeInspection,
+        delete_branch: bool,
+    ) -> Vec<(String, String)> {
+        let impact = inspection.impact(delete_branch);
         let mut rows = Vec::new();
-        for a in &inspection.agents {
-            let mut what = match a.state {
-                WorktreeAgentState::Working {} => vec!["agent, mid-turn".to_owned()],
-                WorktreeAgentState::Waiting {} => vec!["agent, waiting for you".to_owned()],
-                WorktreeAgentState::Idle {} if a.queued > 0 => vec!["agent".to_owned()],
-                WorktreeAgentState::Idle {} => Vec::new(),
-            };
-            if a.queued > 0 {
-                let queued = plural(a.queued as usize, "queued prompt", "queued prompts");
-                what.push(format!("{queued} dropped"));
-            }
-            if !what.is_empty() {
-                rows.push((agent(&a.session), what.join(" · ")));
+        for a in &impact.agents {
+            if a.interrupted() {
+                let mut what = match a.state {
+                    WorktreeAgentState::Working {} => vec!["agent, mid-turn".to_owned()],
+                    WorktreeAgentState::Waiting {} => vec!["agent, waiting for you".to_owned()],
+                    WorktreeAgentState::Idle {} => vec!["agent".to_owned()],
+                };
+                if a.dropped_prompts > 0 {
+                    let queued = plural(
+                        a.dropped_prompts as usize,
+                        "queued prompt",
+                        "queued prompts",
+                    );
+                    what.push(format!("{queued} dropped"));
+                }
+                let name = (self.titles.get(&a.session).cloned()).unwrap_or_else(|| "agent".into());
+                rows.push((name, what.join(" · ")));
             }
             for task in &a.tasks {
                 rows.push((task.clone(), "started by an agent".into()));
             }
         }
-        for t in &inspection.terminals {
-            if !t.running.is_empty() {
-                rows.push((t.running.join(", "), "in a shell".into()));
-            }
+        for running in &impact.terminals {
+            rows.push((running.join(", "), "in a shell".into()));
         }
         rows
     }
@@ -485,7 +487,7 @@ impl RemoveWorktree {
         error: Option<&String>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let running = self.running(inspection);
+        let running = self.running(inspection, self.delete_branch);
         let mut c = column();
         if !changed.is_empty() {
             c = c.child(note(
@@ -564,7 +566,7 @@ impl RemoveWorktree {
         // "Nothing to lose" isn't said of a checkout with what a snapshot
         // can't keep.
         let unkept = !inspection.conflicted.is_empty() || !inspection.submodules.is_empty();
-        if !unkept || risky(inspection, self.delete_branch) {
+        if !unkept || inspection.impact(self.delete_branch).risky() {
             c = c.child(loss(inspection, self.delete_branch));
         }
         if !running.is_empty() {
@@ -771,78 +773,22 @@ fn process_detail(p: &WorktreeProcess, rel: &str) -> String {
     detail
 }
 
-/// Whether removing it, and with `delete_branch` its branch, loses work
-/// only it has that a snapshot keeps: ignored files are left to
-/// [`notable_ignored`].
-fn risky(i: &WorktreeInspection, delete_branch: bool) -> bool {
-    !i.changed.is_empty() || !i.untracked.is_empty() || i.commits_lost(delete_branch) > 0
-}
-
-/// Names of ignored files and directories that a build or an install
-/// makes again, so losing them isn't worth a mention.
-const REGENERABLE: &[&str] = &[
-    "node_modules",
-    "target",
-    "dist",
-    "build",
-    "out",
-    "coverage",
-    "tmp",
-    ".next",
-    ".nuxt",
-    ".svelte-kit",
-    ".turbo",
-    ".parcel-cache",
-    ".cache",
-    ".gradle",
-    ".venv",
-    "venv",
-    ".direnv",
-    "__pycache__",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".tox",
-    ".DS_Store",
-];
-
-/// The ignored paths worth a mention, as one example and how many there
-/// are: what isn't build output, a cache or installed packages. An
-/// `.env` file is the example when there is one.
-fn notable_ignored(ignored: &[String]) -> Option<(&str, usize)> {
-    let notable: Vec<&str> = ignored
-        .iter()
-        .map(String::as_str)
-        .filter(|path| {
-            let name = basename(path.trim_end_matches('/'));
-            !REGENERABLE.contains(&name)
-                && ![".pyc", ".log", ".tsbuildinfo"]
-                    .iter()
-                    .any(|ext| name.ends_with(ext))
-        })
-        .collect();
-    let example = (notable.iter())
-        .find(|path| basename(path.trim_end_matches('/')).starts_with(".env"))
-        .or(notable.first())?;
-    Some((example, notable.len()))
-}
-
 /// What the sheet says of the ignored files a removal loses, if any are
 /// worth a mention.
 fn ignored_clause(ignored: &[String]) -> String {
-    match notable_ignored(ignored) {
+    match chasm_protocol::notable_ignored(ignored) {
         None => String::new(),
-        Some((path, 1)) => format!("; the ignored {path} isn't"),
-        Some((path, _)) => format!("; ignored files like {path} aren't"),
+        Some(NotableIgnored { example, count: 1 }) => format!("; the ignored {example} isn't"),
+        Some(NotableIgnored { example, .. }) => format!("; ignored files like {example} aren't"),
     }
 }
 
 /// What exists only in the worktree, or that nothing does.
 fn loss(i: &WorktreeInspection, delete_branch: bool) -> gpui::AnyElement {
     let commits = i.commits_lost(delete_branch);
-    if !risky(i, delete_branch) {
+    if !i.impact(delete_branch).risky() {
         // The sheet's opening note names the ignored files it would lose.
-        let lead = match notable_ignored(&i.ignored) {
+        let lead = match chasm_protocol::notable_ignored(&i.ignored) {
             Some(_) => "No local changes",
             None => "Nothing to lose: no local changes",
         };
@@ -912,7 +858,7 @@ impl Render for RemoveWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let review = match &self.stage {
             Stage::Review { inspection, .. } => Some((
-                self.running(inspection).len(),
+                self.running(inspection, self.delete_branch).len(),
                 !inspection.processes.is_empty(),
                 (inspection.locked.is_some() && !inspection.unlocks())
                     || inspection.token.is_none(),
@@ -1314,43 +1260,18 @@ fn removed_ago(ms: i64, now_ms: i64) -> String {
 mod tests {
     use super::*;
 
-    fn inspection(branch: Option<&str>, unpushed_count: u64) -> WorktreeInspection {
-        serde_json::from_value(serde_json::json!({
-            "path": "/w",
-            "branch": branch,
-            "unpushed_count": unpushed_count,
-            "upstream": {"None": {}},
-            "token": "t",
-        }))
-        .unwrap()
-    }
-
     #[test]
-    fn commits_only_its_branch_keeps_are_at_risk_only_when_it_is_deleted() {
-        let kept = inspection(Some("polish"), 3);
-        assert!(!risky(&kept, false), "the branch keeps them");
-        assert!(risky(&kept, true));
-        let none = inspection(Some("polish"), 0);
-        assert!(!risky(&none, true));
-        let detached = inspection(None, 1);
-        assert!(risky(&detached, false), "no branch keeps them");
-    }
-
-    #[test]
-    fn regenerable_ignored_files_go_unmentioned_and_an_env_file_leads() {
+    fn the_ignored_clause_names_one_example() {
         let paths = |ps: &[&str]| ps.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            notable_ignored(&paths(&["node_modules/", "agent/node_modules/", "target/"])),
-            None
-        );
-        assert_eq!(
-            notable_ignored(&paths(&["dev/local/", "node_modules/", ".env.local"])),
-            Some((".env.local", 2))
-        );
         assert_eq!(
             ignored_clause(&paths(&["data/", "dist/"])),
             "; the ignored data/ isn't"
         );
+        assert_eq!(
+            ignored_clause(&paths(&["dev/", "node_modules/", ".env.local"])),
+            "; ignored files like .env.local aren't"
+        );
+        assert_eq!(ignored_clause(&paths(&["target/"])), "");
     }
 
     #[test]

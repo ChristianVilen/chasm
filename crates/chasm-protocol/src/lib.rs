@@ -64,6 +64,7 @@
 mod action;
 pub mod ctl;
 mod fetch;
+mod impact;
 mod index;
 mod jobs;
 pub mod layout;
@@ -81,6 +82,7 @@ pub use chasm_model::{
     self as model, ActionId, DividerId, Harness, InstanceId, PaneId, RunSeq, SessionId, TerminalId,
     WindowId,
 };
+pub use impact::*;
 pub use index::*;
 pub use jobs::*;
 pub use live::*;

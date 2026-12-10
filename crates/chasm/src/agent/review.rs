@@ -23,7 +23,8 @@ pub(super) fn review(
     delete_branch: bool,
 ) -> Review {
     use std::fmt::Write as _;
-    let commits = i.commits_lost(delete_branch);
+    let impact = i.impact(delete_branch);
+    let commits = impact.commits_lost;
     let mut text = String::new();
     let mut parts = Vec::new();
     if !i.changed.is_empty() {
@@ -32,9 +33,6 @@ pub(super) fn review(
     if !i.untracked.is_empty() {
         parts.push(format!("{} untracked", i.untracked.len()));
     }
-    if !i.ignored.is_empty() {
-        parts.push(plural(i.ignored.len(), "ignored file", "ignored files"));
-    }
     if commits > 0 {
         parts.push(plural(
             commits as usize,
@@ -42,7 +40,7 @@ pub(super) fn review(
             "unpushed commits",
         ));
     }
-    let risky = !parts.is_empty();
+    let risky = impact.risky();
     if !i.conflicted.is_empty() {
         let _ = writeln!(
             text,
@@ -81,7 +79,6 @@ pub(super) fn review(
     for (paths, key, what) in [
         (&i.changed, "M", "uncommitted"),
         (&i.untracked, "?", "untracked"),
-        (&i.ignored, "!", "ignored, not kept by the snapshot"),
     ] {
         for path in paths.iter().take(PATHS_SHOWN) {
             let _ = writeln!(text, "  {key} {path}  ({what})");
@@ -89,6 +86,17 @@ pub(super) fn review(
         if paths.len() > PATHS_SHOWN {
             let _ = writeln!(text, "  {key} and {} more", paths.len() - PATHS_SHOWN);
         }
+    }
+    if let Some(ignored) = &impact.ignored {
+        let _ = writeln!(
+            text,
+            "  ! {}  (ignored, not kept by the snapshot{})",
+            ignored.example,
+            match ignored.count {
+                1 => String::new(),
+                n => format!("; and {} more", n - 1),
+            }
+        );
     }
     if commits > 0 {
         let _ = writeln!(
@@ -107,43 +115,37 @@ pub(super) fn review(
         }
     }
     let mut running = Vec::new();
-    for a in &i.agents {
+    for a in &impact.agents {
         let name = agents.name(a.session);
-        match a.state {
-            chasm_protocol::WorktreeAgentState::Working {} => {
-                running.push(format!("{name} (agent, mid-turn)"))
+        if a.interrupted() {
+            let mut what = match a.state {
+                chasm_protocol::WorktreeAgentState::Working {} => vec!["agent, mid-turn".to_owned()],
+                chasm_protocol::WorktreeAgentState::Waiting {} => {
+                    vec!["agent, waiting for you".to_owned()]
+                }
+                chasm_protocol::WorktreeAgentState::Idle {} => vec!["agent".to_owned()],
+            };
+            if a.dropped_prompts > 0 {
+                let queued = plural(
+                    a.dropped_prompts as usize,
+                    "queued prompt",
+                    "queued prompts",
+                );
+                what.push(format!("{queued} dropped"));
             }
-            chasm_protocol::WorktreeAgentState::Waiting {} => {
-                running.push(format!("{name} (agent, waiting for you)"))
-            }
-            chasm_protocol::WorktreeAgentState::Idle {} => {}
-        }
-        if a.queued > 0 {
-            let queued = plural(a.queued as usize, "queued prompt", "queued prompts");
-            running.push(format!("{name} ({queued}, dropped)"));
+            running.push(format!("{name} ({})", what.join(", ")));
         }
         for task in &a.tasks {
             running.push(format!("{task} (started by an agent)"));
         }
     }
-    for t in &i.terminals {
-        if !t.running.is_empty() {
-            running.push(format!("{} (in a shell)", t.running.join(", ")));
-        }
+    for t in &impact.terminals {
+        running.push(format!("{} (in a shell)", t.join(", ")));
     }
     if !running.is_empty() {
         let _ = writeln!(text, "stops: {}", running.join("; "));
     }
-    let idle: Vec<String> = i
-        .agents
-        .iter()
-        .filter(|a| {
-            a.state == chasm_protocol::WorktreeAgentState::Idle {}
-                && a.tasks.is_empty()
-                && a.queued == 0
-        })
-        .map(|a| agents.name(a.session))
-        .collect();
+    let idle: Vec<String> = impact.settled.iter().map(|s| agents.name(*s)).collect();
     if !idle.is_empty() {
         let _ = writeln!(text, "settles: {}", idle.join(", "));
     }
@@ -166,7 +168,7 @@ pub(super) fn review(
     Review {
         text,
         risky,
-        running: running.len(),
+        running: impact.stops(),
         outside: !i.processes.is_empty(),
     }
 }
@@ -182,4 +184,51 @@ fn commits_where(i: &chasm_protocol::WorktreeInspection) -> String {
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inspection(extra: serde_json::Value) -> chasm_protocol::WorktreeInspection {
+        let mut v = serde_json::json!({
+            "path": "/w",
+            "branch": "polish",
+            "unpushed_count": 0,
+            "upstream": {"None": {}},
+            "token": "t",
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_working_agent_and_its_queue_are_one_stop() {
+        let i = inspection(serde_json::json!({
+            "agents": [{
+                "session": "00000000000000000000000001",
+                "state": {"Working": {}},
+                "queued": 2,
+            }],
+        }));
+        let found = review(&Agents::of(&[]), &i, false);
+        assert_eq!(found.running, 1);
+        assert!(
+            found.text.contains("2 queued prompts dropped"),
+            "{}",
+            found.text
+        );
+        assert_eq!(found.text.matches("stops:").count(), 1);
+    }
+
+    #[test]
+    fn ignored_files_alone_are_not_risky() {
+        let i = inspection(serde_json::json!({"ignored": [".env.local", "target/"]}));
+        let found = review(&Agents::of(&[]), &i, false);
+        assert!(!found.risky);
+        assert!(found.text.contains(".env.local"), "{}", found.text);
+        assert!(!found.text.contains("target/"));
+    }
 }
