@@ -857,6 +857,87 @@ fn broken_spool_refuses_writes_and_records_the_gap() {
     assert_eq!(exit.spool_broken_at, Some(broken.out_offset));
 }
 
+/// Files the shim writes may grow to this many bytes and no more.
+const OUTCOME_LIMIT: u64 = 16 << 10;
+
+// A write whose outcome can't be logged stays `Accepted`, also to a
+// duplicate, and in.log keeps only whole records.
+#[test]
+fn a_write_whose_outcome_cant_be_logged_stays_accepted() {
+    fn limit_file_size() -> std::io::Result<()> {
+        let limit = libc::rlimit {
+            rlim_cur: OUTCOME_LIMIT,
+            rlim_max: OUTCOME_LIMIT,
+        };
+        // SAFETY: signal and setrlimit are async-signal-safe.
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    }
+    // The longest payload whose `Accepted` record fits under the limit,
+    // which leaves no room for its outcome's.
+    let accepted = |len: usize| {
+        encode_msg(&InRecord::Accepted {
+            req_id: 1,
+            epoch: 1,
+            out_offset: 0,
+            obs_seq: 1,
+            wall_ms: 1 << 40,
+            payload: vec![b'x'; len],
+        })
+        .unwrap()
+        .len() as u64
+    };
+    let len = (0..OUTCOME_LIMIT as usize)
+        .rev()
+        .find(|&len| accepted(len) <= OUTCOME_LIMIT)
+        .unwrap();
+    let argv = ["/bin/sh", "-c", "cat >/dev/null"]
+        .map(String::from)
+        .to_vec();
+    let mut s = Session::start_with(argv, BTreeMap::new(), Some(limit_file_size));
+    let (mut c, _) = s.connect(Role::Controller, 1);
+    let payload = format!("{}\n", "x".repeat(len - 1));
+    c.write(1, &payload);
+    assert!(matches!(
+        c.next(),
+        Some(Event::WriteAck {
+            req_id: 1,
+            state: WriteState::Accepted
+        })
+    ));
+    // Logged once, then tried again by the flusher.
+    wait_until("the outcome to fail twice", || {
+        s.stderr().matches("cannot log write").count() >= 2
+    });
+    c.write(1, &payload);
+    let ack = c.next();
+    assert!(
+        matches!(
+            ack,
+            Some(Event::WriteAck {
+                req_id: 1,
+                state: WriteState::Accepted
+            })
+        ),
+        "{ack:?}"
+    );
+    let log = session_dir::scan_log::<InRecord>(&s.dir().join(IN_LOG)).unwrap();
+    assert!(!log.torn());
+    assert!(
+        matches!(log.records[..], [InRecord::Accepted { req_id: 1, .. }]),
+        "{:?}",
+        log.records
+    );
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(s.child().pid, libc::SIGKILL) };
+    s.wait_exit();
+}
+
 // Writes to an agent that stops reading its stdin queue up only to a
 // budget; past it they are refused for the sender to try again.
 #[test]

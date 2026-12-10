@@ -217,6 +217,8 @@ impl SpoolFiles {
                 file: in_log,
                 len: 0,
                 states: HashMap::new(),
+                unlogged: VecDeque::new(),
+                torn: None,
             },
         })
     }
@@ -402,15 +404,24 @@ impl MarkerScan {
 struct InLog {
     file: File,
     len: u64,
-    /// The latest known state of every `req_id`, including outcomes whose
-    /// record couldn't be written.
+    /// The state of every `req_id` as logged: a write stays `Accepted`
+    /// until its outcome's record is in.
     states: HashMap<u128, WriteState>,
+    /// Outcomes of writes to the child whose record couldn't be appended
+    /// yet, in order. Only the append is tried again, never the write.
+    unlogged: VecDeque<(u128, WriteState)>,
+    /// Why the file couldn't be cut back after a failed append: it may end
+    /// in part of a record, so nothing more goes in.
+    torn: Option<String>,
 }
 
 impl InLog {
     /// Appends and syncs one record. On failure, cuts the file back so a
     /// partial record can't be followed by later ones.
     fn append(&mut self, record: &InRecord) -> io::Result<()> {
+        if let Some(torn) = &self.torn {
+            return Err(io::Error::other(format!("{IN_LOG} is torn: {torn}")));
+        }
         let frame = encode_msg(record).map_err(io::Error::other)?;
         let result = self
             .file
@@ -422,7 +433,9 @@ impl InLog {
                 Ok(())
             }
             Err(e) => {
-                let _ = self.file.set_len(self.len);
+                if let Err(cut) = self.file.set_len(self.len) {
+                    self.torn = Some(format!("{e}, then cannot cut it back: {cut}"));
+                }
                 Err(e)
             }
         }
@@ -556,6 +569,7 @@ impl Shim {
     fn flush_periodically(&self) {
         loop {
             thread::sleep(FLUSH_INTERVAL);
+            self.log_outcomes(&mut self.in_log.lock().unwrap());
             let mut spool = self.spool.lock().unwrap();
             if spool.closed {
                 return;
@@ -567,6 +581,23 @@ impl Shim {
             }
             self.record_broken();
         }
+    }
+
+    /// Breaks the spool if `in.log` is torn, so the run reports it: no
+    /// write can be logged any more. Returns whether it broke it now, for
+    /// the caller to record once it lets go of the spool.
+    fn break_if_torn(&self, log: &InLog, spool: &mut Spool) -> bool {
+        let Some(torn) = &log.torn else {
+            return false;
+        };
+        if spool.broken.is_some() {
+            return false;
+        }
+        spool.broken = Some(SpoolBroken {
+            out_offset: spool.out_end,
+            error: format!("{IN_LOG}: {torn}"),
+        });
+        true
     }
 
     /// Writes [`SPOOL_BROKEN`] if the spool broke and it isn't written yet.
@@ -591,19 +622,49 @@ impl Shim {
             let written = stdin.write_all(&bytes).is_ok();
             self.stdin_queued
                 .fetch_sub(stdin_cost(&bytes), Ordering::Relaxed);
-            let mut log = self.in_log.lock().unwrap();
-            let mut spool = self.spool.lock().unwrap();
-            let obs_seq = spool.next_obs();
-            let (record, state) = if written {
-                (InRecord::Written { req_id, obs_seq }, WriteState::Written)
+            let state = if written {
+                WriteState::Written
             } else {
-                (InRecord::Failed { req_id, obs_seq }, WriteState::Failed)
+                WriteState::Failed
+            };
+            let mut log = self.in_log.lock().unwrap();
+            log.unlogged.push_back((req_id, state));
+            self.log_outcomes(&mut log);
+        }
+    }
+
+    /// Appends the outcomes not yet in `in.log`, in order, and acks each to
+    /// the controller once its record is in. Until then the write stays
+    /// `Accepted`, so chasmd doesn't settle what a restart would read as
+    /// undecided. One that fails is tried again by the flusher; if
+    /// `in.log` can't be cut back after a failure, the spool is broken.
+    fn log_outcomes(&self, log: &mut InLog) {
+        if log.torn.is_some() {
+            return;
+        }
+        while let Some(&(req_id, state)) = log.unlogged.front() {
+            let mut spool = self.spool.lock().unwrap();
+            // The run's end is out: an outcome now would come after it.
+            if spool.closed {
+                return;
+            }
+            let obs_seq = spool.next_obs();
+            let record = match state {
+                WriteState::Written => InRecord::Written { req_id, obs_seq },
+                _ => InRecord::Failed { req_id, obs_seq },
             };
             if let Err(e) = log.append(&record) {
                 spool.obs_seq -= 1;
                 log!("cannot log write {req_id:#x} as {state:?}: {e}");
+                let torn = self.break_if_torn(log, &mut spool);
+                drop(spool);
+                if torn {
+                    self.record_broken();
+                }
+                return;
             }
             drop(spool);
+            log.unlogged.pop_front();
             log.states.insert(req_id, state);
             let mut st = self.state();
             if let Some(id) = st.roles.controller {
@@ -736,6 +797,11 @@ impl Shim {
         // The output the sender could have seen must outlive the record.
         if let Err(e) = self.out_file.sync_data().and_then(|()| log.append(&record)) {
             spool.obs_seq -= 1;
+            let torn = self.break_if_torn(log, &mut spool);
+            drop(spool);
+            if torn {
+                self.record_broken();
+            }
             let detail = format!("cannot log the write: {e}");
             return refused(Refusal::Unavailable, Some(req_id), detail);
         }
@@ -914,6 +980,7 @@ impl Shim {
                 break;
             }
         }
+        self.log_outcomes(&mut self.in_log.lock().unwrap());
         let final_offset = {
             let mut spool = self.spool.lock().unwrap();
             spool.closed = true;
