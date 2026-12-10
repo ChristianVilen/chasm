@@ -61,9 +61,9 @@ pub enum FetchReq {
         after: Option<HistoryCursor>,
         limit: u32,
     },
-    /// Up to `limit` indexed prompts and replies of a past session, the
-    /// newest, or those before message `before`; `NotFound` when the
-    /// history doesn't hold the session. Tool calls aren't indexed. chasmd
+    /// Up to `limit` indexed prompts, replies, tool calls and context
+    /// notices of a past session, the newest, or those before message
+    /// `before`; `NotFound` when the history doesn't hold the session. chasmd
     /// answers only a connection's latest; one it skips fails as
     /// [`FetchError::Superseded`].
     HistoryMessages {

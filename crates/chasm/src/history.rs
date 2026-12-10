@@ -4,7 +4,8 @@
 //!
 //! A session chasm runs is named by its agent address; any other by
 //! `<harness>:<native-id>`. Conversations come from chasmd's history index
-//! (`history.sqlite`), which holds prompts and replies but no tool calls.
+//! (`history.sqlite`), whose search matches prompts and replies but not
+//! tool calls.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
