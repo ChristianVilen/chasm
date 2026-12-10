@@ -506,12 +506,18 @@ pub enum Action {
     /// names it with [`Created::Terminal`]. Its row is of kind
     /// [`TerminalKind::CommandPopup`](crate::TerminalKind::CommandPopup)
     /// and stays until `CloseTerminal`. `env` names must start with
-    /// `CHASM_`; anything else is `NotPlaceable`.
+    /// `CHASM_`; anything else is `NotPlaceable`. `size` is the `(cols,
+    /// rows)` the command starts at, the size its view will have, so that
+    /// a program that draws as it starts doesn't draw twice; chasmd limits
+    /// it to what a terminal can be. Without it the terminal starts at a
+    /// default size until a view resizes it.
     RunPopup {
         worktree: WorktreeRef,
         command: String,
         cwd: String,
         env: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<(u16, u16)>,
     },
     /// Ends the terminal's shell and removes its row and its pane, if a
     /// window shows it.

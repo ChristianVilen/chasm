@@ -2258,6 +2258,7 @@ fn a_command_popup_runs_with_its_env_outside_the_layout() {
         command: r#"printf '%s|%s' "$CHASM_POPUP_TARGET" "$PWD" > out; exit 3"#.into(),
         cwd: fx.worktree.to_str().unwrap().into(),
         env: vec![("CHASM_POPUP_TARGET".into(), "terminal".into())],
+        size: None,
     };
     let popup = terminal(&app.act(action));
     let row = wait_row(&mut app, ix, popup, "the command to exit", |t| {
@@ -2292,6 +2293,7 @@ fn a_command_popup_takes_only_chasm_env() {
             command: "true".into(),
             cwd: fx.worktree.to_str().unwrap().into(),
             env: vec![("PATH".into(), "/x".into())],
+            size: None,
         },
     );
     assert!(matches!(result, ActResult::Rejected { .. }), "{result:?}");

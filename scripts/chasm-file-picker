@@ -151,9 +151,12 @@ for dir in "${search_dirs[@]}"; do
   [[ -d "$dir" ]] || die "directory '$dir' does not exist"
 done
 
-git_root="$(cd "$pane_dir" && git rev-parse --show-toplevel 2>/dev/null || true)"
-if $use_git_root && [[ -z "$git_root" ]]; then
-  die "--git-root used outside a git repository"
+# Only --git-root needs the repository; asking git costs every other pick a
+# process before fzf draws.
+git_root=""
+if $use_git_root; then
+  git_root="$(cd "$pane_dir" && git rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ -n "$git_root" ]] || die "--git-root used outside a git repository"
 fi
 
 if $dir_only; then

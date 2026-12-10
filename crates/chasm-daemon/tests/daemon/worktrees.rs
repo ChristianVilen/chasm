@@ -1484,6 +1484,7 @@ fn a_terminals_command_counts_wherever_it_works() {
         command: "cd /tmp && sleep 60; true".into(),
         cwd: wt.to_str().unwrap().into(),
         env: Vec::new(),
+        size: None,
     }) {
         ActResult::Done {
             created: Some(Created::Terminal { terminal }),
@@ -1525,6 +1526,7 @@ fn popup(fx: &Fixture, app: &mut App, name: &str, command: &str) -> TerminalId {
         command: command.into(),
         cwd: fx.path(name).to_str().unwrap().into(),
         env: Vec::new(),
+        size: None,
     }) {
         ActResult::Done {
             created: Some(Created::Terminal { terminal }),
@@ -1532,6 +1534,73 @@ fn popup(fx: &Fixture, app: &mut App, name: &str, command: &str) -> TerminalId {
         } => terminal,
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_command_popup_starts_at_the_size_it_asks_for() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("sized", false)));
+    let out = fx.dir.join("stty-size");
+    let command = format!("stty size > '{}'", out.display());
+    done(&app.act(Action::RunPopup {
+        worktree: fx.worktree("sized"),
+        command,
+        cwd: fx.path("sized").to_str().unwrap().into(),
+        env: Vec::new(),
+        size: Some((101, 33)),
+    }));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let size = loop {
+        match fs::read_to_string(&out) {
+            Ok(text) if text.ends_with('\n') => break text,
+            _ => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the command never wrote its size"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    // `stty size` says rows, then columns.
+    assert_eq!(size.trim(), "33 101");
+}
+
+#[test]
+fn a_popup_is_refused_in_a_worktree_git_no_longer_lists_even_just_after_listing_it() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    popup(&fx, &mut app, "brief", "true");
+    // Listed a moment ago, so a repeat doesn't ask git again.
+    let again = |app: &mut App| {
+        app.act(Action::RunPopup {
+            worktree: fx.worktree("brief"),
+            command: "true".into(),
+            cwd: fx.path("brief").to_str().unwrap().into(),
+            env: Vec::new(),
+            size: None,
+        })
+    };
+    done(&again(&mut app));
+    git(
+        &fx.root,
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            fx.path("brief").to_str().unwrap(),
+        ],
+    );
+    assert!(
+        matches!(
+            again(&mut app),
+            ActResult::Rejected {
+                reason: Rejection::NotFound {}
+            }
+        ),
+        "a worktree git dropped was found through an earlier listing"
+    );
 }
 
 /// The pids of processes whose arguments are `args`, by `ps`.
@@ -2045,6 +2114,7 @@ fn a_command_that_replaced_its_shell_counts() {
         command: "exec sleep 60".into(),
         cwd: fx.path("exec").to_str().unwrap().into(),
         env: Vec::new(),
+        size: None,
     }) {
         ActResult::Done {
             created: Some(Created::Terminal { terminal }),

@@ -223,9 +223,10 @@ impl Shell {
         let (card_w, card_h) = match command {
             Some(command) => {
                 let cell = command_popup::cell(window, cx);
+                let (chrome_w, chrome_h) = command_popup::card_chrome(window.rem_size());
                 (
-                    px(command.size.0 as f32 * cell.0 + 24.).min(viewport.width * 0.96),
-                    px(command.size.1 as f32 * cell.1 + 50.).min(viewport.height * 0.96),
+                    (px(command.size.0 as f32 * cell.0) + chrome_w).min(viewport.width * 0.96),
+                    (px(command.size.1 as f32 * cell.1) + chrome_h).min(viewport.height * 0.96),
                 )
             }
             None => (

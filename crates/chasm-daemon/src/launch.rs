@@ -118,6 +118,13 @@ pub(crate) enum Launched {
 /// How long `session new` waits for its run to leave `Starting`.
 const START_WAIT: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_millis(20);
+/// How often a started shim is looked for during its first
+/// [`ATTACH_EAGER`]: a shim is ready within tens of milliseconds, and a
+/// terminal shows nothing until chasmd has attached.
+const ATTACH_RETRY: Duration = Duration::from_millis(4);
+const ATTACH_EAGER: Duration = Duration::from_secs(1);
+/// Where the wait between looks, doubled from [`RETRY`] after
+/// [`ATTACH_EAGER`], stops growing.
 const MAX_RETRY: Duration = Duration::from_millis(500);
 
 /// Whether a shell or a hook chasmd runs takes `key` from chasmd's
@@ -732,7 +739,8 @@ pub(crate) fn spawn(
         let _ = exited_tx.send(());
     });
     thread::spawn(move || {
-        let mut delay = RETRY;
+        let started = Instant::now();
+        let mut delay = ATTACH_RETRY;
         loop {
             if shared.state().closing {
                 return;
@@ -754,7 +762,9 @@ pub(crate) fn spawn(
                 }
             }
             thread::sleep(delay);
-            delay = (delay * 2).min(MAX_RETRY);
+            if started.elapsed() >= ATTACH_EAGER {
+                delay = (delay.max(RETRY) * 2).min(MAX_RETRY);
+            }
         }
     });
 }

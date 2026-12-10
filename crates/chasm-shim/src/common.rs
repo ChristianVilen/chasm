@@ -212,8 +212,13 @@ fn record(dir: &Path, pid: i32, intent: &Intent, boot_uuid: String) -> Result<Ch
             thread::sleep(Duration::from_millis(10));
         }
     }
-    session_dir::write_json_atomic(dir, CHILD, &info)
-        .map_err(|e| format!("cannot write {CHILD}: {e}"))?;
+    // A terminal's record names the boot it ran in, so it is no use after
+    // a restart, whatever was synced.
+    match intent.kind {
+        ShimKind::Pty => session_dir::write_json_ephemeral(dir, CHILD, &info),
+        ShimKind::Agent => session_dir::write_json_atomic(dir, CHILD, &info),
+    }
+    .map_err(|e| format!("cannot write {CHILD}: {e}"))?;
     Ok(info)
 }
 
@@ -332,14 +337,36 @@ fn detach() -> Result<(), String> {
             return Err(format!("setsid failed: {err}"));
         }
     }
+    close_inherited_fds();
+    Ok(())
+}
+
+/// Closes every descriptor above 2. Nothing in this process has opened one
+/// yet, so each is inherited.
+///
+/// The open ones are listed in `/dev/fd`: trying every number up to the
+/// table's size, which can be tens of thousands, takes milliseconds that
+/// every start waits for.
+fn close_inherited_fds() {
+    let open: Option<Vec<libc::c_int>> = fs::read_dir("/dev/fd").ok().map(|entries| {
+        entries
+            .filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok())
+            .collect()
+    });
+    if let Some(open) = open {
+        for fd in open.into_iter().filter(|fd| *fd > 2) {
+            // SAFETY: closing a descriptor that is already closed, as the
+            // listing's own is by now, fails with EBADF.
+            unsafe { libc::close(fd) };
+        }
+        return;
+    }
     // SAFETY: no preconditions.
     let max = unsafe { libc::getdtablesize() }.clamp(3, 65536);
     for fd in 3..max {
-        // SAFETY: nothing in this process has opened a descriptor above 2
-        // yet; closing a closed one fails with EBADF.
+        // SAFETY: as above.
         unsafe { libc::close(fd) };
     }
-    Ok(())
 }
 
 /// Points stdin and stdout at `/dev/null` and stderr at `shim.log`, so the

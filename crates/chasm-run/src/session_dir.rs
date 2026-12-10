@@ -278,17 +278,41 @@ pub fn write_json_atomic<T: Serialize>(dir: &Path, name: &str, value: &T) -> io:
     )
 }
 
+/// [`write_json_atomic`] for a record that means nothing once the machine
+/// has restarted, such as one of a terminal's run, which names the boot it
+/// belongs to: the same replacement, without the syncs that only a restart
+/// would need. macOS makes `sync_all` flush the disk's own cache too, which
+/// takes milliseconds a file; a process that crashes leaves the file as
+/// written either way.
+pub fn write_json_ephemeral<T: Serialize>(dir: &Path, name: &str, value: &T) -> io::Result<()> {
+    write_replacing(
+        dir,
+        name,
+        &serde_json::to_vec(value).map_err(io::Error::other)?,
+        false,
+    )
+}
+
 /// [`write_json_atomic`] for bytes already encoded.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    write_replacing(dir, name, bytes, true)
+}
+
+fn write_replacing(dir: &Path, name: &str, bytes: &[u8], durable: bool) -> io::Result<()> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let result = (|| {
         let mut file = create_private(&tmp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        if durable {
+            file.sync_all()?;
+        }
         fs::rename(&tmp, dir.join(name))?;
-        File::open(dir)?.sync_all()
+        if durable {
+            File::open(dir)?.sync_all()?;
+        }
+        Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -572,5 +596,32 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, [EXIT]);
+    }
+
+    #[test]
+    fn an_ephemeral_json_is_replaced_whole_and_leaves_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut info = ExitInfo {
+            status: Some(0),
+            signal: None,
+            final_offset: 9,
+            spool_broken_at: None,
+            ran_ms: Some(5),
+            typed: true,
+        };
+        write_json_ephemeral(tmp.path(), EXIT, &info).unwrap();
+        info.status = Some(3);
+        write_json_ephemeral(tmp.path(), EXIT, &info).unwrap();
+        assert_eq!(read_json(tmp.path(), EXIT).unwrap(), Some(info));
+        let names: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [EXIT]);
+        let mode = fs::metadata(tmp.path().join(EXIT)).unwrap().permissions();
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+            0o600
+        );
     }
 }

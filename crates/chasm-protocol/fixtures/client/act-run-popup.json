@@ -9,7 +9,8 @@
         },
         "command": "chasm-file-picker --zoxide",
         "cwd": "/Users/me/code/chasm__worktrees/with space",
-        "env": [["CHASM_POPUP_TARGET", "terminal"]]
+        "env": [["CHASM_POPUP_TARGET", "terminal"]],
+        "size": [122, 29]
       }
     }
   }

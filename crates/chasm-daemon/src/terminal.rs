@@ -52,10 +52,11 @@
 //! `remain_on_exit`) or if the config's `terminal.remain_on_exit` says
 //! so. A command popup's terminal stays until its result is read.
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 use chasm_model::{RunSeq, TerminalId};
@@ -76,7 +77,8 @@ use crate::{Shared, now_ms};
 
 /// The shell when the config names none and the user has no login shell.
 const FALLBACK_SHELL: &str = "/bin/zsh";
-/// `(cols, rows)` until a viewer resizes the terminal.
+/// `(cols, rows)` until a viewer resizes the terminal, unless the action
+/// that started it gave one.
 const SIZE: (u16, u16) = (80, 24);
 /// How long a closed terminal's shell has to exit after its hangup.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(3);
@@ -105,6 +107,8 @@ pub(crate) enum Effect {
         program: Program,
         /// Added to the run's environment.
         env: Vec<(String, String)>,
+        /// `(cols, rows)` the program starts at; [`SIZE`] if none.
+        size: Option<(u16, u16)>,
     },
     /// End the run of a closed terminal.
     Close { terminal: String, run: String },
@@ -196,10 +200,37 @@ pub(crate) enum Target {
     Unknown,
 }
 
+/// How long a project's list of worktrees answers for a worktree that is
+/// on it. Asking git takes tens of milliseconds, which a terminal or popup
+/// waits for before anything starts.
+const LISTING_TTL: Duration = Duration::from_secs(60);
+
+/// The paths of the worktrees git last listed for a project, and when.
+type Listing = (Instant, Vec<PathBuf>);
+
+/// Each project's last [`Listing`].
+fn listings() -> &'static Mutex<HashMap<String, Listing>> {
+    static LISTINGS: OnceLock<Mutex<HashMap<String, Listing>>> = OnceLock::new();
+    LISTINGS.get_or_init(Mutex::default)
+}
+
+/// The listed path that `wanted` is, itself or through a link.
+fn listed_as<'a>(paths: &'a [PathBuf], wanted: &Path) -> Option<&'a PathBuf> {
+    let canonical = fs::canonicalize(wanted).ok();
+    paths
+        .iter()
+        .find(|p| p.as_path() == wanted || canonical.as_ref() == Some(*p))
+}
+
 /// Finds `worktree` among the worktrees git lists for its project. A
 /// worktree git still lists whose directory is gone is found: starting a
 /// shell in it is a failed start, not an unknown target. Fails if git
 /// can't be asked, which may pass.
+///
+/// A worktree that a listing of the last [`LISTING_TTL`] had, and whose
+/// directory is still there, is found without asking again. Anything else
+/// is looked for in a new listing, so a worktree git doesn't list is never
+/// found through an old one.
 pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target, String> {
     let project: Option<(String, Option<String>)> = shared
         .db()
@@ -214,6 +245,17 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
         return Ok(Target::Unknown);
     };
     let wanted = Path::new(&worktree.path);
+    let fresh = listings()
+        .lock()
+        .ok()
+        .and_then(|l| l.get(&worktree.project.0).cloned())
+        .filter(|(at, _)| at.elapsed() < LISTING_TTL);
+    if let Some((_, paths)) = fresh
+        && let Some(path) = listed_as(&paths, wanted).filter(|p| p.is_dir())
+        && let Some(path) = path.to_str()
+    {
+        return Ok(Target::Worktree(path.to_owned()));
+    }
     // A folder project's one worktree is its folder.
     let Some(git_dir) = git_dir else {
         let same = wanted == Path::new(&root)
@@ -235,12 +277,17 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
                 project.root.display()
             )
         })?;
-    let canonical = fs::canonicalize(wanted).ok();
-    Ok(listed
+    let paths: Vec<PathBuf> = listed
         .into_iter()
         .filter(|w| !w.bare)
-        .find(|w| w.path == wanted || canonical.as_ref() == Some(&w.path))
-        .and_then(|w| w.path.into_os_string().into_string().ok())
+        .map(|w| w.path)
+        .collect();
+    let found = listed_as(&paths, wanted).cloned();
+    if let Ok(mut listings) = listings().lock() {
+        listings.insert(worktree.project.0.clone(), (Instant::now(), paths));
+    }
+    Ok(found
+        .and_then(|p| p.into_os_string().into_string().ok())
         .map_or(Target::Unknown, Target::Worktree))
 }
 
@@ -328,6 +375,7 @@ pub(crate) fn decide(
             command,
             cwd,
             env,
+            size,
         } => {
             let Some((project, path)) = worktree(w) else {
                 return Ok(rejected(Rejection::NotFound {}));
@@ -346,8 +394,12 @@ pub(crate) fn decide(
             };
             let (terminal, _, mut effect) =
                 create(tx, &project, &path, COMMAND_POPUP, cwd, Some(&run), now)?;
-            if let Effect::Launch { env: e, .. } = &mut effect {
+            if let Effect::Launch {
+                env: e, size: s, ..
+            } = &mut effect
+            {
                 e.clone_from(env);
+                *s = *size;
             }
             effects.push(effect);
             created(&terminal.to_string())
@@ -546,6 +598,7 @@ pub(crate) fn create(
         cwd: cwd.into(),
         program: command.map_or(Program::Shell, |c| Program::Command(c.command.clone())),
         env: Vec::new(),
+        size: None,
     };
     Ok((terminal, run, effect))
 }
@@ -600,6 +653,7 @@ fn advance(
         cwd: cwd.into(),
         program: Program::Shell,
         env: Vec::new(),
+        size: None,
     });
     Ok(())
 }
@@ -812,7 +866,8 @@ pub(crate) fn apply(shared: &Arc<Shared>, effect: Effect) {
             cwd,
             program,
             env,
-        } => launch(shared, &terminal, run, &cwd, &program, &env),
+            size,
+        } => launch(shared, &terminal, run, &cwd, &program, &env, size),
         Effect::Close { terminal, run } => close(shared, &terminal, &run),
     }
 }
@@ -834,10 +889,11 @@ fn launch(
     cwd: &Path,
     program: &Program,
     extra_env: &[(String, String)],
+    size: Option<(u16, u16)>,
 ) {
     let run = run.to_string();
     shared.set_run(status(terminal, &run, RunState::Starting));
-    if let Err(detail) = start(shared, terminal, &run, cwd, program, extra_env) {
+    if let Err(detail) = start(shared, terminal, &run, cwd, program, extra_env, size) {
         failed(shared, terminal, &run, &detail);
     }
 }
@@ -849,6 +905,7 @@ fn start(
     cwd: &Path,
     program: &Program,
     extra_env: &[(String, String)],
+    size: Option<(u16, u16)>,
 ) -> Result<(), String> {
     let config = shared.settings.config();
     let shell = shell(config.terminal.shell.as_deref())?;
@@ -915,15 +972,17 @@ fn start(
             })
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
-        size: Some(SIZE),
+        size: Some(size.unwrap_or(SIZE)),
         sync_markers: Vec::new(),
         redact: Vec::new(),
         scrollback: config.terminal.scrollback,
         direnv_keys,
     };
     let dir = run_dir(&shared.paths, terminal, run);
-    launch::create_dir_synced(&dir)
-        .and_then(|()| session_dir::write_json_atomic(&dir, INTENT, &intent))
+    // A terminal's run means nothing after a restart, so none of this is
+    // synced; see `session_dir::write_json_ephemeral`.
+    fs::create_dir_all(&dir)
+        .and_then(|()| session_dir::write_json_ephemeral(&dir, INTENT, &intent))
         .map_err(|e| format!("cannot write {INTENT}: {e}"))?;
     launch::spawn(shared, ShimKind::Pty, terminal, run, &dir, &shim, &env);
     Ok(())

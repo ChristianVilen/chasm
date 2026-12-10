@@ -86,6 +86,20 @@ pub(super) fn cell(window: &gpui::Window, cx: &gpui::App) -> (f32, f32) {
     (f32::from(cell.width), f32::from(cell.height))
 }
 
+/// What a command popup's card adds to its terminal's size, `(width,
+/// height)`: its border, the header, and the padding round the view. The
+/// terminal gets exactly the cells the popup asked for, so the command
+/// starts at the size it keeps. A fraction of a pixel more keeps rounding
+/// from losing a cell.
+pub(super) fn card_chrome(rem: gpui::Pixels) -> (gpui::Pixels, gpui::Pixels) {
+    use chasm_ui::tokens::r;
+    let border = gpui::px(2.5);
+    (
+        border + r(24.).to_pixels(rem),
+        border + r(32. + 8. + 10.).to_pixels(rem),
+    )
+}
+
 impl Shell {
     /// Opens the popup `call` names, over the selection, from where focus
     /// is now. Opening one again, or the key that closes a pane, closes it.
@@ -145,6 +159,7 @@ impl Shell {
             command,
             cwd: dir.clone(),
             env,
+            size: Some(size),
         };
         let action = self.hub.update(cx, |hub, _| hub.act(action));
         let restore = focused;
@@ -564,6 +579,18 @@ mod tests {
             "fzf was killed by signal 15"
         );
         assert_eq!(failure("fzf", None, None), "fzf exited");
+    }
+
+    #[test]
+    fn a_card_adds_its_border_header_and_padding_to_the_terminals_size() {
+        // 2 px of border and half a pixel against rounding, with 12 px of
+        // padding each side; then the header's 32 px and 8 and 10 px of
+        // padding above and below.
+        let (w, h) = card_chrome(gpui::px(16.));
+        assert_eq!((f32::from(w), f32::from(h)), (26.5, 52.5));
+        // The padding grows with the text size, the border doesn't.
+        let (w, _) = card_chrome(gpui::px(32.));
+        assert_eq!(f32::from(w), 50.5);
     }
 
     #[test]
