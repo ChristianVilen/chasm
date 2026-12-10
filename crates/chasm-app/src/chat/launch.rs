@@ -660,9 +660,16 @@ impl ChatView {
                     let exact = hits
                         .iter()
                         .any(|w| w.branch.as_deref() == Some(query.as_str()));
-                    if let Some(chosen) = typed_pull(&query) {
+                    // A bare number is a pull request here, as `#N` is.
+                    let typed = typed_pull(&query).or_else(|| {
+                        query
+                            .parse::<u64>()
+                            .ok()
+                            .and_then(|n| typed_pull(&format!("#{n}")))
+                    });
+                    if let Some(chosen) = typed.clone() {
                         let listed = match &new.pulls.answer {
-                            Some(Ok((_, pulls))) if query.starts_with('#') => Some(
+                            Some(Ok((_, pulls))) if !query.contains('/') => Some(
                                 pulls
                                     .iter()
                                     .any(|p| format!("#{}", p.number) == chosen.label),
@@ -680,7 +687,7 @@ impl ChatView {
                         }
                     }
                     rows.extend(hits.into_iter().map(shown));
-                    if !exact && typed_pull(&query).is_none() && !invalid_name(&query) {
+                    if !exact && typed.is_none() && !invalid_name(&query) {
                         rows.push(
                             PickRow::new(Pick::Named(query.clone()), Icon::Plus, "New worktree")
                                 .detail(query.clone()),
