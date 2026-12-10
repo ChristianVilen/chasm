@@ -1312,25 +1312,13 @@ impl ChatView {
         }
         if let Some(tail) = &parsed.tail {
             // The gap the whole document would have between these blocks.
-            let is_text = |b: Option<&markup::Block>| {
-                matches!(
-                    b,
-                    Some(
-                        markup::Block::Paragraph(_)
-                            | markup::Block::Heading { .. }
-                            | markup::Block::List(_)
-                    )
-                )
-            };
-            let (prev, next) = (parsed.settled.blocks.last(), tail.blocks.first());
-            let gap = if prev.is_none() {
-                px(0.)
-            } else if matches!(next, Some(markup::Block::Heading { .. })) {
-                self.markup.heading_gap
-            } else if is_text(prev) && is_text(next) {
-                self.markup.text_gap.min(self.markup.block_gap)
-            } else {
-                self.markup.block_gap
+            let gap = match tail.blocks.first() {
+                Some(next) => self.markup.gap_before(
+                    next,
+                    parsed.settled.blocks.last(),
+                    self.markup.block_gap,
+                ),
+                None => px(0.),
             };
             body = body.child(div().pt(gap).child(chasm_markup_view::render(
                 tail,
@@ -1655,7 +1643,7 @@ impl ChatView {
             ToolState::Done if name == TOOL_SEARCH => {
                 let found = result.as_ref().map_or(0, |r| {
                     let none = r.preview.starts_with("No matching");
-                    if none { 0 } else { printed(&r.preview).count() }
+                    if none { 0 } else { printed(&r.preview).len() }
                 });
                 let what = match found {
                     0 => "No match".to_owned(),
@@ -1665,7 +1653,7 @@ impl ChatView {
                 text(what, style::faint())
             }
             ToolState::Done => {
-                let n = result.as_ref().map_or(0, |r| printed(&r.preview).count());
+                let n = result.as_ref().map_or(0, |r| printed(&r.preview).len());
                 let lines = format!("{n} line{}", if n == 1 { "" } else { "s" });
                 // A command says how long it took.
                 let lines = if *tool == ToolKind::Bash {
@@ -2098,54 +2086,19 @@ fn tool_verb(tool: ToolKind) -> &'static str {
 }
 
 /// The lines of `output` that print something, as a terminal shows them:
-/// each line's last text written after a carriage return, without escape
-/// sequences, trimmed.
-fn printed(output: &str) -> impl Iterator<Item = String> + '_ {
-    output.lines().filter_map(|line| {
-        line.rsplit('\r')
-            .map(|part| strip_escapes(part).trim().to_owned())
-            .find(|part| !part.is_empty())
-    })
+/// each line as last drawn, without escape sequences, trimmed.
+fn printed(output: &str) -> Vec<String> {
+    markup::terminal::plain_output(output)
+        .lines()
+        .map(|line| line.trim().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect()
 }
 
 /// The last `n` lines `output` printed.
 fn last_printed(output: &str, n: usize) -> Vec<String> {
-    let lines: Vec<String> = printed(output).collect();
+    let lines = printed(output);
     lines[lines.len().saturating_sub(n)..].to_vec()
-}
-
-/// `line` without ANSI escape sequences.
-fn strip_escapes(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            // A control sequence runs to its final byte, `@` to `~`.
-            Some('[') => {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
-                }
-            }
-            // An operating system command (a link, a title) runs to BEL or
-            // to ESC `\`.
-            Some(']') => {
-                while let Some(c) = chars.next() {
-                    if c == '\u{7}' || (c == '\u{1b}' && chars.next() == Some('\\')) {
-                        break;
-                    }
-                }
-            }
-            // Any other escape is two characters.
-            _ => {}
-        }
-    }
-    out
 }
 
 /// A running call's last two lines (`.ttail`), in a well two lines high
@@ -4044,7 +3997,7 @@ mod tests {
             "  Compiling a\n\n\u{1b}[1;32m   Compiling\u{1b}[0m b\nprogress 10%\rprogress 90%\r\n";
         assert_eq!(last_printed(out, 2), ["Compiling b", "progress 90%"]);
         assert_eq!(last_printed(out, 1), ["progress 90%"]);
-        assert_eq!(printed(out).count(), 3);
+        assert_eq!(printed(out).len(), 3);
         // A progress bar mid-redraw shows its last state.
         assert_eq!(last_printed("10%\r50%\r", 1), ["50%"]);
         let link = "\u{1b}]8;;file:///a.rs\u{7}a.rs\u{1b}]8;;\u{1b}\\ \u{1b}[?25lok";

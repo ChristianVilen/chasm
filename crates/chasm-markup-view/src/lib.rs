@@ -267,6 +267,17 @@ impl InlineBox {
 }
 
 impl MarkupStyle {
+    /// The space above `block` after `prev` among siblings `gap` apart: none
+    /// at the start, wider above headings, and closer between text blocks.
+    pub fn gap_before(&self, block: &Block, prev: Option<&Block>, gap: Pixels) -> Pixels {
+        match block {
+            _ if prev.is_none() => px(0.),
+            Block::Heading { .. } => self.heading_gap,
+            _ if prev.is_some_and(is_text) && is_text(block) => self.text_gap.min(gap),
+            _ => gap,
+        }
+    }
+
     /// The style with its text and the space between and around blocks
     /// scaled by `zoom`. Rules, borders and corners keep their size.
     pub fn zoomed(self, zoom: f32) -> Self {
@@ -669,12 +680,7 @@ impl<'a> Renderer<'a> {
     }
 
     fn gap_before(&self, block: &Block, prev: Option<&Block>, gap: Pixels) -> Pixels {
-        match block {
-            _ if prev.is_none() => px(0.),
-            Block::Heading { .. } => self.style.heading_gap,
-            _ if prev.is_some_and(is_text) && is_text(block) => self.style.text_gap.min(gap),
-            _ => gap,
-        }
+        self.style.gap_before(block, prev, gap)
     }
 
     /// Renders sibling blocks, separated by `gap` (wider above headings).
@@ -1237,6 +1243,33 @@ mod tests {
         assert_eq!(ordered_marker(14, Roman), "xiv");
         assert_eq!(ordered_marker(0, Alpha), "0");
         assert_eq!(ordered_marker(4000, Roman), "4000");
+    }
+
+    #[test]
+    fn gaps_follow_the_kind_of_the_blocks_around_them() {
+        use super::MarkupStyle;
+        use gpui::px;
+        let mut style = MarkupStyle::github(false);
+        style.block_gap = px(16.);
+        style.text_gap = px(10.);
+        style.heading_gap = px(24.);
+        let para = markup::Block::Paragraph(Vec::new());
+        let heading = markup::Block::Heading {
+            level: 2,
+            spans: Vec::new(),
+        };
+        let code = markup::Block::Code {
+            lang: None,
+            text: String::new(),
+        };
+        let gap = |block, prev| style.gap_before(block, prev, px(16.));
+        assert_eq!(gap(&para, None), px(0.));
+        assert_eq!(gap(&heading, None), px(0.));
+        assert_eq!(gap(&heading, Some(&code)), px(24.));
+        assert_eq!(gap(&para, Some(&heading)), px(10.));
+        assert_eq!(gap(&para, Some(&code)), px(16.));
+        assert_eq!(gap(&code, Some(&para)), px(16.));
+        assert_eq!(style.gap_before(&para, Some(&para), px(8.)), px(8.));
     }
 
     #[test]

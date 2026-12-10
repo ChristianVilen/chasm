@@ -8,6 +8,7 @@ pub mod file_links;
 pub mod github;
 pub mod highlight;
 pub mod quote;
+pub mod terminal;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Document {

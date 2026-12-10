@@ -1688,7 +1688,7 @@ fn tail(path: &str, lines: usize) -> Option<String> {
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut bytes = Vec::new();
     file.take(end - from).read_to_end(&mut bytes).ok()?;
-    let text = plain_output(&String::from_utf8_lossy(&bytes));
+    let text = markup::terminal::plain_output(&String::from_utf8_lossy(&bytes));
     // A read from inside the file starts partway through a line.
     let text = match from {
         0 => text.as_str(),
@@ -1699,45 +1699,6 @@ fn tail(path: &str, lines: usize) -> Option<String> {
     let all: Vec<&str> = text.trim_end().lines().collect();
     let kept = &all[all.len().saturating_sub(lines)..];
     Some(kept.join("\n"))
-}
-
-/// Terminal output as its text: escape sequences dropped, and a line
-/// redrawn after a carriage return as it was drawn last.
-fn plain_output(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut line_start = 0;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => match chars.next() {
-                // CSI: parameters, then a final byte in @..~.
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // OSC: up to BEL or ST.
-                Some(']') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
-            '\r' if chars.peek() == Some(&'\n') => {}
-            '\r' => out.truncate(line_start),
-            '\n' => {
-                out.push('\n');
-                line_start = out.len();
-            }
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// A running command's tooltip: the whole command and its latest output,
@@ -2187,7 +2148,9 @@ mod task_tests {
         assert_eq!(tail(path, 9).as_deref(), Some("one\ntwo\nthree"));
         assert_eq!(tail("/nonexistent/chasm-tail", 2), None);
         assert_eq!(
-            plain_output("50%\r100%\n\x1b]8;;https://x\x07link\x1b]8;;\x07 \x1b[3~ok\r\n"),
+            markup::terminal::plain_output(
+                "50%\r100%\n\x1b]8;;https://x\x07link\x1b]8;;\x07 \x1b[3~ok\r\n"
+            ),
             "100%\nlink ok\n"
         );
     }
