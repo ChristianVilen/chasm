@@ -784,7 +784,13 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     );
     // Once settled, no session shows it, but search names the settled one
     // to restore; restored, it is found as the session again.
-    assert_eq!(app.act(Action::Settle { session }), done(None));
+    assert_eq!(
+        app.act(Action::Settle {
+            session,
+            force: false
+        }),
+        done(None)
+    );
     wait_until("the settled session to be found as settled", || {
         let hits = search_history(&mut app, "zebra", 1);
         hits[0].session.is_none() && hits[0].settled == Some(session)
@@ -1998,7 +2004,10 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         "{preview:?}"
     );
     // Settled and quiet, it isn't in the way of the rest.
-    let settled = app.act(Action::Settle { session: twin });
+    let settled = app.act(Action::Settle {
+        session: twin,
+        force: false,
+    });
     assert!(matches!(settled, ActResult::Done { .. }), "{settled:?}");
 
     let rewind = chasm_client::new_action_id();
@@ -2997,7 +3006,10 @@ fn a_session_putting_files_back_is_neither_settled_nor_forked() {
         .unwrap();
     let busy = rejected(Rejection::WorktreeBusy {});
     for action in [
-        Action::Settle { session: r.session },
+        Action::Settle {
+            session: r.session,
+            force: false,
+        },
         Action::ForkSession {
             session: r.session,
             at: reply,
@@ -3025,7 +3037,13 @@ fn a_session_putting_files_back_is_neither_settled_nor_forked() {
         .db()
         .execute("DELETE FROM rewind_files", [])
         .unwrap();
-    assert_eq!(r.app.act(Action::Settle { session: r.session }), done(None));
+    assert_eq!(
+        r.app.act(Action::Settle {
+            session: r.session,
+            force: false
+        }),
+        done(None)
+    );
 }
 
 /// An undo whose files can't be put back is refused, and leaves the
@@ -5520,7 +5538,13 @@ fn removing_or_settling_cancels_a_pending_wake() {
         )),
         ActResult::Done { .. }
     ));
-    assert_eq!(app.act(Action::Settle { session }), done(None));
+    assert_eq!(
+        app.act(Action::Settle {
+            session,
+            force: false
+        }),
+        done(None)
+    );
     let all = heartbeats(&mut app, session);
     assert!(all.iter().all(|b| matches!(
         b.ended,

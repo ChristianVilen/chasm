@@ -445,7 +445,10 @@ fn a_side_chat_starts_beside_its_running_parent_and_forks_its_last_reply() {
 
     // A busy parent still can't be settled, its side chat left as it is.
     assert!(matches!(
-        app.act(Action::Settle { session: parent }),
+        app.act(Action::Settle {
+            session: parent,
+            force: false
+        }),
         ActResult::Rejected {
             reason: Rejection::Busy { .. }
         }
@@ -930,7 +933,10 @@ fn deleting_a_settled_parent_from_history_deletes_its_side_chats() {
     wait_turn(&live, &parent_id, 1);
     let (side, _) = start(&live, &mut app, parent, "why?");
     wait_turn(&live, &side.to_string(), 1);
-    done(app.act(Action::Settle { session: parent }));
+    done(app.act(Action::Settle {
+        session: parent,
+        force: false,
+    }));
     for s in [parent, side] {
         wait_until("settled and stopped", || {
             matches!(
@@ -1015,7 +1021,10 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
     });
     // Settled, set aside or renamed only with its parent, never on its own.
     for action in [
-        Action::Settle { session: idle },
+        Action::Settle {
+            session: idle,
+            force: false,
+        },
         Action::Snooze {
             session: idle,
             until: chasm_protocol::SnoozeUntil::UntilNeeded {},
@@ -1045,7 +1054,13 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
     };
 
     let settle = chasm_client::new_action_id();
-    done(app.act_as(settle, Action::Settle { session: parent }));
+    done(app.act_as(
+        settle,
+        Action::Settle {
+            session: parent,
+            force: false,
+        },
+    ));
     app.wait("the parent and its side chats settled", |app| {
         [parent, idle, busy].iter().all(|s| settled(app, *s))
     });
@@ -1078,7 +1093,10 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
     });
 
     // Restoring the parent does the same.
-    done(app.act(Action::Settle { session: parent }));
+    done(app.act(Action::Settle {
+        session: parent,
+        force: false,
+    }));
     app.wait("settled again", |app| {
         [parent, idle, busy].iter().all(|s| settled(app, *s))
     });

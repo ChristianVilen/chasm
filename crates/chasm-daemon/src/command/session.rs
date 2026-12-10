@@ -207,7 +207,7 @@ pub(super) fn decide(
             }
             Err(reason) => rejected(reason),
         },
-        Action::Settle { session } => settle(env, fx, *session)?,
+        Action::Settle { session, force } => settle(env, fx, *session, *force)?,
         Action::StopAgent {
             session,
             expected_run,
@@ -663,9 +663,44 @@ pub(super) fn rewind(
     Ok(done())
 }
 
+/// Where `session` stands for a settle that takes it whatever it does:
+/// its current run and whether that is running. Its queued prompts are
+/// set aside as stashed drafts, so that none is sent if it is restored.
+fn forced(
+    env: Env<'_>,
+    session: &str,
+) -> rusqlite::Result<Result<(Option<String>, bool), Rejection>> {
+    let Env { tx, now, .. } = env;
+    // Its worktree's setup holds it; the setup's checklist ends that.
+    if crate::worktree::holds(tx, session)? {
+        return Ok(Err(Rejection::WorktreeBusy {}));
+    }
+    let current = session_row(tx, session)?.and_then(|(_, run)| run);
+    let running = match &current {
+        Some(run) => seal::ended(tx, session, run)?.is_none(),
+        None => false,
+    };
+    tx.execute(
+        "INSERT INTO draft_stash (stash_id, session_id, text, attachments, stashed_at) \
+         SELECT action_id, session_id, text, attachments, ?2 FROM prompts \
+         WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
+        params![session, now],
+    )?;
+    tx.execute(
+        "DELETE FROM prompts WHERE session_id = ?1 AND status = 'queued'",
+        [session],
+    )?;
+    Ok(Ok((current, running)))
+}
+
 /// Settles `session`, if nothing it does could race its stop: see the
-/// module documentation.
-pub(super) fn settle(env: Env<'_>, fx: &mut Effects, id: SessionId) -> rusqlite::Result<ActResult> {
+/// module documentation. With `force` it settles it whatever it does.
+pub(super) fn settle(
+    env: Env<'_>,
+    fx: &mut Effects,
+    id: SessionId,
+    force: bool,
+) -> rusqlite::Result<ActResult> {
     let Env {
         tx, action_id, now, ..
     } = env;
@@ -685,7 +720,11 @@ pub(super) fn settle(env: Env<'_>, fx: &mut Effects, id: SessionId) -> rusqlite:
     if crate::rewind::stepping(tx, &session)? {
         return Ok(rejected(Rejection::WorktreeBusy {}));
     }
-    let (current, running) = match quiet(env, &session)? {
+    let found = match force {
+        true => forced(env, &session)?,
+        false => quiet(env, &session)?,
+    };
+    let (current, running) = match found {
         Ok(found) => found,
         Err(reason) => return Ok(rejected(reason)),
     };

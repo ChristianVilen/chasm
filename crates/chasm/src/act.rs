@@ -655,7 +655,10 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::Wake { session } => Action::Wake { session },
         Command::UndoSnooze { session, snooze } => Action::UndoSnooze { session, snooze },
-        Command::Settle { session } => Action::Settle { session },
+        Command::Settle { session } => Action::Settle {
+            session,
+            force: false,
+        },
         Command::UndoSettle { session, settle } => Action::UndoSettle { session, settle },
         Command::Restore { session } => Action::Restore { session },
         Command::SetHarness { session, harness } => Action::SetHarness { session, harness },

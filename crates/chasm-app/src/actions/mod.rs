@@ -792,8 +792,12 @@ impl Actions {
             .collect();
         for session in saved {
             self.settle_when_saved.remove(&session);
-            self.hub
-                .update(cx, |hub, _| hub.act(Action::Settle { session }));
+            self.hub.update(cx, |hub, _| {
+                hub.act(Action::Settle {
+                    session,
+                    force: false,
+                })
+            });
         }
     }
 

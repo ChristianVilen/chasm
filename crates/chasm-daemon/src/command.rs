@@ -453,7 +453,7 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::Snooze { session, .. }
         | Action::Wake { session }
         | Action::UndoSnooze { session, .. }
-        | Action::Settle { session }
+        | Action::Settle { session, .. }
         | Action::StopAgent { session, .. }
         | Action::UndoSettle { session, .. }
         | Action::Restore { session }
@@ -1147,7 +1147,7 @@ fn execute_with(
         },
         _ => known,
     };
-    if let Action::Settle { session }
+    if let Action::Settle { session, .. }
     | Action::StopAgent { session, .. }
     | Action::Rewind { session, .. } = action
     {
@@ -1683,7 +1683,7 @@ fn decide(
     // A side chat has no name of its own, and is settled or set aside only
     // with its parent, or deleted: on its own it would drop out of sight.
     if let Action::RenameSession { session, .. }
-    | Action::Settle { session }
+    | Action::Settle { session, .. }
     | Action::Snooze { session, .. } = action
         && crate::side_chat::is_side_chat(tx, *session)?
     {
@@ -2140,7 +2140,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             Action::Snooze { session, .. }
             | Action::Wake { session }
             | Action::UndoSnooze { session, .. }
-            | Action::Settle { session }
+            | Action::Settle { session, .. }
             | Action::UndoSettle { session, .. }
             | Action::Restore { session }
             | Action::RenameSession { session, .. } => Some(*session),

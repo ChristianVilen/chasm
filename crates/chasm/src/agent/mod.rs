@@ -983,6 +983,7 @@ fn settle(ctx: &mut Ctx<'_>, agent: &Agent, force: bool) -> Result<()> {
     loop {
         match ctx.chasmd.act(Action::Settle {
             session: agent.id(),
+            force: false,
         })? {
             ActResult::Done { .. } => return Ok(()),
             // An interrupted turn's end may not have reached chasmd's

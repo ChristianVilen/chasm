@@ -2752,7 +2752,10 @@ fn an_untouched_blank_tab_leaves_no_trace() {
     // Settling an untouched blank tab discards it instead: nothing to undo,
     // nothing in Settled.
     let (_, _, settled) = blank_tab(&mut app);
-    let result = app.act(Action::Settle { session: settled });
+    let result = app.act(Action::Settle {
+        session: settled,
+        force: false,
+    });
     assert!(
         matches!(
             result,
@@ -2782,7 +2785,10 @@ fn an_untouched_blank_tab_leaves_no_trace() {
     // sent a prompt stay.
     let (_, _, shown) = blank_tab(&mut app);
     let settled = new_session(&mut app, &fx.worktree);
-    let result = app.act(Action::Settle { session: settled });
+    let result = app.act(Action::Settle {
+        session: settled,
+        force: false,
+    });
     assert!(
         matches!(result, ActResult::Done { created: None, .. }),
         "{result:?}"

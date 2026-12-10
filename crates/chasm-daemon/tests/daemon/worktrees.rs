@@ -400,7 +400,10 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
         "a held session isn't released by forgetting its setup"
     );
     assert_eq!(
-        app.act(Action::Settle { session: held }),
+        app.act(Action::Settle {
+            session: held,
+            force: false
+        }),
         ActResult::Rejected {
             reason: Rejection::WorktreeBusy {}
         },

@@ -565,7 +565,15 @@ pub enum Action {
     /// settled already. A blank tab's session that was never sent anything
     /// and holds no draft goes instead, as closing its pane makes it go:
     /// the result is [`Created::Discarded`].
-    Settle { session: SessionId },
+    ///
+    /// With `force` it is neither refused for a running turn, an open
+    /// request or a queued prompt: the turn and request are abandoned, the
+    /// run is stopped, and each queued prompt is kept as a stashed draft.
+    Settle {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
+    },
     /// Restores the session the `Settle` action `settle` settled, if it is
     /// still settled by it: rejected as `AlreadyResolved` once a restore or
     /// a later settle ended it. Otherwise as [`Self::Restore`].

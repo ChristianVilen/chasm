@@ -48,7 +48,10 @@ impl FocusOp {
         match self {
             Self::Snooze(until) => Action::Snooze { session, until },
             Self::Wake => Action::Wake { session },
-            Self::Settle => Action::Settle { session },
+            Self::Settle => Action::Settle {
+                session,
+                force: false,
+            },
             Self::Restore => Action::Restore { session },
             Self::MarkUnread => Action::MarkUnread { session },
             Self::MarkRead => Action::MarkSeen {
@@ -397,7 +400,13 @@ mod tests {
         advance(&mut f, &mut sent, Readiness::Waiting);
         assert!(sent.0.is_empty());
         advance(&mut f, &mut sent, Readiness::Ready);
-        assert_eq!(sent.0[0].1, Action::Settle { session: sid(1) });
+        assert_eq!(
+            sent.0[0].1,
+            Action::Settle {
+                session: sid(1),
+                force: false
+            }
+        );
         // Sent once.
         advance(&mut f, &mut sent, Readiness::Ready);
         assert_eq!(sent.0.len(), 1);

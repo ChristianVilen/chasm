@@ -251,7 +251,10 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
     let shell_pid = shell_pid.unwrap();
 
     // Not while a request is open, nor while its turn runs.
-    let settle = |s| Action::Settle { session: s };
+    let settle = |s| Action::Settle {
+        session: s,
+        force: false,
+    };
     live.sent(&session, INIT);
     live.sent(&session, USER);
     app.wait("the approval", |app| {
@@ -420,7 +423,13 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
     // Settled again with no run to stop, only the newer settle's undo
     // undoes it.
     let again = ActionId(ulid::Ulid::generate());
-    done(app.act_as(again, Action::Settle { session: id }));
+    done(app.act_as(
+        again,
+        Action::Settle {
+            session: id,
+            force: false,
+        },
+    ));
     let shown = row(&mut app, index, id, "settled again");
     assert!(matches!(
         shown.disposition,
@@ -435,4 +444,98 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
     assert_eq!(shown.disposition, None);
     assert_eq!(draft(&live, &session), (1, "keep me".into()));
     assert_eq!(current_run(&live, &session), run);
+}
+
+#[test]
+fn a_forced_settle_takes_an_agent_waiting_on_a_request_and_keeps_its_queued_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let go = dir.path().join("go");
+    let live = live(&go);
+    let root = fs::canonicalize(live.env.home.path()).unwrap().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"];
+    git(
+        &root,
+        &[&commit[..], &["--allow-empty", "-m", "init"]].concat(),
+    );
+    match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+        Response::ProjectAdded { .. } => {}
+        other => panic!("{other:?}"),
+    };
+    let (session, run) = match live.ctl(Ctl::SessionNew {
+        cwd: root.clone(),
+        harness: chasm_model::Harness::Claude,
+        ask_approvals: false,
+    }) {
+        Response::SessionStarted {
+            session_id, run_id, ..
+        } => (session_id, run_id),
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let id: SessionId = session.parse().unwrap();
+    let pids = processes(&live, &session, &run);
+    let (mut app, index, _) = connect(&live);
+
+    live.sent(&session, INIT);
+    live.sent(&session, USER);
+    app.wait("the approval", |app| {
+        app.summary(index, id)
+            .is_some_and(|s| s.open_request.is_some())
+    });
+    done(app.act(Action::Send {
+        attachments: Vec::new(),
+        session: id,
+        text: "and then this".into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    }));
+    let queued = |live: &Live| -> i64 {
+        live.env
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM prompts WHERE session_id = ?1 AND status = 'queued'",
+                [&session],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(queued(&live), 1);
+
+    // Refused as it is; taken when forced.
+    assert_eq!(
+        rejection(app.act(Action::Settle {
+            session: id,
+            force: false
+        })),
+        Rejection::Busy {
+            reason: BusyReason::Request {}
+        }
+    );
+    done(app.act(Action::Settle {
+        session: id,
+        force: true,
+    }));
+    let shown = row(&mut app, index, id, "settled");
+    assert!(
+        matches!(shown.disposition, Some(Disposition::Settled { .. })),
+        "{shown:?}"
+    );
+    assert!(shown.stop.is_some(), "{shown:?}");
+
+    // Its run is stopped, and the prompt waits as a stashed draft rather
+    // than being sent should it be restored.
+    wait_until("the run to stop", || pids.iter().all(|pid| !alive(*pid)));
+    assert_eq!(queued(&live), 0);
+    let stashed: String = live
+        .env
+        .db()
+        .query_row(
+            "SELECT text FROM draft_stash WHERE session_id = ?1",
+            [&session],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stashed, "and then this");
 }
