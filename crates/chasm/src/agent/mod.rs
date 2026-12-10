@@ -263,21 +263,31 @@ enum Command {
     },
 }
 
-/// Parses `90s`, `10m`, `1h` or plain seconds.
+/// Parses `90s`, `10m`, `1h` or plain seconds; refuses one too long for
+/// a [`deadline`].
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     let (n, unit) = match s.find(|c: char| !c.is_ascii_digit()) {
         Some(i) => s.split_at(i),
         None => (s, "s"),
     };
-    let n: u64 = n.parse().map_err(|_| format!("{s:?} is not a duration"))?;
-    let secs = match unit {
-        "s" => n,
-        "m" => n * 60,
-        "h" => n * 3600,
-        "d" => n * 86_400,
+    let n: u64 = n
+        .parse()
+        .map_err(|e: std::num::ParseIntError| match e.kind() {
+            std::num::IntErrorKind::PosOverflow => format!("{s:?} is too long"),
+            _ => format!("{s:?} is not a duration"),
+        })?;
+    let unit: u64 = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
         _ => return Err(format!("{s:?} is not a duration: use s, m, h or d")),
     };
-    Ok(Duration::from_secs(secs))
+    let duration = n.checked_mul(unit).map(Duration::from_secs);
+    match duration.map(|d| (d, deadline(d))) {
+        Some((d, Ok(_))) => Ok(d),
+        _ => Err(format!("{s:?} is too long")),
+    }
 }
 
 /// The calling agent's own session, if chasm runs it.
@@ -498,7 +508,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 .iter()
                 .map(|a| ctx.resolve(a))
                 .collect::<Result<Vec<_>>>()?;
-            return wait::many(&mut ctx, &agents, all, deadline(timeout), json);
+            return wait::many(&mut ctx, &agents, all, deadline(timeout)?, json);
         }
         Command::New {
             prompt: text,
@@ -681,8 +691,16 @@ pub fn remove_worktree(
     remove::run(&mut ctx, worktree, opts)
 }
 
-fn deadline(timeout: Duration) -> Option<Instant> {
-    (!timeout.is_zero()).then(|| Instant::now() + timeout)
+/// When `timeout` from now ends; `None` for zero, which waits without end.
+/// Fails for one too long to represent.
+pub fn deadline(timeout: Duration) -> Result<Option<Instant>> {
+    if timeout.is_zero() {
+        return Ok(None);
+    }
+    match Instant::now().checked_add(timeout) {
+        Some(at) => Ok(Some(at)),
+        None => bail!("a timeout of {}s is too long", timeout.as_secs()),
+    }
 }
 
 /// The prompt: `text`, else `file`'s content, else stdin if `stdin`.
@@ -780,7 +798,7 @@ fn confirm_start(
     mut watch: wait::Watch,
 ) -> Result<()> {
     watch.fence(id);
-    let reason = match wait::started(ctx, &watch, deadline(START_WAIT))? {
+    let reason = match wait::started(ctx, &watch, deadline(START_WAIT)?)? {
         Some(Ok(())) => return Ok(()),
         Some(Err(reason)) => reason,
         None => {
@@ -822,7 +840,7 @@ fn report_sent(
         println!("{sent}");
     }
     watch.fence(id);
-    let outcome = wait::until(ctx, &mut [watch], false, deadline(wait.timeout))?[0];
+    let outcome = wait::until(ctx, &mut [watch], false, deadline(wait.timeout)?)?[0];
     ctx.refresh()?;
     let agent = ctx.agent(agent.id())?;
     if !json && outcome == Outcome::Timeout {
@@ -1255,6 +1273,14 @@ mod tests {
         assert_eq!(parse_duration("0"), Ok(Duration::ZERO));
         assert_eq!(parse_duration("1d"), Ok(Duration::from_secs(86_400)));
         assert!(parse_duration("1w").is_err());
+        let huge = format!("{}d", u64::MAX / 86_400 + 1);
+        assert_eq!(parse_duration(&huge), Err(format!("{huge:?} is too long")));
+        assert!(parse_duration(&u64::MAX.to_string()).is_err());
+        let overflow = format!("{}0s", u64::MAX);
+        assert_eq!(
+            parse_duration(&overflow),
+            Err(format!("{overflow:?} is too long"))
+        );
         assert!(parse_duration("m").is_err());
     }
 }

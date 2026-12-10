@@ -370,9 +370,7 @@ fn create_wait(
             return Ok(ExitCode::from(EXIT_UNKNOWN));
         }
     };
-    let deadline = timeout
-        .filter(|t| !t.is_zero())
-        .and_then(|t| Instant::now().checked_add(t));
+    let deadline = crate::agent::deadline(timeout.unwrap_or_default())?;
     let mut chasmd = Chasmd::connect(paths)?;
     let ended = wait_ended(&mut chasmd, placed.terminal, deadline)?;
     if matches!(ended, Ended::TimedOut) {
