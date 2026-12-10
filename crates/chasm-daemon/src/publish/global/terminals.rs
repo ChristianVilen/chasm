@@ -189,12 +189,12 @@ impl Terminals {
                 return None;
             }
             // What the run it had last reported is recorded before it goes.
-            self.record_cwd(db, id, true);
+            self.record_cwd(db, id, true, Instant::now());
             // A new run starts now.
             row.last_activity_ms = row.last_activity_ms.max(now_ms());
         }
         self.entries.insert(id, TerminalEntry::new(row));
-        self.publish(db, published, id)
+        self.publish(db, published, id, Instant::now())
     }
 
     /// Drops the terminals the registry no longer lists as open.
@@ -228,7 +228,7 @@ impl Terminals {
     pub fn record_now(&mut self, db: &Connection, terminal: TerminalId, run: RunSeq) -> bool {
         let current = |t: &Self| t.entries.get(&terminal).is_some_and(|e| e.row.run == run);
         if current(self) {
-            self.record_cwd(db, terminal, true);
+            self.record_cwd(db, terminal, true, Instant::now());
         }
         !current(self) || self.entries[&terminal].pending_cwd.is_none()
     }
@@ -261,15 +261,16 @@ impl Terminals {
             entry.row.last_activity_ms = entry.row.last_activity_ms.max(now_ms());
         }
         entry.row.lifecycle = lifecycle;
+        let now = Instant::now();
         if ended(&entry.row.lifecycle) {
-            self.record_cwd(db, id, true);
+            self.record_cwd(db, id, true, now);
         }
-        self.publish(db, published, id)
+        self.publish(db, published, id, now)
     }
 
     /// Folds in the metadata waiting in `inbox` for run `run` of
     /// `terminal`, and publishes the row unless [`META_INTERVAL`] hasn't
-    /// passed since it last was.
+    /// passed since it last was, by `now`.
     pub fn meta(
         &mut self,
         db: &Connection,
@@ -277,6 +278,7 @@ impl Terminals {
         inbox: &MetaInbox,
         terminal: &str,
         run: &str,
+        now: Instant,
     ) -> Folded {
         let none = Folded {
             notice: None,
@@ -303,7 +305,7 @@ impl Terminals {
         if let Some(cwd) = meta.cwd {
             entry.pending_cwd = (entry.row.cwd.as_ref() != Some(&cwd)).then_some(cwd);
         }
-        self.record_cwd(db, id, false);
+        self.record_cwd(db, id, false, now);
         let entry = self.entries.get_mut(&id).expect("current");
         let row = &mut entry.row;
         let set = |field: &mut Option<String>, value: Option<String>| {
@@ -325,7 +327,7 @@ impl Terminals {
             });
         }
         let Some(last) = published.get(&id) else {
-            let op = self.publish(db, published, id);
+            let op = self.publish(db, published, id, now);
             return Folded { notice, op };
         };
         let activity_only = TerminalRow {
@@ -336,12 +338,9 @@ impl Terminals {
         // and were undone.
         entry.dirty =
             !activity_only || row.last_activity_ms >= last.last_activity_ms + ACTIVITY_STEP_MS;
-        let due = entry.dirty
-            && entry
-                .published
-                .is_none_or(|at| at.elapsed() >= META_INTERVAL);
+        let due = entry.dirty && entry.published.is_none_or(|at| now >= at + META_INTERVAL);
         let op = if due {
-            self.publish(db, published, id)
+            self.publish(db, published, id, now)
         } else {
             None
         };
@@ -363,41 +362,37 @@ impl Terminals {
         publish.chain(record).min()
     }
 
-    /// The terminal changes whose wait is over, one op for each.
-    pub fn flush(&mut self, db: &Connection, published: &mut Published) -> Vec<Op> {
+    /// The terminal changes whose wait is over by `now`, one op for each.
+    pub fn flush(&mut self, db: &Connection, published: &mut Published, now: Instant) -> Vec<Op> {
         let ids: Vec<TerminalId> = self.entries.keys().copied().collect();
         for id in ids {
-            self.record_cwd(db, id, false);
+            self.record_cwd(db, id, false, now);
         }
         let due: Vec<TerminalId> = self
             .entries
             .iter()
-            .filter(|(_, e)| e.dirty && e.published.is_none_or(|at| at.elapsed() >= META_INTERVAL))
+            .filter(|(_, e)| e.dirty && e.published.is_none_or(|at| now >= at + META_INTERVAL))
             .map(|(id, _)| *id)
             .collect();
         due.into_iter()
-            .filter_map(|id| self.publish(db, published, id))
+            .filter_map(|id| self.publish(db, published, id, now))
             .collect()
     }
 
     /// Records the directory terminal `id`'s run reported last and hasn't
-    /// recorded, if [`META_INTERVAL`] passed since it last recorded one or
-    /// `now`, and puts it in the row, to be published.
-    fn record_cwd(&mut self, db: &Connection, id: TerminalId, now: bool) {
+    /// recorded, if [`META_INTERVAL`] passed by `now` since it last recorded
+    /// one or `force`, and puts it in the row, to be published.
+    fn record_cwd(&mut self, db: &Connection, id: TerminalId, force: bool, now: Instant) {
         let Some(entry) = self.entries.get_mut(&id) else {
             return;
         };
         let Some(cwd) = entry.pending_cwd.as_deref() else {
             return;
         };
-        if !now
-            && entry
-                .cwd_written
-                .is_some_and(|at| at.elapsed() < META_INTERVAL)
-        {
+        if !force && entry.cwd_written.is_some_and(|at| now < at + META_INTERVAL) {
             return;
         }
-        entry.cwd_written = Some(Instant::now());
+        entry.cwd_written = Some(now);
         let (terminal, run) = (id.to_string(), entry.row.run.to_string());
         if let Err(e) = crate::terminal::record_cwd(db, &terminal, &run, cwd) {
             // Kept, to be tried again.
@@ -407,19 +402,20 @@ impl Terminals {
         entry.dirty = true;
     }
 
-    /// Publishes terminal `id`'s row as folded, if it changed.
+    /// Publishes terminal `id`'s row as folded, if it changed, at `now`.
     fn publish(
         &mut self,
         db: &Connection,
         published: &mut Published,
         id: TerminalId,
+        now: Instant,
     ) -> Option<Op> {
         let entry = self.entries.get_mut(&id)?;
         entry.dirty = false;
         if published.get(&id) == Some(&entry.row) {
             return None;
         }
-        entry.published = Some(Instant::now());
+        entry.published = Some(now);
         let row = entry.row.clone();
         let activity = published.get(&id).map(|r| (r.run, r.last_activity_ms));
         if activity != Some((row.run, row.last_activity_ms)) {
@@ -606,5 +602,99 @@ mod tests {
         assert!(inbox.take("t", "2").unwrap().activity);
         // Taken, the run's next metadata needs a message again.
         assert!(inbox.push("t", "1", Meta::Bell { seq: 4 }));
+    }
+
+    /// A terminal's metadata reaches subscribers at once, then at most once
+    /// per [`META_INTERVAL`], its last change by the flush that ends the
+    /// wait, and nothing twice.
+    #[test]
+    fn metadata_is_published_at_most_once_per_interval() {
+        struct Clocked {
+            db: Connection,
+            terminals: Terminals,
+            published: Published,
+            inbox: MetaInbox,
+            id: TerminalId,
+            start: Instant,
+        }
+        impl Clocked {
+            fn at(&self, ms: u64) -> Instant {
+                self.start + Duration::from_millis(ms)
+            }
+            fn meta(&mut self, meta: Meta, ms: u64) -> Option<(Option<String>, u64)> {
+                let (terminal, now) = (self.id.to_string(), self.at(ms));
+                self.inbox.push(&terminal, "1", meta);
+                let (db, published, inbox) = (&self.db, &mut self.published, &self.inbox);
+                (self.terminals)
+                    .meta(db, published, inbox, &terminal, "1", now)
+                    .op
+                    .map(shown)
+            }
+            fn flush(&mut self, ms: u64) -> Vec<(Option<String>, u64)> {
+                let now = self.at(ms);
+                (self.terminals)
+                    .flush(&self.db, &mut self.published, now)
+                    .into_iter()
+                    .map(shown)
+                    .collect()
+            }
+        }
+        fn shown(op: Op) -> (Option<String>, u64) {
+            match op {
+                Op::Upsert(row) => match *row {
+                    Row::Terminal(t) => (t.title, t.bell_seq),
+                    other => panic!("{other:?}"),
+                },
+                other => panic!("{other:?}"),
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let id: TerminalId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let row = TerminalRow {
+            id,
+            worktree: WorktreeRef {
+                project: ProjectId("p".into()),
+                path: "/w".into(),
+            },
+            kind: TerminalKind::Shell,
+            run: RunSeq(1),
+            lifecycle: TerminalLifecycle::Running {},
+            title: None,
+            cwd: None,
+            foreground: None,
+            created_ms: 1,
+            last_activity_ms: 1,
+            bell_seq: 0,
+            last_command: None,
+            command: None,
+        };
+        let mut t = Clocked {
+            db: crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap(),
+            terminals: Terminals::default(),
+            published: Published::from([(id, row.clone())]),
+            inbox: MetaInbox::default(),
+            id,
+            start: Instant::now(),
+        };
+        t.terminals.entries.insert(id, TerminalEntry::new(row));
+        let title = |s: &str, bells| Some((Some(s.to_owned()), bells));
+
+        assert_eq!(t.meta(Meta::Title("a".into()), 0), title("a", 0), "at once");
+        assert_eq!(t.meta(Meta::Title("b".into()), 100), None);
+        assert_eq!(t.meta(Meta::Title("c".into()), 249), None, "just before");
+        assert_eq!(t.terminals.next_flush(), Some(t.at(250)));
+        assert_eq!(t.flush(249), []);
+        assert_eq!(t.flush(250), [title("c", 0).unwrap()], "the last change");
+        assert_eq!(t.terminals.next_flush(), None);
+        assert_eq!(t.flush(1000), [], "nothing twice");
+
+        // Once the interval is over, a change goes as it comes.
+        assert_eq!(t.meta(Meta::Bell { seq: 1 }, 400), None);
+        assert_eq!(t.meta(Meta::Bell { seq: 2 }, 500), title("c", 2));
+        assert_eq!(t.flush(1000), []);
+        // The same title again changes nothing.
+        assert_eq!(t.meta(Meta::Title("c".into()), 2000), None);
+        assert_eq!(t.terminals.next_flush(), None);
     }
 }

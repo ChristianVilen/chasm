@@ -5,29 +5,27 @@ use crate::support;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::io::{BufReader, Write};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_client::{Event as ClientEvent, TopicHandle, View as TopicView};
+use chasm_client::{TopicHandle, View as TopicView};
 use chasm_daemon::ctl::{Request as Ctl, Response, RunState, RunStatus};
 use chasm_daemon::terminal::{QUICK_EXIT, ReopenCwd, reopen_cwd};
 use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::{
-    ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, Key, Op, ProjectId, Rejection,
-    Row, ServerMsg, TerminalKind, TerminalLifecycle, TerminalRow, Topic, WorktreeRef, wire,
+    ActResult, Action, ClientKind, ClientMsg, CommandEnd, Created, Key, ProjectId, Rejection, Row,
+    TerminalKind, TerminalLifecycle, TerminalRow, Topic, WorktreeRef, wire,
 };
 use chasm_run::session_dir::{self, ABANDONED, CHILD, ChildInfo, EXIT, ExitInfo, INTENT, Intent};
-use chasm_shim_protocol::{
-    Event, Features, InputEvent, PROTOCOL, Request, Role, Screen, ShimKind, read_msg, write_msg,
-};
+use chasm_shim_protocol::{InputEvent, Request, ShimKind};
 use support::app::App;
 use support::live::Live;
+use support::viewer::Viewer;
 use support::{TIMEOUT, alive, wait_until};
 
 struct Fixture {
@@ -206,121 +204,6 @@ fn terminal(result: &ActResult) -> TerminalId {
             ..
         } => *terminal,
         other => panic!("{other:?}"),
-    }
-}
-
-/// A viewer connection to a terminal's shim, as the UI makes, applying
-/// frames as they arrive.
-struct Viewer {
-    stream: UnixStream,
-    view: Arc<(Mutex<View>, Condvar)>,
-}
-
-#[derive(Default)]
-struct View {
-    screen: Option<Screen>,
-    /// Why the connection ended.
-    ended: Option<String>,
-}
-
-impl Viewer {
-    fn connect(socket: &Path, channel: &str, session: &str, run: &str) -> Self {
-        let mut stream = UnixStream::connect(socket).unwrap();
-        let hello = Request::Hello {
-            protocol: PROTOCOL,
-            channel: channel.into(),
-            epoch: 0,
-            role: Role::Viewer,
-            frames: true,
-            features: Features::EMPTY,
-            session_id: Some(session.into()),
-            run_id: Some(run.into()),
-        };
-        write_msg(&mut stream, &hello).unwrap();
-        let view = Arc::new((Mutex::new(View::default()), Condvar::new()));
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        std::thread::spawn({
-            let view = view.clone();
-            move || {
-                let why = loop {
-                    match read_msg::<Event>(&mut reader) {
-                        Ok(Some(Event::Frame(frame))) => {
-                            let mut v = view.0.lock().unwrap();
-                            match &mut v.screen {
-                                Some(screen) => {
-                                    if screen.apply(&frame).is_err() {
-                                        break "a frame didn't follow the last one".into();
-                                    }
-                                }
-                                None => v.screen = Screen::from_full(&frame),
-                            }
-                            view.1.notify_all();
-                        }
-                        Ok(Some(Event::HelloAck { kind, .. })) if kind != ShimKind::Pty => {
-                            break format!("not a PTY shim: {kind:?}");
-                        }
-                        Ok(Some(Event::Refused { reason, detail, .. })) => {
-                            break format!("refused: {reason:?} {detail}");
-                        }
-                        Ok(Some(_)) => {}
-                        Ok(None) => break "closed".to_owned(),
-                        Err(e) => break e.to_string(),
-                    }
-                };
-                view.0.lock().unwrap().ended = Some(why);
-                view.1.notify_all();
-            }
-        });
-        Self { stream, view }
-    }
-
-    /// Types `line` and Return. Return is its own key: a shell reading a
-    /// bracketed paste, as bash 5 does, takes a Return inside it as text.
-    fn type_line(&mut self, line: &str) {
-        let paste = Request::Input(InputEvent::Paste(line.to_owned()));
-        write_msg(&mut self.stream, &paste).unwrap();
-        let enter = Request::Input(InputEvent::Key {
-            key: chasm_shim_protocol::Key::Enter,
-            mods: chasm_shim_protocol::Mods::default(),
-            text: Some("\r".into()),
-            kind: Default::default(),
-            shifted_key: None,
-            base_layout_key: None,
-        });
-        write_msg(&mut self.stream, &enter).unwrap();
-    }
-
-    /// Waits for a screen row starting with `prefix` and returns the rest.
-    fn wait_row(&self, prefix: &str) -> String {
-        let deadline = Instant::now() + TIMEOUT;
-        let mut v = self.view.0.lock().unwrap();
-        loop {
-            let row = v.screen.as_ref().and_then(|screen| {
-                screen
-                    .text()
-                    .into_iter()
-                    .find_map(|row| row.strip_prefix(prefix).map(|r| r.trim_end().to_owned()))
-            });
-            if let Some(row) = row {
-                return row;
-            }
-            if let Some(why) = &v.ended {
-                panic!("viewer ended before {prefix:?}: {why}");
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "timed out waiting for {prefix:?}: {:#?}",
-                v.screen.as_ref().map(Screen::text)
-            );
-            v = self.view.1.wait_timeout(v, left).unwrap().0;
-        }
-    }
-}
-
-impl Drop for Viewer {
-    fn drop(&mut self) {
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -984,8 +867,10 @@ fn a_programs_notification_reaches_the_app_once() {
     assert_eq!(after.notices, [notice("", "again")]);
 }
 
+/// A burst of metadata ends with the row showing the last of it, as a
+/// fresh snapshot does. How often rows go out is the publish unit test's.
 #[test]
-fn a_metadata_flood_publishes_few_rows() {
+fn a_metadata_burst_converges_on_its_last_state() {
     let fx = Fixture::new();
     let mut app = fx.app();
     let handle = app.subscribe(Topic::Index {});
@@ -997,41 +882,17 @@ fn a_metadata_flood_publishes_few_rows() {
         t.lifecycle == TerminalLifecycle::Running {}
     });
     let mut viewer = fx.viewer(shell, "1");
-    const N: u32 = 200_000;
-    let start = Instant::now();
+    const N: u32 = 2_000;
     viewer.type_line(&format!(
         r"i=1; while [ $i -le {N} ]; do printf '\033]2;t%d\007\007' $i; i=$((i+1)); done"
     ));
-    let mut upserts = 0;
     let want = format!("t{N}");
-    loop {
-        if terminal_row(&app, handle, shell)
-            .is_some_and(|t| t.title.as_deref() == Some(&want) && t.bell_seq == u64::from(N))
-        {
-            break;
-        }
-        assert!(start.elapsed() < TIMEOUT, "timed out waiting for the flood");
-        let Ok(event) = app.events.recv_timeout(Duration::from_millis(100)) else {
-            continue;
-        };
-        if let ClientEvent::Topic {
-            msg: ServerMsg::Delta { ops, .. },
-            ..
-        } = &event
-        {
-            upserts += ops
-                .iter()
-                .filter(|op| matches!(op, Op::Upsert(row) if matches!(**row, Row::Terminal(_))))
-                .count();
-        }
-        let _ = app.store.apply(event);
-    }
-    // At most one per quarter second, and the first at once.
-    let bound = start.elapsed().as_millis() / 250 + 2;
-    assert!(
-        (upserts as u128) <= bound,
-        "{upserts} upserts in {:?}",
-        start.elapsed()
+    wait_row(
+        &mut app,
+        handle,
+        shell,
+        "the burst's last title and bell",
+        |t| t.title.as_deref() == Some(&want) && t.bell_seq == u64::from(N),
     );
     matches_fresh(&fx, &mut app, handle);
 }
@@ -2295,7 +2156,7 @@ fn a_command_terminal_runs_once_and_keeps_its_pane() {
     let mut viewer = fx.viewer(sleeper, "1");
     viewer.wait_row("started");
     let ctrl_c = Request::Input(InputEvent::Paste("\x03".into()));
-    write_msg(&mut viewer.stream, &ctrl_c).unwrap();
+    viewer.send(&ctrl_c);
     let row = wait_row(&mut app, ix, sleeper, "the interrupted command", |t| {
         matches!(t.lifecycle, TerminalLifecycle::Exited { .. })
     });

@@ -37,13 +37,11 @@ use crate::support;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
-use std::io::{BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chasm_claude_rpc::scenario;
@@ -52,10 +50,8 @@ use chasm_daemon::fold::fold;
 use chasm_daemon::outbox::{self, IntentId};
 use chasm_run::sample;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent, OUT};
-use chasm_shim_protocol::{
-    Event, Features, InputEvent, Key, Mods, PROTOCOL, Request, Role, Screen, ShimKind, read_msg,
-    write_msg,
-};
+use chasm_shim_protocol::{InputEvent, Key, Mods, Request, Screen, ShimKind};
+use support::viewer::Viewer;
 use support::*;
 
 const SEED_ENV: &str = "CHASM_SURVIVAL_SEED";
@@ -410,115 +406,6 @@ impl Drop for Pty {
             // SAFETY: no preconditions.
             unsafe { libc::kill(-self.child.pgid, libc::SIGKILL) };
         }
-    }
-}
-
-#[derive(Default)]
-struct View {
-    screen: Option<Screen>,
-    /// Why the connection ended.
-    closed: Option<String>,
-}
-
-/// A direct viewer connection, as the UI makes. A thread applies frames as
-/// they arrive, so the shim never finds it slow.
-struct Viewer {
-    stream: UnixStream,
-    view: Arc<(Mutex<View>, Condvar)>,
-}
-
-impl Viewer {
-    fn connect(socket: &Path, channel: &str, session: &str, run: &str) -> Self {
-        let mut stream = UnixStream::connect(socket).unwrap();
-        let hello = Request::Hello {
-            protocol: PROTOCOL,
-            channel: channel.into(),
-            epoch: 0,
-            role: Role::Viewer,
-            frames: true,
-            session_id: Some(session.into()),
-            run_id: Some(run.into()),
-            features: Features::EMPTY,
-        };
-        write_msg(&mut stream, &hello).unwrap();
-        let view = Arc::new((Mutex::new(View::default()), Condvar::new()));
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        std::thread::spawn({
-            let view = view.clone();
-            move || {
-                let why = loop {
-                    let frame = match read_msg::<Event>(&mut reader) {
-                        Ok(Some(Event::Frame(frame))) => frame,
-                        Ok(Some(Event::Refused { reason, detail, .. })) => {
-                            break format!("refused: {reason:?} {detail}");
-                        }
-                        Ok(Some(Event::HelloAck { kind, .. })) if kind != ShimKind::Pty => {
-                            break format!("not a PTY shim: {kind:?}");
-                        }
-                        Ok(Some(_)) => continue,
-                        Ok(None) => break "closed".into(),
-                        Err(e) => break e.to_string(),
-                    };
-                    let mut v = view.0.lock().unwrap();
-                    let applied = match &mut v.screen {
-                        Some(screen) => screen.apply(&frame).is_ok(),
-                        None => {
-                            v.screen = Screen::from_full(&frame);
-                            v.screen.is_some()
-                        }
-                    };
-                    if !applied {
-                        v.closed = Some("a frame didn't follow the last one".into());
-                        view.1.notify_all();
-                        return;
-                    }
-                    view.1.notify_all();
-                };
-                view.0.lock().unwrap().closed = Some(why);
-                view.1.notify_all();
-            }
-        });
-        Self { stream, view }
-    }
-
-    fn send(&mut self, request: &Request) {
-        write_msg(&mut self.stream, request).unwrap();
-    }
-
-    /// Waits until the screen satisfies `cond`, and returns it.
-    fn wait(&self, what: &str, cond: impl Fn(&Screen) -> bool) -> Screen {
-        let deadline = Instant::now() + TIMEOUT;
-        let mut v = self.view.0.lock().unwrap();
-        loop {
-            if let Some(screen) = v.screen.as_ref().filter(|s| cond(s)) {
-                return screen.clone();
-            }
-            if let Some(why) = &v.closed {
-                panic!("viewer ended before {what}: {why}");
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "timed out waiting for {what}: {:#?}",
-                v.screen.as_ref().map(Screen::text)
-            );
-            v = self.view.1.wait_timeout(v, left).unwrap().0;
-        }
-    }
-
-    /// The screen so far. Panics if the connection ended.
-    fn screen(&self) -> Option<Screen> {
-        let v = self.view.0.lock().unwrap();
-        if let Some(why) = &v.closed {
-            panic!("viewer ended: {why}");
-        }
-        v.screen.clone()
-    }
-}
-
-impl Drop for Viewer {
-    fn drop(&mut self) {
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
 

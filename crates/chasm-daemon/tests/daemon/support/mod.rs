@@ -30,6 +30,7 @@ use rusqlite::Connection;
 
 pub mod app;
 pub mod live;
+pub mod viewer;
 
 /// A generous bound on waits for what a loaded machine can make slow.
 pub const TIMEOUT: Duration = Duration::from_secs(60);

@@ -975,6 +975,7 @@ impl Actor {
                     &self.setup.meta,
                     &terminal,
                     &run,
+                    Instant::now(),
                 );
                 if let Some(notice) = folded.notice {
                     self.broadcast(notice);
@@ -1032,7 +1033,7 @@ impl Actor {
     fn flush_terminals(&mut self) {
         let ops = self
             .terminals
-            .flush(&self.setup.db, &mut self.index.terminals);
+            .flush(&self.setup.db, &mut self.index.terminals, Instant::now());
         for op in ops {
             self.push(vec![op]);
         }
