@@ -1359,9 +1359,12 @@ impl Shell {
             cx.notify();
             return;
         }
-        // A side chat shows beside its parent, as chasmd places it.
+        // A side chat shows beside its parent, as chasmd places it. One
+        // already in a pane, of a project this profile doesn't show, isn't
+        // asked for again: chasmd would only answer with that pane.
         if let Selection::Agent(session) = selection
             && self.side_chat_row(session).is_some()
+            && !self.placed(session, cx)
         {
             self.reopen_side_chat(session, cx);
             return;

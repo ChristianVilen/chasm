@@ -176,9 +176,9 @@ pub fn resume(
         });
         let of_project = match s {
             Selection::Agent(id) => match model.agent(id) {
-                Some(a) if !a.settled() && a.side_chat_of.is_none() => {
-                    a.project.as_ref() == Some(project)
-                }
+                // Belongs to no project's list: alive while a pane shows it.
+                Some(a) if a.side_chat_of.is_some() => return placed && !a.settled(),
+                Some(a) if !a.settled() => a.project.as_ref() == Some(project),
                 _ => return false,
             },
             Selection::Terminal(id) => match model.shell(id) {
@@ -363,6 +363,15 @@ mod tests {
             })
         }
 
+        /// Side chat `n` of agent 1, working in `/b`.
+        fn side_chat(n: u16) -> Row {
+            let Row::Session(mut s) = session(n, "/b", 99, None) else {
+                unreachable!()
+            };
+            s.side_chat_of = Some(sid(1));
+            Row::Session(s)
+        }
+
         fn terminal(n: u16, path: &str, created_ms: i64) -> Row {
             Row::Terminal(TerminalRow {
                 id: tid(n),
@@ -502,6 +511,31 @@ mod tests {
                 Some(Resume::Worktree(wt("/a")))
             );
             assert_eq!(resume(&ProjectId("q".into()), None, &model, None), None);
+        }
+
+        #[test]
+        fn a_side_chat_is_alive_only_while_a_pane_shows_it() {
+            let model = model(vec![
+                session(1, "/b", 50, None),
+                session(2, "/a", 90, None),
+                side_chat(5),
+            ]);
+            let chat = Selection::Agent(sid(5));
+            let visit = visit(Some("/b"), Some(chat));
+            // Still placed beside its parent.
+            let mut placed = view();
+            let layout = placed.layouts.get_mut(&wt("/b")).unwrap();
+            layout.windows[0].root = Node::leaf(ulid(301), Binding::Agent { session: sid(5) });
+            layout.windows[0].selected = ulid(301);
+            assert_eq!(
+                resume(&p(), Some(&visit), &model, Some(&placed)),
+                Some(Resume::Show(chat))
+            );
+            // Closed while away: back to the project's most recent agent.
+            assert_eq!(
+                resume(&p(), Some(&visit), &model, Some(&view())),
+                Some(Resume::Show(Selection::Agent(sid(2))))
+            );
         }
     }
 

@@ -59,7 +59,7 @@ impl Shell {
     }
 
     /// Whether a pane of any worktree shows `session`.
-    fn placed(&self, session: SessionId, cx: &App) -> bool {
+    pub(super) fn placed(&self, session: SessionId, cx: &App) -> bool {
         match self.hub.read(cx).view(&self.workspace) {
             Some((View::Workspace(view), _)) => {
                 workspace::find(view, Selection::Agent(session)).is_some()
@@ -146,7 +146,18 @@ impl Shell {
         let this = cx.weak_entity();
         self.hub.update(cx, |hub, _| {
             hub.on_acked(id, this, move |this: &mut Self, _, result, cx| {
-                if matches!(result, ActResult::Rejected { .. }) {
+                if let ActResult::Rejected { reason } = &result {
+                    // The generic wording says nothing of why.
+                    if matches!(reason, chasm_protocol::Rejection::NotPlaceable {}) {
+                        Actions::global(cx).update(cx, |a, cx| {
+                            a.set_notice(
+                                parent,
+                                "A side chat needs the session to be in a worktree of a project or Home"
+                                    .to_owned(),
+                                cx,
+                            )
+                        });
+                    }
                     let restored = chat
                         .update(cx, |c, cx| c.restore_side_chat_draft(&draft, cx))
                         .is_ok();

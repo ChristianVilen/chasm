@@ -394,8 +394,10 @@ impl ChatView {
         // A prompt Chasm sent to the main conversation can be rewound to.
         // Its actions show in the chat that takes input, beside the
         // bubble, so they take no room.
-        let rewindable =
-            has_action && item.status == ItemStatus::Complete && item.scope == (ScopeId::Main {});
+        let rewindable = has_action
+            && !self.is_side_chat()
+            && item.status == ItemStatus::Complete
+            && item.scope == (ScopeId::Main {});
         let actions = (self.mode == super::Mode::Active && !text.is_empty()).then(|| {
             let rewind = rewindable.then(|| item.id.clone());
             self.prompt_actions(item, rewind, text, &group_name("prompt", key), cx)
@@ -888,12 +890,17 @@ impl ChatView {
             self.select_at(ix, 0),
             None,
         );
-        let note = if no_reply {
-            Some("It had no finished reply, so this chat started without its conversation")
-        } else if mid_turn {
-            Some("Its turn was running: this chat got a summary of it so far")
-        } else {
-            None
+        // With no finished reply there is no conversation to continue,
+        // but the agent still got a digest of what the parent had done.
+        let note = match (no_reply, mid_turn) {
+            (true, true) => Some(
+                "It had no finished reply and its turn was running: this chat got a summary of it so far instead of its conversation",
+            ),
+            (true, false) => Some(
+                "It had no finished reply: this chat got a summary of its activity instead of its conversation",
+            ),
+            (false, true) => Some("Its turn was running: this chat got a summary of it so far"),
+            (false, false) => None,
         };
         div()
             .flex()

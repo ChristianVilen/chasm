@@ -1443,9 +1443,7 @@ impl Shell {
         // An agent's only pane closes with its tab; a side chat's closes
         // on its own, as its parent's pane may be gone.
         let side_chat = match at.tab.window.root.binding(at.pane) {
-            Some(Binding::Agent { session }) => (self.model.agent(*session))
-                .or_else(|| self.all.agent(*session))
-                .is_some_and(|a| a.side_chat_of.is_some()),
+            Some(Binding::Agent { session }) => self.side_chat_row(*session).is_some(),
             _ => false,
         };
         let closes = terminal.is_some() || leaves > 1 || side_chat;
