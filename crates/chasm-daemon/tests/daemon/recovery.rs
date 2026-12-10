@@ -309,6 +309,38 @@ fn crashed_shim_ends_its_child_and_records_the_interruption() {
     assert_eq!(life(&shim.dir).len(), 1, "recorded once");
 }
 
+// A crashed run's child that ignores SIGTERM is killed after the grace,
+// even if chasmd restarts before it has passed.
+#[test]
+fn crashed_shims_child_that_ignores_sigterm_is_killed() {
+    let env = Env::new();
+    let marks = tempfile::tempdir().unwrap();
+    let ready = marks.path().join("ready");
+    let script = format!(
+        "trap '' TERM HUP; : > '{}'; exec sleep 600",
+        ready.display()
+    );
+    let mut shim = env.pty("s1", &env.run("r1"), &["/bin/sh", "-c", &script]);
+    let child = shim.child();
+    wait_until("the trap", || ready.exists());
+    shim.process.kill().unwrap();
+    shim.wait_exit();
+
+    let daemon = env.daemon();
+    let status = run_state(&daemon.status(), &env.run("r1"));
+    assert_eq!(
+        status.state,
+        RunState::Interrupted {
+            reason: InterruptReason::ShimCrash
+        }
+    );
+    assert!(status.signaled.contains(&child.pid), "{status:?}");
+    assert!(alive(child.pid), "SIGTERM is ignored");
+    drop(daemon);
+    let _daemon = env.daemon();
+    wait_until("the child to be killed", || !alive(child.pid));
+}
+
 /// A run directory whose shim died, with `child.json` describing `child`.
 fn fabricated(env: &Env, run: &str, child: ChildInfo) -> PathBuf {
     let dir = env.run_dir("s1", run);

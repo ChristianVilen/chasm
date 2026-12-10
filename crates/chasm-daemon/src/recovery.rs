@@ -813,6 +813,18 @@ fn recover_dead(shared: &Shared, session: &str, run: &str, dir: &Path, lock: &Se
         };
         reconcile_dead(shared, session, run, &state, liveness)?;
         if ended.is_none() {
+            // What ignores the SIGTERM is killed after the grace, even if
+            // chasmd restarts first.
+            if !signaled.is_empty() {
+                crate::stop::request_cleanup(
+                    &shared.db(),
+                    session,
+                    run,
+                    chasm_core::clock::system_ms(),
+                )
+                .map_err(|e| format!("cannot record the run's cleanup: {e}"))?;
+                shared.wake_stop(crate::stop::Wake::Run(key.clone()));
+            }
             match end {
                 End::SpawnFailed => {
                     seal::record_failed(&shared.db(), session, run, NEVER_STARTED, now_ms())

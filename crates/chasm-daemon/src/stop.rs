@@ -23,6 +23,11 @@
 //!
 //! A completed stop stays recorded: the end of a run the user asked to
 //! stop draws no "run lost" attention ([`crate::command::Control`]).
+//!
+//! What a crashed run left is stopped the same way ([`request_cleanup`]):
+//! recovery records the run's end and sends its processes SIGTERM, and the
+//! worker kills what is still left once [`GRACE`] has passed. A resume from
+//! the run waits until nothing is ([`cleaning`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -116,7 +121,8 @@ fn request_as(
     let sql = |e: rusqlite::Error| e.to_string();
     let completed: Option<Option<i64>> = tx
         .query_row(
-            "SELECT completed_ms FROM stop_intents WHERE session_id = ?1 AND run_id = ?2",
+            "SELECT completed_ms FROM stop_intents WHERE session_id = ?1 AND run_id = ?2 \
+             AND cleanup = 0",
             [session, run],
             |r| r.get(0),
         )
@@ -163,6 +169,36 @@ fn request_as(
     )
     .map_err(sql)?;
     Ok(Requested::Accepted)
+}
+
+/// Records that what is left of crashed run `run` of `session`, sent
+/// SIGTERM at `term_ms` by the system clock, is to be killed once
+/// [`GRACE`] has passed. Recorded before the run's end, so whoever sees the
+/// end sees this too; a stop recorded before already does it. Wake the
+/// worker once it commits.
+pub fn request_cleanup(
+    db: &Connection,
+    session: &str,
+    run: &str,
+    term_ms: i64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO stop_intents (session_id, run_id, requested_ms, term_ms, cleanup) \
+         VALUES (?1, ?2, ?3, ?4, 1)",
+        params![session, run, now_ms(), term_ms],
+    )
+    .map(drop)
+}
+
+/// Whether what is left of crashed run `run` of `session` is still being
+/// killed ([`request_cleanup`]).
+pub fn cleaning(db: &Connection, session: &str, run: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM stop_intents WHERE session_id = ?1 AND run_id = ?2 \
+         AND cleanup = 1 AND completed_ms IS NULL)",
+        [session, run],
+        |r| r.get(0),
+    )
 }
 
 /// Whether run `run` of `session` is being stopped to be restarted:
@@ -217,7 +253,7 @@ pub fn requested(shared: &Shared, session: &str, run: &str) {
 /// recorded for run `run` of `session`.
 pub fn is_stopped(db: &Connection, session: &str, run: RunSeq) -> rusqlite::Result<bool> {
     db.query_row(
-        "SELECT 1 FROM stop_intents WHERE session_id = ?1 AND run_id = ?2",
+        "SELECT 1 FROM stop_intents WHERE session_id = ?1 AND run_id = ?2 AND cleanup = 0",
         [session, &run.to_string()],
         |_| Ok(()),
     )
@@ -227,21 +263,22 @@ pub fn is_stopped(db: &Connection, session: &str, run: RunSeq) -> rusqlite::Resu
 
 /// Every run of `session` the user asked to stop.
 pub fn stopped_runs(db: &Connection, session: &str) -> rusqlite::Result<Vec<RunSeq>> {
-    let mut stmt = db.prepare_cached("SELECT run_id FROM stop_intents WHERE session_id = ?1")?;
+    let mut stmt =
+        db.prepare_cached("SELECT run_id FROM stop_intents WHERE session_id = ?1 AND cleanup = 0")?;
     stmt.query_map([session], |r| r.get::<_, String>(0))?
         .filter_map(|run| run.map(|run| parse_run(&run)).transpose())
         .collect()
 }
 
 /// The latest stop of a run of `session` that hasn't completed, as the
-/// Index shows it. A restart or an idle stop shows only once it has
-/// failed: until then the session goes on, taking prompts for the run it
-/// resumes in.
+/// Index shows it. A restart, an idle stop or a crashed run's cleanup
+/// shows only once it has failed: until then the session goes on, taking
+/// prompts for the run it resumes in.
 pub fn pending(db: &Connection, session: &str) -> rusqlite::Result<Option<RunStop>> {
     db.query_row(
         "SELECT run_id, requested_ms, failed FROM stop_intents \
          WHERE session_id = ?1 AND completed_ms IS NULL \
-         AND ((restart = 0 AND idle = 0) OR failed IS NOT NULL) \
+         AND ((restart = 0 AND idle = 0 AND cleanup = 0) OR failed IS NOT NULL) \
          ORDER BY requested_ms DESC, CAST(run_id AS INTEGER) DESC LIMIT 1",
         [session],
         |r| {
@@ -272,11 +309,13 @@ struct Pending {
     key: RunKey,
     term_ms: Option<i64>,
     failed: Option<String>,
+    /// A crashed run's cleanup ([`request_cleanup`]).
+    cleanup: bool,
 }
 
 fn pending_all(db: &Connection) -> rusqlite::Result<Vec<Pending>> {
     let mut stmt = db.prepare_cached(
-        "SELECT session_id, run_id, term_ms, failed FROM stop_intents \
+        "SELECT session_id, run_id, term_ms, failed, cleanup FROM stop_intents \
          WHERE completed_ms IS NULL",
     )?;
     stmt.query_map([], |r| {
@@ -284,6 +323,7 @@ fn pending_all(db: &Connection) -> rusqlite::Result<Vec<Pending>> {
             key: (r.get(0)?, r.get(1)?),
             term_ms: r.get(2)?,
             failed: r.get(3)?,
+            cleanup: r.get(4)?,
         })
     })?
     .collect()
@@ -417,6 +457,15 @@ fn step(shared: &Arc<Shared>, schedule: &mut Schedule, row: &Pending) {
         .or_insert_with(Instant::now);
     let ended = seal::ended(&shared.db(), session, run);
     let detail = match ended {
+        // What a crashed run left was sent SIGTERM by recovery.
+        Ok(Some(_))
+            if row.cleanup
+                && let Some(left) = row.term_ms.map(|t| grace_left(now, t))
+                && !left.is_zero() =>
+        {
+            schedule.at(&row.key, left);
+            format!("processes of run {run} are left after SIGTERM")
+        }
         Ok(Some(_)) => match leftovers(shared, session, run) {
             Ok(true) => return complete(shared, schedule, row),
             Ok(false) => {
@@ -720,5 +769,35 @@ mod tests {
         .unwrap();
         assert_eq!(request(&db, "s", "2", 10).unwrap(), Requested::Ended);
         assert!(stopped_runs(&db, "s").unwrap().is_empty());
+    }
+
+    /// A crashed run's cleanup is no stop of the run: its end still draws
+    /// attention, and it shows only once it has failed. It holds a resume
+    /// until it completes.
+    #[test]
+    fn a_crashed_runs_cleanup_is_no_stop() {
+        let (_dir, db) = db();
+        request_cleanup(&db, "s", "2", 5).unwrap();
+        seal::record_end(
+            &db,
+            "s",
+            "2",
+            seal::End::Interrupted(crate::recovery::InterruptReason::ShimCrash),
+            None,
+            5,
+        )
+        .unwrap();
+        assert!(cleaning(&db, "s", "2").unwrap());
+        assert!(!is_stopped(&db, "s", RunSeq(2)).unwrap());
+        assert!(stopped_runs(&db, "s").unwrap().is_empty());
+        assert_eq!(restart_of(&db, "s", "2").unwrap(), None);
+        assert_eq!(pending(&db, "s").unwrap(), None);
+        assert_eq!(request(&db, "s", "2", 10).unwrap(), Requested::Ended);
+        db.execute("UPDATE stop_intents SET failed = 'stuck'", [])
+            .unwrap();
+        assert!(pending(&db, "s").unwrap().is_some(), "a failure shows");
+        db.execute("UPDATE stop_intents SET completed_ms = 30", [])
+            .unwrap();
+        assert!(!cleaning(&db, "s", "2").unwrap());
     }
 }
