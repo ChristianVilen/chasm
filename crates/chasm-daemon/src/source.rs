@@ -18,6 +18,9 @@ use crate::spool::{self, Follower, LogEnd};
 /// directory.
 pub struct RunSource {
     pub paths: ChannelPaths,
+    /// The configuration directory each run's output reported, by the
+    /// run's directory: what a run reported stays so, so it is read once.
+    pub(crate) reported: std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>>,
 }
 
 /// The run a directory name stands for: its decimal [`RunSeq`] from 1, in
@@ -28,6 +31,13 @@ pub fn parse_run(name: &str) -> Option<RunSeq> {
 }
 
 impl RunSource {
+    pub fn new(paths: ChannelPaths) -> Self {
+        Self {
+            paths,
+            reported: Default::default(),
+        }
+    }
+
     /// The session's runs, in order. Directories whose name isn't a run
     /// number are not runs of a chasm session and are left out.
     pub fn runs(&self, session: &str) -> io::Result<Vec<RunSeq>> {
@@ -125,7 +135,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let channel = chasm_core::channel::Channel::parse("test-source").unwrap();
         let paths = ChannelPaths::new(channel, home.path(), 501);
-        let source = RunSource { paths };
+        let source = RunSource::new(paths);
         assert!(source.runs("S").unwrap().is_empty());
         for run in ["2", "10", "1", "r1", "3.sealed"] {
             std::fs::create_dir_all(run_dir(&source.paths, "S", run)).unwrap();

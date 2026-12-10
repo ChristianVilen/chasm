@@ -952,7 +952,8 @@ impl Actor {
             GlobalMsg::Profiles => self.reprofile(),
             GlobalMsg::Harnesses => self.push_daemon(),
             GlobalMsg::Daemon => {
-                let problem = crate::plugin::problem();
+                let problem = (self.setup.shared.upgrade())
+                    .and_then(|shared| shared.engine().plugins().problem());
                 if problem != self.index.plugin_problem {
                     self.index.plugin_problem = problem;
                     self.push_daemon();

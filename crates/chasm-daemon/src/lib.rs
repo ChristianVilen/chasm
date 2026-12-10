@@ -94,7 +94,7 @@ pub mod worktree;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use chasm_core::channel::ChannelPaths;
 use chasm_protocol::DaemonPhase;
@@ -175,6 +175,11 @@ pub struct Shared {
     history: history::History,
     /// The config file's settings in force.
     pub(crate) settings: Arc<config::Settings>,
+    /// The lease the git this daemon runs on worktrees' files holds open
+    /// ([`git_lease`]), taken by [`Daemon::recover`].
+    /// The file steps rewinds and undos took ([`rewind::Steps`]).
+    pub(crate) steps: rewind::Steps,
+    lease: OnceLock<Option<Arc<std::fs::File>>>,
     /// The machine kept awake while agents work.
     pub(crate) awake: power::Assertion,
     /// When the idle sweep first saw runs waiting.
@@ -316,9 +321,7 @@ impl Daemon {
         let epoch = db::bump_epoch(&conn).map_err(|e| other("cannot raise the epoch", &e))?;
         let socket = SocketGuard::publish(&paths, &lock)
             .map_err(|e| other("cannot publish chasmd.sock", &e))?;
-        let source = Arc::new(RunSource {
-            paths: paths.clone(),
-        });
+        let source = Arc::new(RunSource::new(paths.clone()));
         // Read first: the engine and History resolve profiles from it.
         let settings = Arc::new(config::Settings::load(paths.channel.as_str()));
         // Every actor's queue exists before the engine and `Shared`, so a
@@ -354,6 +357,8 @@ impl Daemon {
             schedule_wake,
             history,
             settings,
+            steps: Default::default(),
+            lease: OnceLock::new(),
             awake: power::Assertion::default(),
             idle_seen: idle_stop::Seen::default(),
             scheduling: scheduler::Busy::default(),
@@ -394,7 +399,7 @@ impl Daemon {
     /// up only its own session ([`Self::status`] lists it).
     pub fn recover(&self) -> Vec<String> {
         // Before any git recovery runs on a worktree.
-        git_lease::take(&self.shared.paths.data_dir);
+        self.shared.take_lease();
         let mut errors = recovery::recover_all(&self.shared);
         errors.extend(worktree::reconcile(&self.shared));
         // After worktree removals settle: theirs is recorded in snapshots.
@@ -501,6 +506,19 @@ impl Drop for Daemon {
 }
 
 impl Shared {
+    /// Waits for the git a previous chasmd left, then takes the lease the
+    /// git this one runs holds open. Once; later calls do nothing.
+    pub(crate) fn take_lease(&self) {
+        self.lease
+            .get_or_init(|| git_lease::take(&self.paths.data_dir));
+    }
+
+    /// `tools`, whose git that writes worktrees' files holds the lease.
+    pub(crate) fn leased(&self, mut tools: chasm_catalog::Tools) -> chasm_catalog::Tools {
+        tools.lease = self.lease.get().cloned().flatten();
+        tools
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }

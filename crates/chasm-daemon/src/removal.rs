@@ -333,7 +333,13 @@ pub(crate) fn merge_evidence(
 ) -> Option<MergeEvidence> {
     let (branch, head) = (found.branch.as_deref()?, found.head.as_deref()?);
     let tools = crate::worktree::tools(shared).ok()?;
-    let refs = chasm_catalog::github::Refs::read(&tools, &found.path, EVIDENCE_TIMEOUT).ok();
+    let refs = chasm_catalog::github::Refs::read(
+        &tools,
+        shared.settings.hosts(),
+        &found.path,
+        EVIDENCE_TIMEOUT,
+    )
+    .ok();
     let deadline = std::time::Instant::now() + EVIDENCE_TIMEOUT;
     evidence(
         shared,

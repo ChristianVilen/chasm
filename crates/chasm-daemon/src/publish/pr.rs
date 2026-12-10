@@ -566,7 +566,9 @@ impl Worker {
             return;
         };
         project.probed = now;
-        let refs = match tools.and_then(|tools| Refs::read(&tools, &project.root, REFS_TIMEOUT)) {
+        let refs = match tools.and_then(|tools| {
+            Refs::read(&tools, self.settings.hosts(), &project.root, REFS_TIMEOUT)
+        }) {
             Ok(refs) => refs,
             Err(e) => {
                 // A project that can't be read keeps what it showed, and
@@ -707,7 +709,7 @@ impl Worker {
         let profile = crate::profile::of_project_in(&self.db, &config, project);
         let account = profile.as_ref().map(|p| p.id.clone()).unwrap_or_default();
         let tools = profile.and_then(|profile| match profile.is_configured() {
-            true => crate::worktree::tools_for(&profile),
+            true => crate::worktree::profile_tools(&profile),
             false => Ok(self.tools.clone()),
         })?;
         Ok((account, tools))

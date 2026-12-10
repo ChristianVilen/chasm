@@ -1084,6 +1084,7 @@ fn execute_with(
                 Ctx {
                     st: &st,
                     worktree_ops: &shared.worktree_ops,
+                    steps: &shared.steps,
                 },
                 action_id,
                 action,
@@ -1498,6 +1499,8 @@ struct Env<'a> {
     st: &'a State,
     /// What worktree operations, rebases, merges and unlocks hold.
     worktree_ops: &'a crate::worktree::Running,
+    /// The file steps rewinds and undos take.
+    steps: &'a crate::rewind::Steps,
     action_id: ActionId,
     live: &'a LiveState,
     now: i64,
@@ -1512,6 +1515,7 @@ struct Env<'a> {
 struct Ctx<'a> {
     st: &'a State,
     worktree_ops: &'a crate::worktree::Running,
+    steps: &'a crate::rewind::Steps,
 }
 
 fn decide(
@@ -1525,11 +1529,16 @@ fn decide(
 ) -> rusqlite::Result<ActResult> {
     let default_live = LiveState::default();
     let config = prepared.config.clone();
-    let Ctx { st, worktree_ops } = ctx;
+    let Ctx {
+        st,
+        worktree_ops,
+        steps,
+    } = ctx;
     let env = Env {
         tx,
         st,
         worktree_ops,
+        steps,
         action_id,
         live: live.unwrap_or(&default_live),
         now: now_ms(),
@@ -2404,6 +2413,7 @@ mod tests {
             Ctx {
                 st: &State::default(),
                 worktree_ops: &crate::worktree::Running::default(),
+                steps: &crate::rewind::Steps::default(),
             },
             resend,
             &Action::Resend {
@@ -2495,6 +2505,7 @@ mod tests {
                 Ctx {
                     st: &State::default(),
                     worktree_ops: &crate::worktree::Running::default(),
+                    steps: &crate::rewind::Steps::default(),
                 },
                 ActionId(ulid::Ulid::generate()),
                 &action,

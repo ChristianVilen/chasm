@@ -11,6 +11,7 @@ fn tools() -> Tools {
             ("HOME".into(), "/nonexistent".into()),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ],
+        lease: None,
     }
 }
 

@@ -41,7 +41,7 @@ pub(crate) trait HarnessDriver: Sync {
     fn argv(
         &self,
         env: &BTreeMap<String, String>,
-        data_dir: &Path,
+        plugins: &crate::plugin::Plugins,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String>;
 
@@ -185,7 +185,7 @@ pub(crate) trait HarnessDriver: Sync {
     fn command_probe(
         &self,
         _env: &BTreeMap<String, String>,
-        _data_dir: &Path,
+        _plugins: &crate::plugin::Plugins,
         _cwd: &Path,
     ) -> Option<crate::slash::Probe> {
         None
@@ -402,8 +402,8 @@ pub(crate) struct RunCtx<'a> {
     /// handshake: the session is a fork, or was rewound, and its agent
     /// hasn't named a session of its own since.
     pub fork_at: Option<ForkAt<'a>>,
-    /// The channel's data directory, which holds the guide bundles.
-    pub data_dir: &'a std::path::Path,
+    /// The channel's guide bundles.
+    pub plugins: &'a crate::plugin::Plugins,
     /// The approvals mode the run was launched with.
     pub ask_approvals: bool,
     /// Where the session's profile keeps the agent's files

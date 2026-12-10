@@ -1,14 +1,14 @@
 //! The git a chasmd runs on a worktree's files keeps running if chasmd is
 //! killed, and the next chasmd's recovery must not run git there under
 //! it. Each such git holds `git-lease.lock` of the channel open
-//! (`chasm_worktree` leases it to them), on which chasmd holds a shared lock:
+//! (as its `Tools` lease it to them), on which chasmd holds a shared lock:
 //! the lock outlives a killed chasmd until its last git exits, and a chasmd
 //! starting takes it exclusively first.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FILE: &str = "git-lease.lock";
@@ -17,19 +17,17 @@ const FILE: &str = "git-lease.lock";
 const WAIT: Duration = Duration::from_secs(30);
 
 /// Waits until no git a previous chasmd of the channel, at `data_dir`,
-/// started is left, at most [`WAIT`], then lends the lease to the git
-/// this one starts. For the life of the process; a second call does
-/// nothing.
-pub(crate) fn take(data_dir: &Path) {
-    static TAKEN: std::sync::Once = std::sync::Once::new();
-    TAKEN.call_once(|| match acquire(data_dir, WAIT) {
-        Ok(file) => {
-            chasm_worktree::lend_git_lease(file.as_raw_fd());
-            // Held, and lent, until the process ends.
-            std::mem::forget(file);
+/// started is left, at most [`WAIT`], then returns the lease for the git
+/// this one starts to hold open ([`chasm_catalog::Tools::lease`]). The
+/// lock is held for as long as the lease is.
+pub(crate) fn take(data_dir: &Path) -> Option<Arc<File>> {
+    match acquire(data_dir, WAIT) {
+        Ok(file) => Some(Arc::new(file)),
+        Err(e) => {
+            eprintln!("chasmd: git runs without a lease: {e}");
+            None
         }
-        Err(e) => eprintln!("chasmd: git runs without a lease: {e}"),
-    });
+    }
 }
 
 /// The lease file, locked shared once its exclusive lock was taken, or

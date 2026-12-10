@@ -190,6 +190,8 @@ struct Backlog {
 pub struct Engine {
     this: Weak<Engine>,
     paths: ChannelPaths,
+    /// The guide bundles of the channel's data directory.
+    plugins: crate::plugin::Plugins,
     source: Arc<RunSource>,
     cache_path: PathBuf,
     writer: cache::Writer,
@@ -253,6 +255,7 @@ impl Engine {
         let db = open_db(&paths).map_err(|e| e.to_string())?;
         Ok(Arc::new_cyclic(|this| Self {
             this: this.clone(),
+            plugins: crate::plugin::Plugins::new(paths.data_dir.clone()),
             paths,
             source,
             cache_path,
@@ -419,13 +422,23 @@ impl Engine {
     /// The commands `harness` lists in `cwd` for `session`, as
     /// [`crate::slash::Slash::get`] gives them.
     fn catalog(&self, session: &str, harness: Harness, cwd: &Path) -> Option<CommandCatalog> {
-        self.slash
-            .get(&self.this, &self.paths, session, harness, cwd)
+        self.slash.get(
+            &self.this,
+            &self.paths,
+            &self.plugins,
+            session,
+            harness,
+            cwd,
+        )
     }
 
     /// The side questions of the channel's sessions.
     pub(crate) fn asides(&self) -> &Arc<crate::aside::Asides> {
         &self.asides
+    }
+
+    pub(crate) fn plugins(&self) -> &crate::plugin::Plugins {
+        &self.plugins
     }
 
     pub(crate) fn paths(&self) -> &ChannelPaths {
@@ -1769,7 +1782,7 @@ impl Actor {
                         && let Some(host) =
                             (url.strip_prefix("https://")).and_then(|rest| rest.split('/').next())
                     {
-                        chasm_catalog::github::learn_host(host);
+                        self.engine.settings.hosts().learn(host);
                     }
                     None
                 }
@@ -2140,9 +2153,7 @@ mod tests {
         let paths = ChannelPaths::new(channel, home, 501);
         std::fs::create_dir_all(&paths.data_dir).unwrap();
         crate::db::open(&paths.data_dir.join(crate::db::DB_FILE)).unwrap();
-        let source = Arc::new(crate::source::RunSource {
-            paths: paths.clone(),
-        });
+        let source = Arc::new(crate::source::RunSource::new(paths.clone()));
         let out = Outlets {
             global: mpsc::channel().0,
             scheduler: mpsc::channel().0,

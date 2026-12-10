@@ -272,6 +272,7 @@ impl Side {
         let tools = Tools {
             git: "git".into(),
             env,
+            lease: None,
         };
         let repo = root.join("repo");
         let side = Self {
@@ -496,7 +497,7 @@ impl Side {
                 },
             )?,
             Create::Pr(number) => {
-                let repo = pr::repo(&self.tools, &project, None)?;
+                let repo = pr::repo(&self.tools, &Default::default(), &project, None)?;
                 let head = chasm_catalog::pulls::head(
                     &self.tools,
                     &self.root.join("bin/gh"),
@@ -506,7 +507,7 @@ impl Side {
                 )
                 .map_err(|e| format!("{e:?}"))?
                 .ok_or("no such pull request")?;
-                match pr::plan(&self.tools, &project, &head)? {
+                match pr::plan(&self.tools, &Default::default(), &project, &head)? {
                     PrPlan::Create(plan) => *plan,
                     PrPlan::Existing { path, .. } => {
                         return Err(format!("opened {}", path.display()));

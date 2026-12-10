@@ -3,11 +3,10 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::os::fd::RawFd;
+use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Output};
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use chasm_catalog::Tools;
@@ -20,26 +19,15 @@ pub fn command(tools: &Tools, dir: &Path) -> Command {
     cmd
 }
 
-/// The file descriptor of the lease [`leased`] git holds, once lent.
-static LEASE: OnceLock<RawFd> = OnceLock::new();
-
-/// Has every git [`leased`] starts from now on hold open `fd`, a file
-/// this process holds a lock on, until it exits. The lock is held until
-/// the last of them has, even after this process is killed. `fd` must
-/// stay open for the life of the process; a second call is ignored.
-pub fn lend(fd: RawFd) {
-    let _ = LEASE.set(fd);
-}
-
-/// git in `dir`, as [`command`] runs it, holding the lease [`lend`]
-/// lent while it runs: for git that writes a worktree's files or index,
+/// git in `dir`, as [`command`] runs it, holding `tools`' lease
+/// while it runs: for git that writes a worktree's files or index,
 /// which whoever takes the lock next waits for.
 pub fn leased(tools: &Tools, dir: &Path) -> Command {
     let mut cmd = command(tools, dir);
     // A daemon or a detached gc git started would hold the lease long
     // after the command.
     cmd.args(["-c", "core.fsmonitor=false", "-c", "gc.auto=0"]);
-    if let Some(&fd) = LEASE.get() {
+    if let Some(fd) = tools.lease.as_ref().map(|f| f.as_raw_fd()) {
         // SAFETY: fcntl is async-signal-safe, and only clears the
         // close-on-exec flag of the child's copy of `fd`.
         unsafe {
@@ -322,7 +310,6 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::io::Write;
-    use std::os::fd::AsRawFd;
     use std::process::Stdio;
 
     /// git started under the lease holds its lock after the process that
@@ -333,8 +320,9 @@ mod tests {
         let path = tmp.path().join("lease");
         let lent = File::create(&path).unwrap();
         lent.lock_shared().unwrap();
-        lend(lent.as_raw_fd());
-        let tools = Tools::inherit();
+        let fd = lent.as_raw_fd();
+        let mut tools = Tools::inherit();
+        tools.lease = Some(std::sync::Arc::new(lent));
         // Waits for its input.
         let mut git = leased(&tools, tmp.path())
             .args(["hash-object", "--stdin"])
@@ -343,14 +331,11 @@ mod tests {
             .spawn()
             .unwrap();
         // chasmd is gone; its git isn't. The lent number stays open, on
-        // /dev/null, as `lend` requires of it for the rest of the process.
+        // /dev/null.
         let null = File::open("/dev/null").unwrap();
-        // SAFETY: replaces the lent descriptor, which `lent` stops owning.
-        assert_ne!(
-            unsafe { libc::dup2(null.as_raw_fd(), lent.as_raw_fd()) },
-            -1
-        );
-        std::mem::forget(lent);
+        // SAFETY: replaces the lent descriptor, which the lease stops owning.
+        assert_ne!(unsafe { libc::dup2(null.as_raw_fd(), fd) }, -1);
+        std::mem::forget(tools.lease.take());
         let taker = File::open(&path).unwrap();
         assert!(matches!(
             taker.try_lock(),

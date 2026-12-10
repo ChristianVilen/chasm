@@ -50,12 +50,12 @@ impl HarnessDriver for Agy {
     fn argv(
         &self,
         env: &BTreeMap<String, String>,
-        data_dir: &Path,
+        plugins: &crate::plugin::Plugins,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
         let program = bin(env)?;
         let mut argv = vec![program];
-        let guide = crate::plugin::arg(&crate::plugin::AGY, data_dir);
+        let guide = plugins.arg(&crate::plugin::AGY);
         argv.extend(chasm_agy::launch::args(!launch.ask_approvals, guide));
         Ok(argv)
     }
@@ -80,7 +80,7 @@ impl HarnessDriver for Agy {
     fn command_probe(
         &self,
         _env: &BTreeMap<String, String>,
-        _data_dir: &Path,
+        _plugins: &crate::plugin::Plugins,
         _cwd: &Path,
     ) -> Option<crate::slash::Probe> {
         use crate::slash::{Listing, Probe, Read};
@@ -489,11 +489,12 @@ mod tests {
     #[test]
     fn the_handshake_initializes_then_opens_the_session_once_per_run() {
         let env = BTreeMap::new();
+        let plugins = crate::plugin::Plugins::new("/d".into());
         let ctx = |resume| RunCtx {
             session: "S",
             run: RunSeq(2),
             cwd: "/w",
-            data_dir: Path::new("/d"),
+            plugins: &plugins,
             ask_approvals: false,
             resume,
             fork_at: None,
@@ -765,10 +766,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(Agy.unavailable(&env), None);
+        let plugins = crate::plugin::Plugins::new(tmp.path().to_owned());
         let argv = |ask_approvals| {
             Agy.argv(
                 &env,
-                tmp.path(),
+                &plugins,
                 Launch {
                     resume: Some("x"),
                     fork_at: None,
@@ -795,10 +797,11 @@ mod tests {
         // An agy whose skill can't be written starts without it.
         let blocked = tempfile::tempdir().unwrap();
         std::fs::write(blocked.path().join(crate::plugin::AGY.dir), "").unwrap();
+        let plugins = crate::plugin::Plugins::new(blocked.path().to_owned());
         let argv = Agy
             .argv(
                 &env,
-                blocked.path(),
+                &plugins,
                 Launch {
                     resume: None,
                     fork_at: None,
@@ -808,7 +811,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(argv[1..], ["acp", "--disable-telemetry"]);
-        assert!(crate::plugin::problem().is_some_and(|p| p.contains("agy's chasm skill")));
+        assert!(
+            plugins
+                .problem()
+                .is_some_and(|p| p.contains("agy's chasm skill"))
+        );
         assert!(inherits("GEMINI_API_KEY") && inherits("GOOGLE_CLOUD_PROJECT"));
         assert!(!inherits("ANTHROPIC_API_KEY") && !inherits("CLAUDE_CONFIG_DIR"));
     }

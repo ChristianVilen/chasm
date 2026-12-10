@@ -72,7 +72,7 @@ impl HarnessDriver for Codex {
     fn argv(
         &self,
         env: &BTreeMap<String, String>,
-        _data_dir: &Path,
+        _plugins: &crate::plugin::Plugins,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
         if let Some(thread) = launch.resume
@@ -137,7 +137,9 @@ impl HarnessDriver for Codex {
             }
             Some(Handshake::Initialized {}) => {
                 let intent = format!("config:{}:{}", run.session, run.run);
-                let skills = crate::plugin::arg(&crate::plugin::CODEX, run.data_dir)
+                let skills = run
+                    .plugins
+                    .arg(&crate::plugin::CODEX)
                     .map(|dir| format!("{dir}/skills"));
                 let payload = wire::configure(&rpc_id(&intent), skills.as_deref(), run.cwd);
                 Next::Write { intent, payload }
@@ -193,7 +195,7 @@ impl HarnessDriver for Codex {
     fn command_probe(
         &self,
         env: &BTreeMap<String, String>,
-        data_dir: &Path,
+        plugins: &crate::plugin::Plugins,
         cwd: &Path,
     ) -> Option<crate::slash::Probe> {
         use crate::slash::{Listing, Probe, Read, disk};
@@ -207,8 +209,9 @@ impl HarnessDriver for Codex {
             move || disk::codex_prompts(&home)
         };
         let cwd = cwd.to_str()?.to_owned();
-        let skills =
-            crate::plugin::arg(&crate::plugin::CODEX, data_dir).map(|dir| format!("{dir}/skills"));
+        let skills = plugins
+            .arg(&crate::plugin::CODEX)
+            .map(|dir| format!("{dir}/skills"));
         let listed = prompts.clone();
         let mut commands = None;
         let mut models = None;
@@ -829,13 +832,14 @@ mod tests {
     #[test]
     fn the_handshake_initializes_then_opens_the_thread_once_per_run() {
         let data = tempfile::tempdir().unwrap();
+        let plugins = crate::plugin::Plugins::new(data.path().to_owned());
         let ctx = RunCtx {
             session: "S",
             run: RunSeq(2),
             cwd: "/w",
             resume: None,
             fork_at: None,
-            data_dir: data.path(),
+            plugins: &plugins,
             ask_approvals: true,
             harness_env: &BTreeMap::new(),
         };
@@ -911,10 +915,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(Codex.unavailable(&env), None);
+        let plugins = crate::plugin::Plugins::new(tmp.path().to_owned());
         let launch = |resume, fork_at, ask_approvals| {
             Codex.argv(
                 &env,
-                tmp.path(),
+                &plugins,
                 Launch {
                     resume,
                     fork_at,
@@ -944,6 +949,7 @@ mod tests {
     #[test]
     fn a_fork_s_handshake_forks_the_thread_at_its_point() {
         let data = tempfile::tempdir().unwrap();
+        let plugins = crate::plugin::Plugins::new(data.path().to_owned());
         let live = LiveState {
             handshake: Some(RunHandshake {
                 run: RunSeq(1),
@@ -961,7 +967,7 @@ mod tests {
                 cwd: "/w",
                 resume,
                 fork_at,
-                data_dir: data.path(),
+                plugins: &plugins,
                 ask_approvals: false,
                 harness_env: &BTreeMap::new(),
             };

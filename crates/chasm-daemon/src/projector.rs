@@ -615,7 +615,6 @@ mod tests {
     /// it, so evidence fed out of order, twice or not at all shows.
     mod order {
         use std::collections::BTreeMap;
-        use std::path::Path;
 
         use chasm_model::{ActionId, Delta, ItemBody, ItemKind, ScopeId, TaskId, TurnCause};
         use proptest::prelude::*;
@@ -729,7 +728,7 @@ mod tests {
             fn argv(
                 &self,
                 _: &BTreeMap<String, String>,
-                _: &Path,
+                _: &crate::plugin::Plugins,
                 _: crate::harness::Launch<'_>,
             ) -> Result<Vec<String>, String> {
                 unimplemented!()

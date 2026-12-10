@@ -128,6 +128,7 @@ pub(crate) struct Slash {
 struct Job {
     key: Key,
     paths: ChannelPaths,
+    plugins: crate::plugin::Plugins,
     engine: Weak<Engine>,
 }
 
@@ -140,6 +141,7 @@ impl Slash {
         self: &Arc<Self>,
         engine: &Weak<Engine>,
         paths: &ChannelPaths,
+        plugins: &crate::plugin::Plugins,
         session: &str,
         harness: Harness,
         cwd: &Path,
@@ -189,6 +191,7 @@ impl Slash {
         let job = Job {
             key: key.clone(),
             paths: paths.clone(),
+            plugins: plugins.clone(),
             engine: engine.clone(),
         };
         if submit && !self.submit(job) {
@@ -249,7 +252,10 @@ impl Slash {
         let listed = crate::launch::agent_env(profile, driver, None).map(|env| {
             let reader = reader_env(&job.engine, profile, *harness, env.clone(), cwd);
             let stamp = stamp(&driver.command_sources(&reader, cwd));
-            (list(driver, &job.paths, env, &reader, cwd), stamp)
+            (
+                list(driver, &job.paths, &job.plugins, env, &reader, cwd),
+                stamp,
+            )
         });
         let ((mut listing, ttl), stamp) = match listed {
             Ok(listed) => listed,
@@ -354,11 +360,12 @@ fn reader_env(
 fn list(
     driver: &dyn HarnessDriver,
     paths: &ChannelPaths,
+    plugins: &crate::plugin::Plugins,
     mut env: BTreeMap<String, String>,
     reader: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> (Listing, Duration) {
-    let Some(probe) = driver.command_probe(reader, &paths.data_dir, cwd) else {
+    let Some(probe) = driver.command_probe(reader, plugins, cwd) else {
         return (Listing::default(), RETRY);
     };
     let launch = crate::harness::Launch {
@@ -367,7 +374,7 @@ fn list(
         ask_approvals: false,
         allow_rules: &[],
     };
-    let argv = match driver.argv(&env, &paths.data_dir, launch) {
+    let argv = match driver.argv(&env, plugins, launch) {
         Ok(argv) => argv,
         Err(e) => {
             eprintln!("chasmd: cannot list commands in {}: {e}", cwd.display());

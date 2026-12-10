@@ -305,7 +305,13 @@ fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCand
     let config = shared.settings.config();
     let now = now_ms();
     let worktrees = chasm_catalog::list_worktrees(&tools, &project).map_err(|e| e.to_string())?;
-    let refs = chasm_catalog::github::Refs::read(&tools, &project.root, EVIDENCE_TIMEOUT).ok();
+    let refs = chasm_catalog::github::Refs::read(
+        &tools,
+        shared.settings.hosts(),
+        &project.root,
+        EVIDENCE_TIMEOUT,
+    )
+    .ok();
     let branches = chasm_worktree::inspect::branches(&tools, &project.root)?;
     let mut rows = Vec::new();
     for w in worktrees {

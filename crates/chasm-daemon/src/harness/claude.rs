@@ -50,11 +50,11 @@ impl HarnessDriver for Claude {
     fn argv(
         &self,
         env: &BTreeMap<String, String>,
-        data_dir: &Path,
+        plugins: &crate::plugin::Plugins,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
         let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), env)?;
-        argv.extend(plugin_args(data_dir));
+        argv.extend(plugin_args(plugins));
         argv.extend([
             "--append-system-prompt".to_owned(),
             crate::skill::HINT.to_owned(),
@@ -198,7 +198,7 @@ impl HarnessDriver for Claude {
     fn command_probe(
         &self,
         env: &BTreeMap<String, String>,
-        _data_dir: &Path,
+        _plugins: &crate::plugin::Plugins,
         cwd: &Path,
     ) -> Option<crate::slash::Probe> {
         use crate::slash::{Probe, Read};
@@ -455,8 +455,9 @@ pub(crate) fn claude_argv(
 }
 
 /// `--plugin-dir` and chasm's Claude plugin, [`crate::plugin::CLAUDE`].
-fn plugin_args(data_dir: &Path) -> Vec<String> {
-    crate::plugin::arg(&crate::plugin::CLAUDE, data_dir)
+fn plugin_args(plugins: &crate::plugin::Plugins) -> Vec<String> {
+    plugins
+        .arg(&crate::plugin::CLAUDE)
         .map(|dir| vec!["--plugin-dir".to_owned(), dir])
         .unwrap_or_default()
 }

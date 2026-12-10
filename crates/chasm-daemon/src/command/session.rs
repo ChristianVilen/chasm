@@ -205,7 +205,7 @@ pub(super) fn decide(
                 Ok(put_back) => put_back,
                 Err(reason) => return Ok(rejected(reason)),
             };
-            match crate::rewind::undo(tx, &session.to_string(), *rewind, put_back)? {
+            match crate::rewind::undo(env.steps, tx, &session.to_string(), *rewind, put_back)? {
                 Ok(undone) => {
                     fx.undone = Some(undone);
                     done()
@@ -562,6 +562,7 @@ pub(super) fn rewind(
         action_id,
         now,
         worktree_ops,
+        steps,
         ..
     } = env;
     let session = id.to_string();
@@ -615,7 +616,7 @@ pub(super) fn rewind(
         {
             return Ok(rejected(Rejection::WorktreeBusy {}));
         }
-        Some(files) => crate::rewind::begin(tx, action_id, &session, plan, files, now)?,
+        Some(files) => crate::rewind::begin(steps, tx, action_id, &session, plan, files, now)?,
     }
     if running {
         match stop::request(tx, &session, &current, now) {

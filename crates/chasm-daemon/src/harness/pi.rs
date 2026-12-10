@@ -92,7 +92,7 @@ impl HarnessDriver for Pi {
     fn argv(
         &self,
         env: &BTreeMap<String, String>,
-        data_dir: &Path,
+        plugins: &crate::plugin::Plugins,
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
         if let Some(session) = launch.resume
@@ -101,7 +101,7 @@ impl HarnessDriver for Pi {
             return Err(format!("{session:?} is not a Pi session ID"));
         }
         let mut argv = vec![bin(env)?];
-        let guide = crate::plugin::arg(&crate::plugin::PI, data_dir);
+        let guide = plugins.arg(&crate::plugin::PI);
         // A session Pi has a file of continues from that file wherever it
         // is; Pi looks an ID up only in the run directory's sessions.
         let file = launch.resume.and_then(|id| session_file(env, id));
@@ -170,7 +170,7 @@ impl HarnessDriver for Pi {
     fn command_probe(
         &self,
         _env: &BTreeMap<String, String>,
-        _data_dir: &Path,
+        _plugins: &crate::plugin::Plugins,
         _cwd: &Path,
     ) -> Option<crate::slash::Probe> {
         use crate::slash::{Listing, Probe, Read};
@@ -863,11 +863,12 @@ mod tests {
 
     #[test]
     fn the_handshake_asks_once_per_run_and_readies_on_the_state() {
+        let plugins = crate::plugin::Plugins::new("/d".into());
         let ctx = RunCtx {
             session: "S",
             run: RunSeq(2),
             cwd: "/w",
-            data_dir: Path::new("/d"),
+            plugins: &plugins,
             ask_approvals: false,
             resume: None,
             fork_at: None,
@@ -931,10 +932,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(Pi.unavailable(&env), None);
+        let plugins = crate::plugin::Plugins::new(tmp.path().to_owned());
         let argv = |resume| {
             Pi.argv(
                 &env,
-                tmp.path(),
+                &plugins,
                 Launch {
                     resume,
                     fork_at: None,
@@ -984,7 +986,7 @@ mod tests {
         assert!(argv(Some("bad id")).is_err());
         let fork = Pi.argv(
             &env,
-            tmp.path(),
+            &plugins,
             Launch {
                 resume: Some("abc"),
                 fork_at: Some(ForkAt::Reply("x")),
@@ -996,7 +998,8 @@ mod tests {
         // A Pi whose skill can't be written starts without it.
         let blocked = tempfile::tempdir().unwrap();
         std::fs::write(blocked.path().join(crate::plugin::PI.dir), "").unwrap();
-        let argv = Pi.argv(&env, blocked.path(), Launch::default()).unwrap();
+        let blocked = crate::plugin::Plugins::new(blocked.path().to_owned());
+        let argv = Pi.argv(&env, &blocked, Launch::default()).unwrap();
         assert_eq!(
             argv[1..],
             [
@@ -1006,7 +1009,11 @@ mod tests {
                 crate::skill::HINT
             ]
         );
-        assert!(crate::plugin::problem().is_some_and(|p| p.contains("Pi's chasm skill")));
+        assert!(
+            blocked
+                .problem()
+                .is_some_and(|p| p.contains("Pi's chasm skill"))
+        );
     }
 
     #[test]

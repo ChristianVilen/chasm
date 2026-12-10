@@ -18,9 +18,11 @@ pub mod proc;
 pub mod pulls;
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 pub use diff::DiffStat;
 pub use git::{Catalog, CatalogError, Project, Worktree, list_worktrees, parse_worktree_list};
@@ -50,6 +52,10 @@ const REPOSITORY_ENV: &[&str] = &[
 pub struct Tools {
     pub git: PathBuf,
     pub env: Vec<(OsString, OsString)>,
+    /// A file the process holds a lock on, which git that writes a
+    /// worktree's files holds open while it runs, so the lock outlives
+    /// the process if it is killed, until the last of them exits.
+    pub lease: Option<Arc<File>>,
 }
 
 impl Tools {
@@ -58,6 +64,7 @@ impl Tools {
         Self {
             git: "git".into(),
             env: std::env::vars_os().collect(),
+            lease: None,
         }
     }
 

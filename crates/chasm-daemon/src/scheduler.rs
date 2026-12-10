@@ -987,7 +987,7 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         cwd: &cwd,
         resume: resume.as_deref(),
         fork_at: fork_at.as_deref().map(crate::harness::ForkAt::stored),
-        data_dir: &shared.paths.data_dir,
+        plugins: shared.engine().plugins(),
         ask_approvals,
         harness_env: &harness_env,
     };

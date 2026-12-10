@@ -718,23 +718,26 @@ pub(crate) fn stepping_in(db: &Connection, dir: &Path) -> rusqlite::Result<bool>
 /// Counts the file steps begun and ended by the directory they put files
 /// back in, so a read of a worktree's files can tell whether one began or
 /// ended meanwhile: [`stepping_in`] sees only a step under way.
-static STEPS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+#[derive(Default)]
+pub(crate) struct Steps(Mutex<BTreeMap<PathBuf, u64>>);
 
-/// The count of file steps begun and ended in or around `dir`, as
-/// [`stepping_in`] matches them.
-pub(crate) fn steps(dir: &Path) -> u64 {
-    (STEPS.lock().unwrap().iter())
-        .filter(|(top, _)| top.starts_with(dir) || dir.starts_with(top))
-        .map(|(_, n)| n)
-        .sum()
+impl Steps {
+    /// The count of file steps begun and ended in or around `dir`, as
+    /// [`stepping_in`] matches them.
+    pub(crate) fn count(&self, dir: &Path) -> u64 {
+        (self.0.lock().unwrap().iter())
+            .filter(|(top, _)| top.starts_with(dir) || dir.starts_with(top))
+            .map(|(_, n)| n)
+            .sum()
+    }
+
+    fn stepped(&self, top: &Path) {
+        *self.0.lock().unwrap().entry(top.to_owned()).or_default() += 1;
+    }
 }
 
-fn stepped(top: &Path) {
-    *STEPS.lock().unwrap().entry(top.to_owned()).or_default() += 1;
-}
-
-fn insert_step(tx: &Connection, step: &Step, now: i64) -> rusqlite::Result<()> {
-    stepped(&step.top);
+fn insert_step(steps: &Steps, tx: &Connection, step: &Step, now: i64) -> rusqlite::Result<()> {
+    steps.stepped(&step.top);
     tx.execute(
         "INSERT INTO rewind_files (action_id, kind, session_id, rewind, top, target, keep, \
          plan, started_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -755,7 +758,7 @@ fn insert_step(tx: &Connection, step: &Step, now: i64) -> rusqlite::Result<()> {
     .map(drop)
 }
 
-fn delete_step(tx: &Connection, action: ActionId) -> rusqlite::Result<()> {
+fn delete_step(steps: &Steps, tx: &Connection, action: ActionId) -> rusqlite::Result<()> {
     let top: Option<String> = tx
         .query_row(
             "SELECT top FROM rewind_files WHERE action_id = ?1",
@@ -764,7 +767,7 @@ fn delete_step(tx: &Connection, action: ActionId) -> rusqlite::Result<()> {
         )
         .optional()?;
     if let Some(top) = top {
-        stepped(Path::new(&top));
+        steps.stepped(Path::new(&top));
     }
     tx.execute(
         "DELETE FROM rewind_files WHERE action_id = ?1",
@@ -777,6 +780,7 @@ fn delete_step(tx: &Connection, action: ActionId) -> rusqlite::Result<()> {
 /// back first: records the step in `tx`, for [`finish`] to take once it
 /// commits.
 pub(crate) fn begin(
+    steps: &Steps,
     tx: &Connection,
     action: ActionId,
     session: &str,
@@ -794,7 +798,7 @@ pub(crate) fn begin(
         keep: undo_ref(session, action),
         plan: Some(plan),
     };
-    insert_step(tx, &step, now)
+    insert_step(steps, tx, &step, now)
 }
 
 /// After rewind `action` committed: has the session projected again, or,
@@ -875,7 +879,7 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
         if undo.is_none() {
             drop_refs(&tx, &step.top, std::slice::from_ref(&step.keep))?;
         }
-        delete_step(&tx, action)?;
+        delete_step(&shared.steps, &tx, action)?;
         tx.commit()
     });
     if let Err(e) = done {
@@ -1137,7 +1141,7 @@ fn roll_back(shared: &Shared, step: &Step) {
             step.session, step.action, step.keep
         );
     }
-    if let Err(e) = shared.with_db(|db| delete_step(db, step.action)) {
+    if let Err(e) = shared.with_db(|db| delete_step(&shared.steps, db, step.action)) {
         eprintln!("chasmd: undo {}: cannot end its step: {e}", step.action);
     }
     shared.engine().poke_all();
@@ -1268,7 +1272,7 @@ pub(crate) fn put_back(
             keep: undo_ref(&id, action),
             plan: None,
         };
-        insert_step(&tx, &step, now_ms())?;
+        insert_step(&shared.steps, &tx, &step, now_ms())?;
         tx.commit()?;
         Ok(Ok(Some((
             step,
@@ -1319,7 +1323,7 @@ pub(crate) fn put_back(
             if let Err(e) = gone {
                 eprintln!("chasmd: cannot delete {}: {e}", step.keep);
             }
-            if let Err(e) = shared.with_db(|db| delete_step(db, action)) {
+            if let Err(e) = shared.with_db(|db| delete_step(&shared.steps, db, action)) {
                 eprintln!("chasmd: undo {action}: cannot end its step: {e}");
             }
             shared.engine().poke_all();
@@ -1350,6 +1354,7 @@ pub(crate) fn put_back_abandoned(shared: &Shared, put_back: &PutBack) {
 /// Deletes rewind `rewind` of `session` in `tx`, if it is the latest and
 /// no prompt was sent since, with the files `put_back` put back for it.
 pub(crate) fn undo(
+    steps: &Steps,
     tx: &Connection,
     session: &str,
     rewind: ActionId,
@@ -1382,7 +1387,7 @@ pub(crate) fn undo(
         [rewind.to_string()],
     )?;
     if let Some(PutBack { step, unchanged }) = &put_back {
-        delete_step(tx, step.action)?;
+        delete_step(steps, tx, step.action)?;
         // What the undo replaced goes only if it is what the rewind left;
         // otherwise it is the only copy of the changes made since.
         let mut refs = vec![step.target.clone()];
@@ -1557,15 +1562,18 @@ mod tests {
     fn steps_count_by_the_worktree_they_touch() {
         let root = Path::new("/steps-test/proj");
         let (here, inside, other) = (root.join("w"), root.join("w/sub"), root.join("v"));
-        let before = steps(&here);
-        stepped(&here);
-        assert_eq!(steps(&here), before + 1);
-        stepped(&inside);
-        stepped(root);
-        assert_eq!(steps(&here), before + 3);
-        let elsewhere = steps(&other);
-        stepped(&here);
-        assert_eq!(steps(&other), elsewhere);
+        let steps = Steps::default();
+        let before = steps.count(&here);
+        steps.stepped(&here);
+        assert_eq!(steps.count(&here), before + 1);
+        steps.stepped(&inside);
+        steps.stepped(root);
+        assert_eq!(steps.count(&here), before + 3);
+        let elsewhere = steps.count(&other);
+        steps.stepped(&here);
+        assert_eq!(steps.count(&other), elsewhere);
+        // Another daemon's steps are its own.
+        assert_eq!(Steps::default().count(&here), 0);
     }
 
     fn rewind(n: u8, cut_run: u32, cut_seq: u64, after_run: u32) -> Row {

@@ -6,7 +6,7 @@
 //! compares the live file with, and what restores it if Claude's cleanup
 //! removed it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -209,15 +209,13 @@ pub(crate) fn run_config(
 /// it. `None` before the answer is written, or from a Claude that doesn't
 /// report it.
 fn reported_config(source: &RunSource, session: &str, run: RunSeq) -> io::Result<Option<PathBuf>> {
-    // What a run reported stays so: it is read once.
-    static REPORTED: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
     let key = source.dir(session, run);
-    if let Some(config) = REPORTED.lock().unwrap().get(&key) {
+    if let Some(config) = source.reported.lock().unwrap().get(&key) {
         return Ok(Some(config.clone()));
     }
     let config = scan_report(source, session, run)?;
     if let Some(config) = &config {
-        REPORTED.lock().unwrap().insert(key, config.clone());
+        source.reported.lock().unwrap().insert(key, config.clone());
     }
     Ok(config)
 }
@@ -684,9 +682,7 @@ mod tests {
     /// A channel whose session `S` has runs, under `home`.
     fn source(home: &Path) -> crate::source::RunSource {
         let channel = chasm_core::channel::Channel::parse("test-jsonl").unwrap();
-        crate::source::RunSource {
-            paths: chasm_core::channel::ChannelPaths::new(channel, home, 501),
-        }
+        crate::source::RunSource::new(chasm_core::channel::ChannelPaths::new(channel, home, 501))
     }
 
     /// Run `run` of `S`, started with `env` and writing `out`.
@@ -894,6 +890,24 @@ mod tests {
         assert_eq!(run_config(&source, "S", RunSeq(3)).unwrap(), Some(named));
         // An earlier run's directory still finds it.
         assert_eq!(locate(&source, Some("S"), SID, &own).unwrap(), Some(path));
+    }
+
+    /// What one source read of a run isn't what another reads of it.
+    #[test]
+    fn what_a_run_reported_is_kept_by_the_source_that_read_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (first, second) = (source(tmp.path()), source(tmp.path()));
+        let env = json!({"HOME": tmp.path().join("home")});
+        let (one, two) = (tmp.path().join("one"), tmp.path().join("two"));
+        run(&first, 1, env.clone(), &initialized(&one));
+        assert_eq!(run_config(&first, "S", RunSeq(1)).unwrap(), Some(one));
+        // The run's output changes under both: only the first remembers.
+        run(&first, 1, env, &initialized(&two));
+        assert_eq!(
+            run_config(&first, "S", RunSeq(1)).unwrap(),
+            Some(tmp.path().join("one"))
+        );
+        assert_eq!(run_config(&second, "S", RunSeq(1)).unwrap(), Some(two));
     }
 
     #[test]

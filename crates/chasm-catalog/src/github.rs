@@ -11,8 +11,9 @@
 //!
 //! GitHub is github.com and every GitHub Enterprise host learned so far:
 //! those `gh` uses in the environment of the [`Tools`] a repository's
-//! remotes were read with ([`learn_tools_hosts`]), and those chasm was told
-//! of ([`learn_host`]).
+//! remotes were read with ([`Hosts::learn_tools`]), and those chasm was told
+//! of ([`Hosts::learn`]). A [`Hosts`] is held by whoever reads remotes, not
+//! shared by the process.
 //!
 //! One `gh api graphql` request reads the pull requests of many branches
 //! on one host. It only reads: nothing here writes to GitHub.
@@ -20,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -58,40 +59,64 @@ impl fmt::Display for Repo {
     }
 }
 
-/// The GitHub Enterprise hosts learned so far, for the life of the
-/// process: a host is GitHub's or not whoever asks.
-fn hosts() -> &'static RwLock<BTreeSet<String>> {
-    static HOSTS: OnceLock<RwLock<BTreeSet<String>>> = OnceLock::new();
-    HOSTS.get_or_init(Default::default)
-}
+/// The GitHub Enterprise hosts learned so far. Clones share one set, so
+/// whoever holds a handle learns for all of them; separate sets know
+/// nothing of each other.
+#[derive(Clone, Debug, Default)]
+pub struct Hosts(Arc<RwLock<BTreeSet<String>>>);
 
-/// Takes the hosts `gh` with configuration directory `dir` is signed in
-/// to as GitHub Enterprise hosts from now on.
-pub fn learn_config_hosts(dir: &Path) {
-    if let Ok(text) = std::fs::read_to_string(dir.join("hosts.yml")) {
-        for host in config_hosts(&text) {
-            learn_host(&host);
+impl Hosts {
+    /// Takes the hosts `gh` with configuration directory `dir` is signed
+    /// in to as GitHub Enterprise hosts from now on.
+    pub fn learn_config(&self, dir: &Path) {
+        if let Ok(text) = std::fs::read_to_string(dir.join("hosts.yml")) {
+            for host in config_hosts(&text) {
+                self.learn(&host);
+            }
         }
     }
-}
 
-/// Takes the hosts `gh` run with `tools` uses as GitHub Enterprise hosts
-/// from now on: its `GH_HOST` and those it is signed in to.
-pub fn learn_tools_hosts(tools: &Tools) {
-    let set = |key: &str| {
-        (tools.env.iter().rev())
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.clone())
-            .filter(|v| !v.is_empty())
-    };
-    if let Some(host) = set("GH_HOST") {
-        learn_host(&host.to_string_lossy());
+    /// Takes the hosts `gh` run with `tools` uses as GitHub Enterprise
+    /// hosts from now on: its `GH_HOST` and those it is signed in to.
+    pub fn learn_tools(&self, tools: &Tools) {
+        let set = |key: &str| {
+            (tools.env.iter().rev())
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .filter(|v| !v.is_empty())
+        };
+        if let Some(host) = set("GH_HOST") {
+            self.learn(&host.to_string_lossy());
+        }
+        let dir = (set("GH_CONFIG_DIR").map(PathBuf::from))
+            .or_else(|| set("XDG_CONFIG_HOME").map(|d| PathBuf::from(d).join("gh")))
+            .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".config/gh")));
+        if let Some(dir) = dir {
+            self.learn_config(&dir);
+        }
     }
-    let dir = (set("GH_CONFIG_DIR").map(PathBuf::from))
-        .or_else(|| set("XDG_CONFIG_HOME").map(|d| PathBuf::from(d).join("gh")))
-        .or_else(|| set("HOME").map(|h| PathBuf::from(h).join(".config/gh")));
-    if let Some(dir) = dir {
-        learn_config_hosts(&dir);
+
+    /// Whether `host` is GitHub's: github.com or a known Enterprise host.
+    pub fn is_github(&self, host: &str) -> bool {
+        host.eq_ignore_ascii_case(GITHUB_COM)
+            || self
+                .0
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&host.to_ascii_lowercase())
+    }
+
+    /// Takes `host` as a GitHub Enterprise host from now on, as the agent
+    /// published a pull request there. Whether it is new.
+    pub fn learn(&self, host: &str) -> bool {
+        let host = host.trim().to_ascii_lowercase();
+        if host.is_empty() || host == GITHUB_COM {
+            return false;
+        }
+        self.0
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host)
     }
 }
 
@@ -101,28 +126,6 @@ fn config_hosts(text: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|l| !l.starts_with([' ', '\t', '#', '-']))
         .filter_map(|l| l.trim_end().strip_suffix(':'))
         .map(|h| h.trim_matches(['"', '\'']).to_ascii_lowercase())
-}
-
-/// Whether `host` is GitHub's: github.com or a known Enterprise host.
-pub fn is_github_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case(GITHUB_COM)
-        || hosts()
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&host.to_ascii_lowercase())
-}
-
-/// Takes `host` as a GitHub Enterprise host from now on, as the agent
-/// published a pull request there. Whether it is new.
-pub fn learn_host(host: &str) -> bool {
-    let host = host.trim().to_ascii_lowercase();
-    if host.is_empty() || host == GITHUB_COM {
-        return false;
-    }
-    hosts()
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(host)
 }
 
 impl Repo {
@@ -142,8 +145,8 @@ impl Repo {
 
     /// The GitHub repository a remote URL names: HTTPS, `ssh://` or
     /// scp-like `git@github.com:owner/name`, with or without `.git`, on
-    /// github.com or a known Enterprise host ([`is_github_host`]).
-    pub fn from_url(url: &str) -> Option<Self> {
+    /// github.com or a known Enterprise host of `hosts`.
+    pub fn from_url(hosts: &Hosts, url: &str) -> Option<Self> {
         let url = url.trim();
         let rest = if let Some((scheme, rest)) = url.split_once("://") {
             if !matches!(scheme, "https" | "http" | "ssh" | "git" | "git+ssh") {
@@ -152,20 +155,25 @@ impl Repo {
             let (authority, path) = rest.split_once('/')?;
             let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
             let host = host.split_once(':').map_or(host, |(h, _)| h);
-            if !is_github_host(host) {
+            if !hosts.is_github(host) {
                 return None;
             }
             (host, path)
         } else {
             let (authority, path) = url.split_once(':')?;
             let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-            if !is_github_host(host) || path.starts_with('/') {
+            if !hosts.is_github(host) || path.starts_with('/') {
                 return None;
             }
             (host, path)
         };
-        let (host, rest) = rest;
-        let path = rest.trim_end_matches('/');
+        Self::in_host(rest.0, rest.1)
+    }
+
+    /// The repository at `path`, `owner/name` with or without `.git`, on
+    /// `host`, which is taken to be GitHub's.
+    pub fn in_host(host: &str, path: &str) -> Option<Self> {
+        let path = path.trim_end_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
         let (owner, name) = path.split_once('/')?;
         let valid = |s: &str| {
@@ -229,9 +237,15 @@ pub const FORK_REMOTE: &str = "fork-";
 const REFS_FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(push:remotename)%00%(push)%00%(upstream:remotename)%00%(upstream)%00%(symref)";
 
 impl Refs {
-    /// Reads the remotes and refs of the repository at `dir`.
-    pub fn read(tools: &Tools, dir: &Path, timeout: Duration) -> Result<Self, String> {
-        learn_tools_hosts(tools);
+    /// Reads the remotes and refs of the repository at `dir`, learning
+    /// into `hosts` the Enterprise hosts `tools`' `gh` is signed in to.
+    pub fn read(
+        tools: &Tools,
+        hosts: &Hosts,
+        dir: &Path,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        hosts.learn_tools(tools);
         let deadline = Instant::now() + timeout;
         let remotes = crate::diff::git(tools, dir, &["remote", "-v"], &[], deadline)?;
         let refs = crate::diff::git(
@@ -242,13 +256,14 @@ impl Refs {
             deadline,
         )?;
         Ok(Self::parse(
+            hosts,
             &String::from_utf8_lossy(&remotes),
             &String::from_utf8_lossy(&refs),
         ))
     }
 
     /// Parses `git remote -v` and `git for-each-ref` in [`REFS_FORMAT`].
-    pub fn parse(remotes: &str, refs: &str) -> Self {
+    pub fn parse(hosts: &Hosts, remotes: &str, refs: &str) -> Self {
         let mut out = Self::default();
         let mut fetches = HashMap::new();
         let mut pushes = Vec::new();
@@ -258,7 +273,7 @@ impl Refs {
                 (Some(name), Some(url), Some("(fetch)")) => {
                     fetches.insert(name, url);
                     out.urls.insert(name.to_owned(), url.to_owned());
-                    if let Some(repo) = Repo::from_url(url) {
+                    if let Some(repo) = Repo::from_url(hosts, url) {
                         out.remotes.insert(name.to_owned(), repo);
                     }
                 }
@@ -268,7 +283,8 @@ impl Refs {
         }
         for (name, url) in pushes {
             if fetches.get(name) != Some(&url) {
-                out.pushes.insert(name.to_owned(), Repo::from_url(url));
+                out.pushes
+                    .insert(name.to_owned(), Repo::from_url(hosts, url));
             }
         }
         for line in refs.lines() {
@@ -896,12 +912,16 @@ mod tests {
     #[test]
     fn enterprise_hosts_count_once_known() {
         let url = "git@ghe.example.test:Org/Repo.git";
-        assert_eq!(Repo::from_url(url), None);
-        assert!(learn_host("GHE.example.test"));
-        let repo = Repo::from_url(url).unwrap();
+        let hosts = Hosts::default();
+        assert_eq!(Repo::from_url(&hosts, url), None);
+        assert!(hosts.learn("GHE.example.test"));
+        let repo = Repo::from_url(&hosts, url).unwrap();
         assert_eq!(repo, Repo::on("ghe.example.test", "org", "repo"));
         assert_eq!(repo.to_string(), "ghe.example.test/org/repo");
         assert_eq!(Repo::github("o", "n").to_string(), "o/n");
+        // A handle shares what it learns; another set knows nothing of it.
+        assert!(Repo::from_url(&hosts.clone(), url).is_some());
+        assert_eq!(Repo::from_url(&Hosts::default(), url), None);
     }
 
     /// The hosts of the tools' own environment count, not this process's.
@@ -921,10 +941,13 @@ mod tests {
                 ("GH_HOST".into(), "GH-HOST.acme.test".into()),
                 ("XDG_CONFIG_HOME".into(), tmp.path().into()),
             ],
+            lease: None,
         };
-        let known = |host: &str| Repo::from_url(&format!("https://{host}/acme/widget")).is_some();
+        let hosts = Hosts::default();
+        let known =
+            |host: &str| Repo::from_url(&hosts, &format!("https://{host}/acme/widget")).is_some();
         assert!(!known("gh-host.acme.test") && !known("signed-in.acme.test"));
-        learn_tools_hosts(&tools);
+        hosts.learn_tools(&tools);
         assert!(known("gh-host.acme.test") && known("signed-in.acme.test"));
     }
 
@@ -947,7 +970,11 @@ mod tests {
             "ssh://git@github.com:22/acme/widget",
             "git://github.com/acme/widget.git",
         ] {
-            assert_eq!(Repo::from_url(url), Some(repo("acme/widget")), "{url}");
+            assert_eq!(
+                Repo::from_url(&Hosts::default(), url),
+                Some(repo("acme/widget")),
+                "{url}"
+            );
         }
         for url in [
             "git@gitlab.com:acme/widget.git",
@@ -957,7 +984,7 @@ mod tests {
             "file:///srv/git/widget.git",
             "https://github.com/acme",
         ] {
-            assert_eq!(Repo::from_url(url), None, "{url}");
+            assert_eq!(Repo::from_url(&Hosts::default(), url), None, "{url}");
         }
     }
 
@@ -1018,7 +1045,7 @@ local\t/srv/git/widget.git (fetch)
             refs_line(["refs/remotes/origin/feat/a", "a0", "", "", "", "", ""]),
         ]
         .join("\n");
-        Refs::parse(REMOTES, &refs)
+        Refs::parse(&Hosts::default(), REMOTES, &refs)
     }
 
     #[test]
@@ -1052,14 +1079,19 @@ local\t/srv/git/widget.git (fetch)
 
     #[test]
     fn without_origin_only_a_sole_github_remote_is_assumed() {
-        let one = Refs::parse("fork\tgit@github.com:me/widget (fetch)\n", "");
+        let one = Refs::parse(
+            &Hosts::default(),
+            "fork\tgit@github.com:me/widget (fetch)\n",
+            "",
+        );
         assert_eq!(one.target("x").unwrap().lookup.head, repo("me/widget"));
         let two = Refs::parse(
+            &Hosts::default(),
             "a\tgit@github.com:a/w (fetch)\nb\tgit@github.com:b/w (fetch)\n",
             "",
         );
         assert_eq!(two.target("x"), None);
-        let none = Refs::parse("origin\t/srv/w.git (fetch)\n", "");
+        let none = Refs::parse(&Hosts::default(), "origin\t/srv/w.git (fetch)\n", "");
         assert!(!none.on_github());
         assert_eq!(none.target("x"), None);
     }
@@ -1067,6 +1099,7 @@ local\t/srv/git/widget.git (fetch)
     #[test]
     fn without_a_remote_head_main_or_master_is_the_default_branch() {
         let refs = Refs::parse(
+            &Hosts::default(),
             REMOTES,
             &[
                 refs_line(["refs/heads/main", "m1", "", "", "", "", ""]),
@@ -1090,6 +1123,7 @@ local\t/srv/git/widget.git (fetch)
     #[test]
     fn a_pull_request_checkout_of_a_forks_main_is_looked_up() {
         let refs = Refs::parse(
+            &Hosts::default(),
             "origin\tgit@github.com:acme/widget (fetch)\n\
              fork-bob\tgit@github.com:bob/widget (fetch)\n",
             &[
@@ -1114,6 +1148,7 @@ local\t/srv/git/widget.git (fetch)
         );
         // A remote added for a fork isn't the project's sole remote.
         let base = Refs::parse(
+            &Hosts::default(),
             "acme\tgit@github.com:acme/widget (fetch)\n\
              fork-bob\tgit@github.com:bob/widget (fetch)\n",
             "",
@@ -1129,6 +1164,7 @@ local\t/srv/git/widget.git (fetch)
     #[test]
     fn a_remote_pushing_elsewhere_is_looked_up_where_it_pushes() {
         let refs = Refs::parse(
+            &Hosts::default(),
             "origin\thttps://github.com/acme/widget (fetch)\n\
              origin\tgit@github.com:me/widget.git (push)\n",
             "",
@@ -1137,6 +1173,7 @@ local\t/srv/git/widget.git (fetch)
         assert_eq!(lookup.head, repo("me/widget"));
         assert_eq!(lookup.bases, vec![repo("me/widget"), repo("acme/widget")]);
         let mirror = Refs::parse(
+            &Hosts::default(),
             "origin\thttps://github.com/acme/widget (fetch)\n\
              origin\tgit@git.example.com:acme/widget.git (push)\n",
             "",

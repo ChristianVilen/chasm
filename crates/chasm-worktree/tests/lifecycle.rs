@@ -71,6 +71,7 @@ impl Sandbox {
         let tools = Tools {
             git: "git".into(),
             env,
+            lease: None,
         };
         let root = base.join("repo");
         fs::create_dir(&root).unwrap();

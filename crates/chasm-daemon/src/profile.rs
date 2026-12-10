@@ -632,17 +632,17 @@ pub(crate) fn common_git_dir(dir: &Path) -> Option<PathBuf> {
 
 /// Learns the GitHub Enterprise hosts of each profile's `gh` in `config`,
 /// which chasmd's own configuration may not know.
-pub(crate) fn learn_hosts(config: &Config) {
+pub(crate) fn learn_hosts(hosts: &chasm_catalog::github::Hosts, config: &Config) {
     for p in config.profiles.iter().flatten() {
         let profile = Profile {
             id: p.id.clone(),
             configured: Some(p.clone()),
         };
         if let Some(dir) = profile.gh_dir() {
-            chasm_catalog::github::learn_config_hosts(&dir);
+            hosts.learn_config(&dir);
         }
         if let Some(host) = p.env.get("GH_HOST") {
-            chasm_catalog::github::learn_host(host);
+            hosts.learn(host);
         }
     }
 }

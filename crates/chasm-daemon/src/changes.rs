@@ -169,7 +169,7 @@ pub(crate) fn fetch(
                 }
                 _ => false,
             };
-            let steps = crate::rewind::steps(&dir);
+            let steps = shared.steps.count(&dir);
             let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
             let turn = matches!(scope, ChangeScope::Turn { .. });
             let read = || {
@@ -250,7 +250,7 @@ pub(crate) fn fetch(
             }
             let (catalog, at) = checkout(shared, worktree, deadline)?;
             let dir = catalog.worktrees[at].path.clone();
-            let steps = crate::rewind::steps(&dir);
+            let steps = shared.steps.count(&dir);
             let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
             let patch = settled(find, |found| {
                 let (from, to) = found.map_err(internal)?;
@@ -378,7 +378,7 @@ fn plain(path: &str) -> bool {
 }
 
 /// Where `scope` starts and ends in the worktree at `at` of `catalog`, or
-/// why it can't be compared. `steps` is [`crate::rewind::steps`] as the
+/// why it can't be compared. `steps` is [`crate::rewind::Steps::count`] as the
 /// read began.
 fn ends(
     shared: &Shared,
@@ -395,7 +395,7 @@ fn ends(
     // before nor after it; nor, read as one began or ended, are they known
     // to be either.
     if matches!(found, Ok((_, End::Live)))
-        && (crate::rewind::steps(dir) != steps
+        && (shared.steps.count(dir) != steps
             || crate::rewind::stepping_in(&shared.db(), dir)
                 .map_err(|e| internal(e.to_string()))?)
     {

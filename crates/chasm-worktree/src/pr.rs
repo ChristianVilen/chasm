@@ -17,7 +17,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chasm_catalog::github::{FORK_REMOTE, Refs, Repo};
+use chasm_catalog::github::{FORK_REMOTE, Hosts, Refs, Repo};
 use chasm_catalog::pulls::PullHead;
 use chasm_catalog::{Project, Tools};
 
@@ -42,8 +42,13 @@ pub enum PrPlan {
 
 /// The GitHub repository of the project's pull requests: `wanted` if a
 /// remote fetches from it, else the one [`Refs::base`] names.
-pub fn repo(tools: &Tools, project: &Project, wanted: Option<&Repo>) -> Result<Repo, String> {
-    let refs = Refs::read(tools, &project.root, REFS_TIMEOUT)?;
+pub fn repo(
+    tools: &Tools,
+    hosts: &Hosts,
+    project: &Project,
+    wanted: Option<&Repo>,
+) -> Result<Repo, String> {
+    let refs = Refs::read(tools, hosts, &project.root, REFS_TIMEOUT)?;
     match wanted {
         Some(repo) if refs.remote_for(repo).is_some() => Ok(repo.clone()),
         Some(repo) => Err(format!("no remote of the project fetches from {repo}")),
@@ -55,9 +60,14 @@ pub fn repo(tools: &Tools, project: &Project, wanted: Option<&Repo>) -> Result<R
 }
 
 /// Resolves checking out `pull` in `project` without changing anything.
-pub fn plan(tools: &Tools, project: &Project, pull: &PullHead) -> Result<PrPlan, String> {
+pub fn plan(
+    tools: &Tools,
+    hosts: &Hosts,
+    project: &Project,
+    pull: &PullHead,
+) -> Result<PrPlan, String> {
     let root = &project.root;
-    let refs = Refs::read(tools, root, REFS_TIMEOUT)?;
+    let refs = Refs::read(tools, hosts, root, REFS_TIMEOUT)?;
     let number = pull.number;
     let base_remote = refs
         .remote_for(&pull.base)

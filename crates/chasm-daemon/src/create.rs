@@ -145,7 +145,7 @@ fn tools(shared: &Shared, path: &Path) -> Tools {
     let parent = path.parent().unwrap_or(path);
     crate::profile::for_new(shared, parent)
         .ok()
-        .and_then(|p| crate::worktree::tools_for(&p).ok())
+        .and_then(|p| crate::worktree::tools_for(shared, &p).ok())
         .or_else(|| crate::worktree::tools(shared).ok())
         .unwrap_or_else(Tools::inherit)
 }

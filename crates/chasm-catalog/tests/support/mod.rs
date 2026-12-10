@@ -58,6 +58,7 @@ impl Sandbox {
         let tools = Tools {
             git: "git".into(),
             env,
+            lease: None,
         };
         Self { dir, tools }
     }

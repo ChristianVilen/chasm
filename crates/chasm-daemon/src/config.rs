@@ -43,6 +43,9 @@ pub struct Settings {
     home: PathBuf,
     channel: String,
     current: Mutex<Current>,
+    /// The GitHub Enterprise hosts the profiles' `gh` configurations and
+    /// the agents' pull requests name.
+    hosts: chasm_catalog::github::Hosts,
     /// Held while the file is read into `current` or written, so a read
     /// begun before a write can't replace what the write read back.
     io: Mutex<()>,
@@ -65,6 +68,7 @@ impl Default for Settings {
                 config: Arc::new(Config::default()),
                 diagnostics: Vec::new(),
             }),
+            hosts: Default::default(),
             io: Mutex::new(()),
         }
     }
@@ -83,10 +87,16 @@ impl Settings {
                 config: Arc::new(Config::default()),
                 diagnostics: Vec::new(),
             }),
+            hosts: Default::default(),
             io: Mutex::new(()),
         };
         settings.reload();
         settings
+    }
+
+    /// The GitHub hosts this daemon has learned.
+    pub fn hosts(&self) -> &chasm_catalog::github::Hosts {
+        &self.hosts
     }
 
     /// The config in force.
@@ -214,7 +224,7 @@ impl Settings {
         }
         drop(current);
         // Reads each profile's gh files: not under the lock readers take.
-        crate::profile::learn_hosts(&config);
+        crate::profile::learn_hosts(&self.hosts, &config);
         changed
     }
 }

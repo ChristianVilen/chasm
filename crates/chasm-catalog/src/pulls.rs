@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::Tools;
-use crate::github::{self, Checks, GhError, Repo};
+use crate::github::{self, Checks, GhError, Hosts, Repo};
 
 /// Open pull requests listed, newest first; a pull request asked by
 /// number need not be among them.
@@ -53,7 +53,8 @@ pub struct Selector {
 }
 
 impl Selector {
-    pub fn parse(text: &str) -> Result<Self, String> {
+    /// The pull request `text` names; a URL's host must be one of `hosts`.
+    pub fn parse(hosts: &Hosts, text: &str) -> Result<Self, String> {
         let text = text.trim();
         let bad = || format!("{text:?} is not a pull request number or URL");
         // GitHub's numbers are GraphQL Ints.
@@ -82,7 +83,8 @@ impl Selector {
         else {
             return Err(bad());
         };
-        let repo = Repo::from_url(&format!("https://{host}/{owner}/{name}")).ok_or_else(bad)?;
+        let repo =
+            Repo::from_url(hosts, &format!("https://{host}/{owner}/{name}")).ok_or_else(bad)?;
         Ok(Self {
             number: number(n).ok_or_else(bad)?,
             repo: Some(repo),
@@ -313,11 +315,8 @@ fn parse_head(stdout: &[u8], repo: &Repo) -> Result<Option<PullHead>, GhError> {
     };
     let head = match node.head_repository {
         Some(h) => Some(
-            Repo::from_url(&format!(
-                "https://{}/{}/{}",
-                repo.host, h.owner.login, h.name
-            ))
-            .ok_or_else(|| GhError::Failed("gh named an unreadable head repository".into()))?,
+            Repo::in_host(&repo.host, &format!("{}/{}", h.owner.login, h.name))
+                .ok_or_else(|| GhError::Failed("gh named an unreadable head repository".into()))?,
         ),
         None => None,
     };
@@ -372,7 +371,7 @@ mod tests {
                 Some(("acme", "widget")),
             ),
         ] {
-            let sel = Selector::parse(text).unwrap();
+            let sel = Selector::parse(&Hosts::default(), text).unwrap();
             assert_eq!(sel.number, number, "{text}");
             assert_eq!(sel.repo, r.map(|(o, n)| repo(o, n)), "{text}");
         }
@@ -385,7 +384,7 @@ mod tests {
             "https://github.com/acme/widget/issues/42",
             "https://github.com/acme/widget/pull/x",
         ] {
-            assert!(Selector::parse(text).is_err(), "{text}");
+            assert!(Selector::parse(&Hosts::default(), text).is_err(), "{text}");
         }
     }
 

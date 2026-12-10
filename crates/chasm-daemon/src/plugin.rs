@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use chasm_run::session_dir::write_atomic;
 
@@ -96,37 +96,54 @@ pub const CODEX: Bundle = Bundle {
     ],
 };
 
-/// Why the last agent that asked for each bundle started without it, by
-/// [`Bundle::dir`].
-static PROBLEMS: Mutex<BTreeMap<&str, String>> = Mutex::new(BTreeMap::new());
-
-/// Why the last agents that asked for their bundles started without them,
-/// if any did.
-pub fn problem() -> Option<String> {
-    let problems = PROBLEMS.lock().unwrap_or_else(|e| e.into_inner());
-    (!problems.is_empty()).then(|| problems.values().cloned().collect::<Vec<_>>().join("; "))
+/// The guide bundles of one channel's data directory and why the last
+/// agents that asked for them started without. Clones share the
+/// problems; another daemon's handle knows nothing of them.
+#[derive(Clone, Debug)]
+pub struct Plugins {
+    data_dir: PathBuf,
+    /// Why the last agent that asked for each bundle started without it,
+    /// by [`Bundle::dir`].
+    problems: Arc<Mutex<BTreeMap<&'static str, String>>>,
 }
 
-/// `bundle`'s directory, written to `data_dir` first, as an argument. An
-/// agent whose bundle can't be written starts without it, and
-/// [`problem`] says why until an agent gets that bundle again.
-pub(crate) fn arg(bundle: &Bundle, data_dir: &Path) -> Option<String> {
-    let dir = ensure(bundle, data_dir)
-        .map_err(|e| format!("cannot write {}: {e}", bundle.what))
-        .and_then(|dir| {
-            dir.into_os_string()
-                .into_string()
-                .map_err(|dir| format!("{}'s path {dir:?} is not UTF-8", bundle.what))
-        });
-    let mut problems = PROBLEMS.lock().unwrap_or_else(|e| e.into_inner());
-    match &dir {
-        Ok(_) => problems.remove(bundle.dir),
-        Err(e) => {
-            eprintln!("chasmd: {e}");
-            problems.insert(bundle.dir, e.clone())
+impl Plugins {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            problems: Arc::default(),
         }
-    };
-    dir.ok()
+    }
+
+    /// Why the last agents that asked for their bundles started without
+    /// them, if any did.
+    pub fn problem(&self) -> Option<String> {
+        let problems = self.problems.lock().unwrap_or_else(|e| e.into_inner());
+        (!problems.is_empty()).then(|| problems.values().cloned().collect::<Vec<_>>().join("; "))
+    }
+
+    /// `bundle`'s directory, written to the data directory first, as an
+    /// argument. An agent whose bundle can't be written starts without
+    /// it, and [`Self::problem`] says why until an agent gets that bundle
+    /// again.
+    pub(crate) fn arg(&self, bundle: &Bundle) -> Option<String> {
+        let dir = ensure(bundle, &self.data_dir)
+            .map_err(|e| format!("cannot write {}: {e}", bundle.what))
+            .and_then(|dir| {
+                dir.into_os_string()
+                    .into_string()
+                    .map_err(|dir| format!("{}'s path {dir:?} is not UTF-8", bundle.what))
+            });
+        let mut problems = self.problems.lock().unwrap_or_else(|e| e.into_inner());
+        match &dir {
+            Ok(_) => problems.remove(bundle.dir),
+            Err(e) => {
+                eprintln!("chasmd: {e}");
+                problems.insert(bundle.dir, e.clone())
+            }
+        };
+        dir.ok()
+    }
 }
 
 /// Makes `bundle`'s directory in `data_dir` hold this chasmd's files,
@@ -214,12 +231,20 @@ mod tests {
     fn each_bundles_problem_stands_until_that_bundle_is_written() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join(AGY.dir), "").unwrap();
-        assert_eq!(arg(&AGY, tmp.path()), None);
-        assert!(arg(&CLAUDE, tmp.path()).is_some());
-        assert!(problem().is_some_and(|p| p.starts_with("cannot write agy's chasm skill")));
+        let plugins = Plugins::new(tmp.path().to_owned());
+        let other = Plugins::new(tmp.path().to_owned());
+        assert_eq!(plugins.arg(&AGY), None);
+        assert!(plugins.arg(&CLAUDE).is_some());
+        assert!(
+            plugins
+                .problem()
+                .is_some_and(|p| p.starts_with("cannot write agy's chasm skill"))
+        );
+        // Another daemon's problems are its own.
+        assert_eq!(other.problem(), None);
         fs::remove_file(tmp.path().join(AGY.dir)).unwrap();
-        assert!(arg(&AGY, tmp.path()).is_some());
-        assert_eq!(problem(), None);
+        assert!(plugins.arg(&AGY).is_some());
+        assert_eq!(plugins.problem(), None);
     }
 
     #[test]

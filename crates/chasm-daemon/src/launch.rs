@@ -517,7 +517,7 @@ pub(crate) fn launch_run(
             ask_approvals,
             allow_rules: &allow_rules,
         };
-        let argv = driver.argv(&env, &shared.paths.data_dir, launch)?;
+        let argv = driver.argv(&env, shared.engine().plugins(), launch)?;
         // Building the arguments may have found chasm's plugin unwritable, or
         // writable again.
         shared.publish(crate::publish::global::GlobalMsg::Daemon);

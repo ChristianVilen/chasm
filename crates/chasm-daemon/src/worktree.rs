@@ -784,7 +784,7 @@ fn plan(
     // One profile for the whole plan; admission checks the project is
     // still in it.
     let profile = crate::profile::of_project(shared, project_id).map_err(fail)?;
-    let tools = tools_for(&profile).map_err(fail)?;
+    let tools = tools_for(shared, &profile).map_err(fail)?;
     let mut request = Request::default();
     let plan = match action {
         Action::CreateWorktree {
@@ -840,8 +840,11 @@ fn plan(
                 request.agent = *agent || prompt.is_some();
                 request.prompt = prompt;
                 request.from = *from;
-                let pull = pull_request(&tools, &project, selector).map_err(fail)?;
-                match chasm_worktree::pr::plan(&tools, &project, &pull).map_err(fail)? {
+                let pull = pull_request(&tools, shared.settings.hosts(), &project, selector)
+                    .map_err(fail)?;
+                match chasm_worktree::pr::plan(&tools, shared.settings.hosts(), &project, &pull)
+                    .map_err(fail)?
+                {
                     PrPlan::Create(plan) => Plan::Create(plan),
                     PrPlan::Existing {
                         path, working_dir, ..
@@ -1439,13 +1442,19 @@ pub(crate) fn pending(db: &Connection, action_id: ActionId) -> rusqlite::Result<
 /// credentials, as git needs none.
 pub(crate) fn tools(shared: &Shared) -> Result<Tools, String> {
     let bare = shared.settings.config().profiles.is_some();
-    tools_with(&Profile::implicit(), bare)
+    tools_with(&Profile::implicit(), bare).map(|tools| shared.leased(tools))
 }
 
 /// git, `gh` and worktree hooks as chasmd runs them for a project of
 /// `profile`, with its child's environment and `XDG_CONFIG_HOME`, where
 /// the global workmux configuration may be.
-pub(crate) fn tools_for(profile: &Profile) -> Result<Tools, String> {
+/// Its git that writes worktrees' files holds `shared`'s lease.
+pub(crate) fn tools_for(shared: &Shared, profile: &Profile) -> Result<Tools, String> {
+    profile_tools(profile).map(|tools| shared.leased(tools))
+}
+
+/// [`tools_for`] without the lease, for reading only.
+pub(crate) fn profile_tools(profile: &Profile) -> Result<Tools, String> {
     tools_with(profile, false)
 }
 
@@ -1461,6 +1470,7 @@ fn tools_with(profile: &Profile, bare: bool) -> Result<Tools, String> {
     Ok(Tools {
         git: "git".into(),
         env,
+        lease: None,
     })
 }
 
@@ -1495,20 +1505,20 @@ fn run(
     progress: &Arc<Progress>,
     namer: Option<Namer>,
 ) {
-    let outcome = match crate::profile::of_project(shared, &op.project).and_then(|p| tools_for(&p))
-    {
-        Ok(mut tools) => {
-            tools.env.retain(|(key, _)| key != RUN_TOKEN_ENV);
-            tools
-                .env
-                .push((RUN_TOKEN_ENV.into(), hook_token(op.action).into()));
-            steps(shared, op, &tools, stop, progress, namer)
-        }
-        Err(e) => Outcome::Failed {
-            step: op.from,
-            failure: failure(WorktreeStage::Plan, e, None),
-        },
-    };
+    let outcome =
+        match crate::profile::of_project(shared, &op.project).and_then(|p| tools_for(shared, &p)) {
+            Ok(mut tools) => {
+                tools.env.retain(|(key, _)| key != RUN_TOKEN_ENV);
+                tools
+                    .env
+                    .push((RUN_TOKEN_ENV.into(), hook_token(op.action).into()));
+                steps(shared, op, &tools, stop, progress, namer)
+            }
+            Err(e) => Outcome::Failed {
+                step: op.from,
+                failure: failure(WorktreeStage::Plan, e, None),
+            },
+        };
     // Whatever happened, the worktrees changed or may have.
     refresh(shared, op.root());
     let concluded = conclude(shared, op, outcome, progress);
@@ -1881,7 +1891,12 @@ fn protected(
     root: &Path,
 ) -> Vec<(String, String)> {
     let unknown = |why: &str| vec![(remove::ANY_BRANCH.to_owned(), why.to_owned())];
-    let Ok(refs) = chasm_catalog::github::Refs::read(tools, root, Duration::from_secs(5)) else {
+    let Ok(refs) = chasm_catalog::github::Refs::read(
+        tools,
+        shared.settings.hosts(),
+        root,
+        Duration::from_secs(5),
+    ) else {
         return unknown("the repository's default branch couldn't be read");
     };
     let mut protected: Vec<(String, String)> = (refs.remote_defaults())
@@ -2087,13 +2102,14 @@ const GH_TIMEOUT: Duration = Duration::from_secs(30);
 /// or, for a URL, the repository of one of its remotes.
 fn pull_request(
     tools: &Tools,
+    hosts: &chasm_catalog::github::Hosts,
     project: &Project,
     selector: &str,
 ) -> Result<chasm_catalog::pulls::PullHead, String> {
     // A URL on an Enterprise host gh is signed in to counts.
-    chasm_catalog::github::learn_tools_hosts(tools);
-    let selector = chasm_catalog::pulls::Selector::parse(selector)?;
-    let repo = chasm_worktree::pr::repo(tools, project, selector.repo.as_ref())?;
+    hosts.learn_tools(tools);
+    let selector = chasm_catalog::pulls::Selector::parse(hosts, selector)?;
+    let repo = chasm_worktree::pr::repo(tools, hosts, project, selector.repo.as_ref())?;
     let gh = crate::publish::pr::gh_bin();
     chasm_catalog::pulls::head(tools, &gh, &repo, selector.number, GH_TIMEOUT)
         .map_err(|e| e.to_string())?
@@ -2339,7 +2355,7 @@ fn ask_name(profile: Profile, prompt: &str, dir: &Path) -> Result<String, String
     if let Some(reason) = profile.unavailable(Harness::Claude) {
         return Err(reason);
     }
-    let tools = tools_for(&profile)?;
+    let tools = profile_tools(&profile)?;
     let env: std::collections::BTreeMap<String, String> = tools
         .env
         .iter()
@@ -2707,7 +2723,7 @@ fn unlock(shared: &Shared, worktree: &chasm_protocol::WorktreeRef) -> ActResult 
     let unlocked = (|| {
         let project = project_of(shared, &worktree.project)?.ok_or("no such project")?;
         let tools = crate::profile::of_project(shared, &worktree.project)
-            .and_then(|profile| tools_for(&profile))?;
+            .and_then(|profile| tools_for(shared, &profile))?;
         let unlocked = chasm_worktree::remove::unlock(&tools, &project, Path::new(&worktree.path));
         refresh(shared, &project.root);
         unlocked
@@ -2771,7 +2787,7 @@ fn rewritable(
         ));
     };
     let tools = crate::profile::of_project(shared, &worktree.project)
-        .and_then(|profile| tools_for(&profile))
+        .and_then(|profile| tools_for(shared, &profile))
         .map_err(|e| check_failed(e, None))?;
     Ok((catalog, found, tools))
 }
@@ -2947,7 +2963,7 @@ fn forget_unremoved(shared: &Shared, stored: &Stored) {
         return;
     };
     let forgotten = crate::profile::of_project(shared, &stored.op.project)
-        .and_then(|profile| tools_for(&profile))
+        .and_then(|profile| tools_for(shared, &profile))
         .and_then(|tools| plan.forget_unremoved(&tools, stored.op.started_ms));
     if let Err(e) = forgotten {
         eprintln!(
@@ -3047,7 +3063,7 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
         .map_err(internal)?
         .ok_or(FetchError::NotFound {})?;
     let tools = crate::profile::of_project(shared, project_id)
-        .and_then(|profile| tools_for(&profile))
+        .and_then(|profile| tools_for(shared, &profile))
         .map_err(internal)?;
     match what {
         FetchReq::InspectWorktree { worktree } => {
@@ -3085,7 +3101,8 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
             })
         }
         FetchReq::PullRequests { .. } => {
-            let repo = chasm_worktree::pr::repo(&tools, &project, None).map_err(internal)?;
+            let repo = chasm_worktree::pr::repo(&tools, shared.settings.hosts(), &project, None)
+                .map_err(internal)?;
             let gh = crate::publish::pr::gh_bin();
             let pulls = chasm_catalog::pulls::list_open(&tools, &gh, &repo, GH_TIMEOUT)
                 .map_err(|e| internal(e.to_string()))?;
