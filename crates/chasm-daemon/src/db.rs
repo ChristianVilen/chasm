@@ -493,6 +493,42 @@ mod tests {
         }
     }
 
+    /// A project's profile survives the migrations after it was set,
+    /// including one the user is yet to choose.
+    #[test]
+    fn projects_keep_their_profiles_through_later_migrations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..4] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (project_id, common_git_dir, root, name, created_at, \
+             profile_id) VALUES \
+             ('01JPROJECTWORK000000000000', '/src/work/.git', '/src/work', 'work', 1, 'work'), \
+             ('01JPROJECTNONE000000000000', '/src/none/.git', '/src/none', 'none', 2, NULL);",
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(version(&path), MIGRATIONS.len() as u32);
+        let profile = |id: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT profile_id FROM projects WHERE project_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            profile("01JPROJECTWORK000000000000").as_deref(),
+            Some("work")
+        );
+        assert_eq!(profile("01JPROJECTNONE000000000000"), None);
+    }
+
     #[test]
     fn adopting_leaves_the_first_migrations_schema_at_version_one() {
         let tmp = tempfile::tempdir().unwrap();
