@@ -20,6 +20,7 @@
 //! the job starts while another chasmd holds the channel, which a chasmd with
 //! [`LAUNCH_AGENT_ENV`] in its environment treats as success.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
+use chasm_config::CONFIG_ENV;
 use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
 use chasm_core::daemon::{self, LAUNCH_AGENT_ENV};
 
@@ -62,7 +64,15 @@ pub fn run(paths: &ChannelPaths, command: LaunchAgent) -> Result<()> {
             fs::create_dir_all(dir)?;
             let path = std::env::var("PATH").unwrap_or_default();
             let config_home = std::env::var("XDG_CONFIG_HOME").ok();
-            let plist = render(paths, &agent.label, &chasmd, &path, config_home.as_deref());
+            let config = config_file(std::env::var_os(CONFIG_ENV), std::env::current_dir)?;
+            let plist = render(
+                paths,
+                &agent.label,
+                &chasmd,
+                &path,
+                config_home.as_deref(),
+                config.as_deref(),
+            );
             let tmp = agent
                 .plist
                 .with_extension(format!("plist.{}.tmp", std::process::id()));
@@ -212,23 +222,45 @@ fn path_str(path: &Path) -> Result<String> {
         .with_context(|| format!("{} is not UTF-8", path.display()))
 }
 
+/// The installing shell's [`CONFIG_ENV`], `cwd` making a relative one
+/// absolute, as chasmd runs elsewhere; `None` when unset or empty. The file
+/// needn't exist.
+fn config_file(
+    var: Option<OsString>,
+    cwd: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> Result<Option<PathBuf>> {
+    let Some(file) = var.filter(|v| !v.is_empty()).map(PathBuf::from) else {
+        return Ok(None);
+    };
+    if file.is_absolute() {
+        return Ok(Some(file));
+    }
+    let cwd = cwd().context("cannot read the current directory")?;
+    Ok(Some(cwd.join(file)))
+}
+
 /// The job's plist: chasmd on the channel, with `path` as its `PATH` so it
 /// finds `claude` and the tools agents run where the installing shell
-/// does, and `config_home` as its `XDG_CONFIG_HOME` so it reads the config
-/// file `chasm config` there edits, logging where a chasmd the app starts
-/// does.
+/// does, and `config_home` as its `XDG_CONFIG_HOME` and `config` as its
+/// [`CONFIG_ENV`] so it reads the config file `chasm config` there edits,
+/// logging where a chasmd the app starts does.
 fn render(
     paths: &ChannelPaths,
     label: &str,
     chasmd: &Path,
     path: &str,
     config_home: Option<&str>,
+    config: Option<&Path>,
 ) -> String {
     let log = paths.data_dir.join(daemon::LOG_FILE);
     let s = |value: &str| format!("<string>{}</string>", escape(value));
+    let var = |key: &str, value: &str| format!("\n    <key>{key}</key>\n    {}", s(value));
     let config_home = config_home
         .filter(|dir| Path::new(dir).is_absolute())
-        .map(|dir| format!("\n    <key>XDG_CONFIG_HOME</key>\n    {}", s(dir)))
+        .map(|dir| var("XDG_CONFIG_HOME", dir))
+        .unwrap_or_default();
+    let config = config
+        .map(|file| var(CONFIG_ENV, &file.to_string_lossy()))
         .unwrap_or_default();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -248,7 +280,7 @@ fn render(
     <key>{agent_env}</key>
     <string>1</string>
     <key>PATH</key>
-    {path}{config_home}
+    {path}{config_home}{config}
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -305,6 +337,7 @@ mod tests {
             Path::new("/Apps/a&b <1>.app/Contents/MacOS/chasmd"),
             "/usr/bin:/bin",
             Some("/Users/u/.xdg"),
+            Some(Path::new("/Users/u/chasm.yaml")),
         );
         assert!(
             plist.contains("<string>/Apps/a&amp;b &lt;1&gt;.app/Contents/MacOS/chasmd</string>")
@@ -312,11 +345,38 @@ mod tests {
         assert!(plist.contains("<key>CHASM_CHANNEL</key>\n    <string>pkg-1</string>"));
         assert!(plist.contains("<key>CHASM_LAUNCH_AGENT</key>\n    <string>1</string>"));
         assert!(plist.contains("<key>XDG_CONFIG_HOME</key>\n    <string>/Users/u/.xdg</string>"));
+        assert!(plist.contains("<key>CHASM_CONFIG</key>\n    <string>/Users/u/chasm.yaml</string>"));
         // A relative one is ignored, as the config file's lookup ignores it.
-        let plist = render(&paths, &agent.label, Path::new("/g"), "/bin", Some("rel"));
+        let plist = render(
+            &paths,
+            &agent.label,
+            Path::new("/g"),
+            "/bin",
+            Some("rel"),
+            None,
+        );
         assert!(!plist.contains("XDG_CONFIG_HOME"));
+        assert!(!plist.contains("CHASM_CONFIG"));
         assert!(plist.contains(
             "<string>/Users/u/Library/Application Support/chasm/pkg-1/chasmd.log</string>"
         ));
+    }
+
+    #[test]
+    fn the_config_file_is_taken_absolute_and_only_when_set() {
+        let cwd = || Ok(PathBuf::from("/Users/u/src"));
+        let file = |v: &str| config_file(Some(v.into()), cwd).unwrap();
+        assert_eq!(file("/etc/chasm.yaml").unwrap(), Path::new("/etc/chasm.yaml"));
+        assert_eq!(
+            file("conf/chasm.yaml").unwrap(),
+            Path::new("/Users/u/src/conf/chasm.yaml")
+        );
+        assert_eq!(file(""), None);
+        assert_eq!(config_file(None, cwd).unwrap(), None);
+        // The current directory is read only for a relative one.
+        let gone = || Err(std::io::ErrorKind::NotFound.into());
+        let absolute = config_file(Some("/etc/g.yaml".into()), gone).unwrap();
+        assert_eq!(absolute.unwrap(), Path::new("/etc/g.yaml"));
+        assert!(config_file(Some("g.yaml".into()), gone).is_err());
     }
 }
