@@ -414,6 +414,11 @@ impl Daemon {
                 Err(e) => eprintln!("chasmd: cannot discard untouched blank sessions: {e}"),
             }
         }
+        match side_chat::unfence_stranded(&self.shared) {
+            Ok(0) => {}
+            Ok(n) => eprintln!("chasmd: brought back {n} side chats a delete left half done"),
+            Err(e) => eprintln!("chasmd: cannot bring back half-deleted side chats: {e}"),
+        }
         let steps = rewind::left(&self.shared);
         let mut st = self.shared.state();
         st.errors.extend(errors);

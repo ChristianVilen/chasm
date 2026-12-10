@@ -302,12 +302,95 @@ fn purge(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     Ok(true)
 }
 
+/// The files of one agent session a side chat ran that no other chasm
+/// session ran, is to resume or can undo a rewind back to.
+struct Doomed {
+    harness: Harness,
+    native: String,
+    targets: Vec<PathBuf>,
+}
+
+/// What deleting side chat `session` takes with it besides its rows: for
+/// each agent session it ran that no other chasm session has a claim on
+/// (never its parent's), the files its harness keeps of it, as the index
+/// finds them.
+fn side_chat_doomed(
+    tx: &Connection,
+    searcher: &Searcher,
+    index: &Index,
+    session: &str,
+) -> Result<Vec<Doomed>, Rejection> {
+    let internal = |message: String| Rejection::Internal { message };
+    let sql = |e: rusqlite::Error| internal(e.to_string());
+    let harness = crate::harness::session_harness(tx, session).map_err(sql)?;
+    let natives: Vec<String> = tx
+        .prepare(
+            "SELECT provider_session_id FROM provider_sessions WHERE session_id = ?1 \
+             UNION SELECT provider_session_id FROM run_jsonl \
+             WHERE session_id = ?1 AND provider_session_id IS NOT NULL",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([session], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()
+        })
+        .map_err(sql)?;
+    let mut doomed = Vec::new();
+    for native in natives {
+        if (owners(tx, harness, &native).map_err(sql)?)
+            .iter()
+            .any(|o| o.id != session)
+        {
+            continue;
+        }
+        let transcripts = (searcher.files(harness, &native))
+            .map_err(|e| internal(format!("cannot read the history: {e}")))?;
+        let mut targets = match index.adapters().iter().find(|a| a.harness() == harness) {
+            Some(adapter) => adapter.deleted(&native, &transcripts),
+            None => transcripts,
+        };
+        targets.retain(|t| t.symlink_metadata().is_ok());
+        doomed.push(Doomed {
+            harness,
+            native,
+            targets,
+        });
+    }
+    Ok(doomed)
+}
+
+/// Moves what `doomed` names to the Trash and drops it from the index. A
+/// session whose files can't all be moved stays indexed, and the rest go
+/// on; the first reason is the error.
+fn trash_doomed(index: &mut Index, doomed: Vec<Doomed>) -> Result<(), Rejection> {
+    let mut failed = None;
+    for d in doomed {
+        match d.targets.iter().try_for_each(|t| trash(t)) {
+            Ok(()) => {
+                index
+                    .forget(d.harness, &d.native)
+                    .map_err(|e| Rejection::Internal {
+                        message: format!("cannot update the history index: {e}"),
+                    })?;
+            }
+            Err(reason) => {
+                failed.get_or_insert(reason);
+            }
+        }
+    }
+    match failed {
+        Some(reason) => Err(Rejection::CannotDelete { reason }),
+        None => Ok(()),
+    }
+}
+
 /// Deletes side chat `session`, settled and stopped, for good, on the
-/// indexer thread between syncs: what its harness keeps of each agent
-/// session it ran that no other chasm session ran, is to resume or can
-/// undo a rewind back to, never its parent's, goes to the Trash and
-/// leaves the index, and its rows go. Whether there was one to delete;
-/// `CannotDelete` once it runs again or is restored, with nothing gone.
+/// indexer thread between syncs: its rows go in one short transaction,
+/// then what its harness keeps of each agent session it ran that no
+/// other chasm session ran, is to resume or can undo a rewind back to,
+/// never its parent's, goes to the Trash and leaves the index. Whether
+/// there was one to delete; `CannotDelete` once it runs again or is
+/// restored, with nothing gone. Files that can't be moved leave the
+/// rows gone and the files in History, to delete there.
 pub(crate) fn purge_side_chat(
     shared: &Shared,
     index: &mut Index,
@@ -328,62 +411,37 @@ pub(crate) fn purge_side_chat(
     }
     let searcher = Searcher::open(&shared.paths.data_dir.join(INDEX_FILE))
         .map_err(|e| internal(format!("cannot open the history index: {e}")))?;
-    let mut db = shared.db();
-    let tx = db
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| internal(e.to_string()))?;
-    let natives = |tx: &Connection| -> rusqlite::Result<(Harness, Vec<String>)> {
-        let harness = crate::harness::session_harness(tx, session)?;
-        let natives = tx
-            .prepare(
-                "SELECT provider_session_id FROM provider_sessions WHERE session_id = ?1 \
-                 UNION SELECT provider_session_id FROM run_jsonl \
-                 WHERE session_id = ?1 AND provider_session_id IS NOT NULL",
-            )?
-            .query_map([session], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok((harness, natives))
-    };
-    let exists = |tx: &Connection| -> rusqlite::Result<bool> {
-        tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)",
-            [session],
-            |r| r.get(0),
-        )
-    };
-    if !exists(&tx).map_err(|e| internal(e.to_string()))? {
-        return Ok(false);
-    }
-    // Checked before anything goes: it may have been restored, or a run of
-    // it started, since it stopped.
-    if shared.resuming(session) || !purgeable(&tx, session).map_err(|e| internal(e.to_string()))? {
-        return Err(Rejection::CannotDelete {
-            reason: "the side chat was restored or is running again".into(),
-        });
-    }
-    let (harness, natives) = natives(&tx).map_err(|e| internal(e.to_string()))?;
-    for native in natives {
-        let owners = owners(&tx, harness, &native).map_err(|e| internal(e.to_string()))?;
-        if owners.iter().any(|o| o.id != session) {
-            continue;
+    let doomed = {
+        let mut db = shared.db();
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| internal(e.to_string()))?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)",
+                [session],
+                |r| r.get(0),
+            )
+            .map_err(|e| internal(e.to_string()))?;
+        if !exists {
+            return Ok(false);
         }
-        let transcripts = (searcher.files(harness, &native))
-            .map_err(|e| internal(format!("cannot read the history: {e}")))?;
-        let mut targets = match index.adapters().iter().find(|a| a.harness() == harness) {
-            Some(adapter) => adapter.deleted(&native, &transcripts),
-            None => transcripts,
-        };
-        targets.retain(|t| t.symlink_metadata().is_ok());
-        for target in &targets {
-            trash(target).map_err(|reason| Rejection::CannotDelete { reason })?;
+        // Checked before anything goes: it may have been restored, or a
+        // run of it started, since it stopped.
+        if shared.resuming(session)
+            || !purgeable(&tx, session).map_err(|e| internal(e.to_string()))?
+        {
+            return Err(Rejection::CannotDelete {
+                reason: "the side chat was restored or is running again".into(),
+            });
         }
-        index
-            .forget(harness, &native)
-            .map_err(|e| internal(format!("cannot update the history index: {e}")))?;
-    }
-    let purged = purge(&tx, session).map_err(|e| internal(e.to_string()))?;
-    tx.commit().map_err(|e| internal(e.to_string()))?;
-    Ok(purged)
+        let doomed = side_chat_doomed(&tx, &searcher, index, session)?;
+        purge(&tx, session).map_err(|e| internal(e.to_string()))?;
+        tx.commit().map_err(|e| internal(e.to_string()))?;
+        doomed
+    };
+    trash_doomed(index, doomed)?;
+    Ok(true)
 }
 
 /// Carries out a `DeleteHistory` and queues its `Ack`.
@@ -486,12 +544,35 @@ fn delete_now(
         .forget(harness, native_id)
         .map_err(|e| internal(format!("cannot update the history index: {e}")))?;
     let mut purged = Vec::new();
+    let mut doomed = Vec::new();
     for session in plan.settled {
-        if purge(&tx, &session.to_string()).map_err(|e| internal(e.to_string()))? {
-            purged.push(session);
+        let id = session.to_string();
+        // Found before its rows go: its side chats are deleted with it,
+        // as DeleteSideChat would.
+        let sides: Vec<String> = tx
+            .prepare("SELECT session_id FROM sessions WHERE side_chat_of = ?1")
+            .and_then(|mut stmt| stmt.query_map([&id], |r| r.get(0))?.collect())
+            .map_err(|e| internal(e.to_string()))?;
+        if !purge(&tx, &id).map_err(|e| internal(e.to_string()))? {
+            continue;
+        }
+        purged.push(session);
+        for side in sides {
+            let sql = |e: rusqlite::Error| internal(e.to_string());
+            if !purgeable(&tx, &side).map_err(sql)? {
+                continue;
+            }
+            doomed.extend(side_chat_doomed(&tx, &searcher, index, &side)?);
+            if purge(&tx, &side).map_err(sql)? {
+                purged.extend(side.parse::<SessionId>());
+            }
         }
     }
     tx.commit().map_err(|e| internal(e.to_string()))?;
+    // Their rows are gone; files that stay can be deleted from History.
+    if let Err(e) = trash_doomed(index, doomed) {
+        eprintln!("chasmd: cannot delete a side chat's transcripts: {e:?}");
+    }
     Ok(purged)
 }
 

@@ -712,6 +712,25 @@ pub(crate) fn delete(
     if let Some(key) = stopping {
         shared.wake_stop(crate::stop::Wake::Run(key));
     }
+    let done = finish(shared, *session, &id);
+    // One that can't go stays, with the reason, reachable again to try
+    // again: not settled out of sight.
+    if done.is_err() {
+        unfence(shared, *session, action_id).map_err(internal)?;
+    }
+    done
+}
+
+/// Waits for side chat `session`'s run to stop, then deletes it.
+fn finish(
+    shared: &Arc<Shared>,
+    session: SessionId,
+    id: &str,
+) -> Result<Option<Created>, Rejection> {
+    let internal = |e: rusqlite::Error| Rejection::Internal {
+        message: e.to_string(),
+    };
+    let id = id.to_owned();
     let deadline = Instant::now() + STOP_WAIT;
     while shared.resuming(&id) || !shared.with_db(|db| stopped(db, &id)).map_err(internal)? {
         if Instant::now() >= deadline {
@@ -731,11 +750,57 @@ pub(crate) fn delete(
         .between_syncs(move |index| crate::history_delete::purge_side_chat(&on_index, index, &id))
         .map_err(|reason| Rejection::CannotDelete { reason })??;
     if purged {
-        crate::discard::forget(shared, &[*session], false);
+        crate::discard::forget(shared, &[session], false);
         crate::rewind::delete_dropped(shared);
         shared.publish(GlobalMsg::Workspace);
     }
     Ok(None)
+}
+
+/// Undoes [`fence`]'s settle of side chat `session`, if `action` made it,
+/// so a delete that failed leaves it where its parent's menu lists it.
+fn unfence(shared: &Shared, session: SessionId, action: ActionId) -> rusqlite::Result<()> {
+    let id = session.to_string();
+    let mut db = shared.db();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if !crate::disposition::settled_by(&tx, &id, action)? {
+        return Ok(());
+    }
+    crate::disposition::restore(&tx, &id)?;
+    let st = shared.state();
+    tx.commit()?;
+    drop(st);
+    drop(db);
+    shared.publish(GlobalMsg::Disposition(session));
+    Ok(())
+}
+
+/// On start, brings back the side chats a delete fenced and didn't finish:
+/// settled, but not with their parent. Nothing else settles one alone.
+/// A delete that is sent again fences and finishes it as before.
+pub(crate) fn unfence_stranded(shared: &Shared) -> rusqlite::Result<usize> {
+    let mut db = shared.db();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let n = restore_stranded(&tx)?;
+    tx.commit()?;
+    Ok(n)
+}
+
+fn restore_stranded(tx: &Connection) -> rusqlite::Result<usize> {
+    let stranded: Vec<String> = tx
+        .prepare(
+            "SELECT s.session_id FROM sessions s \
+             JOIN dispositions d ON d.session_id = s.session_id AND d.kind = 'settled' \
+             WHERE s.side_chat_of IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dispositions p \
+               WHERE p.session_id = s.side_chat_of AND p.kind = 'settled' \
+                 AND p.action_id = d.action_id)",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in &stranded {
+        crate::disposition::restore(tx, id)?;
+    }
+    Ok(stranded.len())
 }
 
 /// Settles side chat `session` by `action`, so that undoing a settle of
@@ -1191,6 +1256,33 @@ mod tests {
         )
         .unwrap();
         assert!(!stopped(&db, &id).unwrap());
+    }
+
+    /// A side chat settled apart from its parent is a delete left half
+    /// done and is brought back; one settled with its parent stays.
+    #[test]
+    fn a_half_deleted_side_chat_is_brought_back_on_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        for (id, of) in [("p", None), ("alone", Some("p")), ("with", Some("p"))] {
+            db.execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, harness, created_at, \
+                 side_chat_of) VALUES (?1, 'default', '/', 'pi', 0, ?2)",
+                params![id, of],
+            )
+            .unwrap();
+        }
+        let (a, b): (ActionId, ActionId) = (
+            "01JEB6Q9X1Y2Z3A4B5C6D7E8H7".parse().unwrap(),
+            "01JEB6Q9X1Y2Z3A4B5C6D7E8H8".parse().unwrap(),
+        );
+        for (id, action) in [("p", a), ("with", a), ("alone", b)] {
+            crate::disposition::settle(&db, id, action, 0).unwrap();
+        }
+        assert_eq!(restore_stranded(&db).unwrap(), 1);
+        assert!(!crate::disposition::is_settled(&db, "alone").unwrap());
+        assert!(crate::disposition::is_settled(&db, "with").unwrap());
+        assert!(crate::disposition::is_settled(&db, "p").unwrap());
     }
 
     /// A side chat that starts afresh has its seed but forks nothing.

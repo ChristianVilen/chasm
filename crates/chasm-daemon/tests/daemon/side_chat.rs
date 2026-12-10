@@ -906,6 +906,85 @@ fn a_blank_question_or_a_loose_parent_starts_nothing() {
     assert_eq!((sessions(), dirs()), before);
 }
 
+/// Deleting a settled parent from History deletes its side chats with it,
+/// their own transcripts to the Trash.
+#[test]
+fn deleting_a_settled_parent_from_history_deletes_its_side_chats() {
+    let dir = tempfile::tempdir().unwrap();
+    let trash = tempfile::tempdir().unwrap();
+    let trash_dir: &'static str =
+        Box::leak(trash.path().to_str().unwrap().to_owned().into_boxed_str());
+    let live = Live::with_vars(
+        &[
+            &parent_script(&dir.path().join("never")),
+            &side_script(FORKS[0], None, "zebra", None),
+        ],
+        &[("CHASM_TEST_TRASH", trash_dir)],
+    );
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let cwd = project(&live);
+    let parent = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let parent_id = parent.to_string();
+    done(app.act(send(parent, "first")));
+    wait_turn(&live, &parent_id, 1);
+    let (side, _) = start(&live, &mut app, parent, "why?");
+    wait_turn(&live, &side.to_string(), 1);
+    done(app.act(Action::Settle { session: parent }));
+    for s in [parent, side] {
+        wait_until("settled and stopped", || {
+            matches!(
+                live.live_state(&s.to_string()).run,
+                chasm_model::RunState::Ended { .. }
+            )
+        });
+    }
+    app.wait("both settled", |app| {
+        [parent, side].iter().all(|s| {
+            matches!(
+                disposition(app, index, *s),
+                Some(Disposition::Settled { .. })
+            )
+        })
+    });
+    // Old enough that nothing may still be writing to them.
+    let projects = live.fake.path().join("projects/-p");
+    let an_hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for native in [SID, FORKS[0]] {
+        fs::File::open(projects.join(format!("{native}.jsonl")))
+            .unwrap()
+            .set_modified(an_hour_ago)
+            .unwrap();
+    }
+    search_after(&mut app, "first", "first");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deletion = loop {
+        let asked = app.fetch(chasm_protocol::FetchReq::HistoryDeletion {
+            harness: Harness::Claude,
+            native_id: SID.into(),
+        });
+        if let Ok(chasm_protocol::FetchBody::HistoryDeletion { deletion }) = asked
+            && deletion.refused.is_none()
+        {
+            break deletion;
+        }
+        assert!(std::time::Instant::now() < deadline, "{}", live.log());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(deletion.settled, 1);
+    done(app.act(Action::DeleteHistory {
+        harness: Harness::Claude,
+        native_id: SID.into(),
+        paths: deletion.paths.clone(),
+        settled: deletion.settled,
+    }));
+    assert!(!exists(&live, parent));
+    assert!(!exists(&live, side), "{}", live.log());
+    assert!(trash.path().join(format!("{SID}.jsonl")).exists());
+    assert!(trash.path().join(format!("{}.jsonl", FORKS[0])).exists());
+    assert!(!projects.join(format!("{}.jsonl", FORKS[0])).exists());
+}
+
 /// Settling a parent settles its side chats with it, a busy one stopped,
 /// their panes gone; undoing that settle, or restoring the parent, brings
 /// them back. None takes a settle, snooze or rename of its own.
