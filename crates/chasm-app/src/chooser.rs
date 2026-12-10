@@ -375,9 +375,9 @@ fn project_use(model: &SidebarModel, group: &sidebar::model::ProjectGroup) -> (O
 pub fn project_rows(
     model: &SidebarModel,
     repos: Option<&[Repo]>,
-    roots: &[RepoRoot],
     profile: Option<&str>,
     query: &str,
+    offers: &[Row],
     now_ms: i64,
 ) -> Vec<Row> {
     let mut entries: Vec<Entry> = Vec::new();
@@ -527,23 +527,33 @@ pub fn project_rows(
             ..Row::default()
         });
     }
-    // Only the shown profile's: another's are reached by switching to it.
-    let roots: Vec<PathBuf> = (roots.iter())
-        .filter(|r| profile.is_none_or(|shown| r.profile.as_deref() == Some(shown)))
-        .map(|r| PathBuf::from(&r.path))
-        .collect();
-    let home = crate::paths::home_dir();
-    rows.extend(offers(query, &roots, &names, home.as_deref()));
+    // A project's own name opens it rather than offering another.
+    let query = query.trim();
+    let named = !(query.starts_with('/') || query.starts_with('~'))
+        && names.contains(&query.to_lowercase());
+    if !named {
+        rows.extend(offers.iter().cloned());
+    }
     rows
 }
 
+/// Where the picker makes a new project by its name: the shown profile's
+/// roots alone, as another's are reached by switching to it.
+fn offer_roots(roots: &[RepoRoot], profile: Option<&str>) -> Vec<PathBuf> {
+    (roots.iter())
+        .filter(|r| profile.is_none_or(|shown| r.profile.as_deref() == Some(shown)))
+        .map(|r| PathBuf::from(&r.path))
+        .collect()
+}
+
 /// What typing `query` offers to make, after every match: for a path,
-/// what can be made there; for a name no project in `names` has, each
-/// of `roots` with an existing folder of that name that git can be set up
-/// in, then each it can be created in; a root that isn't there offers
-/// nothing. Several words, or a name with a `/`, are a search; so is
-/// `~name`, another user's home in a shell.
-fn offers(query: &str, roots: &[PathBuf], names: &[String], home: Option<&Path>) -> Vec<Row> {
+/// what can be made there; for a name, each of `roots` with an existing
+/// folder of that name that git can be set up in, then each it can be
+/// created in, then each that says why it can't, as one that isn't there.
+/// Several words, or a name with a `/`, are a search; so is `~name`,
+/// another user's home in a shell. It reads the file system, so it runs
+/// off the UI thread.
+fn offers(query: &str, roots: &[PathBuf], home: Option<&Path>) -> Vec<Row> {
     use chasm_core::new_project::{Check, check, name_problem};
     let query = query.trim();
     let row = |path: &Path, check: Check| {
@@ -600,10 +610,7 @@ fn offers(query: &str, roots: &[PathBuf], names: &[String], home: Option<&Path>)
         let path = chasm_core::new_project::normalize(&path);
         return row(&path, check(&path, home)).into_iter().collect();
     }
-    if query.contains(char::is_whitespace)
-        || query.contains('/')
-        || names.contains(&query.to_lowercase())
-    {
+    if query.contains(char::is_whitespace) || query.contains('/') {
         return Vec::new();
     }
     if let Some(why) = name_problem(query) {
@@ -611,20 +618,38 @@ fn offers(query: &str, roots: &[PathBuf], names: &[String], home: Option<&Path>)
             .into_iter()
             .collect();
     }
-    let checks: Vec<(PathBuf, Check)> = (roots.iter())
-        .filter(|root| root.is_dir())
+    let mut checks: Vec<(PathBuf, Check)> = (roots.iter())
         .map(|root| {
             let path = root.join(query);
             let found = check(&path, home);
             (path, found)
         })
         .collect();
-    // Setting git up in a folder that is there comes before making one.
-    let (init, other): (Vec<_>, Vec<_>) = checks.into_iter().partition(|(_, c)| *c == Check::Init);
-    init.into_iter()
-        .chain(other)
+    // Setting git up in a folder that is there comes before making one,
+    // and both before a root that says why it can't.
+    checks.sort_by_key(|(_, c)| match c {
+        Check::Init => 0,
+        Check::Unusable(_) => 2,
+        _ => 1,
+    });
+    (checks.into_iter())
         .filter_map(|(path, check)| row(&path, check))
         .collect()
+}
+
+/// The picker's rows for `query`, with what it offers to make checked at
+/// once, as the picker has them once the check is done.
+#[cfg(test)]
+fn checked_rows(
+    model: &SidebarModel,
+    repos: Option<&[Repo]>,
+    roots: &[RepoRoot],
+    profile: Option<&str>,
+    query: &str,
+) -> Vec<Row> {
+    let home = crate::paths::home_dir();
+    let offers = offers(query, &offer_roots(roots, profile), home.as_deref());
+    project_rows(model, repos, profile, query, &offers, 0)
 }
 
 /// `path` with a leading `~` for the home directory; as typed without one.
@@ -810,6 +835,16 @@ impl Opens {
     }
 }
 
+/// A key's label on a row that makes a project, then opens it in `opens`.
+fn makes_then(init: bool, opens: Opens) -> &'static str {
+    match (init, opens) {
+        (false, Opens::Shell) => "create, then shell",
+        (false, Opens::Agent) => "create, then agent",
+        (true, Opens::Shell) => "set up git, then shell",
+        (true, Opens::Agent) => "set up git, then agent",
+    }
+}
+
 /// What the project picker lists besides the registered projects.
 struct Picker {
     hub: Entity<SyncHub>,
@@ -821,6 +856,11 @@ struct Picker {
     repos: Option<Vec<Repo>>,
     /// Where chasmd makes a new project by its name.
     roots: Vec<RepoRoot>,
+    /// What the query, as it was, offers to make, once checked.
+    offers: Option<(String, Vec<Row>)>,
+    /// Checks what a query offers to make, off the UI thread; replaced,
+    /// and so dropped, when the query changes.
+    checking: Option<(String, Task<()>)>,
     /// The row whose project is being made, which picks nothing else
     /// meanwhile.
     making: Option<Target>,
@@ -857,6 +897,13 @@ impl EventEmitter<ChooserEvent> for Chooser {}
 impl Focusable for Chooser {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+impl Picker {
+    /// Whether what `query` offers to make is checked.
+    fn checked(&self, query: &str) -> bool {
+        (self.offers.as_ref()).is_some_and(|(checked, _)| checked == query)
     }
 }
 
@@ -909,9 +956,9 @@ impl Chooser {
         let rows = project_rows(
             &model,
             repos.as_deref(),
-            &roots,
             profile.as_deref(),
             "",
+            &[],
             now_ms,
         );
         let mut this = Self::new(Mode::Projects(opens), rows, window, cx);
@@ -925,6 +972,9 @@ impl Chooser {
         this.picker = Some(Picker {
             hub,
             roots,
+            // An empty query offers nothing.
+            offers: Some((String::new(), Vec::new())),
+            checking: None,
             making: None,
             unmade: None,
             model,
@@ -945,7 +995,12 @@ impl Chooser {
         let error = match &fetched.body {
             Ok(FetchBody::Repos { repos, roots }) => {
                 picker.repos = Some(repos.clone());
-                picker.roots = roots.clone();
+                if picker.roots != *roots {
+                    picker.roots = roots.clone();
+                    // Checked again in the roots as they are now.
+                    picker.offers = None;
+                    picker.checking = None;
+                }
                 None
             }
             Ok(other) => Some(format!("unexpected answer {other:?}")),
@@ -954,7 +1009,12 @@ impl Chooser {
         };
         // A failed refresh leaves the list it had.
         picker.error = error.filter(|_| picker.repos.is_none());
-        // The highlighted row stays highlighted.
+        self.rebuild_keeping(cx);
+    }
+
+    /// Rebuilds the rows for a new list, the highlighted row staying
+    /// highlighted.
+    fn rebuild_keeping(&mut self, cx: &mut Context<Self>) {
         let kept = self
             .shown
             .get(self.selected)
@@ -968,17 +1028,22 @@ impl Chooser {
         cx.notify();
     }
 
-    /// The rows for the query as it is, and those of them shown.
+    /// The rows for the query as it is, and those of them shown: what it
+    /// offers to make once checked, which [`Self::check_offers`] starts.
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let query = self.query.read(cx).text().to_owned();
+        self.check_offers(&query, cx);
         match &self.picker {
             Some(picker) => {
+                let offers = (picker.offers.as_ref())
+                    .filter(|(checked, _)| *checked == query)
+                    .map_or(&[][..], |(_, rows)| rows.as_slice());
                 self.rows = project_rows(
                     &picker.model,
                     picker.repos.as_deref(),
-                    &picker.roots,
                     picker.profile.as_deref(),
                     &query,
+                    offers,
                     picker.now_ms,
                 );
                 self.shown = rank(&self.rows, &query);
@@ -987,6 +1052,43 @@ impl Chooser {
             None if self.mode == Mode::Switch => self.shown = rank(&self.rows, &query),
             None => self.shown = filter(&self.rows, &query),
         }
+    }
+
+    /// Starts checking what `query` offers to make, unless it is checked
+    /// or being checked already; the rows take the offers when they come,
+    /// if the query is still the same.
+    fn check_offers(&mut self, query: &str, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        if picker.checked(query) || picker.checking.as_ref().is_some_and(|(q, _)| q == query) {
+            return;
+        }
+        let roots = offer_roots(&picker.roots, picker.profile.as_deref());
+        let home = crate::paths::home_dir();
+        let asked = query.to_owned();
+        let task = cx.background_spawn({
+            let asked = asked.clone();
+            async move { offers(&asked, &roots, home.as_deref()) }
+        });
+        let checking = cx.spawn({
+            let asked = asked.clone();
+            async move |this, cx| {
+                let offers = task.await;
+                this.update(cx, |this, cx| {
+                    if this.query.read(cx).text() != asked {
+                        return;
+                    }
+                    let Some(picker) = this.picker.as_mut() else {
+                        return;
+                    };
+                    picker.offers = Some((asked, offers));
+                    this.rebuild_keeping(cx);
+                })
+                .ok();
+            }
+        });
+        picker.checking = Some((asked, checking));
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
@@ -1067,9 +1169,7 @@ impl Chooser {
         };
         match &row.target {
             Target::Unusable(_) => {}
-            // A new project opens a shell, or with ⌘↵ an agent.
             Target::Create { path, init } => {
-                let opens = if other { Opens::Agent } else { Opens::Shell };
                 let (path, init) = (path.clone(), *init);
                 self.make(row.target.clone(), path, init, opens, cx);
             }
@@ -1440,13 +1540,13 @@ impl Render for Chooser {
             .get(self.selected)
             .map(|ix| &self.rows[*ix].target)
         {
-            Some(Target::Create { init: false, .. }) => {
-                (Some("create, then shell"), Some("create, then agent"))
-            }
-            Some(Target::Create { init: true, .. }) => (
-                Some("set up git, then shell"),
-                Some("set up git, then agent"),
-            ),
+            Some(Target::Create { init, .. }) => match self.mode {
+                Mode::Projects(opens) => (
+                    Some(makes_then(*init, opens)),
+                    Some(makes_then(*init, opens.other())),
+                ),
+                _ => (Some(enter), other),
+            },
             Some(Target::Unusable(_)) => (None, None),
             _ => (Some(enter), other),
         };
@@ -1454,6 +1554,9 @@ impl Render for Chooser {
         // nothing matching.
         let loading =
             (self.picker.as_ref()).is_some_and(|p| p.repos.is_none() && p.error.is_none());
+        // Nor while what the query offers to make is being checked.
+        let query = self.query.read(cx).text();
+        let checking = (self.picker.as_ref()).is_some_and(|p| !p.checked(query));
         let typed = !self.query.read(cx).text().is_empty();
         let rows: Vec<_> = self
             .shown
@@ -1571,7 +1674,7 @@ impl Render for Chooser {
                             .gap(style::r(2.))
                             .border_t_1()
                             .border_color(style::border())
-                            .when(none, |d| {
+                            .when(none && !(checking && !loading), |d| {
                                 let (selector, text) = if loading {
                                     ("chooser-loading", "Loading projects…")
                                 } else {
@@ -1808,7 +1911,7 @@ mod tests {
         let mut rows: Vec<IndexRow> = Vec::new();
         let model = model();
         // Before chasmd answers: the registered projects, used or not.
-        let before = project_rows(&model, None, &[], None, "", 10 * DAY);
+        let before = project_rows(&model, None, None, "", &[], 10 * DAY);
         let all = filter(&before, "");
         assert_eq!(
             row_texts(&before, &all),
@@ -1823,7 +1926,7 @@ mod tests {
             repo("/code/beta", None, None),
             repo("/code/consult", None, Some(5 * DAY)),
         ];
-        let after = project_rows(&model, Some(&repos), &[], None, "", 10 * DAY);
+        let after = project_rows(&model, Some(&repos), None, "", &[], 10 * DAY);
         let shown = filter(&after, "");
         assert_eq!(
             row_texts(&after, &shown),
@@ -1862,7 +1965,7 @@ mod tests {
 
         // A registered project chasmd doesn't list, its root gone, isn't
         // offered.
-        let gone = project_rows(&model, Some(&repos[1..]), &[], None, "", 10 * DAY);
+        let gone = project_rows(&model, Some(&repos[1..]), None, "", &[], 10 * DAY);
         assert!(gone.iter().all(|r| r.title != "acme"));
 
         // Chasm's own use counts, and live work leads.
@@ -1897,7 +2000,7 @@ mod tests {
             last_activity_ms: DAY,
         }));
         let busy = SidebarModel::build_placed(&rows);
-        let live = project_rows(&busy, Some(&repos), &[], None, "", 10 * DAY);
+        let live = project_rows(&busy, Some(&repos), None, "", &[], 10 * DAY);
         assert_eq!(live[0].title, "acme");
         assert_eq!(live[0].tag.as_deref(), Some("1 live"));
         assert!(live[0].live);
@@ -1913,7 +2016,7 @@ mod tests {
         repos[0].profile = Some("personal".into());
         repos[1].profile = Some("work".into());
         let names = |profile| {
-            let rows = project_rows(&model(), Some(&repos), &[], profile, "", 10 * DAY);
+            let rows = project_rows(&model(), Some(&repos), profile, "", &[], 10 * DAY);
             let mut names = titles(&rows, &rank(&rows, ""));
             names.retain(|n| ["app", "api", "tool"].contains(&n.as_str()));
             names
@@ -1931,7 +2034,7 @@ mod tests {
             repo("/code/claude-history", None, None),
             repo("/code/cloud", None, None),
         ];
-        let rows = project_rows(&model(), Some(&repos), &[], None, "", 10 * DAY);
+        let rows = project_rows(&model(), Some(&repos), None, "", &[], 10 * DAY);
         let found = |q: &str| titles(&rows, &rank(&rows, q));
         // Separators skipped; the closest match first.
         assert_eq!(found("claudehi"), ["claude-history"]);
@@ -1966,7 +2069,7 @@ mod tests {
             repo("/code/acme-agent-sandbox", None, Some(NOW - 13 * DAY)),
             repo("/code/ds-acme-agent", None, None),
         ];
-        let rows = project_rows(&model(), Some(&repos), &[], None, "", NOW);
+        let rows = project_rows(&model(), Some(&repos), None, "", &[], NOW);
         let found = |q: &str| titles(&rows, &rank(&rows, q));
         let expected = [
             "acme-agent",
@@ -1990,7 +2093,7 @@ mod tests {
             repo("/code/old-widget-tools", None, Some(DAY)),
             repo("/code/new-widget-kit", None, Some(NOW - DAY)),
         ];
-        let rows = project_rows(&model(), Some(&repos), &[], None, "", NOW);
+        let rows = project_rows(&model(), Some(&repos), None, "", &[], NOW);
         let found = |q: &str| titles(&rows, &rank(&rows, q));
         // Both match "widget" mid-name; the stale one's longer tail
         // doesn't make it the better match.
@@ -2017,7 +2120,7 @@ mod tests {
             folder("/code/notes", "notes", ProjectKind::Folder),
         ];
         let model = model();
-        let rows = project_rows(&model, Some(&repos), &[], None, "", 0);
+        let rows = project_rows(&model, Some(&repos), None, "", &[], 0);
         let shown: Vec<_> = rank(&rows, "")
             .into_iter()
             .map(|ix| &rows[ix])
@@ -2035,7 +2138,7 @@ mod tests {
         // `~` finds Home first, with no row for the path besides it; so
         // does its name.
         for typed in ["~", "~/", "home"] {
-            let rows = project_rows(&model, Some(&repos), &[], None, typed, 0);
+            let rows = project_rows(&model, Some(&repos), None, typed, &[], 0);
             let shown = rank(&rows, typed);
             assert_eq!(rows[shown[0]].title, "Home", "{typed}");
             assert!(
@@ -2060,7 +2163,7 @@ mod tests {
         std::fs::write(tmp.path().join("check.txt"), "").unwrap();
         let model = model();
         let path = format!("{root}/checkle");
-        let rows = project_rows(&model, Some(&[]), &[], None, &path, 0);
+        let rows = checked_rows(&model, Some(&[]), &[], None, &path);
         let shown: Vec<&Target> = (rank(&rows, &path).into_iter())
             .map(|ix| &rows[ix].target)
             .collect();
@@ -2078,7 +2181,7 @@ mod tests {
             .find(|r| r.target == Target::OpenRepo(path.clone()));
         assert_eq!(open.unwrap().tag.as_deref(), Some("use this path"));
         // A trailing slash names the same directory.
-        let rows = project_rows(&model, Some(&[]), &[], None, &format!("{path}/"), 0);
+        let rows = checked_rows(&model, Some(&[]), &[], None, &format!("{path}/"));
         assert!(
             rows.iter()
                 .any(|r| r.target == Target::OpenRepo(path.clone()))
@@ -2086,7 +2189,7 @@ mod tests {
         // Not a directory: made there. Not a path, with no root to make
         // it in: nothing offered.
         let nope = format!("{root}/nope");
-        let made = project_rows(&model, Some(&[]), &[], None, &nope, 0);
+        let made = checked_rows(&model, Some(&[]), &[], None, &nope);
         assert_eq!(
             made.iter().map(|r| &r.target).collect::<Vec<_>>(),
             [&Target::Create {
@@ -2094,7 +2197,7 @@ mod tests {
                 init: false
             }]
         );
-        assert!(project_rows(&model, Some(&[]), &[], None, "checkle", 0).is_empty());
+        assert!(checked_rows(&model, Some(&[]), &[], None, "checkle").is_empty());
 
         // The shared part of what starts with it, then the one match.
         assert_eq!(
@@ -2160,19 +2263,16 @@ mod tests {
     }
 
     fn answer(repos: Vec<Repo>, cx: &mut gpui::VisualTestContext) {
+        answer_with_roots(repos, Vec::new(), cx);
+    }
+
+    fn answer_with_roots(repos: Vec<Repo>, roots: Vec<RepoRoot>, cx: &mut gpui::VisualTestContext) {
         let req = *repos_asked(cx)
             .last()
             .expect("the repositories were asked for");
         cx.update(|_, cx| {
             SyncHub::global(cx).update(cx, |hub, cx| {
-                hub.answer(
-                    req,
-                    Ok(FetchBody::Repos {
-                        repos,
-                        roots: Vec::new(),
-                    }),
-                    cx,
-                )
+                hub.answer(req, Ok(FetchBody::Repos { repos, roots }), cx)
             })
         });
         cx.run_until_parked();
@@ -2204,6 +2304,46 @@ mod tests {
         });
         assert!(!shows("chooser-empty", cx));
         chooser.read_with(cx, |c, _| assert_eq!(titles(&c.rows, &c.shown), ["alpha"]));
+    }
+
+    #[gpui::test]
+    fn a_name_offers_to_make_a_project_once_checked(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let tmp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(tmp.path()).unwrap();
+        let (code, missing) = (base.join("code"), base.join("missing"));
+        std::fs::create_dir(&code).unwrap();
+        let roots = [&missing, &code]
+            .map(|p| RepoRoot {
+                path: p.to_string_lossy().into_owned(),
+                profile: None,
+            })
+            .to_vec();
+        let (chooser, cx) = open_picker_for(Opens::Agent, cx);
+        answer_with_roots(Vec::new(), roots, cx);
+        chooser.update_in(cx, |c, _, cx| {
+            c.query.update(cx, |q, cx| q.set_text("acme", cx))
+        });
+        // Nothing is said until the check is done.
+        chooser.read_with(cx, |c, cx| {
+            assert!(!c.picker.as_ref().unwrap().checked(c.query.read(cx).text()));
+        });
+        cx.run_until_parked();
+        assert!(!shows("chooser-empty", cx));
+        chooser.read_with(cx, |c, _| {
+            let offered: Vec<&Target> = c.shown.iter().map(|ix| &c.rows[*ix].target).collect();
+            let at = crate::paths::tilde(&missing.to_string_lossy());
+            assert_eq!(
+                offered,
+                [
+                    &Target::Create {
+                        path: code.join("acme").to_string_lossy().into_owned(),
+                        init: false,
+                    },
+                    &Target::Unusable(format!("{at} doesn't exist")),
+                ]
+            );
+        });
     }
 
     #[gpui::test]
@@ -2289,7 +2429,7 @@ mod offer_tests {
     /// The offers `query` makes, as their verb, name and path or reason.
     fn offered(roots: &[RepoRoot], profile: Option<&str>, query: &str) -> Vec<String> {
         let model = SidebarModel::default();
-        let rows = project_rows(&model, Some(&[]), roots, profile, query, 0);
+        let rows = checked_rows(&model, Some(&[]), roots, profile, query);
         rank(&rows, query)
             .into_iter()
             .map(|ix| &rows[ix])
@@ -2307,7 +2447,6 @@ mod offer_tests {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::create_dir_all(code.join("api/.git")).unwrap();
-        // A root that isn't there offers nothing.
         let roots = [
             root(&code, Some("me")),
             root(&base.join("missing"), Some("me")),
@@ -2315,19 +2454,31 @@ mod offer_tests {
             root(&other, Some("them")),
         ];
         let at = |p: &Path| crate::paths::tilde(&p.to_string_lossy());
-        // Setting git up in the folder that is there comes first; the
-        // other profile's root isn't offered.
+        // Setting git up in the folder that is there comes first; a root
+        // that isn't there says so; the other profile's root isn't
+        // offered.
+        let missing = |name: &str| {
+            format!(
+                "Can't create {} | {} doesn't exist",
+                at(&base.join("missing").join(name)),
+                at(&base.join("missing"))
+            )
+        };
         assert_eq!(
             offered(&roots, Some("me"), "acme"),
             [
                 format!("Set up git in acme | {}", at(&work.join("acme"))),
                 format!("Create acme | {}", at(&code.join("acme"))),
+                missing("acme"),
             ]
         );
         // A repository there already is listed, not offered.
         assert_eq!(
             offered(&roots, Some("me"), "api"),
-            [format!("Create api | {}", at(&work.join("api")))]
+            [
+                format!("Create api | {}", at(&work.join("api"))),
+                missing("api")
+            ]
         );
         assert_eq!(
             offered(&roots, Some("me"), "a b"),
@@ -2374,7 +2525,7 @@ mod offer_tests {
             profile: None,
         }];
         let model = SidebarModel::default();
-        let rows = project_rows(&model, Some(&repos), &[root(&code, None)], None, "Acme", 0);
+        let rows = checked_rows(&model, Some(&repos), &[root(&code, None)], None, "Acme");
         assert!(rows.iter().all(|r| !r.target.makes()));
     }
 }
