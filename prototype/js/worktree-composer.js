@@ -200,7 +200,7 @@ function locErrHtml(s) {
 function locStart(s, text) {
   const l = locOf(s), p = locProj(s);
   if (l.mode === 'pr' && !l.pr) { locOpen('pr'); return; }
-  if (locBlocked(s)) { const b = $('lbr'); if (b) { b.focus(); b.select(); } return locRender(); }
+  if (locBlocked(s)) { if (l.mode === 'new' && !locBranch(s)) l.err = 'The branch needs a name. Reset names it from your prompt.'; locRender(); const b = $('lbr'); if (b) { b.focus(); b.select(); } return; }
   const br = locBranch(s), base = locBase(s);
   const w = { id: 'n' + Date.now(), project: p.id, name: br };
   if (l.mode === 'pr') w.pr = { n: l.pr.n, state: l.pr.draft ? 'draft' : 'open', checks: 'pending' };
@@ -226,7 +226,7 @@ document.addEventListener('click', e => {
   if (d === 'seg') { const k = t.dataset.k; if (k === 'at') return locMode(s, 'at'); if (k === 'wt') return l.open && l.view === 'main' ? locClose() : locOpen(); return locMode(s, k === l.mode ? 'at' : k); }
   if (d === 'base') { const on = !l.baseOpen; Object.assign(l, { baseOpen: on, open: false, view: on ? 'base' : 'main', q: '', i: 0 }); return locRender(); }
   if (d === 'chpr') return locOpen('pr');
-  if (d === 'auto') { Object.assign(l, { edited: false, branch: '', reuse: false }); return locRender(); }
+  if (d === 'auto') { Object.assign(l, { edited: false, branch: '', reuse: false, err: null }); return locRender(); }
   if (d === 'rename') { l.reuse = false; l.edited = true; l.branch = locBranch(s); locRender(); const b = $('lbr'); if (b) { b.focus(); b.select(); } return; }
   if (d === 'fix') {
     if (t.dataset.k === 'reuse') { l.reuse = true; return locRender(); }
@@ -236,7 +236,7 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   const s = current(); if (!s || !s.loc) return;
   if (e.target.id === 'lpq') { s.loc.q = e.target.value; s.loc.i = 0; const l = $('chead').querySelector('.lpl'), f = $('chead').querySelector('.lpop'); const h = locPopHtml(s); const tmp = document.createElement('div'); tmp.innerHTML = h; if (l) l.innerHTML = tmp.querySelector('.lpl').innerHTML; return; }
-  if (e.target.id === 'lbr') { Object.assign(s.loc, { edited: true, branch: e.target.value, reuse: false }); return locRender(); }
+  if (e.target.id === 'lbr') { const v = e.target.value; Object.assign(s.loc, { edited: !!v.trim(), branch: v, reuse: false, err: null }); return locRender(); } // an emptied field goes back to the prompt's name
   if (e.target.id === 'input' && locNew(s) && !s.loc.edited && s.loc.mode === 'new') { const b = $('lbr'); if (b) { b.value = locBranch(s); b.size = Math.max(16, Math.min(40, b.value.length + 1)); } $('chint').innerHTML = locHintHtml(s); $('lstrip').innerHTML = locStripHtml(s) + locErrHtml(s); if (LOCV.v === 'c') locRender(); }
 });
 // keys that belong to the location control win over the global ones while it has focus
