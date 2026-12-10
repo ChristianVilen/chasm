@@ -43,6 +43,8 @@ copied with `chasm-markup`, `chasm-ui` and `chasm-editor` from the same commit.
   and `cached_block` are removed. Code blocks and tables no longer register
   scroll handles with a block cache (`scrolls`, `scroll_handle`).
 - `looks_wrapped` (a GitHub file-view heuristic) is removed.
+- Clickable task checkboxes are removed: `MarkupStyle::on_task`,
+  `TaskClick` and the renderer's `path`. Checkboxes only show their state.
 - `init` only starts loading the highlighting grammars; the Lato and Roboto
   Mono fonts were for the Slack style.
 - Tests of removed code are removed (`reveal`, mentions, URL labels);

@@ -1396,7 +1396,6 @@ impl ChatView {
             };
             body = body.child(chasm_markup_view::render_part(
                 parsed.block(part),
-                part.block,
                 parsed.prev(part),
                 part.part,
                 style,

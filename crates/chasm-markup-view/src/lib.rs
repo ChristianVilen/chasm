@@ -11,7 +11,7 @@ pub use highlight::{Lookup, lookup as highlight_lookup, stats as highlight_stats
 
 use gpui::{
     AnyElement, App, Div, ElementId, Entity, FontFeatures, FontWeight, Hsla, Pixels, SharedString,
-    Window, div, prelude::*, px, relative, rgba, svg,
+    div, prelude::*, px, relative, rgba, svg,
 };
 use markup::highlight::Token;
 use markup::quote::leaves;
@@ -113,9 +113,6 @@ pub struct MarkupStyle {
     pub checkbox_unchecked_background: Hsla,
     pub checkbox_unchecked_border: Hsla,
     pub alert_colors: AlertColors,
-    /// Called with the path of a task list item whose checkbox is clicked;
-    /// `None` leaves checkboxes inert.
-    pub on_task: Option<TaskClick>,
     /// Makes what cites a file a link to it: words of plain text, inline
     /// code and link targets (see [`markup::file_links`]). Called with the
     /// text and whether it is a word of plain text; `None` links no files.
@@ -134,9 +131,6 @@ pub struct CodeHeader {
     pub text_size: Pixels,
     pub color: Hsla,
 }
-
-/// Toggles the task list item at a path of block, item and cell indexes.
-pub type TaskClick = Rc<dyn Fn(&[usize], &mut Window, &mut App)>;
 
 #[derive(Clone, Copy)]
 pub enum Numbering {
@@ -399,7 +393,6 @@ impl MarkupStyle {
                 warning: c(0x9a6700ff, 0xd29922ff),
                 caution: c(0xd1242fff, 0xf85149ff),
             },
-            on_task: None,
             file_links: None,
         }
     }
@@ -461,14 +454,12 @@ pub fn render_decorated(
         .into_any_element()
 }
 
-/// Part `part` of `block`, block `index` of its document, which follows
-/// `prev`, as [`render`] would show it there, with `trailing` after its
-/// last text if [`ends_in_text`] says it ends in text, and its texts
-/// fading in as `fade` says.
+/// Part `part` of `block`, which follows `prev`, as [`render`] would show
+/// it there, with `trailing` after its last text if [`ends_in_text`] says
+/// it ends in text, and its texts fading in as `fade` says.
 #[allow(clippy::too_many_arguments)]
 pub fn render_part(
     block: &Block,
-    index: usize,
     prev: Option<&Block>,
     part: Part,
     style: &MarkupStyle,
@@ -495,7 +486,6 @@ pub fn render_part(
         fades.reverse();
         renderer.fades = fades;
     }
-    renderer.path.push(index);
     let (gap, body) = match (part, block) {
         (Part::Item(ix), Block::List(list)) => {
             let gap = if ix == 0 {
@@ -578,8 +568,6 @@ struct Renderer<'a> {
     select: Option<SelectBody>,
     /// Selectable paragraphs rendered so far, which numbers the next.
     paragraphs: usize,
-    /// The node being rendered, as a path of block, item and cell indexes.
-    path: Vec<usize>,
     /// Text leaves rendered so far, selectable or not, in the order
     /// [`part_texts`] lists them.
     leaves: usize,
@@ -600,7 +588,6 @@ impl<'a> Renderer<'a> {
             heading_size: None,
             select,
             paragraphs: 0,
-            path: Vec::new(),
             leaves: 0,
             trail_at: None,
             trailing: None,
@@ -695,13 +682,10 @@ impl<'a> Renderer<'a> {
         let mut prev: Option<&Block> = None;
         blocks
             .iter()
-            .enumerate()
-            .map(|(ix, block)| {
+            .map(|block| {
                 let gap = self.gap_before(block, prev, gap);
                 prev = Some(block);
-                self.path.push(ix);
                 let block = self.block(block);
-                self.path.pop();
                 div().w_full().pt(gap).child(block).into_any_element()
             })
             .collect()
@@ -889,7 +873,6 @@ impl<'a> Renderer<'a> {
         let bullet_kind = self.list_depth % 3;
         let numbering = style.numbering[self.list_depth % 3];
         self.list_depth += 1;
-        self.path.push(ix);
         let marker = match (item.task, list.start) {
             // GitHub pulls the checkbox 1.4em left of the text.
             (Some(checked), _) => div()
@@ -910,7 +893,6 @@ impl<'a> Renderer<'a> {
             ),
         };
         let blocks = self.blocks(&item.blocks, inner_gap);
-        self.path.pop();
         self.list_depth -= 1;
         div()
             .when(ix > 0, |this| this.pt(item_gap))
@@ -920,8 +902,7 @@ impl<'a> Renderer<'a> {
             .into_any_element()
     }
 
-    /// The checkbox of the task list item at `self.path`, which toggles
-    /// it when the style takes clicks.
+    /// A task list item's checkbox.
     fn checkbox(&mut self, checked: bool) -> AnyElement {
         let style = self.style;
         let size = px(13.) * style.zoom;
@@ -952,22 +933,6 @@ impl<'a> Renderer<'a> {
                         .border_color(style.checkbox_unchecked_border)
                 },
             );
-        let check = match style.on_task.clone() {
-            Some(on_task) => {
-                let path = self.path.clone();
-                check
-                    .id(self.id())
-                    .cursor_pointer()
-                    // Keeps the click from starting a text selection.
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        on_task(&path, window, cx);
-                    })
-                    .into_any_element()
-            }
-            None => check.into_any_element(),
-        };
         div()
             .h(style.text_size * style.line_height)
             .pt(top)
@@ -1004,9 +969,7 @@ impl<'a> Renderer<'a> {
                     Some(Alignment::Right) => cell.text_right(),
                     _ => cell,
                 };
-                self.path.extend([row_ix, col_ix]);
                 cells.push(cell.child(self.text(spans)));
-                self.path.truncate(self.path.len() - 2);
             }
         }
         div()

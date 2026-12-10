@@ -66,18 +66,6 @@ pub fn system_dark(_cx: &App) -> bool {
     best.is_some_and(|name| &*name == dark_aqua)
 }
 
-pub fn reduce_transparency() -> bool {
-    // objc2-app-kit declares this under its NSAccessibility feature, which
-    // gpui's dependency graph doesn't enable.
-    // SAFETY: an NSWorkspace property returning BOOL, available since 10.10.
-    unsafe {
-        msg_send![
-            &*NSWorkspace::sharedWorkspace(),
-            accessibilityDisplayShouldReduceTransparency
-        ]
-    }
-}
-
 pub fn reduce_motion() -> bool {
     // SAFETY: an NSWorkspace property returning BOOL, available since 10.12.
     unsafe {

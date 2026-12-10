@@ -30,5 +30,7 @@ Every file of the crate but `src/highlight.rs`: `src/lib.rs`,
   running draftmux's markdown formatter, and is renamed
   `replace_all_is_one_atomic_undo_step_between_typing_runs`.
 - `platform::RICH_SANS`, the Mail style's font, is removed.
+- Search tints are removed: `Editor::set_found` and the `found` and
+  `found_current` colors of `EditorStyle`.
 - Timings are enabled by `CHASM_TIMING` instead of `DRAFTMUX_TIMING`.
 - The module doc no longer calls the editor draftmux's.

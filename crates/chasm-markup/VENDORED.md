@@ -17,7 +17,7 @@ same commit.
 
 | Chasm | draftmux |
 | --- | --- |
-| `src/lib.rs`, `src/github.rs`, `src/highlight.rs`, `src/source_map.rs` | the same paths |
+| `src/lib.rs`, `src/github.rs`, `src/highlight.rs` | the same paths |
 | `tests/github.rs`, `tests/fixtures.rs`, `tests/common/mod.rs` | the same paths |
 | `tests/fixtures/github/` | the same path |
 | `tests/snapshots/github__*.snap`, `tests/snapshots/fixtures__github_*.snap` | the same paths |
@@ -29,9 +29,11 @@ same commit.
 - `lib.rs` declares only the copied modules and drops the
   `replace_shortcodes` re-export. Its module doc and `Block::Code`'s `lang`
   doc no longer describe Slack.
-- `source_map.rs` drops `Node::shift_text`, `restore_crlf` and `restore_node`,
-  which only the rich-text, Slack and plain-text parsers called. A doc
-  comment on `locate` no longer mentions rich text.
+- Source maps are removed: `source_map.rs` is not kept, and `github.rs`
+  drops `parse_file_mapped`, `toggle_task` and the mapping half of its walk,
+  so it builds only the block tree. Nothing in Chasm read the maps; they
+  served draftmux's review and editable checkboxes. `tests/github.rs` drops
+  the `toggle_task` tests and the `parse_file_mapped` check.
 - `tests/fixtures.rs` keeps only the GitHub fixtures; `tests/common/mod.rs`
   drops `posted`, the Slack outline.
 - `indexmap`, `serde_yaml_ng`, `unicode-width` and the `pulldown-cmark`
@@ -51,13 +53,4 @@ same commit.
   `fixtures/{format,mrkdwn,rich,slack}`.
 - `source_map.rs`, `review_sources.rs` and `maps/` under `tests/`. They test
   source maps through a harness shared by every target, and walk draftmux's
-  review corpus (`crates/draftmux/fixtures/review`). Among them are
-  GitHub-only map tests (links, entities, escaped table pipes, code spans);
-  `src/source_map.rs` keeps only its lexer unit tests.
-
-## Copied but unused
-
-The GitHub parser builds its blocks together with a source map, so
-`source_map.rs` stays whole. Nothing in Chasm reads the maps yet:
-`github::parse_file_mapped`, `toggle_task` and
-`SourceMap::locate` served draftmux's review and editable checkboxes.
+  review corpus (`crates/draftmux/fixtures/review`).

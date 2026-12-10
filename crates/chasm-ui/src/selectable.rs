@@ -12,11 +12,9 @@
 //! everything. Pressing outside the
 //! surface clears the selection.
 //!
-//! Besides the selection, a surface can tint and underline tagged ranges
-//! ([`TextSelection::set_tracked`]) and report where it placed each; a
-//! click on one, which selects nothing, reports [`TrackedClicked`]. And it
-//! can tint what a search found ([`TextSelection::set_found`]) and report
-//! where the match the search is at was placed, to scroll to it.
+//! Besides the selection, a surface can tint what a search found
+//! ([`TextSelection::set_found`]) and report where the match the search is
+//! at was placed, to scroll to it.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -124,9 +122,6 @@ impl Scroller {
 /// The selection changed; the range is in each end's paragraph.
 pub struct SelectionChanged;
 
-/// A click that selected nothing landed on the tracked range with this tag.
-pub struct TrackedClicked(pub u64);
-
 /// The button was released on a selection made with a press of `clicks`
 /// clicks: 2 for a word, 3 for a paragraph.
 pub struct SelectionFinished {
@@ -151,13 +146,6 @@ pub struct TextSelection {
     rects: Vec<(Key, Bounds<Pixels>)>,
     anchor: Option<Pos>,
     head: Option<Pos>,
-    /// Ranges tinted and underlined, each with a tag, start and end in
-    /// reading order.
-    tracked: Vec<(u64, Pos, Pos)>,
-    /// The tint and the underline of `tracked`.
-    tracked_colors: (Hsla, Hsla),
-    /// Where the current frame placed the parts of `tracked`, by tag.
-    tracked_rects: Vec<(u64, Bounds<Pixels>)>,
     found: Found,
     /// While the button is down: what the drag extends by and the unit it
     /// started on, which stays selected whichever way it goes.
@@ -167,8 +155,6 @@ pub struct TextSelection {
     pointer: Point<Pixels>,
     /// Whether a drag past the edge is scrolling.
     autoscrolling: bool,
-    /// Where a plain single press landed, until the button is released.
-    pressed: Option<Pos>,
     /// The clicks of the press that started the selection being made.
     clicks: usize,
     /// Where the last press landed, and whether the pointer has since moved
@@ -211,7 +197,6 @@ enum Unit {
 impl EventEmitter<SelectionChanged> for TextSelection {}
 impl EventEmitter<SelectionStarted> for TextSelection {}
 impl EventEmitter<SelectionFinished> for TextSelection {}
-impl EventEmitter<TrackedClicked> for TextSelection {}
 
 impl gpui::Focusable for TextSelection {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -229,15 +214,11 @@ impl TextSelection {
             rects: Vec::new(),
             anchor: None,
             head: None,
-            tracked: Vec::new(),
-            tracked_colors: (Hsla::default(), Hsla::default()),
-            tracked_rects: Vec::new(),
             found: Found::default(),
             dragging: None,
             scroller: None,
             pointer: Point::default(),
             autoscrolling: false,
-            pressed: None,
             clicks: 0,
             press: Point::default(),
             moved: false,
@@ -254,56 +235,9 @@ impl TextSelection {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.texts.clear();
         self.sources.clear();
-        self.tracked.clear();
         self.found.ranges.clear();
         self.found.current = None;
         self.clear(cx);
-    }
-
-    /// Tints `ranges`, start and end in reading order, in `tint` and
-    /// underlines them in `line`; [`Self::tracked_rects`] tells where each
-    /// tag's range was placed.
-    pub fn set_tracked(
-        &mut self,
-        ranges: Vec<(u64, Pos, Pos)>,
-        tint: Hsla,
-        line: Hsla,
-        cx: &mut Context<Self>,
-    ) {
-        if self.tracked != ranges || self.tracked_colors != (tint, line) {
-            self.tracked = ranges;
-            self.tracked_colors = (tint, line);
-            cx.notify();
-        }
-    }
-
-    /// The tracked parts of paragraph `key`, whose text is `len` bytes
-    /// long, with their tags.
-    pub fn tracked_in(&self, key: Key, len: usize) -> Vec<(u64, Range<usize>)> {
-        self.tracked
-            .iter()
-            .filter_map(|&(tag, start, end)| Some((tag, part_in(start, end, key, len)?)))
-            .collect()
-    }
-
-    /// The tint and the underline of the tracked ranges.
-    pub fn tracked_colors(&self) -> (Hsla, Hsla) {
-        self.tracked_colors
-    }
-
-    pub(crate) fn placed_tracked(&mut self, tag: u64, rect: Bounds<Pixels>) {
-        self.tracked_rects.push((tag, rect));
-    }
-
-    /// Window-space rectangles of the range tagged `tag`, one per line
-    /// fragment in reading order, as placed in the last frame's prepaint;
-    /// a later sibling of the surface sees this frame's in its own.
-    pub fn tracked_rects(&self, tag: u64) -> Vec<Bounds<Pixels>> {
-        self.tracked_rects
-            .iter()
-            .filter(|(placed, _)| *placed == tag)
-            .map(|(_, rect)| *rect)
-            .collect()
     }
 
     /// Tints `ranges`, which are in reading order and don't overlap, as
@@ -378,27 +312,13 @@ impl TextSelection {
         cx.notify();
     }
 
-    /// Ends a drag; a plain click that selected nothing on a tracked range
-    /// reports it.
+    /// Ends a drag.
     fn mouse_up(&mut self, cx: &mut Context<Self>) {
         let made = self.dragging.take().is_some();
         if made && self.range().is_some() {
             cx.emit(SelectionFinished {
                 clicks: self.clicks,
             });
-        }
-        let Some(pos) = self.pressed.take() else {
-            return;
-        };
-        if self.range().is_some() {
-            return;
-        }
-        let clicked = self
-            .tracked
-            .iter()
-            .find(|(_, start, end)| *start <= pos && pos <= *end);
-        if let Some(&(tag, _, _)) = clicked {
-            cx.emit(TrackedClicked(tag));
         }
     }
 
@@ -597,9 +517,7 @@ impl TextSelection {
         };
         window.focus(&self.focus, cx);
         cx.emit(SelectionStarted);
-        let plain = event.click_count == 1 && !event.modifiers.modified();
         self.clicks = event.click_count;
-        self.pressed = plain.then_some(pos);
         let unit = match event.click_count {
             1 => Unit::Char,
             2 => Unit::Word,
@@ -794,7 +712,6 @@ pub fn area(state: &Entity<TextSelection>, cx: &App) -> Div {
                         state.update(cx, |this, _| {
                             this.painted.clear();
                             this.rects.clear();
-                            this.tracked_rects.clear();
                             this.found.rect = None;
                         })
                     }

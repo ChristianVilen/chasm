@@ -23,10 +23,6 @@ pub fn system_dark(cx: &App) -> bool {
     )
 }
 
-pub fn reduce_transparency() -> bool {
-    false
-}
-
 pub fn reduce_motion() -> bool {
     false
 }

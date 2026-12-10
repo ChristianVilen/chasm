@@ -35,17 +35,17 @@ The alert icons are GitHub's octicons (Primer, MIT).
   read, without draftmux's light palette or Reduce Transparency tints, and
   `menu.rs` draws menus with the prototype's colours, edge, shadow, radii
   and text size.
+- `inline_text.rs` drops review marks (`Segment::mark`, `SegmentMark`,
+  `MarkHandlers`, `HunkClick`, `InlineText::marks`) and the drawing and
+  hit-testing of tracked ranges. `selectable.rs` drops tracked ranges
+  (`set_tracked`, `tracked_rects`, `TrackedClicked`). `system.rs` drops
+  `reduce_transparency`.
 
 ## Copied but unused
 
-`inline_text.rs` is unchanged. Its layout, hit-testing and painting carry
-features only draftmux's removed renderer paths used: review marks
-(`Segment::mark`, `SegmentMark`, `MarkHandlers`, `HunkClick`,
-`InlineText::marks`), Slack's blank-line height (`InlineText::blank_line`)
-and chip icons (`Chip::icon`, `Icon`). Removing them would mean editing the
-element's layout and paint code rather than deleting whole features.
-`selectable.rs` likewise keeps draftmux's tracked ranges, find highlights,
-flashes and marks.
+`inline_text.rs` keeps features only draftmux's removed renderer paths
+used: Slack's blank-line height (`InlineText::blank_line`) and chip icons
+(`Chip::icon`, `Icon`). `selectable.rs` keeps draftmux's flashes and marks.
 
 ## Not copied
 

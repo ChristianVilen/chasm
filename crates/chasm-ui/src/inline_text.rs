@@ -16,8 +16,8 @@ use std::rc::Rc;
 use gpui::{
     AnyTooltip, AnyView, App, AvailableSpace, BorderStyle, Bounds, Corners, CursorStyle,
     DispatchPhase, Edges, Element, ElementId, FontStyle, FontWeight, GlobalElementId, Hitbox,
-    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, ShapedLineCursor, SharedString, Size,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ShapedLine, ShapedLineCursor, SharedString, Size,
     StrikethroughStyle, TextAlign, TextRun, TransformationMatrix, UnderlineStyle, WhiteSpace,
     Window, fill, point, px, quad, size,
 };
@@ -34,7 +34,6 @@ pub struct InlineText {
     blank_line: Option<Pixels>,
     hanging: Pixels,
     select: Option<Select>,
-    marks: Option<Rc<MarkHandlers>>,
     trailing: Option<Trailing>,
     fade: Option<Fade>,
     laid: Rc<RefCell<Option<Laid>>>,
@@ -99,22 +98,6 @@ pub struct Segment {
     pub chip: Option<Chip>,
     /// Opened on click.
     pub link: Option<Link>,
-    /// A change in a redline, which reacts to the pointer.
-    pub mark: Option<SegmentMark>,
-}
-
-/// How a change in a redline is drawn behind and around its text.
-#[derive(Clone)]
-pub struct SegmentMark {
-    pub hunk: usize,
-    pub background: Option<Hsla>,
-    /// An outline just outside the background's edge.
-    pub ring: Option<Hsla>,
-    /// An underline in this color.
-    pub underline: Option<Hsla>,
-    /// A bar in this color in place of the text, for where text was
-    /// removed.
-    pub bar: Option<Hsla>,
 }
 
 /// What a linked segment opens.
@@ -167,18 +150,6 @@ impl Over {
     fn is(&self, target: &SharedString, bounds: Bounds<Pixels>) -> bool {
         self.target == *target && self.bounds == bounds
     }
-}
-
-/// Called with the hunk of a clicked mark.
-pub type HunkClick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
-
-/// What clicking and hovering a [`SegmentMark`] do, given its hunk.
-pub struct MarkHandlers {
-    pub click: HunkClick,
-    /// Called on each pointer move over a mark, with the pointer's position.
-    pub hover: Rc<dyn Fn(usize, Point<Pixels>)>,
-    /// Told where each mark is laid out, every frame it is.
-    pub placed: Rc<dyn Fn(usize, Bounds<Pixels>)>,
 }
 
 /// A box around a segment, like a CSS inline element's background, border
@@ -241,7 +212,6 @@ impl InlineText {
             blank_line: None,
             hanging: px(0.),
             select: None,
-            marks: None,
             trailing: None,
             fade: None,
             laid: Rc::default(),
@@ -281,12 +251,6 @@ impl InlineText {
         self
     }
 
-    /// Makes the segments' marks react to clicks and hovering.
-    pub fn marks(mut self, marks: Option<Rc<MarkHandlers>>) -> Self {
-        self.marks = marks;
-        self
-    }
-
     fn collect_text(
         &self,
         registry: &crate::selectable::TextRegistry,
@@ -307,28 +271,6 @@ impl InlineText {
                 .collect::<String>()
                 .into(),
         }
-    }
-
-    /// Whether the mark on `before` goes on into `after`, the next fragment
-    /// on its line, as one shape: the same mark on adjacent text of two
-    /// segments, such as differently colored code.
-    fn mark_continues(&self, pieces: &[Piece], before: &Frag, after: &Frag) -> bool {
-        let (first, second) = (&pieces[before.piece], &pieces[after.piece]);
-        let mark = |piece: &Piece| {
-            self.segments[piece.segment]
-                .mark
-                .as_ref()
-                .filter(|mark| mark.bar.is_none())
-        };
-        after.piece == before.piece + 1
-            && second.breaks == 0
-            && before.range.end == first.line.len()
-            && after.range.start == 0
-            && first.trail == px(0.)
-            && second.lead == px(0.)
-            && mark(first).zip(mark(second)).is_some_and(|(a, b)| {
-                a.hunk == b.hunk && a.background == b.background && a.ring == b.ring
-            })
     }
 
     /// How far in a line wrapped onto the next starts; lines after a
@@ -423,11 +365,6 @@ pub struct Hitboxes {
     text: Option<Hitbox>,
     /// Links' parts, where they are and what they open.
     links: Vec<(Hitbox, Bounds<Pixels>, Link)>,
-    /// Marked changes and their hunks.
-    marks: Vec<(Hitbox, usize)>,
-    /// Where the selection's tracked ranges fall in this text, which a
-    /// click opens.
-    tracked: Vec<(Bounds<Pixels>, Hitbox)>,
 }
 
 impl Element for InlineText {
@@ -492,8 +429,6 @@ impl Element for InlineText {
         let mut hitboxes = Hitboxes {
             text: None,
             links: Vec::new(),
-            marks: Vec::new(),
-            tracked: Vec::new(),
         };
         if let Some(select) = &self.select {
             let laid = self.laid.clone();
@@ -525,29 +460,6 @@ impl Element for InlineText {
         // follow them in the same frame.
         if let Some(select) = &self.select {
             let len = self.segments.iter().map(|s| s.text.len()).sum();
-            let parts = select.state.read(cx).tracked_in(select.key, len);
-            let mut placed = Vec::new();
-            for (line, top, left) in positioned(laid, bounds).filter(|_| !parts.is_empty()) {
-                for frag in &line.frags {
-                    let piece = &laid.shaped.pieces[frag.piece];
-                    let x = left + frag.x;
-                    let at = |ix: usize| {
-                        x + piece.line.x_for_index(ix - piece.start)
-                            - piece.line.x_for_index(frag.range.start)
-                    };
-                    for (tag, part) in &parts {
-                        let start = part.start.max(piece.start + frag.range.start);
-                        let end = part.end.min(piece.start + frag.range.end);
-                        if start < end {
-                            let rect = Bounds::from_corners(
-                                point(at(start), top),
-                                point(at(end), top + laid.shaped.line_height),
-                            );
-                            placed.push((*tag, rect));
-                        }
-                    }
-                }
-            }
             // The start of the match a search is at, for scrolling to it.
             let current = select.state.read(cx).current_found_in(select.key);
             if let Some(start) = current.filter(|start| *start < len) {
@@ -566,40 +478,11 @@ impl Element for InlineText {
                     select.state.update(cx, |state, _| state.placed_found(rect));
                 }
             }
-            if !placed.is_empty() {
-                select.state.update(cx, |state, _| {
-                    for (tag, rect) in &placed {
-                        state.placed_tracked(*tag, *rect);
-                    }
-                });
-                hitboxes.tracked = placed
-                    .into_iter()
-                    .map(|(_, rect)| (rect, window.insert_hitbox(rect, HitboxBehavior::Normal)))
-                    .collect();
-            }
         }
         for (line, top, left) in positioned(laid, bounds) {
             for frag in &line.frags {
                 let piece = &laid.shaped.pieces[frag.piece];
                 let segment = &self.segments[piece.segment];
-                if let Some(handlers) = &self.marks
-                    && let Some(mark) = &segment.mark
-                {
-                    let (lead, trail) = frag.edges(piece);
-                    let width = piece.line.x_for_index(frag.range.end)
-                        - piece.line.x_for_index(frag.range.start);
-                    let mut bounds = Bounds::new(
-                        point(left + frag.x - lead, top),
-                        size(lead + width + trail, laid.shaped.line_height),
-                    );
-                    // A bar is too thin to aim at.
-                    if mark.bar.is_some() {
-                        bounds = bounds.dilate(px(3.));
-                    }
-                    (handlers.placed)(mark.hunk, bounds);
-                    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                    hitboxes.marks.push((hitbox, mark.hunk));
-                }
                 if let Some(link) = &segment.link {
                     // A chip's box, icon included, is part of the link.
                     let (lead, trail) = frag.edges(piece);
@@ -636,22 +519,6 @@ impl Element for InlineText {
         if let Some(hitbox) = &hitboxes.text {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
         }
-        if let Some(select) = &self.select
-            && !hitboxes.tracked.is_empty()
-        {
-            let (tint, line) = select.state.read(cx).tracked_colors();
-            for (rect, hitbox) in &hitboxes.tracked {
-                window.set_cursor_style(CursorStyle::PointingHand, hitbox);
-                window.paint_quad(fill(*rect, tint));
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(rect.left(), rect.bottom() - px(1.5)),
-                        size(rect.size.width, px(1.)),
-                    ),
-                    line,
-                ));
-            }
-        }
         // What a search found, then the selection,
         // whose rectangles are reported.
         let selected = self.select.as_ref().map_or(Vec::new(), |select| {
@@ -687,7 +554,7 @@ impl Element for InlineText {
         for (line, top, left) in positioned(laid, bounds) {
             let baseline = top + shaped.baseline;
             let shown = top + shaped.line_height > clip_top && top < clip_bottom;
-            for (ix, frag) in line.frags.iter().enumerate() {
+            for frag in &line.frags {
                 let piece = &shaped.pieces[frag.piece];
                 let segment = &self.segments[piece.segment];
                 let whole = frag.range.start == 0 && frag.range.end == piece.line.len();
@@ -708,21 +575,6 @@ impl Element for InlineText {
                     &cut
                 };
                 let x = left + frag.x;
-                if shown && let Some(mark) = &segment.mark {
-                    let joined = |before: &Frag, after: &Frag| {
-                        self.mark_continues(&shaped.pieces, before, after)
-                    };
-                    let opens = frag.range.start == 0
-                        && !ix
-                            .checked_sub(1)
-                            .is_some_and(|prev| joined(&line.frags[prev], frag));
-                    let closes = frag.range.end == piece.line.len()
-                        && !line
-                            .frags
-                            .get(ix + 1)
-                            .is_some_and(|next| joined(frag, next));
-                    paint_mark(mark, opens, closes, piece, frag, part, x, baseline, window);
-                }
                 if shown && let Some(chip) = &segment.chip {
                     paint_chip(chip, segment, piece, frag, part, x, baseline, window, cx);
                 }
@@ -851,43 +703,6 @@ impl Element for InlineText {
                 }
             });
         }
-        let Some(handlers) = self.marks.clone() else {
-            return;
-        };
-        for (hitbox, hunk) in hitboxes.marks.drain(..) {
-            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-            // The press doesn't reach the window around the change, which
-            // treats a press elsewhere as clearing the selected change.
-            window.on_mouse_event({
-                let hitbox = hitbox.clone();
-                move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && event.button == MouseButton::Left
-                        && hitbox.is_hovered(window)
-                    {
-                        cx.stop_propagation();
-                    }
-                }
-            });
-            window.on_mouse_event({
-                let hitbox = hitbox.clone();
-                let click = handlers.click.clone();
-                move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && event.button == MouseButton::Left
-                        && hitbox.is_hovered(window)
-                    {
-                        click(hunk, window, cx);
-                    }
-                }
-            });
-            let hover = handlers.hover.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                if phase == DispatchPhase::Bubble && hitbox.is_hovered(window) {
-                    hover(hunk, event.position);
-                }
-            });
-        }
     }
 }
 
@@ -973,81 +788,6 @@ fn size_of(lines: &[Line], shaped: &Shaped) -> Size<Pixels> {
         .fold(px(0.), Pixels::max);
     let height = lines.iter().map(|line| line_height(line, shaped)).sum();
     size(width.ceil(), height)
-}
-
-/// A mark's background and ring around one fragment of its text, as tall
-/// as the text's ascent and descent, rounded where the mark `opens` and
-/// `closes`.
-#[allow(clippy::too_many_arguments)]
-fn paint_mark(
-    mark: &SegmentMark,
-    opens: bool,
-    closes: bool,
-    piece: &Piece,
-    frag: &Frag,
-    part: &ShapedLine,
-    x: Pixels,
-    baseline: Pixels,
-    window: &mut Window,
-) {
-    let (lead, trail) = frag.edges(piece);
-    let bounds = Bounds::from_corners(
-        point(x - lead, baseline - piece.line.ascent - px(1.)),
-        point(
-            x + part.width + trail,
-            baseline + piece.line.descent + px(1.),
-        ),
-    );
-    let corners = |radius: Pixels| Corners {
-        top_left: if opens { radius } else { px(0.) },
-        bottom_left: if opens { radius } else { px(0.) },
-        top_right: if closes { radius } else { px(0.) },
-        bottom_right: if closes { radius } else { px(0.) },
-    };
-    if let Some(bar) = mark.bar {
-        let center = bounds.center().x;
-        window.paint_quad(quad(
-            Bounds::from_corners(
-                point(center - px(1.), bounds.top()),
-                point(center + px(1.), bounds.bottom()),
-            ),
-            Corners::all(px(1.)),
-            bar,
-            Edges::default(),
-            Hsla::transparent_black(),
-            BorderStyle::Solid,
-        ));
-    }
-    if let Some(background) = mark.background {
-        window.paint_quad(quad(
-            bounds,
-            corners(px(2.)),
-            background,
-            Edges::default(),
-            Hsla::transparent_black(),
-            BorderStyle::Solid,
-        ));
-    }
-    if let Some(ring) = mark.ring {
-        let width = px(1.5);
-        let edge = |on: bool| if on { width } else { px(0.) };
-        window.paint_quad(quad(
-            Bounds::from_corners(
-                point(bounds.left() - edge(opens), bounds.top() - width),
-                point(bounds.right() + edge(closes), bounds.bottom() + width),
-            ),
-            corners(px(3.5)),
-            Hsla::transparent_black(),
-            Edges {
-                top: width,
-                bottom: width,
-                left: edge(opens),
-                right: edge(closes),
-            },
-            ring,
-            BorderStyle::Solid,
-        ));
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1171,18 +911,11 @@ fn shape(
                 font: font.clone(),
                 color: segment.color.unwrap_or(style.color),
                 background_color: None,
-                underline: match segment.mark.as_ref().and_then(|mark| mark.underline) {
-                    Some(color) => Some(UnderlineStyle {
-                        thickness: px(1.),
-                        color: Some(color),
-                        wavy: false,
-                    }),
-                    None => segment.underline.then_some(UnderlineStyle {
-                        thickness: px(1.),
-                        color: None,
-                        wavy: false,
-                    }),
-                },
+                underline: segment.underline.then_some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: None,
+                    wavy: false,
+                }),
                 strikethrough: segment.strike.then_some(StrikethroughStyle {
                     thickness: px(1.),
                     color: None,
@@ -1643,9 +1376,7 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
-    use gpui::{
-        AppContext, Context, Entity, ParentElement, Render, Styled, prelude::FluentBuilder,
-    };
+    use gpui::{Context, ParentElement, Render, Styled, prelude::FluentBuilder};
 
     thread_local! {
         /// Pieces of text shaped, on this thread.
@@ -1894,79 +1625,6 @@ mod tests {
         let wrapped = trail_at(Some(full), cx);
         assert_eq!(wrapped.left(), px(0.));
         assert_eq!(wrapped.top(), inline.top() + px(20.));
-    }
-
-    struct Tracked {
-        state: Entity<crate::selectable::TextSelection>,
-    }
-
-    impl Render for Tracked {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let paragraph = InlineText::new(vec![Segment {
-                text: "One two three".into(),
-                ..Default::default()
-            }])
-            .selectable(Some(crate::selectable::Select {
-                state: self.state.clone(),
-                key: (0, 1),
-                color: Hsla::default(),
-                registry: None,
-            }));
-            crate::selectable::area(&self.state, cx)
-                .w(px(400.))
-                .child(paragraph)
-        }
-    }
-
-    #[gpui::test]
-    fn tracked_ranges_are_placed_where_their_text_is(cx: &mut gpui::TestAppContext) {
-        use crate::selectable::{Pos, TextSelection};
-        let (root, cx) = cx.add_window_view(|_, cx| Tracked {
-            state: cx.new(TextSelection::new),
-        });
-        let state = root.read_with(cx, |root, _| root.state.clone());
-        let at = |offset| Pos {
-            key: (0, 1),
-            offset,
-        };
-        cx.update(|_, cx| {
-            state.update(cx, |state, cx| {
-                // "two", and a range in no paragraph drawn here.
-                let ranges = vec![(7, at(4), at(7)), (9, at(13), at(13))];
-                state.set_tracked(ranges, Hsla::default(), Hsla::default(), cx)
-            })
-        });
-        cx.run_until_parked();
-        state.read_with(cx, |state, _| {
-            let two = state.tracked_rects(7);
-            assert_eq!(two.len(), 1);
-            assert!(two[0].size.width > px(0.) && two[0].size.height > px(0.));
-            assert!(two[0].left() > px(0.), "after \"One \"");
-            assert!(state.tracked_rects(9).is_empty());
-        });
-        // A click on it reports it; one that selects or lands elsewhere
-        // doesn't.
-        let clicked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        cx.update(|_, cx| {
-            let clicked = clicked.clone();
-            cx.subscribe(
-                &state,
-                move |_, event: &crate::selectable::TrackedClicked, _| {
-                    clicked.borrow_mut().push(event.0)
-                },
-            )
-            .detach();
-        });
-        let two = state.read_with(cx, |state, _| state.tracked_rects(7)[0]);
-        cx.simulate_click(two.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(*clicked.borrow(), [7]);
-        cx.simulate_click(
-            point(two.left() - px(20.), two.center().y),
-            gpui::Modifiers::none(),
-        );
-        cx.run_until_parked();
-        assert_eq!(*clicked.borrow(), [7]);
     }
 
     #[test]

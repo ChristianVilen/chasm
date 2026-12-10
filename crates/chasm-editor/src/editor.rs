@@ -274,10 +274,6 @@ pub struct EditorStyle {
     pub caret: Hsla,
     pub selection: Hsla,
     pub inactive_selection: Hsla,
-    /// The tint of the ranges [`Editor::set_found`] points out.
-    pub found: Hsla,
-    /// The tint of the one of them it singles out.
-    pub found_current: Hsla,
     /// Size the editor to its text, up to the available width, instead of
     /// filling its parent and scrolling. Scroll events then pass through to
     /// what contains it.
@@ -303,8 +299,6 @@ impl Default for EditorStyle {
             caret: rgb(0x0a6cf5).into(),
             selection: rgb(0xb3d4ff).into(),
             inactive_selection: rgb(0xdcdce0).into(),
-            found: rgba(0xffd60a59).into(),
-            found_current: rgba(0xff9500a6).into(),
             fit_content: false,
             grow_rows: None,
         }
@@ -351,20 +345,9 @@ pub struct Editor {
     /// Sees each paste first; see [`Editor::set_paste_handler`].
     paste_handler: Option<PasteHandler>,
     menu_renderer: Option<ContextMenuRenderer>,
-    pub(crate) found: Option<Found>,
     pub(crate) decorations: Option<Decorations>,
     /// Text the next layout scrolls into view.
     pub(crate) reveal: Option<Range<usize>>,
-}
-
-/// Search matches pointed out by a tint; see [`Editor::set_found`].
-pub(crate) struct Found {
-    /// In document order, not overlapping.
-    pub(crate) ranges: Vec<Range<usize>>,
-    /// The index of the one tinted more strongly.
-    pub(crate) current: Option<usize>,
-    /// The buffer revision the ranges are for; they show only on it.
-    pub(crate) revision: u64,
 }
 
 /// Pills behind ranges of the text; see [`Editor::set_decorations`].
@@ -413,7 +396,6 @@ impl Editor {
             painted_focused: false,
             blinking: false,
             blink_epoch: 0,
-            found: None,
             decorations: None,
             reveal: None,
         }
@@ -572,24 +554,6 @@ impl Editor {
     /// Redoes the last undone edit; see [`Editor::undo`].
     pub fn redo(&mut self, cx: &mut Context<Self>) -> bool {
         self.history_step(None, cx, false)
-    }
-
-    /// Tints `ranges` of the current text, which are in document order and
-    /// don't overlap, and the one at index `current` more strongly, to point
-    /// out search matches. They stay until replaced, and show only while the
-    /// text is unchanged: set them again after an edit.
-    pub fn set_found(
-        &mut self,
-        ranges: Vec<Range<usize>>,
-        current: Option<usize>,
-        cx: &mut Context<Self>,
-    ) {
-        self.found = (!ranges.is_empty()).then(|| Found {
-            ranges,
-            current,
-            revision: self.buffer.revision(),
-        });
-        cx.notify();
     }
 
     /// Draws a rounded pill in its color behind each of `ranges` of the

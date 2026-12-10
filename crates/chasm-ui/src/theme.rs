@@ -238,7 +238,7 @@ pub struct Palette {
     pub editor_text: Hsla,
     pub selection: Hsla,
     pub inactive_selection: Hsla,
-    /// The editor's tint on text that matches the find bar's.
+    /// The tint on text that matches the find bar's.
     pub found: Hsla,
     /// The tint on the match the find bar is at.
     pub found_current: Hsla,
@@ -276,8 +276,6 @@ impl Palette {
             caret: self.accent,
             selection: self.selection,
             inactive_selection: self.inactive_selection,
-            found: self.found,
-            found_current: self.found_current,
             ..EditorStyle::default()
         }
     }
