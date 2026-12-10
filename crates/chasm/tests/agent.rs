@@ -673,3 +673,15 @@ fn pr_is_an_alternative_to_branch_and_worktree() {
         text(&out)
     );
 }
+
+#[test]
+fn a_command_fails_at_once_with_a_hint_when_chasmd_is_not_running() {
+    let chasm = Chasm::prepare("down", 0);
+    let started = std::time::Instant::now();
+    let out = chasm.run(&["agent", "list"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("isn't running on channel"), "{stderr}");
+    assert!(stderr.contains("chasm ctl start"), "{stderr}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}

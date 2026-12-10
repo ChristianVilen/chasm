@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 use chasm_client::{ChannelConnector, Client, Event, Events, Store, TopicHandle, View};
 use chasm_core::channel::ChannelPaths;
+use chasm_core::daemon;
 use chasm_model::ActionId;
 use chasm_protocol::{
     ActResult, Action, FetchBody, FetchError, FetchReq, Row, ServerMsg, Topic, TopicSnapshot,
@@ -14,6 +15,8 @@ use chasm_protocol::{
 
 /// How long to wait for an answer that should come at once.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How often a connection that failed checks whether a chasmd is starting.
+const LOCK_POLL: Duration = Duration::from_millis(250);
 /// How long to wait for a worktree operation's result: each hook may take
 /// minutes, and chasmd stops one after ten.
 const WORKTREE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -26,7 +29,9 @@ pub struct Chasmd<'a> {
 }
 
 impl<'a> Chasmd<'a> {
-    /// Connects, waiting for chasmd's welcome.
+    /// Connects, waiting for chasmd's welcome. Once connecting has failed,
+    /// fails as soon as no chasmd holds the channel's lock, so none is
+    /// starting either.
     pub fn connect(paths: &'a ChannelPaths) -> Result<Self> {
         let config = crate::config(paths);
         let (client, events) = Client::start(config, ChannelConnector::new(paths.clone(), false));
@@ -36,10 +41,31 @@ impl<'a> Chasmd<'a> {
             events,
             store: Store::new(),
         };
-        chasmd.until(Some(Instant::now() + TIMEOUT), "connection", |e| {
-            matches!(e, Event::Welcome { .. }).then_some(())
-        })?;
-        Ok(chasmd)
+        let end = Instant::now() + TIMEOUT;
+        let mut failed = false;
+        loop {
+            // A failure repeated isn't told again, so the lock is looked at
+            // every so often rather than on each.
+            let step = (Instant::now() + LOCK_POLL).min(end);
+            match chasmd.pump(Some(step), false, |e| match e {
+                Event::Welcome { .. } => Some(true),
+                Event::ConnectFailed(_) => Some(false),
+                _ => None,
+            })? {
+                Stop::Found(true) => return Ok(chasmd),
+                Stop::Found(false) => failed = true,
+                Stop::Changed | Stop::Deadline => {}
+            }
+            if failed && daemon::lock_free(paths)? {
+                bail!(
+                    "chasmd isn't running on channel {}; start it with `chasm ctl start`",
+                    paths.channel
+                );
+            }
+            if Instant::now() >= end {
+                bail!("no connection from chasmd on channel {}", paths.channel);
+            }
+        }
     }
 
     /// Fetches `what`.
