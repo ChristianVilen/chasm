@@ -41,6 +41,11 @@
 //!   no text (only a signature, as claude's usually do), a call that
 //!   fails, a thought that streams text, a last call, then a streamed
 //!   reply. It takes about 20 seconds and reads no input until then.
+//! - `worklog`: a long turn of short model calls, each thinking first:
+//!   thinking before a call, two thoughts in a row, two calls at once,
+//!   a sentence of narration before a call, a failed call, and a reply
+//!   after two last thoughts. It takes about 12 seconds and reads no
+//!   input until then.
 //! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
 //!   most 600), then completes. It reads no input until then.
 //! - `/clear` (or `/reset`, `/new`): drops the conversation as claude
@@ -583,6 +588,7 @@ impl<W: Write> Agent<'_, W> {
                 self.open = Some(Open::Work { tool });
             }
             "think" => self.think(),
+            "worklog" => self.worklog(),
             "subagent" => {
                 let secs: u64 = text
                     .split_whitespace()
@@ -1067,6 +1073,120 @@ impl<W: Write> Agent<'_, W> {
         );
         pause(700);
         self.stream("sddm is fine: it starts, you log in, and it hands over. Then `kwin_wayland` exits at once because it cannot open `/dev/dri/card1`: the NVIDIA driver loaded without kernel modesetting. Add `nvidia-drm.modeset=1` to the kernel command line and reboot, or pick the X11 session in sddm until then.", std::time::Duration::from_millis(60));
+        self.success();
+    }
+
+    /// The `worklog` turn.
+    fn worklog(&mut self) {
+        let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+        let ran = |this: &mut Self, calls: &[(&str, &str, bool)]| {
+            let ids: Vec<String> = (calls.iter())
+                .map(|(command, ..)| this.tool_use("Bash", json!({"command": command})))
+                .collect();
+            pause(500);
+            for (id, (_, output, error)) in ids.iter().zip(calls) {
+                this.tool_result(id, output, *error);
+            }
+        };
+        self.thinking(
+            "The test is flaky only under load, so start from the last failing run's log.",
+            500,
+        );
+        ran(
+            self,
+            &[(
+                "cargo nextest run -p ledger --no-fail-fast 2>&1 | tail -5",
+                "FAIL ledger::sync::flush_waits_for_ack\n1 test failed, 211 passed",
+                false,
+            )],
+        );
+        self.thinking(
+            "It's the flush test again. Look at the test and at how flush waits.",
+            400,
+        );
+        ran(
+            self,
+            &[
+                (
+                    "rg -n 'fn flush_waits_for_ack' -A 30 crates/ledger/src",
+                    "sync.rs:212: fn flush_waits_for_ack() {",
+                    false,
+                ),
+                (
+                    "rg -n 'async fn flush' crates/ledger/src/sync.rs",
+                    "88: pub async fn flush(&self) -> Result<()> {",
+                    false,
+                ),
+            ],
+        );
+        self.text(
+            "The test sleeps 50ms for the ack instead of awaiting it. Checking how often it fails:",
+        );
+        ran(
+            self,
+            &[(
+                "for i in $(seq 20); do cargo nextest run -p ledger flush_waits >/dev/null || echo fail; done | wc -l",
+                "6",
+                false,
+            )],
+        );
+        self.thinking(
+            "Six in twenty. The ack channel is unbounded, so awaiting it is safe.",
+            400,
+        );
+        self.thinking(
+            "Before editing, confirm nothing else depends on the sleep.",
+            400,
+        );
+        ran(
+            self,
+            &[(
+                "rg -n 'ACK_GRACE' crates",
+                "crates/ledger/src/sync.rs:14: const ACK_GRACE: Duration",
+                false,
+            )],
+        );
+        ran(
+            self,
+            &[(
+                "sed -n 205,240p crates/ledger/src/sync.rs",
+                "    sleep(ACK_GRACE).await;\n    assert!(acked.load(SeqCst));",
+                false,
+            )],
+        );
+        self.thinking(
+            "Only the test uses it. Swap the sleep for awaiting the ack and run it again.",
+            400,
+        );
+        ran(
+            self,
+            &[(
+                "cargo nextest run -p ledger flush_waits",
+                "error[E0425]: cannot find value `ack_rx` in this scope",
+                true,
+            )],
+        );
+        self.thinking("The receiver is named rx in that test.", 300);
+        self.thinking("Rename and rerun the loop to make sure it holds.", 300);
+        self.text("Fixed the name. Running it twenty times again:");
+        ran(
+            self,
+            &[
+                (
+                    "cargo nextest run -p ledger flush_waits",
+                    "PASS ledger::sync::flush_waits_for_ack",
+                    false,
+                ),
+                (
+                    "for i in $(seq 20); do cargo nextest run -p ledger flush_waits >/dev/null || echo fail; done | wc -l",
+                    "0",
+                    false,
+                ),
+            ],
+        );
+        self.thinking("Zero failures in twenty runs.", 300);
+        self.thinking("Done: summarise for the user.", 300);
+        self.stream("The flush test slept 50ms for an ack instead of awaiting it, so it failed about one run in three under load. It now awaits the ack on its channel, and twenty runs in a row pass.", std::time::Duration::from_millis(40));
         self.success();
     }
 
