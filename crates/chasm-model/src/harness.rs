@@ -54,7 +54,6 @@ impl Harness {
                 context_split: true,
                 reported_models: false,
                 approvals_mode: false,
-                asides: true,
                 goals: false,
                 side_chats: true,
             },
@@ -65,7 +64,6 @@ impl Harness {
                 context_split: false,
                 reported_models: true,
                 approvals_mode: true,
-                asides: false,
                 goals: false,
                 side_chats: false,
             },
@@ -76,7 +74,6 @@ impl Harness {
                 context_split: false,
                 reported_models: true,
                 approvals_mode: false,
-                asides: true,
                 goals: false,
                 side_chats: true,
             },
@@ -87,7 +84,6 @@ impl Harness {
                 context_split: false,
                 reported_models: true,
                 approvals_mode: true,
-                asides: false,
                 goals: true,
                 side_chats: true,
             },
@@ -137,9 +133,6 @@ pub struct HarnessCaps {
     /// The session can switch between asking for approvals and skipping
     /// them ([`ApprovalMode`]).
     pub approvals_mode: bool,
-    /// A question can be asked aside from the session: in a fork of it
-    /// that only reads ([`Action::AskAside`] in chasm-protocol).
-    pub asides: bool,
     /// The agent can be given a goal to pursue across turns
     /// ([`Goal`](crate::Goal), `Action::SetGoal` in chasm-protocol).
     #[serde(default)]

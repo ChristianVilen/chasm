@@ -634,27 +634,6 @@ pub enum Action {
     /// `Send`, forking the agent's session at that point. Rejected as
     /// `Unsupported` where the harness can't fork there.
     ForkSession { session: SessionId, at: ItemId },
-    /// Asks `question` aside in a fork of the session that is not a session:
-    /// it sees the conversation up to the session's last finished reply,
-    /// reads files and changes nothing, and its answer shows in the live
-    /// snapshot's [`aside`](crate::LiveSnapshot::aside), never in the
-    /// session's timeline, queue, requests or agent. A question after
-    /// the first goes to the same fork. Rejected as `Unsupported` for a
-    /// harness that can't fork read-only, as `Busy` while an earlier
-    /// question of the aside is unanswered, as `CannotFork` if the fork
-    /// can't start.
-    AskAside {
-        session: SessionId,
-        question: String,
-    },
-    /// Closes the session's aside, discarding it. Its fork is stopped
-    /// at once; a closed aside with an answer can be brought back by
-    /// `UndoAside` for a short while.
-    CloseAside { session: SessionId },
-    /// Brings back the aside the last `CloseAside` closed, if that
-    /// was within the undo window and nothing asked aside since.
-    /// Rejected as `Expired` after.
-    UndoAside { session: SessionId },
     /// Starts a side chat of `session` and asks it `question`: a session of
     /// its own in `session`'s directory, with
     /// [`side_chat_of`](crate::SessionSummary::side_chat_of) set, that

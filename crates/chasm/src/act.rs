@@ -167,16 +167,6 @@ enum Command {
     /// Name the session TITLE, over every other title it has; a blank
     /// TITLE drops the name
     RenameSession { session: SessionId, title: String },
-    /// Ask a side question: answered in a read-only fork of the session,
-    /// outside its transcript and context, and shown in its live state
-    AskAside {
-        session: SessionId,
-        question: String,
-    },
-    /// Close the session's side question, keeping it briefly for an undo
-    CloseAside { session: SessionId },
-    /// Bring back the side question just closed
-    UndoAside { session: SessionId },
     /// Start a side chat of the session and ask it QUESTION: a session
     /// beside it that continues its conversation up to its last finished
     /// reply, placed beside its pane and selected
@@ -572,9 +562,6 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::MarkUnread { session } => Action::MarkUnread { session },
         Command::RenameSession { session, title } => Action::RenameSession { session, title },
-        Command::AskAside { session, question } => Action::AskAside { session, question },
-        Command::CloseAside { session } => Action::CloseAside { session },
-        Command::UndoAside { session } => Action::UndoAside { session },
         Command::StartSideChat { session, question } => Action::StartSideChat { session, question },
         Command::DeleteSideChat { session } => Action::DeleteSideChat { session },
         Command::ReopenSideChat { session } => Action::ReopenSideChat { session },

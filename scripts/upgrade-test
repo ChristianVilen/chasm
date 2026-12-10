@@ -5,7 +5,7 @@ set -euo pipefail
 
 # The last commit on main before a chasm-protocol bump: at chasm-protocol 51,
 # with shim protocol 1. Moved forward to the commit before each bump.
-default_old=382024524af9a80e283443885145b86c69661627
+default_old=b3273727ea6b6aa76f9800e48d1985a3c34a72b2
 
 usage() {
   cat <<USAGE

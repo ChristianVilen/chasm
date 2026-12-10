@@ -5,7 +5,6 @@
 mod support;
 
 mod agy;
-mod aside;
 mod attention;
 mod codex;
 mod commands;

@@ -13,7 +13,7 @@ use chasm_protocol::QuestionAnswer;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::{AsideLaunch, Choice, ForkAt, HarnessDriver, Launch, Observer, Reply};
+use super::{Choice, ForkAt, HarnessDriver, Launch, Observer, Reply};
 use crate::Shared;
 use crate::claude_jsonl;
 use crate::outbox;
@@ -28,9 +28,6 @@ pub const CLAUDE_BIN_ENV: &str = "CHASM_CLAUDE_BIN";
 const RESULT_KEY: &str = r#""type":"result""#;
 
 mod title;
-
-/// The built-in tools a side question's fork has.
-const ASIDE_TOOLS: &str = "Read,Grep,Glob";
 
 pub(crate) struct Claude;
 
@@ -81,57 +78,6 @@ impl HarnessDriver for Claude {
 
     fn inherits(&self, key: &str) -> bool {
         inherits(key)
-    }
-
-    /// Claude forked at the reply, with no session of its own kept
-    /// (`--no-session-persistence`), the built-in tools that only read,
-    /// no MCP servers, commands or skills, and no permission prompts:
-    /// what isn't allowed is denied.
-    fn aside_argv(
-        &self,
-        env: &BTreeMap<String, String>,
-        launch: AsideLaunch<'_>,
-    ) -> Result<Vec<String>, String> {
-        let mut argv =
-            vec![claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), env)?.remove(0)];
-        argv.extend(
-            [
-                "-p",
-                "--input-format",
-                "stream-json",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--include-partial-messages",
-                "--replay-user-messages",
-                "--no-session-persistence",
-                "--tools",
-                ASIDE_TOOLS,
-                // Hooks run commands with the fork's file access, outside
-                // the tools it is limited to.
-                "--settings",
-                r#"{"disableAllHooks":true}"#,
-                "--permission-mode",
-                "dontAsk",
-                "--strict-mcp-config",
-                "--disable-slash-commands",
-            ]
-            .map(str::to_owned),
-        );
-        if let Some(model) = launch.model {
-            argv.extend(["--model".to_owned(), model.to_owned()]);
-        }
-        if let Some(provider) = launch.provider {
-            argv.extend([
-                "--resume".to_owned(),
-                provider.to_owned(),
-                "--fork-session".to_owned(),
-            ]);
-            if let Some(at) = launch.at {
-                argv.extend(["--resume-session-at".to_owned(), at.to_owned()]);
-            }
-        }
-        Ok(argv)
     }
 
     fn sync_markers(&self) -> Vec<String> {

@@ -26,9 +26,9 @@ use std::sync::Arc;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile, SpoolPos};
 use chasm_protocol::{
-    AsideView, CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op,
-    OutboxRow, OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos,
-    TimelineRow, Topic, TopicSnapshot,
+    CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op, OutboxRow,
+    OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos, TimelineRow, Topic,
+    TopicSnapshot,
 };
 use rusqlite::Connection;
 
@@ -301,8 +301,6 @@ pub struct SessionPub {
     facts: Option<SessionFacts>,
     /// What the live snapshot carries as its `catalog`.
     catalog: Option<CommandCatalog>,
-    /// What it carries as its `aside`.
-    aside: Option<AsideView>,
     outputs: Outputs,
 }
 
@@ -361,7 +359,6 @@ impl SessionPub {
             control_unpublished: false,
             facts: None,
             catalog: None,
-            aside: None,
             outputs: Outputs::default(),
         }
     }
@@ -489,7 +486,6 @@ impl SessionPub {
             resume_blocked: control.resume_blocked.clone(),
             heartbeats,
             catalog: self.catalog.clone(),
-            aside: self.aside.clone(),
         })
     }
 
@@ -869,10 +865,6 @@ impl SessionPub {
 
     /// Sets the commands chasmd lists for the session, published by the
     /// next [`Self::live_changed`].
-    pub fn set_aside(&mut self, aside: Option<AsideView>) {
-        self.aside = aside;
-    }
-
     pub fn set_catalog(&mut self, catalog: Option<CommandCatalog>) {
         self.catalog = catalog;
     }
@@ -895,9 +887,10 @@ impl SessionPub {
         }
         // Built from the same read, so only the rest can differ.
         if !self.control_unpublished
-            && self.live.as_ref().is_some_and(|l| {
-                l.state == *live && l.catalog == self.catalog && l.aside == self.aside
-            })
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|l| l.state == *live && l.catalog == self.catalog)
         {
             return;
         }
@@ -1539,7 +1532,6 @@ mod tests {
             resume_blocked: None,
             heartbeats: Vec::new(),
             catalog: None,
-            aside: None,
         }));
         conn.push_ops(SubId(0), vec![Op::Upsert(Box::new(row))], || unreachable!());
         let action_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();

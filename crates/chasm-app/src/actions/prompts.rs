@@ -291,7 +291,6 @@ mod tests {
             resume_blocked: None,
             heartbeats: Vec::new(),
             catalog: None,
-            aside: None,
         }
     }
 

@@ -32,8 +32,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
 use super::{
-    AsideLaunch, Choice, ForkAt, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin,
-    rpc_id,
+    Choice, ForkAt, HarnessDriver, Launch, Next, Observer, Reply, RunCtx, find_bin, rpc_id,
 };
 use crate::Shared;
 use crate::resume::Check;
@@ -120,43 +119,6 @@ impl HarnessDriver for Pi {
             "--append-system-prompt".to_owned(),
             crate::skill::HINT.to_owned(),
         ]);
-        Ok(argv)
-    }
-
-    /// Pi on a copy of the session's file, kept in `launch.dir` (the
-    /// copy and the fork's own file), with the tools that only read and
-    /// none of its extensions, MCP servers, skills or prompt templates.
-    /// Pi can only fork a whole session, so while a turn runs the copy
-    /// ends before the prompt that began it.
-    fn aside_argv(
-        &self,
-        env: &BTreeMap<String, String>,
-        launch: AsideLaunch<'_>,
-    ) -> Result<Vec<String>, String> {
-        let mut argv = vec![bin(env)?, "--mode".to_owned(), "rpc".to_owned()];
-        if let Some(model) = launch.model {
-            argv.extend(["--model".to_owned(), model.to_owned()]);
-        }
-        argv.extend(
-            [
-                "--session-dir",
-                &launch.dir.to_string_lossy(),
-                "--tools",
-                "read,grep,find,ls",
-                "--no-extensions",
-                "--no-mcp",
-                "--no-skills",
-                "--no-prompt-templates",
-            ]
-            .map(str::to_owned),
-        );
-        if let Some(provider) = launch.provider {
-            let file = session_file(env, provider)
-                .ok_or_else(|| format!("Pi has no file of session {provider}"))?;
-            let copy = launch.dir.join("fork.jsonl");
-            copy_before_turn(&file, &copy, launch.mid_turn)?;
-            argv.extend(["--fork".to_owned(), copy.to_string_lossy().into_owned()]);
-        }
         Ok(argv)
     }
 
@@ -491,28 +453,6 @@ impl HarnessDriver for Pi {
     }
 }
 
-/// Pi's agent directory: `PI_CODING_AGENT_DIR`, else `~/.pi/agent`.
-/// Copies Pi's session file `from` to `to`; with `mid_turn`, without the
-/// prompt that began the running turn and what follows it.
-fn copy_before_turn(from: &Path, to: &Path, mid_turn: bool) -> Result<(), String> {
-    let text = std::fs::read_to_string(from)
-        .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
-    let lines: Vec<&str> = text.lines().collect();
-    let end = match mid_turn {
-        true => lines
-            .iter()
-            .rposition(|line| {
-                serde_json::from_str::<Value>(line)
-                    .is_ok_and(|v| v["type"] == "message" && v["message"]["role"] == "user")
-            })
-            .unwrap_or(lines.len()),
-        false => lines.len(),
-    };
-    let mut kept = lines[..end].join("\n");
-    kept.push('\n');
-    std::fs::write(to, kept).map_err(|e| format!("cannot write {}: {e}", to.display()))
-}
-
 /// Where Pi keeps the files of `session` (`""` for one chasm never ran):
 /// its profile's [`Profile::harness_env`].
 fn files_env(shared: &Shared, session: &str) -> Result<BTreeMap<String, String>, String> {
@@ -778,68 +718,6 @@ fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn a_side_question_forks_a_copy_that_leaves_out_the_running_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("session.jsonl");
-        let lines = [
-            r#"{"type":"session","id":"S"}"#,
-            r#"{"type":"message","message":{"role":"user","content":"one"}}"#,
-            r#"{"type":"message","message":{"role":"assistant","content":"1"}}"#,
-            r#"{"type":"message","message":{"role":"user","content":"two"}}"#,
-            r#"{"type":"message","message":{"role":"assistant","content":"2"}}"#,
-        ];
-        std::fs::write(&file, lines.join("\n") + "\n").unwrap();
-        let copy = dir.path().join("copy.jsonl");
-        copy_before_turn(&file, &copy, false).unwrap();
-        assert_eq!(std::fs::read_to_string(&copy).unwrap().lines().count(), 5);
-        copy_before_turn(&file, &copy, true).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&copy)
-                .unwrap()
-                .lines()
-                .collect::<Vec<_>>(),
-            lines[..3]
-        );
-        // The original is as it was.
-        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 5);
-    }
-
-    #[test]
-    fn a_side_question_has_the_tools_that_read_and_a_directory_of_its_own() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("pi");
-        std::fs::write(&bin, "").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let env = BTreeMap::from([("PATH".to_owned(), dir.path().display().to_string())]);
-        let argv = Pi
-            .aside_argv(
-                &env,
-                AsideLaunch {
-                    provider: None,
-                    at: None,
-                    mid_turn: false,
-                    model: Some("anthropic/sonnet"),
-                    dir: dir.path(),
-                },
-            )
-            .unwrap();
-        let has = |run: &[&str]| argv.windows(run.len()).any(|w| w == run);
-        assert!(has(&["--tools", "read,grep,find,ls"]), "{argv:?}");
-        assert!(has(&["--session-dir", &dir.path().to_string_lossy()]));
-        assert!(has(&["--model", "anthropic/sonnet"]));
-        for flag in [
-            "--no-extensions",
-            "--no-mcp",
-            "--no-skills",
-            "--no-prompt-templates",
-        ] {
-            assert!(argv.iter().any(|a| a == flag), "{flag}");
-        }
-        assert!(!argv.iter().any(|a| a == "--fork" || a == "--session"));
-    }
     use chasm_model::{Question, QuestionOption};
     use chasm_protocol::QuestionAnswer;
     use serde_json::json;

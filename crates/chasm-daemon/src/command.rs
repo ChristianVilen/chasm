@@ -449,9 +449,6 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::SetEffort { session, .. }
         | Action::Rewind { session, .. }
         | Action::UndoRewind { session, .. }
-        | Action::AskAside { session, .. }
-        | Action::CloseAside { session }
-        | Action::UndoAside { session }
         | Action::DeleteSideChat { session } => Some(*session),
         Action::NewSession { .. }
         | Action::ForkSession { .. }
@@ -1626,10 +1623,7 @@ fn decide(
         // Never here: [`route`] sends these elsewhere, and [`execute`] only
         // takes what it calls transactional. Listed, not wild-carded, so a
         // new action must be placed.
-        Action::AskAside { .. }
-        | Action::CloseAside { .. }
-        | Action::UndoAside { .. }
-        | Action::DeleteSideChat { .. }
+        Action::DeleteSideChat { .. }
         | Action::DeleteHistory { .. }
         | Action::CreateWorktree { .. }
         | Action::RestoreWorktree { .. }
@@ -1808,8 +1802,6 @@ type DetachedWork = fn(&Arc<Shared>, ActionId, &Action) -> Result<Option<Created
 enum Route<'a> {
     /// [`crate::worktree::act`].
     Worktree,
-    /// [`crate::aside::act`].
-    Aside,
     /// [`crate::history_delete::act`].
     DeleteHistory,
     OpenProject(&'a str),
@@ -1838,9 +1830,6 @@ fn route(action: &Action) -> Route<'_> {
         Action::UnlockWorktree { .. }
         | Action::RebaseWorktree { .. }
         | Action::MergeWorktree { .. } => Route::Detached(crate::worktree::land),
-        Action::AskAside { .. } | Action::CloseAside { .. } | Action::UndoAside { .. } => {
-            Route::Aside
-        }
         Action::DeleteHistory { .. } => Route::DeleteHistory,
         Action::DeleteSideChat { .. } => Route::Detached(crate::side_chat::delete),
         Action::OpenProject { path } => Route::OpenProject(path),
@@ -1923,7 +1912,6 @@ fn route(action: &Action) -> Route<'_> {
 fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
     match route(action) {
         Route::Worktree => return crate::worktree::act(shared, conn, action_id, action),
-        Route::Aside => return crate::aside::act(shared, conn, action_id, action),
         Route::DeleteHistory => {
             return crate::history_delete::act(shared, conn, action_id, action);
         }
